@@ -25,7 +25,7 @@ struct SettingsView: View {
                 case .dependencies:
                     DependenciesSettings()
                 case .engines:
-                    EnginesPlaceholderSettings()
+                    EnginesSettings()
                 case .appearance:
                     AppearanceSettings()
                 }
@@ -37,22 +37,6 @@ struct SettingsView: View {
                 if let target {
                     proxy.scrollTo(target, anchor: .bottom)
                 }
-            }
-        }
-    }
-}
-
-private struct EnginesPlaceholderSettings: View {
-    var body: some View {
-        Section("Pipeline Stages") {
-            LabeledContent("Stage 1 — Cue Detection") {
-                Text("Apple Vision").foregroundStyle(.secondary)
-            }
-            LabeledContent("Stage 1.5 — Audio Speech-to-Text") {
-                Text("mlx-whisper").foregroundStyle(.secondary)
-            }
-            LabeledContent("Stage 2 — Vision OCR") {
-                Text("Gemini API").foregroundStyle(.secondary)
             }
         }
     }

@@ -65,6 +65,12 @@ enum Snapshot {
                             capture(to: "\(dir)/settings-dependencies-models-\(mode).png", window: settings)
                             model.settingsScrollTarget = nil
                         }
+                        if tab == .engines {
+                            model.settingsScrollTarget = "engines-bottom"
+                            try? await Task.sleep(for: .seconds(0.5))
+                            capture(to: "\(dir)/settings-engines-lower-\(mode).png", window: settings)
+                            model.settingsScrollTarget = nil
+                        }
                     }
                 }
             }

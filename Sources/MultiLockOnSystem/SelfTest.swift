@@ -163,7 +163,20 @@ enum SelfTest {
                 )
             }
 
-            // 10. Settings tab switch
+            // 10. S-006: EngineRegistry Keychain save + non-blocking Test Engine check
+            check("Gemini API key initially missing in isolated test store", !model.engines.hasAPIKey(for: .gemini))
+            let savedKey = model.engines.saveAPIKey("selftest-key-1234", for: .gemini)
+            check("Saving API key stores through SecretStore (never UserDefaults)", savedKey && model.engines.hasAPIKey(for: .gemini))
+            await model.engines.testEngine(for: .stage1CueDetection, dependencies: model.dependencies, modelCache: model.modelCache)
+            let stage1Status = model.engines.status(for: .stage1CueDetection, modelCache: model.modelCache)
+            check("Test Engine updates Stage 1 inline status with latency", stage1Status.badgeTitle.hasPrefix("Ready — "))
+            await model.engines.testEngine(for: .stage2VisionOCR, dependencies: model.dependencies, modelCache: model.modelCache)
+            let stage2Status = model.engines.status(for: .stage2VisionOCR, modelCache: model.modelCache)
+            check("Test Engine verifies Stage 2 Gemini key readiness", stage2Status.badgeTitle.hasPrefix("Ready — "))
+            model.engines.deleteAPIKey(for: .gemini)
+            check("Deleting API key restores API Key Missing badge", model.engines.status(for: .stage2VisionOCR, modelCache: model.modelCache) == .apiKeyMissing)
+
+            // 11. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)

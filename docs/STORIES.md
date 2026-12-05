@@ -103,7 +103,7 @@ UX:
 - States: `Ready`, `Not Downloaded` (links to Dependencies), `API Key Missing` (focuses key field), `Loaded in RAM`, testing (inline spinner), test failed (inline error with fix).
 - Words: "Stage 1 — Cue Detection", "Stage 1.5 — Audio Speech-to-Text", "Stage 2 — Vision OCR", "Stage 2.5 — Romanizer & STT Translator", "Stage 3.5 — Translation QA", "Test Engine", "Advanced Parameters".
 - Access: Every badge pairs icon + text; SecureField has visible label and VoiceOver hint; advanced disclosure expands via Space/Return.
-Status: todo
+Status: done
 
 ### S-007 Switch Pipeline Presets from the main toolbar
 As the user, I switch between `Max Accuracy (Hybrid Cloud + Local)`, `100% Local Offline (MLX)`, and `Fast Draft` from a compact picker in the main toolbar (or Pipeline menu), immediately updating active stage engines and readiness checks.

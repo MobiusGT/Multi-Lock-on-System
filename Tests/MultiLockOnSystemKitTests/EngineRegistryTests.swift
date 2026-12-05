@@ -1,0 +1,110 @@
+import Foundation
+import Testing
+@testable import MultiLockOnSystemKit
+
+@Suite("EngineRegistry & KeychainStore")
+struct EngineRegistryTests {
+    @Test("Covers all 5 pipeline stages and every specified provider")
+    func coversAllStagesAndProviders() {
+        #expect(PipelineStage.allCases.count == 5)
+        #expect(Stage1Engine.allCases == [.appleVision, .paddleOCR, .frameDelta])
+        #expect(Stage15STTEngine.allCases == [.mlxWhisper, .whisperCpp, .fasterWhisper, .cloudSTT, .disabled])
+        #expect(Stage2VisionEngine.allCases == [.geminiAPI, .openAICustomVision, .mlxVLM, .ollamaLlamaCpp, .paddleOCR])
+        #expect(GeminiMediaResolution.allCases == [.medium, .high, .ultraHigh])
+        #expect(RomanizerEngine.allCases == [.deterministic, .llm, .disabled])
+        #expect(TranslatorEngine.allCases == [.cloudLLM, .localLLM, .deepl, .disabled])
+        #expect(Stage35QAEngine.allCases == [.disabled, .geminiAPI, .openAICustom, .localLLM])
+    }
+
+    @Test("Keychain store uses canonical service identifier and persists/deletes secrets cleanly")
+    func keychainStoreRoundTrip() throws {
+        let store = InMemorySecretStore()
+        #expect(store.serviceName == "com.mobiusgt.multi-lock-on-system")
+        #expect(MacOSKeychainStore().serviceName == "com.mobiusgt.multi-lock-on-system")
+
+        #expect(try store.read(account: .gemini) == nil)
+        try store.save("  test-gemini-secret-123  ", account: .gemini)
+        #expect(try store.read(account: .gemini) == "test-gemini-secret-123")
+
+        // Saving whitespace clears secret safely
+        try store.save("   ", account: .gemini)
+        #expect(try store.read(account: .gemini) == nil)
+
+        try store.save("qa-key", account: .translationQA)
+        try store.delete(account: .translationQA)
+        #expect(try store.read(account: .translationQA) == nil)
+    }
+
+    @Test("EngineConfiguration JSON never contains API key secrets")
+    func configurationSerializationContainsNoSecrets() throws {
+        let config = EngineRegistry.configuration(for: .maxAccuracy)
+        let data = try JSONEncoder().encode(config)
+        let json = try #require(String(data: data, encoding: .utf8))
+        #expect(!json.lowercased().contains("apikey"))
+        #expect(!json.lowercased().contains("secret"))
+    }
+
+    @Test("Pipeline presets map deterministically and detect Custom modifications")
+    func presetMappingAndCustomDetection() {
+        let maxAcc = EngineRegistry.configuration(for: .maxAccuracy)
+        #expect(maxAcc.stage1Engine == .appleVision)
+        #expect(maxAcc.stage15Engine == .mlxWhisper)
+        #expect(maxAcc.stage2Engine == .geminiAPI)
+        #expect(maxAcc.stage2MediaResolution == .high)
+        #expect(EngineRegistry.matchingPreset(for: maxAcc) == .maxAccuracy)
+
+        let offline = EngineRegistry.configuration(for: .localOffline)
+        #expect(offline.stage2Engine == .mlxVLM)
+        #expect(offline.translatorEngine == .localLLM)
+        #expect(EngineRegistry.matchingPreset(for: offline) == .localOffline)
+        #expect(EngineRegistry.requiredExtras(for: offline) == [.audio, .mlxVLM, .romanize])
+
+        let fast = EngineRegistry.configuration(for: .fastDraft)
+        #expect(fast.stage15Engine == .disabled)
+        #expect(fast.stage2Engine == .paddleOCR)
+        #expect(EngineRegistry.matchingPreset(for: fast) == .fastDraft)
+        #expect(EngineRegistry.requiredExtras(for: fast) == [.paddle])
+
+        var custom = maxAcc
+        custom.stage2Engine = .ollamaLlamaCpp
+        #expect(EngineRegistry.matchingPreset(for: custom) == .custom)
+    }
+
+    @Test("Readiness evaluates API Key Missing, Not Downloaded, Loaded in RAM, Disabled, and Ready")
+    func evaluatesReadinessStatuses() {
+        let maxAcc = EngineRegistry.configuration(for: .maxAccuracy)
+        #expect(
+            EngineRegistry.readiness(
+                for: .stage2VisionOCR,
+                config: maxAcc,
+                hasAPIKey: { _ in false },
+                isLocalModelDownloaded: { _ in true }
+            ) == .apiKeyMissing
+        )
+        #expect(
+            EngineRegistry.readiness(
+                for: .stage15AudioSTT,
+                config: maxAcc,
+                hasAPIKey: { _ in true },
+                isLocalModelDownloaded: { _ in false }
+            ) == .notDownloaded
+        )
+        #expect(
+            EngineRegistry.readiness(
+                for: .stage15AudioSTT,
+                config: maxAcc,
+                hasAPIKey: { _ in true },
+                isLocalModelDownloaded: { _ in true },
+                loadedStages: [.stage15AudioSTT]
+            ) == .loadedInRAM
+        )
+        #expect(
+            EngineRegistry.readiness(
+                for: .stage35TranslationQA,
+                config: EngineRegistry.configuration(for: .fastDraft),
+                hasAPIKey: { _ in false },
+                isLocalModelDownloaded: { _ in false }
+            ) == .disabled
+        )
+    }
+}

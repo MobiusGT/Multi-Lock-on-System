@@ -284,6 +284,7 @@ final class AppModel {
     let dependencies = DependencyManager()
     let workerSync = WorkerSyncService()
     let modelCache = ModelCacheManager()
+    let engines = EngineManager()
 
     var sidebar: SidebarItem? = .captureQueue
     var selectedJobUID: UUID? { didSet { syncMenuState() } }
