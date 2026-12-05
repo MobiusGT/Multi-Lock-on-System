@@ -133,9 +133,12 @@ struct WorkerProtocolTests {
                 engine: Stage35QAEngine.geminiAPI.rawValue,
                 model: GeminiModelCatalog.defaultQAModelID,
                 cues: [
-                    WorkerQACueInput(id: "cue-1", index: 1, startMs: 500, endMs: 2000, ocrText: "All relays online."),
+                    WorkerQACueInput(id: "cue-1", index: 1, startMs: 500, endMs: 2000, ocrText: "All relays online.", sttOriginal: "全リレー稼働"),
                 ],
-                outputDir: tmpOut.path
+                outputDir: tmpOut.path,
+                mockBatchResponses: [
+                    #"{"suggestions":[]}"#,
+                ]
             ), requestID: "rt-stage35"),
         ]
 
@@ -171,6 +174,10 @@ struct WorkerProtocolTests {
                 #expect(s25.segments.count == 1)
                 #expect(!s25.segments[0].romanized.isEmpty)
                 #expect(s25.segments[0].englishTranslation == "All relays operational.")
+            case .stage35QA:
+                let s35 = try #require(response.terminalEvent.stage35Result)
+                #expect(s35.provider == "geminiAPI")
+                #expect(s35.suggestions.isEmpty)
             default:
                 let generic = try #require(response.terminalEvent.genericResult)
                 #expect(generic.status == "ok")

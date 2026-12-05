@@ -101,7 +101,19 @@ def test_parse_request_line_rejects_malformed_envelopes() -> None:
                 ],
             },
         ),
-        ("stage35_qa", "stage35QA", {"jobID": "j1", "sourceLanguage": "jpn", "engine": "geminiAPI", "model": "gemini-4-neon", "cues": [{"id": "c1", "index": 1, "startMs": 500, "endMs": 2000, "ocrText": "Hello"}], "outputDir": "/tmp"}),
+        (
+            "stage35_qa",
+            "stage35QA",
+            {
+                "jobID": "j1",
+                "sourceLanguage": "jpn",
+                "engine": "geminiAPI",
+                "model": "gemini-4-neon",
+                "cues": [{"id": "c1", "index": 1, "startMs": 500, "endMs": 2000, "ocrText": "Hello"}],
+                "outputDir": "/tmp/mlos-pytest-protocol-s35",
+                "mockBatchResponses": [json.dumps({"suggestions": []})],
+            },
+        ),
     ],
 )
 def test_stdio_round_trip_all_commands(command: str, payload_key: str, payload: dict) -> None:

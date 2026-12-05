@@ -394,7 +394,14 @@ Depends: S-018, S-021
 Acceptance:
 - [unit] Stage 3.5 QA never mutates `SubtitleCue.editedText`; it writes advisory `qaFlagReason` and `qaSuggestion` marked as AI-generated.
 - [unit] Accepting a translation edit records `(timestamp, original, revised, audioContext, rationale)` and renders a clean Markdown table in `<filename>_release_notes.md`.
-Status: todo
+UX:
+- Name: Optional Stage 3.5 Translation / Idiom QA & Release Notes (disabled by default per job for verbatim rips; strictly advisory-only when run).
+- Flow: Sends verified OCR English alongside aligned source STT, STT English, and Show Glossary via `rate_limit.py` checkpointing to `gemini-4-neon` (`thinking_level: medium`), OpenAI/Claude, Local MLX, or LAN LLM; returns suggestions ONLY for suspected mistranslations or mangled idioms, stores advisory `qaFlagReason` / `qaSuggestion` (`qaSuggestionIsAI = true`) without ever mutating `SubtitleCue.editedText`, and whenever the user explicitly accepts a revision, records `(timestamp, original, revised, audioContext, rationale)` for `<filename>_release_notes.md`.
+- Where: Inline progress strip (`Auditing translations batch X / Y…`) inside `Capture & Queue`, `Stage 3.5 · QA` cache badge & `Re-run from Stage 3.5` action in the trailing Job Inspector & `Pipeline` menu, and advisory QA cards/badges in `Flagged Review` / `STT Compare` (no blocking dialogs).
+- States: Disabled (default for verbatim rips) | Auditing translations batch X / Y | Paused (Rate Limited) | Cached (`N advisory notes`) -> User explicitly accepts/edits -> Logged to `revisions.json` & `<filename>_release_notes.md`.
+- Words: "Auditing translations batch X / Y…", "AI QA Suggestion", "Stage 3.5 QA complete", "Translation Release Notes".
+- Access: AI suggestions are explicitly labeled `AI QA Suggestion` (never silently applied), and badges pair SF Symbols with text.
+Status: done
 
 ---
 

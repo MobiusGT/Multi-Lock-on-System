@@ -84,6 +84,7 @@ def emit_event(
     stage15_result: dict[str, Any] | None = None,
     stage2_result: dict[str, Any] | None = None,
     stage25_result: dict[str, Any] | None = None,
+    stage35_result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
@@ -121,6 +122,8 @@ def emit_event(
         payload["stage2Result"] = stage2_result
     if stage25_result is not None:
         payload["stage25Result"] = stage25_result
+    if stage35_result is not None:
+        payload["stage35Result"] = stage35_result
     if generic_result is not None:
         payload["genericResult"] = generic_result
 

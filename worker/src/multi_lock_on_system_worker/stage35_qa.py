@@ -1,0 +1,362 @@
+"""Optional Stage 3.5 Advisory Translation / Idiom QA pass (never mutates user subtitles)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.rate_limit import (
+    BatchCheckpointStore,
+    DailyQuotaExhaustedError,
+    RateLimitError,
+    RateLimitEvent,
+    execute_with_rate_limit_guard,
+)
+from multi_lock_on_system_worker.stage15_stt import canonical_iso639_2
+from multi_lock_on_system_worker.stage25_enrich import _call_local_mlx_or_ollama, _call_openai_compatible_chat
+
+_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
+LOCAL_MEMORY_HEAVY_QA_ENGINES = frozenset({"localLLM"})
+
+
+class Stage35ProviderError(RuntimeError):
+    """Raised when a Stage 3.5 Translation QA provider fails."""
+
+
+def _strip_json_fences(raw_text: str) -> str:
+    cleaned = raw_text.strip()
+    m = _JSON_FENCE_RE.match(cleaned)
+    return m.group(1).strip() if m else cleaned
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def clamped_gemini_thinking_level(thinking_level: str, model: str) -> str:
+    """Normalizes Gemini 4 thinking_level; never sends 'minimal' and clamps gemini-4-carbon to 'high'."""
+    raw = (thinking_level or "medium").strip().lower()
+    if raw not in {"low", "medium", "high", "xhigh"}:
+        raw = "medium"
+    if "carbon" in (model or "").lower() and raw == "xhigh":
+        return "high"
+    return raw
+
+
+def build_stage35_qa_prompt(
+    batch: list[dict[str, Any]],
+    *,
+    source_language: str,
+    glossary: list[dict[str, Any]],
+) -> str:
+    canon = canonical_iso639_2(source_language)
+    lines: list[str] = [
+        f"You are an advisory Translation & Idiom QA reviewer comparing verified English burned-in subtitles against aligned {canon} spoken audio STT.",
+        "",
+        "CRITICAL RULES (STRICT):",
+        "1. ADVISORY ONLY — DO NOT rewrite accurate verbatim subtitles for stylistic preference.",
+        "2. ONLY flag a cue if there is a genuine mistranslation, inverted meaning, mangled idiom, broken grammar caused by bad fan/machine translation, or Show Glossary naming error.",
+        "3. If every cue in the batch is accurate, return {\"suggestions\": []}.",
+        "4. Return STRICT JSON ONLY matching:",
+        '   {"suggestions": [{"cue_id": "...", "original_english": "...", "aligned_source_stt": "...", "suggested_revision": "...", "rationale": "..."}]}',
+    ]
+
+    if glossary:
+        lines.append("")
+        lines.append("SHOW GLOSSARY (canonical terms & readings):")
+        for g in glossary:
+            term = str(g.get("term") or "").strip()
+            reading = str(g.get("reading") or "").strip()
+            cat = str(g.get("category") or "Term").strip()
+            if term:
+                lines.append(f"- {term} [{cat}]" + (f" / {reading}" if reading else ""))
+
+    lines.append("")
+    lines.append("CUES TO AUDIT:")
+    for cue in batch:
+        parts = [f"cue_id={cue['id']}", f"OCR={cue.get('ocrText', '')}"]
+        if cue.get("sttOriginal"):
+            parts.append(f"STT_SRC={cue['sttOriginal']}")
+        if cue.get("sttRomanized"):
+            parts.append(f"STT_ROM={cue['sttRomanized']}")
+        if cue.get("sttEnglish"):
+            parts.append(f"STT_EN={cue['sttEnglish']}")
+        lines.append("- " + " | ".join(parts))
+
+    return "\n".join(lines)
+
+
+def parse_stage35_qa_response(raw_text: str, cues_by_id: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    cleaned = _strip_json_fences(raw_text)
+    if not cleaned:
+        return []
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError as exc:
+        raise Stage35ProviderError(f"Stage 3.5 QA response was not valid JSON: {exc}") from exc
+
+    items = parsed.get("suggestions") if isinstance(parsed, dict) else parsed
+    if not isinstance(items, list):
+        raise Stage35ProviderError("Stage 3.5 QA JSON missing 'suggestions' array.")
+
+    validated: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        cue_id = str(entry.get("cue_id") or entry.get("cueID") or entry.get("id") or "").strip()
+        if not cue_id or cue_id not in cues_by_id or cue_id in seen_ids:
+            continue
+
+        cue_meta = cues_by_id[cue_id]
+        original_en = str(entry.get("original_english") or entry.get("originalEnglish") or cue_meta.get("ocrText") or "").strip()
+        suggested = str(entry.get("suggested_revision") or entry.get("suggestedRevision") or "").strip()
+        rationale = str(entry.get("rationale") or "").strip()
+        aligned_stt = str(entry.get("aligned_source_stt") or entry.get("alignedSourceSTT") or cue_meta.get("sttOriginal") or "").strip()
+
+        # Drop empty or no-op suggestions so verbatim lines are never spammed with redundant notes
+        if not suggested or suggested == original_en:
+            continue
+
+        seen_ids.add(cue_id)
+        validated.append(
+            {
+                "cueID": cue_id,
+                "originalEnglish": original_en,
+                "alignedSourceSTT": aligned_stt,
+                "suggestedRevision": suggested,
+                "rationale": rationale or "Suspected translation or idiom mismatch against spoken audio.",
+            }
+        )
+
+    return validated
+
+
+def _call_gemini_qa(prompt: str, *, model: str, thinking_level: str, temperature: float) -> str:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise Stage35ProviderError("GEMINI_API_KEY is missing from the worker environment.")
+
+    from google import genai
+    from google.genai import types
+
+    level_name = clamped_gemini_thinking_level(thinking_level, model).upper()
+    thinking_enum = getattr(types.ThinkingLevel, level_name, types.ThinkingLevel.MEDIUM)
+
+    client = genai.Client(api_key=api_key)
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        temperature=float(temperature),
+        thinking_config=types.ThinkingConfig(thinking_level=thinking_enum),
+    )
+    resp = client.models.generate_content(model=model, contents=prompt, config=config)
+    return resp.text or ""
+
+
+def run_stage35_qa(
+    payload: dict[str, Any],
+    *,
+    on_progress: Callable[[float, int, int, str], None] | None = None,
+    on_memory: Callable[[MemoryReleaseReport], None] | None = None,
+    on_rate_limited: Callable[[RateLimitEvent], None] | None = None,
+    llm_call: Callable[[str, str, str, str], str] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> dict[str, Any]:
+    """Executes optional advisory-only Stage 3.5 Translation / Idiom QA with per-batch checkpointing."""
+    engine = str(payload.get("engine") or "disabled")
+    model = str(payload.get("model") or "gemini-4-neon")
+    source_language = str(payload.get("sourceLanguage") or "jpn")
+    thinking_level = clamped_gemini_thinking_level(str(payload.get("thinkingLevel") or "medium"), model)
+    temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.1)
+    base_url = payload.get("baseURL")
+    batch_size = max(1, min(60, int(payload.get("batchSize") or 20)))
+    glossary = list(payload.get("glossary") or [])
+    cues = list(payload.get("cues") or [])
+    output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-stage35"))
+    checkpoint_fp = str(payload.get("checkpointFingerprint") or "")
+    max_wait_s = float(payload.get("maxRateLimitWaitSeconds") or 120.0)
+    daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()
+    fallback_engine = payload.get("fallbackEngine")
+    fallback_model = payload.get("fallbackModel")
+    fallback_base_url = payload.get("fallbackBaseURL")
+    mock_responses: list[str] | None = payload.get("mockBatchResponses")
+    mock_iter = iter(mock_responses) if isinstance(mock_responses, list) else None
+
+    if engine == "disabled" or not cues:
+        if on_progress:
+            on_progress(1.0, 0, 0, "Stage 3.5 Translation QA skipped.")
+        return {
+            "suggestions": [],
+            "provider": engine,
+            "model": model,
+            "batchesProcessed": 0,
+            "completedBatches": 0,
+            "totalBatches": 0,
+            "memoryReleased": False,
+            "pausedRateLimited": False,
+        }
+
+    batches = [cues[i : i + batch_size] for i in range(0, len(cues), batch_size)]
+    total_batches = len(batches)
+    checkpoint_store = BatchCheckpointStore(
+        output_dir,
+        stage="stage35_qa",
+        fingerprint=checkpoint_fp or f"{engine}:{model}:{thinking_level}:{len(cues)}",
+        total_batches=total_batches,
+    )
+
+    active_engine = engine
+    active_model = model
+    active_base_url = base_url
+    used_local_accelerator = active_engine in LOCAL_MEMORY_HEAVY_QA_ENGINES
+    memory_released = False
+    all_suggestions: list[dict[str, Any]] = []
+    completed_count = 0
+
+    def _run_batch(
+        batch: list[dict[str, Any]],
+        cur_engine: str,
+        cur_model: str,
+        cur_base_url: str | None,
+    ) -> list[dict[str, Any]]:
+        cues_by_id = {str(c["id"]): c for c in batch}
+        prompt = build_stage35_qa_prompt(batch, source_language=source_language, glossary=glossary)
+
+        if mock_iter is not None:
+            try:
+                raw = next(mock_iter)
+            except StopIteration as exc:
+                raise Stage35ProviderError("Exhausted mockBatchResponses for Stage 3.5 QA.") from exc
+            return parse_stage35_qa_response(raw, cues_by_id)
+
+        if llm_call is not None:
+            raw = llm_call(prompt, cur_engine, cur_model, thinking_level)
+            return parse_stage35_qa_response(raw, cues_by_id)
+
+        if cur_engine == "geminiAPI":
+            raw = _call_gemini_qa(prompt, model=cur_model, thinking_level=thinking_level, temperature=temperature)
+            return parse_stage35_qa_response(raw, cues_by_id)
+
+        if cur_engine == "openAICustom":
+            api_key = (os.environ.get("TRANSLATION_QA_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+            if not api_key:
+                raise Stage35ProviderError("TRANSLATION_QA_API_KEY / OPENAI_API_KEY is missing from worker environment.")
+            raw = _call_openai_compatible_chat(
+                prompt,
+                model=cur_model,
+                base_url=cur_base_url or "https://api.openai.com/v1",
+                api_key=api_key,
+                temperature=temperature,
+            )
+            return parse_stage35_qa_response(raw, cues_by_id)
+
+        if cur_engine == "remoteLAN":
+            if not cur_base_url:
+                raise Stage35ProviderError("LAN / Remote Server URL is required for Stage 3.5 remoteLAN QA.")
+            raw = _call_openai_compatible_chat(
+                prompt,
+                model=cur_model,
+                base_url=cur_base_url,
+                api_key=os.environ.get("REMOTE_LAN_API_KEY", "").strip(),
+                temperature=temperature,
+            )
+            return parse_stage35_qa_response(raw, cues_by_id)
+
+        if cur_engine == "localLLM":
+            raw = _call_local_mlx_or_ollama(prompt, model=cur_model, base_url=cur_base_url, temperature=temperature)
+            return parse_stage35_qa_response(raw, cues_by_id)
+
+        raise Stage35ProviderError(f"Unsupported Stage 3.5 QA engine: {cur_engine}")
+
+    try:
+        for idx, batch in enumerate(batches):
+            cached = checkpoint_store.load_batch(idx)
+            if isinstance(cached, list):
+                all_suggestions.extend(cached)
+                completed_count += 1
+                if on_progress:
+                    on_progress(
+                        (idx + 1) / total_batches,
+                        idx + 1,
+                        total_batches,
+                        f"Resumed QA batch {idx + 1} / {total_batches} from checkpoint…",
+                    )
+                continue
+
+            if on_progress:
+                on_progress(
+                    idx / total_batches,
+                    idx,
+                    total_batches,
+                    f"Auditing translations batch {idx + 1} / {total_batches} ({active_model})…",
+                )
+
+            try:
+                if active_engine in {"geminiAPI", "openAICustom", "remoteLAN"}:
+                    batch_suggestions = execute_with_rate_limit_guard(
+                        lambda b=batch, e=active_engine, m=active_model, u=active_base_url: _run_batch(b, e, m, u),
+                        checkpoint=checkpoint_store,
+                        completed_batches=completed_count,
+                        total_batches=total_batches,
+                        max_total_wait_seconds=max_wait_s,
+                        on_rate_limited=on_rate_limited,
+                        sleep_fn=sleep_fn or time.sleep,
+                    )
+                else:
+                    batch_suggestions = _run_batch(batch, active_engine, active_model, active_base_url)
+            except DailyQuotaExhaustedError as quota_exc:
+                if daily_action == "fallback" and fallback_engine:
+                    active_engine = str(fallback_engine)
+                    active_model = str(fallback_model or active_model)
+                    active_base_url = fallback_base_url
+                    used_local_accelerator = used_local_accelerator or (active_engine in LOCAL_MEMORY_HEAVY_QA_ENGINES)
+                    batch_suggestions = _run_batch(batch, active_engine, active_model, active_base_url)
+                else:
+                    return {
+                        "suggestions": all_suggestions,
+                        "provider": active_engine,
+                        "model": active_model,
+                        "batchesProcessed": completed_count,
+                        "completedBatches": completed_count,
+                        "totalBatches": total_batches,
+                        "memoryReleased": False,
+                        "pausedRateLimited": True,
+                        "retryAfterSeconds": quota_exc.retry_after_seconds,
+                        "quotaScope": "daily",
+                    }
+
+            checkpoint_store.save_batch(idx, batch_suggestions)
+            all_suggestions.extend(batch_suggestions)
+            completed_count += 1
+
+        checkpoint_store.write_manifest(status="completed", completed_batches=list(range(total_batches)))
+        _atomic_write_json(output_dir / "qa.json", all_suggestions)
+    finally:
+        if used_local_accelerator:
+            report = release_accelerator_memory(f"stage35_{active_engine}")
+            memory_released = True
+            if on_memory:
+                on_memory(report)
+
+    if on_progress:
+        on_progress(1.0, total_batches, total_batches, f"Stage 3.5 QA complete ({len(all_suggestions)} advisory notes).")
+
+    return {
+        "suggestions": all_suggestions,
+        "provider": active_engine,
+        "model": active_model,
+        "batchesProcessed": total_batches,
+        "completedBatches": total_batches,
+        "totalBatches": total_batches,
+        "memoryReleased": memory_released,
+        "pausedRateLimited": False,
+    }

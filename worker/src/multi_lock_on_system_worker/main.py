@@ -17,6 +17,7 @@ from multi_lock_on_system_worker.rate_limit import RateLimitEvent
 from multi_lock_on_system_worker.stage15_stt import Stage15ProviderError, run_stage15_stt
 from multi_lock_on_system_worker.stage2_ocr import Stage2ProviderError, run_stage2_ocr
 from multi_lock_on_system_worker.stage25_enrich import Stage25ProviderError, run_stage25_enrich
+from multi_lock_on_system_worker.stage35_qa import Stage35ProviderError, run_stage35_qa
 
 _CANCEL_EVENT = threading.Event()
 
@@ -432,30 +433,68 @@ def _handle_stage35_qa(
     *,
     out_stream: TextIO | None = None,
 ) -> dict[str, Any]:
-    cues = payload.get("cues") or []
-    emit_event(
-        request_id=request_id,
-        command="stage35_qa",
-        kind="progress",
-        fraction=0.5,
-        current=0,
-        total=len(cues),
-        message=f"Preparing Stage 3.5 Translation QA for {len(cues)} cues…",
-        stream=out_stream,
-    )
+    def _on_progress(fraction: float, current: int, total: int, message: str) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage35_qa",
+            kind="progress",
+            fraction=fraction,
+            current=current,
+            total=total,
+            message=message,
+            stream=out_stream,
+        )
+
+    def _on_memory(report: MemoryReleaseReport) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage35_qa",
+            kind="memory",
+            memory_action=", ".join(report.actions),
+            message=f"Released unified memory after {report.stage_label}",
+            stream=out_stream,
+        )
+
+    def _on_rate_limited(event: RateLimitEvent) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage35_qa",
+            kind="rate_limited",
+            retry_after_seconds=event.retry_after_seconds,
+            completed_batches=event.completed_batches,
+            total_batches=event.total_batches,
+            quota_scope=event.quota_scope,
+            message=event.message,
+            stream=out_stream,
+        )
+
+    try:
+        result = run_stage35_qa(
+            payload,
+            on_progress=_on_progress,
+            on_memory=_on_memory,
+            on_rate_limited=_on_rate_limited,
+        )
+    except Stage35ProviderError as exc:
+        return emit_event(
+            request_id=request_id,
+            command="stage35_qa",
+            kind="error",
+            error_code="stage35_provider_error",
+            message=str(exc),
+            stream=out_stream,
+        )
+
     return emit_event(
         request_id=request_id,
         command="stage35_qa",
         kind="result",
-        message=f"Stage 3.5 QA schema validated ({len(cues)} cues).",
-        generic_result={
-            "command": "stage35_qa",
-            "status": "ok",
-            "itemCount": len(cues),
-            "outputPath": str(payload.get("outputDir", "")),
-            "detail": "Stage 3.5 Translation QA handler ready.",
-            "memoryReleased": False,
-        },
+        message=(
+            f"Paused (Rate Limited): {result.get('completedBatches', 0)}/{result.get('totalBatches', 0)} QA batches checkpointed."
+            if result.get("pausedRateLimited")
+            else f"Stage 3.5 Translation QA complete ({len(result['suggestions'])} advisory suggestions)."
+        ),
+        stage35_result=result,
         stream=out_stream,
     )
 

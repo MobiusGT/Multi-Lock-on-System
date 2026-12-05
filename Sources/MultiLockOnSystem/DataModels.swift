@@ -55,7 +55,27 @@ final class ExtractionJob {
     var frameRate: Double = 23.976
     var activeStageSummary: String = "Ready"
     var staleStagesRaw: String = ""
+    /// Opt-in per job (disabled by default for verbatim rips); runs advisory Stage 3.5 Translation QA.
+    var enableTranslationQA: Bool = false
+    var translationRevisionsJSON: String = ""
     var createdAt: Date = Date.now
+
+    var translationRevisions: [TranslationRevisionEntry] {
+        get {
+            guard !translationRevisionsJSON.isEmpty,
+                  let data = translationRevisionsJSON.data(using: .utf8),
+                  let entries = try? JSONDecoder().decode([TranslationRevisionEntry].self, from: data)
+            else { return [] }
+            return entries
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                translationRevisionsJSON = json
+            }
+        }
+    }
 
     var status: JobStatus {
         get { JobStatus(rawValue: statusRaw) ?? .queued }
@@ -228,6 +248,9 @@ final class SubtitleCue {
     var sttRomanized: String = ""
     var sttEnglish: String = ""
     var qaNote: String = ""
+    var qaFlagReason: String = ""
+    var qaSuggestion: String = ""
+    var qaSuggestionIsAI: Bool = false
     var cropFilename: String = ""
     var effectiveCropRectJSON: String = ""
     var wasAutoExpanded: Bool = false

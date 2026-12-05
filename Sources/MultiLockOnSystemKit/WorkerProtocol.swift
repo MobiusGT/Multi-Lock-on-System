@@ -398,9 +398,19 @@ public struct WorkerStage35QAPayload: Equatable, Codable, Sendable {
     public var model: String
     public var thinkingLevel: String
     public var temperature: Double
+    public var baseURL: String?
+    public var batchSize: Int
     public var glossary: [WorkerGlossaryTerm]
     public var cues: [WorkerQACueInput]
     public var outputDir: String
+    public var checkpointFingerprint: String?
+    public var maxRateLimitWaitSeconds: Int?
+    public var dailyQuotaAction: String?
+    public var fallbackEngine: String?
+    public var fallbackModel: String?
+    public var fallbackBaseURL: String?
+    /// Optional local mock batch responses used strictly in offline automated unit/self tests.
+    public var mockBatchResponses: [String]?
 
     public init(
         jobID: String,
@@ -409,9 +419,18 @@ public struct WorkerStage35QAPayload: Equatable, Codable, Sendable {
         model: String,
         thinkingLevel: String = "medium",
         temperature: Double = 0.1,
+        baseURL: String? = nil,
+        batchSize: Int = 20,
         glossary: [WorkerGlossaryTerm] = [],
         cues: [WorkerQACueInput],
-        outputDir: String
+        outputDir: String,
+        checkpointFingerprint: String? = nil,
+        maxRateLimitWaitSeconds: Int? = nil,
+        dailyQuotaAction: String? = nil,
+        fallbackEngine: String? = nil,
+        fallbackModel: String? = nil,
+        fallbackBaseURL: String? = nil,
+        mockBatchResponses: [String]? = nil
     ) {
         self.jobID = jobID
         self.sourceLanguage = sourceLanguage
@@ -419,9 +438,18 @@ public struct WorkerStage35QAPayload: Equatable, Codable, Sendable {
         self.model = model
         self.thinkingLevel = thinkingLevel
         self.temperature = temperature
+        self.baseURL = baseURL
+        self.batchSize = batchSize
         self.glossary = glossary
         self.cues = cues
         self.outputDir = outputDir
+        self.checkpointFingerprint = checkpointFingerprint
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+        self.dailyQuotaAction = dailyQuotaAction
+        self.fallbackEngine = fallbackEngine
+        self.fallbackModel = fallbackModel
+        self.fallbackBaseURL = fallbackBaseURL
+        self.mockBatchResponses = mockBatchResponses
     }
 }
 
@@ -765,6 +793,66 @@ public struct WorkerStage25EnrichResult: Equatable, Codable, Sendable {
     }
 }
 
+/// Advisory-only Stage 3.5 Translation QA suggestion returned by `stage35_qa`.
+public struct WorkerStage35QASuggestionOutput: Equatable, Codable, Sendable {
+    public var cueID: String
+    public var originalEnglish: String
+    public var alignedSourceSTT: String
+    public var suggestedRevision: String
+    public var rationale: String
+
+    public init(
+        cueID: String,
+        originalEnglish: String,
+        alignedSourceSTT: String,
+        suggestedRevision: String,
+        rationale: String
+    ) {
+        self.cueID = cueID
+        self.originalEnglish = originalEnglish
+        self.alignedSourceSTT = alignedSourceSTT
+        self.suggestedRevision = suggestedRevision
+        self.rationale = rationale
+    }
+}
+
+public struct WorkerStage35QAResult: Equatable, Codable, Sendable {
+    public var suggestions: [WorkerStage35QASuggestionOutput]
+    public var provider: String
+    public var model: String
+    public var batchesProcessed: Int
+    public var completedBatches: Int?
+    public var totalBatches: Int?
+    public var memoryReleased: Bool
+    public var pausedRateLimited: Bool?
+    public var retryAfterSeconds: Double?
+    public var quotaScope: String?
+
+    public init(
+        suggestions: [WorkerStage35QASuggestionOutput],
+        provider: String,
+        model: String,
+        batchesProcessed: Int = 0,
+        completedBatches: Int? = nil,
+        totalBatches: Int? = nil,
+        memoryReleased: Bool = false,
+        pausedRateLimited: Bool? = nil,
+        retryAfterSeconds: Double? = nil,
+        quotaScope: String? = nil
+    ) {
+        self.suggestions = suggestions
+        self.provider = provider
+        self.model = model
+        self.batchesProcessed = batchesProcessed
+        self.completedBatches = completedBatches
+        self.totalBatches = totalBatches
+        self.memoryReleased = memoryReleased
+        self.pausedRateLimited = pausedRateLimited
+        self.retryAfterSeconds = retryAfterSeconds
+        self.quotaScope = quotaScope
+    }
+}
+
 public struct WorkerGenericStageResult: Equatable, Codable, Sendable {
     public var command: String
     public var status: String
@@ -819,6 +907,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var stage15Result: WorkerStage15STTResult?
     public var stage2Result: WorkerStage2OCRResult?
     public var stage25Result: WorkerStage25EnrichResult?
+    public var stage35Result: WorkerStage35QAResult?
     public var genericResult: WorkerGenericStageResult?
 
     public init(
@@ -840,6 +929,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         stage15Result: WorkerStage15STTResult? = nil,
         stage2Result: WorkerStage2OCRResult? = nil,
         stage25Result: WorkerStage25EnrichResult? = nil,
+        stage35Result: WorkerStage35QAResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -860,6 +950,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.stage15Result = stage15Result
         self.stage2Result = stage2Result
         self.stage25Result = stage25Result
+        self.stage35Result = stage35Result
         self.genericResult = genericResult
     }
 }

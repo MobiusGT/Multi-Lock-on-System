@@ -32,6 +32,7 @@ final class AppModel {
     var extractionErrorMessage: String? = nil
     var rateLimitStatusMessage: String? = nil
     var rateLimitPausedJobUID: UUID? = nil
+    var rateLimitPausedStage: PipelineStage? = nil
     var isRateLimitWaiting: Bool = false {
         didSet {
             AppIconController.shared.isExtracting = isExtracting && !isRateLimitWaiting

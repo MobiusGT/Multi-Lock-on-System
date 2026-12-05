@@ -216,7 +216,7 @@ extension AppModel {
         case .stage25Enrichment:
             startStage25Extraction(for: jobUID, forceRerun: true)
         case .stage35TranslationQA:
-            break
+            startStage35Extraction(for: jobUID, forceRerun: true)
         }
     }
 
@@ -416,6 +416,7 @@ extension AppModel {
                 job.activeStageSummary = "Paused (Rate Limited — \(outcome.chunksProcessed)/\(outcome.totalBatches) chunks)"
                 rateLimitStatusMessage = savedMsg
                 rateLimitPausedJobUID = job.uid
+                rateLimitPausedStage = .stage15AudioSTT
             } else {
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage15AudioSTT)
@@ -432,9 +433,22 @@ extension AppModel {
     // MARK: - S-018 Stage 2 Vision OCR Lifecycle (with Rate-Limit Checkpointing & Clipped Re-Crop Safety Net)
 
     func resumeRateLimitedExtraction(for jobUID: UUID) {
+        let stage = rateLimitPausedStage ?? .stage2VisionOCR
         rateLimitStatusMessage = nil
         rateLimitPausedJobUID = nil
-        startStage2Extraction(for: jobUID, forceRerun: false)
+        rateLimitPausedStage = nil
+        switch stage {
+        case .stage15AudioSTT:
+            startStage15Extraction(for: jobUID, forceRerun: false)
+        case .stage2VisionOCR:
+            startStage2Extraction(for: jobUID, forceRerun: false)
+        case .stage25Enrichment:
+            startStage25Extraction(for: jobUID, forceRerun: false)
+        case .stage35TranslationQA:
+            startStage35Extraction(for: jobUID, forceRerun: false)
+        case .stage1CueDetection:
+            startStage1Extraction(for: jobUID, forceRerun: false)
+        }
     }
 
     func startStage2Extraction(
@@ -651,6 +665,7 @@ extension AppModel {
                 job.activeStageSummary = "Paused (Rate Limited — \(outcome.batchesProcessed)/\(outcome.totalBatches) sheets)"
                 rateLimitStatusMessage = savedMsg
                 rateLimitPausedJobUID = job.uid
+                rateLimitPausedStage = .stage2VisionOCR
             } else {
                 if let updatedStage1 = outcome.updatedStage1Cues {
                     syncUpdatedRecrops(updatedStage1, for: job)
@@ -959,6 +974,7 @@ extension AppModel {
                 job.activeStageSummary = "Paused (Rate Limited — \(outcome.batchesProcessed)/\(outcome.totalBatches) batches)"
                 rateLimitStatusMessage = savedMsg
                 rateLimitPausedJobUID = job.uid
+                rateLimitPausedStage = .stage25Enrichment
             } else {
                 applyStage25Enrichment(outcome.segments, to: job)
                 var remainingStale = job.staleStages
@@ -1001,5 +1017,328 @@ extension AppModel {
         }
         job.flaggedCount = cues.filter(\.isFlagged).count
         try? container.mainContext.save()
+    }
+
+    // MARK: - S-022 Optional Stage 3.5 Translation / Idiom QA & Release Notes
+
+    func startStage35Extraction(
+        for jobUID: UUID,
+        forceRerun: Bool = false,
+        launchOverride: WorkerLaunchConfiguration? = nil,
+        mockBatchResponses: [String]? = nil
+    ) {
+        guard !isExtracting else { return }
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+
+        extractionErrorMessage = nil
+        rateLimitStatusMessage = nil
+        if rateLimitPausedJobUID == jobUID {
+            rateLimitPausedJobUID = nil
+        }
+
+        let inputs = stageCacheInputs(for: job)
+        let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
+        let currentStates = stageCacheStates(for: job)
+
+        if !forceRerun,
+           currentStates[.stage35TranslationQA] == .cached,
+           let cachedQA = stageCache.loadStage35QA(jobUID: jobUID)
+        {
+            applyStage35QASuggestions(cachedQA, to: job)
+            job.status = .completed
+            job.activeStageSummary = "Reused Stage 3.5 QA cache (\(cachedQA.count) advisory notes)"
+            try? container.mainContext.save()
+            cacheRevision &+= 1
+            return
+        }
+
+        let jobCues = fetchCues()
+            .filter { $0.jobUID == jobUID && !$0.isNoise }
+            .sorted { $0.index < $1.index }
+        guard !jobCues.isEmpty else {
+            extractionErrorMessage = Stage35RunnerError.missingCues.localizedDescription
+            return
+        }
+
+        if launchOverride == nil {
+            workerSync.syncSourcesOnLaunch()
+        }
+
+        let uvPath = dependencies.probes[.uv]?.executablePath
+        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+            extractionErrorMessage = Stage35RunnerError.workerEnvironmentUnavailable.localizedDescription
+            return
+        }
+
+        let remoteServer = inputs.engines.stage35Engine == .remoteLAN
+            ? engines.remoteServer(id: inputs.engines.stage35RemoteServerID)
+            : nil
+        let resolvedBaseURL: String? = remoteServer.map { RemoteServerDiscovery.inferenceBaseURL(for: $0) }
+
+        if mockBatchResponses == nil {
+            do {
+                let secrets = try Stage35Runner.secretEnvironment(
+                    for: inputs.engines.stage35Engine,
+                    remoteServer: remoteServer,
+                    readSecret: { [weak self] account in
+                        (try? self?.engines.secretStore.read(account: account)) ?? nil
+                    },
+                    readRemoteToken: { [weak self] server in
+                        self?.engines.readRemoteServerToken(for: server)
+                    }
+                )
+                for (k, v) in secrets {
+                    launch.environmentOverrides[k] = v
+                }
+            } catch {
+                extractionErrorMessage = error.localizedDescription
+                return
+            }
+        }
+
+        var fallbackEngine: String? = nil
+        var fallbackModel: String? = nil
+        var fallbackBaseURL: String? = nil
+        if inputs.engines.stage35Engine == .geminiAPI && inputs.engines.geminiDailyQuotaAction == .fallbackLocalOrLAN {
+            if let lan = engines.remoteServersForVisionLLM.first {
+                fallbackEngine = Stage35QAEngine.remoteLAN.rawValue
+                fallbackModel = lan.discoveredModels.first ?? Stage35QAEngine.remoteLAN.recommendedModels.first
+                fallbackBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: lan)
+                if let token = engines.readRemoteServerToken(for: lan), !token.isEmpty {
+                    launch.environmentOverrides["REMOTE_LAN_API_KEY"] = token
+                }
+            } else {
+                fallbackEngine = Stage35QAEngine.localLLM.rawValue
+                fallbackModel = modelCache.recommendedVisionModelID
+            }
+        }
+
+        let qaInputs = jobCues.map { cue in
+            WorkerQACueInput(
+                id: cue.uid.uuidString,
+                index: cue.index,
+                startMs: cue.startMs,
+                endMs: cue.endMs,
+                ocrText: cue.editedText.isEmpty ? (cue.engineBText.isEmpty ? cue.engineAText : cue.engineBText) : cue.editedText,
+                sttOriginal: cue.sttOriginal,
+                sttRomanized: cue.sttRomanized,
+                sttEnglish: cue.sttEnglish
+            )
+        }
+
+        let request = Stage35RunRequest(
+            jobUID: job.uid,
+            cues: qaInputs,
+            preset: inputs.preset,
+            engines: inputs.engines,
+            resolvedBaseURL: resolvedBaseURL,
+            fallbackEngine: fallbackEngine,
+            fallbackModel: fallbackModel,
+            fallbackBaseURL: fallbackBaseURL,
+            launchConfiguration: launch,
+            cacheRootDirectory: presetAssetsRootDirectory,
+            stage35Fingerprint: fingerprints.stage35,
+            mockBatchResponses: mockBatchResponses
+        )
+
+        isExtracting = true
+        activeRunningStage = .stage35TranslationQA
+        extractionProgressFraction = 0
+        extractionProgressText = "Preparing Stage 3.5 Translation QA…"
+        job.status = .extracting
+        job.activeStageSummary = "Running Stage 3.5 Translation QA…"
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+
+        let processBox = workerProcessBox
+        let progressHandler: @Sendable (Stage35ProgressUpdate) -> Void = { [weak self] update in
+            Task { @MainActor in
+                guard let self, self.isExtracting else { return }
+                self.extractionProgressFraction = update.fraction
+                self.extractionProgressText = update.message
+                let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
+                self.isRateLimitWaiting = longWait
+            }
+        }
+
+        extractionTask = Task { [weak self] in
+            do {
+                let detached = Task.detached(priority: .userInitiated) {
+                    try await Stage35Runner.run(
+                        request: request,
+                        processBox: processBox,
+                        onProgress: progressHandler
+                    )
+                }
+                let outcome = try await withTaskCancellationHandler {
+                    try await detached.value
+                } onCancel: {
+                    detached.cancel()
+                    processBox.terminateTreeAndClear()
+                }
+                guard let self else { return }
+                self.finishStage35Extraction(jobUID: jobUID, outcome: outcome, error: nil)
+            } catch is CancellationError {
+                guard let self else { return }
+                self.finishStage35Extraction(
+                    jobUID: jobUID,
+                    outcome: Stage35RunOutcome(
+                        suggestions: [],
+                        batchesProcessed: 0,
+                        totalBatches: 0,
+                        memoryReleased: true,
+                        pausedRateLimited: false,
+                        retryAfterSeconds: nil,
+                        quotaScope: nil,
+                        usedCache: false,
+                        wasCancelled: true
+                    ),
+                    error: nil
+                )
+            } catch {
+                guard let self else { return }
+                self.finishStage35Extraction(jobUID: jobUID, outcome: nil, error: error)
+            }
+        }
+    }
+
+    private func finishStage35Extraction(
+        jobUID: UUID,
+        outcome: Stage35RunOutcome?,
+        error: Error?
+    ) {
+        extractionTask = nil
+        isRateLimitWaiting = false
+        isExtracting = false
+        activeRunningStage = nil
+        extractionProgressText = ""
+        extractionProgressFraction = 0
+
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+            cacheRevision &+= 1
+            return
+        }
+
+        if let error {
+            extractionErrorMessage = error.localizedDescription
+            job.status = .failed
+            job.activeStageSummary = "Stage 3.5 QA failed"
+        } else if let outcome {
+            if outcome.wasCancelled {
+                job.status = .queued
+                job.activeStageSummary = "Stopped"
+            } else if outcome.pausedRateLimited {
+                if !outcome.suggestions.isEmpty {
+                    applyStage35QASuggestions(outcome.suggestions, to: job)
+                }
+                job.status = .pausedRateLimited
+                let savedMsg = "Paused after \(outcome.batchesProcessed) / \(outcome.totalBatches) QA batches (saved on disk). Resume whenever quota resets."
+                job.activeStageSummary = "Paused (Rate Limited — \(outcome.batchesProcessed)/\(outcome.totalBatches) batches)"
+                rateLimitStatusMessage = savedMsg
+                rateLimitPausedJobUID = job.uid
+                rateLimitPausedStage = .stage35TranslationQA
+            } else {
+                applyStage35QASuggestions(outcome.suggestions, to: job)
+                var remainingStale = job.staleStages
+                remainingStale.remove(.stage35TranslationQA)
+                job.staleStages = remainingStale
+                job.status = .completed
+                job.activeStageSummary = "Stage 3.5 QA complete (\(outcome.suggestions.count) advisory notes)"
+            }
+        }
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+        syncMenuState()
+    }
+
+    /// Applies advisory-only Stage 3.5 Translation QA suggestions to cues.
+    /// STRICT INVARIANT: NEVER mutates `cue.editedText` — only writes advisory QA fields marked as AI-generated.
+    func applyStage35QASuggestions(_ suggestions: [CachedStage35QASuggestion], to job: ExtractionJob) {
+        let cues = fetchCues().filter { $0.jobUID == job.uid }
+        let byCueID = Dictionary(uniqueKeysWithValues: suggestions.map { ($0.cueID, $0) })
+
+        for cue in cues {
+            if let suggestion = byCueID[cue.uid.uuidString] {
+                cue.qaFlagReason = suggestion.rationale
+                cue.qaSuggestion = suggestion.suggestedRevision
+                cue.qaSuggestionIsAI = suggestion.isAIGenerated
+                cue.qaNote = "AI QA Suggestion: \(suggestion.suggestedRevision) — \(suggestion.rationale)"
+                var reasons = cue.flagReasons.filter { $0 != "Translation QA" }
+                reasons.append("Translation QA")
+                cue.flagReasonsRaw = reasons.joined(separator: "|")
+                cue.isVerified = false
+            } else {
+                cue.qaFlagReason = ""
+                cue.qaSuggestion = ""
+                cue.qaSuggestionIsAI = false
+                cue.qaNote = ""
+                let reasons = cue.flagReasons.filter { $0 != "Translation QA" }
+                cue.flagReasonsRaw = reasons.joined(separator: "|")
+            }
+        }
+        job.flaggedCount = cues.filter(\.isFlagged).count
+        try? container.mainContext.save()
+    }
+
+    /// Explicitly accepts a user-approved translation edit (either the AI QA suggestion or a manual revision),
+    /// updates `cue.editedText`, and logs `(timestamp, original, revised, audioContext, rationale)` for
+    /// `<filename>_release_notes.md`.
+    @discardableResult
+    func acceptQASuggestion(
+        for cueUID: UUID,
+        in jobUID: UUID,
+        revisedTextOverride: String? = nil,
+        rationaleOverride: String? = nil
+    ) -> TranslationRevisionEntry? {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }),
+              let cue = fetchCues().first(where: { $0.uid == cueUID && $0.jobUID == jobUID })
+        else { return nil }
+
+        let originalText = cue.editedText
+        let revisedText = (revisedTextOverride ?? cue.qaSuggestion).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !revisedText.isEmpty, revisedText != originalText else { return nil }
+
+        let rationale = (rationaleOverride ?? (cue.qaFlagReason.isEmpty ? "User-approved translation revision" : cue.qaFlagReason))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let audioContext = [cue.sttOriginal, cue.sttEnglish]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " / ")
+
+        let entry = TranslationRevisionEntry(
+            cueID: cue.uid,
+            timestampMs: cue.startMs,
+            originalText: originalText,
+            revisedText: revisedText,
+            audioContext: audioContext,
+            rationale: rationale
+        )
+
+        cue.editedText = revisedText
+        cue.qaFlagReason = ""
+        cue.qaSuggestion = ""
+        cue.qaSuggestionIsAI = false
+        cue.qaNote = ""
+        cue.flagReasonsRaw = cue.flagReasons.filter { $0 != "Translation QA" }.joined(separator: "|")
+
+        var revisions = job.translationRevisions
+        revisions.append(entry)
+        job.translationRevisions = revisions
+        job.flaggedCount = fetchCues().filter { $0.jobUID == jobUID && $0.isFlagged }.count
+
+        try? stageCache.saveTranslationRevisions(revisions, jobUID: jobUID)
+        try? container.mainContext.save()
+        return entry
+    }
+
+    func renderReleaseNotesMarkdown(for jobUID: UUID) -> String {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return "" }
+        let preset = resolvedPreset(for: job)
+        return ReleaseNotesBuilder.renderMarkdown(
+            jobTitle: job.title,
+            presetName: preset?.name ?? job.presetName,
+            sourceLanguage: preset?.sourceLanguage ?? "jpn",
+            revisions: job.translationRevisions
+        )
     }
 }

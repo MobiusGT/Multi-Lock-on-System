@@ -611,6 +611,50 @@ public struct StageCacheManager: Sendable {
         return try? makeDecoder().decode([CachedEnrichedSTTSegment].self, from: data)
     }
 
+    public func saveStage35QA(
+        _ suggestions: [CachedStage35QASuggestion],
+        fingerprint: String,
+        jobUID: UUID
+    ) throws {
+        try saveJSONArtifact(
+            suggestions,
+            for: .stage35TranslationQA,
+            itemCount: suggestions.count,
+            fingerprint: fingerprint,
+            jobUID: jobUID
+        )
+    }
+
+    public func loadStage35QA(jobUID: UUID) -> [CachedStage35QASuggestion]? {
+        let url = stage35QAURL(for: jobUID)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? makeDecoder().decode([CachedStage35QASuggestion].self, from: data)
+    }
+
+    public func translationRevisionsURL(for jobUID: UUID) -> URL {
+        jobDirectory(for: jobUID)
+            .appending(path: "stage35", directoryHint: .isDirectory)
+            .appending(path: "revisions.json", directoryHint: .notDirectory)
+    }
+
+    public func saveTranslationRevisions(
+        _ revisions: [TranslationRevisionEntry],
+        jobUID: UUID
+    ) throws {
+        let url = translationRevisionsURL(for: jobUID)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try makeEncoder().encode(revisions)
+        try data.write(to: url, options: .atomic)
+    }
+
+    public func loadTranslationRevisions(jobUID: UUID) -> [TranslationRevisionEntry] {
+        let url = translationRevisionsURL(for: jobUID)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? makeDecoder().decode([TranslationRevisionEntry].self, from: data)
+        else { return [] }
+        return decoded
+    }
+
     /// Writes a generic JSON artifact for Stage 2, Stage 2.5, or Stage 3.5 and records its fingerprint.
     public func saveJSONArtifact<T: Encodable>(
         _ value: T,
