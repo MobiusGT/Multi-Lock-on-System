@@ -524,7 +524,64 @@ enum SelfTest {
                 check("Created S-012 test preset", false)
             }
 
-            // 17. Settings tab switch
+            // 17. S-013: Resumable per-stage cache manifest, selective invalidation & reload
+            model.addPreset(name: "S-013 Cache Test")
+            if let cachePreset = model.fetchPresets().first(where: { $0.name == "S-013 Cache Test" }) {
+                let cacheJob = ExtractionJob(
+                    title: "S013_Cache.mkv",
+                    sourcePath: "/tmp/S013_Cache.mkv",
+                    status: .completed,
+                    presetUID: cachePreset.uid,
+                    presetName: cachePreset.name
+                )
+                model.container.mainContext.insert(cacheJob)
+                try? model.container.mainContext.save()
+
+                let inputs = model.stageCacheInputs(for: cacheJob)
+                let fp = StageCacheManager.computeFingerprints(inputs: inputs)
+                try? model.stageCache.saveStage1Cues(
+                    [CachedStage1Cue(index: 1, startMs: 1000, endMs: 2500, rawText: "Lock-on active.")],
+                    fingerprint: fp.stage1,
+                    jobUID: cacheJob.uid
+                )
+                try? model.stageCache.saveStage15STT(
+                    [CachedSTTSegment(startMs: 900, endMs: 2600, language: "jpn", text: "ロックオン起動。")],
+                    fingerprint: fp.stage15,
+                    jobUID: cacheJob.uid
+                )
+                try? model.stageCache.saveJSONArtifact(["ok"], for: .stage2VisionOCR, itemCount: 1, fingerprint: fp.stage2, jobUID: cacheJob.uid)
+                model.cacheRevision &+= 1
+
+                let cachedStates = model.stageCacheStates(for: cacheJob)
+                check(
+                    "Stage cache evaluates Stage 1, 1.5, and 2 as Cached after saving artifacts",
+                    cachedStates[.stage1CueDetection] == .cached
+                        && cachedStates[.stage15AudioSTT] == .cached
+                        && cachedStates[.stage2VisionOCR] == .cached
+                )
+
+                // Re-run from Stage 2 invalidates Stage 2 while keeping Stage 1 and 1.5 cached
+                model.invalidateStageCache(from: .stage2VisionOCR, for: cacheJob.uid)
+                let postStates = model.stageCacheStates(for: cacheJob)
+                check(
+                    "Re-run from Stage 2 preserves Stage 1 and 1.5 Cached while resetting Stage 2",
+                    postStates[.stage1CueDetection] == .cached
+                        && postStates[.stage15AudioSTT] == .cached
+                        && postStates[.stage2VisionOCR] == .pending
+                )
+                check(
+                    "Cached stage1/cues.json and stage15/stt.json reload cleanly from disk",
+                    model.stageCache.loadStage1Cues(jobUID: cacheJob.uid)?.count == 1
+                        && model.stageCache.loadStage15STT(jobUID: cacheJob.uid)?.count == 1
+                )
+
+                model.deleteJob(uid: cacheJob.uid)
+                model.deletePreset(uid: cachePreset.uid)
+            } else {
+                check("Created S-013 test preset", false)
+            }
+
+            // 18. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)

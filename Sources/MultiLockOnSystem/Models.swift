@@ -26,11 +26,17 @@ final class AppModel {
     var isProbingVideo: Bool = false
     var probeErrorMessage: String? = nil
     var addVideoTriggerCount: Int = 0
+    var activeRunningStage: PipelineStage? = nil
+    var cacheRevision: Int = 0
     var isExtracting: Bool = false {
         didSet {
             AppIconController.shared.isExtracting = isExtracting
             syncMenuState()
         }
+    }
+
+    var stageCache: StageCacheManager {
+        StageCacheManager(rootDirectory: presetAssetsRootDirectory)
     }
     var textScale: Double = 1.0 { didSet { syncMenuState() } }
 

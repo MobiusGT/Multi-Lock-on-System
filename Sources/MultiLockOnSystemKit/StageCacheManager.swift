@@ -1,0 +1,565 @@
+import CryptoKit
+import Foundation
+
+/// Live cache readiness state for one pipeline stage of an extraction job.
+public enum StageCacheState: String, CaseIterable, Codable, Sendable {
+    case cached
+    case stale
+    case running
+    case pending
+    case disabled
+
+    public var title: String {
+        switch self {
+        case .cached: "Cached"
+        case .stale: "Stale"
+        case .running: "Running"
+        case .pending: "Pending"
+        case .disabled: "Disabled"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .cached: "checkmark.circle.fill"
+        case .stale: "exclamationmark.triangle.fill"
+        case .running: "arrow.trianglehead.2.clockwise"
+        case .pending: "clock"
+        case .disabled: "minus.circle"
+        }
+    }
+}
+
+/// Persisted Stage 1 cue record written to `jobs/<jobID>/stage1/cues.json`.
+public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
+    public var id: UUID
+    public var index: Int
+    public var startMs: Int
+    public var endMs: Int
+    public var zone: ZoneKind
+    public var rawText: String
+    public var cropFilename: String?
+    public var effectiveCropRect: NormalizedRect?
+    public var wasAutoExpanded: Bool
+    public var clippedEdges: [String]
+    public var isTextClipped: Bool
+    public var confidence: Double
+
+    public init(
+        id: UUID = UUID(),
+        index: Int,
+        startMs: Int,
+        endMs: Int,
+        zone: ZoneKind = .bottom,
+        rawText: String,
+        cropFilename: String? = nil,
+        effectiveCropRect: NormalizedRect? = nil,
+        wasAutoExpanded: Bool = false,
+        clippedEdges: [String] = [],
+        isTextClipped: Bool = false,
+        confidence: Double = 1.0
+    ) {
+        self.id = id
+        self.index = index
+        self.startMs = startMs
+        self.endMs = endMs
+        self.zone = zone
+        self.rawText = rawText
+        self.cropFilename = cropFilename
+        self.effectiveCropRect = effectiveCropRect
+        self.wasAutoExpanded = wasAutoExpanded
+        self.clippedEdges = clippedEdges
+        self.isTextClipped = isTextClipped
+        self.confidence = confidence
+    }
+}
+
+/// Persisted Stage 1.5 audio STT segment written to `jobs/<jobID>/stage15/stt.json`.
+public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
+    public var id: UUID
+    public var startMs: Int
+    public var endMs: Int
+    public var language: String
+    public var text: String
+
+    public init(
+        id: UUID = UUID(),
+        startMs: Int,
+        endMs: Int,
+        language: String,
+        text: String
+    ) {
+        self.id = id
+        self.startMs = startMs
+        self.endMs = endMs
+        self.language = language
+        self.text = text
+    }
+}
+
+/// All deterministic inputs that govern per-stage cache fingerprints for one job.
+public struct StageCacheInputs: Equatable, Sendable {
+    public var sourcePath: String
+    public var videoWidth: Int
+    public var videoHeight: Int
+    public var durationSeconds: Double
+    public var selectedAudioTrackIndex: Int
+    public var preset: ShowPresetSnapshot
+    public var engines: EngineConfiguration
+
+    public init(
+        sourcePath: String,
+        videoWidth: Int,
+        videoHeight: Int,
+        durationSeconds: Double,
+        selectedAudioTrackIndex: Int,
+        preset: ShowPresetSnapshot,
+        engines: EngineConfiguration
+    ) {
+        self.sourcePath = sourcePath
+        self.videoWidth = videoWidth
+        self.videoHeight = videoHeight
+        self.durationSeconds = durationSeconds
+        self.selectedAudioTrackIndex = selectedAudioTrackIndex
+        self.preset = preset
+        self.engines = engines
+    }
+}
+
+/// Complete per-stage SHA-256 dependency fingerprint set for a job.
+public struct StageFingerprintSet: Equatable, Codable, Sendable {
+    public var stage1: String
+    public var stage15: String
+    public var stage2: String
+    public var stage25: String
+    public var stage35: String
+
+    public subscript(_ stage: PipelineStage) -> String {
+        switch stage {
+        case .stage1CueDetection: stage1
+        case .stage15AudioSTT: stage15
+        case .stage2VisionOCR: stage2
+        case .stage25Enrichment: stage25
+        case .stage35TranslationQA: stage35
+        }
+    }
+}
+
+/// Metadata stored per stage inside `jobs/<jobID>/manifest.json`.
+public struct StageCacheRecord: Equatable, Codable, Sendable {
+    public var stage: PipelineStage
+    public var fingerprint: String
+    public var completedAt: Date
+    public var itemCount: Int
+    public var relativeArtifactPath: String
+
+    public init(
+        stage: PipelineStage,
+        fingerprint: String,
+        completedAt: Date = Date.now,
+        itemCount: Int,
+        relativeArtifactPath: String
+    ) {
+        self.stage = stage
+        self.fingerprint = fingerprint
+        self.completedAt = completedAt
+        self.itemCount = itemCount
+        self.relativeArtifactPath = relativeArtifactPath
+    }
+}
+
+/// On-disk manifest tracking cached outputs for a single extraction job.
+public struct StageCacheManifest: Equatable, Codable, Sendable {
+    public var jobUID: UUID
+    public var records: [String: StageCacheRecord]
+
+    public init(jobUID: UUID, records: [String: StageCacheRecord] = [:]) {
+        self.jobUID = jobUID
+        self.records = records
+    }
+
+    public func record(for stage: PipelineStage) -> StageCacheRecord? {
+        records[stage.rawValue]
+    }
+
+    public mutating func setRecord(_ record: StageCacheRecord) {
+        records[record.stage.rawValue] = record
+    }
+
+    public mutating func removeRecord(for stage: PipelineStage) {
+        records.removeValue(forKey: stage.rawValue)
+    }
+}
+
+/// Manages resumable per-stage artifacts and SHA-256 dependency fingerprints under
+/// `<rootDirectory>/jobs/<jobID>/`.
+public struct StageCacheManager: Sendable {
+    public let rootDirectory: URL
+
+    public init(rootDirectory: URL) {
+        self.rootDirectory = rootDirectory
+    }
+
+    // MARK: - Deterministic Paths
+
+    public func jobDirectory(for jobUID: UUID) -> URL {
+        rootDirectory
+            .appending(path: "jobs", directoryHint: .isDirectory)
+            .appending(path: jobUID.uuidString, directoryHint: .isDirectory)
+    }
+
+    public func manifestURL(for jobUID: UUID) -> URL {
+        jobDirectory(for: jobUID).appending(path: "manifest.json", directoryHint: .notDirectory)
+    }
+
+    public func stage1CuesURL(for jobUID: UUID) -> URL {
+        jobDirectory(for: jobUID)
+            .appending(path: "stage1", directoryHint: .isDirectory)
+            .appending(path: "cues.json", directoryHint: .notDirectory)
+    }
+
+    public func stage1CropsDirectory(for jobUID: UUID) -> URL {
+        jobDirectory(for: jobUID)
+            .appending(path: "stage1", directoryHint: .isDirectory)
+            .appending(path: "crops", directoryHint: .isDirectory)
+    }
+
+    public func stage15STTURL(for jobUID: UUID) -> URL {
+        jobDirectory(for: jobUID)
+            .appending(path: "stage15", directoryHint: .isDirectory)
+            .appending(path: "stt.json", directoryHint: .notDirectory)
+    }
+
+    public func stage15AudioURL(for jobUID: UUID) -> URL {
+        jobDirectory(for: jobUID)
+            .appending(path: "stage15", directoryHint: .isDirectory)
+            .appending(path: "audio.wav", directoryHint: .notDirectory)
+    }
+
+    public func stage2OCRURL(for jobUID: UUID) -> URL {
+        jobDirectory(for: jobUID)
+            .appending(path: "stage2", directoryHint: .isDirectory)
+            .appending(path: "ocr.json", directoryHint: .notDirectory)
+    }
+
+    public func stage25EnrichURL(for jobUID: UUID) -> URL {
+        jobDirectory(for: jobUID)
+            .appending(path: "stage25", directoryHint: .isDirectory)
+            .appending(path: "enrich.json", directoryHint: .notDirectory)
+    }
+
+    public func stage35QAURL(for jobUID: UUID) -> URL {
+        jobDirectory(for: jobUID)
+            .appending(path: "stage35", directoryHint: .isDirectory)
+            .appending(path: "qa.json", directoryHint: .notDirectory)
+    }
+
+    public static func relativeArtifactPath(for stage: PipelineStage) -> String {
+        switch stage {
+        case .stage1CueDetection: "stage1/cues.json"
+        case .stage15AudioSTT: "stage15/stt.json"
+        case .stage2VisionOCR: "stage2/ocr.json"
+        case .stage25Enrichment: "stage25/enrich.json"
+        case .stage35TranslationQA: "stage35/qa.json"
+        }
+    }
+
+    // MARK: - Dependency Fingerprint Graph
+
+    /// Computes per-stage SHA-256 fingerprints reflecting exact upstream dependencies:
+    /// - Stage 1 depends only on video media, Crop Zones/Exclusion Masks, and Stage 1 settings.
+    /// - Stage 1.5 depends only on video audio track, source language, and Stage 1.5 STT engine/model.
+    /// - Stage 2 depends on Stage 1, optional Stage 1.5, Target Style Samples, Show Glossary, and Stage 2 engine/model/thinking.
+    /// - Stage 2.5 depends on Stage 1.5, Show Glossary, and Romanizer/Translator settings.
+    /// - Stage 3.5 depends on Stage 2, Stage 2.5, Show Glossary, and QA engine/model/thinking.
+    public static func computeFingerprints(inputs: StageCacheInputs) -> StageFingerprintSet {
+        let locale = Locale(identifier: "en_US_POSIX")
+        let zonesHash = ShowPresetFingerprint.zonesHash(
+            bottomZone: inputs.preset.bottomZone,
+            hasTopZone: inputs.preset.hasTopZone,
+            topZone: inputs.preset.topZone,
+            exclusionMasks: inputs.preset.exclusionMasks
+        )
+        let glossaryHash = ShowPresetFingerprint.glossaryHash(entries: inputs.preset.glossaryEntries)
+        let canonicalLang = ISO639Language.canonical(inputs.preset.sourceLanguage) ?? inputs.preset.sourceLanguage.lowercased()
+        let sortedSamples = inputs.preset.styleSampleFilenames
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .sorted()
+            .joined(separator: ",")
+
+        let e = inputs.engines
+
+        let fp1 = sha256Hex([
+            "v1",
+            "src=\(inputs.sourcePath)",
+            "dim=\(inputs.videoWidth)x\(inputs.videoHeight)",
+            "dur=\(String(format: "%.3f", locale: locale, inputs.durationSeconds))",
+            "zones=\(zonesHash)",
+            "eng=\(e.stage1Engine.rawValue)",
+            "fps=\(String(format: "%.2f", locale: locale, e.stage1ScanFPS))",
+            "sim=\(String(format: "%.3f", locale: locale, e.stage1SimilarityThreshold))",
+        ].joined(separator: "\n"))
+
+        let fp15 = sha256Hex([
+            "v1",
+            "src=\(inputs.sourcePath)",
+            "track=\(inputs.selectedAudioTrackIndex)",
+            "lang=\(canonicalLang)",
+            "eng=\(e.stage15Engine.rawValue)",
+            "model=\(e.stage15Model)",
+            "gap=\(e.stage15MissingLineThresholdMs)",
+        ].joined(separator: "\n"))
+
+        let fp2 = sha256Hex([
+            "v1",
+            "s1=\(fp1)",
+            "s15=\(e.stage15Engine == .disabled ? "disabled" : fp15)",
+            "samples=\(sortedSamples)",
+            "glossary=\(glossaryHash)",
+            "eng=\(e.stage2Engine.rawValue)",
+            "model=\(e.stage2Model)",
+            "res=\(e.stage2MediaResolution.rawValue)",
+            "think=\(e.stage2GeminiThinkingLevel.rawValue)",
+            "batch=\(e.stage2BatchSize)",
+            "temp=\(String(format: "%.2f", locale: locale, e.stage2Temperature))",
+        ].joined(separator: "\n"))
+
+        let fp25 = sha256Hex([
+            "v1",
+            "s15=\(fp15)",
+            "glossary=\(glossaryHash)",
+            "rom=\(e.romanizerEngine.rawValue)",
+            "trans=\(e.translatorEngine.rawValue)",
+            "model=\(e.translatorModel)",
+            "batch=\(e.stage25BatchSize)",
+            "temp=\(String(format: "%.2f", locale: locale, e.stage25Temperature))",
+        ].joined(separator: "\n"))
+
+        let fp35 = sha256Hex([
+            "v1",
+            "s2=\(fp2)",
+            "s25=\(fp25)",
+            "glossary=\(glossaryHash)",
+            "eng=\(e.stage35Engine.rawValue)",
+            "model=\(e.stage35Model)",
+            "think=\(e.stage35GeminiThinkingLevel.rawValue)",
+            "temp=\(String(format: "%.2f", locale: locale, e.stage35Temperature))",
+        ].joined(separator: "\n"))
+
+        return StageFingerprintSet(
+            stage1: fp1,
+            stage15: fp15,
+            stage2: fp2,
+            stage25: fp25,
+            stage35: fp35
+        )
+    }
+
+    /// Returns all stages invalidated when re-running starting at `startStage`.
+    public static func dependentStages(startingAt startStage: PipelineStage) -> [PipelineStage] {
+        switch startStage {
+        case .stage1CueDetection:
+            return [.stage1CueDetection, .stage2VisionOCR, .stage35TranslationQA]
+        case .stage15AudioSTT:
+            return [.stage15AudioSTT, .stage2VisionOCR, .stage25Enrichment, .stage35TranslationQA]
+        case .stage2VisionOCR:
+            return [.stage2VisionOCR, .stage35TranslationQA]
+        case .stage25Enrichment:
+            return [.stage25Enrichment, .stage35TranslationQA]
+        case .stage35TranslationQA:
+            return [.stage35TranslationQA]
+        }
+    }
+
+    // MARK: - Evaluation
+
+    public func evaluateStates(
+        jobUID: UUID,
+        inputs: StageCacheInputs,
+        runningStage: PipelineStage? = nil,
+        explicitlyStale: Set<PipelineStage> = []
+    ) -> [PipelineStage: StageCacheState] {
+        let fingerprints = Self.computeFingerprints(inputs: inputs)
+        let manifest = loadManifest(for: jobUID)
+        let jobDir = jobDirectory(for: jobUID)
+
+        var result: [PipelineStage: StageCacheState] = [:]
+        for stage in PipelineStage.allCases {
+            if runningStage == stage {
+                result[stage] = .running
+                continue
+            }
+            if isStageDisabled(stage, engines: inputs.engines) {
+                result[stage] = .disabled
+                continue
+            }
+            guard let record = manifest.record(for: stage) else {
+                result[stage] = .pending
+                continue
+            }
+            let artifactURL = jobDir.appending(path: record.relativeArtifactPath, directoryHint: .notDirectory)
+            guard FileManager.default.fileExists(atPath: artifactURL.path) else {
+                result[stage] = .pending
+                continue
+            }
+            if record.fingerprint == fingerprints[stage] && !explicitlyStale.contains(stage) {
+                result[stage] = .cached
+            } else {
+                result[stage] = .stale
+            }
+        }
+        return result
+    }
+
+    private func isStageDisabled(_ stage: PipelineStage, engines: EngineConfiguration) -> Bool {
+        switch stage {
+        case .stage1CueDetection:
+            false
+        case .stage15AudioSTT:
+            engines.stage15Engine == .disabled
+        case .stage2VisionOCR:
+            false
+        case .stage25Enrichment:
+            engines.romanizerEngine == .disabled && engines.translatorEngine == .disabled
+        case .stage35TranslationQA:
+            engines.stage35Engine == .disabled
+        }
+    }
+
+    // MARK: - Manifest & Stage Artifacts Persistence
+
+    public func loadManifest(for jobUID: UUID) -> StageCacheManifest {
+        let url = manifestURL(for: jobUID)
+        guard let data = try? Data(contentsOf: url),
+              let manifest = try? makeDecoder().decode(StageCacheManifest.self, from: data)
+        else {
+            return StageCacheManifest(jobUID: jobUID)
+        }
+        return manifest
+    }
+
+    public func saveManifest(_ manifest: StageCacheManifest) throws {
+        let url = manifestURL(for: manifest.jobUID)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try makeEncoder().encode(manifest)
+        try data.write(to: url, options: .atomic)
+    }
+
+    public func saveStage1Cues(
+        _ cues: [CachedStage1Cue],
+        fingerprint: String,
+        jobUID: UUID
+    ) throws {
+        let url = stage1CuesURL(for: jobUID)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try makeEncoder().encode(cues)
+        try data.write(to: url, options: .atomic)
+
+        var manifest = loadManifest(for: jobUID)
+        manifest.setRecord(
+            StageCacheRecord(
+                stage: .stage1CueDetection,
+                fingerprint: fingerprint,
+                itemCount: cues.count,
+                relativeArtifactPath: Self.relativeArtifactPath(for: .stage1CueDetection)
+            )
+        )
+        try saveManifest(manifest)
+    }
+
+    public func loadStage1Cues(jobUID: UUID) -> [CachedStage1Cue]? {
+        let url = stage1CuesURL(for: jobUID)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? makeDecoder().decode([CachedStage1Cue].self, from: data)
+    }
+
+    public func saveStage15STT(
+        _ segments: [CachedSTTSegment],
+        fingerprint: String,
+        jobUID: UUID
+    ) throws {
+        let url = stage15STTURL(for: jobUID)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try makeEncoder().encode(segments)
+        try data.write(to: url, options: .atomic)
+
+        var manifest = loadManifest(for: jobUID)
+        manifest.setRecord(
+            StageCacheRecord(
+                stage: .stage15AudioSTT,
+                fingerprint: fingerprint,
+                itemCount: segments.count,
+                relativeArtifactPath: Self.relativeArtifactPath(for: .stage15AudioSTT)
+            )
+        )
+        try saveManifest(manifest)
+    }
+
+    public func loadStage15STT(jobUID: UUID) -> [CachedSTTSegment]? {
+        let url = stage15STTURL(for: jobUID)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? makeDecoder().decode([CachedSTTSegment].self, from: data)
+    }
+
+    /// Writes a generic JSON artifact for Stage 2, Stage 2.5, or Stage 3.5 and records its fingerprint.
+    public func saveJSONArtifact<T: Encodable>(
+        _ value: T,
+        for stage: PipelineStage,
+        itemCount: Int,
+        fingerprint: String,
+        jobUID: UUID
+    ) throws {
+        let relPath = Self.relativeArtifactPath(for: stage)
+        let url = jobDirectory(for: jobUID).appending(path: relPath, directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try makeEncoder().encode(value)
+        try data.write(to: url, options: .atomic)
+
+        var manifest = loadManifest(for: jobUID)
+        manifest.setRecord(
+            StageCacheRecord(
+                stage: stage,
+                fingerprint: fingerprint,
+                itemCount: itemCount,
+                relativeArtifactPath: relPath
+            )
+        )
+        try saveManifest(manifest)
+    }
+
+    /// Invalidates `startStage` and all downstream dependent stages in the job's manifest so the
+    /// next extraction run recomputes them cleanly while preserving independent upstream stages.
+    @discardableResult
+    public func invalidateFrom(_ startStage: PipelineStage, jobUID: UUID) throws -> [PipelineStage] {
+        let affected = Self.dependentStages(startingAt: startStage)
+        var manifest = loadManifest(for: jobUID)
+        for stage in affected {
+            manifest.removeRecord(for: stage)
+        }
+        try saveManifest(manifest)
+        return affected
+    }
+
+    public func clearJobCache(jobUID: UUID) {
+        try? FileManager.default.removeItem(at: jobDirectory(for: jobUID))
+    }
+
+    private func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    private func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
+    private static func sha256Hex(_ text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}

@@ -221,7 +221,14 @@ Acceptance:
 - [unit] `StageCacheManager` computes per-stage SHA-256 fingerprints and proves that changing Stage 2 VLM or Show Glossary invalidates Stage 2/2.5/3.5 while keeping Stage 1 and Stage 1.5 valid.
 - [unit] Reopening a job reloads cached `stage1/cues.json` and `stage15/stt.json` without re-running `ffmpeg`.
 - [snap] Job inspector shows per-stage cache badges (`Cached`, `Stale`, `Running`, `Pending`) and a `Re-run from Stage…` menu.
-Status: todo
+UX:
+- Name: Per-Stage Cache & `Re-run from Stage…` menu (in the trailing Job Inspector and job metadata summary).
+- Flow: Each job writes resumable stage outputs (`stage1/cues.json`, `stage15/stt.json`, `stage2/ocr.json`, `stage25/enrich.json`, `stage35/qa.json`) and a SHA-256 `manifest.json` under `jobs/<jobID>/`. Changing Stage 2 VLM or Show Glossary immediately flips downstream Stage 2/2.5/3.5 badges to `Stale` while keeping Stage 1 and 1.5 `Cached`; choosing an item in `Re-run from Stage…` clears that stage and its dependents and queues an immediate re-run.
+- Where: Native trailing Job Inspector (`InspectorPanel`, toggleable via `⌃⌘I` or toolbar) with inline `StatusBadge` pills and a native `Menu("Re-run from Stage…")` (no modal dialog).
+- States: `Cached` (green check), `Stale` (amber warning), `Running` (blue active), `Pending` (neutral clock), `Disabled` (neutral minus).
+- Words: "Stage Cache", "Cached", "Stale", "Running", "Pending", "Disabled", "Re-run from Stage…", "Clear Job Cache", plus `InfoPopoverButton` explaining dependency-based cache reuse.
+- Access: Every stage badge pairs color with SF Symbol and text label; `Re-run from Stage…` menu has full keyboard navigation and `.help(...)` tooltip.
+Status: done
 
 ### S-014 Run pluggable Stage 1 cue detection with Apple Vision default
 As the user, I run Stage 1 to pipe masked (`drawbox`), cropped frames at configurable FPS (default `4 fps`) into Apple Vision (`VNRecognizeTextRequest`, `.accurate`)—or alternatively PaddleOCR/RapidOCR or Frame-Delta—and cluster consecutive frames into subtitle cues.

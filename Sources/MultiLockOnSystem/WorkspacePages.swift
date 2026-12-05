@@ -330,10 +330,19 @@ struct STTComparePage: View {
 
 struct InspectorPanel: View {
     @Environment(AppModel.self) private var model
-    @Query private var jobs: [ExtractionJob]
+    @Query(sort: \ExtractionJob.createdAt, order: .reverse) private var jobs: [ExtractionJob]
     @Query private var cues: [SubtitleCue]
 
+    private var selectedJob: ExtractionJob? {
+        if let uid = model.selectedJobUID, let match = jobs.first(where: { $0.uid == uid }) {
+            return match
+        }
+        return jobs.first
+    }
+
     var body: some View {
+        let _ = model.cacheRevision
+
         Form {
             Section("Workspace") {
                 LabeledContent("Active Page", value: (model.sidebar ?? .captureQueue).title)
@@ -341,18 +350,91 @@ struct InspectorPanel: View {
                 LabeledContent("Loaded Cues", value: "\(cues.count)")
             }
 
-            if let uid = model.selectedJobUID, let job = jobs.first(where: { $0.uid == uid }) {
+            if let job = selectedJob {
+                let states = model.stageCacheStates(for: job)
+                let manifest = model.stageCacheManifest(for: job)
+
                 Section("Selected Job") {
                     LabeledContent("Title", value: job.title)
                     LabeledContent("Status", value: job.status.title)
                     LabeledContent("Audio Track", value: job.selectedAudioTrackLabel)
                     LabeledContent("Show Preset", value: job.presetName)
-                    if let stale = job.staleStagesSummary {
-                        LabeledContent("Stage Cache", value: stale)
+                }
+
+                Section {
+                    ForEach(PipelineStage.allCases) { stage in
+                        let state = states[stage] ?? .pending
+                        let record = manifest.record(for: stage)
+                        HStack(spacing: Space.sm) {
+                            VStack(alignment: .leading, spacing: 2) { // grid: ok tight label/subtitle stack
+                                Text(shortStageTitle(stage))
+                                    .font(.callout)
+                                    .lineLimit(1)
+                                if let record {
+                                    Text("\(record.itemCount) items cached")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                }
+                            }
+                            Spacer(minLength: Space.xs)
+                            StatusBadge(
+                                title: state.title,
+                                symbol: state.symbol,
+                                tone: badgeTone(for: state)
+                            )
+                            .fixedSize()
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(stage.title): \(state.title)")
+                    }
+
+                    Menu {
+                        ForEach(PipelineStage.allCases) { stage in
+                            Button("Re-run from \(shortStageTitle(stage))") {
+                                model.invalidateStageCache(from: stage, for: job.uid)
+                            }
+                        }
+                        Divider()
+                        Button("Clear All Job Cache", role: .destructive) {
+                            model.clearAllStageCache(for: job.uid)
+                        }
+                    } label: {
+                        Label("Re-run from Stage…", systemImage: "arrow.trianglehead.2.counterclockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .menuStyle(.borderedButton)
+                    .help("Invalidate a stage and its downstream dependents while reusing valid upstream caches")
+                } header: {
+                    HStack(spacing: Space.xs) {
+                        Text("Stage Cache")
+                        InfoPopoverButton(
+                            title: "Resumable Per-Stage Cache",
+                            message: "Each job saves stage artifacts under jobs/<jobID>/ with SHA-256 dependency fingerprints. Changing your Stage 2 VLM or Show Glossary marks Stage 2, 2.5, and 3.5 stale while keeping Stage 1 cues and Stage 1.5 audio STT cached so you never wait for redundant ffmpeg work."
+                        )
                     }
                 }
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func shortStageTitle(_ stage: PipelineStage) -> String {
+        switch stage {
+        case .stage1CueDetection: "Stage 1 · Cue Detection"
+        case .stage15AudioSTT: "Stage 1.5 · Audio STT"
+        case .stage2VisionOCR: "Stage 2 · Vision OCR"
+        case .stage25Enrichment: "Stage 2.5 · Enrichment"
+        case .stage35TranslationQA: "Stage 3.5 · QA"
+        }
+    }
+
+    private func badgeTone(for state: StageCacheState) -> StatusTone {
+        switch state {
+        case .cached: .ready
+        case .stale: .warning
+        case .running: .info
+        case .pending, .disabled: .neutral
+        }
     }
 }

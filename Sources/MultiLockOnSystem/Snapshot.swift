@@ -45,6 +45,13 @@ enum Snapshot {
                     capture(to: "\(dir)/capture-queue-missing-deps-\(mode).png")
                     model.dependencies.simulatedMissingTools = nil
                 }
+                if only == nil || only?.contains("capture-queue-inspector") == true {
+                    model.sidebar = .captureQueue
+                    model.showInspector = true
+                    try? await Task.sleep(for: .seconds(0.8))
+                    capture(to: "\(dir)/capture-queue-inspector-\(mode).png")
+                    model.showInspector = false
+                }
                 if only == nil || only?.contains("kit-gallery") == true {
                     model.showKitGallery = true
                     try? await Task.sleep(for: .seconds(0.7))

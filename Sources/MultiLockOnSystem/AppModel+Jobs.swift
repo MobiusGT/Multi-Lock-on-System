@@ -134,11 +134,13 @@ extension AppModel {
             frameScrubber.cancelAll()
         }
         scrubTimestampByJob.removeValue(forKey: uid)
+        stageCache.clearJobCache(jobUID: uid)
         container.mainContext.delete(job)
         try? container.mainContext.save()
         if selectedJobUID == uid {
             selectedJobUID = fetchJobs().first?.uid
         }
+        cacheRevision &+= 1
         syncMenuState()
     }
 
@@ -209,5 +211,70 @@ extension AppModel {
             job.markStagesStale(stages)
         }
         try? container.mainContext.save()
+        cacheRevision &+= 1
+    }
+
+    // MARK: - S-013 Resumable Per-Stage Cache
+
+    func resolvedPreset(for job: ExtractionJob) -> ShowPreset? {
+        let presets = fetchPresets()
+        if let uid = job.presetUID, let match = presets.first(where: { $0.uid == uid }) {
+            return match
+        }
+        return presets.first(where: { $0.name == job.presetName }) ?? presets.first
+    }
+
+    func stageCacheInputs(for job: ExtractionJob) -> StageCacheInputs {
+        let presetSnapshot = resolvedPreset(for: job)?.snapshot ?? ShowPresetSnapshot(
+            sourceLanguage: "jpn",
+            bottomZone: .defaultBottomZone,
+            hasTopZone: false,
+            topZone: .defaultTopZone,
+            exclusionMasks: [],
+            styleSampleFilenames: [],
+            timingRules: .default,
+            glossaryEntries: []
+        )
+        return StageCacheInputs(
+            sourcePath: job.sourcePath,
+            videoWidth: job.videoWidth,
+            videoHeight: job.videoHeight,
+            durationSeconds: job.durationSeconds,
+            selectedAudioTrackIndex: job.selectedAudioTrackIndex,
+            preset: presetSnapshot,
+            engines: engines.configuration
+        )
+    }
+
+    func stageCacheStates(for job: ExtractionJob) -> [PipelineStage: StageCacheState] {
+        _ = cacheRevision
+        let running: PipelineStage? = (isExtracting && selectedJobUID == job.uid) ? activeRunningStage : nil
+        return stageCache.evaluateStates(
+            jobUID: job.uid,
+            inputs: stageCacheInputs(for: job),
+            runningStage: running,
+            explicitlyStale: job.staleStages
+        )
+    }
+
+    func stageCacheManifest(for job: ExtractionJob) -> StageCacheManifest {
+        _ = cacheRevision
+        return stageCache.loadManifest(for: job.uid)
+    }
+
+    func invalidateStageCache(from startStage: PipelineStage, for jobUID: UUID) {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        let affected = (try? stageCache.invalidateFrom(startStage, jobUID: jobUID)) ?? []
+        job.markStagesStale(affected)
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+    }
+
+    func clearAllStageCache(for jobUID: UUID) {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        stageCache.clearJobCache(jobUID: jobUID)
+        job.staleStages = []
+        try? container.mainContext.save()
+        cacheRevision &+= 1
     }
 }

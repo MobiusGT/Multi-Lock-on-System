@@ -294,6 +294,49 @@ enum SeedData {
             )
         }
 
+        // Seed resumable per-stage cache artifacts for Episode 1 so the Job Inspector displays
+        // live Cached, Stale, and Pending badges without touching the user's real Application Support.
+        let ep1Inputs = model.stageCacheInputs(for: completedJob)
+        let ep1FP = StageCacheManager.computeFingerprints(inputs: ep1Inputs)
+        let cachedStage1Cues = cues.map { cue in
+            CachedStage1Cue(
+                id: cue.uid,
+                index: cue.index,
+                startMs: cue.startMs,
+                endMs: cue.endMs,
+                zone: cue.zoneRaw == "top" ? .top : .bottom,
+                rawText: cue.engineAText,
+                cropFilename: String(format: "cue_%04d.png", cue.index),
+                effectiveCropRect: cue.zoneRaw == "top" ? animePreset.topZone : animePreset.bottomZone
+            )
+        }
+        let cachedSTT = cues.filter { !$0.sttOriginal.isEmpty }.map { cue in
+            CachedSTTSegment(
+                startMs: cue.startMs,
+                endMs: cue.endMs,
+                language: "jpn",
+                text: cue.sttOriginal
+            )
+        }
+        try? model.stageCache.saveStage1Cues(cachedStage1Cues, fingerprint: ep1FP.stage1, jobUID: completedJob.uid)
+        try? model.stageCache.saveStage15STT(cachedSTT, fingerprint: ep1FP.stage15, jobUID: completedJob.uid)
+        // Seed Stage 2 with a superseded fingerprint so Inspector visibly demonstrates a Stale badge too.
+        try? model.stageCache.saveJSONArtifact(
+            ["model": "previous-vlm"],
+            for: .stage2VisionOCR,
+            itemCount: cues.count,
+            fingerprint: "superseded-vlm-fingerprint",
+            jobUID: completedJob.uid
+        )
+        try? model.stageCache.saveJSONArtifact(
+            ["segments": cachedSTT.count],
+            for: .stage25Enrichment,
+            itemCount: cachedSTT.count,
+            fingerprint: ep1FP.stage25,
+            jobUID: completedJob.uid
+        )
+        model.cacheRevision &+= 1
+
         // Seed one verified local model in /tmp test cache so Settings > Dependencies snapshots show both states.
         if let kotoba = LocalModelSpec.catalog.first {
             let dir = model.modelCache.rootDirectory.appending(path: kotoba.directoryName, directoryHint: .isDirectory)
