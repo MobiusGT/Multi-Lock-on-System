@@ -77,6 +77,54 @@ struct CaptureQueuePage: View {
         }
     }
 
+    @ViewBuilder
+    private var extractionErrorBanner: some View {
+        if let errorText = model.extractionErrorMessage {
+            InlineBanner(
+                symbol: "exclamationmark.triangle.fill",
+                title: "Extraction Issue",
+                detail: errorText,
+                tone: .error,
+                actionTitle: "Open Engines…",
+                actionHelp: "Review Stage 1 engine and dependency configuration in Settings"
+            ) {
+                model.settingsTab = .engines
+                openSettings()
+            }
+            .gridProbe("extract-error", area: "page")
+        }
+    }
+
+    @ViewBuilder
+    private var extractionProgressCard: some View {
+        if model.isExtracting {
+            SectionCard {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    HStack(spacing: Space.sm) {
+                        Label(
+                            model.activeRunningStage?.title ?? "Extracting…",
+                            systemImage: "arrow.trianglehead.2.clockwise"
+                        )
+                        .font(.callout.weight(.semibold))
+                        Spacer()
+                        Text(model.extractionProgressText)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Button("Stop", systemImage: "stop.fill") {
+                            model.stopExtraction()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Stop the active extraction stage immediately (Command-Period)")
+                    }
+                    ProgressView(value: model.extractionProgressFraction, total: 1.0)
+                        .progressViewStyle(.linear)
+                }
+            }
+            .gridProbe("extract-progress", area: "page")
+        }
+    }
+
     var body: some View {
         Group {
             if jobs.isEmpty {
@@ -106,6 +154,8 @@ struct CaptureQueuePage: View {
                     VStack(alignment: .leading, spacing: Space.lg) {
                         readinessBanner
                         probeErrorBanner
+                        extractionErrorBanner
+                        extractionProgressCard
 
                         if let job = selectedJob {
                             let activePreset = presets.first(where: { $0.uid == job.presetUID || $0.name == job.presetName }) ?? presets.first
@@ -258,7 +308,11 @@ struct CaptureQueuePage: View {
                     model.isExtracting ? "Stop" : "Extract",
                     systemImage: model.isExtracting ? "stop.fill" : "play.fill"
                 ) {
-                    model.isExtracting.toggle()
+                    if model.isExtracting {
+                        model.stopExtraction()
+                    } else {
+                        model.startExtractionForSelectedJob()
+                    }
                 }
                 .disabled(jobs.isEmpty && !model.isExtracting)
                 .help(

@@ -147,19 +147,27 @@ struct AppCommandSet: Commands {
             Divider()
 
             Button("Extract Selected Job") {
-                model.isExtracting = true
+                model.startExtractionForSelectedJob()
             }
             .keyboardShortcut("r", modifiers: [.command])
             .disabled(!menuState.hasSelectedJob || menuState.isExtracting)
 
-            Button("Re-run from Stage…") {
-                // Stage cache invalidation wired in Milestone 3.
+            Menu("Re-run from Stage…") {
+                ForEach(PipelineStage.allCases) { stage in
+                    Button(stage.title) {
+                        if let uid = model.selectedJobUID ?? model.fetchJobs().first?.uid {
+                            model.invalidateStageCache(from: stage, for: uid)
+                            if stage == .stage1CueDetection {
+                                model.startStage1Extraction(for: uid, forceRerun: true)
+                            }
+                        }
+                    }
+                }
             }
-            .keyboardShortcut("r", modifiers: [.command, .shift])
             .disabled(!menuState.hasSelectedJob || menuState.isExtracting)
 
             Button("Stop Extraction") {
-                model.isExtracting = false
+                model.stopExtraction()
             }
             .keyboardShortcut(".", modifiers: [.command])
             .disabled(!menuState.isExtracting)

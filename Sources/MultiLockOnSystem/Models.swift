@@ -27,6 +27,9 @@ final class AppModel {
     var probeErrorMessage: String? = nil
     var addVideoTriggerCount: Int = 0
     var activeRunningStage: PipelineStage? = nil
+    var extractionProgressText: String = ""
+    var extractionProgressFraction: Double = 0
+    var extractionErrorMessage: String? = nil
     var cacheRevision: Int = 0
     var isExtracting: Bool = false {
         didSet {
@@ -34,6 +37,12 @@ final class AppModel {
             syncMenuState()
         }
     }
+
+    @ObservationIgnored
+    var extractionTask: Task<Void, Never>? = nil
+
+    @ObservationIgnored
+    let extractionProcessBox = ActiveProcessBox()
 
     var stageCache: StageCacheManager {
         StageCacheManager(rootDirectory: presetAssetsRootDirectory)

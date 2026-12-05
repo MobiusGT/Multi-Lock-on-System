@@ -299,6 +299,9 @@ public struct StageCacheManager: Sendable {
             "eng=\(e.stage1Engine.rawValue)",
             "fps=\(String(format: "%.2f", locale: locale, e.stage1ScanFPS))",
             "sim=\(String(format: "%.3f", locale: locale, e.stage1SimilarityThreshold))",
+            "autoExpand=\(e.stage1AutoExpandEnabled ? 1 : 0)",
+            "margin=\(String(format: "%.4f", locale: locale, e.stage1EdgeClipMargin))",
+            "steps=\(e.stage1MaxAutoExpandSteps)",
         ].joined(separator: "\n"))
 
         let fp15 = sha256Hex([

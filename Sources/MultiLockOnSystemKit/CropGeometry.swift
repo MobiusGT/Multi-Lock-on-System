@@ -1,4 +1,150 @@
+import CoreGraphics
 import Foundation
+
+/// Edge of a Crop Zone that a detected text bounding box can touch or clip against.
+public enum CropEdge: String, CaseIterable, Hashable, Codable, Sendable {
+    case top
+    case bottom
+    case left
+    case right
+}
+
+/// Top-left normalized bounding box (`0.0...1.0`) of a text observation inside a cropped frame.
+public struct NormalizedTextBox: Equatable, Hashable, Codable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public var maxX: Double { x + width }
+    public var maxY: Double { y + height }
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    /// Converts an Apple Vision `VNRecognizedTextObservation.boundingBox` (bottom-left origin)
+    /// into top-left normalized coordinates (`0.0...1.0`).
+    public static func fromVisionBoundingBox(_ rect: CGRect) -> NormalizedTextBox {
+        let clampedX = min(max(0.0, Double(rect.origin.x)), 1.0)
+        let clampedW = min(max(0.0, Double(rect.size.width)), 1.0 - clampedX)
+        let clampedH = min(max(0.0, Double(rect.size.height)), 1.0)
+        let topY = min(max(0.0, 1.0 - (Double(rect.origin.y) + clampedH)), 1.0 - clampedH)
+        return NormalizedTextBox(x: clampedX, y: topY, width: clampedW, height: clampedH)
+    }
+}
+
+/// Result of Stage 1 edge-proximity inspection on a cropped cue frame.
+public struct EdgeClipReport: Equatable, Sendable {
+    public var touchedEdges: Set<CropEdge>
+
+    public var isClipped: Bool { !touchedEdges.isEmpty }
+
+    public var orderedEdgeNames: [String] {
+        CropEdge.allCases.filter { touchedEdges.contains($0) }.map(\.rawValue)
+    }
+
+    public init(touchedEdges: Set<CropEdge> = []) {
+        self.touchedEdges = touchedEdges
+    }
+}
+
+/// Inspects detected OCR bounding boxes inside a cropped frame to flag text touching or clipping
+/// against crop boundaries while ignoring edges where text merely abuts a red Exclusion Mask.
+public enum EdgeClipDetector: Sendable {
+    public static let defaultMargin: Double = 0.025
+
+    public static func detectClippedEdges(
+        textBoxes: [NormalizedTextBox],
+        activeZone: NormalizedRect,
+        exclusionMasks: [NormalizedRect],
+        margin: Double = EdgeClipDetector.defaultMargin
+    ) -> EdgeClipReport {
+        guard !textBoxes.isEmpty else { return EdgeClipReport() }
+        let safeMargin = min(max(0.005, margin), 0.15)
+        let zone = activeZone.clamped()
+
+        // Project exclusion masks into crop-local normalized coordinates (0.0...1.0 inside activeZone).
+        let localMasks: [NormalizedTextBox] = exclusionMasks.compactMap { mask in
+            let m = mask.clamped()
+            let interLeft = max(zone.x, m.x)
+            let interRight = min(zone.maxX, m.maxX)
+            let interTop = max(zone.y, m.y)
+            let interBottom = min(zone.maxY, m.maxY)
+            guard interRight > interLeft, interBottom > interTop else { return nil }
+            return NormalizedTextBox(
+                x: (interLeft - zone.x) / zone.width,
+                y: (interTop - zone.y) / zone.height,
+                width: (interRight - interLeft) / zone.width,
+                height: (interBottom - interTop) / zone.height
+            )
+        }
+
+        var clipped: Set<CropEdge> = []
+
+        for box in textBoxes {
+            guard box.width > 0.002, box.height > 0.002 else { continue }
+
+            // Only flag an edge if the crop zone can still expand in that direction (not already
+            // flush against the video boundary) AND the text box is not merely abutting a mask on that edge.
+            if box.y <= safeMargin, zone.y > 0.002 {
+                if !abutsMask(box: box, edge: .top, localMasks: localMasks, margin: safeMargin) {
+                    clipped.insert(.top)
+                }
+            }
+            if box.maxY >= 1.0 - safeMargin, zone.maxY < 0.998 {
+                if !abutsMask(box: box, edge: .bottom, localMasks: localMasks, margin: safeMargin) {
+                    clipped.insert(.bottom)
+                }
+            }
+            if box.x <= safeMargin, zone.x > 0.002 {
+                if !abutsMask(box: box, edge: .left, localMasks: localMasks, margin: safeMargin) {
+                    clipped.insert(.left)
+                }
+            }
+            if box.maxX >= 1.0 - safeMargin, zone.maxX < 0.998 {
+                if !abutsMask(box: box, edge: .right, localMasks: localMasks, margin: safeMargin) {
+                    clipped.insert(.right)
+                }
+            }
+        }
+
+        return EdgeClipReport(touchedEdges: clipped)
+    }
+
+    private static func abutsMask(
+        box: NormalizedTextBox,
+        edge: CropEdge,
+        localMasks: [NormalizedTextBox],
+        margin: Double
+    ) -> Bool {
+        let tolerance = margin * 2.0
+        for mask in localMasks {
+            switch edge {
+            case .top:
+                let overlapsHorizontally = min(box.maxX, mask.maxX) > max(box.x, mask.x) - tolerance
+                let maskAtTopEdge = mask.y <= tolerance && box.y <= mask.maxY + tolerance
+                if overlapsHorizontally && maskAtTopEdge { return true }
+            case .bottom:
+                let overlapsHorizontally = min(box.maxX, mask.maxX) > max(box.x, mask.x) - tolerance
+                let maskAtBottomEdge = mask.maxY >= 1.0 - tolerance && box.maxY >= mask.y - tolerance
+                if overlapsHorizontally && maskAtBottomEdge { return true }
+            case .left:
+                let overlapsVertically = min(box.maxY, mask.maxY) > max(box.y, mask.y) - tolerance
+                let maskAtLeftEdge = mask.x <= tolerance && box.x <= mask.maxX + tolerance
+                if overlapsVertically && maskAtLeftEdge { return true }
+            case .right:
+                let overlapsVertically = min(box.maxY, mask.maxY) > max(box.y, mask.y) - tolerance
+                let maskAtRightEdge = mask.maxX >= 1.0 - tolerance && box.maxX >= mask.x - tolerance
+                if overlapsVertically && maskAtRightEdge { return true }
+            }
+        }
+        return false
+    }
+}
 
 /// Corner handle identifier for pointer-driven resizing.
 public enum ResizeCorner: String, CaseIterable, Sendable {
@@ -110,6 +256,47 @@ public struct NormalizedRect: Equatable, Hashable, Codable, Sendable {
         let centeredX = base.x - (newW - base.width) / 2.0
         let centeredY = base.y - (newH - base.height) / 2.0
         return NormalizedRect(x: centeredX, y: centeredY, width: newW, height: newH).clamped()
+    }
+
+    /// Expands ONLY the touched edge(s) for Auto-Expand Crop on clipped subtitles (`+15%` vertical,
+    /// `+10%` horizontal by default, floored by `minimumStep` so tight zones uncover extra lines cleanly),
+    /// clamping strictly to video bounds `[0.0, 1.0]` without shifting untouched edges.
+    public func expandedForClippedEdges(
+        _ edges: Set<CropEdge>,
+        verticalPadFraction: Double = 0.15,
+        horizontalPadFraction: Double = 0.10,
+        minimumStep: Double = 0.035
+    ) -> NormalizedRect {
+        let base = clamped()
+        guard !edges.isEmpty else { return base }
+
+        var left = base.x
+        var right = base.maxX
+        var top = base.y
+        var bottom = base.maxY
+
+        let vStep = max(base.height * max(0.0, verticalPadFraction), max(0.0, minimumStep))
+        let hStep = max(base.width * max(0.0, horizontalPadFraction), max(0.0, minimumStep))
+
+        if edges.contains(.top) {
+            top = max(0.0, top - vStep)
+        }
+        if edges.contains(.bottom) {
+            bottom = min(1.0, bottom + vStep)
+        }
+        if edges.contains(.left) {
+            left = max(0.0, left - hStep)
+        }
+        if edges.contains(.right) {
+            right = min(1.0, right + hStep)
+        }
+
+        return NormalizedRect(
+            x: left,
+            y: top,
+            width: max(Self.minimumDimension, right - left),
+            height: max(Self.minimumDimension, bottom - top)
+        ).clamped()
     }
 }
 

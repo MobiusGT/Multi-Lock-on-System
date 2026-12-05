@@ -1,7 +1,10 @@
 import AppKit
+import CoreText
+import ImageIO
 import MultiLockOnSystemKit
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// In-app self-test executed via `--selftest` against a fresh /tmp store.
 @MainActor
@@ -581,7 +584,76 @@ enum SelfTest {
                 check("Created S-013 test preset", false)
             }
 
-            // 18. Settings tab switch
+            // 18. S-014: Live Stage 1 Apple Vision scan against burned-in subtitle MKV + < 1s Stop cancellation
+            if let ffmpegPath = model.dependencies.probes[.ffmpeg]?.executablePath,
+               model.dependencies.probes[.ffprobe]?.executablePath != nil
+            {
+                let subMKV = FileManager.default.temporaryDirectory
+                    .appending(path: "mlos-selftest-stage1-\(UUID().uuidString).mkv")
+                let builtSubMKV = await generateBurnedInSubtitleMKV(ffmpegPath: ffmpegPath, outputURL: subMKV)
+                check("Generated live burned-in subtitle MKV for Stage 1 verification", builtSubMKV)
+
+                if builtSubMKV {
+                    model.addPreset(name: "S-014 Vision Test")
+                    if let s14Preset = model.fetchPresets().first(where: { $0.name == "S-014 Vision Test" }) {
+                        s14Preset.hasTopZone = false
+                        // Tight bottom zone framing Line 1 cleanly while Line 2 (oversized 3-line block) touches top/bottom edges
+                        s14Preset.bottomZone = NormalizedRect(x: 0.08, y: 0.74, width: 0.84, height: 0.16) // grid: ok normalized 0...1 video fraction
+                        // Mask out simulated top-right corner watermark
+                        s14Preset.exclusionMasks = [
+                            ExclusionMask(
+                                label: "Corner Stamp",
+                                rect: NormalizedRect(x: 0.80, y: 0.02, width: 0.18, height: 0.12) // grid: ok normalized 0...1 video fraction
+                            ),
+                        ]
+                        try? model.container.mainContext.save()
+                        model.selectedPresetUID = s14Preset.uid
+
+                        let added = await model.importVideos(urls: [subMKV])
+                        if let jobUID = added.first,
+                           let job = model.fetchJobs().first(where: { $0.uid == jobUID })
+                        {
+                            model.startStage1Extraction(for: job.uid, forceRerun: true)
+                            await model.waitForExtraction()
+
+                            let detected = model.stageCache.loadStage1Cues(jobUID: job.uid) ?? []
+                            let joinedTexts = detected.map(\.rawText).joined(separator: " | ").uppercased()
+                            check(
+                                "Stage 1 Apple Vision detects burned-in subtitle cues off the main actor",
+                                detected.count >= 2 && joinedTexts.contains("RELAYS"),
+                                "count=\(detected.count), text=\(joinedTexts)"
+                            )
+                            check(
+                                "Stage 1 EdgeClipDetector flags oversized cue touching crop boundary",
+                                detected.contains(where: { !$0.clippedEdges.isEmpty }),
+                                "edges=\(detected.map(\.clippedEdges))"
+                            )
+
+                            // Verify Stop (⌘.) cancels an in-flight Stage 1 scan in under 1 second
+                            let stopClock = ContinuousClock()
+                            model.startStage1Extraction(for: job.uid, forceRerun: true)
+                            try? await Task.sleep(for: .milliseconds(40))
+                            let stopStart = stopClock.now
+                            model.stopExtraction()
+                            await model.waitForExtraction()
+                            let stopElapsed = stopClock.now - stopStart
+                            check(
+                                "Stage 1 Stop (⌘.) cancels cleanly within 1 second and restores standby Dock icon",
+                                !model.isExtracting && stopElapsed < .seconds(1) && !isWarmActiveIcon(NSApp.applicationIconImage),
+                                "elapsed=\(stopElapsed)"
+                            )
+
+                            model.deleteJob(uid: job.uid)
+                        } else {
+                            check("Imported Stage 1 test MKV", false)
+                        }
+                        model.deletePreset(uid: s14Preset.uid)
+                    }
+                    try? FileManager.default.removeItem(at: subMKV)
+                }
+            }
+
+            // 19. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)
@@ -642,6 +714,135 @@ enum SelfTest {
                 return false
             }
         }.value
+    }
+
+    /// Generates a real 640×360 24 fps H.264 `.mkv` with crisp burned-in subtitles:
+    /// - 0.00–0.50 s: blank
+    /// - 0.50–2.00 s: centered single-line subtitle ("ALL TARGETING RELAYS ONLINE")
+    /// - 2.00–2.50 s: blank
+    /// - 2.50–4.00 s: intentionally oversized 3-line subtitle touching top & bottom crop borders
+    /// - 4.00–4.50 s: blank
+    private static func generateBurnedInSubtitleMKV(ffmpegPath: String, outputURL: URL) async -> Bool {
+        await Task.detached(priority: .utility) {
+            let tmpDir = FileManager.default.temporaryDirectory
+                .appending(path: "mlos-burnin-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+            let blankURL = tmpDir.appending(path: "blank.png")
+            let cue1URL = tmpDir.appending(path: "cue1.png")
+            let cue2URL = tmpDir.appending(path: "cue2.png")
+
+            guard writeSubtitleCardPNG(lines: [], to: blankURL),
+                  writeSubtitleCardPNG(
+                      lines: [("ALL TARGETING RELAYS ONLINE", 60)],
+                      to: cue1URL
+                  ),
+                  writeSubtitleCardPNG(
+                      // Crop bottomZone y=0.74..0.90 covers CG Y=36..94:
+                      // Line 1 (CG Y=80, top at ~99) physically clips the top crop edge;
+                      // Line 3 (CG Y=30, bottom at ~28) physically clips the bottom crop edge.
+                      lines: [
+                          ("ORBITAL COMMAND LINE ONE", 80),
+                          ("TARGET LOCK CONFIRMED", 56),
+                          ("HOLD FIRE FOR VEDA", 30),
+                      ],
+                      to: cue2URL
+                  )
+            else {
+                return false
+            }
+
+            let concatList = """
+            file '\(blankURL.path)'
+            duration 0.5
+            file '\(cue1URL.path)'
+            duration 1.5
+            file '\(blankURL.path)'
+            duration 0.5
+            file '\(cue2URL.path)'
+            duration 1.5
+            file '\(blankURL.path)'
+            duration 0.5
+            file '\(blankURL.path)'
+            """
+            let listURL = tmpDir.appending(path: "concat.txt")
+            do {
+                try concatList.write(to: listURL, atomically: true, encoding: .utf8)
+            } catch {
+                return false
+            }
+
+            let gen = Process()
+            gen.executableURL = URL(fileURLWithPath: ffmpegPath)
+            gen.arguments = [
+                "-nostdin", "-y", "-v", "error",
+                "-f", "concat", "-safe", "0", "-i", listURL.path,
+                "-r", "24",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                outputURL.path,
+            ]
+            gen.standardInput = FileHandle.nullDevice
+            gen.standardOutput = FileHandle.nullDevice
+            gen.standardError = FileHandle.nullDevice
+            do {
+                try gen.run()
+                gen.waitUntilExit()
+                return gen.terminationStatus == 0
+            } catch {
+                return false
+            }
+        }.value
+    }
+
+    private nonisolated static func writeSubtitleCardPNG(
+        lines: [(String, CGFloat)],
+        to url: URL
+    ) -> Bool {
+        let width = 640
+        let height = 360
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return false
+        }
+
+        ctx.setFillColor(CGColor(srgbRed: 0.05, green: 0.08, blue: 0.14, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        let font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, 22, nil)
+        for (text, baselineY) in lines {
+            let strokeAttrs: [NSAttributedString.Key: Any] = [
+                kCTFontAttributeName as NSAttributedString.Key: font,
+                kCTStrokeColorAttributeName as NSAttributedString.Key: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1),
+                kCTStrokeWidthAttributeName as NSAttributedString.Key: 5.0,
+            ]
+            let strokeLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: strokeAttrs))
+            let bounds = CTLineGetBoundsWithOptions(strokeLine, [])
+            ctx.textPosition = CGPoint(x: (CGFloat(width) - bounds.width) / 2.0, y: baselineY)
+            CTLineDraw(strokeLine, ctx)
+
+            let fillAttrs: [NSAttributedString.Key: Any] = [
+                kCTFontAttributeName as NSAttributedString.Key: font,
+                kCTForegroundColorAttributeName as NSAttributedString.Key: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
+            ]
+            let fillLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: fillAttrs))
+            ctx.textPosition = CGPoint(x: (CGFloat(width) - bounds.width) / 2.0, y: baselineY)
+            CTLineDraw(fillLine, ctx)
+        }
+
+        guard let img = ctx.makeImage(),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else { return false }
+        CGImageDestinationAddImage(dest, img, nil)
+        return CGImageDestinationFinalize(dest)
     }
 
     static func finish(code: Int32) {

@@ -126,6 +126,66 @@ private struct Stage1Card: View {
                         .foregroundStyle(.secondary)
                 }
                 .help("Minimum normalized text and perceptual hash similarity to merge consecutive frames into one cue")
+
+                Divider()
+
+                HStack(spacing: Space.xs) {
+                    Toggle(
+                        "Auto-expand crop on clipped text",
+                        isOn: Binding(
+                            get: { engines.configuration.stage1AutoExpandEnabled },
+                            set: { value in
+                                engines.update(actionName: "Toggle Auto-Expand Crop", undoManager: undoManager) {
+                                    $0.stage1AutoExpandEnabled = value
+                                }
+                            }
+                        )
+                    )
+                    .help("Automatically pad touched crop edges when Stage 1 detects text near a zone border")
+
+                    InfoPopoverButton(
+                        title: "Auto-Expand Crop on Clipped Text",
+                        message: "During Stage 1, Apple Vision inspects each text bounding box inside your Include Zone. If a 3-line or extra-wide subtitle touches or comes within the edge margin (and isn't merely abutting a red Exclusion Mask), Multi Lock-on System automatically pads only the touched edge(s) (+15% vertically / +10% horizontally, clamped to video bounds while preserving all Exclusion Masks), re-extracts the clean temporal-median crop, and re-runs OCR."
+                    )
+                }
+
+                if engines.configuration.stage1AutoExpandEnabled {
+                    Stepper(
+                        value: Binding(
+                            get: { (engines.configuration.stage1EdgeClipMargin * 1000.0).rounded() / 10.0 },
+                            set: { percent in
+                                engines.update(actionName: "Change Edge Margin", undoManager: undoManager) {
+                                    $0.stage1EdgeClipMargin = min(max(0.01, percent / 100.0), 0.08)
+                                }
+                            }
+                        ),
+                        in: 1.0...5.0,
+                        step: 0.5
+                    ) {
+                        LabeledContent("Edge margin") {
+                            Text(String(format: "%.1f%%", engines.configuration.stage1EdgeClipMargin * 100.0))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .help("Proximity threshold from any Include Zone edge before triggering automatic crop expansion (default 2.5%)")
+
+                    AdaptiveOptionPicker(
+                        "Max expansion steps",
+                        options: [1, 2, 3],
+                        selection: Binding(
+                            get: { min(max(1, engines.configuration.stage1MaxAutoExpandSteps), 3) },
+                            set: { steps in
+                                engines.update(actionName: "Change Max Expansion Steps", undoManager: undoManager) {
+                                    $0.stage1MaxAutoExpandSteps = steps
+                                }
+                            }
+                        ),
+                        help: "Maximum directional padding passes performed per clipped cue before saving its final crop"
+                    ) { steps in
+                        "\(steps) \(steps == 1 ? "step" : "steps")"
+                    }
+                }
             }
         } header: {
             Text(PipelineStage.stage1CueDetection.title)

@@ -238,7 +238,14 @@ Acceptance:
 - [unit] `CueClusterer` groups consecutive frames using normalized text similarity + perceptual image hash (`similarity_threshold`, `max_merge_gap`) and splits cleanly on subtitle transitions.
 - [unit] `FFmpegStage1Pipeline` builds valid `drawbox` exclusion filters before `crop` so masked timestamps/watermarks never trigger cues.
 - [self] Stage 1 executes off the main actor, streams live progress (`Scanning frame 420 / 5,760…`), and responds to `Stop` (`⌘.`) within 1 second.
-Status: todo
+UX:
+- Name: Stage 1 Cue Detection & Live Extraction Progress (inline progress strip in `Capture & Queue` + Stage 1 Advanced Parameters in `Settings > Engines & Pipeline`).
+- Flow: Clicking `Extract` (`⌘R`) switches the Dock icon to the active lock-on state, streams masked (`drawbox`) and cropped frames from `ffmpeg` into Apple Vision (`VNRecognizeTextRequest`, `.accurate`) off the main actor, detects edge-clipped text boxes via `EdgeClipDetector`, clusters consecutive frames into cues, writes `stage1/cues.json`, and updates live progress (`Scanning frame X / Y…`). Clicking `Stop` (`⌘.`) terminates `ffmpeg` within 1 second and restores the dark green standby Dock icon.
+- Where: Inline progress bar and status row directly inside `SelectedJobMetadataCard` when active; Auto-Expand Crop toggle, edge margin, and max steps inside Stage 1 `FullRowDisclosure("Advanced Parameters")` in `Settings > Engines & Pipeline` (no modal dialogs).
+- States: Idle (`Extract`), Scanning (`Scanning frame X / Y…` + determinate `ProgressView` + `Stop`), Cached reuse notice, Completed summary (`N cues detected`), Cancelled cleanly, Error banner if `ffmpeg` fails.
+- Words: "Extract", "Stop", "Scanning frame X / Y…", "Auto-expand crop on clipped text", "Edge margin", "Max expansion steps", plus `InfoPopoverButton` explaining how auto-expand prevents clipped 3-line or wide subtitles.
+- Access: Live progress announces stage and completion percent; `Stop` button mirrors `Pipeline > Stop` (`⌘.`); respects Reduce Motion.
+Status: done
 
 ### S-015 Refine cue start/end boundaries via binary search and generate temporal-median crops
 As the user, every Stage 1 cue gets frame-accurate millisecond start/end timestamps via local binary search and a clean full-color RGB crop computed from the pixel-wise temporal median of 3–5 middle frames (with sharpest-frame fallback).

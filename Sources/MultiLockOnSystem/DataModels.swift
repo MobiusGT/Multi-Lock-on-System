@@ -224,6 +224,37 @@ final class SubtitleCue {
     var sttRomanized: String = ""
     var sttEnglish: String = ""
     var qaNote: String = ""
+    var cropFilename: String = ""
+    var effectiveCropRectJSON: String = ""
+    var wasAutoExpanded: Bool = false
+    var clippedEdgesRaw: String = ""
+    /// Reserved for Stage 2's VLM safety net if text remains clipped after Stage 1 auto-expansion.
+    var isTextClipped: Bool = false
+
+    var effectiveCropRect: NormalizedRect? {
+        get {
+            guard !effectiveCropRectJSON.isEmpty,
+                  let data = effectiveCropRectJSON.data(using: .utf8)
+            else { return nil }
+            return try? JSONDecoder().decode(NormalizedRect.self, from: data)
+        }
+        set {
+            if let newValue,
+               let data = try? JSONEncoder().encode(newValue.clamped()),
+               let json = String(data: data, encoding: .utf8)
+            {
+                effectiveCropRectJSON = json
+            } else {
+                effectiveCropRectJSON = ""
+            }
+        }
+    }
+
+    var clippedEdges: [CropEdge] {
+        clippedEdgesRaw
+            .split(separator: "|")
+            .compactMap { CropEdge(rawValue: String($0)) }
+    }
 
     var flagReasons: [String] {
         flagReasonsRaw.split(separator: "|").map(String.init).filter { !$0.isEmpty }
@@ -266,7 +297,12 @@ final class SubtitleCue {
         sttOriginal: String = "",
         sttRomanized: String = "",
         sttEnglish: String = "",
-        qaNote: String = ""
+        qaNote: String = "",
+        cropFilename: String = "",
+        effectiveCropRect: NormalizedRect? = nil,
+        wasAutoExpanded: Bool = false,
+        clippedEdges: [CropEdge] = [],
+        isTextClipped: Bool = false
     ) {
         self.uid = uid
         self.jobUID = jobUID
@@ -288,6 +324,16 @@ final class SubtitleCue {
         self.sttRomanized = sttRomanized
         self.sttEnglish = sttEnglish
         self.qaNote = qaNote
+        self.cropFilename = cropFilename
+        if let effectiveCropRect,
+           let data = try? JSONEncoder().encode(effectiveCropRect.clamped()),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.effectiveCropRectJSON = json
+        }
+        self.wasAutoExpanded = wasAutoExpanded
+        self.clippedEdgesRaw = clippedEdges.map(\.rawValue).joined(separator: "|")
+        self.isTextClipped = isTextClipped
     }
 }
 

@@ -129,21 +129,23 @@ final class FrameScrubberController {
             }
             guard !Task.isCancelled else { return }
 
-            let result = await Task.detached(priority: .userInitiated) {
-                await withTaskCancellationHandler {
-                    Self.extractFrameOffMain(
-                        videoPath: videoPath,
-                        jobTitle: jobTitle,
-                        timestamp: clampedTime,
-                        displayAspectRatio: safeDAR,
-                        ffmpegPath: ffmpegPath,
-                        allowSyntheticPreview: allowSyntheticPreview,
-                        processBox: processBox
-                    )
-                } onCancel: {
-                    processBox.terminateAndClear()
-                }
-            }.value
+            let detached = Task.detached(priority: .userInitiated) {
+                Self.extractFrameOffMain(
+                    videoPath: videoPath,
+                    jobTitle: jobTitle,
+                    timestamp: clampedTime,
+                    displayAspectRatio: safeDAR,
+                    ffmpegPath: ffmpegPath,
+                    allowSyntheticPreview: allowSyntheticPreview,
+                    processBox: processBox
+                )
+            }
+            let result = await withTaskCancellationHandler {
+                await detached.value
+            } onCancel: {
+                detached.cancel()
+                processBox.terminateAndClear()
+            }
 
             guard let self, !Task.isCancelled, self.latestRequestID == requestID else { return }
 
