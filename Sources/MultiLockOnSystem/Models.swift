@@ -18,6 +18,10 @@ final class AppModel {
     var sidebar: SidebarItem? = .captureQueue
     var showKitGallery: Bool = ProcessInfo.processInfo.environment["APP_KIT_GALLERY"] == "1"
     var reviewFilter: ReviewFilter = .flaggedOnly
+    var sttCompareLayout: STTCompareLayoutMode = .cards
+    var showSTTOriginal: Bool = true
+    var showSTTRomanized: Bool = true
+    var showSTTEnglish: Bool = true
     var exportTriggerCount: Int = 0
     var selectedJobUID: UUID? { didSet { syncMenuState() } }
     var selectedCueUID: UUID? { didSet { syncMenuState() } }

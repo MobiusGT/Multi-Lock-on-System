@@ -117,6 +117,18 @@ struct AppCommandSet: Commands {
 
             Divider()
 
+            Button("Play / Pause Cue Audio") {
+                if let uid = model.selectedCueUID,
+                   let cue = model.fetchCues().first(where: { $0.uid == uid })
+                {
+                    model.toggleAudioClip(for: cue)
+                }
+            }
+            .keyboardShortcut(.space, modifiers: [.option])
+            .disabled(!menuState.hasSelectedCue)
+
+            Divider()
+
             Button("Mark as Noise") {
                 model.markSelectedCueAsNoise(undoManager: NSApp.keyWindow?.undoManager)
             }

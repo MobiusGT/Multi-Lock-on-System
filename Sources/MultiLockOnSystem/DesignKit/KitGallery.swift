@@ -5,6 +5,7 @@ import SwiftUI
 /// Launched via `APP_KIT_GALLERY=1` or captured automatically in `Snapshot.swift` (`kit-gallery`).
 struct KitGalleryView: View {
     @State private var sampleSelection: OverlayRegionSelection = .bottomZone
+    @State private var sampleCompareText: String = "We're not retreating this time."
     private let sampleFrame: CGImage? = SyntheticFrameRenderer.render(
         displayAspectRatio: 16.0 / 9.0,
         timestamp: 18.120,
@@ -118,6 +119,58 @@ struct KitGalleryView: View {
                     }
                 }
                 .gridProbe("gallery-diff-strip", area: "gallery")
+
+                SectionCard {
+                    VStack(alignment: .leading, spacing: Space.md) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Label("3. STTCompareCard", systemImage: "captions.bubble")
+                                .font(.headline)
+                            Spacer()
+                            Text("4-Layer Aligned Editor • Original / Romanized / English STT")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        STTCompareCard(
+                            index: 7,
+                            startMs: 56_800,
+                            endMs: 60_950,
+                            cropImage: sampleFrame,
+                            editedText: $sampleCompareText,
+                            isItalic: true,
+                            isTopZone: false,
+                            isDualSpeaker: false,
+                            isTypeset: false,
+                            isVerified: false,
+                            flagReasons: ["STT Meaning Divergence", "Translation QA"],
+                            sttOriginal: "今回は絶対に退かない。",
+                            sttRomanized: "Konkai wa zettai ni hikanai.",
+                            sttEnglish: "This time we will never back down.",
+                            qaSuggestion: "This time, we will never back down.",
+                            layers: STTLayerVisibility(),
+                            isSelected: true,
+                            isPlayingAudio: false,
+                            isEditorFocused: nil,
+                            focusID: nil,
+                            onSelect: {},
+                            onInspectFrame: {},
+                            onToggleAudio: {},
+                            onNudgeStart: { _ in },
+                            onNudgeEnd: { _ in },
+                            onVerify: {},
+                            onToggleItalic: {},
+                            onToggleTopZone: {},
+                            onToggleDualSpeaker: {},
+                            onToggleTypeset: {},
+                            onSplit: {},
+                            onMergeNext: {},
+                            onDelete: {},
+                            onCopySTTToEditor: { _ in },
+                            onInsertSTTBelow: { _ in }
+                        )
+                    }
+                }
+                .gridProbe("gallery-stt-card", area: "gallery")
             }
             .padding(Space.margin)
             .frame(maxWidth: .infinity, alignment: .topLeading)

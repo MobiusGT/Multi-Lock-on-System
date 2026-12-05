@@ -449,7 +449,14 @@ Acceptance:
 - [snap] `STTCompareCard` and both Card and Split-Table layouts render cleanly in light/dark mode (with toolbar pills toggling Original / Romanized / English STT tracks) and in `KitGallery`.
 - [self] Pressing `⌥Space` while focused inside the cue's text editor plays/pauses the exact `[startMs, endMs]` audio clip from `stage15/audio.wav` without losing cursor position.
 - [self] `⌘↓`/`⌘↑` moves focus directly between cue editors, `⌘Return` verifies & advances, `⌘I` toggles Italic, `⌘Z` undoes every text/timing/toggle edit, and `⌘F` searches OCR + Original + Romanized + English STT simultaneously.
-Status: todo
+UX:
+- Name: 4-Layer STT Compare & Inline Edit Workspace + `STTCompareCard` (`DesignKit` Component #3).
+- Flow: Switch between `4-Layer Cards` and `Compact Split Table`, toggle `Original STT` / `Romanized` / `English STT` pills independently, search across OCR and all 3 STT tracks simultaneously (`⌘F`), edit subtitle text inline with live CPS, nudge start/end timestamps (`-50ms`/`+50ms`), copy/insert aligned English STT with automatic Release Notes tracking, press `⌘↓`/`⌘↑` to jump cursor between cue editors, `⌘Return` to verify & advance, and `⌥Space` to play/pause the cue's exact audio clip even while typing.
+- Where: `STT Compare` sidebar workspace (`4-Layer Cards` and `Compact Split Table`) and `3. STTCompareCard` section of `KitGallery`.
+- States: No Transcript -> Go to Capture & Queue | Card View | Compact Split Table | Playing Audio Clip (`Stop`) | Meaning Divergence warning tint on English STT row.
+- Words: "4-Layer Cards", "Compact Split Table", "Original STT", "Romanized", "English STT", "Copy to Editor", "Insert Below", "Play / Stop".
+- Access: `⌥Space` intercepts Option-Space cleanly inside editors without typing non-breaking space or losing cursor focus; all controls carry `.help(...)` tooltips and an inline `?` shortcut legend popover.
+Status: done
 
 ### S-026 Export .srt, styled .ass, and _release_notes.md with drag-out Transferable support
 As the user, I press `⌘E` (or drag an exported badge to Finder) to write clean `.srt`, valid Aegisub-compatible `.ass` (`[Script Info]`, `[V4+ Styles]` with `Default`, `Top` `\an8`, optional secondary speaker style, `{\i1}` italics), and optional `<filename>_release_notes.md` beside the source video.

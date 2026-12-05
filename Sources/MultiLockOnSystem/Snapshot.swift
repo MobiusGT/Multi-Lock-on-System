@@ -52,6 +52,13 @@ enum Snapshot {
                     capture(to: "\(dir)/capture-queue-inspector-\(mode).png")
                     model.showInspector = false
                 }
+                if only == nil || only?.contains("stt-compare-table") == true {
+                    model.sidebar = .sttCompare
+                    model.sttCompareLayout = .splitTable
+                    try? await Task.sleep(for: .seconds(0.8))
+                    capture(to: "\(dir)/stt-compare-table-\(mode).png")
+                    model.sttCompareLayout = .cards
+                }
                 if only == nil || only?.contains("kit-gallery") == true {
                     model.showKitGallery = true
                     try? await Task.sleep(for: .seconds(0.7))
