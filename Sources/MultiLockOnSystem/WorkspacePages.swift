@@ -2,6 +2,40 @@ import MultiLockOnSystemKit
 import SwiftData
 import SwiftUI
 
+/// Compact toolbar menu switching between named Pipeline Presets without animation.
+struct PipelinePresetToolbarMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+
+    var body: some View {
+        let current = model.engines.activePreset
+        Menu {
+            ForEach(PipelinePreset.selectableCases) { preset in
+                Button {
+                    model.engines.applyPreset(preset, undoManager: undoManager)
+                } label: {
+                    if current == preset {
+                        Label(preset.detailedTitle, systemImage: "checkmark")
+                    } else {
+                        Text(preset.detailedTitle)
+                    }
+                }
+            }
+            if current == .custom {
+                Divider()
+                Label(PipelinePreset.custom.title, systemImage: "checkmark")
+                    .disabled(true)
+            }
+        } label: {
+            Label(current.title, systemImage: "cpu")
+                .labelStyle(.titleAndIcon)
+        }
+        .help("Choose the active extraction pipeline preset")
+        .accessibilityLabel("Pipeline Preset")
+        .accessibilityValue(current.title)
+    }
+}
+
 // MARK: - Capture & Queue
 
 struct CaptureQueuePage: View {
@@ -19,7 +53,7 @@ struct CaptureQueuePage: View {
     }
 
     private var readiness: ReadinessSummary {
-        model.dependencies.readinessSummary()
+        model.activeReadinessSummary()
     }
 
     private var subtitleText: String {
@@ -111,6 +145,9 @@ struct CaptureQueuePage: View {
         .navigationTitle(SidebarItem.captureQueue.title)
         .navigationSubtitle(subtitleText)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                PipelinePresetToolbarMenu()
+            }
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
                 Button("Add Video…", systemImage: "plus") {
@@ -273,6 +310,9 @@ struct FlaggedReviewPage: View {
         .navigationTitle(SidebarItem.flaggedReview.title)
         .navigationSubtitle(subtitleText)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                PipelinePresetToolbarMenu()
+            }
             ToolbarSpacer(.flexible)
             ToolbarItem {
                 Button("Export…", systemImage: "square.and.arrow.up") {
@@ -455,6 +495,9 @@ struct STTComparePage: View {
         .navigationTitle(SidebarItem.sttCompare.title)
         .navigationSubtitle(subtitleText)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                PipelinePresetToolbarMenu()
+            }
             ToolbarSpacer(.flexible)
             ToolbarItem {
                 Button("Export…", systemImage: "square.and.arrow.up") {
@@ -554,6 +597,9 @@ struct PresetsGlossaryPage: View {
         .navigationTitle(SidebarItem.presetsGlossary.title)
         .navigationSubtitle(subtitleText)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                PipelinePresetToolbarMenu()
+            }
             ToolbarSpacer(.flexible)
             ToolbarItem {
                 Button("New Show Preset", systemImage: "plus") {

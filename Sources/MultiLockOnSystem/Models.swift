@@ -261,19 +261,22 @@ final class MenuState: ObservableObject {
     @Published private(set) var hasAnyCues: Bool = false
     @Published private(set) var isExtracting: Bool = false
     @Published private(set) var textScale: Double = 1.0
+    @Published private(set) var activePreset: PipelinePreset = .maxAccuracy
 
     func update(
         hasSelectedJob: Bool,
         hasSelectedCue: Bool,
         hasAnyCues: Bool,
         isExtracting: Bool,
-        textScale: Double
+        textScale: Double,
+        activePreset: PipelinePreset
     ) {
         if self.hasSelectedJob != hasSelectedJob { self.hasSelectedJob = hasSelectedJob }
         if self.hasSelectedCue != hasSelectedCue { self.hasSelectedCue = hasSelectedCue }
         if self.hasAnyCues != hasAnyCues { self.hasAnyCues = hasAnyCues }
         if self.isExtracting != isExtracting { self.isExtracting = isExtracting }
         if self.textScale != textScale { self.textScale = textScale }
+        if self.activePreset != activePreset { self.activePreset = activePreset }
     }
 }
 
@@ -314,7 +317,28 @@ final class AppModel {
 
     init(container: ModelContainer) {
         self.container = container
+        self.engines.onConfigurationChanged = { [weak self] in
+            self?.syncMenuState()
+        }
         syncMenuState()
+    }
+
+    /// Evaluates live workspace readiness for the active Pipeline Preset across external tools
+    /// and required modular Python worker extras.
+    func activeReadinessSummary() -> ReadinessSummary {
+        let preset = engines.activePreset
+        let requiredTools = EngineRegistry.requiredTools(for: engines.configuration)
+        let requiredExtras = EngineRegistry.requiredExtras(for: engines.configuration)
+        let missingExtras = requiredExtras
+            .subtracting(workerSync.installedExtras)
+            .sorted()
+            .map { "\($0.shortName) extra" }
+
+        return dependencies.readinessSummary(
+            presetName: preset.title,
+            requiredTools: requiredTools,
+            missingExtras: missingExtras
+        )
     }
 
     func fetchJobs() -> [ExtractionJob] {
@@ -467,7 +491,8 @@ final class AppModel {
             hasSelectedCue: selectedCueUID != nil,
             hasAnyCues: !cues.isEmpty,
             isExtracting: isExtracting,
-            textScale: textScale
+            textScale: textScale,
+            activePreset: engines.activePreset
         )
     }
 }

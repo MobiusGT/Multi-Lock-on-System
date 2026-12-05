@@ -119,7 +119,7 @@ UX:
 - States: named preset active; modified preset shows `Custom`; missing requirements for newly chosen preset immediately refresh inline banner.
 - Words: "Max Accuracy", "100% Local Offline", "Fast Draft", tooltip "Choose the active extraction pipeline preset".
 - Access: Keyboard-reachable via menu bar; VoiceOver reads current preset value.
-Status: todo
+Status: done
 
 ---
 

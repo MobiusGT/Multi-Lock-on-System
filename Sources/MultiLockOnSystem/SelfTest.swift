@@ -176,7 +176,45 @@ enum SelfTest {
             model.engines.deleteAPIKey(for: .gemini)
             check("Deleting API key restores API Key Missing badge", model.engines.status(for: .stage2VisionOCR, modelCache: model.modelCache) == .apiKeyMissing)
 
-            // 11. Settings tab switch
+            // 11. S-007: Toolbar & Pipeline menu preset switcher updates engines, banner, and Undo
+            let presetUndo = UndoManager()
+            check("initial Pipeline Preset is Max Accuracy", model.engines.activePreset == .maxAccuracy)
+            let pipelineMenu = NSApp.mainMenu?.items.first(where: { $0.title == "Pipeline" })?.submenu
+            let hasPresetSubmenu = pipelineMenu?.items.contains(where: { $0.title == "Pipeline Preset" }) == true
+            check("Pipeline menu exposes Pipeline Preset submenu", hasPresetSubmenu)
+
+            model.engines.applyPreset(.localOffline, undoManager: presetUndo)
+            check(
+                "switching to 100% Local Offline updates Stage 2 to mlx-vlm and MenuState",
+                model.engines.activePreset == .localOffline
+                    && model.engines.configuration.stage2Engine == .mlxVLM
+                    && MenuState.shared.activePreset == .localOffline
+            )
+            let offlineReadiness = model.activeReadinessSummary()
+            check(
+                "switching to 100% Local Offline recalculates readiness banner for mlx-vlm extra",
+                !offlineReadiness.isReady && offlineReadiness.bannerTitle.contains("100% Local Offline")
+            )
+
+            presetUndo.undo()
+            check(
+                "Undo restores Max Accuracy preset and Stage 2 Gemini API",
+                model.engines.activePreset == .maxAccuracy
+                    && model.engines.configuration.stage2Engine == .geminiAPI
+            )
+
+            // Custom tweak preservation
+            model.engines.update(actionName: "Custom Stage 2", undoManager: presetUndo) {
+                $0.stage2Engine = .ollamaLlamaCpp
+            }
+            check("per-stage tweak transitions activePreset to Custom", model.engines.activePreset == .custom)
+            model.engines.applyPreset(.fastDraft, undoManager: presetUndo)
+            check("switching to Fast Draft sets PaddleOCR", model.engines.activePreset == .fastDraft && model.engines.configuration.stage2Engine == .paddleOCR)
+            model.engines.applyPreset(.custom, undoManager: presetUndo)
+            check("switching back to Custom restores preserved Ollama tweak", model.engines.configuration.stage2Engine == .ollamaLlamaCpp)
+            model.engines.applyPreset(.maxAccuracy)
+
+            // 12. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)

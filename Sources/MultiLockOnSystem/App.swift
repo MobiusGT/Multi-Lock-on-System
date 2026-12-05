@@ -121,6 +121,27 @@ struct AppCommandSet: Commands {
         }
 
         CommandMenu("Pipeline") {
+            Menu("Pipeline Preset") {
+                ForEach(PipelinePreset.selectableCases) { preset in
+                    Button {
+                        model.engines.applyPreset(preset, undoManager: NSApp.keyWindow?.undoManager)
+                    } label: {
+                        if menuState.activePreset == preset {
+                            Label(preset.detailedTitle, systemImage: "checkmark")
+                        } else {
+                            Text(preset.detailedTitle)
+                        }
+                    }
+                }
+                if menuState.activePreset == .custom {
+                    Divider()
+                    Label(PipelinePreset.custom.title, systemImage: "checkmark")
+                        .disabled(true)
+                }
+            }
+
+            Divider()
+
             Button("Extract Selected Job") {
                 model.isExtracting = true
             }

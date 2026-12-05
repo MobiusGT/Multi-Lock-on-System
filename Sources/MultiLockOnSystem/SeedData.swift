@@ -185,5 +185,26 @@ enum SeedData {
             try? Data(repeating: 0x2A, count: 65_536).write(to: dir.appending(path: "weights.safetensors"))
             model.modelCache.refresh()
         }
+
+        // Seed a ready /tmp test worker environment with audio + romanize installed so Max Accuracy shows ready
+        // while switching to 100% Local Offline immediately flags missing mlx-vlm extra.
+        if let bundledDir = model.workerSync.bundledDirectory,
+           let bundledData = try? Data(contentsOf: bundledDir.appending(path: "worker-manifest.json")),
+           var manifest = try? JSONDecoder().decode(WorkerManifest.self, from: bundledData)
+        {
+            let workerDir = model.workerSync.runtimeDirectory
+            try? FileManager.default.removeItem(at: workerDir)
+            try? FileManager.default.createDirectory(
+                at: workerDir.appending(path: ".venv", directoryHint: .isDirectory),
+                withIntermediateDirectories: true
+            )
+            manifest.installedExtras = [WorkerExtra.audio.rawValue, WorkerExtra.romanize.rawValue]
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(manifest) {
+                try? data.write(to: workerDir.appending(path: "worker-manifest.json"), options: .atomic)
+            }
+            model.workerSync.refreshStatus()
+        }
     }
 }

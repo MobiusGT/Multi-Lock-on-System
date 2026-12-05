@@ -68,6 +68,9 @@ struct EngineRegistryTests {
         var custom = maxAcc
         custom.stage2Engine = .ollamaLlamaCpp
         #expect(EngineRegistry.matchingPreset(for: custom) == .custom)
+        #expect(EngineRegistry.requiredTools(for: maxAcc).contains(.ffmpeg))
+        #expect(EngineRegistry.requiredTools(for: maxAcc).contains(.ffprobe))
+        #expect(EngineRegistry.requiredTools(for: maxAcc).contains(.uv))
     }
 
     @Test("Readiness evaluates API Key Missing, Not Downloaded, Loaded in RAM, Disabled, and Ready")
