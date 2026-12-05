@@ -1,6 +1,6 @@
 # Multi Lock-on System — Design System
 
-Native macOS 26 Liquid Glass throughout. Views use tokens from `Sources/MultiLockOnSystem/UI/` and never raw colors, radii, spacing numbers, or durations.
+Native macOS 26 Liquid Glass throughout (Apple Silicon `arm64`, macOS 26.0+). Views use tokens from `Sources/MultiLockOnSystem/UI/` and never raw colors, radii, spacing numbers, or durations.
 
 ## Accent & Theme (`UI/Theme.swift`)
 - `ThemeStore.defaultID` stays `"system"`, following the accent chosen in macOS System Settings. Users can pick an app accent in `Settings > Appearance`.
@@ -14,7 +14,7 @@ Native macOS 26 Liquid Glass throughout. Views use tokens from `Sources/MultiLoc
 
 ## Surfaces & Status (`UI/Surfaces.swift`)
 - Keep system backgrounds (`.background`, `.windowBackground`) and semantic text (`.primary`, `.secondary`, `.tertiary`) for standard chrome.
-- Custom surfaces (`Surface.card`, `Surface.cardHover`, `Surface.hairline`, `Surface.bannerFill`) stay subtly translucent in neutral states and specify all four appearances: light, dark, high-contrast light, high-contrast dark.
+- Custom surfaces (`Surface.card`, `Surface.cardHover`, `Surface.hairline`, `Surface.logBackground`) stay subtly translucent in neutral states and specify all four appearances: light, dark, high-contrast light, high-contrast dark.
 - Semantic status colors (`Surface.success`, `Surface.warning`, `Surface.danger`, `Surface.info`) always pair with an SF Symbol and text label—never color alone.
 
 ## Radii (`UI/Radius.swift`)
@@ -26,11 +26,12 @@ Native macOS 26 Liquid Glass throughout. Views use tokens from `Sources/MultiLoc
 - Sheets use `sheetCompact 360`, `sheetRegular 480`, or `sheetWide 640`. Never hard-code control heights; use `.controlSize`.
 
 ## Motion (`UI/Motion.swift`)
-- Every animation goes through `Motion` (`hover`, `quick`, `ui`, `select`, `appear`, `dismiss`, `glide`, `listChange`) and automatically disables or cross-fades under `accessibilityReduceMotion`.
+- Every animation goes through `Motion` (`hover`, `quick`, `ui`, `select`, `appear`, `dismiss`, `listChange`) and automatically disables or cross-fades under `accessibilityReduceMotion`.
 - Search results, toolbar preset switching, and fast cue switching never animate. Numbers roll with `.contentTransition(.numericText())`; units stay static.
 
-## Shared Components & Window Behavior (`UI/Components.swift`, `UI/WindowBehavior.swift`)
-- Use `StatusBadge`, `InlineBanner`, and `SectionCard` for consistent readiness banners, dependency/engine state pills, and grouped cards.
-- Put `.noInitialFocus()` on windows and Settings `TabView`, and `.fitsContent()` on Settings `Form` tabs so windows open calm with zero spurious focus rings or unused scroll bars.
-- Liquid Glass belongs on navigation and floating controls only—never on content cards or rows.
-- One primary (`.borderedProminent`) button per page or card.
+## Shared Controls & Global UI/UX Rules (`UI/Components.swift`, `UI/WindowBehavior.swift`)
+- **Full-Row Clickable Disclosures (`FullRowDisclosure`):** Never use raw `DisclosureGroup` rows where only the chevron clicks. Use `FullRowDisclosure` (full-width `.plain` `Button` + `.contentShape(Rectangle())`) so clicking anywhere across the row toggles expansion.
+- **No Single-Option Dropdowns (`AdaptiveOptionPicker`):** Whenever a picker has `<= 1` option, `AdaptiveOptionPicker` renders a clean static read-only value label instead of a 1-item popup menu.
+- **Hover Tooltips Everywhere:** Every button, toggle, picker, slider, stepper, text field, and parameter carries a concrete `.help(...)` tooltip.
+- **Contextual Info Popovers (`InfoPopoverButton`):** Place `InfoPopoverButton` (`info.circle`) next to non-obvious settings (API key instructions, RAM budgets & Experimental Mode, custom model entry, media resolution, worker extras, exclusion masks, style samples).
+- Put `.noInitialFocus()` on windows, sheets, and Settings `TabView`, and `.fitsContent()` on Settings `Form` tabs and sheets. Liquid Glass belongs on navigation and floating controls only. One primary (`.borderedProminent`) button per page or card.

@@ -2,23 +2,12 @@ import AppKit
 import MultiLockOnSystemKit
 import Observation
 
-/// Manages dynamic Dock icon switching between the bundled dark green standby
-/// Liquid Glass icon (`NSApp.applicationIconImage = nil`) and the masked
-/// orange/yellow/red active lock-on Dock icon (`AppIconActiveDock.png`).
+/// Manages automatic Dock icon switching:
+/// - Closed or idle -> bundled dark green standby Liquid Glass icon (`NSApp.applicationIconImage = nil`)
+/// - Active extraction running -> masked orange/yellow/red lock-on icon (`AppIconActiveDock.png`)
 @Observable
 final class AppIconController {
     static let shared = AppIconController()
-
-    private static let modeDefaultsKey = "appearance.dockIconMode"
-
-    var mode: DockIconMode {
-        didSet {
-            if !Store.isOverridden {
-                UserDefaults.standard.set(mode.rawValue, forKey: Self.modeDefaultsKey)
-            }
-            applyCurrentIcon()
-        }
-    }
 
     var isExtracting: Bool = false {
         didSet { applyCurrentIcon() }
@@ -43,50 +32,32 @@ final class AppIconController {
         fallbackExtension: "icns"
     )
 
-    private init() {
-        let stored = UserDefaults.standard.string(forKey: Self.modeDefaultsKey)
-        self.mode = stored.flatMap(DockIconMode.init(rawValue:)) ?? DockIconMode.defaultMode
-    }
+    private init() {}
 
     var resolvedState: DockIconState {
         DockIconPolicy.resolvedState(
-            mode: mode,
             isAppRunning: isAppRunning,
             isExtracting: isExtracting
         )
     }
 
-    func setMode(_ newMode: DockIconMode, undoManager: UndoManager?) {
-        let previous = mode
-        guard previous != newMode else { return }
-        mode = newMode
-        undoManager?.registerUndo(withTarget: self) { controller in
-            controller.setMode(previous, undoManager: undoManager)
-        }
-        undoManager?.setActionName("Change Dock Icon Mode")
-    }
-
-    /// Applies the active or standby icon to NSApplication according to current state.
     func applyCurrentIcon() {
         let target = resolvedState
         activeState = target
         guard NSApp != nil else { return }
         switch target {
         case .active:
-            if let image = activeDockImage {
-                NSApp.applicationIconImage = image
-            } else {
-                NSApp.applicationIconImage = nil
-            }
+            NSApp.applicationIconImage = activeDockImage
         case .standby:
             NSApp.applicationIconImage = nil
         }
     }
 
-    /// Always resets NSApp.applicationIconImage to nil on termination so macOS
-    /// cleanly restores the dark green standby Liquid Glass icon in the Dock.
+    /// Always clears the runtime Dock override on termination so macOS cleanly
+    /// displays the bundled dark green standby Liquid Glass icon.
     func resetForTermination() {
         isAppRunning = false
+        isExtracting = false
         activeState = .standby
         if NSApp != nil {
             NSApp.applicationIconImage = nil

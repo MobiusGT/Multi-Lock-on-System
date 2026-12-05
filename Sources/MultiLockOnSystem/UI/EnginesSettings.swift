@@ -1,21 +1,29 @@
 import MultiLockOnSystemKit
 import SwiftUI
 
-/// Settings > Engines & Pipeline: configure all 5 pluggable stages, Keychain API keys,
-/// per-stage `Test Engine` diagnostics, and collapsed Advanced Parameters disclosures.
+/// Settings > Engines & Pipeline: configure all 5 pluggable stages, live Gemini 3.x/4.x model refresh,
+/// RAM-budget-aware local MLX selections, macOS Keychain API keys, `Test Engine` checks,
+/// full-row clickable Advanced Parameters disclosures, and contextual info popovers.
 struct EnginesSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
         let engines = model.engines
+        let modelCache = model.modelCache
 
         Section {
             Picker(
                 "Pipeline preset",
                 selection: Binding(
                     get: { engines.activePreset },
-                    set: { engines.applyPreset($0, undoManager: undoManager) }
+                    set: {
+                        engines.applyPreset(
+                            $0,
+                            visionBudgetGB: modelCache.effectiveBudgetGB,
+                            undoManager: undoManager
+                        )
+                    }
                 )
             ) {
                 ForEach(PipelinePreset.selectableCases) { preset in
@@ -26,10 +34,31 @@ struct EnginesSettings: View {
                     Text(PipelinePreset.custom.title).tag(PipelinePreset.custom)
                 }
             }
+            .help("Choose a coordinated bundle of engines for all pipeline stages")
+
+            HStack(spacing: Space.sm) {
+                Label(
+                    "Local RAM Budget: \(MemoryBudgetPolicy.formatGB(modelCache.effectiveBudgetGB)) (\(modelCache.budgetMode.shortTitle))",
+                    systemImage: "memorychip"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                InfoPopoverButton(
+                    title: "Local Model RAM Budget",
+                    message: "100% Local Offline defaults to the flagship Vision OCR model recommended for your active RAM budget (\(modelCache.recommendedVisionModelID)). Adjust Safe Auto, Experimental Mode, or Custom Allocation in Settings > Dependencies."
+                )
+                Spacer()
+                Button("Adjust…") {
+                    model.settingsTab = .dependencies
+                }
+                .buttonStyle(.link)
+                .controlSize(.small)
+                .help("Open Settings > Dependencies to adjust the local model RAM budget")
+            }
         } header: {
             Text("Pipeline Preset")
         } footer: {
-            Text("Switch presets here or from the main toolbar. Custom tweaks are preserved automatically.")
+            Text("Switch presets here or from the main toolbar. Custom per-stage tweaks are preserved automatically.")
         }
 
         Stage1Card()
@@ -53,8 +82,9 @@ private struct Stage1Card: View {
         Section {
             StageCardHeader(stage: .stage1CueDetection)
 
-            Picker(
+            AdaptiveOptionPicker(
                 "Engine",
+                options: Stage1Engine.allCases,
                 selection: Binding(
                     get: { engines.configuration.stage1Engine },
                     set: { value in
@@ -62,14 +92,15 @@ private struct Stage1Card: View {
                             $0.stage1Engine = value
                         }
                     }
-                )
-            ) {
-                ForEach(Stage1Engine.allCases) { engine in
-                    Text(engine.title).tag(engine)
-                }
-            }
+                ),
+                help: "Choose how Stage 1 detects burned-in subtitle timing cues"
+            ) { $0.title }
 
-            DisclosureGroup("Advanced Parameters", isExpanded: $showAdvanced) {
+            FullRowDisclosure(
+                "Advanced Parameters",
+                help: "Click anywhere on this row to show or hide Stage 1 detection tuning parameters",
+                isExpanded: $showAdvanced
+            ) {
                 LabeledContent("Scan frame rate") {
                     Text("\(String(format: "%.1f", engines.configuration.stage1ScanFPS)) fps")
                         .monospacedDigit()
@@ -87,11 +118,14 @@ private struct Stage1Card: View {
                     in: 1.0...8.0,
                     step: 0.5
                 )
+                .help("Frames per second scanned during Stage 1 cue detection (default 4.0 fps)")
+
                 LabeledContent("Cluster similarity") {
                     Text("\(Int(engines.configuration.stage1SimilarityThreshold * 100))%")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
+                .help("Minimum normalized text and perceptual hash similarity to merge consecutive frames into one cue")
             }
         } header: {
             Text(PipelineStage.stage1CueDetection.title)
@@ -109,12 +143,14 @@ private struct Stage15Card: View {
     var body: some View {
         let engines = model.engines
         let activeEngine = engines.configuration.stage15Engine
+        let availableModels = engines.modelsForStage15(modelCache: model.modelCache)
 
         Section {
             StageCardHeader(stage: .stage15AudioSTT)
 
-            Picker(
+            AdaptiveOptionPicker(
                 "Engine",
+                options: Stage15STTEngine.allCases,
                 selection: Binding(
                     get: { activeEngine },
                     set: { value in
@@ -125,17 +161,16 @@ private struct Stage15Card: View {
                             }
                         }
                     }
-                )
-            ) {
-                ForEach(Stage15STTEngine.allCases) { engine in
-                    Text(engine.title).tag(engine)
-                }
-            }
+                ),
+                help: "Choose the speech-to-text engine used to cross-check audio and catch missed lines"
+            ) { $0.title }
 
             if activeEngine != .disabled {
                 ModelSelectorRow(
                     title: "Model",
-                    recommended: activeEngine.recommendedModels,
+                    recommended: availableModels,
+                    allowCustomInput: true,
+                    helpText: "Select an Audio STT checkpoint or enter a custom model identifier",
                     selection: Binding(
                         get: { engines.configuration.stage15Model },
                         set: { value in
@@ -150,7 +185,11 @@ private struct Stage15Card: View {
                     KeychainKeyRow(account: .cloudSTT)
                 }
 
-                DisclosureGroup("Advanced Parameters", isExpanded: $showAdvanced) {
+                FullRowDisclosure(
+                    "Advanced Parameters",
+                    help: "Click anywhere on this row to show or hide Stage 1.5 speech gap detection parameters",
+                    isExpanded: $showAdvanced
+                ) {
                     Stepper(
                         value: Binding(
                             get: { engines.configuration.stage15MissingLineThresholdMs },
@@ -169,6 +208,7 @@ private struct Stage15Card: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .help("Minimum spoken segment duration without an overlapping OCR cue before triggering a Missing-Line Probe")
                 }
             }
         } header: {
@@ -187,57 +227,93 @@ private struct Stage2Card: View {
     var body: some View {
         let engines = model.engines
         let activeEngine = engines.configuration.stage2Engine
+        let availableModels = engines.modelsForStage2(modelCache: model.modelCache)
 
         Section {
             StageCardHeader(stage: .stage2VisionOCR)
 
-            Picker(
+            AdaptiveOptionPicker(
                 "Engine",
+                options: Stage2VisionEngine.allCases,
                 selection: Binding(
                     get: { activeEngine },
                     set: { value in
                         engines.update(actionName: "Change Stage 2 Engine", undoManager: undoManager) {
                             $0.stage2Engine = value
-                            if let first = value.recommendedModels.first {
+                            if value == .mlxVLM {
+                                $0.stage2Model = model.modelCache.recommendedVisionModelID
+                            } else if value == .geminiAPI, let first = engines.cachedGeminiModels.first {
+                                $0.stage2Model = first
+                            } else if let first = value.recommendedModels.first {
                                 $0.stage2Model = first
                             }
                         }
                     }
-                )
-            ) {
-                ForEach(Stage2VisionEngine.allCases) { engine in
-                    Text(engine.title).tag(engine)
-                }
-            }
+                ),
+                help: "Choose the primary Vision OCR engine that transcribes numbered cue contact sheets"
+            ) { $0.title }
 
-            ModelSelectorRow(
-                title: "Model",
-                recommended: activeEngine.recommendedModels,
-                selection: Binding(
-                    get: { engines.configuration.stage2Model },
-                    set: { value in
-                        engines.update(actionName: "Change Stage 2 Model", undoManager: undoManager) {
-                            $0.stage2Model = value
-                        }
-                    }
-                )
-            )
-
-            if activeEngine == .geminiAPI {
-                Picker(
-                    "Media resolution",
+            HStack(alignment: .top, spacing: Space.sm) {
+                ModelSelectorRow(
+                    title: "Model",
+                    recommended: availableModels,
+                    allowCustomInput: activeEngine != .paddleOCR,
+                    helpText: "Select the Vision OCR model or choose Custom Model ID for brand-new preview slugs",
                     selection: Binding(
-                        get: { engines.configuration.stage2MediaResolution },
+                        get: { engines.configuration.stage2Model },
                         set: { value in
-                            engines.update(actionName: "Change Media Resolution", undoManager: undoManager) {
-                                $0.stage2MediaResolution = value
+                            engines.update(
+                                actionName: "Change Stage 2 Model",
+                                marksManualStage2Model: true,
+                                undoManager: undoManager
+                            ) {
+                                $0.stage2Model = value
                             }
                         }
                     )
-                ) {
-                    ForEach(GeminiMediaResolution.allCases) { res in
-                        Text(res.title).tag(res)
-                    }
+                )
+
+                if activeEngine == .geminiAPI {
+                    GeminiRefreshButton()
+                }
+            }
+
+            if activeEngine == .geminiAPI, let note = engines.geminiRefreshNote {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let budgetWarning = engines.stage2BudgetWarning(modelCache: model.modelCache) {
+                HStack(alignment: .top, spacing: Space.sm) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Surface.warning)
+                    Text(budgetWarning)
+                        .font(.caption)
+                        .foregroundStyle(Surface.warning)
+                }
+            }
+
+            if activeEngine == .geminiAPI {
+                HStack(spacing: Space.xs) {
+                    AdaptiveOptionPicker(
+                        "Media resolution",
+                        options: GeminiMediaResolution.allCases,
+                        selection: Binding(
+                            get: { engines.configuration.stage2MediaResolution },
+                            set: { value in
+                                engines.update(actionName: "Change Media Resolution", undoManager: undoManager) {
+                                    $0.stage2MediaResolution = value
+                                }
+                            }
+                        ),
+                        help: "Control how finely Gemini inspects contact-sheet pixels versus token cost"
+                    ) { $0.title }
+
+                    InfoPopoverButton(
+                        title: "Gemini Media Resolution",
+                        message: "Controls visual token density per contact sheet:\n\n• MEDIUM: Fastest and lowest token usage for crisp 1080p subtitles\n• HIGH (Recommended): Best accuracy for thin outlines, punctuation, and small fonts\n• ULTRA_HIGH: Maximum detail for tiny, low-bitrate, or heavily stylized fansubs (higher token cost)"
+                    )
                 }
             }
 
@@ -245,7 +321,11 @@ private struct Stage2Card: View {
                 KeychainKeyRow(account: account)
             }
 
-            DisclosureGroup("Advanced Parameters", isExpanded: $showAdvanced) {
+            FullRowDisclosure(
+                "Advanced Parameters",
+                help: "Click anywhere on this row to show or hide Stage 2 batching and endpoint parameters",
+                isExpanded: $showAdvanced
+            ) {
                 Stepper(
                     value: Binding(
                         get: { engines.configuration.stage2BatchSize },
@@ -264,11 +344,31 @@ private struct Stage2Card: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .help("Number of cropped cues stitched vertically into each Stage 2 contact sheet")
 
                 LabeledContent("Temperature") {
                     Text(String(format: "%.2f", engines.configuration.stage2Temperature))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                }
+                .help("Sampling temperature (0.00 keeps OCR deterministic)")
+
+                if activeEngine == .openAICustomVision || activeEngine == .ollamaLlamaCpp {
+                    TextField(
+                        "Custom endpoint URL",
+                        text: Binding(
+                            get: { engines.configuration.stage2CustomBaseURL },
+                            set: { value in
+                                engines.update(actionName: "Change Custom Endpoint URL", undoManager: undoManager) {
+                                    $0.stage2CustomBaseURL = value
+                                }
+                            }
+                        ),
+                        prompt: Text("http://localhost:11434/v1")
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout.monospaced())
+                    .help("Optional OpenAI-compatible base URL (for example Ollama, LM Studio, or oMLX)")
                 }
             }
         } header: {
@@ -287,12 +387,14 @@ private struct Stage25Card: View {
     var body: some View {
         let engines = model.engines
         let translator = engines.configuration.translatorEngine
+        let translatorModels = engines.modelsForStage25Translator(modelCache: model.modelCache)
 
         Section {
             StageCardHeader(stage: .stage25Enrichment)
 
-            Picker(
+            AdaptiveOptionPicker(
                 "Romanizer",
+                options: RomanizerEngine.allCases,
                 selection: Binding(
                     get: { engines.configuration.romanizerEngine },
                     set: { value in
@@ -300,52 +402,62 @@ private struct Stage25Card: View {
                             $0.romanizerEngine = value
                         }
                     }
-                )
-            ) {
-                ForEach(RomanizerEngine.allCases) { engine in
-                    Text(engine.title).tag(engine)
-                }
-            }
+                ),
+                help: "Choose how non-Latin speech transcripts are romanized into Romaji, Pinyin, or Korean"
+            ) { $0.title }
 
-            Picker(
+            AdaptiveOptionPicker(
                 "STT Translator",
+                options: TranslatorEngine.allCases,
                 selection: Binding(
                     get: { translator },
                     set: { value in
                         engines.update(actionName: "Change STT Translator Engine", undoManager: undoManager) {
                             $0.translatorEngine = value
-                            if let first = value.recommendedModels.first {
+                            if value == .cloudLLM, let first = engines.cachedGeminiModels.first {
+                                $0.translatorModel = first
+                            } else if value == .localLLM {
+                                $0.translatorModel = model.modelCache.recommendedVisionModelID
+                            } else if let first = value.recommendedModels.first {
                                 $0.translatorModel = first
                             }
                         }
                     }
-                )
-            ) {
-                ForEach(TranslatorEngine.allCases) { engine in
-                    Text(engine.title).tag(engine)
-                }
-            }
+                ),
+                help: "Choose the engine that translates spoken audio transcripts into English for STT Compare"
+            ) { $0.title }
 
             if translator != .disabled {
-                ModelSelectorRow(
-                    title: "Translator model",
-                    recommended: translator.recommendedModels,
-                    selection: Binding(
-                        get: { engines.configuration.translatorModel },
-                        set: { value in
-                            engines.update(actionName: "Change Translator Model", undoManager: undoManager) {
-                                $0.translatorModel = value
+                HStack(alignment: .top, spacing: Space.sm) {
+                    ModelSelectorRow(
+                        title: "Translator model",
+                        recommended: translatorModels,
+                        allowCustomInput: true,
+                        helpText: "Select the translator model or enter a custom model slug",
+                        selection: Binding(
+                            get: { engines.configuration.translatorModel },
+                            set: { value in
+                                engines.update(actionName: "Change Translator Model", undoManager: undoManager) {
+                                    $0.translatorModel = value
+                                }
                             }
-                        }
+                        )
                     )
-                )
+                    if translator == .cloudLLM {
+                        GeminiRefreshButton()
+                    }
+                }
 
                 if let account = translator.apiKeyAccount {
                     KeychainKeyRow(account: account)
                 }
             }
 
-            DisclosureGroup("Advanced Parameters", isExpanded: $showAdvanced) {
+            FullRowDisclosure(
+                "Advanced Parameters",
+                help: "Click anywhere on this row to show or hide Stage 2.5 enrichment batch parameters",
+                isExpanded: $showAdvanced
+            ) {
                 Stepper(
                     value: Binding(
                         get: { engines.configuration.stage25BatchSize },
@@ -364,6 +476,7 @@ private struct Stage25Card: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .help("Number of consecutive STT segments translated together with Show Glossary context")
             }
         } header: {
             Text(PipelineStage.stage25Enrichment.title)
@@ -381,53 +494,68 @@ private struct Stage35Card: View {
     var body: some View {
         let engines = model.engines
         let qaEngine = engines.configuration.stage35Engine
+        let qaModels = engines.modelsForStage35QA(modelCache: model.modelCache)
 
         Section {
             StageCardHeader(stage: .stage35TranslationQA)
 
-            Picker(
+            AdaptiveOptionPicker(
                 "QA Engine",
+                options: Stage35QAEngine.allCases,
                 selection: Binding(
                     get: { qaEngine },
                     set: { value in
                         engines.update(actionName: "Change Stage 3.5 QA Engine", undoManager: undoManager) {
                             $0.stage35Engine = value
-                            if let first = value.recommendedModels.first {
+                            if value == .geminiAPI, let first = engines.cachedGeminiModels.first {
+                                $0.stage35Model = first
+                            } else if value == .localLLM {
+                                $0.stage35Model = model.modelCache.recommendedVisionModelID
+                            } else if let first = value.recommendedModels.first {
                                 $0.stage35Model = first
                             }
                         }
                     }
-                )
-            ) {
-                ForEach(Stage35QAEngine.allCases) { engine in
-                    Text(engine.title).tag(engine)
-                }
-            }
+                ),
+                help: "Choose an optional independent LLM to audit verified subtitles against spoken audio"
+            ) { $0.title }
 
             if qaEngine != .disabled {
-                ModelSelectorRow(
-                    title: "QA model",
-                    recommended: qaEngine.recommendedModels,
-                    selection: Binding(
-                        get: { engines.configuration.stage35Model },
-                        set: { value in
-                            engines.update(actionName: "Change QA Model", undoManager: undoManager) {
-                                $0.stage35Model = value
+                HStack(alignment: .top, spacing: Space.sm) {
+                    ModelSelectorRow(
+                        title: "QA model",
+                        recommended: qaModels,
+                        allowCustomInput: true,
+                        helpText: "Select the QA review model or enter a custom model slug",
+                        selection: Binding(
+                            get: { engines.configuration.stage35Model },
+                            set: { value in
+                                engines.update(actionName: "Change QA Model", undoManager: undoManager) {
+                                    $0.stage35Model = value
+                                }
                             }
-                        }
+                        )
                     )
-                )
+                    if qaEngine == .geminiAPI {
+                        GeminiRefreshButton()
+                    }
+                }
 
                 if let account = qaEngine.apiKeyAccount {
                     KeychainKeyRow(account: account)
                 }
 
-                DisclosureGroup("Advanced Parameters", isExpanded: $showAdvanced) {
+                FullRowDisclosure(
+                    "Advanced Parameters",
+                    help: "Click anywhere on this row to show or hide Stage 3.5 QA sampling parameters",
+                    isExpanded: $showAdvanced
+                ) {
                     LabeledContent("Temperature") {
                         Text(String(format: "%.2f", engines.configuration.stage35Temperature))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
+                    .help("Sampling temperature used for advisory translation QA notes")
                 }
             }
         } header: {
@@ -439,6 +567,28 @@ private struct Stage35Card: View {
 }
 
 // MARK: - Shared Stage Helpers
+
+private struct GeminiRefreshButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button {
+            Task { await model.engines.refreshGeminiModels() }
+        } label: {
+            if model.engines.isRefreshingGeminiModels {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Label("Refresh Models", systemImage: "arrow.clockwise")
+                    .labelStyle(.iconOnly)
+            }
+        }
+        .controlSize(.small)
+        .disabled(model.engines.isRefreshingGeminiModels || !model.engines.hasAPIKey(for: .gemini))
+        .help("Query Google's live Gemini API (/v1beta/models) to refresh available Gemini 3.x and 4.x models")
+        .accessibilityLabel("Refresh Models")
+    }
+}
 
 private struct StageCardHeader: View {
     @Environment(AppModel.self) private var model
@@ -459,6 +609,7 @@ private struct StageCardHeader: View {
                     }
                     .buttonStyle(.link)
                     .controlSize(.small)
+                    .help("Switch to Settings > Dependencies to download this local model")
                 }
 
                 Spacer()
@@ -478,6 +629,7 @@ private struct StageCardHeader: View {
                     }
                     .controlSize(.small)
                     .disabled(status == .disabled)
+                    .help("Run a quick readiness and latency check for \(stage.title)")
                     .accessibilityLabel("Test Engine for \(stage.title)")
                 }
             }
@@ -511,6 +663,8 @@ private struct StageCardHeader: View {
 private struct ModelSelectorRow: View {
     let title: String
     let recommended: [String]
+    let allowCustomInput: Bool
+    let helpText: String
     @Binding var selection: String
     @State private var isCustomMode: Bool = false
 
@@ -518,36 +672,49 @@ private struct ModelSelectorRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Picker(
-                title,
-                selection: Binding(
-                    get: {
-                        if isCustomMode || (!recommended.isEmpty && !recommended.contains(selection)) {
-                            return Self.customTag
+            if !allowCustomInput && recommended.count <= 1 {
+                AdaptiveOptionPicker(
+                    title,
+                    options: recommended,
+                    selection: $selection,
+                    help: helpText
+                ) { $0 }
+            } else {
+                Picker(
+                    title,
+                    selection: Binding(
+                        get: {
+                            if isCustomMode || (!recommended.isEmpty && !recommended.contains(selection)) {
+                                return Self.customTag
+                            }
+                            return selection
+                        },
+                        set: { newValue in
+                            if newValue == Self.customTag {
+                                isCustomMode = true
+                            } else {
+                                isCustomMode = false
+                                selection = newValue
+                            }
                         }
-                        return selection
-                    },
-                    set: { newValue in
-                        if newValue == Self.customTag {
-                            isCustomMode = true
-                        } else {
-                            isCustomMode = false
-                            selection = newValue
-                        }
+                    )
+                ) {
+                    ForEach(recommended, id: \.self) { modelID in
+                        Text(modelID).tag(modelID)
                     }
-                )
-            ) {
-                ForEach(recommended, id: \.self) { modelID in
-                    Text(modelID).tag(modelID)
+                    if allowCustomInput {
+                        Divider()
+                        Text("Custom Model ID…").tag(Self.customTag)
+                    }
                 }
-                Divider()
-                Text("Custom Model ID…").tag(Self.customTag)
-            }
+                .help(helpText)
 
-            if isCustomMode || (!recommended.isEmpty && !recommended.contains(selection)) {
-                TextField("Custom model identifier", text: $selection)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.callout.monospaced())
+                if allowCustomInput && (isCustomMode || (!recommended.isEmpty && !recommended.contains(selection))) {
+                    TextField("Custom model identifier", text: $selection)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .help("Enter any custom preview model ID or Hugging Face repo slug")
+                }
             }
         }
     }
@@ -567,14 +734,18 @@ private struct KeychainKeyRow: View {
                 prompt: Text(isStored ? "Saved in Keychain — enter to replace" : "Paste API key (stored in Keychain)")
             )
             .textFieldStyle(.roundedBorder)
+            .help("Stored securely in macOS Keychain under \(AppConstants.keychainService), never in UserDefaults")
             .accessibilityHint("Stored securely in macOS Keychain under \(AppConstants.keychainService)")
             .onSubmit { saveKey() }
+
+            keyInfoPopover
 
             Button("Save") {
                 saveKey()
             }
             .controlSize(.small)
             .disabled(draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .help("Save this API key into macOS Keychain")
 
             if isStored {
                 Button("Remove", role: .destructive) {
@@ -582,8 +753,37 @@ private struct KeychainKeyRow: View {
                     draftKey = ""
                 }
                 .controlSize(.small)
+                .help("Delete the stored \(account.label) from macOS Keychain")
                 .accessibilityLabel("Remove \(account.label)")
             }
+        }
+    }
+
+    @ViewBuilder
+    private var keyInfoPopover: some View {
+        switch account {
+        case .gemini:
+            InfoPopoverButton(
+                title: "Gemini API Key",
+                message: "1. Sign in to Google AI Studio.\n2. Click Create API key and copy the key.\n3. Paste it here and click Save.\n\nSaving automatically queries live Gemini 3.x and 4.x models enabled for your key.",
+                linkTitle: "Open Google AI Studio",
+                linkURL: URL(string: "https://aistudio.google.com/apikey")!
+            )
+        case .openAICustom, .translationQA:
+            InfoPopoverButton(
+                title: "OpenAI / Claude / Custom Vision API",
+                message: "Create an API key in your OpenAI or Anthropic dashboard, or connect a local OpenAI-compatible server under Advanced Parameters:\n\n• Ollama: http://localhost:11434/v1\n• LM Studio: http://localhost:1234/v1\n• oMLX: http://localhost:8000/v1"
+            )
+        case .cloudSTT:
+            InfoPopoverButton(
+                title: "Cloud STT API Key",
+                message: "Paste your OpenAI or compatible speech-to-text API key. Stored only in macOS Keychain."
+            )
+        case .deepl:
+            InfoPopoverButton(
+                title: "DeepL / Translator API Key",
+                message: "Create an authentication key in your DeepL API account settings and paste it here."
+            )
         }
     }
 

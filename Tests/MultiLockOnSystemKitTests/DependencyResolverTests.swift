@@ -9,12 +9,11 @@ struct DependencyResolverTests {
         pathEntries: ["/usr/bin", "/bin", "/custom/tools/bin"]
     )
 
-    @Test("Ordered search directories follow deterministic priority")
+    @Test("Ordered search directories follow deterministic Apple Silicon priority")
     func deterministicSearchOrder() {
         let dirs = env.orderedSearchDirectories
         #expect(dirs == [
             "/opt/homebrew/bin",
-            "/usr/local/bin",
             "/Users/tester/.local/bin",
             "/usr/bin",
             "/bin",

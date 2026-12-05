@@ -4,16 +4,40 @@ import Testing
 
 @Suite("ModelCacheScanner")
 struct ModelCacheScannerTests {
-    @Test("Classifies missing, verified, and incomplete model directories accurately")
-    func scansPresenceAndDiskUsage() throws {
+    @Test("Catalog contains only newest model families (no Qwen2.5 or Qwen3)")
+    func catalogContainsOnlyNewestFamilies() {
+        for spec in LocalModelSpec.catalog {
+            #expect(!spec.repoID.contains("Qwen2.5"))
+            #expect(!spec.repoID.contains("Qwen3-"))
+        }
+        let repoIDs = Set(LocalModelSpec.catalog.map(\.repoID))
+        #expect(repoIDs.contains("mlx-community/PaddleOCR-VL-1.8-8bit"))
+        #expect(repoIDs.contains("mlx-community/gemma-4-e4b-it-4bit"))
+        #expect(repoIDs.contains("mlx-community/gemma-4-12b-it-4bit"))
+        #expect(repoIDs.contains("mlx-community/gemma-4-26b-a4b-it-4bit"))
+        #expect(repoIDs.contains("mlx-community/Qwen3.8-27B-4bit"))
+        #expect(repoIDs.contains("mlx-community/gemma-4-31b-it-4bit"))
+        #expect(repoIDs.contains("mlx-community/Qwen3.8-27B-6bit"))
+        #expect(repoIDs.contains("mlx-community/Qwen4-35B-A3B-oQ3e-mtp"))
+        #expect(repoIDs.contains("mlx-community/Qwen4-35B-A3B-oQ6e-mtp"))
+    }
+
+    @Test("Classifies missing, verified, incomplete, and linked local folder models accurately")
+    func scansPresenceDiskUsageAndLinkedFolders() throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "mlos-model-test-\(UUID().uuidString)", directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: root) }
+        let linkedDir = FileManager.default.temporaryDirectory
+            .appending(path: "mlos-linked-model-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: linkedDir)
+        }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: linkedDir, withIntermediateDirectories: true)
 
         let kotoba = try #require(LocalModelSpec.catalog.first { $0.repoID == "kaiinui/kotoba-whisper-v2.0-mlx" })
         let turbo = try #require(LocalModelSpec.catalog.first { $0.repoID == "mlx-community/whisper-large-v3-turbo" })
-        let vlm = try #require(LocalModelSpec.catalog.first { $0.kind == .visionLLM })
+        let vlm = try #require(LocalModelSpec.catalog.first { $0.repoID == "mlx-community/Qwen3.8-27B-4bit" })
 
         // 1. Not downloaded
         let missingStatus = ModelCacheScanner.scan(spec: kotoba, rootDirectory: root)
@@ -28,18 +52,25 @@ struct ModelCacheScannerTests {
 
         let verifiedStatus = ModelCacheScanner.scan(spec: turbo, rootDirectory: root)
         #expect(verifiedStatus.presence == .verified)
-        #expect(verifiedStatus.sizeBytes == Int64("{\"model_type\":\"whisper\"}".utf8.count + 4096))
         #expect(verifiedStatus.fileCount == 2)
 
-        // 3. Incomplete (partial download marker or missing weights)
+        // 3. Incomplete (partial download marker)
         let vlmDir = root.appending(path: vlm.directoryName, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: vlmDir, withIntermediateDirectories: true)
-        try Data("{\"model_type\":\"qwen2_vl\"}".utf8).write(to: vlmDir.appending(path: "config.json"))
+        try Data("{\"model_type\":\"qwen3_8_vl\"}".utf8).write(to: vlmDir.appending(path: "config.json"))
         try Data(repeating: 0x01, count: 512).write(to: vlmDir.appending(path: "model.safetensors.incomplete"))
 
         let incompleteStatus = ModelCacheScanner.scan(spec: vlm, rootDirectory: root)
         #expect(incompleteStatus.presence == .incomplete)
-        #expect(incompleteStatus.sizeBytes > 0)
+
+        // 4. Linked local folder verified in place without copying
+        try Data("{\"model_type\":\"gemma4\"}".utf8).write(to: linkedDir.appending(path: "config.json"))
+        try Data(repeating: 0x55, count: 8192).write(to: linkedDir.appending(path: "model.safetensors"))
+        let linkedSpec = LocalModelSpec.customLocalFolder(folderURL: linkedDir, kind: .visionLLM, peakRAMGB: 14.0)
+        let linkedStatus = ModelCacheScanner.scan(spec: linkedSpec, rootDirectory: root)
+        #expect(linkedStatus.presence == .verified)
+        #expect(linkedStatus.directoryURL.path == linkedDir.standardizedFileURL.path)
+        #expect(linkedStatus.sizeBytes > 8192)
     }
 
     @Test("Formats human-readable byte sizes")

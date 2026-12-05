@@ -27,7 +27,7 @@ As the user, when I open the app without `uv`, `ffmpeg`, or the active pipeline'
 Screens: capture-queue-missing-deps, settings-dependencies
 Depends: S-001
 Acceptance:
-- [unit] Dependency path resolver probes `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, PATH, and `~/Library/Application Support/Multi Lock-on System/bin` in deterministic priority order and classifies install source (`Homebrew`, `Standalone`, `App-Managed`, `Custom`).
+- [unit] Dependency path resolver probes `/opt/homebrew/bin`, `~/.local/bin`, PATH, and `~/Library/Application Support/Multi Lock-on System/bin` in deterministic Apple Silicon priority order and classifies install source (`Homebrew`, `Standalone`, `App-Managed`, `Custom`).
 - [snap] When a required dependency is missing, Capture & Queue displays a non-blocking inline banner with an "Open Dependencies Settings" button; when all are present, no banner appears.
 - [self] Clicking the banner button opens Settings directly on the `Dependencies` tab.
 UX:

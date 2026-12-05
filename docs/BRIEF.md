@@ -7,7 +7,7 @@ A native macOS app that extracts hardcoded (burned-in) subtitles from video file
 - **Repository:** `https://github.com/MobiusGT/Multi-Lock-on-System`
 - **Swift Targets:** `MultiLockOnSystem`, `MultiLockOnSystemKit`, `MultiLockOnSystemKitTests`
 - **Python Worker Package:** `multi_lock_on_system_worker`
-- **Target Platform:** macOS 26.0+ (Apple Silicon, Swift 6.2+, SwiftUI, non-sandboxed)
+- **Target Platform:** Requires Apple Silicon (`arm64`) and macOS 26.0 or later (Swift 6.2+, SwiftUI, non-sandboxed)
 
 ## Replaces
 Fragmented multi-tool extraction workflows (VideoSubFinder, VideOCR, manual `ffmpeg`/Whisper scripts, Subtitle Edit, and Aegisub) that drop lines silently, misread `I`/`l`/`1` and punctuation, transcribe the wrong audio track on multi-audio MKVs, and require jumping across apps to verify against audio.

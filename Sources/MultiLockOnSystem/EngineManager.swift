@@ -4,11 +4,13 @@ import Observation
 import Vision
 
 /// Manages pluggable 5-stage engine configurations, macOS Keychain API keys,
+/// live Gemini API model discovery, RAM-aware local offline defaults,
 /// Pipeline Presets, and non-blocking `Test Engine` diagnostics.
 @Observable
 final class EngineManager {
     private static let configDefaultsKey = "engines.configuration"
     private static let customSnapshotKey = "engines.lastCustomConfiguration"
+    private static let cachedGeminiModelsKey = "engines.cachedGeminiModels"
 
     var configuration: EngineConfiguration {
         didSet {
@@ -17,14 +19,18 @@ final class EngineManager {
         }
     }
 
-    /// Preserves custom per-stage tweaks when toggling away to a named preset and back.
     private var savedCustomConfiguration: EngineConfiguration?
+    private(set) var hasManualStage2ModelOverride: Bool = false
 
     private(set) var testingStages: Set<PipelineStage> = []
     private(set) var testOutcomes: [PipelineStage: EngineReadinessStatus] = [:]
     private(set) var testMessages: [PipelineStage: String] = [:]
     private(set) var loadedStages: Set<PipelineStage> = []
     private(set) var keyPresence: [APIKeyAccount: Bool] = [:]
+
+    private(set) var cachedGeminiModels: [String] = GeminiModelCatalog.fallbackModels
+    private(set) var isRefreshingGeminiModels: Bool = false
+    private(set) var geminiRefreshNote: String? = nil
 
     @ObservationIgnored
     var onConfigurationChanged: (() -> Void)?
@@ -41,6 +47,13 @@ final class EngineManager {
             self.secretStore = secretStore
         } else {
             self.secretStore = Store.isOverridden ? InMemorySecretStore() : MacOSKeychainStore()
+        }
+
+        if !Store.isOverridden,
+           let savedGemini = UserDefaults.standard.stringArray(forKey: Self.cachedGeminiModelsKey),
+           !savedGemini.isEmpty
+        {
+            self.cachedGeminiModels = savedGemini
         }
 
         if !Store.isOverridden,
@@ -75,11 +88,15 @@ final class EngineManager {
         keyPresence[account] == true
     }
 
+    @discardableResult
     func saveAPIKey(_ value: String, for account: APIKeyAccount) -> Bool {
         do {
             try secretStore.save(value, account: account)
             refreshKeyPresence()
             clearTestOutcomesDependingOn(account)
+            if account == .gemini && !Store.isOverridden {
+                Task { await refreshGeminiModels() }
+            }
             return true
         } catch {
             return false
@@ -92,8 +109,156 @@ final class EngineManager {
         clearTestOutcomesDependingOn(account)
     }
 
-    func applyPreset(_ preset: PipelinePreset, undoManager: UndoManager? = nil) {
+    /// Queries Google's live `/v1beta/models` endpoint, filters to `generateContent` Gemini models,
+    /// and caches them newest-first (automatically surfacing Gemini 3.x and 4.x models on the key).
+    func refreshGeminiModels() async {
+        guard !isRefreshingGeminiModels else { return }
+        guard let apiKey = (try? secretStore.read(account: .gemini)) ?? nil, !apiKey.isEmpty else {
+            geminiRefreshNote = "Save a Gemini API key first to load live models."
+            return
+        }
+
+        isRefreshingGeminiModels = true
+        geminiRefreshNote = nil
+        let request = GeminiModelCatalog.makeListModelsRequest(apiKey: apiKey)
+
+        let outcome: Result<[GeminiModelDescriptor], Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw NSError(
+                        domain: "GeminiModels",
+                        code: http.statusCode,
+                        userInfo: [NSLocalizedDescriptionKey: "Gemini API returned HTTP \(http.statusCode). Verify your API key."]
+                    )
+                }
+                let parsed = try GeminiModelCatalog.parseAndSortModels(from: data)
+                return .success(parsed)
+            } catch {
+                return .failure(error)
+            }
+        }.value
+
+        isRefreshingGeminiModels = false
+        switch outcome {
+        case .success(let models):
+            let ids = models.map(\.id)
+            if !ids.isEmpty {
+                cachedGeminiModels = ids
+                if !Store.isOverridden {
+                    UserDefaults.standard.set(ids, forKey: Self.cachedGeminiModelsKey)
+                }
+                geminiRefreshNote = "Loaded \(ids.count) Gemini models from your key."
+            } else {
+                geminiRefreshNote = "No generateContent Gemini models returned; keeping defaults."
+            }
+        case .failure(let error):
+            geminiRefreshNote = error.localizedDescription
+        }
+    }
+
+    /// Updates cached Gemini models directly from parsed JSON (used in tests or offline sync).
+    func applyParsedGeminiModels(_ descriptors: [GeminiModelDescriptor]) {
+        let ids = descriptors.map(\.id)
+        guard !ids.isEmpty else { return }
+        cachedGeminiModels = ids
+        if !Store.isOverridden {
+            UserDefaults.standard.set(ids, forKey: Self.cachedGeminiModelsKey)
+        }
+    }
+
+    func modelsForStage15(modelCache: ModelCacheManager) -> [String] {
+        var list = configuration.stage15Engine.recommendedModels
+        if configuration.stage15Engine == .mlxWhisper {
+            for custom in modelCache.customModelIDs(for: .audioSTT) where !list.contains(custom) {
+                list.append(custom)
+            }
+        }
+        return list
+    }
+
+    func modelsForStage2(modelCache: ModelCacheManager) -> [String] {
+        switch configuration.stage2Engine {
+        case .geminiAPI:
+            return cachedGeminiModels
+        case .mlxVLM:
+            var list = LocalModelSpec.visionCatalog.map(\.repoID)
+            for custom in modelCache.customModelIDs(for: .visionLLM) where !list.contains(custom) {
+                list.append(custom)
+            }
+            return list
+        default:
+            return configuration.stage2Engine.recommendedModels
+        }
+    }
+
+    func modelsForStage25Translator(modelCache: ModelCacheManager) -> [String] {
+        switch configuration.translatorEngine {
+        case .cloudLLM:
+            return cachedGeminiModels
+        case .localLLM:
+            var list = LocalModelSpec.visionCatalog.map(\.repoID)
+            for custom in modelCache.customModelIDs(for: .visionLLM) where !list.contains(custom) {
+                list.append(custom)
+            }
+            return list
+        default:
+            return configuration.translatorEngine.recommendedModels
+        }
+    }
+
+    func modelsForStage35QA(modelCache: ModelCacheManager) -> [String] {
+        switch configuration.stage35Engine {
+        case .geminiAPI:
+            return cachedGeminiModels
+        case .localLLM:
+            var list = LocalModelSpec.visionCatalog.map(\.repoID)
+            for custom in modelCache.customModelIDs(for: .visionLLM) where !list.contains(custom) {
+                list.append(custom)
+            }
+            return list
+        default:
+            return configuration.stage35Engine.recommendedModels
+        }
+    }
+
+    /// Synchronizes `100% Local Offline` default Stage 2 model with the current RAM budget
+    /// unless the user explicitly selected a manual Stage 2 override.
+    func syncLocalOfflineDefaultForBudget(_ budgetGB: Double) {
+        guard !hasManualStage2ModelOverride,
+              activePreset == .localOffline,
+              configuration.stage2Engine == .mlxVLM
+        else { return }
+        let recommended = MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: budgetGB)
+        if configuration.stage2Model != recommended {
+            configuration.stage2Model = recommended
+            configuration.translatorModel = recommended
+        }
+    }
+
+    /// Non-blocking warning text when the selected local Stage 2 model exceeds the configured RAM budget.
+    func stage2BudgetWarning(modelCache: ModelCacheManager) -> String? {
+        guard configuration.stage2Engine == .mlxVLM,
+              let spec = modelCache.spec(forRepoID: configuration.stage2Model)
+        else { return nil }
+        let rating = modelCache.fitRating(for: spec)
+        switch rating {
+        case .exceedsBudget:
+            return "Estimated peak RAM (\(MemoryBudgetPolicy.formatGB(spec.peakRAMGB))) exceeds your \(MemoryBudgetPolicy.formatGB(modelCache.effectiveBudgetGB)) budget."
+        case .tightFit:
+            return "Tight fit (\(MemoryBudgetPolicy.formatGB(spec.peakRAMGB)) peak) inside your \(MemoryBudgetPolicy.formatGB(modelCache.effectiveBudgetGB)) budget. Close other heavy apps when extracting."
+        case .recommended, .fitsBudget:
+            return nil
+        }
+    }
+
+    func applyPreset(
+        _ preset: PipelinePreset,
+        visionBudgetGB: Double = 24.0,
+        undoManager: UndoManager? = nil
+    ) {
         let previous = configuration
+        let previousManualOverride = hasManualStage2ModelOverride
         if activePreset == .custom {
             savedCustomConfiguration = previous
             persistCustomSnapshot()
@@ -103,7 +268,8 @@ final class EngineManager {
         if preset == .custom {
             target = savedCustomConfiguration ?? previous
         } else {
-            target = EngineRegistry.configuration(for: preset)
+            target = EngineRegistry.configuration(for: preset, visionBudgetGB: visionBudgetGB)
+            hasManualStage2ModelOverride = false
         }
         guard target != previous else { return }
 
@@ -112,6 +278,7 @@ final class EngineManager {
         testMessages.removeAll()
 
         undoManager?.registerUndo(withTarget: self) { manager in
+            manager.hasManualStage2ModelOverride = previousManualOverride
             manager.restoreConfiguration(previous, actionName: "Change Pipeline Preset", undoManager: undoManager)
         }
         undoManager?.setActionName("Switch Pipeline Preset")
@@ -119,14 +286,19 @@ final class EngineManager {
 
     func update(
         actionName: String,
+        marksManualStage2Model: Bool = false,
         undoManager: UndoManager? = nil,
         _ mutate: (inout EngineConfiguration) -> Void
     ) {
         let previous = configuration
+        let previousManualOverride = hasManualStage2ModelOverride
         var next = previous
         mutate(&next)
         guard next != previous else { return }
 
+        if marksManualStage2Model {
+            hasManualStage2ModelOverride = true
+        }
         configuration = next
         if EngineRegistry.matchingPreset(for: next) == .custom {
             savedCustomConfiguration = next
@@ -134,6 +306,7 @@ final class EngineManager {
         }
 
         undoManager?.registerUndo(withTarget: self) { manager in
+            manager.hasManualStage2ModelOverride = previousManualOverride
             manager.restoreConfiguration(previous, actionName: actionName, undoManager: undoManager)
         }
         undoManager?.setActionName(actionName)
@@ -163,7 +336,7 @@ final class EngineManager {
         )
     }
 
-    /// Runs a fast (~1 second max) non-blocking readiness/connectivity probe off the main actor.
+    /// Runs a fast non-blocking readiness/connectivity check off the main actor.
     func testEngine(
         for stage: PipelineStage,
         dependencies: DependencyManager,
@@ -181,6 +354,14 @@ final class EngineManager {
                 .filter { $0.presence == .verified }
                 .map(\.spec.repoID)
         )
+
+        // When testing a Gemini stage in real app runs with a key, also refresh live Gemini models.
+        let isGeminiStage = (stage == .stage2VisionOCR && config.stage2Engine == .geminiAPI)
+            || (stage == .stage25Enrichment && config.translatorEngine == .cloudLLM)
+            || (stage == .stage35TranslationQA && config.stage35Engine == .geminiAPI)
+        if isGeminiStage && hasKey[.gemini] == true && !Store.isOverridden {
+            await refreshGeminiModels()
+        }
 
         let result = await Task.detached(priority: .userInitiated) {
             Self.runStageCheck(

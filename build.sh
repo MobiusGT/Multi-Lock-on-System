@@ -15,6 +15,12 @@ scratch="$HOME/Library/Developer/$target_name/build"
 config=release
 [[ " $* " == *" --debug "* ]] && config=debug
 
+host_arch=$(uname -m)
+if [[ "$host_arch" != "arm64" ]]; then
+  echo "error: Multi Lock-on System requires Apple Silicon (arm64) and macOS 26.0 or later (detected: $host_arch)" >&2
+  exit 1
+fi
+
 identity="${SIGN_IDENTITY:-}"
 if [[ -z "$identity" ]]; then
   identity=$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 -o '"Apple Development: [^"]*"' | tr -d '"' || true)
@@ -23,16 +29,16 @@ fi
 
 build_log=$(mktemp)
 build_ok=1
-swift build -c "$config" --package-path "$here" --scratch-path "$scratch" > "$build_log" 2>&1 || build_ok=0
+swift build --arch arm64 -c "$config" --package-path "$here" --scratch-path "$scratch" > "$build_log" 2>&1 || build_ok=0
 grep -E "error|warning|Build complete" "$build_log" | grep -v "^\[" || true
 rm -f "$build_log"
 [[ "$build_ok" == 1 ]] || { echo "build failed"; exit 1; }
-bin="$scratch/$config/$target_name"
+bin=$(swift build --arch arm64 -c "$config" --package-path "$here" --scratch-path "$scratch" --show-bin-path)/$target_name
 [[ -x "$bin" ]] || { echo "build failed"; exit 1; }
 stale=$(find "$here/Sources" -name '*.swift' -newer "$bin" | head -1)
 if [[ -n "$stale" ]]; then
   echo "build failed: binary is older than $stale"
-  swift build -c "$config" --package-path "$here" --scratch-path "$scratch" 2>&1 | grep -E "error" | head -20
+  swift build --arch arm64 -c "$config" --package-path "$here" --scratch-path "$scratch" 2>&1 | grep -E "error" | head -20
   exit 1
 fi
 
@@ -41,6 +47,11 @@ mkdir -p "$HOME/Applications"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/$target_name"
+built_archs=$(lipo -archs "$app/Contents/MacOS/$target_name")
+if [[ "$built_archs" != "arm64" ]]; then
+  echo "error: expected arm64-only binary, got: $built_archs" >&2
+  exit 1
+fi
 sed -e "s/__BUILD__/$(date +%Y%m%d%H%M)/" "$here/Info.plist.in" > "$app/Contents/Info.plist"
 
 # Compile standby + active icons when Icon/source or icon.json files change.

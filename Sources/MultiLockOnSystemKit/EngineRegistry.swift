@@ -59,13 +59,13 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
     public var recommendedModels: [String] {
         switch self {
         case .mlxWhisper:
-            ["kaiinui/kotoba-whisper-v2.0-mlx", "mlx-community/whisper-large-v3-turbo"]
+            LocalModelSpec.audioCatalog.map(\.repoID)
         case .whisperCpp:
             ["ggml-large-v3-turbo", "ggml-kotoba-whisper-v2.0"]
         case .fasterWhisper:
             ["large-v3-turbo", "kotoba-tech/kotoba-whisper-v2.0-faster"]
         case .cloudSTT:
-            ["whisper-1", "gpt-4o-transcribe"]
+            ["gpt-4o-transcribe", "whisper-1"]
         case .disabled:
             []
         }
@@ -110,13 +110,13 @@ public enum Stage2VisionEngine: String, CaseIterable, Identifiable, Codable, Sen
     public var recommendedModels: [String] {
         switch self {
         case .geminiAPI:
-            ["gemini-2.5-flash", "gemini-2.5-pro"]
+            GeminiModelCatalog.fallbackModels
         case .openAICustomVision:
             ["gpt-4.1-mini", "claude-sonnet-4-5"]
         case .mlxVLM:
-            ["mlx-community/Qwen2.5-VL-7B-Instruct-4bit", "mlx-community/Qwen2.5-VL-3B-Instruct-4bit"]
+            LocalModelSpec.visionCatalog.map(\.repoID)
         case .ollamaLlamaCpp:
-            ["qwen2.5vl:7b", "llama3.2-vision:11b"]
+            ["gemma4:12b", "qwen3.8:27b", "qwen4:35b-a3b"]
         case .paddleOCR:
             ["rapidocr-v4-multilingual"]
         }
@@ -164,8 +164,8 @@ public enum TranslatorEngine: String, CaseIterable, Identifiable, Codable, Senda
 
     public var recommendedModels: [String] {
         switch self {
-        case .cloudLLM: ["gemini-2.5-flash", "gpt-4.1-mini"]
-        case .localLLM: ["mlx-community/Qwen2.5-7B-Instruct-4bit", "qwen2.5:7b"]
+        case .cloudLLM: GeminiModelCatalog.fallbackModels
+        case .localLLM: LocalModelSpec.visionCatalog.map(\.repoID)
         case .deepl: ["deepl-pro", "deepl-free"]
         case .disabled: []
         }
@@ -199,9 +199,9 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
     public var recommendedModels: [String] {
         switch self {
         case .disabled: []
-        case .geminiAPI: ["gemini-2.5-pro", "gemini-2.5-flash"]
+        case .geminiAPI: GeminiModelCatalog.fallbackModels
         case .openAICustom: ["claude-sonnet-4-5", "gpt-4.1"]
-        case .localLLM: ["mlx-community/Qwen2.5-14B-Instruct-4bit", "qwen2.5:14b"]
+        case .localLLM: LocalModelSpec.visionCatalog.map(\.repoID)
         }
     }
 }
@@ -253,7 +253,6 @@ public enum PipelinePreset: String, CaseIterable, Identifiable, Codable, Sendabl
 
     public var id: String { rawValue }
 
-    /// Presets selectable explicitly by name (Custom is inferred when stages diverge).
     public static var selectableCases: [PipelinePreset] {
         [.maxAccuracy, .localOffline, .fastDraft]
     }
@@ -292,7 +291,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
 
     // Stage 2
     public var stage2Engine: Stage2VisionEngine = .geminiAPI
-    public var stage2Model: String = "gemini-2.5-flash"
+    public var stage2Model: String = GeminiModelCatalog.defaultVisionModelID
     public var stage2MediaResolution: GeminiMediaResolution = .high
     public var stage2BatchSize: Int = 18
     public var stage2Temperature: Double = 0.0
@@ -301,21 +300,25 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     // Stage 2.5
     public var romanizerEngine: RomanizerEngine = .deterministic
     public var translatorEngine: TranslatorEngine = .cloudLLM
-    public var translatorModel: String = "gemini-2.5-flash"
+    public var translatorModel: String = GeminiModelCatalog.defaultVisionModelID
     public var stage25BatchSize: Int = 25
     public var stage25Temperature: Double = 0.1
 
     // Stage 3.5
     public var stage35Engine: Stage35QAEngine = .geminiAPI
-    public var stage35Model: String = "gemini-2.5-pro"
+    public var stage35Model: String = GeminiModelCatalog.defaultQAModelID
     public var stage35Temperature: Double = 0.1
 
     public init() {}
 }
 
-/// Registry mapping Pipeline Presets, required tools/extras, and per-stage readiness checks.
+/// Registry mapping Pipeline Presets, RAM-aware defaults, required tools/extras, and per-stage readiness.
 public enum EngineRegistry: Sendable {
-    public static func configuration(for preset: PipelinePreset) -> EngineConfiguration {
+    public static func configuration(
+        for preset: PipelinePreset,
+        visionBudgetGB: Double = 24.0
+    ) -> EngineConfiguration {
+        let recommendedLocalVLM = MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: visionBudgetGB)
         var config = EngineConfiguration()
         switch preset {
         case .maxAccuracy:
@@ -324,13 +327,13 @@ public enum EngineRegistry: Sendable {
             config.stage15Engine = .mlxWhisper
             config.stage15Model = "kaiinui/kotoba-whisper-v2.0-mlx"
             config.stage2Engine = .geminiAPI
-            config.stage2Model = "gemini-2.5-flash"
+            config.stage2Model = GeminiModelCatalog.defaultVisionModelID
             config.stage2MediaResolution = .high
             config.romanizerEngine = .deterministic
             config.translatorEngine = .cloudLLM
-            config.translatorModel = "gemini-2.5-flash"
+            config.translatorModel = GeminiModelCatalog.defaultVisionModelID
             config.stage35Engine = .geminiAPI
-            config.stage35Model = "gemini-2.5-pro"
+            config.stage35Model = GeminiModelCatalog.defaultQAModelID
 
         case .localOffline:
             config.stage1Engine = .appleVision
@@ -338,10 +341,10 @@ public enum EngineRegistry: Sendable {
             config.stage15Engine = .mlxWhisper
             config.stage15Model = "kaiinui/kotoba-whisper-v2.0-mlx"
             config.stage2Engine = .mlxVLM
-            config.stage2Model = "mlx-community/Qwen2.5-VL-7B-Instruct-4bit"
+            config.stage2Model = recommendedLocalVLM
             config.romanizerEngine = .deterministic
             config.translatorEngine = .localLLM
-            config.translatorModel = "mlx-community/Qwen2.5-7B-Instruct-4bit"
+            config.translatorModel = recommendedLocalVLM
             config.stage35Engine = .disabled
             config.stage35Model = ""
 
@@ -364,7 +367,6 @@ public enum EngineRegistry: Sendable {
         return config
     }
 
-    /// Infers which named preset matches the active engine selections, or `.custom` if modified.
     public static func matchingPreset(for config: EngineConfiguration) -> PipelinePreset {
         for preset in PipelinePreset.selectableCases {
             let ref = configuration(for: preset)
@@ -381,19 +383,10 @@ public enum EngineRegistry: Sendable {
         return .custom
     }
 
-    /// External CLI tools required for the current configuration.
     public static func requiredTools(for config: EngineConfiguration) -> [DependencyTool] {
-        var tools: [DependencyTool] = [.ffmpeg, .ffprobe]
-        let needsPythonWorker = config.stage1Engine == .paddleOCR
-            || config.stage15Engine != .disabled
-            || config.stage2Engine != .paddleOCR || true // Stage 2 always routes through worker
-        if needsPythonWorker {
-            tools.append(.uv)
-        }
-        return tools
+        [.ffmpeg, .ffprobe, .uv]
     }
 
-    /// Modular uv worker extras required by the active stage engine combination.
     public static func requiredExtras(for config: EngineConfiguration) -> Set<WorkerExtra> {
         var extras: Set<WorkerExtra> = []
         if config.stage1Engine == .paddleOCR || config.stage2Engine == .paddleOCR {
@@ -411,7 +404,6 @@ public enum EngineRegistry: Sendable {
         return extras
     }
 
-    /// Evaluates static readiness for one stage given Keychain presence and cached local models.
     public static func readiness(
         for stage: PipelineStage,
         config: EngineConfiguration,

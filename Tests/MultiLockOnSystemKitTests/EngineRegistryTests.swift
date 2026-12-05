@@ -50,14 +50,23 @@ struct EngineRegistryTests {
         #expect(maxAcc.stage1Engine == .appleVision)
         #expect(maxAcc.stage15Engine == .mlxWhisper)
         #expect(maxAcc.stage2Engine == .geminiAPI)
+        #expect(maxAcc.stage2Model == "gemini-3.5-flash")
+        #expect(maxAcc.stage35Model == "gemini-3.5-pro")
         #expect(maxAcc.stage2MediaResolution == .high)
         #expect(EngineRegistry.matchingPreset(for: maxAcc) == .maxAccuracy)
 
-        let offline = EngineRegistry.configuration(for: .localOffline)
-        #expect(offline.stage2Engine == .mlxVLM)
-        #expect(offline.translatorEngine == .localLLM)
-        #expect(EngineRegistry.matchingPreset(for: offline) == .localOffline)
-        #expect(EngineRegistry.requiredExtras(for: offline) == [.audio, .mlxVLM, .romanize])
+        let offline24 = EngineRegistry.configuration(for: .localOffline, visionBudgetGB: 24.0)
+        #expect(offline24.stage2Engine == .mlxVLM)
+        #expect(offline24.stage2Model == "mlx-community/Qwen3.8-27B-4bit")
+        #expect(offline24.translatorEngine == .localLLM)
+        #expect(EngineRegistry.matchingPreset(for: offline24) == .localOffline)
+        #expect(EngineRegistry.requiredExtras(for: offline24) == [.audio, .mlxVLM, .romanize])
+
+        let offline12 = EngineRegistry.configuration(for: .localOffline, visionBudgetGB: 12.0)
+        #expect(offline12.stage2Model == "mlx-community/gemma-4-12b-it-4bit")
+
+        let offline48 = EngineRegistry.configuration(for: .localOffline, visionBudgetGB: 48.0)
+        #expect(offline48.stage2Model == "mlx-community/Qwen4-35B-A3B-oQ6e-mtp")
 
         let fast = EngineRegistry.configuration(for: .fastDraft)
         #expect(fast.stage15Engine == .disabled)

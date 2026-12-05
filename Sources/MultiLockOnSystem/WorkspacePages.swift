@@ -12,7 +12,11 @@ struct PipelinePresetToolbarMenu: View {
         Menu {
             ForEach(PipelinePreset.selectableCases) { preset in
                 Button {
-                    model.engines.applyPreset(preset, undoManager: undoManager)
+                    model.engines.applyPreset(
+                        preset,
+                        visionBudgetGB: model.modelCache.effectiveBudgetGB,
+                        undoManager: undoManager
+                    )
                 } label: {
                     if current == preset {
                         Label(preset.detailedTitle, systemImage: "checkmark")

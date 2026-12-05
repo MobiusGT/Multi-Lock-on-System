@@ -2,18 +2,20 @@ import AppKit
 import MultiLockOnSystemKit
 import SwiftUI
 
-/// Settings > Dependencies: manage uv, ffmpeg/ffprobe, custom binary overrides,
-/// and live streaming command log.
+/// Settings > Dependencies: manage Apple Silicon external tools (`uv`, `ffmpeg`, `ffprobe`),
+/// modular Python worker extras, RAM-aware local model budget & cache, custom models,
+/// and the full-row collapsible live command log.
 struct DependenciesSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @State private var showResetWorkerConfirmation = false
+    @State private var showAddCustomModelSheet = false
     @State private var modelPendingDeletion: LocalModelSpec?
 
     var body: some View {
         @Bindable var deps = model.dependencies
+        @Bindable var modelCache = model.modelCache
         let worker = model.workerSync
-        let modelCache = model.modelCache
 
         Section {
             HStack(spacing: Space.sm) {
@@ -29,16 +31,22 @@ struct DependenciesSettings: View {
                         deps.stopActiveCommand()
                     }
                     .controlSize(.small)
+                    .help("Stop the currently running tool installer or sync command")
                 } else {
-                    Text(deps.homebrewPath != nil ? "Homebrew detected for automatic installs and updates." : "No Homebrew detected; tools install into Application Support.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    Text(
+                        deps.homebrewPath != nil
+                            ? "Apple Silicon Homebrew detected for automatic installs and updates."
+                            : "No Homebrew detected; tools install into Application Support."
+                    )
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                     Spacer()
                     Button("Install / Update All") {
                         deps.installOrUpdateAll()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .help("Install missing tools and update installed uv and ffmpeg binaries")
                 }
             }
 
@@ -59,7 +67,7 @@ struct DependenciesSettings: View {
         } header: {
             Text("External Tools")
         } footer: {
-            Text("Multi Lock-on System checks Homebrew, ~/.local/bin, PATH, and Application Support automatically.")
+            Text("Checks /opt/homebrew/bin, ~/.local/bin, PATH, and Application Support automatically.")
         }
 
         Section {
@@ -91,6 +99,7 @@ struct DependenciesSettings: View {
                     )
                     .toggleStyle(.checkbox)
                     .disabled(deps.isBusy)
+                    .help(workerExtraHelp(extra))
                 }
             }
             .padding(.vertical, Space.xs)
@@ -107,6 +116,7 @@ struct DependenciesSettings: View {
                         deps.isCommandLogExpanded = true
                     }
                     .controlSize(.mini)
+                    .help("Expand the command log below to inspect the full output")
                 }
             }
 
@@ -116,6 +126,7 @@ struct DependenciesSettings: View {
                 }
                 .controlSize(.small)
                 .disabled(deps.isBusy || deps.probes[.uv]?.isInstalled != true)
+                .help("Run uv sync with the checked Python worker extras")
 
                 Spacer()
 
@@ -124,9 +135,16 @@ struct DependenciesSettings: View {
                 }
                 .controlSize(.small)
                 .disabled(deps.isBusy)
+                .help("Delete the local Python virtual environment and rebuild it from scratch")
             }
         } header: {
-            Text("Python Worker Environment")
+            HStack(spacing: Space.xs) {
+                Text("Python Worker Environment")
+                InfoPopoverButton(
+                    title: "Python Worker Extras",
+                    message: "Each optional extra powers specific local pipeline stages:\n\n• audio (mlx-whisper): Stage 1.5 Audio Speech-to-Text\n• mlx-vlm: Stage 2 & Stage 2.5 local Apple Silicon Vision/LLM engines\n• paddle (RapidOCR): Stage 1 & Stage 2 fast local OCR\n• romanize: Stage 2.5 offline Japanese, Chinese, and Korean romanization"
+                )
+            }
         } footer: {
             Text("Python source updates sync automatically on launch. uv sync runs only when dependencies or selected extras change.")
         }
@@ -144,9 +162,99 @@ struct DependenciesSettings: View {
         }
 
         Section {
+            HStack(spacing: Space.sm) {
+                Label(
+                    "\(MemoryBudgetPolicy.formatGB(modelCache.totalMemoryGB)) Unified Memory",
+                    systemImage: "memorychip"
+                )
+                .font(.callout.weight(.medium))
+                Spacer()
+                StatusBadge(
+                    title: "\(MemoryBudgetPolicy.formatGB(modelCache.effectiveBudgetGB)) Budget",
+                    symbol: modelCache.isAboveSafeCap ? "exclamationmark.triangle.fill" : "checkmark.shield.fill",
+                    tone: modelCache.isAboveSafeCap ? .warning : .info
+                )
+            }
+
+            AdaptiveOptionPicker(
+                "Memory budget",
+                options: MemoryBudgetMode.allCases,
+                selection: Binding(
+                    get: { modelCache.budgetMode },
+                    set: { modelCache.setBudgetMode($0, undoManager: undoManager) }
+                ),
+                help: "Choose how much unified memory local MLX models may target (Safe Auto 75%, Experimental Mode, or a custom ceiling)"
+            ) { mode in
+                switch mode {
+                case .safeAuto:
+                    "Safe Auto (\(MemoryBudgetPolicy.formatGB(modelCache.safeBudgetGB)))"
+                case .experimental:
+                    "Experimental Mode (\(MemoryBudgetPolicy.formatGB(modelCache.experimentalBudgetGB)))"
+                case .custom:
+                    "Custom Allocation"
+                }
+            }
+
+            if modelCache.budgetMode == .custom {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    LabeledContent("Custom cap") {
+                        Text(MemoryBudgetPolicy.formatGB(modelCache.customBudgetGB))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: $modelCache.customBudgetGB,
+                        in: modelCache.customBudgetRangeGB,
+                        step: 0.5
+                    )
+                    .help("Set a custom local model RAM ceiling between 4 GB and the Experimental cap")
+                }
+            }
+
+            if modelCache.isAboveSafeCap {
+                HStack(alignment: .top, spacing: Space.sm) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Surface.warning)
+                    Text("Experimental Mode runs close to macOS's Metal wired memory limit and works best with other heavy apps closed.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            HStack(spacing: Space.xs) {
+                Text("Local Model RAM Budget")
+                InfoPopoverButton(
+                    title: "Local Model RAM Budget & Experimental Mode",
+                    message: "Safe Auto reserves 75% of unified memory (24 GB on a 32 GB Mac) to prevent macOS Metal memory pressure.\n\nExperimental Mode raises the ceiling to 26 GB on 32 GB Macs (40 GB on 48 GB, 54 GB on 64 GB) so heavier quants like Qwen 3.8 27B 6-bit can run with other heavy apps closed (or after raising iogpu.wired_limit_mb via sysctl).\n\nFor Qwen 4 35B-A3B (oQ3e), enabling SSD N-gram Offload in oMLX lets it run in ~18.1 GB RAM on 32 GB Macs."
+                )
+            }
+        } footer: {
+            if let metalGB = modelCache.memorySnapshot.metalWorkingSetGB {
+                Text("Metal recommended working set: \(MemoryBudgetPolicy.formatGB(metalGB)). 100% Local Offline automatically picks the top recommended model for your budget.")
+            }
+        }
+
+        Section {
+            HStack(spacing: Space.sm) {
+                Text("Add a Hugging Face repo ID or link an existing local folder.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                InfoPopoverButton(
+                    title: "Custom Local Models",
+                    message: "Enter any Hugging Face repository ID in org/repo-name format (for example mlx-community/Qwen4-35B-A3B-oQ4e-mtp) to download it into Application Support.\n\nOr click Locate Local Folder… to link a directory already on disk containing config.json and .safetensors weights—verified in place with zero copying."
+                )
+                Button("Add Custom Model…") {
+                    showAddCustomModelSheet = true
+                }
+                .controlSize(.small)
+                .help("Add a Hugging Face repository ID or link an existing local model directory")
+            }
+
             ForEach(modelCache.statuses) { item in
                 LocalModelCacheRow(
                     status: item,
+                    fitRating: modelCache.fitRating(for: item.spec),
                     message: modelCache.modelMessages[item.spec.id],
                     isDownloadingThis: modelCache.downloadingModelID == item.spec.id,
                     downloadProgress: modelCache.downloadProgress,
@@ -177,17 +285,28 @@ struct DependenciesSettings: View {
                 }
             }
         } footer: {
-            Text("Models are stored under Application Support and reused across jobs.")
+            Text("Newest model families only (PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4, mlx-whisper). Linked folders are verified in place without copying.")
+        }
+        .sheet(isPresented: $showAddCustomModelSheet) {
+            AddCustomModelSheet { spec in
+                if spec.linkedLocalPath == nil, deps.probes[.uv]?.isInstalled == true, !deps.isBusy {
+                    // Ready for one-click Download from the list below.
+                }
+            }
+            .environment(model)
+            .themed()
         }
         .confirmationDialog(
-            modelPendingDeletion.map { "Delete \($0.displayName)?" } ?? "Delete Model Cache?",
+            modelPendingDeletion.map {
+                $0.linkedLocalPath != nil ? "Unlink \($0.displayName)?" : "Delete \($0.displayName)?"
+            } ?? "Delete Model Cache?",
             isPresented: Binding(
                 get: { modelPendingDeletion != nil },
                 set: { if !$0 { modelPendingDeletion = nil } }
             ),
             titleVisibility: .visible
         ) {
-            Button("Delete", role: .destructive) {
+            Button(modelPendingDeletion?.linkedLocalPath != nil ? "Unlink" : "Delete", role: .destructive) {
                 if let spec = modelPendingDeletion {
                     modelCache.delete(spec: spec)
                 }
@@ -197,52 +316,66 @@ struct DependenciesSettings: View {
                 modelPendingDeletion = nil
             }
         } message: {
-            Text("You can download it again later.")
+            Text(
+                modelPendingDeletion?.linkedLocalPath != nil
+                    ? "This removes the link from Multi Lock-on System without deleting your files on disk."
+                    : "You can download it again later."
+            )
         }
 
         Section {
-            DisclosureGroup(
-                deps.isCommandLogExpanded ? "Hide Command Log" : "Show Command Log",
+            FullRowDisclosure(
+                "Hide Command Log",
+                collapsedTitle: "Show Command Log",
+                help: "Click anywhere on this row to show or hide live command output",
                 isExpanded: $deps.isCommandLogExpanded
             ) {
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    ScrollView {
-                        Text(deps.commandLog.isEmpty ? "No commands run yet." : deps.commandLog.joined(separator: "\n"))
-                            .font(.caption.monospaced())
-                            .foregroundStyle(deps.commandLog.isEmpty ? .secondary : .primary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(Space.sm)
-                    }
-                    .frame(height: LayoutMetric.logViewerHeight)
-                    .background(Surface.logBackground, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                            .strokeBorder(Surface.hairline, lineWidth: 1)
-                    )
-
-                    HStack {
-                        Button("Re-check Tools") {
-                            Task { await deps.probeAll() }
-                        }
-                        .controlSize(.small)
-                        .disabled(deps.isBusy)
-
-                        Spacer()
-
-                        Button("Clear Log") {
-                            deps.clearLog()
-                        }
-                        .controlSize(.small)
-                        .disabled(deps.commandLog.isEmpty)
-                    }
+                ScrollView {
+                    Text(deps.commandLog.isEmpty ? "No commands run yet." : deps.commandLog.joined(separator: "\n"))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(deps.commandLog.isEmpty ? .secondary : .primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Space.sm)
                 }
-                .padding(.top, Space.sm)
+                .frame(height: LayoutMetric.logViewerHeight)
+                .background(Surface.logBackground, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                        .strokeBorder(Surface.hairline, lineWidth: 1)
+                )
+
+                HStack {
+                    Button("Re-check Tools") {
+                        Task { await deps.probeAll() }
+                    }
+                    .controlSize(.small)
+                    .disabled(deps.isBusy)
+                    .help("Re-probe uv, ffmpeg, and ffprobe versions now")
+
+                    Spacer()
+
+                    Button("Clear Log") {
+                        deps.clearLog()
+                    }
+                    .controlSize(.small)
+                    .disabled(deps.commandLog.isEmpty)
+                    .help("Clear all lines from the command log")
+                }
             }
         } header: {
             Text("Command Log")
         }
         .id("dependencies-bottom")
+    }
+
+    private func workerExtraHelp(_ extra: WorkerExtra) -> String {
+        switch extra {
+        case .audio: "Install mlx-whisper for Stage 1.5 local Audio Speech-to-Text"
+        case .mlxVLM: "Install mlx-vlm for Stage 2 & Stage 2.5 local Apple Silicon Vision LLMs"
+        case .paddle: "Install RapidOCR for Stage 1 and Stage 2 local PaddleOCR"
+        case .romanize: "Install deterministic local Japanese, Chinese, and Korean romanizers"
+        }
     }
 
     private func locateBinary(for tool: DependencyTool) {
@@ -256,6 +389,133 @@ struct DependenciesSettings: View {
         panel.showsHiddenFiles = true
         if panel.runModal() == .OK, let url = panel.url {
             model.dependencies.setCustomPath(url.path, for: tool, undoManager: undoManager)
+        }
+    }
+}
+
+private struct AddCustomModelSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.undoManager) private var undoManager
+
+    @State private var role: LocalModelKind = .visionLLM
+    @State private var repoID: String = ""
+    @State private var estimatedRAMGB: Double = 0
+    @State private var errorMessage: String?
+
+    let onAdded: (LocalModelSpec) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.lg) {
+            Text("Add Custom Local Model")
+                .font(.headline)
+
+            Form {
+                AdaptiveOptionPicker(
+                    "Model role",
+                    options: LocalModelKind.allCases,
+                    selection: $role,
+                    help: "Choose whether this model is used for Vision OCR or Audio STT"
+                ) { $0.rawValue }
+
+                Section("Option 1 — Hugging Face Repository") {
+                    TextField(
+                        "Repo ID",
+                        text: $repoID,
+                        prompt: Text("mlx-community/Qwen4-35B-A3B-oQ4e-mtp")
+                    )
+                    .font(.callout.monospaced())
+                    .help("Enter a Hugging Face repository ID in org/repo-name format")
+
+                    Stepper(value: $estimatedRAMGB, in: 0...128, step: 1) {
+                        LabeledContent("Estimated peak RAM") {
+                            Text(estimatedRAMGB > 0 ? MemoryBudgetPolicy.formatGB(estimatedRAMGB) : "Unknown")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .help("Optional estimated peak RAM used to compute fit badges against your budget")
+
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(Surface.danger)
+                    }
+                }
+
+                Section("Option 2 — Already on Disk") {
+                    HStack {
+                        Text("Link a local folder containing config.json and weights without copying.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Locate Local Folder…") {
+                            chooseLocalFolder()
+                        }
+                        .help("Select a downloaded model directory to verify in place")
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .fitsContent()
+
+            HStack {
+                Button("Cancel", role: .cancel) {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                .help("Close without adding a custom model")
+
+                Spacer()
+
+                Button("Add Repository") {
+                    addHuggingFaceRepo()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(repoID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help("Add this Hugging Face repository to Local Model Cache and engine pickers")
+            }
+        }
+        .padding(Space.margin)
+        .frame(width: LayoutMetric.sheetRegular)
+        .noInitialFocus()
+    }
+
+    private func addHuggingFaceRepo() {
+        let trimmed = repoID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("/"), !trimmed.hasPrefix("/"), !trimmed.hasSuffix("/") else {
+            errorMessage = "Enter a valid Hugging Face ID in org/repo-name format."
+            return
+        }
+        if let spec = model.modelCache.addCustomHuggingFaceModel(
+            repoID: trimmed,
+            kind: role,
+            peakRAMGB: estimatedRAMGB,
+            undoManager: undoManager
+        ) {
+            onAdded(spec)
+            dismiss()
+        }
+    }
+
+    private func chooseLocalFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Locate Local Model Folder"
+        panel.message = "Choose a directory containing config.json and model weight files."
+        panel.prompt = "Link Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            let spec = model.modelCache.addCustomLocalFolder(
+                url: url,
+                kind: role,
+                peakRAMGB: estimatedRAMGB,
+                undoManager: undoManager
+            )
+            onAdded(spec)
+            dismiss()
         }
     }
 }
@@ -303,7 +563,7 @@ private struct DependencyToolRow: View {
                             .truncationMode(.middle)
                             .help(path)
                     } else {
-                        Text("Not found on PATH or in Application Support")
+                        Text("Not found in /opt/homebrew/bin, PATH, or Application Support")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -330,6 +590,7 @@ private struct DependencyToolRow: View {
                         }
                         .controlSize(.small)
                         .disabled(isAnyCommandRunning)
+                        .help("Update or reinstall \(tool.displayName)")
                         .accessibilityLabel("Update \(tool.displayName)")
                     } else {
                         Button("Install") {
@@ -337,12 +598,14 @@ private struct DependencyToolRow: View {
                         }
                         .controlSize(.small)
                         .disabled(isAnyCommandRunning)
+                        .help("Install \(tool.displayName) automatically")
                         .accessibilityLabel("Install \(tool.displayName)")
                     }
 
                     Button("Locate…", action: onLocate)
                         .controlSize(.small)
                         .disabled(isAnyCommandRunning)
+                        .help("Choose a custom \(tool.binaryName) executable path")
                         .accessibilityLabel("Locate \(tool.displayName)")
                 }
             }
@@ -359,6 +622,7 @@ private struct DependencyToolRow: View {
                         onAction(probe.isInstalled ? .update : .install)
                     }
                     .controlSize(.mini)
+                    .help("Retry installing or updating \(tool.displayName)")
                 }
             }
         }
@@ -368,6 +632,7 @@ private struct DependencyToolRow: View {
 
 private struct LocalModelCacheRow: View {
     let status: LocalModelStatus
+    let fitRating: ModelFitRating
     let message: String?
     let isDownloadingThis: Bool
     let downloadProgress: Double
@@ -377,7 +642,7 @@ private struct LocalModelCacheRow: View {
     let onVerify: () -> Void
     let onRequestDelete: () -> Void
 
-    private var badgeTone: StatusTone {
+    private var presenceTone: StatusTone {
         switch status.presence {
         case .verified: .ready
         case .incomplete: .warning
@@ -385,7 +650,7 @@ private struct LocalModelCacheRow: View {
         }
     }
 
-    private var badgeSymbol: String {
+    private var presenceSymbol: String {
         switch status.presence {
         case .verified: "checkmark.circle.fill"
         case .incomplete: "exclamationmark.triangle.fill"
@@ -393,33 +658,55 @@ private struct LocalModelCacheRow: View {
         }
     }
 
+    private var fitTone: StatusTone {
+        switch fitRating {
+        case .recommended: .info
+        case .fitsBudget: .ready
+        case .tightFit: .warning
+        case .exceedsBudget: .error
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
             HStack(alignment: .center, spacing: Space.sm) {
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: Space.sm) {
+                    HStack(spacing: Space.xs) {
                         Text(status.spec.displayName)
                             .font(.headline)
                             .lineLimit(1)
                         StatusBadge(
-                            title: status.presence == .verified ? status.formattedSize : status.presence.rawValue,
-                            symbol: badgeSymbol,
-                            tone: badgeTone
+                            title: fitRating.rawValue,
+                            symbol: fitRating.symbol,
+                            tone: fitTone
                         )
                     }
+
                     HStack(spacing: Space.sm) {
-                        Text(status.spec.repoID)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .help(status.spec.repoID)
+                        StatusBadge(
+                            title: status.presence == .verified ? status.formattedSize : status.presence.rawValue,
+                            symbol: presenceSymbol,
+                            tone: presenceTone
+                        )
+                        if status.spec.peakRAMGB > 0 {
+                            Text("~\(MemoryBudgetPolicy.formatGB(status.spec.peakRAMGB)) RAM")
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                         if status.presence == .notDownloaded {
                             Text("· \(status.spec.approximateDownloadSize)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
+
+                    Text(status.spec.linkedLocalPath ?? status.spec.repoID)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(status.spec.note.isEmpty ? status.spec.repoID : "\(status.spec.repoID) — \(status.spec.note)")
                 }
 
                 Spacer(minLength: Space.sm)
@@ -433,29 +720,50 @@ private struct LocalModelCacheRow: View {
                         .foregroundStyle(.secondary)
                     Button("Stop", action: onStop)
                         .controlSize(.small)
+                        .help("Stop downloading \(status.spec.displayName)")
                 } else {
                     switch status.presence {
                     case .notDownloaded:
-                        Button("Download", action: onDownload)
-                            .controlSize(.small)
-                            .disabled(isAnyCommandRunning)
-                            .accessibilityLabel("Download \(status.spec.displayName)")
+                        if status.spec.linkedLocalPath != nil {
+                            Button("Verify", action: onVerify)
+                                .controlSize(.small)
+                                .help("Re-check the linked model folder on disk")
+                            Button("Unlink", role: .destructive, action: onRequestDelete)
+                                .controlSize(.small)
+                                .help("Unlink this folder without deleting files on disk")
+                        } else {
+                            Button("Download", action: onDownload)
+                                .controlSize(.small)
+                                .disabled(isAnyCommandRunning)
+                                .help("Download \(status.spec.repoID) into Application Support")
+                                .accessibilityLabel("Download \(status.spec.displayName)")
+                        }
                     case .incomplete:
-                        Button("Redownload", action: onDownload)
+                        if status.spec.linkedLocalPath == nil {
+                            Button("Redownload", action: onDownload)
+                                .controlSize(.small)
+                                .disabled(isAnyCommandRunning)
+                                .help("Redownload missing or partial files for \(status.spec.displayName)")
+                        } else {
+                            Button("Verify", action: onVerify)
+                                .controlSize(.small)
+                                .help("Re-check config.json and weights in the linked folder")
+                        }
+                        Button(status.spec.linkedLocalPath != nil ? "Unlink" : "Delete", role: .destructive, action: onRequestDelete)
                             .controlSize(.small)
                             .disabled(isAnyCommandRunning)
-                        Button("Delete", role: .destructive, action: onRequestDelete)
-                            .controlSize(.small)
-                            .disabled(isAnyCommandRunning)
+                            .help(status.spec.linkedLocalPath != nil ? "Remove this folder link" : "Delete cached files for \(status.spec.displayName)")
                             .accessibilityLabel("Delete \(status.spec.displayName)")
                     case .verified:
                         Button("Verify", action: onVerify)
                             .controlSize(.small)
                             .disabled(isAnyCommandRunning)
+                            .help("Verify config.json and weight files for \(status.spec.displayName)")
                             .accessibilityLabel("Verify \(status.spec.displayName)")
-                        Button("Delete", role: .destructive, action: onRequestDelete)
+                        Button(status.spec.linkedLocalPath != nil ? "Unlink" : "Delete", role: .destructive, action: onRequestDelete)
                             .controlSize(.small)
                             .disabled(isAnyCommandRunning)
+                            .help(status.spec.linkedLocalPath != nil ? "Remove this folder link without deleting files" : "Delete cached files for \(status.spec.displayName)")
                             .accessibilityLabel("Delete \(status.spec.displayName)")
                     }
                 }

@@ -124,7 +124,11 @@ struct AppCommandSet: Commands {
             Menu("Pipeline Preset") {
                 ForEach(PipelinePreset.selectableCases) { preset in
                     Button {
-                        model.engines.applyPreset(preset, undoManager: NSApp.keyWindow?.undoManager)
+                        model.engines.applyPreset(
+                            preset,
+                            visionBudgetGB: model.modelCache.effectiveBudgetGB,
+                            undoManager: NSApp.keyWindow?.undoManager
+                        )
                     } label: {
                         if menuState.activePreset == preset {
                             Label(preset.detailedTitle, systemImage: "checkmark")
@@ -205,7 +209,7 @@ enum AboutPanel {
             .paragraphStyle: paragraph,
         ]
         let text = NSMutableAttributedString(
-            string: "Native macOS burned-in subtitle extraction with Vision OCR & Audio STT cross-checking.\n\n",
+            string: "Native macOS burned-in subtitle extraction with Vision OCR & Audio STT cross-checking.\nRequires Apple Silicon and macOS 26.0 or later.\n\n",
             attributes: baseAttributes
         )
         let linkAttributes: [NSAttributedString.Key: Any] = [

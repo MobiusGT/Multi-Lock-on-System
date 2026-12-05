@@ -320,6 +320,10 @@ final class AppModel {
         self.engines.onConfigurationChanged = { [weak self] in
             self?.syncMenuState()
         }
+        self.modelCache.onBudgetChanged = { [weak self] in
+            guard let self else { return }
+            self.engines.syncLocalOfflineDefaultForBudget(self.modelCache.effectiveBudgetGB)
+        }
         syncMenuState()
     }
 

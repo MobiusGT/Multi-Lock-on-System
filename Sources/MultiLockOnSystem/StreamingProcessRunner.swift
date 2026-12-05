@@ -33,7 +33,7 @@ final class StreamingProcessRunner: Sendable {
                 process.currentDirectoryURL = workingDirectory
             }
             var env = ProcessInfo.processInfo.environment
-            let defaultPaths = ["/opt/homebrew/bin", "/usr/local/bin", "\(NSHomeDirectory())/.local/bin", "/usr/bin", "/bin"]
+            let defaultPaths = ["/opt/homebrew/bin", "\(NSHomeDirectory())/.local/bin", "/usr/bin", "/bin"]
             let existingPath = env["PATH"] ?? ""
             let combinedPath = (defaultPaths + existingPath.split(separator: ":").map(String.init))
                 .reduce(into: [String]()) { acc, part in

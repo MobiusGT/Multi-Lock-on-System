@@ -40,14 +40,15 @@ enum SelfTest {
             }
             check("all required SF Symbols exist", missingSymbols.isEmpty, missingSymbols.joined(separator: ", "))
 
-            // 3. S-001: Help > View on GitHub menu item & About credits link
+            // 3. S-001 + M1 Polish: Help > View on GitHub menu item & About credits (Apple Silicon + macOS 26+)
             let helpMenu = NSApp.mainMenu?.items.first(where: { $0.title == "Help" })?.submenu
             let hasGitHubMenuItem = helpMenu?.items.contains(where: { $0.title == "View on GitHub…" }) == true
             check("Help menu exposes View on GitHub…", hasGitHubMenuItem)
             let credits = AboutPanel.makeCredits().string
             check("About credits include GitHub URL", credits.contains(AppConstants.repositoryURLString))
+            check("About credits state Apple Silicon and macOS 26.0+", credits.contains("Requires Apple Silicon and macOS 26.0 or later"))
 
-            // 4. AppIconController standby/active Dock icon switching & masked asset integrity
+            // 4. Simplified Extraction-Only Dock icon switching & masked asset integrity
             let iconController = AppIconController.shared
             check("AppIconActiveDock asset loaded", iconController.activeDockImage != nil)
             if let activeImage = iconController.activeDockImage,
@@ -62,33 +63,21 @@ enum SelfTest {
                 check("AppIconActiveDock bitmap representation readable", false)
             }
 
-            iconController.mode = .activeWhileRunning
             iconController.isExtracting = false
             check(
-                "Active While Running sets warm active Dock icon pixels",
-                iconController.activeState == .active && isWarmActiveIcon(NSApp.applicationIconImage)
-            )
-
-            iconController.mode = .activeDuringExtraction
-            iconController.isExtracting = false
-            check(
-                "Active During Extraction restores green standby Dock icon when idle",
+                "Idle app keeps dark green standby Dock icon",
                 iconController.activeState == .standby && !isWarmActiveIcon(NSApp.applicationIconImage)
             )
             iconController.isExtracting = true
             check(
-                "Active During Extraction activates warm active Dock icon while extracting",
+                "Active extraction switches Dock icon to warm orange/red lock-on",
                 iconController.activeState == .active && isWarmActiveIcon(NSApp.applicationIconImage)
             )
-
-            iconController.mode = .alwaysStandby
+            iconController.isExtracting = false
             check(
-                "Always Standby restores green standby Dock icon",
+                "Stopping extraction restores dark green standby Dock icon",
                 iconController.activeState == .standby && !isWarmActiveIcon(NSApp.applicationIconImage)
             )
-
-            iconController.isExtracting = false
-            iconController.mode = .activeWhileRunning
 
             // 5. SwiftData preset creation & undo
             let undoManager = UndoManager()
@@ -176,14 +165,33 @@ enum SelfTest {
             model.engines.deleteAPIKey(for: .gemini)
             check("Deleting API key restores API Key Missing badge", model.engines.status(for: .stage2VisionOCR, modelCache: model.modelCache) == .apiKeyMissing)
 
-            // 11. S-007: Toolbar & Pipeline menu preset switcher updates engines, banner, and Undo
+            // 11. M1 Polish: RAM budget modes, custom models, Gemini 3.x defaults & live list
+            check("Stage 2 defaults to Gemini 3.x multimodal model", model.engines.configuration.stage2Model.hasPrefix("gemini-3"))
+            let customRepo = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+            let addedCustom = model.modelCache.addCustomHuggingFaceModel(repoID: customRepo, kind: .visionLLM, peakRAMGB: 24.0)
+            check("Custom Hugging Face model added to cache catalog", addedCustom != nil)
+            model.engines.applyPreset(.localOffline, visionBudgetGB: model.modelCache.effectiveBudgetGB)
+            check(
+                "100% Local Offline auto-binds to RAM-recommended flagship Vision model",
+                model.engines.configuration.stage2Model == model.modelCache.recommendedVisionModelID
+            )
+            check(
+                "Custom local model appears in Stage 2 model picker",
+                model.engines.modelsForStage2(modelCache: model.modelCache).contains(customRepo)
+            )
+            if let addedCustom {
+                model.modelCache.removeCustomModel(id: addedCustom.id)
+            }
+            model.engines.applyPreset(.maxAccuracy, visionBudgetGB: model.modelCache.effectiveBudgetGB)
+
+            // 12. S-007: Toolbar & Pipeline menu preset switcher updates engines, banner, and Undo
             let presetUndo = UndoManager()
             check("initial Pipeline Preset is Max Accuracy", model.engines.activePreset == .maxAccuracy)
             let pipelineMenu = NSApp.mainMenu?.items.first(where: { $0.title == "Pipeline" })?.submenu
             let hasPresetSubmenu = pipelineMenu?.items.contains(where: { $0.title == "Pipeline Preset" }) == true
             check("Pipeline menu exposes Pipeline Preset submenu", hasPresetSubmenu)
 
-            model.engines.applyPreset(.localOffline, undoManager: presetUndo)
+            model.engines.applyPreset(.localOffline, visionBudgetGB: model.modelCache.effectiveBudgetGB, undoManager: presetUndo)
             check(
                 "switching to 100% Local Offline updates Stage 2 to mlx-vlm and MenuState",
                 model.engines.activePreset == .localOffline
@@ -208,13 +216,13 @@ enum SelfTest {
                 $0.stage2Engine = .ollamaLlamaCpp
             }
             check("per-stage tweak transitions activePreset to Custom", model.engines.activePreset == .custom)
-            model.engines.applyPreset(.fastDraft, undoManager: presetUndo)
+            model.engines.applyPreset(.fastDraft, visionBudgetGB: model.modelCache.effectiveBudgetGB, undoManager: presetUndo)
             check("switching to Fast Draft sets PaddleOCR", model.engines.activePreset == .fastDraft && model.engines.configuration.stage2Engine == .paddleOCR)
-            model.engines.applyPreset(.custom, undoManager: presetUndo)
+            model.engines.applyPreset(.custom, visionBudgetGB: model.modelCache.effectiveBudgetGB, undoManager: presetUndo)
             check("switching back to Custom restores preserved Ollama tweak", model.engines.configuration.stage2Engine == .ollamaLlamaCpp)
-            model.engines.applyPreset(.maxAccuracy)
+            model.engines.applyPreset(.maxAccuracy, visionBudgetGB: model.modelCache.effectiveBudgetGB)
 
-            // 12. Settings tab switch
+            // 13. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)

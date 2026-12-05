@@ -15,7 +15,7 @@ A native macOS 26+ (Swift 6.2 / SwiftUI) app paired with a local `uv`-managed Py
 
 ## Requirements
 
-- macOS 26.0+ (Apple Silicon recommended for Neural Engine & MLX acceleration)
+- Requires Apple Silicon (`arm64`) and macOS 26.0 or later
 - Swift 6.2+ toolchain (to build from source)
 
 ## Build & Run

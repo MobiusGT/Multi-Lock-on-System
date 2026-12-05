@@ -53,7 +53,7 @@ public struct DependencyProbeResult: Equatable, Codable, Sendable {
     }
 }
 
-/// Deterministic environment inputs for dependency path probing (injectable for unit tests).
+/// Deterministic Apple Silicon environment inputs for dependency path probing (injectable for unit tests).
 public struct DependencySearchEnvironment: Sendable {
     public var homeDirectory: String
     public var appManagedBinDirectory: String
@@ -66,7 +66,7 @@ public struct DependencySearchEnvironment: Sendable {
         pathEntries: [String] = (ProcessInfo.processInfo.environment["PATH"] ?? "")
             .split(separator: ":")
             .map(String.init),
-        homebrewBinDirectories: [String] = ["/opt/homebrew/bin", "/usr/local/bin"]
+        homebrewBinDirectories: [String] = ["/opt/homebrew/bin"]
     ) {
         self.homeDirectory = homeDirectory
         self.appManagedBinDirectory = appManagedBinDirectory
@@ -74,19 +74,17 @@ public struct DependencySearchEnvironment: Sendable {
         self.homebrewBinDirectories = homebrewBinDirectories
     }
 
-    /// Ordered search directories:
-    /// 1. /opt/homebrew/bin
-    /// 2. /usr/local/bin
-    /// 3. ~/.local/bin
-    /// 4. Remaining PATH entries (preserving order, deduplicated)
-    /// 5. ~/Library/Application Support/Multi Lock-on System/bin
+    /// Ordered Apple Silicon search directories:
+    /// 1. /opt/homebrew/bin (Apple Silicon Homebrew)
+    /// 2. ~/.local/bin (standalone installs)
+    /// 3. Remaining PATH entries (preserving order, deduplicated)
+    /// 4. ~/Library/Application Support/Multi Lock-on System/bin (App-Managed)
     public var orderedSearchDirectories: [String] {
         let localBin = URL(fileURLWithPath: homeDirectory)
             .appending(path: ".local/bin")
             .path
         let raw = [
             "/opt/homebrew/bin",
-            "/usr/local/bin",
             localBin,
         ] + pathEntries + [appManagedBinDirectory]
 
@@ -172,23 +170,15 @@ public enum DependencyResolver: Sendable {
             return .standalone
         }
 
-        if normalizedExec.hasPrefix("/usr/local/bin/") {
-            // /usr/local/bin on macOS without a Cellar symlink is typically standalone;
-            // Intel Homebrew symlinks into /usr/local/Cellar and is caught above.
-            return .standalone
-        }
-
         return .standalone
     }
 
-    /// Detects whether Homebrew is installed on this Mac.
+    /// Detects whether Apple Silicon Homebrew (`/opt/homebrew/bin/brew`) is installed.
     public static func resolveHomebrewPath(
         isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
     ) -> String? {
-        for candidate in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] where isExecutable(candidate) {
-            return candidate
-        }
-        return nil
+        let candidate = "/opt/homebrew/bin/brew"
+        return isExecutable(candidate) ? candidate : nil
     }
 }
 

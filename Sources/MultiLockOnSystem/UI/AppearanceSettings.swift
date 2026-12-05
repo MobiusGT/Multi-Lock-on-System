@@ -1,12 +1,12 @@
 import MultiLockOnSystemKit
 import SwiftUI
 
-/// Settings > Appearance: accent color and dynamic standby/active Dock icon mode.
-/// Light and dark mode follow macOS System Settings.
+/// Settings > Appearance: accent color picker and automatic standby/active Dock icon indicator.
+/// Light and dark appearance follow macOS System Settings.
 struct AppearanceSettings: View {
     @Environment(\.undoManager) private var undoManager
     @Bindable private var store = ThemeStore.shared
-    @Bindable private var iconController = AppIconController.shared
+    private var iconController = AppIconController.shared
 
     var body: some View {
         Section {
@@ -40,23 +40,10 @@ struct AppearanceSettings: View {
                 activeImage: iconController.activeDockImage
             )
             .padding(.vertical, Space.xs)
-
-            Picker(
-                "Dock icon mode",
-                selection: Binding(
-                    get: { iconController.mode },
-                    set: { iconController.setMode($0, undoManager: undoManager) }
-                )
-            ) {
-                ForEach(DockIconMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.radioGroup)
         } header: {
             Text("Dock Icon")
         } footer: {
-            Text(iconController.mode.summary)
+            Text("Shows the dark green standby icon while closed or idle, and switches to the orange/yellow/red active lock-on icon automatically while an extraction job is running.")
         }
     }
 
@@ -71,7 +58,6 @@ struct AppearanceSettings: View {
     }
 }
 
-/// Visual preview comparing the dark green standby icon and orange/yellow/red active lock-on icon.
 private struct DockIconPreviewStrip: View {
     @Environment(\.appearsActive) private var appearsActive
     let activeState: DockIconState
@@ -89,7 +75,7 @@ private struct DockIconPreviewStrip: View {
             )
             iconTile(
                 title: "Active Lock-on",
-                subtitle: "Running / Extracting",
+                subtitle: "During Extraction",
                 image: activeImage,
                 fallbackSymbol: "target",
                 isCurrent: activeState == .active
@@ -134,7 +120,7 @@ private struct DockIconPreviewStrip: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 StatusBadge(
-                    title: isCurrent ? "Active in Dock" : "Inactive",
+                    title: isCurrent ? "Active in Dock" : "Standby",
                     symbol: isCurrent ? "checkmark.circle.fill" : "circle.dashed",
                     tone: isCurrent ? .ready : .neutral
                 )
@@ -151,7 +137,6 @@ private struct DockIconPreviewStrip: View {
     }
 }
 
-/// Sample Multi Lock-on System preview that updates live as the user picks an accent color.
 private struct AccentPreview: View {
     private let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
 
@@ -274,7 +259,7 @@ private struct AccentSwatch: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(theme.name)
+        .help("Use \(theme.name) as the app accent color")
         .accessibilityLabel(theme.name)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
