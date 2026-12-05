@@ -90,6 +90,8 @@ def build_batch_prompt(
             flags.append("auto-expanded")
         if cue.is_missing_line_probe:
             flags.append("missing-line-probe")
+        if cue.is_typeset_sweep_probe:
+            flags.append("typeset-sweep-probe")
         flag_str = f" [{', '.join(flags)}]" if flags else ""
         lines.append(
             f"- {entry.sheet_label} ({format_timestamp_ms(cue.start_ms)} -> {format_timestamp_ms(cue.end_ms)}, {zone_note}){flag_str}"

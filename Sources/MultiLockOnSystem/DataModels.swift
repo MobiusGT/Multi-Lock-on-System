@@ -237,7 +237,28 @@ final class SubtitleCue {
     var isTypeset: Bool = false
     var typesetCategory: String = ""
     var textColorHex: String = ""
+    var isTypesetSweepProbe: Bool = false
+    var typesetBoundsJSON: String = ""
     var stage2Confidence: Double = 1.0
+
+    var typesetBounds: NormalizedRect? {
+        get {
+            guard !typesetBoundsJSON.isEmpty,
+                  let data = typesetBoundsJSON.data(using: .utf8)
+            else { return nil }
+            return try? JSONDecoder().decode(NormalizedRect.self, from: data)
+        }
+        set {
+            if let newValue,
+               let data = try? JSONEncoder().encode(newValue.clamped()),
+               let json = String(data: data, encoding: .utf8)
+            {
+                typesetBoundsJSON = json
+            } else {
+                typesetBoundsJSON = ""
+            }
+        }
+    }
 
     var effectiveCropRect: NormalizedRect? {
         get {

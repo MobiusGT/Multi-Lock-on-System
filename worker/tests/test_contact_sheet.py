@@ -160,3 +160,26 @@ def test_batch_splitter_preserves_neighbor_overlap_glossary_and_aligned_stt() ->
     assert [s.id for s in batches[0].aligned_stt] == ["stt-early"]
     assert [s.id for s in batches[1].aligned_stt] == ["stt-mid"]
     assert [s.id for s in batches[2].aligned_stt] == ["stt-late"]
+
+
+def test_typeset_sweep_probe_flag_propagates_to_contact_sheet_and_prompt(tmp_path: Path) -> None:
+    from multi_lock_on_system_worker.prompts import build_batch_prompt
+
+    crop_path = _make_crop(tmp_path / "typeset_0001.png", 420, 64, (20, 24, 34), (255, 220, 90))
+    cues = [
+        CueSpec(
+            id="typeset-1",
+            index=1,
+            start_ms=3000,
+            end_ms=4200,
+            zone="top",
+            crop_path=crop_path,
+            stage1_text="SECTOR SEVEN",
+            is_typeset_sweep_probe=True,
+        )
+    ]
+    batches = split_into_batches(cues, batch_size=18)
+    artifact = build_contact_sheet(batches[0], tmp_path / "sheets_out")
+    assert Path(artifact.sheet_path).is_file()
+    prompt = build_batch_prompt(artifact, source_language="jpn")
+    assert "typeset-sweep-probe" in prompt

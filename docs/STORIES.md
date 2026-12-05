@@ -322,6 +322,23 @@ Status: done
 
 ## Milestone 5 — Stage 1.5 Audio STT, Missing-Line Detector, Stage 2.5 Enrichment & Stage 3.5 QA
 
+### S-019a Detect floating typeset signs and missed lines via fast full-episode sweep
+As the user, Stage 1 runs a fast sparse full-frame 720p sweep (`0.5–2.0 fps`, default `1.0 fps`) with my Bottom/Top zones and red Exclusion Masks blacked out, filters by script (`Latin / English Only` by default so raw in-world Japanese signs are ignored), drops single-frame flashes, refines surviving signs with `BoundaryRefiner` + `TemporalMedianCompositor`, saves exact `typesetBounds` for `.ass` `\pos(x,y)`, and queues them to Stage 2 tagged `isTypesetSweepProbe = true`.
+Screens: settings-engines, capture-queue-progress
+Depends: S-015
+Acceptance:
+- [unit] `TypesetSweepFilter` ignores pure CJK/Kana signs under `Latin / English Only` while keeping English/Latin signs, and `TypesetSweepClusterer` rejects single-frame flashes while clustering persistent multi-frame signs and deduplicating auto-expanded zone cues.
+- [unit] `TypesetSweepFFmpeg` blacks out Bottom/Top zones and all Exclusion Masks via `drawbox` and scales frames to `≤ 720p`.
+- [self] Live Stage 1 extraction catches a floating English sign outside the Bottom zone (`isTypesetSweepProbe = true` + `typesetBounds`) while ignoring a raw in-world Japanese sign (`渋谷駅`).
+UX:
+- Name: Full-Episode Typeset & Missing-Text Sweep (configurable inside Stage 1 `Advanced Parameters` in `Settings > Engines & Pipeline`, runs automatically at the end of Stage 1).
+- Flow: After Bottom/Top cue refinement completes, Stage 1 streams a sparse 720p pass (`1.0 fps`) with Bottom/Top zones and Exclusion Masks blacked out, filters detected text by the selected script filter (`Latin / English Only` default), clusters multi-frame persistent text while dropping single-frame flashes, refines boundaries + temporal-median crops, and forwards `[TYPESET PROBE]` crops to Stage 2 with saved normalized screen bounds.
+- Where: Inline inside `Settings > Engines & Pipeline` -> Stage 1 `Advanced Parameters` disclosure (`Full-episode typeset & missing-text sweep` toggle, `Sweep frame rate` slider, `Script filter` picker with `?` info popover) and `Capture & Queue` inline progress strip (`Running full-frame Typeset Sweep…`).
+- States: Disabled (skipped cleanly) | Enabled (`Running full-frame Typeset Sweep…`) -> Saved in `stage1/cues.json` (`typeset_XXXX.png`) & synced to `SubtitleCue`.
+- Words: "Full-episode typeset & missing-text sweep", "Sweep frame rate", "Script filter", "Latin / English Only", "Running full-frame Typeset Sweep…".
+- Access: Every control has `.help(...)` tooltip and `InfoPopoverButton` explaining how raw in-world Japanese signs are ignored while floating English signs/title cards are caught.
+Status: done
+
 ### S-019 Extract selected Audio Track and run pluggable Stage 1.5 STT
 As the user, Stage 1.5 extracts audio from the job's selected `Audio Track` via `ffmpeg` and transcribes timestamped segments using my chosen STT engine (`mlx-whisper` with `kotoba-whisper-v2.0-mlx` / `whisper-large-v3-turbo`, `whisper.cpp`, `faster-whisper`, `Cloud STT`, or `Disabled`).
 Screens: capture-queue-progress

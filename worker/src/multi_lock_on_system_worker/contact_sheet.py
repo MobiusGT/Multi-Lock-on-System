@@ -39,6 +39,7 @@ class CueSpec:
     was_auto_expanded: bool = False
     clipped_edges: tuple[str, ...] = ()
     is_missing_line_probe: bool = False
+    is_typeset_sweep_probe: bool = False
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> CueSpec:
@@ -53,6 +54,7 @@ class CueSpec:
             was_auto_expanded=bool(raw.get("wasAutoExpanded", False)),
             clipped_edges=tuple(str(e) for e in (raw.get("clippedEdges") or [])),
             is_missing_line_probe=bool(raw.get("isMissingLineProbe", False)),
+            is_typeset_sweep_probe=bool(raw.get("isTypesetSweepProbe", False)),
         )
 
 
@@ -383,6 +385,9 @@ def build_contact_sheet(
             cursor_x += 145
         if cue.is_missing_line_probe:
             draw.text((cursor_x, y + 9), "[MISSING-LINE PROBE]", fill=COLOR_PROBE_BADGE, font=meta_font)
+            cursor_x += 185
+        if cue.is_typeset_sweep_probe:
+            draw.text((cursor_x, y + 9), "[TYPESET PROBE]", fill=COLOR_TOP_BADGE, font=meta_font)
 
         y += HEADER_HEIGHT + CROP_PADDING_Y
 

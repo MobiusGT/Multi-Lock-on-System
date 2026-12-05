@@ -188,6 +188,63 @@ private struct Stage1Card: View {
                         "\(steps) \(steps == 1 ? "step" : "steps")"
                     }
                 }
+
+                Divider()
+
+                HStack(spacing: Space.xs) {
+                    Toggle(
+                        "Full-episode typeset & missing-text sweep",
+                        isOn: Binding(
+                            get: { engines.configuration.stage1TypesetSweepEnabled },
+                            set: { value in
+                                engines.update(actionName: "Toggle Typeset Sweep", undoManager: undoManager) {
+                                    $0.stage1TypesetSweepEnabled = value
+                                }
+                            }
+                        )
+                    )
+                    .help("Run a fast sparse 720p sweep outside Bottom/Top zones to catch English signs, titles, and screen overlays")
+
+                    InfoPopoverButton(
+                        title: "Fast Full-Episode Typeset Sweep",
+                        message: "After scanning your tight Bottom/Top zones, runs a sparse 0.5–1.0 fps 720p sweep with Bottom/Top zones and red Exclusion Masks blacked out.\n\nDrops single-frame flashes via persistence clustering, ignores raw in-world Japanese CJK signs when set to Latin / English Only, and records screen bounding boxes for dedicated .ass Typeset positioning."
+                    )
+                }
+
+                if engines.configuration.stage1TypesetSweepEnabled {
+                    LabeledContent("Sweep frame rate") {
+                        Text("\(String(format: "%.1f", engines.configuration.stage1TypesetSweepFPS)) fps")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { engines.configuration.stage1TypesetSweepFPS },
+                            set: { value in
+                                engines.update(actionName: "Change Typeset Sweep FPS", undoManager: undoManager) {
+                                    $0.stage1TypesetSweepFPS = value
+                                }
+                            }
+                        ),
+                        in: 0.5...2.0,
+                        step: 0.5
+                    )
+                    .help("Sampling rate for the fast full-frame 720p typeset sweep (default 1.0 fps)")
+
+                    AdaptiveOptionPicker(
+                        "Script filter",
+                        options: TypesetScriptFilter.allCases,
+                        selection: Binding(
+                            get: { engines.configuration.stage1TypesetScriptFilter },
+                            set: { value in
+                                engines.update(actionName: "Change Typeset Script Filter", undoManager: undoManager) {
+                                    $0.stage1TypesetScriptFilter = value
+                                }
+                            }
+                        ),
+                        help: "Filter detected full-frame text by script (Latin / English Only ignores raw Japanese in-world signs)"
+                    ) { $0.title }
+                }
             }
         } header: {
             Text(PipelineStage.stage1CueDetection.title)

@@ -47,6 +47,7 @@ public struct WorkerCueInput: Equatable, Codable, Sendable {
     public var wasAutoExpanded: Bool
     public var clippedEdges: [String]
     public var isMissingLineProbe: Bool
+    public var isTypesetSweepProbe: Bool
 
     public init(
         id: String,
@@ -58,7 +59,8 @@ public struct WorkerCueInput: Equatable, Codable, Sendable {
         stage1Text: String = "",
         wasAutoExpanded: Bool = false,
         clippedEdges: [String] = [],
-        isMissingLineProbe: Bool = false
+        isMissingLineProbe: Bool = false,
+        isTypesetSweepProbe: Bool = false
     ) {
         self.id = id
         self.index = index
@@ -70,6 +72,7 @@ public struct WorkerCueInput: Equatable, Codable, Sendable {
         self.wasAutoExpanded = wasAutoExpanded
         self.clippedEdges = clippedEdges
         self.isMissingLineProbe = isMissingLineProbe
+        self.isTypesetSweepProbe = isTypesetSweepProbe
     }
 }
 

@@ -162,7 +162,8 @@ enum Stage2Runner {
                 stage1Text: cue.rawText,
                 wasAutoExpanded: cue.wasAutoExpanded,
                 clippedEdges: cue.clippedEdges,
-                isMissingLineProbe: false
+                isMissingLineProbe: false,
+                isTypesetSweepProbe: cue.isTypesetSweepProbe
             )
         }
 

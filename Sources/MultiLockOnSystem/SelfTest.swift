@@ -735,6 +735,16 @@ enum SelfTest {
                                 "synced=\(syncedCues.count)"
                             )
 
+                            // S-019a checks: floating English typeset sign caught outside Bottom zone while raw CJK sign is ignored
+                            let typesetProbes = detected.filter(\.isTypesetSweepProbe)
+                            let typesetText = typesetProbes.map(\.rawText).joined(separator: " | ").uppercased()
+                            check(
+                                "Stage 1 Typeset Sweep catches floating English sign with typesetBounds and ignores raw CJK sign",
+                                typesetProbes.contains(where: { $0.typesetBounds != nil && $0.rawText.uppercased().contains("SECTOR") })
+                                    && !typesetText.contains("渋谷"),
+                                "probes=\(typesetProbes.count), text=\(typesetText)"
+                            )
+
                             // S-017 & S-018: Stage 2 contact sheet + strict JSON schema + memory handoff + cache persistence
                             let repoWorkerVenvPython = "/Users/mobius/Desktop/Multi-Lock-on-System/worker/.venv/bin/python"
                             if FileManager.default.isExecutableFile(atPath: repoWorkerVenvPython), detected.count >= 2 {
@@ -929,17 +939,21 @@ enum SelfTest {
                       lines: [("ALL TARGETING RELAYS ONLINE", 60)],
                       to: cue1URL
                   ),
-                  writeSubtitleCardPNG(
-                      // Crop bottomZone y=0.74..0.90 covers CG Y=36..94:
-                      // Line 1 (CG Y=80, top at ~99) physically clips the top crop edge;
-                      // Line 3 (CG Y=30, bottom at ~28) physically clips the bottom crop edge.
-                      lines: [
-                          ("ORBITAL COMMAND LINE ONE", 80),
-                          ("TARGET LOCK CONFIRMED", 56),
-                          ("HOLD FIRE FOR VEDA", 30),
-                      ],
-                      to: cue2URL
-                  )
+                    writeSubtitleCardPNG(
+                        // Crop bottomZone y=0.74..0.90 covers CG Y=36..94:
+                        // Line 1 (CG Y=80, top at ~99) physically clips the top crop edge;
+                        // Line 3 (CG Y=30, bottom at ~28) physically clips the bottom crop edge.
+                        // Also include a floating English sign ("SECTOR SEVEN" at CG Y=265) and a raw Japanese
+                        // in-world sign ("渋谷駅" at CG Y=185) outside bottomZone to verify S-019a Typeset Sweep.
+                        lines: [
+                            ("ORBITAL COMMAND LINE ONE", 80),
+                            ("TARGET LOCK CONFIRMED", 56),
+                            ("HOLD FIRE FOR VEDA", 30),
+                            ("SECTOR SEVEN", 265),
+                            ("渋谷駅", 185),
+                        ],
+                        to: cue2URL
+                    )
             else {
                 return false
             }
@@ -952,7 +966,7 @@ enum SelfTest {
             file '\(blankURL.path)'
             duration 0.5
             file '\(cue2URL.path)'
-            duration 1.5
+            duration 2.3
             file '\(blankURL.path)'
             duration 0.5
             file '\(blankURL.path)'
@@ -1008,8 +1022,11 @@ enum SelfTest {
         ctx.setFillColor(CGColor(srgbRed: 0.05, green: 0.08, blue: 0.14, alpha: 1.0))
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
-        let font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, 22, nil)
+        let latinFont = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, 22, nil)
+        let jpFont = CTFontCreateWithName("HiraginoSans-W6" as CFString, 24, nil)
         for (text, baselineY) in lines {
+            let usesCJK = text.unicodeScalars.contains { $0.value >= 0x3040 }
+            let font = usesCJK ? jpFont : latinFont
             let strokeAttrs: [NSAttributedString.Key: Any] = [
                 kCTFontAttributeName as NSAttributedString.Key: font,
                 kCTStrokeColorAttributeName as NSAttributedString.Key: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1),

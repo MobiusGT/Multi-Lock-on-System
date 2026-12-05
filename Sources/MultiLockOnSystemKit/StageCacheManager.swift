@@ -43,6 +43,8 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
     public var wasAutoExpanded: Bool
     public var clippedEdges: [String]
     public var isTextClipped: Bool
+    public var isTypesetSweepProbe: Bool
+    public var typesetBounds: NormalizedRect?
     public var confidence: Double
 
     public init(
@@ -57,6 +59,8 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
         wasAutoExpanded: Bool = false,
         clippedEdges: [String] = [],
         isTextClipped: Bool = false,
+        isTypesetSweepProbe: Bool = false,
+        typesetBounds: NormalizedRect? = nil,
         confidence: Double = 1.0
     ) {
         self.id = id
@@ -70,7 +74,27 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
         self.wasAutoExpanded = wasAutoExpanded
         self.clippedEdges = clippedEdges
         self.isTextClipped = isTextClipped
+        self.isTypesetSweepProbe = isTypesetSweepProbe
+        self.typesetBounds = typesetBounds
         self.confidence = confidence
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        index = try c.decode(Int.self, forKey: .index)
+        startMs = try c.decode(Int.self, forKey: .startMs)
+        endMs = try c.decode(Int.self, forKey: .endMs)
+        zone = try c.decodeIfPresent(ZoneKind.self, forKey: .zone) ?? .bottom
+        rawText = try c.decode(String.self, forKey: .rawText)
+        cropFilename = try c.decodeIfPresent(String.self, forKey: .cropFilename)
+        effectiveCropRect = try c.decodeIfPresent(NormalizedRect.self, forKey: .effectiveCropRect)
+        wasAutoExpanded = try c.decodeIfPresent(Bool.self, forKey: .wasAutoExpanded) ?? false
+        clippedEdges = try c.decodeIfPresent([String].self, forKey: .clippedEdges) ?? []
+        isTextClipped = try c.decodeIfPresent(Bool.self, forKey: .isTextClipped) ?? false
+        isTypesetSweepProbe = try c.decodeIfPresent(Bool.self, forKey: .isTypesetSweepProbe) ?? false
+        typesetBounds = try c.decodeIfPresent(NormalizedRect.self, forKey: .typesetBounds)
+        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 1.0
     }
 }
 
@@ -305,6 +329,9 @@ public struct StageCacheManager: Sendable {
             "autoExpand=\(e.stage1AutoExpandEnabled ? 1 : 0)",
             "margin=\(String(format: "%.4f", locale: locale, e.stage1EdgeClipMargin))",
             "steps=\(e.stage1MaxAutoExpandSteps)",
+            "tsSweep=\(e.stage1TypesetSweepEnabled ? 1 : 0)",
+            "tsFPS=\(String(format: "%.2f", locale: locale, e.stage1TypesetSweepFPS))",
+            "tsFilter=\(e.stage1TypesetScriptFilter.rawValue)",
         ].joined(separator: "\n"))
 
         let fp15 = sha256Hex([

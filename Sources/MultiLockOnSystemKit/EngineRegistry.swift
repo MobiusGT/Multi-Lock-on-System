@@ -315,6 +315,9 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage1AutoExpandEnabled: Bool = true
     public var stage1EdgeClipMargin: Double = 0.025
     public var stage1MaxAutoExpandSteps: Int = 2
+    public var stage1TypesetSweepEnabled: Bool = true
+    public var stage1TypesetSweepFPS: Double = 1.0
+    public var stage1TypesetScriptFilter: TypesetScriptFilter = .latinOnly
 
     // Stage 1.5
     public var stage15Engine: Stage15STTEngine = .mlxWhisper
@@ -359,6 +362,9 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage1AutoExpandEnabled = try c.decodeIfPresent(Bool.self, forKey: .stage1AutoExpandEnabled) ?? true
         stage1EdgeClipMargin = try c.decodeIfPresent(Double.self, forKey: .stage1EdgeClipMargin) ?? 0.025
         stage1MaxAutoExpandSteps = try c.decodeIfPresent(Int.self, forKey: .stage1MaxAutoExpandSteps) ?? 2
+        stage1TypesetSweepEnabled = try c.decodeIfPresent(Bool.self, forKey: .stage1TypesetSweepEnabled) ?? true
+        stage1TypesetSweepFPS = try c.decodeIfPresent(Double.self, forKey: .stage1TypesetSweepFPS) ?? 1.0
+        stage1TypesetScriptFilter = try c.decodeIfPresent(TypesetScriptFilter.self, forKey: .stage1TypesetScriptFilter) ?? .latinOnly
 
         stage15Engine = try c.decodeIfPresent(Stage15STTEngine.self, forKey: .stage15Engine) ?? .mlxWhisper
         stage15Model = try c.decodeIfPresent(String.self, forKey: .stage15Model) ?? "kaiinui/kotoba-whisper-v2.0-mlx"

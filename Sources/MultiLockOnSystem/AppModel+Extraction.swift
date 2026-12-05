@@ -190,6 +190,11 @@ extension AppModel {
                 clippedEdges: edges,
                 isTextClipped: item.isTextClipped
             )
+            cue.isTypesetSweepProbe = item.isTypesetSweepProbe
+            cue.typesetBounds = item.typesetBounds
+            if item.isTypesetSweepProbe {
+                cue.isTypeset = true
+            }
             container.mainContext.insert(cue)
         }
         job.cueCount = cached.count

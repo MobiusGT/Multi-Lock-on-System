@@ -201,6 +201,43 @@ enum Stage1Runner {
             cachedCues.append(refined)
         }
 
+        // S-019a: Fast sparse full-episode Typeset & Missing-Text Sweep (720p, Bottom/Top + Masks blacked out).
+        if request.engines.stage1TypesetSweepEnabled,
+           request.engines.stage1Engine != .frameDelta,
+           !Task.isCancelled
+        {
+            onProgress(
+                Stage1ProgressUpdate(
+                    scannedFrames: totalScanned,
+                    totalFrames: max(1, totalScanned),
+                    fraction: 0.90,
+                    message: "Running full-frame Typeset Sweep…"
+                )
+            )
+            let sweepCues = await runTypesetSweep(
+                request: request,
+                existingCues: cachedCues,
+                exclusionMasks: masks,
+                maxVideoMs: maxVideoMs,
+                startingCueIndex: cachedCues.count + 1,
+                cacheManager: cacheManager,
+                processBox: processBox
+            )
+            if Task.isCancelled {
+                return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
+            }
+            if !sweepCues.isEmpty {
+                cachedCues.append(contentsOf: sweepCues)
+                cachedCues.sort { lhs, rhs in
+                    if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
+                    return !lhs.isTypesetSweepProbe && rhs.isTypesetSweepProbe
+                }
+                for i in cachedCues.indices {
+                    cachedCues[i].index = i + 1
+                }
+            }
+        }
+
         try cacheManager.saveStage1Cues(
             cachedCues,
             fingerprint: request.stage1Fingerprint,
@@ -640,6 +677,273 @@ enum Stage1Runner {
             return nil
         }
         return (Data(buffer.prefix(expectedBytes)), dims.width, dims.height)
+    }
+
+    // MARK: - S-019a Fast Full-Episode Typeset & Missing-Text Sweep
+
+    private nonisolated static func runTypesetSweep(
+        request: Stage1RunRequest,
+        existingCues: [CachedStage1Cue],
+        exclusionMasks: [CropNormRect],
+        maxVideoMs: Int,
+        startingCueIndex: Int,
+        cacheManager: StageCacheManager,
+        processBox: ActiveProcessBox
+    ) async -> [CachedStage1Cue] {
+        let sweepFPS = min(max(0.5, request.engines.stage1TypesetSweepFPS), 2.0)
+        let topZone = request.preset.hasTopZone ? request.preset.topZone : nil
+        let observations = scanTypesetSweepFrames(
+            request: request,
+            bottomZone: request.preset.bottomZone,
+            topZone: topZone,
+            exclusionMasks: exclusionMasks,
+            sweepFPS: sweepFPS,
+            useVideoToolbox: true,
+            processBox: processBox
+        )
+        guard !Task.isCancelled, !observations.isEmpty else { return [] }
+
+        let stepMs = max(100, Int((1000.0 / sweepFPS).rounded()))
+        let rawCandidates = TypesetSweepClusterer.cluster(
+            observations: observations,
+            stepIntervalMs: stepMs,
+            minConsecutiveHits: 2
+        )
+        let candidates = TypesetSweepClusterer.deduplicate(candidates: rawCandidates, against: existingCues)
+        guard !candidates.isEmpty else { return [] }
+
+        var results: [CachedStage1Cue] = []
+        var nextIndex = startingCueIndex
+        for candidate in candidates {
+            if Task.isCancelled { return [] }
+            let box = candidate.typesetBounds
+            let matchThreshold = 0.55
+
+            let isPresent: (Int) async -> Bool = { tsMs in
+                guard !Task.isCancelled else { return false }
+                let sec = min(max(0.0, Double(tsMs) / 1000.0), max(0.0, request.durationSeconds - 0.005))
+                guard let frame = extractSingleCroppedRGBA(
+                    request: request,
+                    atSeconds: sec,
+                    zoneRect: box,
+                    exclusionMasks: exclusionMasks,
+                    processBox: processBox
+                ),
+                let cg = FFmpegStage1Pipeline.makeCGImage(fromRGBA: frame.data, width: frame.width, height: frame.height)
+                else { return false }
+                let ocr = recognizeText(in: cg, sourceLanguage: request.preset.sourceLanguage)
+                guard TypesetSweepFilter.passesScriptFilter(ocr.text, filter: request.engines.stage1TypesetScriptFilter) else {
+                    return false
+                }
+                return CueClusterer.textSimilarity(ocr.text, candidate.representativeText) >= matchThreshold
+            }
+
+            let refinedStart = await BoundaryRefiner.refineStart(
+                lowMs: max(0, candidate.startBracketLowMs),
+                highMs: min(maxVideoMs, candidate.startMs),
+                fps: request.frameRate,
+                maxProbes: 4,
+                isCuePresentAt: isPresent
+            )
+            let refinedEnd = await BoundaryRefiner.refineEnd(
+                lowMs: min(maxVideoMs, candidate.startMs),
+                highMs: min(maxVideoMs, max(candidate.endMs, candidate.endBracketHighMs)),
+                fps: request.frameRate,
+                maxProbes: 4,
+                isCuePresentAt: isPresent
+            )
+
+            let finalStart = refinedStart.timestampMs
+            let finalEnd = max(finalStart + 250, refinedEnd.timestampMs)
+            let midTimes = TemporalMedianCompositor.sampleTimestampsMs(startMs: finalStart, endMs: finalEnd, maxFrames: 5)
+            var savedFile: String? = nil
+            if let comp = compositeCrop(
+                timestampsMs: midTimes,
+                zoneRect: box,
+                exclusionMasks: exclusionMasks,
+                request: request,
+                processBox: processBox
+            ) {
+                let name = String(format: "typeset_%04d.png", nextIndex)
+                if (try? TemporalMedianCompositor.saveCropPNG(comp.image, filename: name, jobUID: request.jobUID, cacheManager: cacheManager)) != nil {
+                    savedFile = name
+                }
+            }
+
+            results.append(
+                CachedStage1Cue(
+                    id: candidate.id,
+                    index: nextIndex,
+                    startMs: finalStart,
+                    endMs: finalEnd,
+                    zone: .top,
+                    rawText: candidate.representativeText,
+                    cropFilename: savedFile,
+                    effectiveCropRect: box,
+                    wasAutoExpanded: false,
+                    clippedEdges: [],
+                    isTextClipped: false,
+                    isTypesetSweepProbe: true,
+                    typesetBounds: box,
+                    confidence: candidate.confidence
+                )
+            )
+            nextIndex += 1
+        }
+        return results
+    }
+
+    private nonisolated static func scanTypesetSweepFrames(
+        request: Stage1RunRequest,
+        bottomZone: CropNormRect,
+        topZone: CropNormRect?,
+        exclusionMasks: [CropNormRect],
+        sweepFPS: Double,
+        useVideoToolbox: Bool,
+        processBox: ActiveProcessBox
+    ) -> [TypesetBoxObservation] {
+        let outDims = TypesetSweepFFmpeg.outputDimensions(
+            codedWidth: request.codedWidth,
+            codedHeight: request.codedHeight,
+            sampleAspectRatio: request.sampleAspectRatio,
+            maxHeight: 720
+        )
+        let bytesPerFrame = outDims.width * outDims.height * 4
+        guard bytesPerFrame > 0, !Task.isCancelled else { return [] }
+
+        let args = TypesetSweepFFmpeg.streamArguments(
+            videoPath: request.videoPath,
+            bottomZone: bottomZone,
+            topZone: topZone,
+            exclusionMasks: exclusionMasks,
+            codedWidth: request.codedWidth,
+            codedHeight: request.codedHeight,
+            sampleAspectRatio: request.sampleAspectRatio,
+            sweepFPS: sweepFPS,
+            maxHeight: 720,
+            useVideoToolbox: useVideoToolbox
+        )
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: request.ffmpegPath)
+        process.arguments = args
+        let outPipe = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = outPipe
+        process.standardError = FileHandle.nullDevice
+
+        do {
+            try process.run()
+        } catch {
+            return []
+        }
+
+        processBox.store(process)
+        if Task.isCancelled {
+            process.terminate()
+            processBox.clearIfMatching(process)
+            return []
+        }
+        defer {
+            if process.isRunning { process.terminate() }
+            processBox.clearIfMatching(process)
+        }
+
+        let reader = outPipe.fileHandleForReading
+        var buffer = Data()
+        buffer.reserveCapacity(bytesPerFrame * 2)
+        var observations: [TypesetBoxObservation] = []
+        var frameIdx = 0
+
+        while true {
+            if Task.isCancelled {
+                process.terminate()
+                return []
+            }
+            let chunk = reader.availableData
+            if chunk.isEmpty { break }
+            buffer.append(chunk)
+
+            while buffer.count >= bytesPerFrame {
+                if Task.isCancelled {
+                    process.terminate()
+                    return []
+                }
+                let frameBytes = Data(buffer.prefix(bytesPerFrame))
+                buffer.removeFirst(bytesPerFrame)
+                let timestampMs = Int((Double(frameIdx) * 1000.0 / sweepFPS).rounded())
+
+                if let cgImage = FFmpegStage1Pipeline.makeCGImage(
+                    fromRGBA: frameBytes,
+                    width: outDims.width,
+                    height: outDims.height
+                ) {
+                    let hits = recognizeIndividualLines(
+                        in: cgImage,
+                        sourceLanguage: request.preset.sourceLanguage,
+                        timestampMs: timestampMs,
+                        scriptFilter: request.engines.stage1TypesetScriptFilter
+                    )
+                    observations.append(contentsOf: hits)
+                }
+                frameIdx += 1
+            }
+        }
+
+        if Task.isCancelled {
+            process.terminate()
+            return []
+        }
+        process.waitUntilExit()
+        if process.terminationStatus != 0 && frameIdx == 0 && useVideoToolbox {
+            return scanTypesetSweepFrames(
+                request: request,
+                bottomZone: bottomZone,
+                topZone: topZone,
+                exclusionMasks: exclusionMasks,
+                sweepFPS: sweepFPS,
+                useVideoToolbox: false,
+                processBox: processBox
+            )
+        }
+        return observations
+    }
+
+    private nonisolated static func recognizeIndividualLines(
+        in image: CGImage,
+        sourceLanguage: String,
+        timestampMs: Int,
+        scriptFilter: TypesetScriptFilter
+    ) -> [TypesetBoxObservation] {
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = true
+        req.minimumTextHeight = 0.025
+        req.recognitionLanguages = visionLanguageHints(for: sourceLanguage)
+
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        do {
+            try handler.perform([req])
+        } catch {
+            return []
+        }
+        var results: [TypesetBoxObservation] = []
+        for obs in (req.results ?? []) {
+            guard let top = obs.topCandidates(1).first else { continue }
+            let text = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard TypesetSweepFilter.passesScriptFilter(text, filter: scriptFilter) else { continue }
+            let norm = NormalizedTextBox.fromVisionBoundingBox(obs.boundingBox)
+            let rect = CropNormRect(x: norm.x, y: norm.y, width: norm.width, height: norm.height)
+            results.append(
+                TypesetBoxObservation(
+                    timestampMs: timestampMs,
+                    text: text,
+                    confidence: Double(top.confidence),
+                    boundingBox: rect
+                )
+            )
+        }
+        return results
     }
 
     // MARK: - Streaming Zone Scanner
