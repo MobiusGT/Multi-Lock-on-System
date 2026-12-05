@@ -7,9 +7,11 @@ import SwiftUI
 struct DependenciesSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
+    @State private var showResetWorkerConfirmation = false
 
     var body: some View {
         @Bindable var deps = model.dependencies
+        let worker = model.workerSync
 
         Section {
             HStack(spacing: Space.sm) {
@@ -56,6 +58,87 @@ struct DependenciesSettings: View {
             Text("External Tools")
         } footer: {
             Text("Multi Lock-on System checks Homebrew, ~/.local/bin, PATH, and Application Support automatically.")
+        }
+
+        Section {
+            HStack(spacing: Space.sm) {
+                StatusBadge(
+                    title: worker.state.badgeTitle,
+                    symbol: worker.state.badgeSymbol,
+                    tone: worker.state.badgeTone
+                )
+                Text(worker.activeExtrasSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                if case .syncing = worker.state {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: Space.sm) {
+                ForEach(WorkerExtra.allCases) { extra in
+                    Toggle(
+                        extra.title,
+                        isOn: Binding(
+                            get: { worker.selectedExtras.contains(extra) },
+                            set: { worker.toggleExtra(extra, isEnabled: $0, undoManager: undoManager) }
+                        )
+                    )
+                    .toggleStyle(.checkbox)
+                    .disabled(deps.isBusy)
+                }
+            }
+            .padding(.vertical, Space.xs)
+
+            if let errorMessage = worker.errorMessage {
+                HStack(spacing: Space.xs) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(Surface.danger)
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(Surface.danger)
+                    Spacer()
+                    Button("Show Command Log") {
+                        deps.isCommandLogExpanded = true
+                    }
+                    .controlSize(.mini)
+                }
+            }
+
+            HStack(spacing: Space.sm) {
+                Button("Install / Update Selected Extras") {
+                    Task { await worker.installOrUpdateSelectedExtras(dependencies: deps) }
+                }
+                .controlSize(.small)
+                .disabled(deps.isBusy || deps.probes[.uv]?.isInstalled != true)
+
+                Spacer()
+
+                Button("Reset Environment…", role: .destructive) {
+                    showResetWorkerConfirmation = true
+                }
+                .controlSize(.small)
+                .disabled(deps.isBusy)
+            }
+        } header: {
+            Text("Python Worker Environment")
+        } footer: {
+            Text("Python source updates sync automatically on launch. uv sync runs only when dependencies or selected extras change.")
+        }
+        .confirmationDialog(
+            "Reset Python Environment?",
+            isPresented: $showResetWorkerConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Reset", role: .destructive) {
+                Task { await worker.resetEnvironment(dependencies: deps) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This deletes the local .venv folder and rebuilds the worker environment using uv sync.")
         }
 
         Section {

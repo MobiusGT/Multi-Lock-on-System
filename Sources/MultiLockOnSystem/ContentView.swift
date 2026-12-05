@@ -49,6 +49,7 @@ struct ContentView: View {
         }
         .task {
             SeedData.insertIfRequested(into: model)
+            model.workerSync.syncSourcesOnLaunch()
             await model.dependencies.probeAll()
             SelfTest.runIfRequested(model: model, openSettings: openSettings)
             Snapshot.runIfRequested(model: model, openSettings: openSettings)

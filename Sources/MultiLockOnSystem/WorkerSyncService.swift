@@ -1,0 +1,291 @@
+import Foundation
+import MultiLockOnSystemKit
+import Observation
+
+enum WorkerEnvironmentState: Equatable {
+    case needsSync(String)
+    case syncing
+    case ready
+    case error(String)
+
+    var badgeTitle: String {
+        switch self {
+        case .needsSync: "Needs Sync"
+        case .syncing: "Syncing Python environment…"
+        case .ready: "Ready"
+        case .error: "Sync Failed"
+        }
+    }
+
+    var badgeSymbol: String {
+        switch self {
+        case .needsSync: "arrow.triangle.2.circlepath"
+        case .syncing: "arrow.trianglehead.2.clockwise"
+        case .ready: "checkmark.circle.fill"
+        case .error: "exclamationmark.triangle.fill"
+        }
+    }
+
+    var badgeTone: StatusTone {
+        switch self {
+        case .needsSync: .warning
+        case .syncing: .info
+        case .ready: .ready
+        case .error: .error
+        }
+    }
+}
+
+/// Manages automatic syncing of bundled `Resources/worker/` into Application Support
+/// and modular `uv sync --extra ...` environment updates.
+@Observable
+final class WorkerSyncService {
+    private static let extrasDefaultsKey = "worker.selectedExtras"
+
+    var selectedExtras: Set<WorkerExtra> {
+        didSet {
+            if !Store.isOverridden {
+                let raw = selectedExtras.map(\.rawValue).sorted()
+                UserDefaults.standard.set(raw, forKey: Self.extrasDefaultsKey)
+            }
+            refreshStatus()
+        }
+    }
+
+    private(set) var installedExtras: Set<WorkerExtra> = []
+    private(set) var state: WorkerEnvironmentState = .needsSync("Checking Python environment…")
+    private(set) var lastPlan: WorkerSyncPlan?
+    private(set) var errorMessage: String?
+
+    var runtimeDirectory: URL {
+        if Store.isOverridden {
+            return URL(fileURLWithPath: "/tmp/MultiLockOnSystem-test-worker", isDirectory: true)
+        }
+        return AppConstants.workerDirectory()
+    }
+
+    var bundledDirectory: URL? {
+        Bundle.main.resourceURL?.appending(path: "worker", directoryHint: .isDirectory)
+    }
+
+    var activeExtrasSummary: String {
+        if installedExtras.isEmpty {
+            return "Base worker only"
+        }
+        return "Base + " + installedExtras.sorted().map(\.shortName).joined(separator: ", ")
+    }
+
+    init() {
+        if !Store.isOverridden,
+           let saved = UserDefaults.standard.stringArray(forKey: Self.extrasDefaultsKey)
+        {
+            self.selectedExtras = Set(saved.compactMap(WorkerExtra.init(rawValue:)))
+        } else {
+            // Default for Max Accuracy preset includes audio + romanize.
+            self.selectedExtras = [.audio, .romanize]
+        }
+    }
+
+    func toggleExtra(_ extra: WorkerExtra, isEnabled: Bool, undoManager: UndoManager? = nil) {
+        let wasEnabled = selectedExtras.contains(extra)
+        guard wasEnabled != isEnabled else { return }
+        if isEnabled {
+            selectedExtras.insert(extra)
+        } else {
+            selectedExtras.remove(extra)
+        }
+        undoManager?.registerUndo(withTarget: self) { service in
+            service.toggleExtra(extra, isEnabled: wasEnabled, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Toggle \(extra.title)")
+    }
+
+    /// Evaluates bundled vs. installed manifests and immediately copies changed `.py` files
+    /// atomically without invoking `uv sync` when dependencies haven't changed.
+    func syncSourcesOnLaunch() {
+        guard let bundledDir = bundledDirectory,
+              let bundledManifest = readManifest(in: bundledDir)
+        else {
+            state = .needsSync("Bundled worker manifest unavailable")
+            return
+        }
+
+        let runtimeDir = runtimeDirectory
+        let installedManifest = readManifest(in: runtimeDir)
+        let venvExists = FileManager.default.fileExists(atPath: runtimeDir.appending(path: ".venv").path)
+
+        let plan = WorkerSyncPlan.compute(
+            bundled: bundledManifest,
+            installed: installedManifest,
+            selectedExtras: selectedExtras,
+            venvExists: venvExists
+        )
+
+        // Copy changed .py files atomically right away (no uv sync needed for Python-only edits).
+        if plan.needsSourceCopy {
+            do {
+                try copySources(from: bundledDir, to: runtimeDir, plan: plan)
+                let updatedInstalled = WorkerManifest(
+                    schemaVersion: bundledManifest.schemaVersion,
+                    pyprojectHash: plan.needsDependencyFilesCopy
+                        ? (installedManifest?.pyprojectHash ?? "")
+                        : bundledManifest.pyprojectHash,
+                    uvLockHash: plan.needsDependencyFilesCopy
+                        ? (installedManifest?.uvLockHash ?? "")
+                        : bundledManifest.uvLockHash,
+                    pythonFiles: bundledManifest.pythonFiles,
+                    installedExtras: installedManifest?.installedExtras
+                )
+                try writeManifest(updatedInstalled, to: runtimeDir)
+            } catch {
+                errorMessage = "Could not copy updated worker files: \(error.localizedDescription)"
+                state = .error(errorMessage ?? "Source sync failed")
+                return
+            }
+        }
+
+        refreshStatus()
+    }
+
+    func refreshStatus() {
+        guard let bundledDir = bundledDirectory,
+              let bundledManifest = readManifest(in: bundledDir)
+        else {
+            state = .needsSync("Bundled worker not found")
+            return
+        }
+
+        let runtimeDir = runtimeDirectory
+        let installedManifest = readManifest(in: runtimeDir)
+        let venvExists = FileManager.default.fileExists(atPath: runtimeDir.appending(path: ".venv").path)
+        let plan = WorkerSyncPlan.compute(
+            bundled: bundledManifest,
+            installed: installedManifest,
+            selectedExtras: selectedExtras,
+            venvExists: venvExists
+        )
+        lastPlan = plan
+        installedExtras = Set((installedManifest?.installedExtras ?? []).compactMap(WorkerExtra.init(rawValue:)))
+
+        if case .syncing = state { return }
+        if !plan.needsUVSync && !plan.needsSourceCopy && venvExists {
+            state = .ready
+            errorMessage = nil
+        } else {
+            state = .needsSync(plan.reason)
+        }
+    }
+
+    /// Copies pyproject.toml/uv.lock + .py sources and runs `uv sync --extra ...`.
+    func installOrUpdateSelectedExtras(dependencies: DependencyManager) async {
+        guard let uvPath = dependencies.probes[.uv]?.executablePath else {
+            errorMessage = "Install uv in External Tools before syncing the Python worker."
+            state = .error(errorMessage ?? "uv not installed")
+            return
+        }
+        guard let bundledDir = bundledDirectory,
+              let bundledManifest = readManifest(in: bundledDir)
+        else {
+            errorMessage = "Bundled Python worker resources could not be found."
+            state = .error(errorMessage ?? "Worker bundle missing")
+            return
+        }
+
+        errorMessage = nil
+        state = .syncing
+        let runtimeDir = runtimeDirectory
+
+        do {
+            try FileManager.default.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
+            let fullPlan = WorkerSyncPlan(
+                changedPythonFiles: bundledManifest.pythonFiles.keys.sorted(),
+                removedPythonFiles: [],
+                needsDependencyFilesCopy: true,
+                needsUVSync: true,
+                selectedExtras: selectedExtras.sorted(),
+                reason: "Syncing selected extras"
+            )
+            try copySources(from: bundledDir, to: runtimeDir, plan: fullPlan)
+
+            let ok = await dependencies.runExternalCommand(
+                summary: "Syncing Python worker environment…",
+                executable: uvPath,
+                arguments: fullPlan.uvSyncArguments,
+                workingDirectory: runtimeDir
+            )
+            if ok {
+                var finalManifest = bundledManifest
+                finalManifest.installedExtras = selectedExtras.map(\.rawValue).sorted()
+                try writeManifest(finalManifest, to: runtimeDir)
+                installedExtras = selectedExtras
+                state = .ready
+                errorMessage = nil
+            } else {
+                errorMessage = "Could not sync the Python environment. Open the command log for details."
+                state = .error(errorMessage ?? "uv sync failed")
+            }
+        } catch {
+            errorMessage = "Could not prepare worker directory: \(error.localizedDescription)"
+            state = .error(errorMessage ?? "Worker sync failed")
+        }
+    }
+
+    /// Removes `.venv` cleanly and rebuilds from scratch via `uv sync`.
+    func resetEnvironment(dependencies: DependencyManager, rebuildAfterReset: Bool = true) async {
+        let venvURL = runtimeDirectory.appending(path: ".venv", directoryHint: .isDirectory)
+        if FileManager.default.fileExists(atPath: venvURL.path) {
+            try? FileManager.default.removeItem(at: venvURL)
+            dependencies.appendLog("Removed Python virtual environment at \(venvURL.path)")
+        }
+        installedExtras = []
+        refreshStatus()
+        if rebuildAfterReset {
+            await installOrUpdateSelectedExtras(dependencies: dependencies)
+        }
+    }
+
+    private func copySources(from bundledDir: URL, to runtimeDir: URL, plan: WorkerSyncPlan) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
+
+        for relPath in plan.changedPythonFiles {
+            let src = bundledDir.appending(path: relPath)
+            let dst = runtimeDir.appending(path: relPath)
+            try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try Data(contentsOf: src)
+            try data.write(to: dst, options: .atomic)
+        }
+
+        for relPath in plan.removedPythonFiles {
+            let dst = runtimeDir.appending(path: relPath)
+            if fm.fileExists(atPath: dst.path) {
+                try fm.removeItem(at: dst)
+            }
+        }
+
+        if plan.needsDependencyFilesCopy {
+            for fileName in ["pyproject.toml", "uv.lock"] {
+                let src = bundledDir.appending(path: fileName)
+                if fm.fileExists(atPath: src.path) {
+                    let dst = runtimeDir.appending(path: fileName)
+                    let data = try Data(contentsOf: src)
+                    try data.write(to: dst, options: .atomic)
+                }
+            }
+        }
+    }
+
+    private func readManifest(in directory: URL) -> WorkerManifest? {
+        let url = directory.appending(path: "worker-manifest.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(WorkerManifest.self, from: data)
+    }
+
+    private func writeManifest(_ manifest: WorkerManifest, to directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(manifest)
+        try data.write(to: directory.appending(path: "worker-manifest.json"), options: .atomic)
+    }
+}

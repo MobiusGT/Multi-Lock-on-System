@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "multi-lock-on-system-worker"
+version = "0.1.0"
+description = "Local uv-managed Python worker for Multi Lock-on System subtitle extraction."
+requires-python = ">=3.11"
+dependencies = [
+    "google-genai>=1.0.0",
+    "pysubs2>=1.7.3",
+    "pillow>=10.4.0",
+    "numpy>=1.26.0",
+    "httpx>=0.27.0",
+    "openai>=1.50.0",
+]
+
+[project.urls]
+Repository = "https://github.com/MobiusGT/Multi-Lock-on-System"
+Homepage = "https://github.com/MobiusGT/Multi-Lock-on-System"
+
+[project.optional-dependencies]
+audio = [
+    "mlx-whisper>=0.4.0",
+]
+mlx-vlm = [
+    "mlx-vlm>=0.1.20",
+]
+paddle = [
+    "rapidocr-onnxruntime>=1.3.24",
+]
+romanize = [
+    "cutlet>=0.4.0",
+    "pykakasi>=2.3.0",
+    "pypinyin>=0.52.0",
+    "korean-romanizer>=0.28.0",
+]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[project.scripts]
+multi-lock-on-worker = "multi_lock_on_system_worker.main:cli"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/multi_lock_on_system_worker"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

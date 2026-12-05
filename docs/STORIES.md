@@ -70,7 +70,7 @@ UX:
 - States: unsynced (`Needs Sync`), syncing (`Syncing Python environment…` + `Stop`), ready (`Ready` + active extras summary), error (inline fix message + open log).
 - Words: "Python Worker Environment", "Audio STT (mlx-whisper)", "Local Vision LLM (mlx-vlm)", "Local PaddleOCR (RapidOCR)", "Local Romanizers (Romaji, Pinyin, Korean)", "Install / Update Selected Extras", "Reset Environment…", confirmation "Reset Python Environment?" / "Reset".
 - Access: Checkboxes use native `.toggleStyle(.checkbox)` with clear labels; confirmation dialog binds Return to confirm and Escape to Cancel.
-Status: todo
+Status: done
 
 ### S-005 Manage local Whisper and MLX VLM model cache
 As the user, I view, download, verify, or delete cached local models (`kaiinui/kotoba-whisper-v2.0-mlx`, `mlx-community/whisper-large-v3-turbo`, and selected `mlx-vlm` checkpoints) with disk-size indicators in `Settings > Dependencies`.

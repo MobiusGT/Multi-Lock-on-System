@@ -282,6 +282,7 @@ final class MenuState: ObservableObject {
 final class AppModel {
     let container: ModelContainer
     let dependencies = DependencyManager()
+    let workerSync = WorkerSyncService()
 
     var sidebar: SidebarItem? = .captureQueue
     var selectedJobUID: UUID? { didSet { syncMenuState() } }

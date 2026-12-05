@@ -130,7 +130,19 @@ enum SelfTest {
                 model.dependencies.customPaths[.ffmpeg] == originalCustomFFmpeg
             )
 
-            // 8. Settings tab switch
+            // 8. S-004: Bundled worker source auto-sync and Reset Environment cleanup
+            let testWorkerDir = model.workerSync.runtimeDirectory
+            try? FileManager.default.removeItem(at: testWorkerDir)
+            model.workerSync.syncSourcesOnLaunch()
+            let syncedMainPy = testWorkerDir.appending(path: "src/multi_lock_on_system_worker/main.py")
+            check("bundled worker .py source syncs into runtime directory", FileManager.default.fileExists(atPath: syncedMainPy.path))
+            let fakeVenv = testWorkerDir.appending(path: ".venv", directoryHint: .isDirectory)
+            try? FileManager.default.createDirectory(at: fakeVenv, withIntermediateDirectories: true)
+            await model.workerSync.resetEnvironment(dependencies: model.dependencies, rebuildAfterReset: false)
+            check("Reset Environment deletes .venv cleanly", !FileManager.default.fileExists(atPath: fakeVenv.path))
+            try? FileManager.default.removeItem(at: testWorkerDir)
+
+            // 9. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)
