@@ -38,8 +38,8 @@ def _make_png(path: Path, size: tuple[int, int] = (640, 80), color: tuple[int, i
     return str(path)
 
 
-def test_provider_registry_covers_all_five_stage2_engines() -> None:
-    expected = {"geminiAPI", "mlxVLM", "ollamaLlamaCpp", "openAICustomVision", "paddleOCR"}
+def test_provider_registry_covers_all_stage2_engines() -> None:
+    expected = {"geminiAPI", "mlxVLM", "ollamaLlamaCpp", "openAICustomVision", "paddleOCR", "remoteLAN"}
     assert set(DEFAULT_PROVIDER_REGISTRY.supported_engines) == expected
     for name in expected:
         assert DEFAULT_PROVIDER_REGISTRY.resolve(name).name == name

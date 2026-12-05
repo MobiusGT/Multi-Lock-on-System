@@ -236,6 +236,12 @@ public struct WorkerStage2OCRPayload: Equatable, Codable, Sendable {
     public var glossary: [WorkerGlossaryTerm]
     public var sttSegments: [WorkerSTTSegmentInput]
     public var outputDir: String
+    public var checkpointFingerprint: String?
+    public var maxRateLimitWaitSeconds: Int?
+    public var dailyQuotaAction: String?
+    public var fallbackEngine: String?
+    public var fallbackModel: String?
+    public var fallbackBaseURL: String?
     /// Optional local mock payload map used strictly in offline automated unit/self tests.
     public var mockBatchResponses: [String]?
 
@@ -254,6 +260,12 @@ public struct WorkerStage2OCRPayload: Equatable, Codable, Sendable {
         glossary: [WorkerGlossaryTerm] = [],
         sttSegments: [WorkerSTTSegmentInput] = [],
         outputDir: String,
+        checkpointFingerprint: String? = nil,
+        maxRateLimitWaitSeconds: Int? = nil,
+        dailyQuotaAction: String? = nil,
+        fallbackEngine: String? = nil,
+        fallbackModel: String? = nil,
+        fallbackBaseURL: String? = nil,
         mockBatchResponses: [String]? = nil
     ) {
         self.jobID = jobID
@@ -270,6 +282,12 @@ public struct WorkerStage2OCRPayload: Equatable, Codable, Sendable {
         self.glossary = glossary
         self.sttSegments = sttSegments
         self.outputDir = outputDir
+        self.checkpointFingerprint = checkpointFingerprint
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+        self.dailyQuotaAction = dailyQuotaAction
+        self.fallbackEngine = fallbackEngine
+        self.fallbackModel = fallbackModel
+        self.fallbackBaseURL = fallbackBaseURL
         self.mockBatchResponses = mockBatchResponses
     }
 }
@@ -454,6 +472,9 @@ public struct WorkerStage2CueOutput: Equatable, Codable, Sendable {
     public var isSourceHardsubOrNoise: Bool
     public var noiseReason: String?
     public var isTextClipped: Bool
+    public var isTypeset: Bool
+    public var typesetCategory: String?
+    public var textColorHex: String?
     public var confidence: Double
 
     public init(
@@ -466,6 +487,9 @@ public struct WorkerStage2CueOutput: Equatable, Codable, Sendable {
         isSourceHardsubOrNoise: Bool = false,
         noiseReason: String? = nil,
         isTextClipped: Bool = false,
+        isTypeset: Bool = false,
+        typesetCategory: String? = nil,
+        textColorHex: String? = nil,
         confidence: Double = 1.0
     ) {
         self.id = id
@@ -477,7 +501,27 @@ public struct WorkerStage2CueOutput: Equatable, Codable, Sendable {
         self.isSourceHardsubOrNoise = isSourceHardsubOrNoise
         self.noiseReason = noiseReason
         self.isTextClipped = isTextClipped
+        self.isTypeset = isTypeset
+        self.typesetCategory = typesetCategory
+        self.textColorHex = textColorHex
         self.confidence = confidence
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        sheetLabel = try c.decodeIfPresent(String.self, forKey: .sheetLabel) ?? ""
+        text = try c.decode(String.self, forKey: .text)
+        italic = try c.decodeIfPresent(Bool.self, forKey: .italic) ?? false
+        isDualSpeaker = try c.decodeIfPresent(Bool.self, forKey: .isDualSpeaker) ?? false
+        secondaryText = try c.decodeIfPresent(String.self, forKey: .secondaryText)
+        isSourceHardsubOrNoise = try c.decodeIfPresent(Bool.self, forKey: .isSourceHardsubOrNoise) ?? false
+        noiseReason = try c.decodeIfPresent(String.self, forKey: .noiseReason)
+        isTextClipped = try c.decodeIfPresent(Bool.self, forKey: .isTextClipped) ?? false
+        isTypeset = try c.decodeIfPresent(Bool.self, forKey: .isTypeset) ?? false
+        typesetCategory = try c.decodeIfPresent(String.self, forKey: .typesetCategory)
+        textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex)
+        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 1.0
     }
 }
 
@@ -485,27 +529,42 @@ public struct WorkerStage2OCRResult: Equatable, Codable, Sendable {
     public var cues: [WorkerStage2CueOutput]
     public var sheetPaths: [String]
     public var batchesProcessed: Int
+    public var completedBatches: Int?
+    public var totalBatches: Int?
     public var retriesUsed: Int
     public var provider: String
     public var model: String
     public var memoryReleased: Bool
+    public var pausedRateLimited: Bool?
+    public var retryAfterSeconds: Double?
+    public var quotaScope: String?
 
     public init(
         cues: [WorkerStage2CueOutput],
         sheetPaths: [String] = [],
         batchesProcessed: Int = 0,
+        completedBatches: Int? = nil,
+        totalBatches: Int? = nil,
         retriesUsed: Int = 0,
         provider: String,
         model: String,
-        memoryReleased: Bool = false
+        memoryReleased: Bool = false,
+        pausedRateLimited: Bool? = nil,
+        retryAfterSeconds: Double? = nil,
+        quotaScope: String? = nil
     ) {
         self.cues = cues
         self.sheetPaths = sheetPaths
         self.batchesProcessed = batchesProcessed
+        self.completedBatches = completedBatches
+        self.totalBatches = totalBatches
         self.retriesUsed = retriesUsed
         self.provider = provider
         self.model = model
         self.memoryReleased = memoryReleased
+        self.pausedRateLimited = pausedRateLimited
+        self.retryAfterSeconds = retryAfterSeconds
+        self.quotaScope = quotaScope
     }
 }
 
@@ -540,6 +599,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         case progress
         case log
         case memory
+        case rateLimited = "rate_limited"
         case result
         case error
     }
@@ -554,6 +614,10 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var message: String?
     public var errorCode: String?
     public var memoryAction: String?
+    public var retryAfterSeconds: Double?
+    public var completedBatches: Int?
+    public var totalBatches: Int?
+    public var quotaScope: String?
     public var testEngineResult: WorkerTestEngineResult?
     public var stage2Result: WorkerStage2OCRResult?
     public var genericResult: WorkerGenericStageResult?
@@ -569,6 +633,10 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         message: String? = nil,
         errorCode: String? = nil,
         memoryAction: String? = nil,
+        retryAfterSeconds: Double? = nil,
+        completedBatches: Int? = nil,
+        totalBatches: Int? = nil,
+        quotaScope: String? = nil,
         testEngineResult: WorkerTestEngineResult? = nil,
         stage2Result: WorkerStage2OCRResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
@@ -583,6 +651,10 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.message = message
         self.errorCode = errorCode
         self.memoryAction = memoryAction
+        self.retryAfterSeconds = retryAfterSeconds
+        self.completedBatches = completedBatches
+        self.totalBatches = totalBatches
+        self.quotaScope = quotaScope
         self.testEngineResult = testEngineResult
         self.stage2Result = stage2Result
         self.genericResult = genericResult

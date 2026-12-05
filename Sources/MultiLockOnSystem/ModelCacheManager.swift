@@ -10,6 +10,7 @@ final class ModelCacheManager {
     private static let budgetModeKey = "models.memoryBudgetMode"
     private static let customBudgetKey = "models.customBudgetGB"
     private static let customModelsKey = "models.customSpecs"
+    private static let customRootDirKey = "models.customRootDirectory"
 
     let memorySnapshot: SystemMemorySnapshot
 
@@ -40,6 +41,15 @@ final class ModelCacheManager {
         }
     }
 
+    private(set) var customRootDirectoryPath: String? = nil
+    private(set) var volumeInfo: VolumeStorageInfo = VolumeStorageInfo(
+        path: AppConstants.modelsDirectory().path,
+        volumeName: "Macintosh HD",
+        isAvailable: true,
+        isExternalOrNetwork: false,
+        availableBytes: nil,
+        totalBytes: nil
+    )
     private(set) var customModels: [LocalModelSpec] = []
     private(set) var statuses: [LocalModelStatus] = []
     private(set) var downloadingModelID: String? = nil
@@ -89,7 +99,14 @@ final class ModelCacheManager {
         LocalModelSpec.catalog + customModels
     }
 
+    var isUsingCustomRootDirectory: Bool {
+        !(customRootDirectoryPath?.isEmpty ?? true)
+    }
+
     var rootDirectory: URL {
+        if let custom = customRootDirectoryPath, !custom.isEmpty {
+            return URL(fileURLWithPath: custom, isDirectory: true)
+        }
         if Store.isOverridden {
             return URL(fileURLWithPath: "/tmp/MultiLockOnSystem-test-models", isDirectory: true)
         }
@@ -125,6 +142,13 @@ final class ModelCacheManager {
         }
 
         if !Store.isOverridden,
+           let savedRoot = UserDefaults.standard.string(forKey: Self.customRootDirKey),
+           !savedRoot.isEmpty
+        {
+            self.customRootDirectoryPath = savedRoot
+        }
+
+        if !Store.isOverridden,
            let data = UserDefaults.standard.data(forKey: Self.customModelsKey),
            let decoded = try? JSONDecoder().decode([LocalModelSpec].self, from: data)
         {
@@ -132,6 +156,34 @@ final class ModelCacheManager {
         }
 
         refresh()
+    }
+
+    func setCustomRootDirectory(_ url: URL?, undoManager: UndoManager? = nil) {
+        let previous = customRootDirectoryPath
+        let next = url?.standardizedFileURL.path
+        guard previous != next else { return }
+
+        customRootDirectoryPath = next
+        if !Store.isOverridden {
+            if let next, !next.isEmpty {
+                UserDefaults.standard.set(next, forKey: Self.customRootDirKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.customRootDirKey)
+            }
+        }
+        refresh()
+
+        let previousURL = previous.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        undoManager?.registerUndo(withTarget: self) { manager in
+            manager.setCustomRootDirectory(previousURL, undoManager: undoManager)
+        }
+        undoManager?.setActionName(next == nil ? "Reset Model Cache Folder" : "Change Model Cache Folder")
+    }
+
+    func pickerLabel(forRepoID repoID: String) -> String {
+        guard let spec = spec(forRepoID: repoID) else { return repoID }
+        let diskBytes = status(for: spec.id)?.sizeBytes
+        return spec.pickerDisplayLabel(actualDiskBytes: diskBytes)
     }
 
     func setBudgetMode(_ mode: MemoryBudgetMode, undoManager: UndoManager? = nil) {
@@ -158,16 +210,21 @@ final class ModelCacheManager {
 
     func refresh() {
         let root = rootDirectory
+        volumeInfo = ModelCacheScanner.inspectVolume(for: root)
         statuses = ModelCacheScanner.scanAll(models: allModelSpecs, rootDirectory: root)
     }
 
     func refreshAsync() async {
         let root = rootDirectory
         let specs = allModelSpecs
-        let scanned = await Task.detached(priority: .utility) {
-            ModelCacheScanner.scanAll(models: specs, rootDirectory: root)
+        let snapshot = await Task.detached(priority: .utility) {
+            (
+                ModelCacheScanner.inspectVolume(for: root),
+                ModelCacheScanner.scanAll(models: specs, rootDirectory: root)
+            )
         }.value
-        statuses = scanned
+        volumeInfo = snapshot.0
+        statuses = snapshot.1
     }
 
     func status(for specID: String) -> LocalModelStatus? {
@@ -179,6 +236,7 @@ final class ModelCacheManager {
         repoID: String,
         kind: LocalModelKind,
         peakRAMGB: Double = 0,
+        estimatedStorageGB: Double = 0,
         undoManager: UndoManager? = nil
     ) -> LocalModelSpec? {
         let trimmed = repoID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -186,7 +244,12 @@ final class ModelCacheManager {
         if let existing = allModelSpecs.first(where: { $0.repoID.caseInsensitiveCompare(trimmed) == .orderedSame }) {
             return existing
         }
-        let spec = LocalModelSpec.customHuggingFace(repoID: trimmed, kind: kind, peakRAMGB: peakRAMGB)
+        let spec = LocalModelSpec.customHuggingFace(
+            repoID: trimmed,
+            kind: kind,
+            peakRAMGB: peakRAMGB,
+            estimatedStorageGB: estimatedStorageGB
+        )
         customModels.append(spec)
         persistCustomModels()
         refresh()
@@ -285,6 +348,17 @@ final class ModelCacheManager {
         guard !dependencies.isBusy else { return }
         guard let uvPath = dependencies.probes[.uv]?.executablePath else {
             modelMessages[spec.id] = "Install uv before downloading local models."
+            return
+        }
+
+        let vol = ModelCacheScanner.inspectVolume(for: rootDirectory)
+        volumeInfo = vol
+        guard vol.isAvailable else {
+            modelMessages[spec.id] = "Model cache volume (\(vol.volumeName)) is offline. Mount the drive or reset the folder."
+            return
+        }
+        guard vol.hasEnoughSpace(forEstimatedGB: spec.estimatedStorageGB) else {
+            modelMessages[spec.id] = "Not enough free disk space on \(vol.volumeName) (\(vol.formattedAvailableSpace); needs ~\(String(format: "%.1f", spec.estimatedStorageGB)) GB Storage)."
             return
         }
 

@@ -30,10 +30,17 @@ final class AppModel {
     var extractionProgressText: String = ""
     var extractionProgressFraction: Double = 0
     var extractionErrorMessage: String? = nil
+    var rateLimitStatusMessage: String? = nil
+    var rateLimitPausedJobUID: UUID? = nil
+    var isRateLimitWaiting: Bool = false {
+        didSet {
+            AppIconController.shared.isExtracting = isExtracting && !isRateLimitWaiting
+        }
+    }
     var cacheRevision: Int = 0
     var isExtracting: Bool = false {
         didSet {
-            AppIconController.shared.isExtracting = isExtracting
+            AppIconController.shared.isExtracting = isExtracting && !isRateLimitWaiting
             syncMenuState()
         }
     }

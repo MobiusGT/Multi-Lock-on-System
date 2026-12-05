@@ -14,8 +14,14 @@ TRANSCRIPTION RULES (STRICT):
 3. TARGET STYLE SAMPLES & NOISE REJECTION: Compare each numbered crop against the attached Target Style Samples. If visible text is a baked-in source hardsub (different language/font), background sign, credits, broadcast clock, or watermark rather than the target subtitle style, set "is_source_hardsub_or_noise": true and give a concise "noise_reason".
 4. DUAL SPEAKER SEPARATION: When two speakers appear simultaneously in one cue (for example, stacked dialogue dashes "- Hold on.\\n- Wait for me!"), set "is_dual_speaker": true, put the primary speaker's line in "text", and put the second speaker's line in "secondary_text". Otherwise set "is_dual_speaker": false and "secondary_text": null.
 5. ITALICS: Set "italic": true when the subtitle text is italicized (off-screen voice, flashback, internal thoughts, radio comms).
-6. CLIPPED TEXT SAFETY NET: Only set "is_text_clipped": true if characters or words remain visibly cut off at the border of the cropped frame even after Stage 1 Auto-Expand.
-7. STRICT JSON OUTPUT: Return ONLY a single valid JSON object matching {"cues": [...]} with one entry for EVERY numbered header (#001..#0NN) on the contact sheet in order. No markdown commentary outside the JSON."""
+6. SPECIAL TYPESETTING CLASSIFICATION: Compare each cue's typography, color, outline, and placement against the attached Target Style Samples. Set "is_typeset": true when the cue uses non-standard styling (sign translation, title card, screen/phone overlay, song lyric, colored speaker dialogue, or custom font) rather than normal dialogue; set "typeset_category" to one of "sign", "title_card", "screen_overlay", "lyric", "colored_dialogue", "custom_font" (or null if normal dialogue); and set "text_color_hex" to the approximate "#RRGGBB" fill color if visually distinct from standard white dialogue (otherwise null).
+7. CLIPPED TEXT SAFETY NET: Only set "is_text_clipped": true if characters or words remain visibly cut off at the border of the cropped frame even after Stage 1 Auto-Expand.
+8. STRICT JSON OUTPUT: Return ONLY a single valid JSON object matching {"cues": [...]} with one entry for EVERY numbered header (#001..#0NN) on the contact sheet in order. No markdown commentary outside the JSON."""
+
+
+TYPESET_CATEGORIES = frozenset(
+    {"sign", "title_card", "screen_overlay", "lyric", "colored_dialogue", "custom_font"}
+)
 
 
 STAGE2_RESPONSE_JSON_SCHEMA: dict[str, Any] = {
@@ -35,6 +41,9 @@ STAGE2_RESPONSE_JSON_SCHEMA: dict[str, Any] = {
                     "is_source_hardsub_or_noise",
                     "noise_reason",
                     "is_text_clipped",
+                    "is_typeset",
+                    "typeset_category",
+                    "text_color_hex",
                     "confidence",
                 ],
                 "properties": {
@@ -46,6 +55,12 @@ STAGE2_RESPONSE_JSON_SCHEMA: dict[str, Any] = {
                     "is_source_hardsub_or_noise": {"type": "boolean"},
                     "noise_reason": {"type": ["string", "null"]},
                     "is_text_clipped": {"type": "boolean"},
+                    "is_typeset": {"type": "boolean"},
+                    "typeset_category": {
+                        "type": ["string", "null"],
+                        "enum": ["sign", "title_card", "screen_overlay", "lyric", "colored_dialogue", "custom_font", None],
+                    },
+                    "text_color_hex": {"type": ["string", "null"], "description": "Approximate #RRGGBB fill color when distinct from normal dialogue"},
                     "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
                 },
             },
@@ -124,6 +139,7 @@ def build_batch_prompt(
     lines.append(
         'Return strict JSON only: {"cues": [{"id": "#001", "text": "...", "italic": false, '
         '"is_dual_speaker": false, "secondary_text": null, "is_source_hardsub_or_noise": false, '
-        '"noise_reason": null, "is_text_clipped": false, "confidence": 0.99}]}'
+        '"noise_reason": null, "is_text_clipped": false, "is_typeset": false, '
+        '"typeset_category": null, "text_color_hex": null, "confidence": 0.99}]}'
     )
     return "\n".join(lines)

@@ -21,6 +21,48 @@ public enum LocalModelKind: String, CaseIterable, Identifiable, Codable, Equatab
     }
 }
 
+/// Alias exposing `LocalModelSpec` as `ModelCatalogItem` for model cache & picker consumers.
+public typealias ModelCatalogItem = LocalModelSpec
+
+/// Volume availability and free-space snapshot for a local or mounted external/NAS model cache folder.
+public struct VolumeStorageInfo: Equatable, Sendable {
+    public var path: String
+    public var volumeName: String
+    public var isAvailable: Bool
+    public var isExternalOrNetwork: Bool
+    public var availableBytes: Int64?
+    public var totalBytes: Int64?
+
+    public init(
+        path: String,
+        volumeName: String,
+        isAvailable: Bool,
+        isExternalOrNetwork: Bool,
+        availableBytes: Int64?,
+        totalBytes: Int64?
+    ) {
+        self.path = path
+        self.volumeName = volumeName
+        self.isAvailable = isAvailable
+        self.isExternalOrNetwork = isExternalOrNetwork
+        self.availableBytes = availableBytes
+        self.totalBytes = totalBytes
+    }
+
+    public var formattedAvailableSpace: String {
+        guard isAvailable else { return "Volume unavailable" }
+        guard let availableBytes else { return "Free space unknown" }
+        return "\(ModelCacheScanner.formatByteCount(availableBytes)) free"
+    }
+
+    public func hasEnoughSpace(forEstimatedGB estimatedGB: Double, safetyMarginGB: Double = 1.0) -> Bool {
+        guard isAvailable else { return false }
+        guard estimatedGB > 0, let availableBytes else { return true }
+        let requiredBytes = Int64((estimatedGB + max(0, safetyMarginGB)) * 1_000_000_000.0)
+        return availableBytes >= requiredBytes
+    }
+}
+
 /// Catalog metadata for a built-in or user-added local model checkpoint.
 public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
     public var id: String
@@ -29,15 +71,47 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
     public var kind: LocalModelKind
     public var approximateDownloadSize: String
     public var peakRAMGB: Double
+    public var estimatedStorageGB: Double
+    public var offloadRAMNote: String?
     public var note: String
     public var requiredExtra: WorkerExtra
     public var isCustom: Bool
     /// When set, the model is linked in place on disk without copying into `models/`.
     public var linkedLocalPath: String?
 
-    /// Deterministic directory slug under `~/Library/Application Support/Multi Lock-on System/models/`.
+    /// Deterministic directory slug under the active model cache directory.
     public var directoryName: String {
         repoID.replacingOccurrences(of: "/", with: "--")
+    }
+
+    /// Explicit RAM + Storage display string (e.g., `~20.5 GB RAM · ~16.1 GB Storage`,
+    /// `~33.0 GB RAM (~18.1 GB via oMLX offload) · ~28.5 GB Storage`, or live disk usage once downloaded).
+    public func ramAndStorageSummary(actualDiskBytes: Int64? = nil) -> String {
+        var parts: [String] = []
+        if peakRAMGB > 0 {
+            let ramText = "~\(String(format: "%.1f", peakRAMGB)) GB RAM"
+            if let offload = offloadRAMNote, !offload.isEmpty {
+                parts.append("\(ramText) (\(offload))")
+            } else {
+                parts.append(ramText)
+            }
+        }
+        if let bytes = actualDiskBytes, bytes > 0 {
+            parts.append("\(ModelCacheScanner.formatByteCount(bytes)) Storage")
+        } else if estimatedStorageGB > 0 {
+            parts.append("~\(String(format: "%.1f", estimatedStorageGB)) GB Storage")
+        } else if !approximateDownloadSize.isEmpty {
+            parts.append(approximateDownloadSize)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Concise picker row label displaying the model name alongside explicit RAM + Storage specs.
+    public func pickerDisplayLabel(actualDiskBytes: Int64? = nil) -> String {
+        let diskOverride = (estimatedStorageGB > 0) ? nil : actualDiskBytes
+        let sizing = ramAndStorageSummary(actualDiskBytes: diskOverride)
+        let title = isCustom ? repoID : displayName
+        return sizing.isEmpty ? title : "\(title) — \(sizing)"
     }
 
     public init(
@@ -47,6 +121,8 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         kind: LocalModelKind,
         approximateDownloadSize: String,
         peakRAMGB: Double,
+        estimatedStorageGB: Double = 0,
+        offloadRAMNote: String? = nil,
         note: String = "",
         requiredExtra: WorkerExtra,
         isCustom: Bool = false,
@@ -58,27 +134,51 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         self.kind = kind
         self.approximateDownloadSize = approximateDownloadSize
         self.peakRAMGB = peakRAMGB
+        self.estimatedStorageGB = estimatedStorageGB
+        self.offloadRAMNote = offloadRAMNote
         self.note = note
         self.requiredExtra = requiredExtra
         self.isCustom = isCustom
         self.linkedLocalPath = linkedLocalPath
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        repoID = try c.decode(String.self, forKey: .repoID)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        kind = try c.decode(LocalModelKind.self, forKey: .kind)
+        approximateDownloadSize = try c.decodeIfPresent(String.self, forKey: .approximateDownloadSize) ?? ""
+        peakRAMGB = try c.decodeIfPresent(Double.self, forKey: .peakRAMGB) ?? 0
+        estimatedStorageGB = try c.decodeIfPresent(Double.self, forKey: .estimatedStorageGB) ?? 0
+        offloadRAMNote = try c.decodeIfPresent(String.self, forKey: .offloadRAMNote)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        requiredExtra = try c.decodeIfPresent(WorkerExtra.self, forKey: .requiredExtra) ?? kind.requiredExtra
+        isCustom = try c.decodeIfPresent(Bool.self, forKey: .isCustom) ?? false
+        linkedLocalPath = try c.decodeIfPresent(String.self, forKey: .linkedLocalPath)
+    }
+
     /// Creates a user-added Hugging Face model entry.
     public static func customHuggingFace(
         repoID: String,
         kind: LocalModelKind,
-        peakRAMGB: Double = 0
+        peakRAMGB: Double = 0,
+        estimatedStorageGB: Double = 0
     ) -> LocalModelSpec {
         let trimmed = repoID.trimmingCharacters(in: .whitespacesAndNewlines)
         let shortName = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
+        let storageText = estimatedStorageGB > 0
+            ? "~\(String(format: "%.1f", estimatedStorageGB)) GB Storage"
+            : "Custom HF"
         return LocalModelSpec(
             id: "custom-hf-\(trimmed.lowercased().replacingOccurrences(of: "/", with: "-"))",
             repoID: trimmed,
             displayName: shortName,
             kind: kind,
-            approximateDownloadSize: "Custom HF",
+            approximateDownloadSize: storageText,
             peakRAMGB: peakRAMGB,
+            estimatedStorageGB: estimatedStorageGB,
+            offloadRAMNote: nil,
             note: "User-added Hugging Face repository",
             requiredExtra: kind.requiredExtra,
             isCustom: true,
@@ -101,6 +201,8 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             kind: kind,
             approximateDownloadSize: "Linked Folder",
             peakRAMGB: peakRAMGB,
+            estimatedStorageGB: 0,
+            offloadRAMNote: nil,
             note: "Linked local directory (verified in place)",
             requiredExtra: kind.requiredExtra,
             isCustom: true,
@@ -109,17 +211,18 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
     }
 
     /// Newest current local model families only:
-    /// Audio STT (`mlx-whisper`) + Vision OCR (PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4).
+    /// Audio STT (`mlx-whisper` — Japanese-first defaults) + Vision OCR & JP->EN (PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4).
     public static let catalog: [LocalModelSpec] = [
-        // Audio STT (mlx-whisper)
+        // Audio STT (mlx-whisper) — Japanese-First Recommendations
         LocalModelSpec(
             id: "kotoba-whisper-v2",
             repoID: "kaiinui/kotoba-whisper-v2.0-mlx",
             displayName: "Kotoba Whisper v2.0 (MLX)",
             kind: .audioSTT,
-            approximateDownloadSize: "~1.5 GB",
+            approximateDownloadSize: "~1.5 GB Storage",
             peakRAMGB: 1.5,
-            note: "Japanese-tuned STT",
+            estimatedStorageGB: 1.5,
+            note: "Recommended Default for Japanese Audio",
             requiredExtra: .audio
         ),
         LocalModelSpec(
@@ -127,20 +230,22 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             repoID: "mlx-community/whisper-large-v3-turbo",
             displayName: "Whisper Large v3 Turbo (MLX)",
             kind: .audioSTT,
-            approximateDownloadSize: "~1.6 GB",
+            approximateDownloadSize: "~1.6 GB Storage",
             peakRAMGB: 1.6,
-            note: "Multilingual STT",
+            estimatedStorageGB: 1.6,
+            note: "Multilingual Fallback",
             requiredExtra: .audio
         ),
 
-        // Vision OCR — Newest Families Only (PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4)
+        // Vision OCR & JP->EN Local Models — Newest Families Only
         LocalModelSpec(
             id: "paddleocr-vl-18-8bit",
             repoID: "mlx-community/PaddleOCR-VL-1.8-8bit",
             displayName: "PaddleOCR-VL 1.8 (8-bit)",
             kind: .visionLLM,
-            approximateDownloadSize: "~1.1 GB",
+            approximateDownloadSize: "~1.1 GB Storage",
             peakRAMGB: 1.9,
+            estimatedStorageGB: 1.1,
             note: "Dedicated 0.9B OCR VLM (< 6 GB budget)",
             requiredExtra: .mlxVLM
         ),
@@ -149,8 +254,9 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             repoID: "mlx-community/gemma-4-e4b-it-4bit",
             displayName: "Gemma 4 E4B (4-bit)",
             kind: .visionLLM,
-            approximateDownloadSize: "~4.8 GB",
+            approximateDownloadSize: "~5.2 GB Storage",
             peakRAMGB: 6.5,
+            estimatedStorageGB: 5.2,
             note: "Compact Gemma 4 VLM (6–9 GB budget)",
             requiredExtra: .mlxVLM
         ),
@@ -159,8 +265,9 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             repoID: "mlx-community/gemma-4-12b-it-4bit",
             displayName: "Gemma 4 12B (4-bit)",
             kind: .visionLLM,
-            approximateDownloadSize: "~7.2 GB",
+            approximateDownloadSize: "~7.8 GB Storage",
             peakRAMGB: 9.5,
+            estimatedStorageGB: 7.8,
             note: "Balanced Gemma 4 VLM (16 GB Macs)",
             requiredExtra: .mlxVLM
         ),
@@ -169,8 +276,9 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             repoID: "mlx-community/gemma-4-26b-a4b-it-4bit",
             displayName: "Gemma 4 26B-A4B MoE (4-bit)",
             kind: .visionLLM,
-            approximateDownloadSize: "~14.6 GB",
+            approximateDownloadSize: "~15.3 GB Storage",
             peakRAMGB: 17.0,
+            estimatedStorageGB: 15.3,
             note: "Fast MoE VLM (18+ GB budget)",
             requiredExtra: .mlxVLM
         ),
@@ -179,9 +287,10 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             repoID: "mlx-community/Qwen3.8-27B-4bit",
             displayName: "Qwen 3.8 27B (4-bit)",
             kind: .visionLLM,
-            approximateDownloadSize: "~16.2 GB",
-            peakRAMGB: 19.5,
-            note: "Flagship dense VLM (24 GB Safe on 32 GB Macs)",
+            approximateDownloadSize: "~16.1 GB Storage",
+            peakRAMGB: 20.5,
+            estimatedStorageGB: 16.1,
+            note: "Recommended 32 GB Safe Default — strong English OCR + JP→EN nuance",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
@@ -189,9 +298,10 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             repoID: "mlx-community/gemma-4-31b-it-4bit",
             displayName: "Gemma 4 31B (4-bit)",
             kind: .visionLLM,
-            approximateDownloadSize: "~18.8 GB",
+            approximateDownloadSize: "~18.5 GB Storage",
             peakRAMGB: 22.2,
-            note: "Dense Gemma 4 flagship (24 GB Safe budget)",
+            estimatedStorageGB: 18.5,
+            note: "Strong 32 GB Safe Alternative for JP→EN & OCR",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
@@ -199,9 +309,10 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             repoID: "mlx-community/Qwen3.8-27B-6bit",
             displayName: "Qwen 3.8 27B (6-bit)",
             kind: .visionLLM,
-            approximateDownloadSize: "~22.4 GB",
+            approximateDownloadSize: "~22.5 GB Storage",
             peakRAMGB: 25.0,
-            note: "Higher-precision 6-bit (26 GB Experimental / 32+ GB)",
+            estimatedStorageGB: 22.5,
+            note: "32 GB Experimental Tier (26 GB budget)",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
@@ -209,9 +320,11 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             repoID: "mlx-community/Qwen4-35B-A3B-oQ3e-mtp",
             displayName: "Qwen 4 35B-A3B (oQ3e)",
             kind: .visionLLM,
-            approximateDownloadSize: "~28.5 GB",
+            approximateDownloadSize: "~28.5 GB Storage",
             peakRAMGB: 33.0,
-            note: "33 GB in-memory (~18.1 GB via oMLX SSD N-gram Offload)",
+            estimatedStorageGB: 28.5,
+            offloadRAMNote: "~18.1 GB via oMLX offload",
+            note: "33.0 GB RAM (~18.1 GB via oMLX SSD offload)",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
@@ -219,9 +332,10 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             repoID: "mlx-community/Qwen4-35B-A3B-oQ6e-mtp",
             displayName: "Qwen 4 35B-A3B (oQ6e)",
             kind: .visionLLM,
-            approximateDownloadSize: "~36.0 GB",
-            peakRAMGB: 40.0,
-            note: "High-precision Qwen 4 MoE (40+ GB / 64 GB+ Macs)",
+            approximateDownloadSize: "~44.0 GB Storage",
+            peakRAMGB: 46.0,
+            estimatedStorageGB: 44.0,
+            note: "High-precision Qwen 4 MoE (64 GB+ Macs)",
             requiredExtra: .mlxVLM
         ),
     ]
@@ -365,6 +479,82 @@ public enum ModelCacheScanner: Sendable {
         formatter.allowedUnits = [.useKB, .useMB, .useGB]
         formatter.includesUnit = true
         return formatter.string(fromByteCount: bytes)
+    }
+
+    /// Inspects availability, mount kind, and free disk capacity on the volume backing `directory`
+    /// (supporting default Application Support, external drives, and mounted SMB/NFS NAS shares under `/Volumes/...`).
+    public static func inspectVolume(for directory: URL) -> VolumeStorageInfo {
+        let standardized = directory.standardizedFileURL
+        let path = standardized.path
+        let fm = FileManager.default
+
+        // If targeting /Volumes/<ShareName>/..., confirm the mount root itself exists before climbing to /.
+        if path.hasPrefix("/Volumes/") {
+            let parts = path.split(separator: "/")
+            if parts.count >= 2 {
+                let mountRoot = "/Volumes/\(parts[1])"
+                var isDir: ObjCBool = false
+                if !fm.fileExists(atPath: mountRoot, isDirectory: &isDir) || !isDir.boolValue {
+                    return VolumeStorageInfo(
+                        path: path,
+                        volumeName: String(parts[1]),
+                        isAvailable: false,
+                        isExternalOrNetwork: true,
+                        availableBytes: nil,
+                        totalBytes: nil
+                    )
+                }
+            }
+        }
+
+        // Walk up until we find an existing ancestor directory whose volume metrics can be queried.
+        var probeURL = standardized
+        while !fm.fileExists(atPath: probeURL.path) {
+            let parent = probeURL.deletingLastPathComponent()
+            if parent.path == probeURL.path { break }
+            probeURL = parent
+        }
+
+        guard fm.fileExists(atPath: probeURL.path) else {
+            return VolumeStorageInfo(
+                path: path,
+                volumeName: standardized.lastPathComponent,
+                isAvailable: false,
+                isExternalOrNetwork: path.hasPrefix("/Volumes/"),
+                availableBytes: nil,
+                totalBytes: nil
+            )
+        }
+
+        let resolvedURL = probeURL.resolvingSymlinksInPath()
+        let keys: Set<URLResourceKey> = [
+            .volumeNameKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey,
+            .volumeTotalCapacityKey,
+            .volumeIsLocalKey,
+            .volumeIsRemovableKey,
+        ]
+        let values = try? resolvedURL.resourceValues(forKeys: keys)
+        let fsAttrs = try? fm.attributesOfFileSystem(forPath: resolvedURL.path)
+        let fsFree = (fsAttrs?[.systemFreeSize] as? NSNumber)?.int64Value
+        let fsTotal = (fsAttrs?[.systemSize] as? NSNumber)?.int64Value
+        let availImportant = values?.volumeAvailableCapacityForImportantUsage.flatMap { $0 > 0 ? $0 : nil }
+        let availRegular = values?.volumeAvailableCapacity.map(Int64.init).flatMap { $0 > 0 ? $0 : nil }
+        let available = availImportant ?? availRegular ?? fsFree
+        let total = values?.volumeTotalCapacity.map(Int64.init).flatMap { $0 > 0 ? $0 : nil } ?? fsTotal
+        let isLocal = values?.volumeIsLocal ?? true
+        let isRemovable = values?.volumeIsRemovable ?? false
+        let volumeName = values?.volumeName ?? resolvedURL.lastPathComponent
+
+        return VolumeStorageInfo(
+            path: path,
+            volumeName: volumeName,
+            isAvailable: true,
+            isExternalOrNetwork: !isLocal || isRemovable || path.hasPrefix("/Volumes/"),
+            availableBytes: available,
+            totalBytes: total
+        )
     }
 
     /// Builds the Python snippet invoked via `uv run` to download a Hugging Face repo snapshot locally.

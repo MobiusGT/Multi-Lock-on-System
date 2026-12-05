@@ -76,6 +76,10 @@ def emit_event(
     message: str | None = None,
     error_code: str | None = None,
     memory_action: str | None = None,
+    retry_after_seconds: float | None = None,
+    completed_batches: int | None = None,
+    total_batches: int | None = None,
+    quota_scope: str | None = None,
     test_engine_result: dict[str, Any] | None = None,
     stage2_result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
@@ -99,6 +103,14 @@ def emit_event(
         payload["errorCode"] = str(error_code)
     if memory_action is not None:
         payload["memoryAction"] = str(memory_action)
+    if retry_after_seconds is not None:
+        payload["retryAfterSeconds"] = float(retry_after_seconds)
+    if completed_batches is not None:
+        payload["completedBatches"] = int(completed_batches)
+    if total_batches is not None:
+        payload["totalBatches"] = int(total_batches)
+    if quota_scope is not None:
+        payload["quotaScope"] = str(quota_scope)
     if test_engine_result is not None:
         payload["testEngineResult"] = test_engine_result
     if stage2_result is not None:

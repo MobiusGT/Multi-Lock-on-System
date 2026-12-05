@@ -61,6 +61,8 @@ struct EnginesSettings: View {
             Text("Switch presets here or from the main toolbar. Custom per-stage tweaks are preserved automatically.")
         }
 
+        RemoteServersSettingsSection()
+
         Stage1Card()
         Stage15Card()
         Stage2Card()
@@ -216,7 +218,13 @@ private struct Stage15Card: View {
                     set: { value in
                         engines.update(actionName: "Change Stage 1.5 Engine", undoManager: undoManager) {
                             $0.stage15Engine = value
-                            if let first = value.recommendedModels.first {
+                            if value == .remoteLAN {
+                                let server = engines.remoteServer(id: $0.stage15RemoteServerID) ?? engines.remoteServersForAudioSTT.first
+                                $0.stage15RemoteServerID = server?.id
+                                if let firstModel = server?.discoveredModels.first ?? value.recommendedModels.first {
+                                    $0.stage15Model = firstModel
+                                }
+                            } else if let first = value.recommendedModels.first {
                                 $0.stage15Model = first
                             }
                         }
@@ -226,11 +234,32 @@ private struct Stage15Card: View {
             ) { $0.title }
 
             if activeEngine != .disabled {
+                if activeEngine == .remoteLAN {
+                    RemoteServerSelectionRow(
+                        compatibleServers: engines.remoteServersForAudioSTT,
+                        selectedServerID: Binding(
+                            get: { engines.configuration.stage15RemoteServerID },
+                            set: { newID in
+                                engines.update(actionName: "Select Stage 1.5 LAN Server", undoManager: undoManager) {
+                                    $0.stage15RemoteServerID = newID
+                                }
+                            }
+                        )
+                    ) { server in
+                        if let first = server.discoveredModels.first {
+                            engines.update(actionName: "Select Stage 1.5 Model", undoManager: undoManager) {
+                                $0.stage15Model = first
+                            }
+                        }
+                    }
+                }
+
                 ModelSelectorRow(
                     title: "Model",
                     recommended: availableModels,
                     allowCustomInput: true,
                     helpText: "Select an Audio STT checkpoint or enter a custom model identifier",
+                    optionLabel: activeEngine == .mlxWhisper ? { model.modelCache.pickerLabel(forRepoID: $0) } : nil,
                     selection: Binding(
                         get: { engines.configuration.stage15Model },
                         set: { value in
@@ -304,6 +333,12 @@ private struct Stage2Card: View {
                                 $0.stage2Model = model.modelCache.recommendedVisionModelID
                             } else if value == .geminiAPI, let first = engines.cachedGeminiModels.first {
                                 $0.stage2Model = first
+                            } else if value == .remoteLAN {
+                                let server = engines.remoteServer(id: $0.stage2RemoteServerID) ?? engines.remoteServersForVisionLLM.first
+                                $0.stage2RemoteServerID = server?.id
+                                if let firstModel = server?.discoveredModels.first ?? value.recommendedModels.first {
+                                    $0.stage2Model = firstModel
+                                }
                             } else if let first = value.recommendedModels.first {
                                 $0.stage2Model = first
                             }
@@ -313,12 +348,33 @@ private struct Stage2Card: View {
                 help: "Choose the primary Vision OCR engine that transcribes numbered cue contact sheets"
             ) { $0.title }
 
+            if activeEngine == .remoteLAN {
+                RemoteServerSelectionRow(
+                    compatibleServers: engines.remoteServersForVisionLLM,
+                    selectedServerID: Binding(
+                        get: { engines.configuration.stage2RemoteServerID },
+                        set: { newID in
+                            engines.update(actionName: "Select Stage 2 LAN Server", undoManager: undoManager) {
+                                $0.stage2RemoteServerID = newID
+                            }
+                        }
+                    )
+                ) { server in
+                    if let first = server.discoveredModels.first {
+                        engines.update(actionName: "Select Stage 2 Model", undoManager: undoManager) {
+                            $0.stage2Model = first
+                        }
+                    }
+                }
+            }
+
             HStack(alignment: .top, spacing: Space.sm) {
                 ModelSelectorRow(
                     title: "Model",
                     recommended: availableModels,
                     allowCustomInput: activeEngine != .paddleOCR,
                     helpText: "Select the Vision OCR model or choose Custom Model ID for brand-new preview slugs",
+                    optionLabel: activeEngine == .mlxVLM ? { model.modelCache.pickerLabel(forRepoID: $0) } : nil,
                     selection: Binding(
                         get: { engines.configuration.stage2Model },
                         set: { value in
@@ -417,6 +473,27 @@ private struct Stage2Card: View {
                             message: "Controls Gemini 4 reasoning depth (thinking_level):\n\n• Low (Default for OCR): Fast, low-cost verbatim transcription\n• Medium / High: Deeper disambiguation for ambiguous fonts or dual speakers\n• XHigh: Maximum reasoning depth (supported on gemini-4-hydrogen and gemini-4-neon; gemini-4-carbon supports Low–High)\n\nMulti Lock-on System never sends 'minimal', which Gemini 4 rejects."
                         )
                     }
+
+                    HStack(spacing: Space.xs) {
+                        AdaptiveOptionPicker(
+                            "On daily quota limit",
+                            options: GeminiDailyQuotaAction.allCases,
+                            selection: Binding(
+                                get: { engines.configuration.geminiDailyQuotaAction },
+                                set: { value in
+                                    engines.update(actionName: "Change Daily Quota Action", undoManager: undoManager) {
+                                        $0.geminiDailyQuotaAction = value
+                                    }
+                                }
+                            ),
+                            help: "Choose what happens if Gemini Free-Tier hits its daily request quota (RPD)"
+                        ) { $0.title }
+
+                        InfoPopoverButton(
+                            title: "Gemini Rate-Limit Checkpointing & Daily Quota",
+                            message: "Every completed contact-sheet batch is checkpointed immediately to disk so no API calls are wasted.\n\n• Short per-minute limits (429 RPM/TPM): automatically pauses with a live countdown and resumes.\n• Daily quota exhaustion (RPD): either pauses cleanly in 'Paused (Rate Limited)' with a one-click Resume Now button, or falls back to your configured Local MLX / LAN model."
+                        )
+                    }
                 }
 
                 Stepper(
@@ -511,6 +588,12 @@ private struct Stage25Card: View {
                                 $0.translatorModel = first
                             } else if value == .localLLM {
                                 $0.translatorModel = model.modelCache.recommendedVisionModelID
+                            } else if value == .remoteLAN {
+                                let server = engines.remoteServer(id: $0.stage25RemoteServerID) ?? engines.remoteServersForVisionLLM.first
+                                $0.stage25RemoteServerID = server?.id
+                                if let firstModel = server?.discoveredModels.first ?? value.recommendedModels.first {
+                                    $0.translatorModel = firstModel
+                                }
                             } else if let first = value.recommendedModels.first {
                                 $0.translatorModel = first
                             }
@@ -521,12 +604,33 @@ private struct Stage25Card: View {
             ) { $0.title }
 
             if translator != .disabled {
+                if translator == .remoteLAN {
+                    RemoteServerSelectionRow(
+                        compatibleServers: engines.remoteServersForVisionLLM,
+                        selectedServerID: Binding(
+                            get: { engines.configuration.stage25RemoteServerID },
+                            set: { newID in
+                                engines.update(actionName: "Select Stage 2.5 LAN Server", undoManager: undoManager) {
+                                    $0.stage25RemoteServerID = newID
+                                }
+                            }
+                        )
+                    ) { server in
+                        if let first = server.discoveredModels.first {
+                            engines.update(actionName: "Select Translator Model", undoManager: undoManager) {
+                                $0.translatorModel = first
+                            }
+                        }
+                    }
+                }
+
                 HStack(alignment: .top, spacing: Space.sm) {
                     ModelSelectorRow(
                         title: "Translator model",
                         recommended: translatorModels,
                         allowCustomInput: true,
                         helpText: "Select the translator model or enter a custom model slug",
+                        optionLabel: translator == .localLLM ? { model.modelCache.pickerLabel(forRepoID: $0) } : nil,
                         selection: Binding(
                             get: { engines.configuration.translatorModel },
                             set: { value in
@@ -610,6 +714,12 @@ private struct Stage35Card: View {
                                 )
                             } else if value == .localLLM {
                                 $0.stage35Model = model.modelCache.recommendedVisionModelID
+                            } else if value == .remoteLAN {
+                                let server = engines.remoteServer(id: $0.stage35RemoteServerID) ?? engines.remoteServersForVisionLLM.first
+                                $0.stage35RemoteServerID = server?.id
+                                if let firstModel = server?.discoveredModels.first ?? value.recommendedModels.first {
+                                    $0.stage35Model = firstModel
+                                }
                             } else if let first = value.recommendedModels.first {
                                 $0.stage35Model = first
                             }
@@ -620,12 +730,33 @@ private struct Stage35Card: View {
             ) { $0.title }
 
             if qaEngine != .disabled {
+                if qaEngine == .remoteLAN {
+                    RemoteServerSelectionRow(
+                        compatibleServers: engines.remoteServersForVisionLLM,
+                        selectedServerID: Binding(
+                            get: { engines.configuration.stage35RemoteServerID },
+                            set: { newID in
+                                engines.update(actionName: "Select Stage 3.5 LAN Server", undoManager: undoManager) {
+                                    $0.stage35RemoteServerID = newID
+                                }
+                            }
+                        )
+                    ) { server in
+                        if let first = server.discoveredModels.first {
+                            engines.update(actionName: "Select QA Model", undoManager: undoManager) {
+                                $0.stage35Model = first
+                            }
+                        }
+                    }
+                }
+
                 HStack(alignment: .top, spacing: Space.sm) {
                     ModelSelectorRow(
                         title: "QA model",
                         recommended: qaModels,
                         allowCustomInput: true,
                         helpText: "Select the QA review model or enter a custom model slug",
+                        optionLabel: qaEngine == .localLLM ? { model.modelCache.pickerLabel(forRepoID: $0) } : nil,
                         selection: Binding(
                             get: { engines.configuration.stage35Model },
                             set: { value in
@@ -798,10 +929,15 @@ private struct ModelSelectorRow: View {
     let recommended: [String]
     let allowCustomInput: Bool
     let helpText: String
+    var optionLabel: ((String) -> String)? = nil
     @Binding var selection: String
     @State private var isCustomMode: Bool = false
 
     private static let customTag = "__custom__"
+
+    private func label(for modelID: String) -> String {
+        optionLabel?(modelID) ?? modelID
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
@@ -811,7 +947,7 @@ private struct ModelSelectorRow: View {
                     options: recommended,
                     selection: $selection,
                     help: helpText
-                ) { $0 }
+                ) { label(for: $0) }
             } else {
                 Picker(
                     title,
@@ -833,7 +969,7 @@ private struct ModelSelectorRow: View {
                     )
                 ) {
                     ForEach(recommended, id: \.self) { modelID in
-                        Text(modelID).tag(modelID)
+                        Text(label(for: modelID)).tag(modelID)
                     }
                     if allowCustomInput {
                         Divider()

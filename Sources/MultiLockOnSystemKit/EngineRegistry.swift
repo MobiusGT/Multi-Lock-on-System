@@ -41,6 +41,7 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
     case whisperCpp
     case fasterWhisper
     case cloudSTT
+    case remoteLAN
     case disabled
 
     public var id: String { rawValue }
@@ -50,6 +51,7 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
         case .whisperCpp: "whisper.cpp"
         case .fasterWhisper: "faster-whisper"
         case .cloudSTT: "Cloud STT"
+        case .remoteLAN: "LAN / Remote Server"
         case .disabled: "Disabled"
         }
     }
@@ -66,6 +68,8 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
             ["large-v3-turbo", "kotoba-tech/kotoba-whisper-v2.0-faster"]
         case .cloudSTT:
             [GeminiModelCatalog.defaultCloudSTTModelID, "gpt-4o-transcribe", "whisper-1"]
+        case .remoteLAN:
+            ["Systran/faster-whisper-large-v3", "whisper-1"]
         case .disabled:
             []
         }
@@ -81,11 +85,27 @@ public enum GeminiMediaResolution: String, CaseIterable, Identifiable, Codable, 
     public var title: String { rawValue }
 }
 
+/// Behavior when a Gemini Free-Tier daily quota (RPD) limit is exhausted.
+public enum GeminiDailyQuotaAction: String, CaseIterable, Identifiable, Codable, Sendable {
+    case pauseAndResume = "pause_and_resume"
+    case fallbackLocalOrLAN = "fallback_local_or_lan"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .pauseAndResume: "Pause & Resume Later"
+        case .fallbackLocalOrLAN: "Fall Back to Local / LAN Model"
+        }
+    }
+}
+
 public enum Stage2VisionEngine: String, CaseIterable, Identifiable, Codable, Sendable {
     case geminiAPI
     case openAICustomVision
     case mlxVLM
     case ollamaLlamaCpp
+    case remoteLAN
     case paddleOCR
 
     public var id: String { rawValue }
@@ -95,6 +115,7 @@ public enum Stage2VisionEngine: String, CaseIterable, Identifiable, Codable, Sen
         case .openAICustomVision: "OpenAI / Claude / Custom"
         case .mlxVLM: "Local MLX Vision LLM (mlx-vlm)"
         case .ollamaLlamaCpp: "Ollama / llama.cpp"
+        case .remoteLAN: "LAN / Remote Server"
         case .paddleOCR: "PaddleOCR Local"
         }
     }
@@ -103,7 +124,7 @@ public enum Stage2VisionEngine: String, CaseIterable, Identifiable, Codable, Sen
         switch self {
         case .geminiAPI: .gemini
         case .openAICustomVision: .openAICustom
-        case .mlxVLM, .ollamaLlamaCpp, .paddleOCR: nil
+        case .mlxVLM, .ollamaLlamaCpp, .remoteLAN, .paddleOCR: nil
         }
     }
 
@@ -117,6 +138,8 @@ public enum Stage2VisionEngine: String, CaseIterable, Identifiable, Codable, Sen
             LocalModelSpec.visionCatalog.map(\.repoID)
         case .ollamaLlamaCpp:
             ["gemma4:12b", "qwen3.8:27b", "qwen4:35b-a3b"]
+        case .remoteLAN:
+            ["qwen3.8:27b", "gemma4:31b"]
         case .paddleOCR:
             ["rapidocr-v4-multilingual"]
         }
@@ -141,6 +164,7 @@ public enum RomanizerEngine: String, CaseIterable, Identifiable, Codable, Sendab
 public enum TranslatorEngine: String, CaseIterable, Identifiable, Codable, Sendable {
     case cloudLLM
     case localLLM
+    case remoteLAN
     case deepl
     case disabled
 
@@ -149,6 +173,7 @@ public enum TranslatorEngine: String, CaseIterable, Identifiable, Codable, Senda
         switch self {
         case .cloudLLM: "Cloud LLM"
         case .localLLM: "Local LLM"
+        case .remoteLAN: "LAN / Remote Server"
         case .deepl: "DeepL / Custom"
         case .disabled: "Disabled"
         }
@@ -158,7 +183,7 @@ public enum TranslatorEngine: String, CaseIterable, Identifiable, Codable, Senda
         switch self {
         case .cloudLLM: .gemini
         case .deepl: .deepl
-        case .localLLM, .disabled: nil
+        case .localLLM, .remoteLAN, .disabled: nil
         }
     }
 
@@ -166,6 +191,7 @@ public enum TranslatorEngine: String, CaseIterable, Identifiable, Codable, Senda
         switch self {
         case .cloudLLM: GeminiModelCatalog.fallbackModels
         case .localLLM: LocalModelSpec.visionCatalog.map(\.repoID)
+        case .remoteLAN: ["qwen3.8:27b", "gemma4:31b"]
         case .deepl: ["deepl-pro", "deepl-free"]
         case .disabled: []
         }
@@ -177,6 +203,7 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
     case geminiAPI
     case openAICustom
     case localLLM
+    case remoteLAN
 
     public var id: String { rawValue }
     public var title: String {
@@ -185,6 +212,7 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
         case .geminiAPI: "Gemini API"
         case .openAICustom: "OpenAI / Claude / Custom"
         case .localLLM: "Local MLX / Ollama LLM"
+        case .remoteLAN: "LAN / Remote Server"
         }
     }
 
@@ -192,7 +220,7 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
         switch self {
         case .geminiAPI: .gemini
         case .openAICustom: .translationQA
-        case .disabled, .localLLM: nil
+        case .disabled, .localLLM, .remoteLAN: nil
         }
     }
 
@@ -202,6 +230,7 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
         case .geminiAPI: GeminiModelCatalog.fallbackModels
         case .openAICustom: ["claude-sonnet-4-5", "gpt-4.1"]
         case .localLLM: LocalModelSpec.visionCatalog.map(\.repoID)
+        case .remoteLAN: ["qwen3.8:27b", "gemma4:31b"]
         }
     }
 }
@@ -291,6 +320,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage15Engine: Stage15STTEngine = .mlxWhisper
     public var stage15Model: String = "kaiinui/kotoba-whisper-v2.0-mlx"
     public var stage15MissingLineThresholdMs: Int = 1000
+    public var stage15RemoteServerID: UUID? = nil
 
     // Stage 2
     public var stage2Engine: Stage2VisionEngine = .geminiAPI
@@ -300,6 +330,9 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage2BatchSize: Int = 18
     public var stage2Temperature: Double = 0.0
     public var stage2CustomBaseURL: String = ""
+    public var stage2RemoteServerID: UUID? = nil
+    public var geminiDailyQuotaAction: GeminiDailyQuotaAction = .pauseAndResume
+    public var geminiMaxRateLimitWaitSeconds: Int = 120
 
     // Stage 2.5
     public var romanizerEngine: RomanizerEngine = .deterministic
@@ -307,12 +340,14 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var translatorModel: String = GeminiModelCatalog.defaultVisionModelID
     public var stage25BatchSize: Int = 25
     public var stage25Temperature: Double = 0.1
+    public var stage25RemoteServerID: UUID? = nil
 
     // Stage 3.5
     public var stage35Engine: Stage35QAEngine = .geminiAPI
     public var stage35Model: String = GeminiModelCatalog.defaultQAModelID
     public var stage35GeminiThinkingLevel: GeminiThinkingLevel = .medium
     public var stage35Temperature: Double = 0.1
+    public var stage35RemoteServerID: UUID? = nil
 
     public init() {}
 
@@ -328,6 +363,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage15Engine = try c.decodeIfPresent(Stage15STTEngine.self, forKey: .stage15Engine) ?? .mlxWhisper
         stage15Model = try c.decodeIfPresent(String.self, forKey: .stage15Model) ?? "kaiinui/kotoba-whisper-v2.0-mlx"
         stage15MissingLineThresholdMs = try c.decodeIfPresent(Int.self, forKey: .stage15MissingLineThresholdMs) ?? 1000
+        stage15RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage15RemoteServerID)
 
         stage2Engine = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2Engine) ?? .geminiAPI
         stage2Model = try c.decodeIfPresent(String.self, forKey: .stage2Model) ?? GeminiModelCatalog.defaultVisionModelID
@@ -337,18 +373,23 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage2BatchSize = try c.decodeIfPresent(Int.self, forKey: .stage2BatchSize) ?? 18
         stage2Temperature = try c.decodeIfPresent(Double.self, forKey: .stage2Temperature) ?? 0.0
         stage2CustomBaseURL = try c.decodeIfPresent(String.self, forKey: .stage2CustomBaseURL) ?? ""
+        stage2RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage2RemoteServerID)
+        geminiDailyQuotaAction = try c.decodeIfPresent(GeminiDailyQuotaAction.self, forKey: .geminiDailyQuotaAction) ?? .pauseAndResume
+        geminiMaxRateLimitWaitSeconds = try c.decodeIfPresent(Int.self, forKey: .geminiMaxRateLimitWaitSeconds) ?? 120
 
         romanizerEngine = try c.decodeIfPresent(RomanizerEngine.self, forKey: .romanizerEngine) ?? .deterministic
         translatorEngine = try c.decodeIfPresent(TranslatorEngine.self, forKey: .translatorEngine) ?? .cloudLLM
         translatorModel = try c.decodeIfPresent(String.self, forKey: .translatorModel) ?? GeminiModelCatalog.defaultVisionModelID
         stage25BatchSize = try c.decodeIfPresent(Int.self, forKey: .stage25BatchSize) ?? 25
         stage25Temperature = try c.decodeIfPresent(Double.self, forKey: .stage25Temperature) ?? 0.1
+        stage25RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage25RemoteServerID)
 
         stage35Engine = try c.decodeIfPresent(Stage35QAEngine.self, forKey: .stage35Engine) ?? .geminiAPI
         stage35Model = try c.decodeIfPresent(String.self, forKey: .stage35Model) ?? GeminiModelCatalog.defaultQAModelID
         let rawStage35Thinking = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .stage35GeminiThinkingLevel) ?? .medium
         stage35GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(rawStage35Thinking, for: stage35Model)
         stage35Temperature = try c.decodeIfPresent(Double.self, forKey: .stage35Temperature) ?? 0.1
+        stage35RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage35RemoteServerID)
     }
 }
 
@@ -469,7 +510,7 @@ public enum EngineRegistry: Sendable {
                 return hasAPIKey(.cloudSTT) ? .ready(nil) : .apiKeyMissing
             case .mlxWhisper:
                 return isLocalModelDownloaded(config.stage15Model) ? .ready(nil) : .notDownloaded
-            case .whisperCpp, .fasterWhisper:
+            case .whisperCpp, .fasterWhisper, .remoteLAN:
                 return .ready(nil)
             }
 

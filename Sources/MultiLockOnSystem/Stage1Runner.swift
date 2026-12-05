@@ -412,6 +412,88 @@ enum Stage1Runner {
         )
     }
 
+    /// Re-extracts a directional padded temporal-median crop PNG for a cue flagged `is_text_clipped`
+    /// by Stage 2's VLM safety net (`+18%` vertical / `+12%` horizontal, clamped to video bounds
+    /// while preserving all red Exclusion Masks).
+    nonisolated static func extractPaddedRecropPNG(
+        videoPath: String,
+        codedWidth: Int,
+        codedHeight: Int,
+        sampleAspectRatio: String,
+        durationSeconds: Double,
+        ffmpegPath: String,
+        jobUID: UUID,
+        cueIndex: Int,
+        startMs: Int,
+        endMs: Int,
+        currentRect: MultiLockOnSystemKit.NormalizedRect,
+        exclusionMasks: [MultiLockOnSystemKit.NormalizedRect],
+        cacheRootDirectory: URL,
+        processBox: ActiveProcessBox = ActiveProcessBox()
+    ) -> (cropFilename: String, cropPath: String, effectiveRect: MultiLockOnSystemKit.NormalizedRect)? {
+        guard FileManager.default.isExecutableFile(atPath: ffmpegPath),
+              FileManager.default.fileExists(atPath: videoPath)
+        else { return nil }
+
+        let expanded = currentRect.expandedForClippedEdges(
+            Set(CropEdge.allCases),
+            verticalPadFraction: 0.18,
+            horizontalPadFraction: 0.12
+        )
+        guard expanded != currentRect else { return nil }
+
+        let dummyRequest = Stage1RunRequest(
+            jobUID: jobUID,
+            videoPath: videoPath,
+            codedWidth: codedWidth,
+            codedHeight: codedHeight,
+            sampleAspectRatio: sampleAspectRatio,
+            frameRate: 24.0,
+            durationSeconds: durationSeconds,
+            preset: ShowPresetSnapshot(
+                sourceLanguage: "jpn",
+                bottomZone: expanded,
+                hasTopZone: false,
+                topZone: .defaultTopZone,
+                exclusionMasks: [],
+                styleSampleFilenames: [],
+                timingRules: .default,
+                glossaryEntries: []
+            ),
+            engines: EngineConfiguration(),
+            ffmpegPath: ffmpegPath,
+            cacheRootDirectory: cacheRootDirectory,
+            stage1Fingerprint: ""
+        )
+
+        let timestamps = TemporalMedianCompositor.sampleTimestampsMs(
+            startMs: startMs,
+            endMs: endMs,
+            maxFrames: 5
+        )
+        guard let composited = compositeCrop(
+            timestampsMs: timestamps,
+            zoneRect: expanded,
+            exclusionMasks: exclusionMasks,
+            request: dummyRequest,
+            processBox: processBox
+        ) else {
+            return nil
+        }
+
+        let cacheManager = StageCacheManager(rootDirectory: cacheRootDirectory)
+        let filename = String(format: "cue_%04d_recrop.png", cueIndex)
+        guard let savedURL = try? TemporalMedianCompositor.saveCropPNG(
+            composited.image,
+            filename: filename,
+            jobUID: jobUID,
+            cacheManager: cacheManager
+        ) else {
+            return nil
+        }
+        return (filename, savedURL.path, expanded)
+    }
+
     private nonisolated static func compositeCrop(
         timestampsMs: [Int],
         zoneRect: CropNormRect,

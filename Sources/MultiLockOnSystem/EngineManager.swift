@@ -11,6 +11,7 @@ final class EngineManager {
     private static let configDefaultsKey = "engines.configuration"
     private static let customSnapshotKey = "engines.lastCustomConfiguration"
     private static let cachedGeminiModelsKey = "engines.cachedGeminiModels"
+    private static let remoteServersKey = "engines.remoteServers"
 
     var configuration: EngineConfiguration {
         didSet {
@@ -21,6 +22,10 @@ final class EngineManager {
 
     private var savedCustomConfiguration: EngineConfiguration?
     private(set) var hasManualStage2ModelOverride: Bool = false
+
+    private(set) var remoteServers: [RemoteServerProfile] = []
+    private(set) var testingServerIDs: Set<UUID> = []
+    private(set) var serverStatusMessages: [UUID: String] = [:]
 
     private(set) var testingStages: Set<PipelineStage> = []
     private(set) var testOutcomes: [PipelineStage: EngineReadinessStatus] = [:]
@@ -72,7 +77,165 @@ final class EngineManager {
             self.savedCustomConfiguration = decoded
         }
 
+        if !Store.isOverridden,
+           let data = UserDefaults.standard.data(forKey: Self.remoteServersKey),
+           let decoded = try? JSONDecoder().decode([RemoteServerProfile].self, from: data)
+        {
+            self.remoteServers = decoded
+        }
+
         refreshKeyPresence()
+    }
+
+    // MARK: - LAN / Remote Server Profiles
+
+    var remoteServersForAudioSTT: [RemoteServerProfile] {
+        remoteServers.filter { $0.kind.supportsAudioSTT }
+    }
+
+    var remoteServersForVisionLLM: [RemoteServerProfile] {
+        remoteServers.filter { $0.kind.supportsVisionAndLLM }
+    }
+
+    func remoteServer(id: UUID?) -> RemoteServerProfile? {
+        guard let id else { return nil }
+        return remoteServers.first { $0.id == id }
+    }
+
+    func hasRemoteServerToken(for profile: RemoteServerProfile) -> Bool {
+        let token = (try? secretStore.readSecret(forKey: profile.keychainAccountKey)) ?? nil
+        return !(token?.isEmpty ?? true)
+    }
+
+    func readRemoteServerToken(for profile: RemoteServerProfile) -> String? {
+        (try? secretStore.readSecret(forKey: profile.keychainAccountKey)) ?? nil
+    }
+
+    @discardableResult
+    func addRemoteServer(
+        name: String,
+        baseURL: String,
+        kind: RemoteServerKind,
+        bearerToken: String = "",
+        undoManager: UndoManager? = nil
+    ) -> RemoteServerProfile {
+        let profile = RemoteServerProfile(
+            name: name.isEmpty ? kind.shortBadge : name,
+            baseURL: baseURL,
+            kind: kind
+        )
+        remoteServers.append(profile)
+        if !bearerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try? secretStore.saveSecret(bearerToken, forKey: profile.keychainAccountKey)
+        }
+        persistRemoteServers()
+
+        let addedID = profile.id
+        undoManager?.registerUndo(withTarget: self) { manager in
+            manager.removeRemoteServer(id: addedID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Add LAN Server")
+        return profile
+    }
+
+    func updateRemoteServer(
+        _ updated: RemoteServerProfile,
+        bearerToken: String? = nil,
+        clearToken: Bool = false,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let idx = remoteServers.firstIndex(where: { $0.id == updated.id }) else { return }
+        let previous = remoteServers[idx]
+        remoteServers[idx] = updated
+        if clearToken {
+            try? secretStore.deleteSecret(forKey: updated.keychainAccountKey)
+        } else if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+            try? secretStore.saveSecret(token, forKey: updated.keychainAccountKey)
+        }
+        persistRemoteServers()
+
+        undoManager?.registerUndo(withTarget: self) { manager in
+            manager.updateRemoteServer(previous, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Edit LAN Server")
+    }
+
+    func removeRemoteServer(id: UUID, undoManager: UndoManager? = nil) {
+        guard let idx = remoteServers.firstIndex(where: { $0.id == id }) else { return }
+        let removed = remoteServers.remove(at: idx)
+        let savedToken = readRemoteServerToken(for: removed)
+        try? secretStore.deleteSecret(forKey: removed.keychainAccountKey)
+        serverStatusMessages[id] = nil
+        persistRemoteServers()
+
+        if configuration.stage15RemoteServerID == id { configuration.stage15RemoteServerID = nil }
+        if configuration.stage2RemoteServerID == id { configuration.stage2RemoteServerID = nil }
+        if configuration.stage25RemoteServerID == id { configuration.stage25RemoteServerID = nil }
+        if configuration.stage35RemoteServerID == id { configuration.stage35RemoteServerID = nil }
+
+        undoManager?.registerUndo(withTarget: self) { manager in
+            manager.remoteServers.append(removed)
+            if let savedToken, !savedToken.isEmpty {
+                try? manager.secretStore.saveSecret(savedToken, forKey: removed.keychainAccountKey)
+            }
+            manager.persistRemoteServers()
+        }
+        undoManager?.setActionName("Remove LAN Server")
+    }
+
+    func applyDiscoveredModels(_ models: [String], summary: String, for serverID: UUID) {
+        guard let idx = remoteServers.firstIndex(where: { $0.id == serverID }) else { return }
+        remoteServers[idx].discoveredModels = models
+        remoteServers[idx].lastCheckedSummary = summary
+        serverStatusMessages[serverID] = summary
+        persistRemoteServers()
+    }
+
+    /// Queries the LAN/NAS server (`GET /v1/models` or Ollama `/api/tags`) off the main actor.
+    func discoverModels(for serverID: UUID) async {
+        guard !testingServerIDs.contains(serverID),
+              let profile = remoteServer(id: serverID)
+        else { return }
+
+        let token = readRemoteServerToken(for: profile)
+        guard let request = RemoteServerDiscovery.makeDiscoveryRequest(for: profile, bearerToken: token) else {
+            serverStatusMessages[serverID] = "Invalid server URL. Use http://host:port/v1."
+            return
+        }
+
+        testingServerIDs.insert(serverID)
+        serverStatusMessages[serverID] = nil
+
+        let outcome: Result<[String], Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw RemoteServerDiscoveryError.httpError(http.statusCode)
+                }
+                let parsed = try RemoteServerDiscovery.parseDiscoveredModels(from: data, kind: profile.kind)
+                return .success(parsed)
+            } catch {
+                return .failure(error)
+            }
+        }.value
+
+        testingServerIDs.remove(serverID)
+        switch outcome {
+        case .success(let models):
+            let summary = models.isEmpty
+                ? "Connected (no models reported yet)"
+                : "Connected · \(models.count) \(models.count == 1 ? "model" : "models") discovered"
+            applyDiscoveredModels(models, summary: summary, for: serverID)
+        case .failure(let error):
+            serverStatusMessages[serverID] = error.localizedDescription
+        }
+    }
+
+    private func persistRemoteServers() {
+        guard !Store.isOverridden else { return }
+        if let data = try? JSONEncoder().encode(remoteServers) {
+            UserDefaults.standard.set(data, forKey: Self.remoteServersKey)
+        }
     }
 
     func refreshKeyPresence() {
@@ -168,6 +331,12 @@ final class EngineManager {
     }
 
     func modelsForStage15(modelCache: ModelCacheManager) -> [String] {
+        if configuration.stage15Engine == .remoteLAN {
+            if let server = remoteServer(id: configuration.stage15RemoteServerID), !server.discoveredModels.isEmpty {
+                return server.discoveredModels
+            }
+            return Stage15STTEngine.remoteLAN.recommendedModels
+        }
         var list = configuration.stage15Engine.recommendedModels
         if configuration.stage15Engine == .mlxWhisper {
             for custom in modelCache.customModelIDs(for: .audioSTT) where !list.contains(custom) {
@@ -187,6 +356,11 @@ final class EngineManager {
                 list.append(custom)
             }
             return list
+        case .remoteLAN:
+            if let server = remoteServer(id: configuration.stage2RemoteServerID), !server.discoveredModels.isEmpty {
+                return server.discoveredModels
+            }
+            return Stage2VisionEngine.remoteLAN.recommendedModels
         default:
             return configuration.stage2Engine.recommendedModels
         }
@@ -202,6 +376,11 @@ final class EngineManager {
                 list.append(custom)
             }
             return list
+        case .remoteLAN:
+            if let server = remoteServer(id: configuration.stage25RemoteServerID), !server.discoveredModels.isEmpty {
+                return server.discoveredModels
+            }
+            return TranslatorEngine.remoteLAN.recommendedModels
         default:
             return configuration.translatorEngine.recommendedModels
         }
@@ -217,6 +396,11 @@ final class EngineManager {
                 list.append(custom)
             }
             return list
+        case .remoteLAN:
+            if let server = remoteServer(id: configuration.stage35RemoteServerID), !server.discoveredModels.isEmpty {
+                return server.discoveredModels
+            }
+            return Stage35QAEngine.remoteLAN.recommendedModels
         default:
             return configuration.stage35Engine.recommendedModels
         }
@@ -512,7 +696,7 @@ final class EngineManager {
                 return hasKey[.cloudSTT] == true
                     ? (.ready("\(elapsedMs) ms"), "Cloud STT API key present in Keychain.")
                     : (.apiKeyMissing, "Save a Cloud STT API key in Keychain to enable this engine.")
-            case .whisperCpp, .fasterWhisper:
+            case .whisperCpp, .fasterWhisper, .remoteLAN:
                 let elapsedMs = elapsedMilliseconds(since: start, clock: clock)
                 return (.ready("\(elapsedMs) ms"), "\(config.stage15Engine.title) ready.")
             }

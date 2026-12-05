@@ -141,7 +141,7 @@ public enum MemoryBudgetPolicy: Sendable {
             "mlx-community/gemma-4-12b-it-4bit"
         case 18.0..<33.0:
             "mlx-community/Qwen3.8-27B-4bit"
-        case 33.0..<40.0:
+        case 33.0..<46.0:
             "mlx-community/Qwen4-35B-A3B-oQ3e-mtp"
         default:
             "mlx-community/Qwen4-35B-A3B-oQ6e-mtp"

@@ -235,6 +235,53 @@ struct DependenciesSettings: View {
         }
 
         Section {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(spacing: Space.sm) {
+                    Text("Model Cache Directory")
+                        .font(.callout.weight(.medium))
+                    InfoPopoverButton(
+                        title: "External Drive & Mounted NAS Model Cache",
+                        message: "Store or load downloaded MLX and Whisper models directly from an external SSD or mounted SMB/NFS NAS volume under /Volumes/…. Multi Lock-on System checks volume availability and available disk space before starting any download."
+                    )
+                    Spacer()
+                    StatusBadge(
+                        title: modelCache.volumeInfo.formattedAvailableSpace,
+                        symbol: modelCache.volumeInfo.isAvailable
+                            ? (modelCache.volumeInfo.isExternalOrNetwork ? "externaldrive" : "internaldrive")
+                            : "exclamationmark.triangle.fill",
+                        tone: modelCache.volumeInfo.isAvailable ? .info : .warning
+                    )
+                }
+
+                HStack(spacing: Space.sm) {
+                    Text(modelCache.rootDirectory.path)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(modelCache.rootDirectory.path)
+
+                    Spacer(minLength: Space.sm)
+
+                    Button("Choose Folder…") {
+                        chooseModelCacheDirectory()
+                    }
+                    .controlSize(.small)
+                    .disabled(deps.isBusy)
+                    .help("Choose a local, external drive, or mounted NAS folder for storing downloaded MLX/Whisper models")
+
+                    if modelCache.isUsingCustomRootDirectory {
+                        Button("Reset to Default") {
+                            modelCache.setCustomRootDirectory(nil, undoManager: undoManager)
+                        }
+                        .controlSize(.small)
+                        .disabled(deps.isBusy)
+                        .help("Restore the default Application Support models folder")
+                    }
+                }
+            }
+            .padding(.vertical, Space.xs)
+
             HStack(spacing: Space.sm) {
                 Text("Add a Hugging Face repo ID or link an existing local folder.")
                     .font(.caption)
@@ -242,7 +289,7 @@ struct DependenciesSettings: View {
                 Spacer()
                 InfoPopoverButton(
                     title: "Custom Local Models",
-                    message: "Enter any Hugging Face repository ID in org/repo-name format (for example mlx-community/Qwen4-35B-A3B-oQ4e-mtp) to download it into Application Support.\n\nOr click Locate Local Folder… to link a directory already on disk containing config.json and .safetensors weights—verified in place with zero copying."
+                    message: "Enter any Hugging Face repository ID in org/repo-name format (for example mlx-community/Qwen4-35B-A3B-oQ4e-mtp) to download it into your Model Cache Directory.\n\nOr click Locate Local Folder… to link a directory already on disk containing config.json and .safetensors weights—verified in place with zero copying."
                 )
                 Button("Add Custom Model…") {
                     showAddCustomModelSheet = true
@@ -391,6 +438,20 @@ struct DependenciesSettings: View {
             model.dependencies.setCustomPath(url.path, for: tool, undoManager: undoManager)
         }
     }
+
+    private func chooseModelCacheDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Model Cache Folder"
+        panel.message = "Select a local folder, external drive, or mounted NAS volume for local MLX and Whisper models."
+        panel.prompt = "Use Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            model.modelCache.setCustomRootDirectory(url, undoManager: undoManager)
+        }
+    }
 }
 
 private struct AddCustomModelSheet: View {
@@ -401,6 +462,7 @@ private struct AddCustomModelSheet: View {
     @State private var role: LocalModelKind = .visionLLM
     @State private var repoID: String = ""
     @State private var estimatedRAMGB: Double = 0
+    @State private var estimatedStorageGB: Double = 0
     @State private var errorMessage: String?
 
     let onAdded: (LocalModelSpec) -> Void
@@ -435,6 +497,15 @@ private struct AddCustomModelSheet: View {
                         }
                     }
                     .help("Optional estimated peak RAM used to compute fit badges against your budget")
+
+                    Stepper(value: $estimatedStorageGB, in: 0...128, step: 1) {
+                        LabeledContent("Estimated storage") {
+                            Text(estimatedStorageGB > 0 ? MemoryBudgetPolicy.formatGB(estimatedStorageGB) : "Auto on download")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .help("Optional disk space estimate used for pre-download free-space checks")
 
                     if let errorMessage {
                         Text(errorMessage)
@@ -492,6 +563,7 @@ private struct AddCustomModelSheet: View {
             repoID: trimmed,
             kind: role,
             peakRAMGB: estimatedRAMGB,
+            estimatedStorageGB: estimatedStorageGB,
             undoManager: undoManager
         ) {
             onAdded(spec)
@@ -688,16 +760,15 @@ private struct LocalModelCacheRow: View {
                             symbol: presenceSymbol,
                             tone: presenceTone
                         )
-                        if status.spec.peakRAMGB > 0 {
-                            Text("~\(MemoryBudgetPolicy.formatGB(status.spec.peakRAMGB)) RAM")
+                        let sizingSummary = status.spec.ramAndStorageSummary(
+                            actualDiskBytes: status.presence == .verified ? status.sizeBytes : nil
+                        )
+                        if !sizingSummary.isEmpty {
+                            Text(sizingSummary)
                                 .font(.caption)
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
-                        }
-                        if status.presence == .notDownloaded {
-                            Text("· \(status.spec.approximateDownloadSize)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
 

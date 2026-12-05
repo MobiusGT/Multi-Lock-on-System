@@ -33,9 +33,23 @@ public enum KeychainError: Error, Equatable, Sendable {
 /// the user's real login keychain while production uses macOS Security.framework.
 public protocol SecretStoring: Sendable {
     var serviceName: String { get }
-    func read(account: APIKeyAccount) throws -> String?
-    func save(_ secret: String, account: APIKeyAccount) throws
-    func delete(account: APIKeyAccount) throws
+    func readSecret(forKey key: String) throws -> String?
+    func saveSecret(_ secret: String, forKey key: String) throws
+    func deleteSecret(forKey key: String) throws
+}
+
+public extension SecretStoring {
+    func read(account: APIKeyAccount) throws -> String? {
+        try readSecret(forKey: account.rawValue)
+    }
+
+    func save(_ secret: String, account: APIKeyAccount) throws {
+        try saveSecret(secret, forKey: account.rawValue)
+    }
+
+    func delete(account: APIKeyAccount) throws {
+        try deleteSecret(forKey: account.rawValue)
+    }
 }
 
 /// Production macOS Keychain store scoped to `com.mobiusgt.multi-lock-on-system`.
@@ -46,11 +60,11 @@ public final class MacOSKeychainStore: SecretStoring {
         self.serviceName = serviceName
     }
 
-    public func read(account: APIKeyAccount) throws -> String? {
+    public func readSecret(forKey key: String) throws -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: account.rawValue,
+            kSecAttrAccount as String: key,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
@@ -68,10 +82,10 @@ public final class MacOSKeychainStore: SecretStoring {
         return value
     }
 
-    public func save(_ secret: String, account: APIKeyAccount) throws {
+    public func saveSecret(_ secret: String, forKey key: String) throws {
         let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            try delete(account: account)
+            try deleteSecret(forKey: key)
             return
         }
         guard let data = trimmed.data(using: .utf8) else {
@@ -81,7 +95,7 @@ public final class MacOSKeychainStore: SecretStoring {
         let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: account.rawValue,
+            kSecAttrAccount as String: key,
         ]
 
         let existingStatus = SecItemCopyMatching(baseQuery as CFDictionary, nil)
@@ -104,11 +118,11 @@ public final class MacOSKeychainStore: SecretStoring {
         }
     }
 
-    public func delete(account: APIKeyAccount) throws {
+    public func deleteSecret(forKey key: String) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: account.rawValue,
+            kSecAttrAccount as String: key,
         ]
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
@@ -120,29 +134,30 @@ public final class MacOSKeychainStore: SecretStoring {
 /// Thread-safe in-memory secret store for Swift Testing and isolated `/tmp` self-test runs.
 public final class InMemorySecretStore: SecretStoring {
     public let serviceName: String
-    private let storage = OSAllocatedUnfairLock<[APIKeyAccount: String]>(initialState: [:])
+    private let storage = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
 
     public init(serviceName: String = AppConstants.keychainService, initial: [APIKeyAccount: String] = [:]) {
         self.serviceName = serviceName
-        storage.withLock { $0 = initial }
+        let mapped = Dictionary(uniqueKeysWithValues: initial.map { ($0.key.rawValue, $0.value) })
+        storage.withLock { $0 = mapped }
     }
 
-    public func read(account: APIKeyAccount) throws -> String? {
-        storage.withLock { $0[account] }
+    public func readSecret(forKey key: String) throws -> String? {
+        storage.withLock { $0[key] }
     }
 
-    public func save(_ secret: String, account: APIKeyAccount) throws {
+    public func saveSecret(_ secret: String, forKey key: String) throws {
         let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         storage.withLock { state in
             if trimmed.isEmpty {
-                state.removeValue(forKey: account)
+                state.removeValue(forKey: key)
             } else {
-                state[account] = trimmed
+                state[key] = trimmed
             }
         }
     }
 
-    public func delete(account: APIKeyAccount) throws {
-        storage.withLock { _ = $0.removeValue(forKey: account) }
+    public func deleteSecret(forKey key: String) throws {
+        storage.withLock { _ = $0.removeValue(forKey: key) }
     }
 }

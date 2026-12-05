@@ -6,6 +6,7 @@ import SwiftData
 enum JobStatus: String, CaseIterable, Codable, Sendable {
     case queued
     case extracting
+    case pausedRateLimited
     case completed
     case failed
 
@@ -13,6 +14,7 @@ enum JobStatus: String, CaseIterable, Codable, Sendable {
         switch self {
         case .queued: "Queued"
         case .extracting: "Extracting"
+        case .pausedRateLimited: "Paused (Rate Limited)"
         case .completed: "Completed"
         case .failed: "Failed"
         }
@@ -22,6 +24,7 @@ enum JobStatus: String, CaseIterable, Codable, Sendable {
         switch self {
         case .queued: "clock"
         case .extracting: "arrow.trianglehead.2.clockwise"
+        case .pausedRateLimited: "pause.circle.fill"
         case .completed: "checkmark.circle.fill"
         case .failed: "exclamationmark.triangle.fill"
         }
@@ -231,6 +234,9 @@ final class SubtitleCue {
     var clippedEdgesRaw: String = ""
     /// Reserved for Stage 2's VLM safety net if text remains clipped after Stage 1 auto-expansion.
     var isTextClipped: Bool = false
+    var isTypeset: Bool = false
+    var typesetCategory: String = ""
+    var textColorHex: String = ""
     var stage2Confidence: Double = 1.0
 
     var effectiveCropRect: NormalizedRect? {

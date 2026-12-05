@@ -1,14 +1,26 @@
 import Foundation
 import MultiLockOnSystemKit
 
-/// Snapshot of live Stage 2 progress streamed from the Python worker back to the main actor.
+/// Snapshot of live Stage 2 progress (including rate-limit wait countdowns) streamed from the Python worker.
 struct Stage2ProgressUpdate: Equatable, Sendable {
     let fraction: Double
     let message: String
+    let isRateLimited: Bool
+    let retryAfterSeconds: Double?
+    let quotaScope: String?
 
-    nonisolated init(fraction: Double, message: String) {
+    nonisolated init(
+        fraction: Double,
+        message: String,
+        isRateLimited: Bool = false,
+        retryAfterSeconds: Double? = nil,
+        quotaScope: String? = nil
+    ) {
         self.fraction = min(max(0.0, fraction), 1.0)
         self.message = message
+        self.isRateLimited = isRateLimited
+        self.retryAfterSeconds = retryAfterSeconds
+        self.quotaScope = quotaScope
     }
 }
 
@@ -16,24 +28,42 @@ struct Stage2ProgressUpdate: Equatable, Sendable {
 struct Stage2RunRequest: Sendable {
     let jobUID: UUID
     let presetUID: UUID?
+    let videoPath: String
+    let codedWidth: Int
+    let codedHeight: Int
+    let sampleAspectRatio: String
+    let durationSeconds: Double
+    let ffmpegPath: String?
     let stage1Cues: [CachedStage1Cue]
     let sttSegments: [CachedSTTSegment]
     let preset: ShowPresetSnapshot
     let engines: EngineConfiguration
+    let resolvedBaseURL: String?
+    let fallbackEngine: String?
+    let fallbackModel: String?
+    let fallbackBaseURL: String?
     let launchConfiguration: WorkerLaunchConfiguration
     let cacheRootDirectory: URL
     let stage2Fingerprint: String
     /// Optional scripted provider responses used strictly in offline automated verification.
     let mockBatchResponses: [String]?
+    /// Optional scripted response for a single-cue Stage 2 clipped-text re-crop safety-net re-check.
+    let mockRecropResponses: [String]?
 }
 
-/// Completed Stage 2 output returned back to the main actor.
+/// Completed or rate-limit-paused Stage 2 output returned back to the main actor.
 struct Stage2RunOutcome: Sendable {
     let cues: [CachedStage2Cue]
+    let updatedStage1Cues: [CachedStage1Cue]?
     let sheetPaths: [String]
     let batchesProcessed: Int
+    let totalBatches: Int
     let retriesUsed: Int
+    let recroppedCueCount: Int
     let memoryReleased: Bool
+    let pausedRateLimited: Bool
+    let retryAfterSeconds: Double?
+    let quotaScope: String?
     let usedCache: Bool
     let wasCancelled: Bool
 }
@@ -42,6 +72,7 @@ enum Stage2RunnerError: Error, LocalizedError, Sendable {
     case missingStage1Cues
     case workerEnvironmentUnavailable
     case missingAPIKey(String)
+    case missingRemoteServer
     case missingStage2Result
 
     var errorDescription: String? {
@@ -52,6 +83,8 @@ enum Stage2RunnerError: Error, LocalizedError, Sendable {
             "Python worker environment is not synced. Run Install / Update in Settings > Dependencies."
         case .missingAPIKey(let label):
             "Save your \(label) in Settings > Engines & Pipeline before running Stage 2."
+        case .missingRemoteServer:
+            "Select or add a compatible LAN / Remote Server in Settings > Engines & Pipeline before running Stage 2."
         case .missingStage2Result:
             "Python worker finished without returning a Stage 2 OCR result."
         }
@@ -59,13 +92,28 @@ enum Stage2RunnerError: Error, LocalizedError, Sendable {
 }
 
 /// Executes Stage 2 Vision OCR completely off the main actor via `WorkerProcessClient`,
-/// passing secrets strictly through subprocess environment variables and persisting
-/// `jobs/<jobID>/stage2/ocr.json` on completion.
+/// passing secrets strictly through subprocess environment variables, supporting per-batch
+/// checkpointing & rate-limit pause/resume, running the `is_text_clipped` `+18% V / +12% H`
+/// FFmpeg safety-net re-crop once per clipped cue, and persisting `jobs/<jobID>/stage2/ocr.json`.
 enum Stage2Runner {
     nonisolated static func secretEnvironment(
         for engine: Stage2VisionEngine,
-        readSecret: (APIKeyAccount) -> String?
+        remoteServer: RemoteServerProfile? = nil,
+        readSecret: (APIKeyAccount) -> String?,
+        readRemoteToken: ((RemoteServerProfile) -> String?)? = nil
     ) throws -> [String: String] {
+        if engine == .remoteLAN {
+            guard let server = remoteServer else {
+                throw Stage2RunnerError.missingRemoteServer
+            }
+            if let token = readRemoteToken?(server)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !token.isEmpty
+            {
+                return ["REMOTE_LAN_API_KEY": token]
+            }
+            return [:]
+        }
+
         guard let account = engine.apiKeyAccount else {
             return [:]
         }
@@ -83,7 +131,7 @@ enum Stage2Runner {
                 "ANTHROPIC_API_KEY": key,
                 "CUSTOM_VISION_API_KEY": key,
             ]
-        case .mlxVLM, .ollamaLlamaCpp, .paddleOCR:
+        case .mlxVLM, .ollamaLlamaCpp, .remoteLAN, .paddleOCR:
             return [:]
         }
     }
@@ -158,6 +206,9 @@ enum Stage2Runner {
             for: request.engines.stage2Model
         )
 
+        let effectiveBaseURL = request.resolvedBaseURL
+            ?? (request.engines.stage2CustomBaseURL.isEmpty ? nil : request.engines.stage2CustomBaseURL)
+
         let payload = WorkerStage2OCRPayload(
             jobID: request.jobUID.uuidString,
             engine: request.engines.stage2Engine.rawValue,
@@ -166,13 +217,19 @@ enum Stage2Runner {
             thinkingLevel: clampedThinking.rawValue,
             batchSize: request.engines.stage2BatchSize,
             temperature: request.engines.stage2Temperature,
-            baseURL: request.engines.stage2CustomBaseURL.isEmpty ? nil : request.engines.stage2CustomBaseURL,
+            baseURL: effectiveBaseURL,
             sourceLanguage: request.preset.sourceLanguage,
             cues: cueInputs,
             styleSamples: styleSampleInputs,
             glossary: glossaryInputs,
             sttSegments: sttInputs,
             outputDir: stage2Dir.path,
+            checkpointFingerprint: request.stage2Fingerprint,
+            maxRateLimitWaitSeconds: request.engines.geminiMaxRateLimitWaitSeconds,
+            dailyQuotaAction: request.engines.geminiDailyQuotaAction.rawValue,
+            fallbackEngine: request.fallbackEngine,
+            fallbackModel: request.fallbackModel,
+            fallbackBaseURL: request.fallbackBaseURL,
             mockBatchResponses: request.mockBatchResponses
         )
 
@@ -189,14 +246,26 @@ enum Stage2Runner {
                     onProgress(
                         Stage2ProgressUpdate(
                             fraction: event.fraction ?? 0,
-                            message: event.message ?? "Running Stage 2 Vision OCR…"
+                            message: event.message ?? "Running Stage 2 Vision OCR…",
+                            isRateLimited: false
+                        )
+                    )
+                case .rateLimited:
+                    onProgress(
+                        Stage2ProgressUpdate(
+                            fraction: event.fraction ?? 0,
+                            message: event.message ?? "Rate limited — waiting to resume…",
+                            isRateLimited: true,
+                            retryAfterSeconds: event.retryAfterSeconds,
+                            quotaScope: event.quotaScope
                         )
                     )
                 case .memory:
                     onProgress(
                         Stage2ProgressUpdate(
                             fraction: 0.98,
-                            message: "Releasing unified memory…"
+                            message: "Releasing unified memory…",
+                            isRateLimited: false
                         )
                     )
                 case .log, .result, .error:
@@ -205,46 +274,172 @@ enum Stage2Runner {
             }
 
             if Task.isCancelled {
-                return Stage2RunOutcome(
-                    cues: [],
-                    sheetPaths: [],
-                    batchesProcessed: 0,
-                    retriesUsed: 0,
-                    memoryReleased: true,
-                    usedCache: false,
-                    wasCancelled: true
-                )
+                return cancelledOutcome()
             }
 
             guard let result = response.terminalEvent.stage2Result else {
                 throw Stage2RunnerError.missingStage2Result
             }
 
+            let isPaused = result.pausedRateLimited == true
+            if isPaused {
+                return Stage2RunOutcome(
+                    cues: result.cues,
+                    updatedStage1Cues: nil,
+                    sheetPaths: result.sheetPaths,
+                    batchesProcessed: result.completedBatches ?? result.batchesProcessed,
+                    totalBatches: result.totalBatches ?? max(1, result.batchesProcessed),
+                    retriesUsed: result.retriesUsed,
+                    recroppedCueCount: 0,
+                    memoryReleased: result.memoryReleased,
+                    pausedRateLimited: true,
+                    retryAfterSeconds: result.retryAfterSeconds,
+                    quotaScope: result.quotaScope ?? "daily",
+                    usedCache: false,
+                    wasCancelled: false
+                )
+            }
+
+            // Part A.5: Stage 2 Clipped-Text Safety Net — re-crop (+18% V / +12% H) and run one
+            // targeted single-cue Stage 2 re-check for any cue still reporting `is_text_clipped == true`.
+            var finalCues = result.cues
+            var updatedStage1 = request.stage1Cues
+            var recropCount = 0
+
+            if let ffmpegPath = request.ffmpegPath,
+               !request.videoPath.isEmpty,
+               FileManager.default.fileExists(atPath: request.videoPath)
+            {
+                let masks = request.preset.exclusionMasks.map(\.rect)
+                for idx in finalCues.indices where finalCues[idx].isTextClipped {
+                    if Task.isCancelled { return cancelledOutcome() }
+                    guard let s1Idx = updatedStage1.firstIndex(where: { $0.id.uuidString == finalCues[idx].id }) else {
+                        continue
+                    }
+                    let s1Cue = updatedStage1[s1Idx]
+                    let baseZone = (s1Cue.zone == .top && request.preset.hasTopZone)
+                        ? request.preset.topZone
+                        : request.preset.bottomZone
+                    let currentRect = s1Cue.effectiveCropRect ?? baseZone
+
+                    onProgress(
+                        Stage2ProgressUpdate(
+                            fraction: 0.94,
+                            message: "Re-cropping clipped cue #\(s1Cue.index) (+18% V / +12% H)…"
+                        )
+                    )
+
+                    guard let recrop = Stage1Runner.extractPaddedRecropPNG(
+                        videoPath: request.videoPath,
+                        codedWidth: request.codedWidth,
+                        codedHeight: request.codedHeight,
+                        sampleAspectRatio: request.sampleAspectRatio,
+                        durationSeconds: request.durationSeconds,
+                        ffmpegPath: ffmpegPath,
+                        jobUID: request.jobUID,
+                        cueIndex: s1Cue.index,
+                        startMs: s1Cue.startMs,
+                        endMs: s1Cue.endMs,
+                        currentRect: currentRect,
+                        exclusionMasks: masks,
+                        cacheRootDirectory: request.cacheRootDirectory
+                    ) else {
+                        continue
+                    }
+
+                    let recropDir = stage2Dir.appending(path: "recrop_\(s1Cue.index)", directoryHint: .isDirectory)
+                    let singlePayload = WorkerStage2OCRPayload(
+                        jobID: request.jobUID.uuidString,
+                        engine: request.engines.stage2Engine.rawValue,
+                        model: request.engines.stage2Model,
+                        mediaResolution: request.engines.stage2MediaResolution.rawValue,
+                        thinkingLevel: clampedThinking.rawValue,
+                        batchSize: 1,
+                        temperature: request.engines.stage2Temperature,
+                        baseURL: effectiveBaseURL,
+                        sourceLanguage: request.preset.sourceLanguage,
+                        cues: [
+                            WorkerCueInput(
+                                id: s1Cue.id.uuidString,
+                                index: s1Cue.index,
+                                startMs: s1Cue.startMs,
+                                endMs: s1Cue.endMs,
+                                zone: s1Cue.zone.rawValue,
+                                cropPath: recrop.cropPath,
+                                stage1Text: s1Cue.rawText,
+                                wasAutoExpanded: true,
+                                clippedEdges: s1Cue.clippedEdges,
+                                isMissingLineProbe: false
+                            ),
+                        ],
+                        styleSamples: styleSampleInputs,
+                        glossary: glossaryInputs,
+                        sttSegments: sttInputs,
+                        outputDir: recropDir.path,
+                        checkpointFingerprint: "\(request.stage2Fingerprint)-recrop-\(s1Cue.index)",
+                        maxRateLimitWaitSeconds: request.engines.geminiMaxRateLimitWaitSeconds,
+                        dailyQuotaAction: request.engines.geminiDailyQuotaAction.rawValue,
+                        mockBatchResponses: request.mockRecropResponses
+                    )
+
+                    if let singleResp = try? await WorkerProcessClient.execute(
+                        request: .stage2OCR(singlePayload),
+                        launch: request.launchConfiguration,
+                        processBox: processBox
+                    ),
+                       let refined = singleResp.terminalEvent.stage2Result?.cues.first
+                    {
+                        finalCues[idx] = refined
+                        updatedStage1[s1Idx].cropFilename = recrop.cropFilename
+                        updatedStage1[s1Idx].effectiveCropRect = recrop.effectiveRect
+                        updatedStage1[s1Idx].wasAutoExpanded = true
+                        updatedStage1[s1Idx].isTextClipped = refined.isTextClipped
+                        recropCount += 1
+                    }
+                }
+            }
+
             try cacheManager.saveStage2OCR(
-                result.cues,
+                finalCues,
                 fingerprint: request.stage2Fingerprint,
                 jobUID: request.jobUID
             )
 
             return Stage2RunOutcome(
-                cues: result.cues,
+                cues: finalCues,
+                updatedStage1Cues: recropCount > 0 ? updatedStage1 : nil,
                 sheetPaths: result.sheetPaths,
-                batchesProcessed: result.batchesProcessed,
+                batchesProcessed: result.completedBatches ?? result.batchesProcessed,
+                totalBatches: result.totalBatches ?? max(1, result.batchesProcessed),
                 retriesUsed: result.retriesUsed,
+                recroppedCueCount: recropCount,
                 memoryReleased: result.memoryReleased,
+                pausedRateLimited: false,
+                retryAfterSeconds: nil,
+                quotaScope: nil,
                 usedCache: false,
                 wasCancelled: false
             )
         } catch is CancellationError {
-            return Stage2RunOutcome(
-                cues: [],
-                sheetPaths: [],
-                batchesProcessed: 0,
-                retriesUsed: 0,
-                memoryReleased: true,
-                usedCache: false,
-                wasCancelled: true
-            )
+            return cancelledOutcome()
         }
+    }
+
+    private nonisolated static func cancelledOutcome() -> Stage2RunOutcome {
+        Stage2RunOutcome(
+            cues: [],
+            updatedStage1Cues: nil,
+            sheetPaths: [],
+            batchesProcessed: 0,
+            totalBatches: 0,
+            retriesUsed: 0,
+            recroppedCueCount: 0,
+            memoryReleased: true,
+            pausedRateLimited: false,
+            retryAfterSeconds: nil,
+            quotaScope: nil,
+            usedCache: false,
+            wasCancelled: true
+        )
     }
 }

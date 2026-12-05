@@ -13,6 +13,7 @@ from typing import Any, TextIO
 from multi_lock_on_system_worker import __version__
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, parse_request_line
+from multi_lock_on_system_worker.rate_limit import RateLimitEvent
 from multi_lock_on_system_worker.stage2_ocr import Stage2ProviderError, run_stage2_ocr
 
 _CANCEL_EVENT = threading.Event()
@@ -269,11 +270,25 @@ def _handle_stage2_ocr(
             stream=out_stream,
         )
 
+    def _on_rate_limited(event: RateLimitEvent) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage2_ocr",
+            kind="rate_limited",
+            retry_after_seconds=event.retry_after_seconds,
+            completed_batches=event.completed_batches,
+            total_batches=event.total_batches,
+            quota_scope=event.quota_scope,
+            message=event.message,
+            stream=out_stream,
+        )
+
     try:
         result = run_stage2_ocr(
             payload,
             on_progress=_on_progress,
             on_memory=_on_memory,
+            on_rate_limited=_on_rate_limited,
         )
     except Stage2ProviderError as exc:
         return emit_event(
@@ -289,7 +304,11 @@ def _handle_stage2_ocr(
         request_id=request_id,
         command="stage2_ocr",
         kind="result",
-        message=f"Stage 2 Vision OCR complete ({len(result['cues'])} cues).",
+        message=(
+            f"Paused (Rate Limited): {result.get('completedBatches', 0)}/{result.get('totalBatches', 0)} sheets checkpointed."
+            if result.get("pausedRateLimited")
+            else f"Stage 2 Vision OCR complete ({len(result['cues'])} cues)."
+        ),
         stage2_result=result,
         stream=out_stream,
     )

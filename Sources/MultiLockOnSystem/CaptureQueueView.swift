@@ -96,6 +96,25 @@ struct CaptureQueuePage: View {
     }
 
     @ViewBuilder
+    private var rateLimitPausedBanner: some View {
+        if let pausedMsg = model.rateLimitStatusMessage,
+           let pausedUID = model.rateLimitPausedJobUID
+        {
+            InlineBanner(
+                symbol: "pause.circle.fill",
+                title: "Paused (Rate Limited)",
+                detail: pausedMsg,
+                tone: .warning,
+                actionTitle: "Resume Now",
+                actionHelp: "Resume Stage 2 from the last checkpointed contact sheet without repeating completed batches"
+            ) {
+                model.resumeRateLimitedExtraction(for: pausedUID)
+            }
+            .gridProbe("rate-limit-banner", area: "page")
+        }
+    }
+
+    @ViewBuilder
     private var extractionProgressCard: some View {
         if model.isExtracting {
             SectionCard {
@@ -155,6 +174,7 @@ struct CaptureQueuePage: View {
                         readinessBanner
                         probeErrorBanner
                         extractionErrorBanner
+                        rateLimitPausedBanner
                         extractionProgressCard
 
                         if let job = selectedJob {
@@ -423,7 +443,9 @@ private struct SelectedJobMetadataCard: View {
                     StatusBadge(
                         title: job.status.title,
                         symbol: job.status.symbol,
-                        tone: job.status == .completed ? .ready : (job.status == .failed ? .error : .info)
+                        tone: job.status == .completed
+                            ? .ready
+                            : (job.status == .failed ? .error : (job.status == .pausedRateLimited ? .warning : .info))
                     )
                 }
 

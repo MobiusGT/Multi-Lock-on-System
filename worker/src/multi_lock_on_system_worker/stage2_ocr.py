@@ -24,10 +24,18 @@ from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_acce
 from multi_lock_on_system_worker.prompts import (
     STAGE2_RESPONSE_JSON_SCHEMA,
     STAGE2_SYSTEM_INSTRUCTION,
+    TYPESET_CATEGORIES,
     build_batch_prompt,
+)
+from multi_lock_on_system_worker.rate_limit import (
+    BatchCheckpointStore,
+    DailyQuotaExhaustedError,
+    RateLimitEvent,
+    execute_with_rate_limit_guard,
 )
 
 JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+HEX_COLOR_RE = re.compile(r"^#?[0-9A-Fa-f]{6}$")
 
 
 class SchemaValidationError(ValueError):
@@ -124,6 +132,34 @@ def parse_and_validate_stage2_response(
         if not isinstance(is_text_clipped, bool):
             raise SchemaValidationError(f"Cue {normalized_label} field 'is_text_clipped' must be a boolean.")
 
+        is_typeset = item.get("is_typeset", False)
+        if not isinstance(is_typeset, bool):
+            raise SchemaValidationError(f"Cue {normalized_label} field 'is_typeset' must be a boolean.")
+
+        raw_typeset_category = item.get("typeset_category")
+        typeset_category: str | None = None
+        if raw_typeset_category is not None:
+            if not isinstance(raw_typeset_category, str):
+                raise SchemaValidationError(f"Cue {normalized_label} field 'typeset_category' must be string or null.")
+            cleaned_cat = raw_typeset_category.strip().lower()
+            if cleaned_cat:
+                if cleaned_cat not in TYPESET_CATEGORIES:
+                    raise SchemaValidationError(
+                        f"Cue {normalized_label} field 'typeset_category' {cleaned_cat!r} must be one of {sorted(TYPESET_CATEGORIES)}."
+                    )
+                typeset_category = cleaned_cat
+
+        raw_color = item.get("text_color_hex")
+        text_color_hex: str | None = None
+        if raw_color is not None:
+            if not isinstance(raw_color, str):
+                raise SchemaValidationError(f"Cue {normalized_label} field 'text_color_hex' must be string or null.")
+            cleaned_hex = raw_color.strip()
+            if cleaned_hex:
+                if not HEX_COLOR_RE.match(cleaned_hex):
+                    raise SchemaValidationError(f"Cue {normalized_label} field 'text_color_hex' must be #RRGGBB.")
+                text_color_hex = ("#" + cleaned_hex.lstrip("#")).upper()
+
         secondary_text = item.get("secondary_text")
         if secondary_text is not None and not isinstance(secondary_text, str):
             raise SchemaValidationError(f"Cue {normalized_label} field 'secondary_text' must be string or null.")
@@ -145,6 +181,9 @@ def parse_and_validate_stage2_response(
             "is_source_hardsub_or_noise": item["is_source_hardsub_or_noise"],
             "noise_reason": noise_reason,
             "is_text_clipped": is_text_clipped,
+            "is_typeset": is_typeset,
+            "typeset_category": typeset_category,
+            "text_color_hex": text_color_hex,
             "confidence": confidence,
         }
 
@@ -557,6 +596,76 @@ class MockSequenceProvider:
         return self._responses[idx]
 
 
+class RemoteLANVisionProvider:
+    """Connects to a user-configured LAN / NAS OpenAI-compatible, Ollama, llama.cpp, or oMLX server."""
+
+    name = "remoteLAN"
+    uses_local_accelerator = False
+
+    def transcribe_sheet(
+        self,
+        artifact: ContactSheetArtifact,
+        prompt: str,
+        config: Stage2ProviderConfig,
+    ) -> str:
+        import httpx
+
+        base_url = (config.base_url or "").strip().rstrip("/")
+        if not base_url:
+            raise Stage2ProviderError("LAN / Remote Server URL is missing. Configure a server in Settings > Engines & Pipeline.")
+
+        token = (os.environ.get("REMOTE_LAN_API_KEY") or "").strip()
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+        images_b64: list[str] = []
+        if artifact.style_reference_sheet_path and Path(artifact.style_reference_sheet_path).is_file():
+            images_b64.append(base64.b64encode(Path(artifact.style_reference_sheet_path).read_bytes()).decode("ascii"))
+        images_b64.append(base64.b64encode(Path(artifact.sheet_path).read_bytes()).decode("ascii"))
+
+        if base_url.endswith("/v1"):
+            content: list[dict[str, Any]] = [
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
+                for b64 in images_b64
+            ]
+            content.append({"type": "text", "text": prompt})
+            resp = httpx.post(
+                f"{base_url}/chat/completions",
+                headers=headers,
+                json={
+                    "model": config.model,
+                    "temperature": float(config.temperature),
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": STAGE2_SYSTEM_INSTRUCTION},
+                        {"role": "user", "content": content},
+                    ],
+                },
+                timeout=180.0,
+            )
+            resp.raise_for_status()
+            return (resp.json()["choices"][0]["message"]["content"] or "").strip()
+
+        resp = httpx.post(
+            f"{base_url}/api/chat",
+            headers=headers,
+            json={
+                "model": config.model,
+                "stream": False,
+                "format": "json",
+                "options": {"temperature": float(config.temperature)},
+                "messages": [
+                    {"role": "system", "content": STAGE2_SYSTEM_INSTRUCTION},
+                    {"role": "user", "content": prompt, "images": images_b64},
+                ],
+            },
+            timeout=180.0,
+        )
+        resp.raise_for_status()
+        return str(resp.json().get("message", {}).get("content", "")).strip()
+
+
 class Stage2ProviderRegistry:
     """Maps `Stage2VisionEngine` slugs to concrete Stage 2 Vision OCR provider implementations."""
 
@@ -566,6 +675,7 @@ class Stage2ProviderRegistry:
             "openAICustomVision": OpenAICustomVisionProvider(),
             "mlxVLM": MLXVLMProvider(),
             "ollamaLlamaCpp": OllamaLlamaCppProvider(),
+            "remoteLAN": RemoteLANVisionProvider(),
             "paddleOCR": PaddleOCRStage2Provider(),
         }
 
@@ -595,10 +705,15 @@ def run_stage2_ocr(
     *,
     registry: Stage2ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
     provider_override: Stage2Provider | None = None,
+    fallback_provider_override: Stage2Provider | None = None,
     on_progress: Callable[[float, int, int, str], None] | None = None,
     on_memory: Callable[[MemoryReleaseReport], None] | None = None,
+    on_rate_limited: Callable[[RateLimitEvent], None] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
-    """Executes full Stage 2 Vision OCR: batching, contact sheets, provider calls with retries, and memory handoff."""
+    """Executes full Stage 2 Vision OCR: batching, per-batch checkpointing, contact sheets, 429 retry, and memory handoff."""
+    import time as _time
+
     engine = str(payload.get("engine", "geminiAPI"))
     model = str(payload.get("model", "gemini-4-hydrogen"))
     media_resolution = str(payload.get("mediaResolution", "HIGH"))
@@ -608,6 +723,12 @@ def run_stage2_ocr(
     base_url = payload.get("baseURL")
     source_language = str(payload.get("sourceLanguage", "jpn"))
     output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-stage2"))
+    fingerprint = str(payload.get("checkpointFingerprint") or "")
+    max_wait_seconds = float(payload.get("maxRateLimitWaitSeconds", 120.0))
+    daily_quota_action = str(payload.get("dailyQuotaAction") or "pause_and_resume")
+    fallback_engine = str(payload.get("fallbackEngine") or "")
+    fallback_model = str(payload.get("fallbackModel") or "")
+    fallback_base_url = payload.get("fallbackBaseURL")
 
     cues = [CueSpec.from_dict(c) for c in (payload.get("cues") or [])]
     style_samples = [StyleSampleSpec.from_dict(s) for s in (payload.get("styleSamples") or [])]
@@ -633,10 +754,13 @@ def run_stage2_ocr(
             "cues": [],
             "sheetPaths": [],
             "batchesProcessed": 0,
+            "completedBatches": 0,
+            "totalBatches": 0,
             "retriesUsed": 0,
             "provider": engine,
             "model": model,
             "memoryReleased": True,
+            "pausedRateLimited": False,
         }
 
     mock_responses = payload.get("mockBatchResponses")
@@ -665,9 +789,23 @@ def run_stage2_ocr(
     )
 
     total_batches = len(batches)
+    checkpoint = BatchCheckpointStore(
+        output_dir,
+        stage="stage2_ocr",
+        fingerprint=fingerprint,
+        total_batches=total_batches,
+    )
+
     sheet_paths: list[str] = []
     all_outputs: list[dict[str, Any]] = []
     retries_used = 0
+    completed_batches = 0
+    paused_rate_limited = False
+    retry_after_seconds: float | None = None
+    quota_scope: str | None = None
+    active_provider = provider
+    active_config = config
+    effective_sleep = _time.sleep if sleep_fn is None else sleep_fn
 
     try:
         for batch_idx, batch in enumerate(batches):
@@ -687,45 +825,98 @@ def run_stage2_ocr(
             sheet_paths.append(artifact.sheet_path)
             expected_labels = [entry.sheet_label for entry in artifact.entries]
 
+            # Resume cleanly from checkpointed batch if already completed in a prior run!
+            cached_batch = checkpoint.load_batch(batch_idx)
+            if isinstance(cached_batch, list) and len(cached_batch) == len(batch.cues):
+                all_outputs.extend(cached_batch)
+                completed_batches += 1
+                if on_progress is not None:
+                    on_progress(
+                        0.25 + ((batch_idx + 1) / max(1, total_batches)) * 0.70,
+                        batch_idx + 1,
+                        total_batches,
+                        f"Reused checkpointed sheet {batch_idx + 1} / {total_batches}…",
+                    )
+                continue
+
             if on_progress is not None:
                 on_progress(
                     0.25 + (batch_idx / max(1, total_batches)) * 0.70,
                     batch_idx + 1,
                     total_batches,
-                    f"Transcribing sheet {batch_idx + 1} / {total_batches} ({engine})…",
+                    f"Transcribing sheet {batch_idx + 1} / {total_batches} ({active_config.engine})…",
                 )
 
-            validated_batch: list[dict[str, Any]] | None = None
-            last_error: Exception | None = None
-            retry_feedback: str | None = None
+            def _run_batch_with_schema_retries(
+                target_provider: Stage2Provider,
+                target_config: Stage2ProviderConfig,
+            ) -> list[dict[str, Any]]:
+                nonlocal retries_used
+                last_error: Exception | None = None
+                retry_feedback: str | None = None
 
-            for attempt in range(config.max_retries + 1):
-                prompt = build_batch_prompt(
-                    artifact,
-                    source_language=config.source_language,
-                    retry_feedback=retry_feedback,
-                )
-                raw_response = provider.transcribe_sheet(artifact, prompt, config)
-                try:
-                    validated_batch = parse_and_validate_stage2_response(raw_response, expected_labels)
-                    break
-                except SchemaValidationError as exc:
-                    last_error = exc
-                    if attempt < config.max_retries:
-                        retries_used += 1
-                        retry_feedback = (
-                            f"Previous attempt failed strict JSON schema validation: {exc}. "
-                            f"Return ONLY valid JSON with exact IDs {expected_labels}."
-                        )
+                for attempt in range(target_config.max_retries + 1):
+                    prompt = build_batch_prompt(
+                        artifact,
+                        source_language=target_config.source_language,
+                        retry_feedback=retry_feedback,
+                    )
+                    raw_response = execute_with_rate_limit_guard(
+                        lambda p=prompt, prov=target_provider, cfg=target_config: prov.transcribe_sheet(artifact, p, cfg),
+                        completed_batches=completed_batches,
+                        total_batches=total_batches,
+                        checkpoint=checkpoint,
+                        max_total_wait_seconds=max_wait_seconds,
+                        on_rate_limited=on_rate_limited,
+                        sleep_fn=effective_sleep,
+                    )
+                    try:
+                        return parse_and_validate_stage2_response(raw_response, expected_labels)
+                    except SchemaValidationError as exc:
+                        last_error = exc
+                        if attempt < target_config.max_retries:
+                            retries_used += 1
+                            retry_feedback = (
+                                f"Previous attempt failed strict JSON schema validation: {exc}. "
+                                f"Return ONLY valid JSON with exact IDs {expected_labels}."
+                            )
 
-            if validated_batch is None:
                 raise Stage2ProviderError(
-                    f"Sheet #{batch_idx + 1} failed schema validation after {config.max_retries + 1} attempts: {last_error}"
+                    f"Sheet #{batch_idx + 1} failed schema validation after {target_config.max_retries + 1} attempts: {last_error}"
                 )
 
+            try:
+                validated_batch = _run_batch_with_schema_retries(active_provider, active_config)
+            except DailyQuotaExhaustedError as exc:
+                if daily_quota_action == "fallback_local_or_lan" and (
+                    fallback_provider_override is not None or fallback_engine
+                ):
+                    active_provider = (
+                        fallback_provider_override
+                        if fallback_provider_override is not None
+                        else registry.resolve(fallback_engine)
+                    )
+                    active_config = Stage2ProviderConfig(
+                        engine=fallback_engine or active_provider.name,
+                        model=fallback_model or active_config.model,
+                        media_resolution=active_config.media_resolution,
+                        thinking_level=active_config.thinking_level,
+                        temperature=active_config.temperature,
+                        base_url=str(fallback_base_url) if fallback_base_url else active_config.base_url,
+                        source_language=active_config.source_language,
+                        batch_size=active_config.batch_size,
+                    )
+                    validated_batch = _run_batch_with_schema_retries(active_provider, active_config)
+                else:
+                    paused_rate_limited = True
+                    retry_after_seconds = exc.retry_after_seconds
+                    quota_scope = "daily"
+                    break
+
+            batch_outputs: list[dict[str, Any]] = []
             for item in validated_batch:
                 label = item["id"]
-                all_outputs.append(
+                batch_outputs.append(
                     {
                         "id": artifact.id_map[label],
                         "sheetLabel": label,
@@ -736,24 +927,42 @@ def run_stage2_ocr(
                         "isSourceHardsubOrNoise": item["is_source_hardsub_or_noise"],
                         "noiseReason": item["noise_reason"],
                         "isTextClipped": item["is_text_clipped"],
+                        "isTypeset": item["is_typeset"],
+                        "typesetCategory": item["typeset_category"],
+                        "textColorHex": item["text_color_hex"],
                         "confidence": item["confidence"],
                     }
                 )
+
+            checkpoint.save_batch(batch_idx, batch_outputs)
+            all_outputs.extend(batch_outputs)
+            completed_batches += 1
+
+        if not paused_rate_limited:
+            checkpoint.write_manifest(status="completed")
     finally:
         # Always perform explicit unified memory handoff before exiting or moving to the next stage.
-        report = release_accelerator_memory(f"stage2_{engine}")
+        report = release_accelerator_memory(f"stage2_{active_config.engine}")
         if on_memory is not None:
             on_memory(report)
 
-    if on_progress is not None:
+    if on_progress is not None and not paused_rate_limited:
         on_progress(1.0, total_batches, total_batches, f"Stage 2 complete ({len(all_outputs)} cues)")
 
-    return {
+    result: dict[str, Any] = {
         "cues": all_outputs,
         "sheetPaths": sheet_paths,
-        "batchesProcessed": total_batches,
+        "batchesProcessed": completed_batches,
+        "completedBatches": completed_batches,
+        "totalBatches": total_batches,
         "retriesUsed": retries_used,
-        "provider": engine,
-        "model": model,
+        "provider": active_config.engine,
+        "model": active_config.model,
         "memoryReleased": True,
+        "pausedRateLimited": paused_rate_limited,
     }
+    if retry_after_seconds is not None:
+        result["retryAfterSeconds"] = retry_after_seconds
+    if quota_scope is not None:
+        result["quotaScope"] = quota_scope
+    return result

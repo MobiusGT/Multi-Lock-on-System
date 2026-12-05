@@ -199,7 +199,7 @@ enum SelfTest {
             model.engines.deleteAPIKey(for: .gemini)
             check("Deleting API key restores API Key Missing badge", model.engines.status(for: .stage2VisionOCR, modelCache: model.modelCache) == .apiKeyMissing)
 
-            // 11. Pre-M3 Polish: RAM budget modes, custom models, Gemini 4 defaults & thinking_level
+            // 11. Pre-M3 & Pre-M5 Polish: RAM+Storage specs, custom Model Cache Directory, LAN servers, Gemini 4 defaults
             check(
                 "Stage 2 defaults to gemini-4-hydrogen (low thinking) and Stage 3.5 to gemini-4-neon (medium thinking)",
                 model.engines.configuration.stage2Model == "gemini-4-hydrogen"
@@ -207,6 +207,36 @@ enum SelfTest {
                     && model.engines.configuration.stage35Model == "gemini-4-neon"
                     && model.engines.configuration.stage35GeminiThinkingLevel == .medium
             )
+            let customCacheDir = FileManager.default.temporaryDirectory
+                .appending(path: "mlos-custom-cache-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try? FileManager.default.createDirectory(at: customCacheDir, withIntermediateDirectories: true)
+            model.modelCache.setCustomRootDirectory(customCacheDir, undoManager: undoManager)
+            check(
+                "Custom Model Cache Directory updates active root and checks volume free space",
+                model.modelCache.isUsingCustomRootDirectory
+                    && model.modelCache.rootDirectory.path == customCacheDir.standardizedFileURL.path
+                    && model.modelCache.volumeInfo.isAvailable
+            )
+            undoManager.undo()
+            check("Undo restores default Model Cache Directory", !model.modelCache.isUsingCustomRootDirectory)
+            try? FileManager.default.removeItem(at: customCacheDir)
+
+            let nasServer = model.engines.addRemoteServer(
+                name: "Home NAS",
+                baseURL: "http://192.168.1.50:11434/v1",
+                kind: .ollama,
+                bearerToken: "lan-test-token",
+                undoManager: undoManager
+            )
+            model.engines.applyDiscoveredModels(["qwen3.8:27b", "gemma4:31b"], summary: "Connected · 2 models", for: nasServer.id)
+            check(
+                "LAN / Remote Server persists profile, stores optional Bearer token in SecretStore, and exposes discovered models",
+                model.engines.remoteServers.contains(where: { $0.id == nasServer.id })
+                    && model.engines.hasRemoteServerToken(for: nasServer)
+                    && model.engines.remoteServer(id: nasServer.id)?.discoveredModels == ["qwen3.8:27b", "gemma4:31b"]
+            )
+            model.engines.removeRemoteServer(id: nasServer.id)
+
             let customRepo = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
             let addedCustom = model.modelCache.addCustomHuggingFaceModel(repoID: customRepo, kind: .visionLLM, peakRAMGB: 24.0)
             check("Custom Hugging Face model added to cache catalog", addedCustom != nil)
@@ -728,7 +758,10 @@ enum SelfTest {
                                             "secondary_text": NSNull(),
                                             "is_source_hardsub_or_noise": false,
                                             "noise_reason": NSNull(),
-                                            "is_text_clipped": false,
+                                            "is_text_clipped": true,
+                                            "is_typeset": true,
+                                            "typeset_category": "title_card",
+                                            "text_color_hex": "#FFCC00",
                                             "confidence": 0.99,
                                         ])
                                     } else {
@@ -741,10 +774,14 @@ enum SelfTest {
                                             "is_source_hardsub_or_noise": false,
                                             "noise_reason": NSNull(),
                                             "is_text_clipped": false,
+                                            "is_typeset": false,
+                                            "typeset_category": NSNull(),
+                                            "text_color_hex": NSNull(),
                                             "confidence": 0.96,
                                         ])
                                     }
                                 }
+                                let recropMock = ##"{"cues":[{"id":"#001","text":"ALL TARGETING RELAYS ONLINE","italic":false,"is_dual_speaker":false,"secondary_text":null,"is_source_hardsub_or_noise":false,"noise_reason":null,"is_text_clipped":false,"is_typeset":true,"typeset_category":"title_card","text_color_hex":"#FFCC00","confidence":0.99}]}"##
                                 if let mockJSONData = try? JSONSerialization.data(withJSONObject: ["cues": mockItems]),
                                    let mockJSON = String(data: mockJSONData, encoding: .utf8)
                                 {
@@ -752,7 +789,8 @@ enum SelfTest {
                                         for: job.uid,
                                         forceRerun: true,
                                         launchOverride: s2Launch,
-                                        mockBatchResponses: ["{malformed-first-attempt", mockJSON]
+                                        mockBatchResponses: ["{malformed-first-attempt", mockJSON],
+                                        mockRecropResponses: [recropMock]
                                     )
                                     await model.waitForExtraction()
 
@@ -761,6 +799,8 @@ enum SelfTest {
                                     let sheetURL = model.stageCache.stage2OCRURL(for: job.uid)
                                         .deletingLastPathComponent()
                                         .appending(path: "sheets/sheet_001.png")
+                                    let recropURL = model.stageCache.stage1CropsDirectory(for: job.uid)
+                                        .appending(path: "cue_0001_recrop.png")
                                     let updatedCues = model.fetchCues().filter { $0.jobUID == job.uid }
 
                                     check(
@@ -771,9 +811,11 @@ enum SelfTest {
                                         "state=\(String(describing: s2States[.stage2VisionOCR])), count=\(s2Cached.count)"
                                     )
                                     check(
-                                        "Stage 2 syncs dual-speaker separation onto SwiftData SubtitleCue",
-                                        updatedCues.contains(where: { $0.isDualSpeaker && $0.secondaryText == "- HOLD FIRE FOR VEDA" }),
-                                        "cues=\(updatedCues.map { "\($0.isDualSpeaker):\($0.secondaryText)" })"
+                                        "Stage 2 syncs dual-speaker separation, typeset fields, and clipped-text safety-net re-crop",
+                                        updatedCues.contains(where: { $0.isDualSpeaker && $0.secondaryText == "- HOLD FIRE FOR VEDA" })
+                                            && updatedCues.contains(where: { $0.isTypeset && $0.typesetCategory == "title_card" && $0.textColorHex == "#FFCC00" && !$0.isTextClipped })
+                                            && FileManager.default.fileExists(atPath: recropURL.path),
+                                        "recropExists=\(FileManager.default.fileExists(atPath: recropURL.path))"
                                     )
                                 }
                             }
