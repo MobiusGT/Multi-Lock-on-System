@@ -43,6 +43,7 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
     public var wasAutoExpanded: Bool
     public var clippedEdges: [String]
     public var isTextClipped: Bool
+    public var isMissingLineProbe: Bool
     public var isTypesetSweepProbe: Bool
     public var typesetBounds: NormalizedRect?
     public var confidence: Double
@@ -59,6 +60,7 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
         wasAutoExpanded: Bool = false,
         clippedEdges: [String] = [],
         isTextClipped: Bool = false,
+        isMissingLineProbe: Bool = false,
         isTypesetSweepProbe: Bool = false,
         typesetBounds: NormalizedRect? = nil,
         confidence: Double = 1.0
@@ -74,6 +76,7 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
         self.wasAutoExpanded = wasAutoExpanded
         self.clippedEdges = clippedEdges
         self.isTextClipped = isTextClipped
+        self.isMissingLineProbe = isMissingLineProbe
         self.isTypesetSweepProbe = isTypesetSweepProbe
         self.typesetBounds = typesetBounds
         self.confidence = confidence
@@ -92,6 +95,7 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
         wasAutoExpanded = try c.decodeIfPresent(Bool.self, forKey: .wasAutoExpanded) ?? false
         clippedEdges = try c.decodeIfPresent([String].self, forKey: .clippedEdges) ?? []
         isTextClipped = try c.decodeIfPresent(Bool.self, forKey: .isTextClipped) ?? false
+        isMissingLineProbe = try c.decodeIfPresent(Bool.self, forKey: .isMissingLineProbe) ?? false
         isTypesetSweepProbe = try c.decodeIfPresent(Bool.self, forKey: .isTypesetSweepProbe) ?? false
         typesetBounds = try c.decodeIfPresent(NormalizedRect.self, forKey: .typesetBounds)
         confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 1.0

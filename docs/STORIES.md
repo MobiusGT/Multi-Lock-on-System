@@ -362,7 +362,14 @@ Depends: S-015, S-019
 Acceptance:
 - [unit] `MissingLineDetector` finds every spoken segment `>= thresholdMs` with no overlapping OCR cue, merges adjacent gap windows cleanly, and ignores intervals inside silent/non-speech pauses.
 - [unit] Probe snapshots feed into Stage 2; confirmed text creates a flagged `SubtitleCue` (`isMissingLineProbe = true`), while empty frames are discarded cleanly.
-Status: todo
+UX:
+- Name: Audio-Driven Missing-Line Gap Detector (automatic Stage 1.5 -> Stage 2 cross-check governed by `Missing-line gap threshold` in Stage 1.5 `Advanced Parameters`).
+- Flow: Before building Stage 2 contact sheets, `MissingLineDetector` compares Stage 1.5 STT segments against Stage 1 (+ Typeset Sweep) OCR timelines, filters music/SFX/silence hallucinations, merges adjacent uncovered speech windows, extracts a masked full-frame midpoint snapshot (`probe_XXXX.png`) for each window `>= thresholdMs`, queues it to Stage 2 tagged `[MISSING PROBE]`, discards empty/noise frames cleanly, and inserts confirmed recovered lines into SwiftData flagged with `"Missed-Line Probe"` for fast review.
+- Where: Inline extraction progress strip (`Extracting Missing-Line Probe X / Y…`) and completed summary (`N missed recovered`) inside `Capture & Queue`, with recovered cues highlighted by the `Missed-Line Probe` badge in `Flagged Review` (no modal alerts).
+- States: No gaps -> Normal Stage 2 | Gaps found -> `Extracting Missing-Line Probe X / Y…` -> Empty/noise discarded | Confirmed text -> `Missed-Line Probe` flagged `SubtitleCue`.
+- Words: "Extracting Missing-Line Probe X / Y…", "Missed-Line Probe", "N missed recovered".
+- Access: Every recovered probe cue receives a clear text + SF Symbol badge (`Missed-Line Probe`) rather than color alone and enters the unverified Flagged Review queue automatically.
+Status: done
 
 ### S-021 Enrich STT segments with pluggable Stage 2.5 Romanizer and English Translator
 As the user, Stage 2.5 generates phonetic romanization (`cutlet`/`pykakasi`, `pypinyin`, `korean-romanizer`, or context-aware LLM) and context-aware English STT translations (batched with Show Glossary via Cloud LLM, Local LLM, or DeepL/OpenAI-compatible endpoint) aligned by timestamp to every cue.

@@ -597,6 +597,8 @@ extension AppModel {
                         totalBatches: 0,
                         retriesUsed: 0,
                         recroppedCueCount: 0,
+                        confirmedProbeCount: 0,
+                        discardedProbeCount: 0,
                         memoryReleased: true,
                         pausedRateLimited: false,
                         retryAfterSeconds: nil,
@@ -662,6 +664,7 @@ extension AppModel {
                 if typesetCount > 0 { details.append("\(typesetCount) typeset") }
                 if noiseCount > 0 { details.append("\(noiseCount) noise") }
                 if outcome.recroppedCueCount > 0 { details.append("\(outcome.recroppedCueCount) re-cropped") }
+                if outcome.confirmedProbeCount > 0 { details.append("\(outcome.confirmedProbeCount) missed recovered") }
                 job.activeStageSummary = "Stage 2 complete (\(details.joined(separator: ", ")))"
             }
         }
@@ -674,15 +677,37 @@ extension AppModel {
         let cues = fetchCues().filter { $0.jobUID == job.uid }
         let byID = Dictionary(uniqueKeysWithValues: cues.map { ($0.uid, $0) })
         for item in updatedStage1 {
-            guard let cue = byID[item.id] else { continue }
-            if let filename = item.cropFilename, !filename.isEmpty {
-                cue.cropFilename = filename
+            if let cue = byID[item.id] {
+                cue.index = item.index
+                if let filename = item.cropFilename, !filename.isEmpty {
+                    cue.cropFilename = filename
+                }
+                if let rect = item.effectiveCropRect {
+                    cue.effectiveCropRect = rect
+                }
+                cue.wasAutoExpanded = item.wasAutoExpanded
+                cue.isMissingLineProbe = item.isMissingLineProbe
+            } else {
+                // Newly confirmed S-020 Missing-Line Probe cue — insert into SwiftData so applyStage2Outputs populates it.
+                let newCue = SubtitleCue(
+                    uid: item.id,
+                    jobUID: job.uid,
+                    index: item.index,
+                    startMs: item.startMs,
+                    endMs: item.endMs,
+                    zoneRaw: item.zone.rawValue,
+                    engineAText: item.rawText,
+                    engineBText: "",
+                    editedText: item.rawText,
+                    isMissingLineProbe: item.isMissingLineProbe,
+                    cropFilename: item.cropFilename ?? "",
+                    effectiveCropRect: item.effectiveCropRect,
+                    wasAutoExpanded: item.wasAutoExpanded
+                )
+                container.mainContext.insert(newCue)
             }
-            if let rect = item.effectiveCropRect {
-                cue.effectiveCropRect = rect
-            }
-            cue.wasAutoExpanded = item.wasAutoExpanded
         }
+        job.cueCount = updatedStage1.count
     }
 
     func applyStage2Outputs(_ outputs: [CachedStage2Cue], to job: ExtractionJob) {
@@ -705,6 +730,9 @@ extension AppModel {
             cue.stage2Confidence = output.confidence
 
             var reasons: [String] = []
+            if cue.isMissingLineProbe {
+                reasons.append("Missed-Line Probe")
+            }
             if output.isDualSpeaker {
                 reasons.append("Dual Speaker")
             }

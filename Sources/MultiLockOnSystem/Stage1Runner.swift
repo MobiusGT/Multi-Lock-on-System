@@ -531,6 +531,81 @@ enum Stage1Runner {
         return (filename, savedURL.path, expanded)
     }
 
+    /// Extracts a masked full-frame + zone midpoint snapshot PNG (`probe_XXXX.png`) for S-020
+    /// audio-driven Missing-Line Gap probes so Stage 2's VLM can inspect both the primary subtitle
+    /// zone and any floating screen text at the midpoint of an uncovered spoken interval.
+    nonisolated static func extractMissingLineProbePNG(
+        videoPath: String,
+        codedWidth: Int,
+        codedHeight: Int,
+        sampleAspectRatio: String,
+        durationSeconds: Double,
+        ffmpegPath: String,
+        jobUID: UUID,
+        probeIndex: Int,
+        midpointMs: Int,
+        exclusionMasks: [MultiLockOnSystemKit.NormalizedRect],
+        cacheRootDirectory: URL,
+        processBox: ActiveProcessBox = ActiveProcessBox()
+    ) -> (cropFilename: String, cropPath: String, effectiveRect: MultiLockOnSystemKit.NormalizedRect)? {
+        guard FileManager.default.isExecutableFile(atPath: ffmpegPath),
+              FileManager.default.fileExists(atPath: videoPath)
+        else { return nil }
+
+        let fullFrame = MultiLockOnSystemKit.NormalizedRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+        let dummyRequest = Stage1RunRequest(
+            jobUID: jobUID,
+            videoPath: videoPath,
+            codedWidth: codedWidth,
+            codedHeight: codedHeight,
+            sampleAspectRatio: sampleAspectRatio,
+            frameRate: 24.0,
+            durationSeconds: durationSeconds,
+            preset: ShowPresetSnapshot(
+                sourceLanguage: "jpn",
+                bottomZone: fullFrame,
+                hasTopZone: false,
+                topZone: .defaultTopZone,
+                exclusionMasks: [],
+                styleSampleFilenames: [],
+                timingRules: .default,
+                glossaryEntries: []
+            ),
+            engines: EngineConfiguration(),
+            ffmpegPath: ffmpegPath,
+            cacheRootDirectory: cacheRootDirectory,
+            stage1Fingerprint: ""
+        )
+
+        let sec = min(max(0.0, Double(midpointMs) / 1000.0), max(0.0, durationSeconds - 0.005))
+        guard let frame = extractSingleCroppedRGBA(
+            request: dummyRequest,
+            atSeconds: sec,
+            zoneRect: fullFrame,
+            exclusionMasks: exclusionMasks,
+            processBox: processBox
+        ),
+        let cgImage = FFmpegStage1Pipeline.makeCGImage(
+            fromRGBA: frame.data,
+            width: frame.width,
+            height: frame.height
+        ) else {
+            return nil
+        }
+
+        let cacheManager = StageCacheManager(rootDirectory: cacheRootDirectory)
+        let filename = String(format: "probe_%04d.png", probeIndex)
+        guard let savedURL = try? TemporalMedianCompositor.saveCropPNG(
+            cgImage,
+            filename: filename,
+            jobUID: jobUID,
+            cacheManager: cacheManager
+        ) else {
+            return nil
+        }
+        return (filename, savedURL.path, fullFrame)
+    }
+
     private nonisolated static func compositeCrop(
         timestampsMs: [Int],
         zoneRect: CropNormRect,

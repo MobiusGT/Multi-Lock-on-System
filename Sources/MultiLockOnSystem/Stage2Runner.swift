@@ -60,6 +60,8 @@ struct Stage2RunOutcome: Sendable {
     let totalBatches: Int
     let retriesUsed: Int
     let recroppedCueCount: Int
+    let confirmedProbeCount: Int
+    let discardedProbeCount: Int
     let memoryReleased: Bool
     let pausedRateLimited: Bool
     let retryAfterSeconds: Double?
@@ -150,7 +152,84 @@ enum Stage2Runner {
         let stage2Dir = cacheManager.stage2OCRURL(for: request.jobUID).deletingLastPathComponent()
         try FileManager.default.createDirectory(at: stage2Dir, withIntermediateDirectories: true)
 
-        let cueInputs = request.stage1Cues.map { cue -> WorkerCueInput in
+        // S-020: Audio-Driven Missing-Line Gap Detector — cross-check Stage 1.5 STT segments against
+        // Stage 1 (+ Typeset Sweep) OCR cues, extracting midpoint full-frame + zone probe snapshots for
+        // uncovered spoken windows >= stage15MissingLineThresholdMs.
+        var workingStage1Cues = request.stage1Cues
+        var addedProbes = false
+        if !request.sttSegments.isEmpty && request.engines.stage15Engine != .disabled {
+            let gaps = MissingLineDetector.detectGaps(
+                sttSegments: request.sttSegments,
+                ocrCues: workingStage1Cues,
+                thresholdMs: request.engines.stage15MissingLineThresholdMs
+            )
+            if !gaps.isEmpty {
+                let masks = request.preset.exclusionMasks.map(\.rect)
+                var probeIdx = 1
+                for gap in gaps {
+                    if Task.isCancelled { return cancelledOutcome() }
+                    var probeFilename: String? = nil
+                    var probeRect = MultiLockOnSystemKit.NormalizedRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+                    if let ffmpegPath = request.ffmpegPath,
+                       !request.videoPath.isEmpty,
+                       FileManager.default.fileExists(atPath: request.videoPath)
+                    {
+                        onProgress(
+                            Stage2ProgressUpdate(
+                                fraction: 0.05,
+                                message: "Extracting Missing-Line Probe \(probeIdx) / \(gaps.count)…"
+                            )
+                        )
+                        if let extracted = Stage1Runner.extractMissingLineProbePNG(
+                            videoPath: request.videoPath,
+                            codedWidth: request.codedWidth,
+                            codedHeight: request.codedHeight,
+                            sampleAspectRatio: request.sampleAspectRatio,
+                            durationSeconds: request.durationSeconds,
+                            ffmpegPath: ffmpegPath,
+                            jobUID: request.jobUID,
+                            probeIndex: probeIdx,
+                            midpointMs: gap.midpointMs,
+                            exclusionMasks: masks,
+                            cacheRootDirectory: request.cacheRootDirectory
+                        ) {
+                            probeFilename = extracted.cropFilename
+                            probeRect = extracted.effectiveRect
+                        }
+                    }
+
+                    if probeFilename != nil || request.mockBatchResponses != nil {
+                        workingStage1Cues.append(
+                            CachedStage1Cue(
+                                id: gap.id,
+                                index: workingStage1Cues.count + 1,
+                                startMs: gap.startMs,
+                                endMs: gap.endMs,
+                                zone: .bottom,
+                                rawText: "",
+                                cropFilename: probeFilename,
+                                effectiveCropRect: probeRect,
+                                isMissingLineProbe: true,
+                                confidence: 0.0
+                            )
+                        )
+                        addedProbes = true
+                        probeIdx += 1
+                    }
+                }
+                if addedProbes {
+                    workingStage1Cues.sort { lhs, rhs in
+                        if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
+                        return lhs.index < rhs.index
+                    }
+                    for i in workingStage1Cues.indices {
+                        workingStage1Cues[i].index = i + 1
+                    }
+                }
+            }
+        }
+
+        let cueInputs = workingStage1Cues.map { cue -> WorkerCueInput in
             let cropPath = cue.cropFilename.map { cropsDir.appending(path: $0).path } ?? ""
             return WorkerCueInput(
                 id: cue.id.uuidString,
@@ -162,7 +241,7 @@ enum Stage2Runner {
                 stage1Text: cue.rawText,
                 wasAutoExpanded: cue.wasAutoExpanded,
                 clippedEdges: cue.clippedEdges,
-                isMissingLineProbe: false,
+                isMissingLineProbe: cue.isMissingLineProbe,
                 isTypesetSweepProbe: cue.isTypesetSweepProbe
             )
         }
@@ -292,6 +371,8 @@ enum Stage2Runner {
                     totalBatches: result.totalBatches ?? max(1, result.batchesProcessed),
                     retriesUsed: result.retriesUsed,
                     recroppedCueCount: 0,
+                    confirmedProbeCount: 0,
+                    discardedProbeCount: 0,
                     memoryReleased: result.memoryReleased,
                     pausedRateLimited: true,
                     retryAfterSeconds: result.retryAfterSeconds,
@@ -304,7 +385,7 @@ enum Stage2Runner {
             // Part A.5: Stage 2 Clipped-Text Safety Net — re-crop (+18% V / +12% H) and run one
             // targeted single-cue Stage 2 re-check for any cue still reporting `is_text_clipped == true`.
             var finalCues = result.cues
-            var updatedStage1 = request.stage1Cues
+            var updatedStage1 = workingStage1Cues
             var recropCount = 0
 
             if let ffmpegPath = request.ffmpegPath,
@@ -400,6 +481,14 @@ enum Stage2Runner {
                 }
             }
 
+            // S-020: Discard empty/noise Missing-Line Probes cleanly while keeping confirmed recovered lines.
+            let filteredProbes = MissingLineDetector.filterProbeStage2Results(
+                stage1Cues: updatedStage1,
+                stage2Outputs: finalCues
+            )
+            finalCues = filteredProbes.confirmedStage2
+            updatedStage1 = filteredProbes.confirmedStage1
+
             try cacheManager.saveStage2OCR(
                 finalCues,
                 fingerprint: request.stage2Fingerprint,
@@ -408,12 +497,14 @@ enum Stage2Runner {
 
             return Stage2RunOutcome(
                 cues: finalCues,
-                updatedStage1Cues: recropCount > 0 ? updatedStage1 : nil,
+                updatedStage1Cues: (recropCount > 0 || filteredProbes.confirmedProbeCount > 0) ? updatedStage1 : nil,
                 sheetPaths: result.sheetPaths,
                 batchesProcessed: result.completedBatches ?? result.batchesProcessed,
                 totalBatches: result.totalBatches ?? max(1, result.batchesProcessed),
                 retriesUsed: result.retriesUsed,
                 recroppedCueCount: recropCount,
+                confirmedProbeCount: filteredProbes.confirmedProbeCount,
+                discardedProbeCount: filteredProbes.discardedProbeCount,
                 memoryReleased: result.memoryReleased,
                 pausedRateLimited: false,
                 retryAfterSeconds: nil,
@@ -435,6 +526,8 @@ enum Stage2Runner {
             totalBatches: 0,
             retriesUsed: 0,
             recroppedCueCount: 0,
+            confirmedProbeCount: 0,
+            discardedProbeCount: 0,
             memoryReleased: true,
             pausedRateLimited: false,
             retryAfterSeconds: nil,
