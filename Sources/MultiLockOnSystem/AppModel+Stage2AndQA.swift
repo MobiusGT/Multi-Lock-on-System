@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MultiLockOnSystemKit
 import SwiftData
@@ -300,28 +301,81 @@ extension AppModel {
             cue.typesetCategory = output.typesetCategory ?? ""
             cue.textColorHex = output.textColorHex ?? ""
             cue.stage2Confidence = output.confidence
-
-            var reasons: [String] = []
-            if cue.isMissingLineProbe {
-                reasons.append("Missed-Line Probe")
-            }
-            if output.isDualSpeaker {
-                reasons.append("Dual Speaker")
-            }
-            if output.isSourceHardsubOrNoise {
-                reasons.append("Source Hardsub / Noise")
-            }
-            if output.isTextClipped {
-                reasons.append("Clipped Text")
-            }
-            let sim = CueClusterer.textSimilarity(cue.engineAText, output.text)
-            if !cue.engineAText.isEmpty && !output.text.isEmpty && sim < 0.85 && !output.isSourceHardsubOrNoise {
-                reasons.append("OCR Mismatch")
-            }
-            cue.flagReasonsRaw = reasons.joined(separator: "|")
-            cue.isVerified = reasons.isEmpty && output.confidence >= 0.90 && !output.isSourceHardsubOrNoise
         }
 
+        // S-023: Run deterministic Subtitle Edit-style cleanup, timing polish, and multi-signal cross-check.
+        runStage3Cleanup(for: job.uid)
+    }
+
+    /// Runs S-023 deterministic OCR cleanup, timing polish, and multi-signal A/B cross-checking
+    /// across all cues belonging to `jobUID` using the job's Show Preset timing rules & Show Glossary.
+    func runStage3Cleanup(for jobUID: UUID, checkUnknownTerms: Bool = true) {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        let preset = resolvedPreset(for: job)
+        let rules = preset?.timingRules ?? .default
+        let glossary = preset?.glossaryEntries ?? []
+
+        let cues = fetchCues()
+            .filter { $0.jobUID == jobUID }
+            .sorted { lhs, rhs in
+                if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
+                return lhs.index < rhs.index
+            }
+        guard !cues.isEmpty else { return }
+
+        // 1. Polish cue timings per zone (min display time, micro-gap snap, overlap resolution).
+        let windows = cues.map { cue in
+            TimingCueWindow(
+                id: cue.uid,
+                zone: ZoneKind(rawValue: cue.zoneRaw) ?? .bottom,
+                startMs: cue.startMs,
+                endMs: cue.endMs,
+                isNoise: cue.isNoise
+            )
+        }
+        let polished = SubtitleCleanupEngine.polishTimings(windows, rules: rules)
+        let polishedByID = Dictionary(uniqueKeysWithValues: polished.map { ($0.id, $0) })
+
+        // 2. Clean text & run multi-signal A/B cross-check using macOS NSSpellChecker + Show Glossary.
+        let spellChecker = NSSpellChecker.shared
+        let wordValidator: ((String) -> Bool)? = checkUnknownTerms
+            ? { word in
+                let range = spellChecker.checkSpelling(of: word, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
+                return range.location == NSNotFound
+            }
+            : nil
+
+        for (idx, cue) in cues.enumerated() {
+            cue.index = idx + 1
+            if let window = polishedByID[cue.uid] {
+                cue.startMs = window.startMs
+                cue.endMs = window.endMs
+            }
+
+            let classification = SubtitleCleanupEngine.classifyCue(
+                CueClassificationInput(
+                    engineAText: cue.engineAText,
+                    engineBText: cue.engineBText.isEmpty ? cue.editedText : cue.engineBText,
+                    stage2Confidence: cue.stage2Confidence,
+                    isMissingLineProbe: cue.isMissingLineProbe,
+                    isDualSpeaker: cue.isDualSpeaker,
+                    isNoise: cue.isNoise,
+                    isTypeset: cue.isTypeset,
+                    isTypesetSweepProbe: cue.isTypesetSweepProbe,
+                    isTextClipped: cue.isTextClipped,
+                    sttEnglish: cue.sttEnglish,
+                    qaSuggestion: cue.qaSuggestion
+                ),
+                rules: rules,
+                glossary: glossary,
+                isKnownWord: wordValidator
+            )
+            cue.editedText = classification.cleanedText
+            cue.flagReasonsRaw = classification.reasons.map(\.rawValue).joined(separator: "|")
+            cue.isVerified = classification.isVerified
+        }
+
+        job.cueCount = cues.count
         job.flaggedCount = cues.filter(\.isFlagged).count
         try? container.mainContext.save()
     }

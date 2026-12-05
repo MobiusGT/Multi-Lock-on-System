@@ -415,7 +415,14 @@ Acceptance:
 - [unit] `SubtitleCleanup` passes comprehensive unit tests for `I`/`l`/`1` heuristics, VideOCR dropped-space recovery, Subtitle Edit punctuation/spacing rules, overlap resolution, min display time, and short-gap merging.
 - [unit] Multi-signal classifier assigns exact flags (`OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Unknown Term`, `STT Meaning Divergence`) and computes token-level A/B diff spans for `OCRDiffStrip`.
 - [snap] `OCRDiffStrip` renders cleanly in light/dark mode and Increase Contrast / Differentiate Without Color in `KitGallery`.
-Status: todo
+UX:
+- Name: Stage 3 Subtitle Edit-Style Cleanup & Multi-Signal Cross-Check (runs automatically right after Stage 2 Vision OCR and produces structured anomaly badges + inline diff tokens).
+- Flow: Deterministically repairs OCR spacing, punctuation, dropped spaces, and `I`/`l`/`1` confusions using Show Glossary terms, polishes per-zone timestamps (minimum display time, short-gap merge, overlap clamping without colliding Top `\an8` signs with Bottom dialogue), auto-verifies high-confidence A/B matches, flags remaining anomalies with explicit text + symbol reason badges, and computes word/character-level diff spans for `OCRDiffStrip`.
+- Where: Runs seamlessly after Stage 2 (and refreshes whenever Show Glossary or review edits update) with reason badges surfaced inside `Flagged Review` and `STT Compare` (no extra modal).
+- States: Auto-verified (hidden from `Flagged Only` default view) | Flagged with one or more exact badges (`OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Typeset`, `Clipped Text`, `Unknown Term`, `STT Meaning Divergence`, `Translation QA`).
+- Words: "OCR Mismatch", "Missed-Line Probe", "Dual Speaker", "Typeset", "Unknown Term", "STT Meaning Divergence", "Translation QA".
+- Access: Every flag pairs a distinct SF Symbol with its readable label rather than relying on color alone.
+Status: done
 
 ### S-024 Triage anomalies rapidly in the Flagged Review queue
 As the user, I filter cues (`Flagged Only | Missing Probes | Translation QA | All Cues | Noise`), inspect each cue's cropped frame, inline `OCRDiffStrip`, and flag badges, edit inline if needed, and press `Return` to Verify and advance.
