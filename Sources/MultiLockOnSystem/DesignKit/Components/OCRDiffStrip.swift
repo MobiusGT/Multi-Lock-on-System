@@ -107,7 +107,14 @@ struct OCRDiffStrip: View {
 
     private var attributedDiffString: AttributedString {
         var result = AttributedString()
+        var previousKind: OCRDiffSpan.Kind? = nil
         for span in spans {
+            if !differentiateWithoutColor,
+               previousKind == .removed && span.kind == .added
+            {
+                result.append(AttributedString("\u{2009}"))
+            }
+
             let displayText: String
             switch span.kind {
             case .equal:
@@ -132,6 +139,7 @@ struct OCRDiffStrip: View {
                 piece.underlineStyle = differentiateWithoutColor ? .single : nil
             }
             result.append(piece)
+            previousKind = span.kind
         }
         return result
     }

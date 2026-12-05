@@ -110,7 +110,6 @@ struct FlaggedReviewPage: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .gridProbe("review-workspace", area: "page")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -221,7 +220,8 @@ struct FlaggedReviewPage: View {
                 message: "Return verifies the selected cue and advances to the next flagged item. Use ↑ / ↓ to move between cues, ⌘I for italics, ⌘⌫ to delete (⌘Z undoes), and Space to inspect the full frame at that timestamp."
             )
         }
-        .padding(.horizontal, Space.lg)
+        .gridProbe("review-filter", area: "page")
+        .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.md)
     }
 
@@ -578,6 +578,7 @@ struct FlaggedReviewPage: View {
                     .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
                 }
             }
+            .gridProbe("review-detail", area: "page", edge: nil)
             .padding(Space.margin)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }

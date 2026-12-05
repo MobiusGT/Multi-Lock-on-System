@@ -157,7 +157,8 @@ struct STTComparePage: View {
                 message: "Press ⌥Space anytime — even while typing inside a cue's text field — to play or pause that cue's audio clip without losing cursor focus. Use ⌘↓ / ⌘↑ to jump directly between cue text editors, ⌘Return to verify and advance, ⌘I for italics, and ⌘F to search OCR + all 3 STT tracks simultaneously."
             )
         }
-        .padding(.horizontal, Space.lg)
+        .gridProbe("stt-controls", area: "page")
+        .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.md)
     }
 
@@ -284,9 +285,9 @@ struct STTComparePage: View {
                         .id(cue.uid)
                     }
                 }
+                .gridProbe("stt-cards", area: "page")
                 .padding(Space.margin)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
-                .gridProbe("stt-cards", area: "page")
             }
             .onChange(of: focusedCueUID) { _, target in
                 if let target {
@@ -323,9 +324,9 @@ struct STTComparePage: View {
                     }
                 }
             }
+            .gridProbe("stt-table", area: "page")
             .padding(Space.margin)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .gridProbe("stt-table", area: "page")
         }
     }
 
