@@ -111,6 +111,17 @@ struct CaptureQueuePage: View {
                             SelectedJobMetadataCard(
                                 job: job,
                                 presets: presets,
+                                scrubTimestamp: model.scrubTimestamp(for: job),
+                                scrubber: model.frameScrubber,
+                                onScrub: { seconds, isDragging in
+                                    model.scrubJob(job, to: seconds, isDragging: isDragging)
+                                },
+                                onStepFrame: { delta in
+                                    model.stepJob(job, deltaFrames: delta)
+                                },
+                                onStepSeconds: { delta in
+                                    model.stepJob(job, deltaSeconds: delta)
+                                },
                                 onSelectPreset: { preset in
                                     model.assignPreset(preset, to: job.uid, undoManager: undoManager)
                                 },
@@ -165,6 +176,16 @@ struct CaptureQueuePage: View {
         }
         .onChange(of: model.addVideoTriggerCount) { _, _ in
             presentAddVideoPanel()
+        }
+        .task(id: selectedJob?.uid) {
+            if let job = selectedJob {
+                model.ensureFrameLoaded(for: job)
+            } else {
+                model.frameScrubber.cancelAll()
+            }
+        }
+        .onDisappear {
+            model.frameScrubber.cancelAll()
         }
         .navigationTitle(SidebarItem.captureQueue.title)
         .navigationSubtitle(subtitleText)
@@ -253,6 +274,11 @@ struct CaptureQueuePage: View {
 private struct SelectedJobMetadataCard: View {
     let job: ExtractionJob
     let presets: [ShowPreset]
+    let scrubTimestamp: Double
+    let scrubber: FrameScrubberController
+    let onScrub: (Double, Bool) -> Void
+    let onStepFrame: (Int) -> Void
+    let onStepSeconds: (Double) -> Void
     let onSelectPreset: (ShowPreset) -> Void
     let onSelectAudioTrack: (Int) -> Void
     let onResetAudioTrackAuto: () -> Void
@@ -297,6 +323,15 @@ private struct SelectedJobMetadataCard: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+                VideoFrameScrubberSection(
+                    job: job,
+                    timestamp: scrubTimestamp,
+                    scrubber: scrubber,
+                    onScrub: onScrub,
+                    onStepFrame: onStepFrame,
+                    onStepSeconds: onStepSeconds
+                )
 
                 Divider()
 
@@ -386,6 +421,185 @@ private struct SelectedJobMetadataCard: View {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+private struct VideoFrameScrubberSection: View {
+    let job: ExtractionJob
+    let timestamp: Double
+    let scrubber: FrameScrubberController
+    let onScrub: (Double, Bool) -> Void
+    let onStepFrame: (Int) -> Void
+    let onStepSeconds: (Double) -> Void
+
+    @State private var isDraggingSlider = false
+
+    private var aspectRatio: CGFloat {
+        let value = job.probedMediaInfo.displayAspectRatioValue
+        return CGFloat(value > 0.2 && value < 5.0 ? value : (16.0 / 9.0))
+    }
+
+    private var maxDuration: Double {
+        max(0.01, job.durationSeconds)
+    }
+
+    private var currentTimecode: String {
+        FFmpegFrameCommand.formatTimecode(timestamp)
+    }
+
+    private var totalTimecode: String {
+        FFmpegFrameCommand.formatTimecode(job.durationSeconds)
+    }
+
+    private var currentFrameNumber: Int {
+        FFmpegFrameCommand.frameIndex(atSeconds: timestamp, fps: job.frameRate)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            ZStack {
+                Surface.videoCanvas
+
+                if let cgImage = scrubber.currentFrame, scrubber.currentJobUID == job.uid {
+                    Image(decorative: cgImage, scale: 1.0)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(aspectRatio, contentMode: .fit)
+                } else if scrubber.isDecoding {
+                    VStack(spacing: Space.sm) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Decoding frame…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let error = scrubber.errorMessage {
+                    VStack(spacing: Space.sm) {
+                        Image(systemName: "film")
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, Space.lg)
+                    }
+                } else {
+                    Image(systemName: "film")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: LayoutMetric.videoCanvasMaxHeight)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                    .strokeBorder(Surface.hairline, lineWidth: 1)
+            )
+            .focusable()
+            .focusEffectDisabled()
+            .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+                let isShift = press.modifiers.contains(.shift)
+                if press.key == .leftArrow {
+                    isShift ? onStepSeconds(-1.0) : onStepFrame(-1)
+                    return .handled
+                }
+                if press.key == .rightArrow {
+                    isShift ? onStepSeconds(1.0) : onStepFrame(1)
+                    return .handled
+                }
+                return .ignored
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Video frame preview at \(currentTimecode), frame \(currentFrameNumber)")
+            .help("Click canvas then press ← or → to step one frame, or ⇧← / ⇧→ to jump one second")
+
+            if let error = scrubber.errorMessage, scrubber.currentFrame != nil {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(Surface.warning)
+            }
+
+            Slider(
+                value: Binding(
+                    get: { min(max(0, timestamp), maxDuration) },
+                    set: { newValue in
+                        onScrub(newValue, isDraggingSlider)
+                    }
+                ),
+                in: 0...maxDuration,
+                onEditingChanged: { editing in
+                    isDraggingSlider = editing
+                    if !editing {
+                        onScrub(timestamp, false)
+                    }
+                }
+            )
+            .disabled(job.durationSeconds <= 0)
+            .accessibilityLabel("Timeline Position")
+            .accessibilityValue(currentTimecode)
+            .help("Drag to scrub through video frames")
+
+            HStack(spacing: Space.md) {
+                HStack(spacing: Space.xs) {
+                    Button("-1s") { onStepSeconds(-1.0) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(timestamp <= 0)
+                        .accessibilityLabel("Back 1 second")
+                        .help("Back 1 second (⇧←)")
+
+                    Button("-1f") { onStepFrame(-1) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(timestamp <= 0)
+                        .accessibilityLabel("Previous frame")
+                        .help("Previous frame (←)")
+
+                    Button("+1f") { onStepFrame(1) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(job.durationSeconds > 0 && timestamp >= job.durationSeconds)
+                        .accessibilityLabel("Next frame")
+                        .help("Next frame (→)")
+
+                    Button("+1s") { onStepSeconds(1.0) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(job.durationSeconds > 0 && timestamp >= job.durationSeconds)
+                        .accessibilityLabel("Forward 1 second")
+                        .help("Forward 1 second (⇧→)")
+                }
+
+                HStack(spacing: Space.sm) {
+                    Text("\(currentTimecode) / \(totalTimecode)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.primary)
+                    Text("•")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Text("Frame \(currentFrameNumber)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                HStack(spacing: Space.xs) {
+                    if let source = scrubber.decodeSource, scrubber.currentJobUID == job.uid {
+                        Label(source.title, systemImage: source.symbol)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help("Decoder used for the active frame preview")
+                    }
+                    InfoPopoverButton(
+                        title: "Fast Frame Scrubber",
+                        message: "Extracts single frames on demand via ffmpeg fast seek (-ss before -i) using VideoToolbox hardware decode on Apple Silicon with automatic software fallback for 10-bit HEVC or AV1. Focus the canvas and press ←/→ to step 1 frame or ⇧←/⇧→ to jump 1 second."
+                    )
                 }
             }
         }

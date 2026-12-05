@@ -230,6 +230,8 @@ enum SeedData {
 
         try? context.save()
         model.selectedJobUID = completedJob.uid
+        model.scrubTimestampByJob[completedJob.uid] = 18.120
+        model.scrubTimestampByJob[queuedJob.uid] = 12.0
         model.selectedCueUID = cues[1].uid
         model.selectedPresetUID = animePreset.uid
         model.syncMenuState()

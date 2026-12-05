@@ -377,11 +377,13 @@ final class AppModel {
     let workerSync = WorkerSyncService()
     let modelCache = ModelCacheManager()
     let engines = EngineManager()
+    let frameScrubber = FrameScrubberController()
 
     var sidebar: SidebarItem? = .captureQueue
     var selectedJobUID: UUID? { didSet { syncMenuState() } }
     var selectedCueUID: UUID? { didSet { syncMenuState() } }
     var selectedPresetUID: UUID?
+    var scrubTimestampByJob: [UUID: Double] = [:]
     var searchText: String = ""
     var showInspector: Bool = false
     var isProbingVideo: Bool = false
@@ -457,6 +459,66 @@ final class AppModel {
         addVideoTriggerCount += 1
     }
 
+    /// Returns the in-memory scrub timestamp for a job without mutating SwiftData during drags.
+    func scrubTimestamp(for job: ExtractionJob) -> Double {
+        if let stored = scrubTimestampByJob[job.uid] {
+            return FFmpegFrameCommand.clampTimestamp(stored, duration: job.durationSeconds)
+        }
+        let defaultPos = job.durationSeconds > 10 ? min(15.0, job.durationSeconds * 0.1) : 0
+        return FFmpegFrameCommand.clampTimestamp(defaultPos, duration: job.durationSeconds)
+    }
+
+    /// Scrubs `job` to `seconds`, cancelling any stale in-flight `ffmpeg` frame request immediately.
+    func scrubJob(_ job: ExtractionJob, to seconds: Double, isDragging: Bool = false) {
+        let clamped = FFmpegFrameCommand.clampTimestamp(seconds, duration: job.durationSeconds)
+        scrubTimestampByJob[job.uid] = clamped
+        frameScrubber.requestFrame(
+            jobUID: job.uid,
+            jobTitle: job.title,
+            videoPath: job.sourcePath,
+            timestamp: clamped,
+            duration: job.durationSeconds,
+            displayAspectRatio: job.probedMediaInfo.displayAspectRatioValue,
+            ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath,
+            coalesceNanoseconds: isDragging ? 24_000_000 : 0
+        )
+    }
+
+    /// Steps the given job forward or backward by `deltaFrames` using exact probed FPS math.
+    func stepJob(_ job: ExtractionJob, deltaFrames: Int) {
+        let current = scrubTimestamp(for: job)
+        let target = FFmpegFrameCommand.stepFrame(
+            from: current,
+            deltaFrames: deltaFrames,
+            fps: job.frameRate,
+            duration: job.durationSeconds
+        )
+        scrubJob(job, to: target, isDragging: false)
+    }
+
+    /// Steps the given job forward or backward by `deltaSeconds`.
+    func stepJob(_ job: ExtractionJob, deltaSeconds: Double) {
+        let current = scrubTimestamp(for: job)
+        let target = FFmpegFrameCommand.stepSeconds(
+            from: current,
+            deltaSeconds: deltaSeconds,
+            duration: job.durationSeconds
+        )
+        scrubJob(job, to: target, isDragging: false)
+    }
+
+    /// Ensures the active frame preview is loaded for `job` if not already decoded for it.
+    func ensureFrameLoaded(for job: ExtractionJob) {
+        let timestamp = scrubTimestamp(for: job)
+        if frameScrubber.currentJobUID == job.uid,
+           frameScrubber.currentFrame != nil,
+           abs(frameScrubber.renderedTimestamp - timestamp) < 0.001
+        {
+            return
+        }
+        scrubJob(job, to: timestamp, isDragging: false)
+    }
+
     /// Adds one or more video files to the Queue, probes streams via `ffprobe` off the main actor,
     /// and auto-matches the Audio Track to the active Show Preset's `sourceLanguage`.
     @discardableResult
@@ -518,6 +580,10 @@ final class AppModel {
 
     func deleteJob(uid: UUID) {
         guard let job = fetchJobs().first(where: { $0.uid == uid }) else { return }
+        if frameScrubber.currentJobUID == uid {
+            frameScrubber.cancelAll()
+        }
+        scrubTimestampByJob.removeValue(forKey: uid)
         container.mainContext.delete(job)
         try? container.mainContext.save()
         if selectedJobUID == uid {

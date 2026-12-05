@@ -251,6 +251,43 @@ enum SelfTest {
                         model.updatePresetSourceLanguage("eng", for: preset.uid, undoManager: s008Undo)
                         check("Manually pinned Audio Track resists preset language change", job.selectedAudioTrackIndex == 1 && job.isAudioTrackManuallyPinned)
 
+                        // 13b. S-009: Fast FFmpeg frame scrubber + coalesced cancellation + exact frame stepping
+                        model.frameScrubber.resetTelemetry()
+                        model.scrubJob(job, to: 0.5, isDragging: false)
+                        await model.frameScrubber.waitForIdle()
+                        check(
+                            "Live ffmpeg scrubber decodes real CGImage from MKV",
+                            model.frameScrubber.currentFrame != nil
+                                && (model.frameScrubber.decodeSource == .videoToolbox || model.frameScrubber.decodeSource == .software),
+                            "error=\(model.frameScrubber.errorMessage ?? "none")"
+                        )
+
+                        // Fire 12 rapid consecutive drag scrubs and verify stale requests cancel cleanly.
+                        model.frameScrubber.resetTelemetry()
+                        for step in 1...12 {
+                            model.scrubJob(job, to: 0.1 * Double(step), isDragging: true)
+                        }
+                        await model.frameScrubber.waitForIdle()
+                        check(
+                            "Rapid scrubbing cancels stale frame requests and lands on latest timestamp",
+                            model.frameScrubber.cancelledRequestCount >= 10
+                                && model.frameScrubber.completedRequestCount <= 2
+                                && abs(model.frameScrubber.renderedTimestamp - 1.2) < 0.001,
+                            "cancelled=\(model.frameScrubber.cancelledRequestCount), completed=\(model.frameScrubber.completedRequestCount), ts=\(model.frameScrubber.renderedTimestamp)"
+                        )
+
+                        let frameBefore = FFmpegFrameCommand.frameIndex(atSeconds: model.scrubTimestamp(for: job), fps: job.frameRate)
+                        model.stepJob(job, deltaFrames: 1)
+                        await model.frameScrubber.waitForIdle()
+                        let frameAfterPlus = FFmpegFrameCommand.frameIndex(atSeconds: model.scrubTimestamp(for: job), fps: job.frameRate)
+                        model.stepJob(job, deltaFrames: -1)
+                        await model.frameScrubber.waitForIdle()
+                        let frameAfterMinus = FFmpegFrameCommand.frameIndex(atSeconds: model.scrubTimestamp(for: job), fps: job.frameRate)
+                        check(
+                            "Frame stepping (+1f / -1f) advances and returns by exact single frame",
+                            frameAfterPlus == frameBefore + 1 && frameAfterMinus == frameBefore
+                        )
+
                         model.deleteJob(uid: job.uid)
                     } else {
                         check("importVideos created ExtractionJob", false)

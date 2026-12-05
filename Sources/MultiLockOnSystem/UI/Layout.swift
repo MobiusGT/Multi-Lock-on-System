@@ -24,6 +24,7 @@ enum LayoutMetric {
 
     static let previewWellHeight: CGFloat = 152
     static let previewSidebarWidth: CGFloat = 128
+    static let videoCanvasMaxHeight: CGFloat = 312
     static let logViewerHeight: CGFloat = 160
     static let iconPreviewSize: CGFloat = 64
 }

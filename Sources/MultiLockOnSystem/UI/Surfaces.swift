@@ -45,6 +45,14 @@ enum Surface {
         highContrastDark: 0x0D0F12
     )
 
+    /// Neutral dark stage behind video frames so subtitle contrast stays true in both light and dark modes.
+    static let videoCanvas = Color(
+        light: 0x0C0F14,
+        dark: 0x090B0F,
+        highContrastLight: 0x000000,
+        highContrastDark: 0x000000
+    )
+
     // Semantic status ink colors (light, dark, high contrast light, high contrast dark).
     static let success = Color(
         light: 0x15803D,

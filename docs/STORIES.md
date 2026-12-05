@@ -149,7 +149,14 @@ Acceptance:
 - [unit] `FFmpegFrameCommand` constructs fast seek (`-ss` before `-i`), VideoToolbox hwaccel args (with software fallback), and exact frame-timestamp math from probed FPS.
 - [self] Rapid scrubbing cancels stale frame requests so memory stays flat and the latest timestamp renders without lag.
 - [snap] Frame canvas shows current frame, `HH:MM:SS.mmm` timecode, scrubber bar, and `-1f` / `+1f` step buttons cleanly aligned.
-Status: todo
+UX:
+- Name: Frame Scrubber (inline canvas and transport bar in `Capture & Queue`).
+- Flow: Selecting a job extracts and displays the frame at the current scrub timestamp via `ffmpeg`; dragging the slider coalesces and cancels stale requests; clicking `-1s`/`-1f`/`+1f`/`+1s` or pressing `←`/`→` (`⇧←`/`⇧→`) steps cleanly by exact probed frame duration or 1 second.
+- Where: Inline inside the `Capture & Queue` selected-job card above the Show Preset and Audio Track controls (no modal).
+- States: Empty/missing media file message; loading indicator without flashing out the previous frame during scrubbing; decoded frame with aspect-matched letterbox and decode badge (`VideoToolbox`, `Software`, or `Preview`); non-blocking decode error banner.
+- Words: `HH:MM:SS.mmm`, `Frame N`, `-1s`, `-1f`, `+1f`, `+1s`, tooltips "Back 1 second (⇧←)", "Previous frame (←)", "Next frame (→)", "Forward 1 second (⇧→)", "Drag to scrub through video frames".
+- Access: VoiceOver labels on scrubber (`Timeline Position` with formatted timecode value) and all step buttons; arrow-key stepping scoped off text fields; respects Reduce Motion.
+Status: done
 
 ### S-010 Draw interactive Bottom/Top Crop Zones and red Exclusion Masks
 As the user, I draw, drag, and resize up to 2 Include Zones (`Bottom` default, optional `Top` for `\an8`) and 0–N red hatched Exclusion Masks on the video frame canvas using the custom `VideoCropOverlay` DesignKit component.
