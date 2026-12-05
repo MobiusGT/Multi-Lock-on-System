@@ -155,14 +155,45 @@ enum SelfTest {
                 )
             }
 
-            // 10. S-006: EngineRegistry Keychain save + non-blocking Test Engine check
+            // 10. S-006 + S-016: EngineRegistry Keychain save + auto-sync modified worker .py before Test Engine
             check("Gemini API key initially missing in isolated test store", !model.engines.hasAPIKey(for: .gemini))
             let savedKey = model.engines.saveAPIKey("selftest-key-1234", for: .gemini)
             check("Saving API key stores through SecretStore (never UserDefaults)", savedKey && model.engines.hasAPIKey(for: .gemini))
-            await model.engines.testEngine(for: .stage1CueDetection, dependencies: model.dependencies, modelCache: model.modelCache)
+
+            // Simulate stale runtime worker .py + outdated manifest hash; Test Engine must auto-sync before checking!
+            let runtimeMainPy = model.workerSync.runtimeDirectory
+                .appending(path: "src/multi_lock_on_system_worker/main.py")
+            let runtimeManifestURL = model.workerSync.runtimeDirectory
+                .appending(path: "worker-manifest.json")
+            if let manifestData = try? Data(contentsOf: runtimeManifestURL),
+               var staleManifest = try? JSONDecoder().decode(WorkerManifest.self, from: manifestData)
+            {
+                staleManifest.pythonFiles["src/multi_lock_on_system_worker/main.py"] = "stale-hash-before-test-engine"
+                if let encodedStale = try? JSONEncoder().encode(staleManifest) {
+                    try? encodedStale.write(to: runtimeManifestURL, options: .atomic)
+                }
+                try? Data("# stale marker\n".utf8).write(to: runtimeMainPy, options: .atomic)
+            }
+
+            await model.engines.testEngine(
+                for: .stage1CueDetection,
+                dependencies: model.dependencies,
+                modelCache: model.modelCache,
+                workerSync: model.workerSync
+            )
+            let syncedMainContent = (try? String(contentsOf: runtimeMainPy, encoding: .utf8)) ?? ""
+            check(
+                "Test Engine auto-syncs modified bundled worker .py files before running",
+                !syncedMainContent.contains("# stale marker") && syncedMainContent.contains("run_stdio_loop")
+            )
             let stage1Status = model.engines.status(for: .stage1CueDetection, modelCache: model.modelCache)
             check("Test Engine updates Stage 1 inline status with latency", stage1Status.badgeTitle.hasPrefix("Ready — "))
-            await model.engines.testEngine(for: .stage2VisionOCR, dependencies: model.dependencies, modelCache: model.modelCache)
+            await model.engines.testEngine(
+                for: .stage2VisionOCR,
+                dependencies: model.dependencies,
+                modelCache: model.modelCache,
+                workerSync: model.workerSync
+            )
             let stage2Status = model.engines.status(for: .stage2VisionOCR, modelCache: model.modelCache)
             check("Test Engine verifies Stage 2 Gemini key readiness", stage2Status.badgeTitle.hasPrefix("Ready — "))
             model.engines.deleteAPIKey(for: .gemini)

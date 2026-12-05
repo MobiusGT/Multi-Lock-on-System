@@ -1,0 +1,649 @@
+import Foundation
+
+/// Commands supported by the `multi_lock_on_system_worker` NDJSON stdio protocol.
+public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
+    case testEngine = "test_engine"
+    case stage1 = "stage1"
+    case stage15STT = "stage15_stt"
+    case stage2OCR = "stage2_ocr"
+    case stage25Enrich = "stage25_enrich"
+    case stage35QA = "stage35_qa"
+}
+
+// MARK: - Shared Input Data Types
+
+public struct WorkerGlossaryTerm: Equatable, Codable, Sendable {
+    public var term: String
+    public var reading: String
+    public var category: String
+
+    public init(term: String, reading: String = "", category: String = "Name") {
+        self.term = term
+        self.reading = reading
+        self.category = category
+    }
+}
+
+public struct WorkerStyleSample: Equatable, Codable, Sendable {
+    public var label: String
+    public var zone: String
+    public var imagePath: String
+
+    public init(label: String, zone: String = "bottom", imagePath: String) {
+        self.label = label
+        self.zone = zone
+        self.imagePath = imagePath
+    }
+}
+
+public struct WorkerCueInput: Equatable, Codable, Sendable {
+    public var id: String
+    public var index: Int
+    public var startMs: Int
+    public var endMs: Int
+    public var zone: String
+    public var cropPath: String
+    public var stage1Text: String
+    public var wasAutoExpanded: Bool
+    public var clippedEdges: [String]
+    public var isMissingLineProbe: Bool
+
+    public init(
+        id: String,
+        index: Int,
+        startMs: Int,
+        endMs: Int,
+        zone: String = "bottom",
+        cropPath: String,
+        stage1Text: String = "",
+        wasAutoExpanded: Bool = false,
+        clippedEdges: [String] = [],
+        isMissingLineProbe: Bool = false
+    ) {
+        self.id = id
+        self.index = index
+        self.startMs = startMs
+        self.endMs = endMs
+        self.zone = zone
+        self.cropPath = cropPath
+        self.stage1Text = stage1Text
+        self.wasAutoExpanded = wasAutoExpanded
+        self.clippedEdges = clippedEdges
+        self.isMissingLineProbe = isMissingLineProbe
+    }
+}
+
+public struct WorkerSTTSegmentInput: Equatable, Codable, Sendable {
+    public var id: String
+    public var startMs: Int
+    public var endMs: Int
+    public var language: String
+    public var text: String
+    public var romanized: String?
+    public var englishTranslation: String?
+
+    public init(
+        id: String,
+        startMs: Int,
+        endMs: Int,
+        language: String,
+        text: String,
+        romanized: String? = nil,
+        englishTranslation: String? = nil
+    ) {
+        self.id = id
+        self.startMs = startMs
+        self.endMs = endMs
+        self.language = language
+        self.text = text
+        self.romanized = romanized
+        self.englishTranslation = englishTranslation
+    }
+}
+
+public struct WorkerQACueInput: Equatable, Codable, Sendable {
+    public var id: String
+    public var index: Int
+    public var startMs: Int
+    public var endMs: Int
+    public var ocrText: String
+    public var sttOriginal: String
+    public var sttRomanized: String
+    public var sttEnglish: String
+
+    public init(
+        id: String,
+        index: Int,
+        startMs: Int,
+        endMs: Int,
+        ocrText: String,
+        sttOriginal: String = "",
+        sttRomanized: String = "",
+        sttEnglish: String = ""
+    ) {
+        self.id = id
+        self.index = index
+        self.startMs = startMs
+        self.endMs = endMs
+        self.ocrText = ocrText
+        self.sttOriginal = sttOriginal
+        self.sttRomanized = sttRomanized
+        self.sttEnglish = sttEnglish
+    }
+}
+
+// MARK: - Per-Command Request Payloads (API keys are NEVER placed in JSON; passed via env vars only)
+
+public struct WorkerTestEnginePayload: Equatable, Codable, Sendable {
+    public var stage: String
+    public var engine: String
+    public var model: String
+    public var baseURL: String?
+    public var apiKeyPresent: Bool
+    public var localModelPath: String?
+    public var simulateDelaySeconds: Double?
+
+    public init(
+        stage: String,
+        engine: String,
+        model: String,
+        baseURL: String? = nil,
+        apiKeyPresent: Bool = false,
+        localModelPath: String? = nil,
+        simulateDelaySeconds: Double? = nil
+    ) {
+        self.stage = stage
+        self.engine = engine
+        self.model = model
+        self.baseURL = baseURL
+        self.apiKeyPresent = apiKeyPresent
+        self.localModelPath = localModelPath
+        self.simulateDelaySeconds = simulateDelaySeconds
+    }
+}
+
+public struct WorkerStage1Payload: Equatable, Codable, Sendable {
+    public var jobID: String
+    public var videoPath: String
+    public var engine: String
+    public var scanFPS: Double
+    public var similarityThreshold: Double
+    public var bottomZone: NormalizedRect
+    public var topZone: NormalizedRect?
+    public var exclusionMasks: [NormalizedRect]
+    public var outputDir: String
+
+    public init(
+        jobID: String,
+        videoPath: String,
+        engine: String,
+        scanFPS: Double = 4.0,
+        similarityThreshold: Double = 0.85,
+        bottomZone: NormalizedRect = .defaultBottomZone,
+        topZone: NormalizedRect? = nil,
+        exclusionMasks: [NormalizedRect] = [],
+        outputDir: String
+    ) {
+        self.jobID = jobID
+        self.videoPath = videoPath
+        self.engine = engine
+        self.scanFPS = scanFPS
+        self.similarityThreshold = similarityThreshold
+        self.bottomZone = bottomZone
+        self.topZone = topZone
+        self.exclusionMasks = exclusionMasks
+        self.outputDir = outputDir
+    }
+}
+
+public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
+    public var jobID: String
+    public var audioWavPath: String
+    public var sourceLanguage: String
+    public var engine: String
+    public var model: String
+    public var outputDir: String
+
+    public init(
+        jobID: String,
+        audioWavPath: String,
+        sourceLanguage: String,
+        engine: String,
+        model: String,
+        outputDir: String
+    ) {
+        self.jobID = jobID
+        self.audioWavPath = audioWavPath
+        self.sourceLanguage = sourceLanguage
+        self.engine = engine
+        self.model = model
+        self.outputDir = outputDir
+    }
+}
+
+public struct WorkerStage2OCRPayload: Equatable, Codable, Sendable {
+    public var jobID: String
+    public var engine: String
+    public var model: String
+    public var mediaResolution: String
+    public var thinkingLevel: String
+    public var batchSize: Int
+    public var temperature: Double
+    public var baseURL: String?
+    public var sourceLanguage: String
+    public var cues: [WorkerCueInput]
+    public var styleSamples: [WorkerStyleSample]
+    public var glossary: [WorkerGlossaryTerm]
+    public var sttSegments: [WorkerSTTSegmentInput]
+    public var outputDir: String
+    /// Optional local mock payload map used strictly in offline automated unit/self tests.
+    public var mockBatchResponses: [String]?
+
+    public init(
+        jobID: String,
+        engine: String,
+        model: String,
+        mediaResolution: String = "HIGH",
+        thinkingLevel: String = "low",
+        batchSize: Int = 18,
+        temperature: Double = 0.0,
+        baseURL: String? = nil,
+        sourceLanguage: String = "jpn",
+        cues: [WorkerCueInput],
+        styleSamples: [WorkerStyleSample] = [],
+        glossary: [WorkerGlossaryTerm] = [],
+        sttSegments: [WorkerSTTSegmentInput] = [],
+        outputDir: String,
+        mockBatchResponses: [String]? = nil
+    ) {
+        self.jobID = jobID
+        self.engine = engine
+        self.model = model
+        self.mediaResolution = mediaResolution
+        self.thinkingLevel = thinkingLevel
+        self.batchSize = batchSize
+        self.temperature = temperature
+        self.baseURL = baseURL
+        self.sourceLanguage = sourceLanguage
+        self.cues = cues
+        self.styleSamples = styleSamples
+        self.glossary = glossary
+        self.sttSegments = sttSegments
+        self.outputDir = outputDir
+        self.mockBatchResponses = mockBatchResponses
+    }
+}
+
+public struct WorkerStage25EnrichPayload: Equatable, Codable, Sendable {
+    public var jobID: String
+    public var sourceLanguage: String
+    public var romanizerEngine: String
+    public var translatorEngine: String
+    public var translatorModel: String
+    public var batchSize: Int
+    public var temperature: Double
+    public var glossary: [WorkerGlossaryTerm]
+    public var segments: [WorkerSTTSegmentInput]
+    public var outputDir: String
+
+    public init(
+        jobID: String,
+        sourceLanguage: String,
+        romanizerEngine: String,
+        translatorEngine: String,
+        translatorModel: String,
+        batchSize: Int = 25,
+        temperature: Double = 0.1,
+        glossary: [WorkerGlossaryTerm] = [],
+        segments: [WorkerSTTSegmentInput],
+        outputDir: String
+    ) {
+        self.jobID = jobID
+        self.sourceLanguage = sourceLanguage
+        self.romanizerEngine = romanizerEngine
+        self.translatorEngine = translatorEngine
+        self.translatorModel = translatorModel
+        self.batchSize = batchSize
+        self.temperature = temperature
+        self.glossary = glossary
+        self.segments = segments
+        self.outputDir = outputDir
+    }
+}
+
+public struct WorkerStage35QAPayload: Equatable, Codable, Sendable {
+    public var jobID: String
+    public var sourceLanguage: String
+    public var engine: String
+    public var model: String
+    public var thinkingLevel: String
+    public var temperature: Double
+    public var glossary: [WorkerGlossaryTerm]
+    public var cues: [WorkerQACueInput]
+    public var outputDir: String
+
+    public init(
+        jobID: String,
+        sourceLanguage: String,
+        engine: String,
+        model: String,
+        thinkingLevel: String = "medium",
+        temperature: Double = 0.1,
+        glossary: [WorkerGlossaryTerm] = [],
+        cues: [WorkerQACueInput],
+        outputDir: String
+    ) {
+        self.jobID = jobID
+        self.sourceLanguage = sourceLanguage
+        self.engine = engine
+        self.model = model
+        self.thinkingLevel = thinkingLevel
+        self.temperature = temperature
+        self.glossary = glossary
+        self.cues = cues
+        self.outputDir = outputDir
+    }
+}
+
+// MARK: - Request Envelope
+
+public struct WorkerRequest: Equatable, Codable, Sendable {
+    public static let currentProtocolVersion = 1
+
+    public var protocolVersion: Int
+    public var requestID: String
+    public var command: WorkerCommand
+    public var testEngine: WorkerTestEnginePayload?
+    public var stage1: WorkerStage1Payload?
+    public var stage15STT: WorkerStage15STTPayload?
+    public var stage2OCR: WorkerStage2OCRPayload?
+    public var stage25Enrich: WorkerStage25EnrichPayload?
+    public var stage35QA: WorkerStage35QAPayload?
+
+    public init(
+        protocolVersion: Int = WorkerRequest.currentProtocolVersion,
+        requestID: String = UUID().uuidString,
+        command: WorkerCommand,
+        testEngine: WorkerTestEnginePayload? = nil,
+        stage1: WorkerStage1Payload? = nil,
+        stage15STT: WorkerStage15STTPayload? = nil,
+        stage2OCR: WorkerStage2OCRPayload? = nil,
+        stage25Enrich: WorkerStage25EnrichPayload? = nil,
+        stage35QA: WorkerStage35QAPayload? = nil
+    ) {
+        self.protocolVersion = protocolVersion
+        self.requestID = requestID
+        self.command = command
+        self.testEngine = testEngine
+        self.stage1 = stage1
+        self.stage15STT = stage15STT
+        self.stage2OCR = stage2OCR
+        self.stage25Enrich = stage25Enrich
+        self.stage35QA = stage35QA
+    }
+
+    public static func testEngine(_ payload: WorkerTestEnginePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .testEngine, testEngine: payload)
+    }
+
+    public static func stage1(_ payload: WorkerStage1Payload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .stage1, stage1: payload)
+    }
+
+    public static func stage15STT(_ payload: WorkerStage15STTPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .stage15STT, stage15STT: payload)
+    }
+
+    public static func stage2OCR(_ payload: WorkerStage2OCRPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .stage2OCR, stage2OCR: payload)
+    }
+
+    public static func stage25Enrich(_ payload: WorkerStage25EnrichPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .stage25Enrich, stage25Enrich: payload)
+    }
+
+    public static func stage35QA(_ payload: WorkerStage35QAPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .stage35QA, stage35QA: payload)
+    }
+}
+
+// MARK: - Output Payloads & NDJSON Event Envelope
+
+public struct WorkerTestEngineResult: Equatable, Codable, Sendable {
+    public var ok: Bool
+    public var stage: String
+    public var engine: String
+    public var model: String
+    public var ready: Bool
+    public var latencyMs: Int
+    public var detail: String
+    public var workerVersion: String
+    public var availableExtras: [String]
+
+    public init(
+        ok: Bool,
+        stage: String,
+        engine: String,
+        model: String,
+        ready: Bool,
+        latencyMs: Int,
+        detail: String,
+        workerVersion: String,
+        availableExtras: [String]
+    ) {
+        self.ok = ok
+        self.stage = stage
+        self.engine = engine
+        self.model = model
+        self.ready = ready
+        self.latencyMs = latencyMs
+        self.detail = detail
+        self.workerVersion = workerVersion
+        self.availableExtras = availableExtras
+    }
+}
+
+/// Strict per-cue Vision OCR result returned by Stage 2 providers.
+public struct WorkerStage2CueOutput: Equatable, Codable, Sendable {
+    public var id: String
+    public var sheetLabel: String
+    public var text: String
+    public var italic: Bool
+    public var isDualSpeaker: Bool
+    public var secondaryText: String?
+    public var isSourceHardsubOrNoise: Bool
+    public var noiseReason: String?
+    public var isTextClipped: Bool
+    public var confidence: Double
+
+    public init(
+        id: String,
+        sheetLabel: String = "",
+        text: String,
+        italic: Bool = false,
+        isDualSpeaker: Bool = false,
+        secondaryText: String? = nil,
+        isSourceHardsubOrNoise: Bool = false,
+        noiseReason: String? = nil,
+        isTextClipped: Bool = false,
+        confidence: Double = 1.0
+    ) {
+        self.id = id
+        self.sheetLabel = sheetLabel
+        self.text = text
+        self.italic = italic
+        self.isDualSpeaker = isDualSpeaker
+        self.secondaryText = secondaryText
+        self.isSourceHardsubOrNoise = isSourceHardsubOrNoise
+        self.noiseReason = noiseReason
+        self.isTextClipped = isTextClipped
+        self.confidence = confidence
+    }
+}
+
+public struct WorkerStage2OCRResult: Equatable, Codable, Sendable {
+    public var cues: [WorkerStage2CueOutput]
+    public var sheetPaths: [String]
+    public var batchesProcessed: Int
+    public var retriesUsed: Int
+    public var provider: String
+    public var model: String
+    public var memoryReleased: Bool
+
+    public init(
+        cues: [WorkerStage2CueOutput],
+        sheetPaths: [String] = [],
+        batchesProcessed: Int = 0,
+        retriesUsed: Int = 0,
+        provider: String,
+        model: String,
+        memoryReleased: Bool = false
+    ) {
+        self.cues = cues
+        self.sheetPaths = sheetPaths
+        self.batchesProcessed = batchesProcessed
+        self.retriesUsed = retriesUsed
+        self.provider = provider
+        self.model = model
+        self.memoryReleased = memoryReleased
+    }
+}
+
+public struct WorkerGenericStageResult: Equatable, Codable, Sendable {
+    public var command: String
+    public var status: String
+    public var itemCount: Int
+    public var outputPath: String?
+    public var detail: String
+    public var memoryReleased: Bool
+
+    public init(
+        command: String,
+        status: String,
+        itemCount: Int = 0,
+        outputPath: String? = nil,
+        detail: String,
+        memoryReleased: Bool = false
+    ) {
+        self.command = command
+        self.status = status
+        self.itemCount = itemCount
+        self.outputPath = outputPath
+        self.detail = detail
+        self.memoryReleased = memoryReleased
+    }
+}
+
+/// One NDJSON event emitted by the Python worker over `stdout`.
+public struct WorkerEvent: Equatable, Codable, Sendable {
+    public enum Kind: String, CaseIterable, Codable, Sendable {
+        case progress
+        case log
+        case memory
+        case result
+        case error
+    }
+
+    public var protocolVersion: Int
+    public var requestID: String
+    public var command: WorkerCommand
+    public var kind: Kind
+    public var fraction: Double?
+    public var current: Int?
+    public var total: Int?
+    public var message: String?
+    public var errorCode: String?
+    public var memoryAction: String?
+    public var testEngineResult: WorkerTestEngineResult?
+    public var stage2Result: WorkerStage2OCRResult?
+    public var genericResult: WorkerGenericStageResult?
+
+    public init(
+        protocolVersion: Int = WorkerRequest.currentProtocolVersion,
+        requestID: String,
+        command: WorkerCommand,
+        kind: Kind,
+        fraction: Double? = nil,
+        current: Int? = nil,
+        total: Int? = nil,
+        message: String? = nil,
+        errorCode: String? = nil,
+        memoryAction: String? = nil,
+        testEngineResult: WorkerTestEngineResult? = nil,
+        stage2Result: WorkerStage2OCRResult? = nil,
+        genericResult: WorkerGenericStageResult? = nil
+    ) {
+        self.protocolVersion = protocolVersion
+        self.requestID = requestID
+        self.command = command
+        self.kind = kind
+        self.fraction = fraction
+        self.current = current
+        self.total = total
+        self.message = message
+        self.errorCode = errorCode
+        self.memoryAction = memoryAction
+        self.testEngineResult = testEngineResult
+        self.stage2Result = stage2Result
+        self.genericResult = genericResult
+    }
+}
+
+// MARK: - Codec & Invocation Helpers
+
+public enum WorkerProtocolError: Error, LocalizedError, Sendable {
+    case invalidNDJSONLine(String)
+    case missingTerminalEvent
+    case workerFailed(code: String, message: String)
+    case processLaunchFailed(String)
+    case processExitedNonZero(Int32, String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidNDJSONLine(let line):
+            "Invalid NDJSON line from Python worker: \(line)"
+        case .missingTerminalEvent:
+            "Python worker exited before returning a result event."
+        case .workerFailed(let code, let message):
+            "Python worker error (\(code)): \(message)"
+        case .processLaunchFailed(let detail):
+            "Could not launch Python worker: \(detail)"
+        case .processExitedNonZero(let code, let stderr):
+            stderr.isEmpty
+                ? "Python worker exited with status \(code)."
+                : "Python worker exited with status \(code): \(stderr)"
+        }
+    }
+}
+
+public enum WorkerProtocol: Sendable {
+    public static func encodeNDJSONLine(_ request: WorkerRequest) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var data = try encoder.encode(request)
+        data.append(0x0A) // '\n'
+        return data
+    }
+
+    public static func decodeEventLine(_ line: String) throws -> WorkerEvent {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = trimmed.data(using: .utf8), !data.isEmpty else {
+            throw WorkerProtocolError.invalidNDJSONLine(line)
+        }
+        return try JSONDecoder().decode(WorkerEvent.self, from: data)
+    }
+
+    /// Builds `uv run` arguments to invoke the worker in NDJSON `--stdio` mode without triggering
+    /// unwanted network re-syncs when `.venv` is already prepared.
+    public static func uvRunArguments(
+        workerDirectory: URL,
+        extraArguments: [String] = ["--stdio"]
+    ) -> [String] {
+        [
+            "run",
+            "--no-sync",
+            "--directory", workerDirectory.path,
+            "python", "-m", "multi_lock_on_system_worker.main",
+        ] + extraArguments
+    }
+}

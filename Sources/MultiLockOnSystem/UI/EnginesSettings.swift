@@ -755,7 +755,8 @@ private struct StageCardHeader: View {
                             await model.engines.testEngine(
                                 for: stage,
                                 dependencies: model.dependencies,
-                                modelCache: model.modelCache
+                                modelCache: model.modelCache,
+                                workerSync: model.workerSync
                             )
                         }
                     }

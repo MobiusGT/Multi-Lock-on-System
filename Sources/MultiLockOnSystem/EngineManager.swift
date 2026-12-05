@@ -337,18 +337,25 @@ final class EngineManager {
     }
 
     /// Runs a fast non-blocking readiness/connectivity check off the main actor.
+    /// Automatically syncs any modified bundled Python worker `.py` files first.
     func testEngine(
         for stage: PipelineStage,
         dependencies: DependencyManager,
-        modelCache: ModelCacheManager
+        modelCache: ModelCacheManager,
+        workerSync: WorkerSyncService? = nil
     ) async {
         guard !testingStages.contains(stage) else { return }
         testingStages.insert(stage)
         testMessages[stage] = nil
 
+        // S-016: Always sync modified bundled worker .py files before running Test Engine.
+        workerSync?.syncSourcesOnLaunch()
+
         let config = configuration
         let hasKey: [APIKeyAccount: Bool] = keyPresence
+        let uvPath = dependencies.probes[.uv]?.executablePath
         let uvReady = dependencies.probes[.uv]?.isInstalled == true
+        let workerLaunch = workerSync?.makeLaunchConfiguration(uvPath: uvPath)
         let downloadedModels = Set(
             modelCache.statuses
                 .filter { $0.presence == .verified }
@@ -361,6 +368,26 @@ final class EngineManager {
             || (stage == .stage35TranslationQA && config.stage35Engine == .geminiAPI)
         if isGeminiStage && hasKey[.gemini] == true && !Store.isOverridden {
             await refreshGeminiModels()
+        }
+
+        // For Python-backed stages with a synced venv, verify live over the NDJSON stdio worker bridge.
+        if let workerLaunch, stage != .stage1CueDetection || config.stage1Engine == .paddleOCR {
+            let payload = Self.makeTestEnginePayload(stage: stage, config: config, hasKey: hasKey)
+            let req = WorkerRequest.testEngine(payload)
+            if let response = try? await WorkerProcessClient.execute(request: req, launch: workerLaunch),
+               let workerResult = response.terminalEvent.testEngineResult
+            {
+                testingStages.remove(stage)
+                if workerResult.ready {
+                    testOutcomes[stage] = .ready("\(workerResult.latencyMs) ms")
+                } else if payload.apiKeyPresent == false && Self.stageRequiresAPIKey(stage: stage, config: config) {
+                    testOutcomes[stage] = .apiKeyMissing
+                } else {
+                    testOutcomes[stage] = .failed(workerResult.detail)
+                }
+                testMessages[stage] = workerResult.detail
+                return
+            }
         }
 
         let result = await Task.detached(priority: .userInitiated) {
@@ -376,6 +403,64 @@ final class EngineManager {
         testingStages.remove(stage)
         testOutcomes[stage] = result.status
         testMessages[stage] = result.message
+    }
+
+    private nonisolated static func stageRequiresAPIKey(stage: PipelineStage, config: EngineConfiguration) -> Bool {
+        switch stage {
+        case .stage1CueDetection: false
+        case .stage15AudioSTT: config.stage15Engine.requiresAPIKey
+        case .stage2VisionOCR: config.stage2Engine.apiKeyAccount != nil
+        case .stage25Enrichment: config.translatorEngine.apiKeyAccount != nil
+        case .stage35TranslationQA: config.stage35Engine.apiKeyAccount != nil
+        }
+    }
+
+    private nonisolated static func makeTestEnginePayload(
+        stage: PipelineStage,
+        config: EngineConfiguration,
+        hasKey: [APIKeyAccount: Bool]
+    ) -> WorkerTestEnginePayload {
+        switch stage {
+        case .stage1CueDetection:
+            return WorkerTestEnginePayload(
+                stage: stage.rawValue,
+                engine: config.stage1Engine.rawValue,
+                model: "",
+                apiKeyPresent: true
+            )
+        case .stage15AudioSTT:
+            return WorkerTestEnginePayload(
+                stage: stage.rawValue,
+                engine: config.stage15Engine.rawValue,
+                model: config.stage15Model,
+                apiKeyPresent: config.stage15Engine.requiresAPIKey ? (hasKey[.cloudSTT] == true) : true
+            )
+        case .stage2VisionOCR:
+            let account = config.stage2Engine.apiKeyAccount
+            return WorkerTestEnginePayload(
+                stage: stage.rawValue,
+                engine: config.stage2Engine.rawValue,
+                model: config.stage2Model,
+                baseURL: config.stage2CustomBaseURL.isEmpty ? nil : config.stage2CustomBaseURL,
+                apiKeyPresent: account.map { hasKey[$0] == true } ?? true
+            )
+        case .stage25Enrichment:
+            let account = config.translatorEngine.apiKeyAccount
+            return WorkerTestEnginePayload(
+                stage: stage.rawValue,
+                engine: config.translatorEngine.rawValue,
+                model: config.translatorModel,
+                apiKeyPresent: account.map { hasKey[$0] == true } ?? true
+            )
+        case .stage35TranslationQA:
+            let account = config.stage35Engine.apiKeyAccount
+            return WorkerTestEnginePayload(
+                stage: stage.rawValue,
+                engine: config.stage35Engine.rawValue,
+                model: config.stage35Model,
+                apiKeyPresent: account.map { hasKey[$0] == true } ?? true
+            )
+        }
     }
 
     private nonisolated static func runStageCheck(

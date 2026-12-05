@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import signal
 import sys
+import threading
+import time
+from typing import Any, TextIO
+
 from multi_lock_on_system_worker import __version__
+from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, parse_request_line
+
+_CANCEL_EVENT = threading.Event()
 
 
 def health_payload() -> dict[str, object]:
@@ -15,11 +24,399 @@ def health_payload() -> dict[str, object]:
     }
 
 
+def detect_available_extras() -> list[str]:
+    """Inspects installed optional worker extras without importing heavy ML runtimes."""
+    checks = {
+        "audio": "mlx_whisper",
+        "mlx-vlm": "mlx_vlm",
+        "paddle": "rapidocr_onnxruntime",
+        "romanize": "cutlet",
+        "google-genai": "google.genai",
+        "openai": "openai",
+        "pillow": "PIL",
+    }
+    available: list[str] = []
+    for label, module_name in sorted(checks.items()):
+        try:
+            if importlib.util.find_spec(module_name) is not None:
+                available.append(label)
+        except (ImportError, ValueError):
+            continue
+    return available
+
+
+def _sleep_cancelable(seconds: float) -> bool:
+    """Sleeps up to `seconds` in small increments, returning True if cancelled."""
+    deadline = time.monotonic() + max(0.0, seconds)
+    while time.monotonic() < deadline:
+        if _CANCEL_EVENT.is_set():
+            return True
+        remaining = deadline - time.monotonic()
+        time.sleep(min(0.05, max(0.0, remaining)))
+    return _CANCEL_EVENT.is_set()
+
+
+def handle_request(
+    request: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    """Dispatches one validated NDJSON WorkerRequest and returns the terminal event payload."""
+    request_id: str = request["requestID"]
+    command: str = request["command"]
+
+    if command == "test_engine":
+        return _handle_test_engine(request_id, request.get("testEngine") or {}, out_stream=out_stream)
+    if command == "stage1":
+        return _handle_stage1(request_id, request.get("stage1") or {}, out_stream=out_stream)
+    if command == "stage15_stt":
+        return _handle_stage15_stt(request_id, request.get("stage15STT") or {}, out_stream=out_stream)
+    if command == "stage2_ocr":
+        return _handle_stage2_ocr(request_id, request.get("stage2OCR") or {}, out_stream=out_stream)
+    if command == "stage25_enrich":
+        return _handle_stage25_enrich(request_id, request.get("stage25Enrich") or {}, out_stream=out_stream)
+    if command == "stage35_qa":
+        return _handle_stage35_qa(request_id, request.get("stage35QA") or {}, out_stream=out_stream)
+
+    return emit_event(
+        request_id=request_id,
+        command=command,
+        kind="error",
+        error_code="unknown_command",
+        message=f"Unsupported worker command: {command}",
+        stream=out_stream,
+    )
+
+
+def _handle_test_engine(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    start = time.monotonic()
+    stage = str(payload.get("stage", "stage2VisionOCR"))
+    engine = str(payload.get("engine", "geminiAPI"))
+    model = str(payload.get("model", ""))
+    api_key_present = bool(payload.get("apiKeyPresent", False))
+    simulate_delay = payload.get("simulateDelaySeconds")
+
+    emit_event(
+        request_id=request_id,
+        command="test_engine",
+        kind="progress",
+        fraction=0.25,
+        current=1,
+        total=2,
+        message=f"Checking {engine} in Python worker…",
+        stream=out_stream,
+    )
+
+    if isinstance(simulate_delay, (int, float)) and simulate_delay > 0:
+        if _sleep_cancelable(float(simulate_delay)):
+            return emit_event(
+                request_id=request_id,
+                command="test_engine",
+                kind="error",
+                error_code="cancelled",
+                message="Worker test_engine cancelled.",
+                stream=out_stream,
+            )
+
+    extras = detect_available_extras()
+    ready = True
+    detail = f"Python worker {__version__} ready for {engine} ({model or 'default'})."
+
+    if engine in {"geminiAPI", "openAICustomVision", "cloudSTT", "cloudLLM", "deepl", "openAICustom"} and not api_key_present:
+        ready = False
+        detail = f"API key required for {engine}."
+    elif engine == "mlxWhisper" and "audio" not in extras:
+        ready = False
+        detail = "Install the Audio STT (mlx-whisper) extra in Settings > Dependencies."
+    elif engine == "mlxVLM" and "mlx-vlm" not in extras:
+        ready = False
+        detail = "Install the Local Vision LLM (mlx-vlm) extra in Settings > Dependencies."
+    elif engine == "paddleOCR" and "paddle" not in extras:
+        ready = False
+        detail = "Install the Local PaddleOCR (RapidOCR) extra in Settings > Dependencies."
+
+    latency_ms = max(1, int((time.monotonic() - start) * 1000))
+    emit_event(
+        request_id=request_id,
+        command="test_engine",
+        kind="progress",
+        fraction=1.0,
+        current=2,
+        total=2,
+        message="Engine check complete.",
+        stream=out_stream,
+    )
+    return emit_event(
+        request_id=request_id,
+        command="test_engine",
+        kind="result",
+        message=detail,
+        test_engine_result={
+            "ok": True,
+            "stage": stage,
+            "engine": engine,
+            "model": model,
+            "ready": ready,
+            "latencyMs": latency_ms,
+            "detail": detail,
+            "workerVersion": __version__,
+            "availableExtras": extras,
+        },
+        stream=out_stream,
+    )
+
+
+def _handle_stage1(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    engine = str(payload.get("engine", "paddleOCR"))
+    emit_event(
+        request_id=request_id,
+        command="stage1",
+        kind="progress",
+        fraction=0.5,
+        current=1,
+        total=2,
+        message=f"Preparing Stage 1 ({engine})…",
+        stream=out_stream,
+    )
+    return emit_event(
+        request_id=request_id,
+        command="stage1",
+        kind="result",
+        message=f"Stage 1 schema validated for {engine}.",
+        generic_result={
+            "command": "stage1",
+            "status": "ok",
+            "itemCount": 0,
+            "outputPath": str(payload.get("outputDir", "")),
+            "detail": f"Stage 1 worker handler ready ({engine}).",
+            "memoryReleased": False,
+        },
+        stream=out_stream,
+    )
+
+
+def _handle_stage15_stt(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    engine = str(payload.get("engine", "mlxWhisper"))
+    emit_event(
+        request_id=request_id,
+        command="stage15_stt",
+        kind="progress",
+        fraction=0.5,
+        current=1,
+        total=2,
+        message=f"Preparing Stage 1.5 STT ({engine})…",
+        stream=out_stream,
+    )
+    return emit_event(
+        request_id=request_id,
+        command="stage15_stt",
+        kind="result",
+        message=f"Stage 1.5 STT schema validated for {engine}.",
+        generic_result={
+            "command": "stage15_stt",
+            "status": "ok",
+            "itemCount": 0,
+            "outputPath": str(payload.get("outputDir", "")),
+            "detail": f"Stage 1.5 STT handler ready ({engine}).",
+            "memoryReleased": True,
+        },
+        stream=out_stream,
+    )
+
+
+def _handle_stage2_ocr(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    engine = str(payload.get("engine", "geminiAPI"))
+    model = str(payload.get("model", ""))
+    cues = payload.get("cues") or []
+    emit_event(
+        request_id=request_id,
+        command="stage2_ocr",
+        kind="progress",
+        fraction=0.5,
+        current=0,
+        total=len(cues),
+        message=f"Preparing Stage 2 Vision OCR ({engine}) for {len(cues)} cues…",
+        stream=out_stream,
+    )
+    outputs = [
+        {
+            "id": str(cue.get("id", "")),
+            "sheetLabel": f"#{idx + 1:03d}",
+            "text": str(cue.get("stage1Text", "")),
+            "italic": False,
+            "isDualSpeaker": False,
+            "secondaryText": None,
+            "isSourceHardsubOrNoise": False,
+            "noiseReason": None,
+            "isTextClipped": False,
+            "confidence": 1.0,
+        }
+        for idx, cue in enumerate(cues)
+    ]
+    return emit_event(
+        request_id=request_id,
+        command="stage2_ocr",
+        kind="result",
+        message=f"Stage 2 schema validated ({len(outputs)} cues).",
+        stage2_result={
+            "cues": outputs,
+            "sheetPaths": [],
+            "batchesProcessed": 1 if outputs else 0,
+            "retriesUsed": 0,
+            "provider": engine,
+            "model": model,
+            "memoryReleased": True,
+        },
+        stream=out_stream,
+    )
+
+
+def _handle_stage25_enrich(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    segments = payload.get("segments") or []
+    emit_event(
+        request_id=request_id,
+        command="stage25_enrich",
+        kind="progress",
+        fraction=0.5,
+        current=0,
+        total=len(segments),
+        message=f"Preparing Stage 2.5 Enrichment for {len(segments)} segments…",
+        stream=out_stream,
+    )
+    return emit_event(
+        request_id=request_id,
+        command="stage25_enrich",
+        kind="result",
+        message=f"Stage 2.5 schema validated ({len(segments)} segments).",
+        generic_result={
+            "command": "stage25_enrich",
+            "status": "ok",
+            "itemCount": len(segments),
+            "outputPath": str(payload.get("outputDir", "")),
+            "detail": "Stage 2.5 enrichment handler ready.",
+            "memoryReleased": True,
+        },
+        stream=out_stream,
+    )
+
+
+def _handle_stage35_qa(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    cues = payload.get("cues") or []
+    emit_event(
+        request_id=request_id,
+        command="stage35_qa",
+        kind="progress",
+        fraction=0.5,
+        current=0,
+        total=len(cues),
+        message=f"Preparing Stage 3.5 Translation QA for {len(cues)} cues…",
+        stream=out_stream,
+    )
+    return emit_event(
+        request_id=request_id,
+        command="stage35_qa",
+        kind="result",
+        message=f"Stage 3.5 QA schema validated ({len(cues)} cues).",
+        generic_result={
+            "command": "stage35_qa",
+            "status": "ok",
+            "itemCount": len(cues),
+            "outputPath": str(payload.get("outputDir", "")),
+            "detail": "Stage 3.5 Translation QA handler ready.",
+            "memoryReleased": False,
+        },
+        stream=out_stream,
+    )
+
+
+def run_stdio_loop(
+    in_stream: TextIO | None = None,
+    out_stream: TextIO | None = None,
+) -> int:
+    """Reads NDJSON requests line by line from stdin and writes NDJSON events to stdout."""
+    reader = sys.stdin if in_stream is None else in_stream
+    writer = sys.stdout if out_stream is None else out_stream
+
+    for raw_line in reader:
+        if _CANCEL_EVENT.is_set():
+            return 143
+        if not raw_line.strip():
+            continue
+        try:
+            request = parse_request_line(raw_line)
+        except ProtocolError as exc:
+            emit_event(
+                request_id="unknown",
+                command="test_engine",
+                kind="error",
+                error_code=exc.code,
+                message=exc.message,
+                stream=writer,
+            )
+            continue
+
+        try:
+            handle_request(request, out_stream=writer)
+        except Exception as exc:  # pragma: no cover - safety net for unexpected worker crashes
+            emit_event(
+                request_id=str(request.get("requestID", "unknown")),
+                command=str(request.get("command", "test_engine")),
+                kind="error",
+                error_code="internal_error",
+                message=str(exc),
+                stream=writer,
+            )
+    return 0
+
+
+def _install_signal_handlers() -> None:
+    def _on_signal(signum: int, _frame: object) -> None:
+        _CANCEL_EVENT.set()
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+
+
 def cli(argv: list[str] | None = None) -> int:
+    _CANCEL_EVENT.clear()
     args = sys.argv[1:] if argv is None else argv
     if "--health" in args:
         print(json.dumps(health_payload()))
         return 0
+    if "--stdio" in args:
+        _install_signal_handlers()
+        return run_stdio_loop()
     print(json.dumps({"ok": True, "ready": True, "version": __version__}))
     return 0
 

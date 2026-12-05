@@ -276,7 +276,14 @@ Acceptance:
 - [unit] Swift `WorkerProtocol` and Python `multi_lock_on_system_worker.main` pass round-trip schema tests for `test_engine`, `stage1`, `stage15_stt`, `stage2_ocr`, `stage25_enrich`, and `stage35_qa` commands and progress events.
 - [unit] Canceling a job cleanly terminates the worker subprocess with zero orphaned Python processes.
 - [self] App launch syncs modified worker `.py` files automatically before running `Test Engine`.
-Status: todo
+UX:
+- Name: Python Worker NDJSON Bridge & Auto-Sync (invisible background bridge surfacing inline status in `Test Engine` and `Capture & Queue` progress strip).
+- Flow: Before running `Test Engine` or any Python-backed pipeline stage, the app automatically syncs updated bundled `.py` files into the runtime worker directory without re-running `uv sync`, then communicates with `multi_lock_on_system_worker` over newline-delimited JSON (`stdin`/`stdout`), streaming determinate progress updates to the inline progress strip and terminating the full process tree immediately on `Stop` (`⌘.`).
+- Where: Inline stage readiness badge & status note inside `Settings > Engines & Pipeline`, and inline progress strip inside `Capture & Queue` (no extra dialogs or modals).
+- States: Idle, Syncing sources, Streaming progress, Ready with latency & worker version, Cancelled cleanly, Error with human-readable cause.
+- Words: "Test Engine", "Python worker ready", "Stopped".
+- Access: Status badges pair SF Symbols with text; `Stop` (`⌘.`) cancels in-flight Python worker jobs cleanly.
+Status: done
 
 ### S-017 Build numbered contact sheets with Target Style Samples for Stage 2
 As the user, Stage 2 stitches consecutive cleaned cue crops into numbered vertical contact sheets (15–20 cues per sheet, dark separator bars, bold `#001` headers) and attaches the preset's Target Style Samples for multi-line visual context.

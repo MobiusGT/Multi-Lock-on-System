@@ -68,6 +68,32 @@ final class WorkerSyncService {
         Bundle.main.resourceURL?.appending(path: "worker", directoryHint: .isDirectory)
     }
 
+    var hasVirtualEnvironment: Bool {
+        FileManager.default.fileExists(
+            atPath: runtimeDirectory.appending(path: ".venv/bin/python", directoryHint: .notDirectory).path
+        )
+    }
+
+    /// Builds a `WorkerLaunchConfiguration` preferring `uv run --no-sync` (per S-016) when `uv`
+    /// and `.venv` are installed, or falling back to `.venv/bin/python` directly.
+    func makeLaunchConfiguration(
+        uvPath: String?,
+        environmentOverrides: [String: String] = [:]
+    ) -> WorkerLaunchConfiguration? {
+        guard hasVirtualEnvironment else { return nil }
+        if let uvPath, FileManager.default.isExecutableFile(atPath: uvPath) {
+            return .uvRun(
+                uvPath: uvPath,
+                workerDirectory: runtimeDirectory,
+                environmentOverrides: environmentOverrides
+            )
+        }
+        return .venvPython(
+            workerDirectory: runtimeDirectory,
+            environmentOverrides: environmentOverrides
+        )
+    }
+
     var activeExtrasSummary: String {
         if installedExtras.isEmpty {
             return "Base worker only"

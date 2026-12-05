@@ -1,0 +1,112 @@
+"""Structured NDJSON stdio protocol matching Swift's MultiLockOnSystemKit.WorkerProtocol."""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any, TextIO
+
+PROTOCOL_VERSION = 1
+
+VALID_COMMANDS = frozenset(
+    {
+        "test_engine",
+        "stage1",
+        "stage15_stt",
+        "stage2_ocr",
+        "stage25_enrich",
+        "stage35_qa",
+    }
+)
+
+
+class ProtocolError(ValueError):
+    """Raised when an incoming NDJSON request violates the WorkerProtocol schema."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def parse_request_line(raw_line: str) -> dict[str, Any]:
+    """Parses and validates a single NDJSON request line from Swift."""
+    stripped = raw_line.strip()
+    if not stripped:
+        raise ProtocolError("empty_request", "Received empty NDJSON request line.")
+
+    try:
+        obj = json.loads(stripped)
+    except json.JSONDecodeError as exc:
+        raise ProtocolError("invalid_json", f"Malformed NDJSON request: {exc}") from exc
+
+    if not isinstance(obj, dict):
+        raise ProtocolError("invalid_envelope", "Worker request must be a JSON object.")
+
+    version = obj.get("protocolVersion")
+    if version != PROTOCOL_VERSION:
+        raise ProtocolError(
+            "unsupported_protocol_version",
+            f"Unsupported protocolVersion {version!r}; expected {PROTOCOL_VERSION}.",
+        )
+
+    request_id = obj.get("requestID")
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise ProtocolError("missing_request_id", "Worker request missing non-empty requestID.")
+
+    command = obj.get("command")
+    if not isinstance(command, str) or command not in VALID_COMMANDS:
+        raise ProtocolError(
+            "unknown_command",
+            f"Unsupported command {command!r}. Valid commands: {sorted(VALID_COMMANDS)}",
+        )
+
+    return obj
+
+
+def emit_event(
+    *,
+    request_id: str,
+    command: str,
+    kind: str,
+    stream: TextIO | None = None,
+    fraction: float | None = None,
+    current: int | None = None,
+    total: int | None = None,
+    message: str | None = None,
+    error_code: str | None = None,
+    memory_action: str | None = None,
+    test_engine_result: dict[str, Any] | None = None,
+    stage2_result: dict[str, Any] | None = None,
+    generic_result: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
+    payload: dict[str, Any] = {
+        "protocolVersion": PROTOCOL_VERSION,
+        "requestID": request_id,
+        "command": command,
+        "kind": kind,
+    }
+    if fraction is not None:
+        payload["fraction"] = max(0.0, min(1.0, float(fraction)))
+    if current is not None:
+        payload["current"] = int(current)
+    if total is not None:
+        payload["total"] = int(total)
+    if message is not None:
+        payload["message"] = str(message)
+    if error_code is not None:
+        payload["errorCode"] = str(error_code)
+    if memory_action is not None:
+        payload["memoryAction"] = str(memory_action)
+    if test_engine_result is not None:
+        payload["testEngineResult"] = test_engine_result
+    if stage2_result is not None:
+        payload["stage2Result"] = stage2_result
+    if generic_result is not None:
+        payload["genericResult"] = generic_result
+
+    out = sys.stdout if stream is None else stream
+    out.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+    out.flush()
+    return payload
