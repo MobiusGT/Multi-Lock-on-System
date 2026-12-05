@@ -827,6 +827,107 @@ enum SelfTest {
                                             && FileManager.default.fileExists(atPath: recropURL.path),
                                         "recropExists=\(FileManager.default.fileExists(atPath: recropURL.path))"
                                     )
+
+                                    // S-019: Live Stage 1.5 Audio STT round-trip + stage15/stt.json cache
+                                    let sttMock = #"{"segments":[{"start_ms":500,"end_ms":2000,"text":"全リレー稼働。"},{"start_ms":2600,"end_ms":4300,"text":"軌道司令部より通信。"}]}"#
+                                    model.startStage15Extraction(
+                                        for: job.uid,
+                                        forceRerun: true,
+                                        launchOverride: s2Launch,
+                                        mockChunkResponses: [sttMock]
+                                    )
+                                    await model.waitForExtraction()
+                                    let s15States = model.stageCacheStates(for: job)
+                                    let s15Cached = model.stageCache.loadStage15STT(jobUID: job.uid) ?? []
+                                    let wavURL = model.stageCache.stage15AudioURL(for: job.uid)
+                                    check(
+                                        "Stage 1.5 extracts 16 kHz WAV, persists canonical segments, and marks Stage 1.5 Cached",
+                                        s15States[.stage15AudioSTT] == .cached
+                                            && s15Cached.count == 2
+                                            && AudioTrackExtractor.isValidWaveFile(at: wavURL),
+                                        "state=\(String(describing: s15States[.stage15AudioSTT])), count=\(s15Cached.count), err=\(model.extractionErrorMessage ?? "none")"
+                                    )
+
+                                    // S-021: Live Stage 2.5 Enrichment (real offline cutlet Romaji + JP->EN + timestamp alignment)
+                                    if s15Cached.count == 2 {
+                                        let enrichMockItems: [[String: Any]] = [
+                                            ["id": s15Cached[0].id.uuidString, "romanized": "", "english_translation": "All targeting relays online."],
+                                            ["id": s15Cached[1].id.uuidString, "romanized": "", "english_translation": "Transmission from Orbital Command."],
+                                        ]
+                                        if let enrichData = try? JSONSerialization.data(withJSONObject: ["segments": enrichMockItems]),
+                                           let enrichJSON = String(data: enrichData, encoding: .utf8)
+                                        {
+                                            model.startStage25Extraction(
+                                                for: job.uid,
+                                                forceRerun: true,
+                                                launchOverride: s2Launch,
+                                                mockBatchResponses: [enrichJSON]
+                                            )
+                                            await model.waitForExtraction()
+                                            let s25States = model.stageCacheStates(for: job)
+                                            let s25Cached = model.stageCache.loadStage25Enrichment(jobUID: job.uid) ?? []
+                                            let alignedCues = model.fetchCues().filter { $0.jobUID == job.uid }.sorted { $0.index < $1.index }
+                                            let firstAligned = alignedCues.first
+                                            check(
+                                                "Stage 2.5 generates offline Romaji, caches stage25/enrich.json, and aligns STT onto SubtitleCue",
+                                                s25States[.stage25Enrichment] == .cached
+                                                    && s25Cached.count == 2
+                                                    && !(firstAligned?.sttOriginal.isEmpty ?? true)
+                                                    && !(firstAligned?.sttRomanized.isEmpty ?? true)
+                                                    && firstAligned?.sttEnglish == "All targeting relays online.",
+                                                "romaji=\(firstAligned?.sttRomanized ?? ""), en=\(firstAligned?.sttEnglish ?? "")"
+                                            )
+
+                                            // S-022: Live Stage 3.5 Translation QA (strictly advisory; never mutates editedText) + Release Notes
+                                            if let targetCue = firstAligned {
+                                                let preQAEdited = targetCue.editedText
+                                                let qaPayload: [String: Any] = [
+                                                    "suggestions": [
+                                                        [
+                                                            "cue_id": targetCue.uid.uuidString,
+                                                            "original_english": preQAEdited,
+                                                            "aligned_source_stt": targetCue.sttOriginal,
+                                                            "suggested_revision": "All targeting relays are online.",
+                                                            "rationale": "Natural phrasing check against Japanese audio.",
+                                                        ],
+                                                    ],
+                                                ]
+                                                if let qaData = try? JSONSerialization.data(withJSONObject: qaPayload),
+                                                   let qaJSON = String(data: qaData, encoding: .utf8)
+                                                {
+                                                    model.startStage35Extraction(
+                                                        for: job.uid,
+                                                        forceRerun: true,
+                                                        launchOverride: s2Launch,
+                                                        mockBatchResponses: [qaJSON]
+                                                    )
+                                                    await model.waitForExtraction()
+                                                    let s35States = model.stageCacheStates(for: job)
+                                                    check(
+                                                        "Stage 3.5 QA writes advisory AI suggestion without mutating SubtitleCue.editedText",
+                                                        s35States[.stage35TranslationQA] == .cached
+                                                            && targetCue.editedText == preQAEdited
+                                                            && targetCue.qaSuggestionIsAI
+                                                            && targetCue.qaSuggestion == "All targeting relays are online."
+                                                            && targetCue.flagReasons.contains("Translation QA"),
+                                                        "edited=\(targetCue.editedText), suggestion=\(targetCue.qaSuggestion)"
+                                                    )
+
+                                                    let logged = model.acceptQASuggestion(for: targetCue.uid, in: job.uid)
+                                                    let releaseMD = model.renderReleaseNotesMarkdown(for: job.uid)
+                                                    check(
+                                                        "Accepting QA revision updates editedText, logs revision, and renders _release_notes.md table",
+                                                        logged != nil
+                                                            && targetCue.editedText == "All targeting relays are online."
+                                                            && job.translationRevisions.count == 1
+                                                            && releaseMD.contains("| Timestamp | Original | Revised | Source Audio Context | Rationale |")
+                                                            && releaseMD.contains("All targeting relays are online."),
+                                                        "revs=\(job.translationRevisions.count)"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -983,8 +1084,13 @@ enum SelfTest {
             gen.arguments = [
                 "-nostdin", "-y", "-v", "error",
                 "-f", "concat", "-safe", "0", "-i", listURL.path,
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=5.3",
+                "-map", "0:v:0", "-map", "1:a:0",
                 "-r", "24",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                "-metadata:s:a:0", "language=jpn",
+                "-shortest",
                 outputURL.path,
             ]
             gen.standardInput = FileHandle.nullDevice
