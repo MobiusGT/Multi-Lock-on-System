@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import MultiLockOnSystemKit
 import SwiftData
@@ -263,6 +264,7 @@ final class ShowPreset {
     var topZoneJSON: String = ""
     var exclusionMasksJSON: String = "[]"
     var exclusionMaskCount: Int = 0
+    var styleSamplesJSON: String = "[]"
     var styleSampleCount: Int = 0
     var glossaryTermsRaw: String = ""
     var createdAt: Date = Date.now
@@ -320,6 +322,23 @@ final class ShowPreset {
         }
     }
 
+    var styleSamples: [StyleSampleReference] {
+        get {
+            guard let data = styleSamplesJSON.data(using: .utf8),
+                  let samples = try? JSONDecoder().decode([StyleSampleReference].self, from: data)
+            else { return [] }
+            return samples
+        }
+        set {
+            styleSampleCount = newValue.count
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                styleSamplesJSON = json
+            }
+        }
+    }
+
     var glossaryTerms: [String] {
         glossaryTermsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
     }
@@ -333,7 +352,8 @@ final class ShowPreset {
         topZone: NormalizedRect = .defaultTopZone,
         exclusionMasks: [ExclusionMask] = [],
         exclusionMaskCount: Int? = nil,
-        styleSampleCount: Int = 0,
+        styleSamples: [StyleSampleReference] = [],
+        styleSampleCount: Int? = nil,
         glossaryTerms: [String] = []
     ) {
         self.uid = uid
@@ -355,8 +375,13 @@ final class ShowPreset {
         {
             self.exclusionMasksJSON = json
         }
+        if let data = try? JSONEncoder().encode(styleSamples),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.styleSamplesJSON = json
+        }
         self.exclusionMaskCount = exclusionMaskCount ?? exclusionMasks.count
-        self.styleSampleCount = styleSampleCount
+        self.styleSampleCount = styleSampleCount ?? styleSamples.count
         self.glossaryTermsRaw = glossaryTerms.joined(separator: "\n")
     }
 }
@@ -776,7 +801,7 @@ final class AppModel {
         let snapshotBottomZone = preset.bottomZone
         let snapshotTopZone = preset.topZone
         let snapshotMasks = preset.exclusionMasks
-        let snapshotSamples = preset.styleSampleCount
+        let snapshotSamples = preset.styleSamples
         let snapshotGlossary = preset.glossaryTerms
 
         container.mainContext.delete(preset)
@@ -792,7 +817,7 @@ final class AppModel {
                 bottomZone: snapshotBottomZone,
                 topZone: snapshotTopZone,
                 exclusionMasks: snapshotMasks,
-                styleSampleCount: snapshotSamples,
+                styleSamples: snapshotSamples,
                 glossaryTerms: snapshotGlossary
             )
             model.container.mainContext.insert(restored)
@@ -1003,6 +1028,133 @@ final class AppModel {
                 updateExclusionMask(id, rect: mask.rect.resized(dw: dw, dh: dh), for: presetUID, undoManager: undoManager)
             }
         }
+    }
+
+    // MARK: - S-011 Target Style Samples (Lossless PNG + Undoable Delete)
+
+    /// Root folder for persisted preset assets (`presets/<uid>/samples/`), isolated to `/tmp`
+    /// whenever `APP_STORE` is overridden for tests or snapshots.
+    var presetAssetsRootDirectory: URL {
+        if Store.isOverridden {
+            return FileManager.default.temporaryDirectory
+                .appending(path: "MultiLockOnSystem-test-assets", directoryHint: .isDirectory)
+        }
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support", directoryHint: .isDirectory)
+        return appSupport.appending(path: "Multi Lock-on System", directoryHint: .isDirectory)
+    }
+
+    func styleSampleData(filename: String, presetUID: UUID) -> Data? {
+        StyleSampleStorage.readPNGData(
+            filename: filename,
+            rootDirectory: presetAssetsRootDirectory,
+            presetUID: presetUID
+        )
+    }
+
+    @discardableResult
+    func captureStyleSample(
+        from frame: CGImage,
+        zoneKind: ZoneKind,
+        timestampSeconds: Double,
+        label: String? = nil,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) -> StyleSampleReference? {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return nil }
+        let zoneRect = (zoneKind == .top && preset.hasTopZone) ? preset.topZone : preset.bottomZone
+        let masks = preset.exclusionMasks.map(\.rect)
+
+        guard let ref = try? StyleSampleStorage.saveSample(
+            from: frame,
+            normalizedZone: zoneRect,
+            exclusionMasks: masks,
+            zoneKind: zoneKind,
+            timestampSeconds: timestampSeconds,
+            label: label,
+            rootDirectory: presetAssetsRootDirectory,
+            presetUID: presetUID
+        ) else {
+            return nil
+        }
+
+        var updated = preset.styleSamples
+        updated.append(ref)
+        preset.styleSamples = updated
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.removeStyleSample(id: ref.id, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Capture Style Sample")
+        return ref
+    }
+
+    func removeStyleSample(
+        id: UUID,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let current = preset.styleSamples
+        guard let index = current.firstIndex(where: { $0.id == id }) else { return }
+        let removed = current[index]
+        let backupPNG = StyleSampleStorage.readPNGData(
+            filename: removed.filename,
+            rootDirectory: presetAssetsRootDirectory,
+            presetUID: presetUID
+        )
+
+        var updated = current
+        updated.remove(at: index)
+        preset.styleSamples = updated
+        try? container.mainContext.save()
+        StyleSampleStorage.deleteSample(
+            filename: removed.filename,
+            rootDirectory: presetAssetsRootDirectory,
+            presetUID: presetUID
+        )
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.restoreStyleSample(
+                removed,
+                pngData: backupPNG,
+                at: index,
+                for: presetUID,
+                undoManager: undoManager
+            )
+        }
+        undoManager?.setActionName("Remove Style Sample")
+    }
+
+    func restoreStyleSample(
+        _ reference: StyleSampleReference,
+        pngData: Data?,
+        at index: Int,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        if let pngData {
+            _ = try? StyleSampleStorage.writePNGData(
+                pngData,
+                filename: reference.filename,
+                rootDirectory: presetAssetsRootDirectory,
+                presetUID: presetUID
+            )
+        }
+        var updated = preset.styleSamples
+        if !updated.contains(where: { $0.id == reference.id }) {
+            let clampedIdx = min(max(0, index), updated.count)
+            updated.insert(reference, at: clampedIdx)
+            preset.styleSamples = updated
+            try? container.mainContext.save()
+        }
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.removeStyleSample(id: reference.id, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Restore Style Sample")
     }
 
     func verifySelectedCue(undoManager: UndoManager? = nil) {

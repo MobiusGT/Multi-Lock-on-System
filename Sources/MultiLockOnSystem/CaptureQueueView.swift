@@ -156,6 +156,26 @@ struct CaptureQueuePage: View {
                                     guard let presetUID = activePreset?.uid else { return }
                                     model.resetZones(for: presetUID, undoManager: undoManager)
                                 },
+                                onCaptureStyleSample: {
+                                    guard let preset = activePreset,
+                                          let frame = model.frameScrubber.currentFrame,
+                                          model.frameScrubber.currentJobUID == job.uid
+                                    else { return }
+                                    let zoneKind: ZoneKind = (model.selectedOverlayRegion == .topZone && preset.hasTopZone)
+                                        ? .top
+                                        : .bottom
+                                    model.captureStyleSample(
+                                        from: frame,
+                                        zoneKind: zoneKind,
+                                        timestampSeconds: model.scrubTimestamp(for: job),
+                                        for: preset.uid,
+                                        undoManager: undoManager
+                                    )
+                                },
+                                onRemoveStyleSample: { sampleID in
+                                    guard let presetUID = activePreset?.uid else { return }
+                                    model.removeStyleSample(id: sampleID, for: presetUID, undoManager: undoManager)
+                                },
                                 onSelectPreset: { preset in
                                     model.assignPreset(preset, to: job.uid, undoManager: undoManager)
                                 },
@@ -322,6 +342,8 @@ private struct SelectedJobMetadataCard: View {
     let onAddExclusionMask: () -> Void
     let onRemoveExclusionMask: (UUID) -> Void
     let onResetZones: () -> Void
+    let onCaptureStyleSample: () -> Void
+    let onRemoveStyleSample: (UUID) -> Void
     let onSelectPreset: (ShowPreset) -> Void
     let onSelectAudioTrack: (Int) -> Void
     let onResetAudioTrackAuto: () -> Void
@@ -384,6 +406,17 @@ private struct SelectedJobMetadataCard: View {
                     onRemoveExclusionMask: onRemoveExclusionMask,
                     onResetZones: onResetZones
                 )
+
+                if let activePreset {
+                    Divider()
+
+                    StyleSampleStripView(
+                        preset: activePreset,
+                        canCapture: scrubber.currentFrame != nil && scrubber.currentJobUID == job.uid,
+                        onCapture: onCaptureStyleSample,
+                        onRemove: onRemoveStyleSample
+                    )
+                }
 
                 Divider()
 

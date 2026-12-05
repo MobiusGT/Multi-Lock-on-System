@@ -250,6 +250,40 @@ enum SeedData {
         model.selectedPresetUID = animePreset.uid
         model.syncMenuState()
 
+        // Seed real lossless PNG Target Style Samples in /tmp test assets so snapshots render crisp thumbnails.
+        try? FileManager.default.removeItem(at: model.presetAssetsRootDirectory)
+        if let regularFrame = SyntheticFrameRenderer.render(
+            displayAspectRatio: 16.0 / 9.0,
+            timestamp: 18.120,
+            jobTitle: completedJob.title
+        ), let secondFrame = SyntheticFrameRenderer.render(
+            displayAspectRatio: 16.0 / 9.0,
+            timestamp: 48.200,
+            jobTitle: completedJob.title
+        ) {
+            model.captureStyleSample(
+                from: regularFrame,
+                zoneKind: .bottom,
+                timestampSeconds: 18.120,
+                label: "Regular • 00:18",
+                for: animePreset.uid
+            )
+            model.captureStyleSample(
+                from: secondFrame,
+                zoneKind: .top,
+                timestampSeconds: 48.200,
+                label: "Top (\\an8) • 00:48",
+                for: animePreset.uid
+            )
+            model.captureStyleSample(
+                from: regularFrame,
+                zoneKind: .bottom,
+                timestampSeconds: 12.400,
+                label: "Dialogue • 00:12",
+                for: docPreset.uid
+            )
+        }
+
         // Seed one verified local model in /tmp test cache so Settings > Dependencies snapshots show both states.
         if let kotoba = LocalModelSpec.catalog.first {
             let dir = model.modelCache.rootDirectory.appending(path: kotoba.directoryName, directoryHint: .isDirectory)

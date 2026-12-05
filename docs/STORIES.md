@@ -183,7 +183,14 @@ Acceptance:
 - [unit] Style sample crops are saved as lossless PNGs under the preset's asset folder and referenced cleanly by relative filename.
 - [snap] Captured Style Sample thumbnails appear inline under the canvas and in Presets & Glossary with remove action and hover preview.
 - [self] Deleting a style sample is undoable via `⌘Z`.
-Status: todo
+UX:
+- Name: Target Style Samples (inline capture button and thumbnail strip in `Capture & Queue` and `Presets & Glossary`).
+- Flow: User scrubs to a frame with representative target fansubs, clicks `Capture Style Sample` to crop the active Include Zone (with Exclusion Masks applied) into a lossless PNG saved under the Show Preset's `samples/` folder, hovers a thumbnail to inspect a larger preview, and clicks Remove (`⌘Z` restores both the reference and PNG file).
+- Where: Inline strip beneath the Zone & Mask control bar in `Capture & Queue` and in the active Show Preset editor in `Presets & Glossary` (hover popover for zoomed inspection; no modal dialogs).
+- States: Empty hint ("Capture 1–2 frames showing regular and italic target subtitles"); 1–3 captured thumbnails with dimensions and hover preview; undoable removal.
+- Words: "Target Style Samples", "Capture Style Sample", "Remove Style Sample", plus `InfoPopoverButton` explaining how Stage 2 uses Target Style Samples to reject baked-in source signs.
+- Access: Every thumbnail announces its zone, timecode, and pixel dimensions; Remove button has explicit VoiceOver label and tooltip; respects Reduce Motion.
+Status: done
 
 ### S-012 Manage Show Presets and Show Glossary
 As the user, I create, edit, duplicate, delete, and apply Show Presets (zones, exclusion masks, style samples, source language, timing/cleanup defaults, and Show Glossary entries) across episodes.

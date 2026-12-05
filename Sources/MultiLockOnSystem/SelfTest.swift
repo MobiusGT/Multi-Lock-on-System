@@ -380,7 +380,67 @@ enum SelfTest {
                 check("Created S-010 test preset", false)
             }
 
-            // 15. Settings tab switch
+            // 15. S-011: Target Style Sample capture, lossless PNG persistence, and undoable delete
+            let s011Undo = UndoManager()
+            s011Undo.groupsByEvent = false
+            model.addPreset(name: "S-011 Sample Test")
+            if let samplePreset = model.fetchPresets().first(where: { $0.name == "S-011 Sample Test" }),
+               let syntheticFrame = SyntheticFrameRenderer.render(
+                   displayAspectRatio: 16.0 / 9.0,
+                   timestamp: 18.120,
+                   jobTitle: "SampleTest.mkv"
+               )
+            {
+                s011Undo.beginUndoGrouping()
+                let captured = model.captureStyleSample(
+                    from: syntheticFrame,
+                    zoneKind: .bottom,
+                    timestampSeconds: 18.120,
+                    label: "Regular Sample",
+                    for: samplePreset.uid,
+                    undoManager: s011Undo
+                )
+                s011Undo.endUndoGrouping()
+
+                let capturedData = captured.flatMap {
+                    model.styleSampleData(filename: $0.filename, presetUID: samplePreset.uid)
+                }
+                check(
+                    "Capture Style Sample saves lossless PNG with relative filename",
+                    captured != nil
+                        && !(captured?.filename.contains("/") ?? true)
+                        && samplePreset.styleSamples.count == 1
+                        && capturedData?.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+                )
+
+                if let captured {
+                    s011Undo.beginUndoGrouping()
+                    model.removeStyleSample(id: captured.id, for: samplePreset.uid, undoManager: s011Undo)
+                    s011Undo.endUndoGrouping()
+                    check(
+                        "Removing Style Sample clears reference and deletes PNG file",
+                        samplePreset.styleSamples.isEmpty
+                            && model.styleSampleData(filename: captured.filename, presetUID: samplePreset.uid) == nil
+                    )
+
+                    s011Undo.undo()
+                    let restoredData = model.styleSampleData(filename: captured.filename, presetUID: samplePreset.uid)
+                    check(
+                        "⌘Z Undo restores both Style Sample reference and lossless PNG bytes",
+                        samplePreset.styleSamples.count == 1
+                            && samplePreset.styleSamples.first?.id == captured.id
+                            && restoredData == capturedData
+                    )
+
+                    // Clean up test PNG file
+                    model.removeStyleSample(id: captured.id, for: samplePreset.uid)
+                }
+                model.deletePreset(uid: samplePreset.uid)
+            } else {
+                check("Created S-011 test preset and synthetic frame", false)
+            }
+
+            // 16. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)

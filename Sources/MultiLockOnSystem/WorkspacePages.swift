@@ -394,6 +394,18 @@ struct PresetsGlossaryPage: View {
                                             .foregroundStyle(.secondary)
                                             .lineLimit(2)
                                     }
+
+                                    if !preset.styleSamples.isEmpty {
+                                        Divider()
+                                        StyleSampleStripView(
+                                            preset: preset,
+                                            canCapture: false,
+                                            onCapture: nil,
+                                            onRemove: { sampleID in
+                                                model.removeStyleSample(id: sampleID, for: preset.uid, undoManager: undoManager)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             .contextMenu {
