@@ -1,0 +1,13 @@
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/
+xcuserdata/
+.DS_Store
+.env*
+/shots/
+worker/.venv/
+worker/**/__pycache__/
+worker/.pytest_cache/
+worker/.ruff_cache/
+*.pyc

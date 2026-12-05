@@ -1,0 +1,143 @@
+import AppKit
+import MultiLockOnSystemKit
+import SwiftData
+import SwiftUI
+
+/// In-app self-test executed via `--selftest` against a fresh /tmp store.
+@MainActor
+enum SelfTest {
+    static var requested: Bool { CommandLine.arguments.contains("--selftest") }
+    static var exitCode: Int32 = 0
+    private static var failures = 0
+    private static var count = 0
+
+    static func runIfRequested(model: AppModel, openSettings: OpenSettingsAction) {
+        guard requested else { return }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        guard Store.isOverridden else {
+            print("SELFTEST refused: set APP_STORE to a file in /tmp")
+            finish(code: 1)
+            return
+        }
+
+        Task {
+            try? await Task.sleep(for: .seconds(0.5))
+
+            // 1. S-001: Sidebar default page & navigation
+            check("initial sidebar page is Capture & Queue", model.sidebar == .captureQueue)
+            for page in SidebarItem.allCases {
+                model.sidebar = page
+                check("sidebar switches to \(page.title)", model.sidebar == page)
+            }
+            model.sidebar = .captureQueue
+
+            // 2. S-001: SF Symbols all exist
+            let symbols = SidebarItem.allCases.map(\.symbol)
+                + SettingsTab.allCases.map(\.symbol)
+                + ["sidebar.trailing", "sparkles", "exclamationmark.triangle.fill", "checkmark.circle.fill"]
+            let missingSymbols = symbols.filter {
+                NSImage(systemSymbolName: $0, accessibilityDescription: nil) == nil
+            }
+            check("all required SF Symbols exist", missingSymbols.isEmpty, missingSymbols.joined(separator: ", "))
+
+            // 3. S-001: Help > View on GitHub menu item & About credits link
+            let helpMenu = NSApp.mainMenu?.items.first(where: { $0.title == "Help" })?.submenu
+            let hasGitHubMenuItem = helpMenu?.items.contains(where: { $0.title == "View on GitHub…" }) == true
+            check("Help menu exposes View on GitHub…", hasGitHubMenuItem)
+            let credits = AboutPanel.makeCredits().string
+            check("About credits include GitHub URL", credits.contains(AppConstants.repositoryURLString))
+
+            // 4. AppIconController standby/active Dock icon switching & masked asset integrity
+            let iconController = AppIconController.shared
+            check("AppIconActiveDock asset loaded", iconController.activeDockImage != nil)
+            if let activeImage = iconController.activeDockImage,
+               let rep = activeImage.representations.compactMap({ $0 as? NSBitmapImageRep }).first {
+                let cornerAlpha = rep.colorAt(x: 4, y: 4)?.alphaComponent ?? 1.0
+                check(
+                    "AppIconActiveDock is 1024x1024 with transparent Dock margin",
+                    rep.pixelsWide == 1024 && rep.pixelsHigh == 1024 && cornerAlpha < 0.05,
+                    "\(rep.pixelsWide)x\(rep.pixelsHigh), cornerAlpha=\(cornerAlpha)"
+                )
+            } else {
+                check("AppIconActiveDock bitmap representation readable", false)
+            }
+
+            iconController.mode = .activeWhileRunning
+            iconController.isExtracting = false
+            check(
+                "Active While Running sets warm active Dock icon pixels",
+                iconController.activeState == .active && isWarmActiveIcon(NSApp.applicationIconImage)
+            )
+
+            iconController.mode = .activeDuringExtraction
+            iconController.isExtracting = false
+            check(
+                "Active During Extraction restores green standby Dock icon when idle",
+                iconController.activeState == .standby && !isWarmActiveIcon(NSApp.applicationIconImage)
+            )
+            iconController.isExtracting = true
+            check(
+                "Active During Extraction activates warm active Dock icon while extracting",
+                iconController.activeState == .active && isWarmActiveIcon(NSApp.applicationIconImage)
+            )
+
+            iconController.mode = .alwaysStandby
+            check(
+                "Always Standby restores green standby Dock icon",
+                iconController.activeState == .standby && !isWarmActiveIcon(NSApp.applicationIconImage)
+            )
+
+            iconController.isExtracting = false
+            iconController.mode = .activeWhileRunning
+
+            // 5. SwiftData preset creation & undo
+            let undoManager = UndoManager()
+            let initialPresetCount = model.fetchPresets().count
+            model.addPreset(name: "SelfTest Show", undoManager: undoManager)
+            check("addPreset persists new ShowPreset", model.fetchPresets().count == initialPresetCount + 1)
+            undoManager.undo()
+            check("undo removes added ShowPreset", model.fetchPresets().count == initialPresetCount)
+
+            // 6. Settings window opens cleanly
+            model.settingsTab = .appearance
+            openSettings()
+            try? await Task.sleep(for: .seconds(0.4))
+            check("Settings tab stays on Appearance", model.settingsTab == .appearance)
+
+            print(failures == 0 ? "SELFTEST PASS \(count) checks" : "SELFTEST FAIL \(failures) of \(count) checks")
+            finish(code: failures == 0 ? 0 : 1)
+        }
+    }
+
+    private static func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+        count += 1
+        if !ok { failures += 1 }
+        print(ok ? "PASS \(name)" : "FAIL \(name)\(detail.isEmpty ? "" : ": \(detail)")")
+    }
+
+    private static func isWarmActiveIcon(_ image: NSImage?) -> Bool {
+        guard let image,
+              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return false }
+        let rep = NSBitmapImageRep(cgImage: cg)
+        var totalR = 0.0
+        var totalG = 0.0
+        let stepX = max(1, rep.pixelsWide / 32)
+        let stepY = max(1, rep.pixelsHigh / 32)
+        for y in stride(from: 0, to: rep.pixelsHigh, by: stepY) {
+            for x in stride(from: 0, to: rep.pixelsWide, by: stepX) {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.alphaComponent > 0.5 else { continue }
+                totalR += Double(c.redComponent)
+                totalG += Double(c.greenComponent)
+            }
+        }
+        return totalR > totalG
+    }
+
+    static func finish(code: Int32) {
+        exitCode = code
+        for window in NSApp.windows {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+        }
+        NSApp.terminate(nil)
+    }
+}

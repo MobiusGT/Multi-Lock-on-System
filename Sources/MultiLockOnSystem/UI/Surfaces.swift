@@ -1,0 +1,121 @@
+import SwiftUI
+
+/// Adaptive surface and semantic status color tokens.
+/// Every custom color specifies four appearances: light, dark, high-contrast light, high-contrast dark.
+/// Status colors must always pair with an SF Symbol and text label.
+enum Surface {
+    /// Subtle translucent card fill so cards pick up desktop tint like system surfaces.
+    static let card = Color(
+        light: 0x000000,
+        dark: 0xFFFFFF,
+        highContrastLight: 0x000000,
+        highContrastDark: 0xFFFFFF,
+        lightAlpha: 0.035,
+        darkAlpha: 0.055,
+        highContrastLightAlpha: 0.075,
+        highContrastDarkAlpha: 0.11
+    )
+
+    static let cardHover = Color(
+        light: 0x000000,
+        dark: 0xFFFFFF,
+        highContrastLight: 0x000000,
+        highContrastDark: 0xFFFFFF,
+        lightAlpha: 0.06,
+        darkAlpha: 0.09,
+        highContrastLightAlpha: 0.11,
+        highContrastDarkAlpha: 0.16
+    )
+
+    static let hairline = Color(
+        light: 0x000000,
+        dark: 0xFFFFFF,
+        highContrastLight: 0x000000,
+        highContrastDark: 0xFFFFFF,
+        lightAlpha: 0.10,
+        darkAlpha: 0.14,
+        highContrastLightAlpha: 0.30,
+        highContrastDarkAlpha: 0.36
+    )
+
+    static let logBackground = Color(
+        light: 0xF5F6F8,
+        dark: 0x16181D,
+        highContrastLight: 0xFFFFFF,
+        highContrastDark: 0x0D0F12
+    )
+
+    // Semantic status ink colors (light, dark, high contrast light, high contrast dark).
+    static let success = Color(
+        light: 0x15803D,
+        dark: 0x4ADE80,
+        highContrastLight: 0x14532D,
+        highContrastDark: 0x86EFAC
+    )
+
+    static let warning = Color(
+        light: 0xB45309,
+        dark: 0xFBBF24,
+        highContrastLight: 0x78350F,
+        highContrastDark: 0xFDE68A
+    )
+
+    static let danger = Color(
+        light: 0xB91C1C,
+        dark: 0xF87171,
+        highContrastLight: 0x7F1D1D,
+        highContrastDark: 0xFCA5A5
+    )
+
+    static let info = Color(
+        light: 0x0369A1,
+        dark: 0x38BDF8,
+        highContrastLight: 0x0C4A6E,
+        highContrastDark: 0x7DD3FC
+    )
+
+    // Soft tinted fills behind status badges and inline banners.
+    static let successFill = Color(
+        light: 0x16A34A,
+        dark: 0x22C55E,
+        highContrastLight: 0x15803D,
+        highContrastDark: 0x4ADE80,
+        lightAlpha: 0.12,
+        darkAlpha: 0.18,
+        highContrastLightAlpha: 0.20,
+        highContrastDarkAlpha: 0.28
+    )
+
+    static let warningFill = Color(
+        light: 0xD97706,
+        dark: 0xF59E0B,
+        highContrastLight: 0xB45309,
+        highContrastDark: 0xFBBF24,
+        lightAlpha: 0.12,
+        darkAlpha: 0.18,
+        highContrastLightAlpha: 0.22,
+        highContrastDarkAlpha: 0.28
+    )
+
+    static let dangerFill = Color(
+        light: 0xDC2626,
+        dark: 0xEF4444,
+        highContrastLight: 0xB91C1C,
+        highContrastDark: 0xF87171,
+        lightAlpha: 0.12,
+        darkAlpha: 0.18,
+        highContrastLightAlpha: 0.22,
+        highContrastDarkAlpha: 0.28
+    )
+
+    static let infoFill = Color(
+        light: 0x0284C7,
+        dark: 0x0EA5E9,
+        highContrastLight: 0x0369A1,
+        highContrastDark: 0x38BDF8,
+        lightAlpha: 0.12,
+        darkAlpha: 0.18,
+        highContrastLightAlpha: 0.22,
+        highContrastDarkAlpha: 0.28
+    )
+}

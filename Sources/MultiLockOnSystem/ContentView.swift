@@ -1,0 +1,84 @@
+import SwiftData
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openSettings) private var openSettings
+    @SceneStorage("sidebar.selection") private var storedSidebarRaw: String = SidebarItem.captureQueue.rawValue
+
+    var body: some View {
+        @Bindable var model = model
+
+        NavigationSplitView {
+            sidebar
+        } detail: {
+            detailWorkspace
+        }
+        .inspector(isPresented: $model.showInspector) {
+            InspectorPanel()
+                .inspectorColumnWidth(
+                    min: LayoutMetric.inspectorMin,
+                    ideal: LayoutMetric.inspectorIdeal,
+                    max: LayoutMetric.inspectorMax
+                )
+                .toolbar {
+                    ToolbarSpacer(.flexible)
+                    ToolbarItem {
+                        Button {
+                            model.showInspector.toggle()
+                        } label: {
+                            Label(
+                                model.showInspector ? "Hide Inspector" : "Show Inspector",
+                                systemImage: "sidebar.trailing"
+                            )
+                        }
+                        .help("Show or hide the inspector (Control-Command-I)")
+                    }
+                }
+        }
+        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search OCR and STT tracks")
+        .onAppear {
+            if !Store.isOverridden, let restored = SidebarItem(rawValue: storedSidebarRaw) {
+                model.sidebar = restored
+            }
+        }
+        .onChange(of: model.sidebar) { _, newValue in
+            if let newValue {
+                storedSidebarRaw = newValue.rawValue
+            }
+        }
+        .task {
+            SeedData.insertIfRequested(into: model)
+            SelfTest.runIfRequested(model: model, openSettings: openSettings)
+            Snapshot.runIfRequested(model: model, openSettings: openSettings)
+        }
+    }
+
+    private var sidebar: some View {
+        @Bindable var model = model
+        return List(SidebarItem.allCases, selection: $model.sidebar) { page in
+            Label(page.title, systemImage: page.symbol)
+                .tag(page)
+        }
+        .listStyle(.sidebar)
+        .navigationSplitViewColumnWidth(
+            min: LayoutMetric.sidebarMin,
+            ideal: LayoutMetric.sidebarIdeal,
+            max: LayoutMetric.sidebarMax
+        )
+    }
+
+    @ViewBuilder
+    private var detailWorkspace: some View {
+        switch model.sidebar ?? .captureQueue {
+        case .captureQueue:
+            CaptureQueuePage()
+        case .flaggedReview:
+            FlaggedReviewPage()
+        case .sttCompare:
+            STTComparePage()
+        case .presetsGlossary:
+            PresetsGlossaryPage()
+        }
+    }
+}

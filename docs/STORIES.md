@@ -1,0 +1,373 @@
+# User Stories — Multi Lock-on System
+
+Each story covers one concrete user capability with checkable acceptance criteria (`[snap]` snapshot, `[unit]` Swift/Python unit test, `[self]` in-app self-test, `[manual]` human check). Milestone 1 stories include full `UX:` blocks per `ux-design`; later milestones receive their `UX:` pass inside `improve-loop` right before coding.
+
+---
+
+## Milestone 1 — Scaffold, Design System, Dependencies & Engine Registry
+
+### S-001 Scaffold native macOS 26 shell with design tokens and icon
+As the user, I open `Multi Lock-on System.app` into a native Liquid Glass sidebar window with four pages (`Capture & Queue`, `Flagged Review`, `STT Compare`, `Presets & Glossary`), system accent theming, and a GitHub repository link in the Help menu and About panel.
+Screens: capture-queue, flagged-review, stt-compare, presets-glossary, settings-appearance
+Acceptance:
+- [snap] Light and dark snapshots of all four sidebar pages and Settings > Appearance render with zero focus rings, matching toolbar heights, and clean 4 pt grid checks.
+- [snap] Liquid Glass `AppIcon.icon` compiles via `make_icon.sh` and renders cleanly across all icon looks in `icon_review.sh`.
+- [self] Launching the app opens on Capture & Queue, restores `@SceneStorage` sidebar selection across relaunch, and exposes Help > View on GitHub… pointing to `https://github.com/MobiusGT/Multi-Lock-on-System`.
+- [unit] `MultiLockOnSystemKitTests` builds and passes; `tools/grid-lint.sh` and token grep checks report zero violations.
+UX:
+- Flow: Open app -> sidebar shows 4 pages with Capture & Queue selected -> press `⌃⌘S` / `⌃⌘I` or click sidebar rows to switch pages -> press `⌘,` to open Settings -> Escape or `⌘W` closes Settings.
+- Surface: `NavigationSplitView` sidebar window (main workspace) + standard `Settings` scene (app preferences).
+- States: empty `ContentUnavailableView` with primary action button on each empty page; calm window with `.noInitialFocus()`; active/inactive dimming follows `@Environment(\.appearsActive)`.
+- Words: "Capture & Queue", "Flagged Review", "STT Compare", "Presets & Glossary", "View on GitHub…", tooltips with shortcuts on every toolbar symbol button.
+- Access: Full keyboard navigation across sidebar and toolbar; VoiceOver labels match visible titles; every page has non-empty subtitle and readable Increase Contrast / Reduce Motion fallbacks.
+Status: done
+
+### S-002 Probe runtime dependencies on startup and show inline readiness banner
+As the user, when I open the app without `uv`, `ffmpeg`, or the active pipeline's worker extras installed, I see a quiet inline setup banner that takes me straight to Settings > Dependencies.
+Screens: capture-queue-missing-deps, settings-dependencies
+Depends: S-001
+Acceptance:
+- [unit] Dependency path resolver probes `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, PATH, and `~/Library/Application Support/Multi Lock-on System/bin` in deterministic priority order and classifies install source (`Homebrew`, `Standalone`, `App-Managed`, `Custom`).
+- [snap] When a required dependency is missing, Capture & Queue displays a non-blocking inline banner with an "Open Dependencies Settings" button; when all are present, no banner appears.
+- [self] Clicking the banner button opens Settings directly on the `Dependencies` tab.
+UX:
+- Flow: App launches -> silent background probe completes -> if active pipeline requirement is missing, inline banner slides/fades in at top of workspace -> click "Open Dependencies…" -> Settings opens to Dependencies tab.
+- Surface: Inline status banner (information needing optional action; never a launch alert).
+- States: checking (silent, no spinner unless >0.5s); missing dependencies (warning symbol + specific missing names + "Open Dependencies…" button); ready (banner hidden).
+- Words: "Missing tools for Max Accuracy: ffmpeg, uv", button "Open Dependencies…", tooltip "Open Settings to install missing tools (⌘,)".
+- Access: Banner uses icon + text (never color alone); button reachable by Tab; VoiceOver announces missing tools without stealing focus.
+Status: todo
+
+### S-003 Manage uv and ffmpeg/ffprobe with one-click install, update, and custom path override
+As the user, I install, update, reinstall, or locate `uv` and `ffmpeg`/`ffprobe` from `Settings > Dependencies` while watching a collapsible live command log.
+Screens: settings-dependencies
+Depends: S-002
+Acceptance:
+- [unit] Update command builder chooses `uv self update` for standalone `uv`, `brew upgrade uv` for Homebrew `uv`, `brew install/upgrade ffmpeg` when Homebrew is present, and static arm64 download + `chmod +x` + `xattr -dr com.apple.quarantine` into `~/Library/Application Support/Multi Lock-on System/bin` when Homebrew is absent.
+- [snap] `Settings > Dependencies` shows version badges, detected paths, source tags (`Homebrew`, `Standalone`, `App-Managed`), per-row action button, `Locate…` button, top-level `Install / Update All`, and collapsible command log in light and dark mode.
+- [self] Selecting a custom path via `Locate…` updates the stored override, re-probes version immediately, and registers an undoable change (`⌘Z`).
+- [manual] Clicking `Install` / `Update` streams live command output and updates the row badge to `Ready` with no Terminal commands.
+UX:
+- Flow: `⌘,` -> Dependencies tab -> click `Install` / `Update` on a row or `Install / Update All` -> progress indicator + optional expanded log -> badge switches to `Ready` with version.
+- Surface: Grouped `Form` tab inside `Settings` scene; `NSOpenPanel` file chooser for `Locate…`; inline `DisclosureGroup` for live log.
+- States: missing (`Not Installed`, button `Install`); outdated (`Update Available`, button `Update`); running (indeterminate/determinate progress + `Stop`); ready (`Ready` + version + `Update`/`Reinstall`); error (inline message under row with retry action).
+- Words: "Install / Update All", "Install", "Update", "Reinstall", "Locate…", "Show Command Log", "Hide Command Log".
+- Access: Status badges combine SF Symbol + text; log uses monospaced selectable text; every row action is Tab-reachable and VoiceOver-labeled with tool name (e.g., "Update ffmpeg").
+Status: todo
+
+### S-004 Sync bundled Python worker automatically and manage modular uv extras
+As the user, when I launch a newly built app or toggle optional engine extras (`audio`, `mlx-vlm`, `paddle`, `romanize`), the app automatically syncs updated Python source files into `~/Library/Application Support/Multi Lock-on System/worker/` and runs `uv sync` only when `pyproject.toml`, `uv.lock`, or selected extras change.
+Screens: settings-dependencies
+Depends: S-003
+Acceptance:
+- [unit] `WorkerSyncPlan` detects `.py`-only diffs (source copy without `uv sync`), `pyproject.toml`/`uv.lock` diffs (source copy + `uv sync`), and extra toggles (`--extra audio --extra mlx-vlm ...`).
+- [unit] Python worker `pyproject.toml` defines `base` (`google-genai`, `pysubs2`, `pillow`, `numpy`, `httpx`, `openai`) and optional extras `audio`, `mlx-vlm`, `paddle`, `romanize`, plus repository URL `https://github.com/MobiusGT/Multi-Lock-on-System`.
+- [self] Reset Environment asks confirmation before deleting `.venv`, then rebuilds cleanly via `uv sync`.
+- [snap] Dependencies tab displays checkboxes for the 4 optional extras, `Install / Update Selected Extras`, and destructive `Reset Environment` button cleanly aligned on the 4 pt grid.
+UX:
+- Flow: Dependencies tab -> toggle optional extras -> click `Install / Update Selected Extras` -> `uv sync` streams into log -> badge shows `.venv Ready` with installed extras; `Reset Environment` prompts confirmation dialog before wiping `.venv`.
+- Surface: Inline section inside `Settings > Dependencies`; `.confirmationDialog` for destructive `Reset Environment`.
+- States: unsynced (`Needs Sync`), syncing (`Syncing Python environment…` + `Stop`), ready (`Ready` + active extras summary), error (inline fix message + open log).
+- Words: "Python Worker Environment", "Audio STT (mlx-whisper)", "Local Vision LLM (mlx-vlm)", "Local PaddleOCR (RapidOCR)", "Local Romanizers (Romaji, Pinyin, Korean)", "Install / Update Selected Extras", "Reset Environment…", confirmation "Reset Python Environment?" / "Reset".
+- Access: Checkboxes use native `.toggleStyle(.checkbox)` with clear labels; confirmation dialog binds Return to confirm and Escape to Cancel.
+Status: todo
+
+### S-005 Manage local Whisper and MLX VLM model cache
+As the user, I view, download, verify, or delete cached local models (`kaiinui/kotoba-whisper-v2.0-mlx`, `mlx-community/whisper-large-v3-turbo`, and selected `mlx-vlm` checkpoints) with disk-size indicators in `Settings > Dependencies`.
+Screens: settings-dependencies
+Depends: S-004
+Acceptance:
+- [unit] Model cache scanner computes directory disk usage and presence state (`Not Downloaded`, `Verified`, `Incomplete`) under `~/Library/Application Support/Multi Lock-on System/models/`.
+- [snap] Local Model Cache section lists each model with human-readable byte size, status badge, and `Download` / `Verify` / `Delete` actions.
+- [self] Deleting a cached model asks confirmation ("Delete <Model Name>?") and updates the disk-size badge to `Not Downloaded`.
+UX:
+- Flow: Dependencies tab -> Local Model Cache section -> click `Download` (streams progress) or `Verify` or `Delete…` (confirmation dialog).
+- Surface: Inline grouped section inside `Settings > Dependencies` + `.confirmationDialog` for deletion.
+- States: not downloaded (`Download`), downloading (progress bar + percentage + `Stop`), ready (disk size + `Verify` + `Delete`), verification failed (inline message + `Redownload`).
+- Words: "Local Model Cache", "Download", "Verify", "Delete", "Delete Model Cache?", "You can download it again later."
+- Access: Progress announces stage and percent; delete confirmation repeats action name.
+Status: todo
+
+### S-006 Configure pluggable stage engines and Keychain API keys
+As the user, I configure independent engines, models, API keys (stored in macOS Keychain), and advanced parameters for all 5 pipeline stages in `Settings > Engines & Pipeline`, and run a 1-second `Test Engine` check on any stage.
+Screens: settings-engines
+Depends: S-001
+Acceptance:
+- [unit] `EngineRegistry` represents all 5 stages and every specified provider (`Apple Vision`, `PaddleOCR/RapidOCR`, `Frame-Delta`; `mlx-whisper`, `whisper.cpp`, `faster-whisper`, `Cloud STT`, `Disabled`; `Gemini API` with `MEDIUM`/`HIGH`/`ULTRA_HIGH`, `OpenAI/Claude/Custom`, `mlx-vlm`, `Ollama/llama.cpp`, `PaddleOCR`; `Deterministic`/`LLM`/`Disabled` Romanizer; `Cloud`/`Local`/`DeepL`/`Disabled` Translator; independent Stage 3.5 QA LLM).
+- [unit] API keys persist via macOS Keychain service `com.mobiusgt.multi-lock-on-system` (never plaintext UserDefaults or SwiftData).
+- [snap] `Settings > Engines & Pipeline` displays all 5 stage cards with active engine picker, model selector/custom input, status badge (`Ready`, `Not Downloaded`, `API Key Missing`, `Loaded in RAM`), `Test Engine` button, and collapsed `Advanced Parameters` disclosure in light and dark mode.
+- [self] Clicking `Test Engine` updates the stage's inline result badge (latency/pass or actionable fix) without blocking the UI.
+UX:
+- Flow: `⌘,` -> Engines & Pipeline tab -> choose engine & model per stage -> enter API key if cloud (saved to Keychain on submit) -> click `Test Engine` -> inline status updates (`Ready — 240 ms` or actionable error).
+- Surface: Grouped `Form` tab in `Settings` scene; inline `DisclosureGroup` for Advanced Parameters (temperature, batch size, scan FPS, thresholds); never nested modals.
+- States: `Ready`, `Not Downloaded` (links to Dependencies), `API Key Missing` (focuses key field), `Loaded in RAM`, testing (inline spinner), test failed (inline error with fix).
+- Words: "Stage 1 — Cue Detection", "Stage 1.5 — Audio Speech-to-Text", "Stage 2 — Vision OCR", "Stage 2.5 — Romanizer & STT Translator", "Stage 3.5 — Translation QA", "Test Engine", "Advanced Parameters".
+- Access: Every badge pairs icon + text; SecureField has visible label and VoiceOver hint; advanced disclosure expands via Space/Return.
+Status: todo
+
+### S-007 Switch Pipeline Presets from the main toolbar
+As the user, I switch between `Max Accuracy (Hybrid Cloud + Local)`, `100% Local Offline (MLX)`, and `Fast Draft` from a compact picker in the main toolbar (or Pipeline menu), immediately updating active stage engines and readiness checks.
+Screens: capture-queue
+Depends: S-006
+Acceptance:
+- [unit] Switching Pipeline Preset maps deterministically to the expected stage engine combinations and preserves custom per-stage tweaks under `Custom`.
+- [snap] Toolbar displays the compact Pipeline Preset picker cleanly in the leading/principal group with no overflow or clipping at minimum window width (light and dark).
+- [self] Switching presets via toolbar or menu updates `Settings > Engines & Pipeline` live, recalculates missing-dependency banner, and supports `⌘Z` undo.
+UX:
+- Flow: Click Pipeline Preset picker in toolbar (or Pipeline > Pipeline Preset submenu) -> select preset -> engines update immediately and readiness banner refreshes -> `⌘Z` restores previous preset.
+- Surface: Native toolbar `Menu` / `Picker` (a few related choices tied to one control) + mirrored menu bar submenu.
+- States: named preset active; modified preset shows `Custom`; missing requirements for newly chosen preset immediately refresh inline banner.
+- Words: "Max Accuracy", "100% Local Offline", "Fast Draft", tooltip "Choose the active extraction pipeline preset".
+- Access: Keyboard-reachable via menu bar; VoiceOver reads current preset value.
+Status: todo
+
+---
+
+## Milestone 2 — FFmpeg Frame Scrubber, Zones, Masks, Style Samples & Show Presets
+
+### S-008 Add videos, probe streams with ffprobe, and select Audio Track
+As the user, I drop or add `.mkv`/`.mp4`/`.mov` files into Capture & Queue, see probed video/audio metadata, and have the Audio Track auto-selected from the active Show Preset's `sourceLanguage` (with a manual Audio Track picker override).
+Screens: capture-queue-loaded
+Depends: S-003
+Acceptance:
+- [unit] `FFprobeParser` parses multi-stream JSON (video codec/fps/dimensions + all audio tracks with ISO language tags, titles, channels) and auto-matches `ShowPreset.sourceLanguage` (e.g., `jpn` -> Japanese track, skipping commentary when a primary track matches).
+- [snap] Capture & Queue shows video metadata bar and native Audio Track picker listing all detected tracks in light and dark mode.
+- [self] Changing the active Show Preset's `sourceLanguage` updates auto-selected track unless the user manually pinned one.
+Status: todo
+
+### S-009 Scrub frames with FFmpeg and step frame-by-frame
+As the user, I scrub any video (`.mkv`, 10-bit HEVC, AV1) smoothly using on-demand `ffmpeg` JPEG frame extraction (VideoToolbox hardware decode when available) and step one frame at a time with `←` / `→`.
+Screens: capture-queue-loaded
+Depends: S-008
+Acceptance:
+- [unit] `FFmpegFrameCommand` constructs fast seek (`-ss` before `-i`), VideoToolbox hwaccel args (with software fallback), and exact frame-timestamp math from probed FPS.
+- [self] Rapid scrubbing cancels stale frame requests so memory stays flat and the latest timestamp renders without lag.
+- [snap] Frame canvas shows current frame, `HH:MM:SS.mmm` timecode, scrubber bar, and `-1f` / `+1f` step buttons cleanly aligned.
+Status: todo
+
+### S-010 Draw interactive Bottom/Top Crop Zones and red Exclusion Masks
+As the user, I draw, drag, and resize up to 2 Include Zones (`Bottom` default, optional `Top` for `\an8`) and 0–N red hatched Exclusion Masks on the video frame canvas using the custom `VideoCropOverlay` DesignKit component.
+Screens: capture-queue-overlay, kit-gallery
+Depends: S-009
+Acceptance:
+- [unit] Normalized coordinate math clamps rects inside `0...1`, converts cleanly to pixel rects for `ffmpeg` `crop` and `drawbox=color=black@1:t=fill`, and supports `⌘Z` undo/redo.
+- [snap] `VideoCropOverlay` renders Bottom/Top zones, red hatched Exclusion Masks, corner handles, and captions in light/dark mode and in `KitGallery`.
+- [self] Keyboard accessibility actions ("Move Up/Down/Left/Right", resize, toggle Top Zone, add/remove Exclusion Mask) work without a pointer.
+Status: todo
+
+### S-011 Capture Target Style Samples from the current frame
+As the user, I click `Capture Style Sample` on 1–2 frames showing typical target fansubs (regular and italic/secondary color) and attach them to the active Show Preset so Stage 2 distinguishes target subtitles from baked-in source signs.
+Screens: capture-queue-loaded, presets-glossary
+Depends: S-010
+Acceptance:
+- [unit] Style sample crops are saved as lossless PNGs under the preset's asset folder and referenced cleanly by relative filename.
+- [snap] Captured Style Sample thumbnails appear inline under the canvas and in Presets & Glossary with remove action and hover preview.
+- [self] Deleting a style sample is undoable via `⌘Z`.
+Status: todo
+
+### S-012 Manage Show Presets and Show Glossary
+As the user, I create, edit, duplicate, delete, and apply Show Presets (zones, exclusion masks, style samples, source language, timing/cleanup defaults, and Show Glossary entries) across episodes.
+Screens: presets-glossary
+Depends: S-011
+Acceptance:
+- [unit] `ShowPreset` serializes/deserializes cleanly in SwiftData and exports deterministic preset & glossary hashes for Stage Cache invalidation.
+- [snap] `Presets & Glossary` displays preset list, zone/mask summary, style sample strip, source language picker, timing rules, and inline editable Show Glossary table in light and dark mode.
+- [self] Adding or editing a glossary term registers an undo action and marks downstream Stage 2/2.5/3.5 caches stale on jobs using that preset.
+Status: todo
+
+---
+
+## Milestone 3 — Stage 1 Cue Detection, Boundary Refinement, Temporal Median & Stage Cache
+
+### S-013 Persist resumable per-stage cache with dependency fingerprints
+As the user, each job caches its stage outputs under `~/Library/Application Support/Multi Lock-on System/jobs/<jobID>/`, automatically reusing valid cached stages and allowing `Re-run from Stage…` when I change an engine or glossary.
+Screens: capture-queue-progress
+Depends: S-008, S-012
+Acceptance:
+- [unit] `StageCacheManager` computes per-stage SHA-256 fingerprints and proves that changing Stage 2 VLM or Show Glossary invalidates Stage 2/2.5/3.5 while keeping Stage 1 and Stage 1.5 valid.
+- [unit] Reopening a job reloads cached `stage1/cues.json` and `stage15/stt.json` without re-running `ffmpeg`.
+- [snap] Job inspector shows per-stage cache badges (`Cached`, `Stale`, `Running`, `Pending`) and a `Re-run from Stage…` menu.
+Status: todo
+
+### S-014 Run pluggable Stage 1 cue detection with Apple Vision default
+As the user, I run Stage 1 to pipe masked (`drawbox`), cropped frames at configurable FPS (default `4 fps`) into Apple Vision (`VNRecognizeTextRequest`, `.accurate`)—or alternatively PaddleOCR/RapidOCR or Frame-Delta—and cluster consecutive frames into subtitle cues.
+Screens: capture-queue-progress
+Depends: S-010, S-013
+Acceptance:
+- [unit] `CueClusterer` groups consecutive frames using normalized text similarity + perceptual image hash (`similarity_threshold`, `max_merge_gap`) and splits cleanly on subtitle transitions.
+- [unit] `FFmpegStage1Pipeline` builds valid `drawbox` exclusion filters before `crop` so masked timestamps/watermarks never trigger cues.
+- [self] Stage 1 executes off the main actor, streams live progress (`Scanning frame 420 / 5,760…`), and responds to `Stop` (`⌘.`) within 1 second.
+Status: todo
+
+### S-015 Refine cue start/end boundaries via binary search and generate temporal-median crops
+As the user, every Stage 1 cue gets frame-accurate millisecond start/end timestamps via local binary search and a clean full-color RGB crop computed from the pixel-wise temporal median of 3–5 middle frames (with sharpest-frame fallback).
+Screens: capture-queue-progress
+Depends: S-014
+Acceptance:
+- [unit] Binary-search boundary solver narrows a coarse `4 fps` transition (`±250 ms`) to exact single-frame millisecond precision in `≤ 4` probes per boundary.
+- [unit] Temporal median compositor reduces moving-background variance across 3–5 synthetic frames while keeping static text pixels crisp, falling back to the highest-Laplacian-variance frame when motion is minimal or cue is very short.
+- [unit] Output crops are saved as full-color RGB PNGs inside `jobs/<jobID>/stage1/crops/` (no fragile binarization).
+Status: todo
+
+---
+
+## Milestone 4 — Pluggable Stage 2 Python Worker & Memory Handoff
+
+### S-016 Communicate with uv-managed Python worker over structured JSON stdio
+As the user, the Swift app runs `multi_lock_on_system_worker` via `uv run` using typed NDJSON messages over `stdin`/`stdout` with streaming progress events, cancellation, and automatic worker source sync.
+Screens: capture-queue-progress
+Depends: S-004, S-013
+Acceptance:
+- [unit] Swift `WorkerProtocol` and Python `multi_lock_on_system_worker.main` pass round-trip schema tests for `test_engine`, `stage1`, `stage15_stt`, `stage2_ocr`, `stage25_enrich`, and `stage35_qa` commands and progress events.
+- [unit] Canceling a job cleanly terminates the worker subprocess with zero orphaned Python processes.
+- [self] App launch syncs modified worker `.py` files automatically before running `Test Engine`.
+Status: todo
+
+### S-017 Build numbered contact sheets with Target Style Samples for Stage 2
+As the user, Stage 2 stitches consecutive cleaned cue crops into numbered vertical contact sheets (15–20 cues per sheet, dark separator bars, bold `#001` headers) and attaches the preset's Target Style Samples for multi-line visual context.
+Screens: capture-queue-progress
+Depends: S-015, S-016
+Acceptance:
+- [unit] Python `contact_sheet.py` produces deterministic vertical PNG sheets with bold `#001`–`#020` headers, separator bars, exact ID mapping, and handles mixed Bottom/Top cue widths cleanly.
+- [unit] Batch splitter preserves overlapping context metadata (neighbor cues, Show Glossary, aligned STT snippets) per sheet.
+Status: todo
+
+### S-018 Run pluggable Stage 2 Vision OCR providers with structured JSON output
+As the user, Stage 2 transcribes contact sheets using my selected provider (`Gemini API` via `google-genai` with configurable `media_resolution`, `OpenAI / Claude / Custom Vision API`, `Local MLX Vision LLM` via `mlx-vlm`, `Ollama / llama.cpp`, or `PaddleOCR Local`) and returns strict per-cue JSON separating dual speakers and flagging baked-in source hardsubs/noise.
+Screens: settings-engines, capture-queue-progress
+Depends: S-006, S-017
+Acceptance:
+- [unit] Provider registry validates structured JSON schema (`id`, `text`, `italic`, `is_dual_speaker`, `secondary_text`, `is_source_hardsub_or_noise`, `noise_reason`, `confidence`) and retries malformed batches cleanly.
+- [unit] Gemini provider wires `media_resolution` (`MEDIUM`, `HIGH`, `ULTRA_HIGH`) and prompt rules (verbatim punctuation, `♪`, casing, `I`/`l`/`1` resolution via glossary + STT context, dual speaker separation, source hardsub rejection).
+- [unit] Local MLX/PyTorch stages invoke explicit memory handoff (`mx.metal.clear_cache()` / subprocess recycling) before handing off to the next heavy local stage.
+Status: todo
+
+---
+
+## Milestone 5 — Stage 1.5 Audio STT, Missing-Line Detector, Stage 2.5 Enrichment & Stage 3.5 QA
+
+### S-019 Extract selected Audio Track and run pluggable Stage 1.5 STT
+As the user, Stage 1.5 extracts audio from the job's selected `Audio Track` via `ffmpeg` and transcribes timestamped segments using my chosen STT engine (`mlx-whisper` with `kotoba-whisper-v2.0-mlx` / `whisper-large-v3-turbo`, `whisper.cpp`, `faster-whisper`, `Cloud STT`, or `Disabled`).
+Screens: capture-queue-progress
+Depends: S-008, S-016
+Acceptance:
+- [unit] Audio extractor maps `selectedAudioTrackIndex` (`-map 0:a:<idx>`) to 16 kHz mono WAV cached under `jobs/<jobID>/stage15/audio.wav`.
+- [unit] Python `stage15_stt.py` normalizes outputs from every provider into one canonical `STTSegment` JSON schema (`start_ms`, `end_ms`, `language`, `text`, optional `words`) and releases MLX Metal cache on exit.
+Status: todo
+
+### S-020 Detect silently missed subtitle lines via STT gap cross-check
+As the user, whenever spoken audio exceeds my configurable threshold (default `>= 1.0 s`) with zero overlapping Stage 1 OCR cue, the pipeline extracts a midpoint full-frame + zone snapshot and queues it to Stage 2 as a `missing_line_probe`.
+Screens: flagged-review
+Depends: S-015, S-019
+Acceptance:
+- [unit] `MissingLineDetector` finds every spoken segment `>= thresholdMs` with no overlapping OCR cue, merges adjacent gap windows cleanly, and ignores intervals inside silent/non-speech pauses.
+- [unit] Probe snapshots feed into Stage 2; confirmed text creates a flagged `SubtitleCue` (`isMissingLineProbe = true`), while empty frames are discarded cleanly.
+Status: todo
+
+### S-021 Enrich STT segments with pluggable Stage 2.5 Romanizer and English Translator
+As the user, Stage 2.5 generates phonetic romanization (`cutlet`/`pykakasi`, `pypinyin`, `korean-romanizer`, or context-aware LLM) and context-aware English STT translations (batched with Show Glossary via Cloud LLM, Local LLM, or DeepL/OpenAI-compatible endpoint) aligned by timestamp to every cue.
+Screens: stt-compare
+Depends: S-019
+Acceptance:
+- [unit] Deterministic local romanizers produce accurate Romaji/Pinyin/Korean romanization offline with zero API calls; LLM romanizer/translator batches include Show Glossary terms.
+- [unit] Timestamp aligner attaches overlapping `STTSegment` records to every `SubtitleCue` and persists results to `jobs/<jobID>/stage25/enrich.json`.
+Status: todo
+
+### S-022 Run optional Stage 3.5 Translation / Idiom QA and track Release Notes
+As the user, when I enable Translation QA, an independent LLM compares verified OCR subtitles against aligned source STT and STT English translation to flag suspected mistranslations or mangled idioms without modifying my subtitle text, and logs approved revisions for `<filename>_release_notes.md`.
+Screens: flagged-review, stt-compare
+Depends: S-018, S-021
+Acceptance:
+- [unit] Stage 3.5 QA never mutates `SubtitleCue.editedText`; it writes advisory `qaFlagReason` and `qaSuggestion` marked as AI-generated.
+- [unit] Accepting a translation edit records `(timestamp, original, revised, audioContext, rationale)` and renders a clean Markdown table in `<filename>_release_notes.md`.
+Status: todo
+
+---
+
+## Milestone 6 — Cleanup Engine, Dual Review Workspaces, Export & Batch Queue
+
+### S-023 Run Subtitle Edit-style cleanup, timing polish, and multi-signal A/B cross-check
+As the user, Stage 3 automatically fixes common OCR artifacts (`I`/`l`/`1` swaps, double spaces, dropped spaces, orphaned punctuation), polishes timings (minimum display duration, merge short gaps, resolve overlaps), auto-verifies high-confidence A/B agreements, and attaches structured reason badges to anomalies.
+Screens: flagged-review, kit-gallery
+Depends: S-018, S-020
+Acceptance:
+- [unit] `SubtitleCleanup` passes comprehensive unit tests for `I`/`l`/`1` heuristics, VideOCR dropped-space recovery, Subtitle Edit punctuation/spacing rules, overlap resolution, min display time, and short-gap merging.
+- [unit] Multi-signal classifier assigns exact flags (`OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Unknown Term`, `STT Meaning Divergence`) and computes token-level A/B diff spans for `OCRDiffStrip`.
+- [snap] `OCRDiffStrip` renders cleanly in light/dark mode and Increase Contrast / Differentiate Without Color in `KitGallery`.
+Status: todo
+
+### S-024 Triage anomalies rapidly in the Flagged Review queue
+As the user, I filter cues (`Flagged Only | Missing Probes | Translation QA | All Cues | Noise`), inspect each cue's cropped frame, inline `OCRDiffStrip`, and flag badges, edit inline if needed, and press `Return` to Verify and advance.
+Screens: flagged-review
+Depends: S-023
+Acceptance:
+- [snap] `Flagged Review` renders filter bar, cue list, cropped frame preview, editable text field, `OCRDiffStrip`, reason badges, and Verify action cleanly in light and dark mode.
+- [self] Pressing `Return` marks the cue verified, advances to the next flagged cue, and `⌘Z` undoes verification and restores selection.
+- [self] Context menu on every cue offers Verify, Mark as Noise, Split Cue, Merge with Next, and Delete (no shortcuts in context menu; all mirrored in Cue menu).
+Status: todo
+
+### S-025 Cross-check and inline-edit cues in the 4-layer STT Compare workspace
+As the user, I inspect and edit non-English audio/subs directly in the `STT Compare` workspace (card view or compact split-table view) using the 4-layer `STTCompareCard` with live CPS indicator, `-50ms`/`+50ms` timing nudges, toggleable Original / Romanized / English STT sub-rows, `Copy to Editor` / `Insert Below`, `⌘↓`/`⌘↑` navigation, `⌘Return` Verify & advance, and `⌥Space` clip audio playback while typing.
+Screens: stt-compare, stt-compare-table, kit-gallery
+Depends: S-021, S-023
+Acceptance:
+- [snap] `STTCompareCard` and both Card and Split-Table layouts render cleanly in light/dark mode (with toolbar pills toggling Original / Romanized / English STT tracks) and in `KitGallery`.
+- [self] Pressing `⌥Space` while focused inside the cue's text editor plays/pauses the exact `[startMs, endMs]` audio clip from `stage15/audio.wav` without losing cursor position.
+- [self] `⌘↓`/`⌘↑` moves focus directly between cue editors, `⌘Return` verifies & advances, `⌘I` toggles Italic, `⌘Z` undoes every text/timing/toggle edit, and `⌘F` searches OCR + Original + Romanized + English STT simultaneously.
+Status: todo
+
+### S-026 Export .srt, styled .ass, and _release_notes.md with drag-out Transferable support
+As the user, I press `⌘E` (or drag an exported badge to Finder) to write clean `.srt`, valid Aegisub-compatible `.ass` (`[Script Info]`, `[V4+ Styles]` with `Default`, `Top` `\an8`, optional secondary speaker style, `{\i1}` italics), and optional `<filename>_release_notes.md` beside the source video.
+Screens: flagged-review, stt-compare
+Depends: S-022, S-024, S-025
+Acceptance:
+- [unit] `SRTExporter` and `ASSExporter` emit valid UTF-8 `.srt` and ASS v4+ files mapping italics (`<i>`/`{\i1}`), top cues (`\an8` + `Top` style), dual speakers, and excluding `isNoise` cues.
+- [self] Export writes files cleanly, offers Finder reveal + `Transferable` file drag-out, and handles read-only destination errors with an actionable alert.
+Status: todo
+
+### S-027 Run multi-episode Batch Queue sequentially with per-job progress and memory safety
+As the user, I drag multiple episodes into the Queue, assign a Show Preset to all or individual jobs, and extract the batch sequentially with per-job stage progress, resumable cache reuse, and automatic memory handoff between jobs.
+Screens: capture-queue-batch
+Depends: S-013, S-018, S-019, S-026
+Acceptance:
+- [self] Dropping 3 video files creates 3 queued jobs with auto-matched audio tracks; running the batch processes them sequentially, continues on single-job failure with inline error badge, and persists completed outputs per job.
+- [snap] Batch Queue panel displays job list, per-job status/progress, active stage label, and Stop/Retry controls cleanly in light and dark mode.
+Status: todo
+
+---
+
+## Milestone 7 — Layout Grid Audit, Performance Pass & End-to-End Verification
+
+### S-028 Pass layout-grid, accessibility, and light/dark snapshot audits on every surface
+As the user, every page, Settings tab, custom DesignKit gallery part, and empty/loaded state aligns cleanly to the 4 pt grid with full keyboard/VoiceOver support in light and dark mode.
+Screens: all
+Depends: S-027
+Acceptance:
+- [snap] `tools/snap.sh` captures light and dark PNGs + layout probes for all sidebar pages, Settings tabs, and `KitGallery`, with zero `tools/check-layout.swift` errors and zero `tools/grid-lint.sh` hits.
+- [manual] Accessibility Inspector audit reports zero issues across main views and custom DesignKit controls; Increase Contrast, Reduce Motion, and Reduce Transparency checks pass.
+Status: todo
+
+### S-029 Profile and verify full pipeline performance on a 24-minute 1080p MKV
+As the user, extracting a real 24-minute 1080p `.mkv` stays responsive on the main thread (zero UI hangs), bounds unified memory across local MLX stages via automatic memory handoff, and completes end-to-end tests cleanly.
+Screens: capture-queue-progress, flagged-review, stt-compare
+Depends: S-028
+Acceptance:
+- [unit] `swift test` (`MultiLockOnSystemKitTests`) and `pytest` (`worker/tests`) pass 100%.
+- [self] `tools/selftest.sh` prints PASS for every automated check and exits 0.
+- [manual] Profiling a 24-minute 1080p `.mkv` confirms smooth 60 fps scrubbing, bounded RSS/Metal memory during Stage 1.5 -> Stage 2 handoff, zero silently missed lines on test fixtures, and valid `.srt`/`.ass` output.
+Status: todo
+
+---
+
+## Seed Data
+
+Deterministic sample data in `SeedData.swift` (loaded in `APP_SNAPSHOT=1` and `APP_SELFTEST=1` modes) creates only attributes reachable through stories above:
+- 2 Show Presets (`Sample Anime — JPN`, `Broadcast Doc — ENG`) with Bottom/Top zones, 1 Exclusion Mask, 2 Style Sample thumbnails, and 6 Show Glossary terms.
+- 2 queued `ExtractionJob` records (one finished with cached stages + 2 probed audio tracks, one queued) and 8 realistic `SubtitleCue` records covering every flag state (`Verified`, `OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Unknown Term`, `STT Meaning Divergence`, `Translation QA`) paired with aligned `STTSegment` tracks (Japanese original, Romaji, English translation).
+
+## Dropped
+
+- User accounts, login flows, telemetry, and cloud subscription sync — single-user local Mac app.
+- Full waveform timeline / karaoke / vector ASS typesetting editor — out of scope for v1 (export `.ass` into Aegisub when needed).
+- Video re-encoding or burning/muxing subtitles back into media containers — extraction-only tool.
+- App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `uv`, and the Python worker spawn cleanly.

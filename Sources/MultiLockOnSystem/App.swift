@@ -1,0 +1,249 @@
+import AppKit
+import MultiLockOnSystemKit
+import SwiftData
+import SwiftUI
+
+// Multi Lock-on System
+//   MultiLockOnSystem                      launch the app
+//   APP_STORE=<file> MultiLockOnSystem     use an isolated test database
+//   APP_SNAPSHOT=<dir> MultiLockOnSystem   capture light/dark PNGs + layout probes and quit
+//   APP_SEED=1 MultiLockOnSystem           populate an empty /tmp store with deterministic sample data
+//   MultiLockOnSystem --selftest           run in-app self-test against /tmp store and exit 0/1
+//   APP_ACCENT=<id> MultiLockOnSystem      override accent theme for visual comparison
+//   APP_GRID=1 MultiLockOnSystem           draw 8 pt layout grid and probe frames over window
+
+@main
+struct MultiLockOnSystemApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var model = AppModel(container: Store.makeContainer())
+    @ObservedObject private var menuState = MenuState.shared
+
+    var body: some Scene {
+        Window(AppConstants.displayName, id: "main") {
+            ContentView()
+                .environment(model)
+                .themed()
+                .overlay { if GridOverlay.enabled { GridOverlay() } }
+                .frame(minWidth: LayoutMetric.windowMinWidth, minHeight: LayoutMetric.windowMinHeight)
+                .noInitialFocus()
+        }
+        .modelContainer(model.container)
+        .defaultSize(width: LayoutMetric.windowDefaultWidth, height: LayoutMetric.windowDefaultHeight)
+        .windowToolbarStyle(.unified)
+        .commands {
+            AppCommandSet(model: model, menuState: menuState)
+        }
+
+        Settings {
+            SettingsView()
+                .environment(model)
+                .themed()
+        }
+        .windowResizability(.contentSize)
+    }
+}
+
+/// Menu bar commands following docs/DESIGN.md:
+/// Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window, Help.
+struct AppCommandSet: Commands {
+    let model: AppModel
+    @ObservedObject var menuState: MenuState
+
+    var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("About \(AppConstants.displayName)") {
+                AboutPanel.show()
+            }
+        }
+
+        CommandGroup(replacing: .newItem) {
+            Button("Add Video…") {
+                model.sidebar = .captureQueue
+            }
+            .keyboardShortcut("o", modifiers: [.command])
+
+            Divider()
+
+            Button("Export…") {
+                // Export flow wired in Milestone 6.
+            }
+            .keyboardShortcut("e", modifiers: [.command])
+            .disabled(!menuState.hasAnyCues)
+        }
+
+        CommandMenu("Cue") {
+            Button("Verify Cue") {
+                model.verifySelectedCue()
+            }
+            .disabled(!menuState.hasSelectedCue)
+
+            Divider()
+
+            Button("Toggle Italic") {
+                model.toggleSelectedCueItalic()
+            }
+            .keyboardShortcut("i", modifiers: [.command])
+            .disabled(!menuState.hasSelectedCue)
+
+            Button("Toggle Top Zone (\\an8)") {
+                model.toggleSelectedCueTopZone()
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(!menuState.hasSelectedCue)
+
+            Button("Toggle Dual Speaker") {
+                model.toggleSelectedCueDualSpeaker()
+            }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(!menuState.hasSelectedCue)
+
+            Divider()
+
+            Button("Split Cue") {
+                // Cue split wired in Milestone 6.
+            }
+            .keyboardShortcut("s", modifiers: [.command, .option])
+            .disabled(!menuState.hasSelectedCue)
+
+            Button("Merge with Next") {
+                // Cue merge wired in Milestone 6.
+            }
+            .keyboardShortcut("m", modifiers: [.command, .option])
+            .disabled(!menuState.hasSelectedCue)
+
+            Divider()
+
+            Button("Mark as Noise") {
+                model.markSelectedCueAsNoise()
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+            .disabled(!menuState.hasSelectedCue)
+        }
+
+        CommandMenu("Pipeline") {
+            Button("Extract Selected Job") {
+                model.isExtracting = true
+            }
+            .keyboardShortcut("r", modifiers: [.command])
+            .disabled(!menuState.hasSelectedJob || menuState.isExtracting)
+
+            Button("Re-run from Stage…") {
+                // Stage cache invalidation wired in Milestone 3.
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(!menuState.hasSelectedJob || menuState.isExtracting)
+
+            Button("Stop Extraction") {
+                model.isExtracting = false
+            }
+            .keyboardShortcut(".", modifiers: [.command])
+            .disabled(!menuState.isExtracting)
+        }
+
+        SidebarCommands()
+        ToolbarCommands()
+        InspectorCommands()
+
+        CommandGroup(after: .toolbar) {
+            Divider()
+            Button("Bigger") {
+                model.increaseTextScale()
+            }
+            .keyboardShortcut("+", modifiers: [.command])
+
+            Button("Smaller") {
+                model.decreaseTextScale()
+            }
+            .keyboardShortcut("-", modifiers: [.command])
+
+            Button("Actual Size") {
+                model.resetTextScale()
+            }
+            .keyboardShortcut("0", modifiers: [.command])
+            .disabled(abs(menuState.textScale - 1.0) < 0.01)
+        }
+
+        CommandGroup(after: .help) {
+            Divider()
+            Button("View on GitHub…") {
+                NSWorkspace.shared.open(AppConstants.repositoryURL)
+            }
+        }
+    }
+}
+
+enum AboutPanel {
+    static func makeCredits() -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineSpacing = 4
+
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12),
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .paragraphStyle: paragraph,
+        ]
+        let text = NSMutableAttributedString(
+            string: "Native macOS burned-in subtitle extraction with Vision OCR & Audio STT cross-checking.\n\n",
+            attributes: baseAttributes
+        )
+        let linkAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+            .link: AppConstants.repositoryURL,
+            .paragraphStyle: paragraph,
+        ]
+        text.append(NSAttributedString(string: AppConstants.repositoryURLString, attributes: linkAttributes))
+        return text
+    }
+
+    static func show() {
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .credits: makeCredits(),
+        ])
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        AppIconController.shared.applyCurrentIcon()
+        NSApp.activate()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // Always restore bundled dark green standby icon in Dock when quitting.
+        AppIconController.shared.resetForTermination()
+        if SelfTest.requested { exit(SelfTest.exitCode) }
+    }
+}
+
+/// Database location: ~/Library/Application Support/Multi Lock-on System/MultiLockOnSystem.store
+enum Store {
+    static var isOverridden: Bool {
+        !(ProcessInfo.processInfo.environment["APP_STORE"] ?? "").isEmpty
+    }
+
+    static var url: URL {
+        if let path = ProcessInfo.processInfo.environment["APP_STORE"], !path.isEmpty {
+            return URL(fileURLWithPath: path)
+        }
+        let dir = AppConstants.applicationSupportDirectory()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appending(path: AppConstants.storeFilename)
+    }
+
+    static func makeContainer() -> ModelContainer {
+        do {
+            return try ModelContainer(
+                for: ExtractionJob.self,
+                SubtitleCue.self,
+                ShowPreset.self,
+                configurations: ModelConfiguration(url: url)
+            )
+        } catch {
+            fatalError("Could not open the database at \(url.path): \(error)")
+        }
+    }
+}
