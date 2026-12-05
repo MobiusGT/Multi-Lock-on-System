@@ -80,7 +80,7 @@ struct STTComparePage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             controlsHeaderBar
-            Divider()
+                .overlay(alignment: .bottom) { Divider() }
 
             if alignedCues.isEmpty {
                 emptyStateView

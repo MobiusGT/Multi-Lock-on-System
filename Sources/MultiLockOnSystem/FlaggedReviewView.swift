@@ -93,7 +93,7 @@ struct FlaggedReviewPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             filterHeaderBar
-            Divider()
+                .overlay(alignment: .bottom) { Divider() }
 
             if activeJobCues.isEmpty {
                 emptyNoCuesView
@@ -103,7 +103,7 @@ struct FlaggedReviewPage: View {
                 HStack(alignment: .top, spacing: 0) {
                     cueListPane
                         .frame(minWidth: 260, idealWidth: 296, maxWidth: 332) // grid: ok split pane proportions
-                    Divider()
+                        .overlay(alignment: .trailing) { Divider() }
                     if let cue = selectedCue {
                         activeReviewDetailPane(for: cue)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
