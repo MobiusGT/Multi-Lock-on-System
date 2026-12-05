@@ -138,6 +138,44 @@ enum SeedData {
         context.insert(completedJob)
         context.insert(queuedJob)
 
+        let cue7 = SubtitleCue(
+            jobUID: completedJob.uid,
+            index: 7,
+            startMs: 56_800,
+            endMs: 60_950,
+            engineAText: "We're not retreating this time.",
+            engineBText: "We're not retreating this time.",
+            editedText: "We're not retreating this time.",
+            isItalic: true,
+            flagReasons: ["STT Meaning Divergence", "Translation QA"],
+            sttOriginal: "今回は絶対に退かない。",
+            sttRomanized: "Konkai wa zettai ni hikanai.",
+            sttEnglish: "This time we will never back down.",
+            qaNote: "Spoken line emphasizes resolve ('never back down')."
+        )
+        cue7.qaFlagReason = "Japanese '絶対に退かない' carries stronger resolve than 'not retreating'."
+        cue7.qaSuggestion = "This time, we will never back down."
+        cue7.qaSuggestionIsAI = true
+
+        let cue6 = SubtitleCue(
+            jobUID: completedJob.uid,
+            index: 6,
+            startMs: 48_200,
+            endMs: 52_000,
+            zoneRaw: "top",
+            engineAText: "ORBITAL RELAY — SECTOR 07",
+            engineBText: "ORBITAL RELAY — SECTOR 07",
+            editedText: "ORBITAL RELAY — SECTOR 07",
+            flagReasons: ["Typeset", "Unknown Term"],
+            sttOriginal: "プトレマイオス、低軌道へ突入。",
+            sttRomanized: "Putoremaiosu, teikidou e totsunyuu.",
+            sttEnglish: "Ptolemaios entering low orbit."
+        )
+        cue6.isTypeset = true
+        cue6.typesetCategory = "sign"
+        cue6.textColorHex = "#38BDF8"
+        cue6.typesetBounds = NormalizedRect(x: 0.20, y: 0.06, width: 0.60, height: 0.08) // grid: ok normalized 0...1 video fraction
+
         let cues: [SubtitleCue] = [
             SubtitleCue(
                 jobUID: completedJob.uid,
@@ -206,34 +244,8 @@ enum SeedData {
                 isNoise: true,
                 flagReasons: ["Source Hardsub / Noise"]
             ),
-            SubtitleCue(
-                jobUID: completedJob.uid,
-                index: 6,
-                startMs: 48_200,
-                endMs: 52_000,
-                engineAText: "Ptolemaios entering low orbit.",
-                engineBText: "Ptolemaios entering low orbit.",
-                editedText: "Ptolemaios entering low orbit.",
-                flagReasons: ["Unknown Term"],
-                sttOriginal: "プトレマイオス、低軌道へ突入。",
-                sttRomanized: "Putoremaiosu, teikidou e totsunyuu.",
-                sttEnglish: "Ptolemaios entering low orbit."
-            ),
-            SubtitleCue(
-                jobUID: completedJob.uid,
-                index: 7,
-                startMs: 56_800,
-                endMs: 60_950,
-                engineAText: "We're not retreating this time.",
-                engineBText: "We're not retreating this time.",
-                editedText: "We're not retreating this time.",
-                isItalic: true,
-                flagReasons: ["STT Meaning Divergence"],
-                sttOriginal: "今回は絶対に退かない。",
-                sttRomanized: "Konkai wa zettai ni hikanai.",
-                sttEnglish: "This time we will never back down.",
-                qaNote: "Spoken line emphasizes resolve ('never back down')."
-            ),
+            cue6,
+            cue7,
             SubtitleCue(
                 jobUID: completedJob.uid,
                 index: 8,

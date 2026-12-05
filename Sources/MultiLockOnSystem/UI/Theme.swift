@@ -93,6 +93,7 @@ final class ThemeStore {
 /// Accent tokens for views. Never hard-code an accent hex in a view.
 enum Palette {
     static var accent: Color { ThemeStore.shared.theme.accent }
+    static var accentSoft: Color { ThemeStore.shared.theme.accent.opacity(0.14) }
     static var accentText: Color { ThemeStore.shared.theme.accentText }
     static var onAccent: Color { ThemeStore.shared.theme.onAccent }
 }

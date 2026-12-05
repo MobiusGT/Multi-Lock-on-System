@@ -100,13 +100,17 @@ struct AppCommandSet: Commands {
             Divider()
 
             Button("Split Cue") {
-                // Cue split wired in Milestone 6.
+                if let uid = model.selectedCueUID {
+                    model.splitCue(uid: uid, undoManager: NSApp.keyWindow?.undoManager)
+                }
             }
             .keyboardShortcut("s", modifiers: [.command, .option])
             .disabled(!menuState.hasSelectedCue)
 
             Button("Merge with Next") {
-                // Cue merge wired in Milestone 6.
+                if let uid = model.selectedCueUID {
+                    model.mergeCueWithNext(uid: uid, undoManager: NSApp.keyWindow?.undoManager)
+                }
             }
             .keyboardShortcut("m", modifiers: [.command, .option])
             .disabled(!menuState.hasSelectedCue)
@@ -114,9 +118,17 @@ struct AppCommandSet: Commands {
             Divider()
 
             Button("Mark as Noise") {
-                model.markSelectedCueAsNoise()
+                model.markSelectedCueAsNoise(undoManager: NSApp.keyWindow?.undoManager)
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
+            .disabled(!menuState.hasSelectedCue)
+
+            Button("Delete Cue", role: .destructive) {
+                if let uid = model.selectedCueUID {
+                    model.deleteCue(uid: uid, undoManager: NSApp.keyWindow?.undoManager)
+                }
+            }
+            .keyboardShortcut(.delete, modifiers: [.command])
             .disabled(!menuState.hasSelectedCue)
         }
 

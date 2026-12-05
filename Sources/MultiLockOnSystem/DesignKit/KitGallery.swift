@@ -89,6 +89,35 @@ struct KitGalleryView: View {
                     }
                 }
                 .gridProbe("gallery-overlay", area: "gallery")
+
+                SectionCard {
+                    VStack(alignment: .leading, spacing: Space.md) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Label("2. OCRDiffStrip", systemImage: "arrow.left.arrow.right")
+                                .font(.headline)
+                            Spacer()
+                            Text("Word & Character Diff • Engine A vs. Engine B")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        VStack(alignment: .leading, spacing: Space.sm) {
+                            ForEach([KitPartState.rest, .hover, .selected, .focused, .disabled], id: \.self) { state in
+                                VStack(alignment: .leading, spacing: Space.xs) {
+                                    Text(state.title)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                    OCRDiffStrip(
+                                        engineAText: "l'll lock on to CeIestial Being now.",
+                                        engineBText: "I'll lock on to Celestial Being now."
+                                    )
+                                    .environment(\.kitForcedState, state)
+                                }
+                            }
+                        }
+                    }
+                }
+                .gridProbe("gallery-diff-strip", area: "gallery")
             }
             .padding(Space.margin)
             .frame(maxWidth: .infinity, alignment: .topLeading)

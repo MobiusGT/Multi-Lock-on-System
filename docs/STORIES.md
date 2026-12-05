@@ -425,14 +425,21 @@ UX:
 Status: done
 
 ### S-024 Triage anomalies rapidly in the Flagged Review queue
-As the user, I filter cues (`Flagged Only | Missing Probes | Translation QA | All Cues | Noise`), inspect each cue's cropped frame, inline `OCRDiffStrip`, and flag badges, edit inline if needed, and press `Return` to Verify and advance.
+As the user, I filter cues (`Flagged Only | Missing Probes | Typeset | Translation QA | All Cues | Noise`), inspect each cue's cropped frame, inline `OCRDiffStrip`, and flag badges, edit inline if needed, and press `Return` to Verify and advance.
 Screens: flagged-review
 Depends: S-023
 Acceptance:
 - [snap] `Flagged Review` renders filter bar, cue list, cropped frame preview, editable text field, `OCRDiffStrip`, reason badges, and Verify action cleanly in light and dark mode.
 - [self] Pressing `Return` marks the cue verified, advances to the next flagged cue, and `⌘Z` undoes verification and restores selection.
 - [self] Context menu on every cue offers Verify, Mark as Noise, Split Cue, Merge with Next, and Delete (no shortcuts in context menu; all mirrored in Cue menu).
-Status: todo
+UX:
+- Name: Flagged Review Queue & `OCRDiffStrip` (keyboard-first triage workspace replacing the placeholder in the `Flagged Review` sidebar item).
+- Flow: Opens on `Flagged Only` by default with live count pills (`Flagged Only`, `Missing Probes`, `Typeset`, `Translation QA`, `All Cues`, `Noise`); selecting any cue displays its cropped full-color frame (click or `Space` opens full-frame inspection sheet), always-editable subtitle text field with live CPS, inline `OCRDiffStrip`, reason badges (plus one-click `Add to Show Glossary` for unknown terms), optional Stage 3.5 AI QA suggestion card with `Accept Revision`, quick toggles (`Italic`, `Top \an8`, `Dual Speaker`, `Typeset`, `Noise`, `Delete`), audio clip playback, and `Return` / `⌘Return` Verify & Advance with full `⌘Z` undo.
+- Where: `Flagged Review` sidebar workspace and `2. OCRDiffStrip` section of `KitGallery`; full-frame inspection opens in a clean dismissible sheet (`Esc` / `Done`).
+- States: No Cues -> Go to Capture & Queue | All Flagged Verified -> Show All Cues / Export | Active triage with live counts, audio playback, and inline diffing.
+- Words: "Flagged Only", "Missing Probes", "Typeset", "Translation QA", "All Cues", "Noise", "Verify & Next", "Accept Revision", "Full Frame (Space)".
+- Access: `OCRDiffStrip` adds `[- ...]` / `[+ ...]` markers and underlines in Differentiate Without Color; context menus omit keyboard shortcuts while all actions are mirrored in the `Cue` menu bar.
+Status: done
 
 ### S-025 Cross-check and inline-edit cues in the 4-layer STT Compare workspace
 As the user, I inspect and edit non-English audio/subs directly in the `STT Compare` workspace (card view or compact split-table view) using the 4-layer `STTCompareCard` with live CPS indicator, `-50ms`/`+50ms` timing nudges, toggleable Original / Romanized / English STT sub-rows, `Copy to Editor` / `Insert Below`, `⌘↓`/`⌘↑` navigation, `⌘Return` Verify & advance, and `⌥Space` clip audio playback while typing.

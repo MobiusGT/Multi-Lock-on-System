@@ -13,9 +13,12 @@ final class AppModel {
     let modelCache = ModelCacheManager()
     let engines = EngineManager()
     let frameScrubber = FrameScrubberController()
+    let audioClipPlayer = AudioClipPlayerService()
 
     var sidebar: SidebarItem? = .captureQueue
     var showKitGallery: Bool = ProcessInfo.processInfo.environment["APP_KIT_GALLERY"] == "1"
+    var reviewFilter: ReviewFilter = .flaggedOnly
+    var exportTriggerCount: Int = 0
     var selectedJobUID: UUID? { didSet { syncMenuState() } }
     var selectedCueUID: UUID? { didSet { syncMenuState() } }
     var selectedPresetUID: UUID?
