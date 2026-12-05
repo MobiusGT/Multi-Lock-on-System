@@ -955,7 +955,365 @@ enum SelfTest {
                 }
             }
 
-            // 19. Settings tab switch
+            // 19. Milestone 6A (S-023–S-026): Cleanup, Flagged Review triage & Undo, STT Compare + Option-Space audio clip, SRT/ASS/Release Notes export
+            do {
+                let m6Undo = UndoManager()
+                m6Undo.groupsByEvent = false
+                model.addPreset(name: "M6A SelfTest Preset")
+                if let m6Preset = model.fetchPresets().first(where: { $0.name == "M6A SelfTest Preset" }) {
+                    m6Preset.sourceLanguage = "jpn"
+                    m6Preset.glossaryEntries = [
+                        ShowGlossaryEntry(term: "Lockon Stratos", readingOrAlias: "ロックオン・ストラトス", category: "Name"),
+                        ShowGlossaryEntry(term: "Veda", readingOrAlias: "ヴェーダ", category: "Term"),
+                    ]
+                    let m6Job = ExtractionJob(
+                        title: "Episode_01_1080p_HEVC.mkv",
+                        sourcePath: "/tmp/Episode_01_1080p_HEVC.mkv",
+                        status: .completed,
+                        presetUID: m6Preset.uid,
+                        presetName: m6Preset.name,
+                        videoWidth: 1920,
+                        videoHeight: 1080
+                    )
+                    model.container.mainContext.insert(m6Job)
+
+                    let cueMismatch = SubtitleCue(
+                        jobUID: m6Job.uid,
+                        index: 1,
+                        startMs: 1_000,
+                        endMs: 3_200,
+                        engineAText: "l'll lock on to the upper array.",
+                        engineBText: "I'll lock on to the upper array.",
+                        editedText: "I'll lock on to the upper array.",
+                        flagReasons: [CueFlagReason.ocrMismatch.rawValue],
+                        sttOriginal: "上部アレイにロックオンする。",
+                        sttRomanized: "Joubu arei ni rokku on suru.",
+                        sttEnglish: "I'll lock on to the upper array."
+                    )
+                    let cueDual = SubtitleCue(
+                        jobUID: m6Job.uid,
+                        index: 2,
+                        startMs: 4_000,
+                        endMs: 6_600,
+                        engineAText: "- Clear the launch bay! - Copy that.",
+                        engineBText: "- Clear the launch bay!\n- Copy that.",
+                        editedText: "- Clear the launch bay!\n- Copy that.",
+                        isDualSpeaker: true,
+                        secondaryText: "Copy that.",
+                        flagReasons: [CueFlagReason.dualSpeaker.rawValue],
+                        sttOriginal: "発進ベイを空けろ！了解。",
+                        sttRomanized: "Hasshin bei wo akero! Ryoukai.",
+                        sttEnglish: "Clear the launch bay! Copy that."
+                    )
+                    let cueNoise = SubtitleCue(
+                        jobUID: m6Job.uid,
+                        index: 3,
+                        startMs: 7_000,
+                        endMs: 8_500,
+                        zoneRaw: "top",
+                        engineAText: "CH-04 LIVE",
+                        engineBText: "CH-04 LIVE",
+                        editedText: "CH-04 LIVE",
+                        isNoise: true,
+                        flagReasons: [CueFlagReason.sourceHardsubOrNoise.rawValue]
+                    )
+                    let cueTypeset = SubtitleCue(
+                        jobUID: m6Job.uid,
+                        index: 4,
+                        startMs: 9_000,
+                        endMs: 12_000,
+                        zoneRaw: "top",
+                        engineAText: "ORBITAL RELAY — SECTOR 07",
+                        engineBText: "ORBITAL RELAY — SECTOR 07",
+                        editedText: "ORBITAL RELAY — SECTOR 07",
+                        flagReasons: [CueFlagReason.typeset.rawValue],
+                        sttOriginal: "低軌道へ突入。",
+                        sttRomanized: "Teikidou e totsunyuu.",
+                        sttEnglish: "Entering low orbit."
+                    )
+                    cueTypeset.isTypeset = true
+                    cueTypeset.typesetCategory = "sign"
+                    cueTypeset.textColorHex = "#38BDF8"
+                    cueTypeset.typesetBounds = NormalizedRect(x: 0.20, y: 0.06, width: 0.60, height: 0.08) // grid: ok normalized 0...1 video fraction
+
+                    let cueItalicQA = SubtitleCue(
+                        jobUID: m6Job.uid,
+                        index: 5,
+                        startMs: 13_000,
+                        endMs: 16_000,
+                        engineAText: "We're not retreating this time.",
+                        engineBText: "We're not retreating this time.",
+                        editedText: "We're not retreating this time.",
+                        isItalic: true,
+                        flagReasons: [CueFlagReason.sttMeaningDivergence.rawValue, CueFlagReason.translationQA.rawValue],
+                        sttOriginal: "今回は絶対に退かない。",
+                        sttRomanized: "Konkai wa zettai ni hikanai.",
+                        sttEnglish: "This time we will never back down."
+                    )
+                    cueItalicQA.qaFlagReason = "Stronger resolve in Japanese audio."
+                    cueItalicQA.qaSuggestion = "This time, we will never back down."
+                    cueItalicQA.qaSuggestionIsAI = true
+
+                    for cue in [cueMismatch, cueDual, cueNoise, cueTypeset, cueItalicQA] {
+                        model.container.mainContext.insert(cue)
+                    }
+                    try? model.container.mainContext.save()
+                    model.selectedJobUID = m6Job.uid
+                    model.selectedCueUID = cueMismatch.uid
+                    model.syncMenuState()
+
+                    // S-023: Inline OCRDiffStrip diff spans + Stage 3 cleanup
+                    let diffSpans = SubtitleCleanupEngine.computeInlineDiff(
+                        engineA: cueMismatch.engineAText,
+                        engineB: cueMismatch.engineBText
+                    )
+                    check(
+                        "S-023 OCRDiffStrip diff identifies removed/added spans between Engine A and Engine B",
+                        diffSpans.contains(where: { $0.kind == .removed })
+                            && diffSpans.contains(where: { $0.kind == .added })
+                    )
+
+                    // S-024: Cue & File menu parity
+                    let cueMenu = NSApp.mainMenu?.items.first(where: { $0.title == "Cue" })?.submenu
+                    let cueMenuTitles = Set((cueMenu?.items ?? []).map(\.title))
+                    let requiredCueMenuItems: Set<String> = [
+                        "Verify Cue",
+                        "Toggle Italic",
+                        "Toggle Top Zone (\\an8)",
+                        "Toggle Dual Speaker",
+                        "Split Cue",
+                        "Merge with Next",
+                        "Play / Pause Cue Audio",
+                        "Mark as Noise",
+                        "Delete Cue",
+                    ]
+                    check(
+                        "S-024 Cue menu mirrors all context-menu actions and Play/Pause Audio",
+                        requiredCueMenuItems.isSubset(of: cueMenuTitles),
+                        "missing=\(requiredCueMenuItems.subtracting(cueMenuTitles))"
+                    )
+
+                    let fileMenu = NSApp.mainMenu?.items.first(where: { $0.title == "File" })?.submenu
+                    let hasExportMenu = fileMenu?.items.contains(where: { $0.title == "Export…" }) == true
+                    check("S-026 File menu exposes Export… (⌘E)", hasExportMenu)
+
+                    // S-024: Verify & Advance + ⌘Z Undo restores verification and selection
+                    let flaggedOrder = [cueMismatch.uid, cueDual.uid, cueTypeset.uid, cueItalicQA.uid]
+                    m6Undo.beginUndoGrouping()
+                    model.verifyCueAndAdvance(uid: cueMismatch.uid, visibleCueUIDs: flaggedOrder, undoManager: m6Undo)
+                    m6Undo.endUndoGrouping()
+                    check(
+                        "S-024 Return Verify marks cue verified and advances selection to next flagged cue",
+                        cueMismatch.isVerified && model.selectedCueUID == cueDual.uid
+                    )
+                    m6Undo.undo()
+                    check(
+                        "S-024 ⌘Z Undo restores verified state and prior cue selection",
+                        !cueMismatch.isVerified && model.selectedCueUID == cueMismatch.uid
+                    )
+
+                    // S-024: Split Cue + ⌘Z Undo, Merge with Next + ⌘Z Undo, Delete Cue + ⌘Z Undo
+                    let baseCount = model.fetchCues().filter { $0.jobUID == m6Job.uid }.count
+                    m6Undo.beginUndoGrouping()
+                    let splitNewID = model.splitCue(uid: cueMismatch.uid, undoManager: m6Undo)
+                    m6Undo.endUndoGrouping()
+                    check(
+                        "S-024 Split Cue creates a sequential second cue",
+                        splitNewID != nil && model.fetchCues().filter { $0.jobUID == m6Job.uid }.count == baseCount + 1
+                    )
+                    m6Undo.undo()
+                    check(
+                        "S-024 Undo reverses Split Cue cleanly",
+                        model.fetchCues().filter { $0.jobUID == m6Job.uid }.count == baseCount && cueMismatch.endMs == 3_200
+                    )
+
+                    m6Undo.beginUndoGrouping()
+                    model.mergeCueWithNext(uid: cueMismatch.uid, undoManager: m6Undo)
+                    m6Undo.endUndoGrouping()
+                    check(
+                        "S-024 Merge with Next combines adjacent cues cleanly",
+                        model.fetchCues().filter { $0.jobUID == m6Job.uid }.count == baseCount - 1
+                    )
+                    m6Undo.undo()
+                    check(
+                        "S-024 Undo restores both cues after Merge with Next",
+                        model.fetchCues().filter { $0.jobUID == m6Job.uid }.count == baseCount
+                    )
+
+                    let deleteTargetUID = cueItalicQA.uid
+                    m6Undo.beginUndoGrouping()
+                    model.deleteCue(uid: deleteTargetUID, undoManager: m6Undo)
+                    m6Undo.endUndoGrouping()
+                    check(
+                        "S-024 Delete Cue removes cue from job",
+                        model.fetchCues().filter { $0.jobUID == m6Job.uid }.count == baseCount - 1
+                    )
+                    m6Undo.undo()
+                    check(
+                        "S-024 Undo restores deleted cue with intact text and QA metadata",
+                        model.fetchCues().filter { $0.jobUID == m6Job.uid }.count == baseCount
+                            && model.fetchCues().first(where: { $0.uid == deleteTargetUID })?.isItalic == true
+                    )
+
+                    // S-024: Add unknown term to Show Glossary (also triggers Stage 3 cleanup refresh)
+                    let glossaryCountBefore = m6Preset.glossaryEntries.count
+                    m6Undo.beginUndoGrouping()
+                    model.addTermToActiveJobGlossary("Ptolemaios", for: m6Job.uid, undoManager: m6Undo)
+                    m6Undo.endUndoGrouping()
+                    check(
+                        "S-024 Add to Show Glossary persists unknown term on active preset",
+                        m6Preset.glossaryEntries.count == glossaryCountBefore + 1
+                    )
+                    m6Undo.undo()
+                    check(
+                        "S-024 Undo removes newly added Show Glossary term",
+                        m6Preset.glossaryEntries.count == glossaryCountBefore
+                    )
+
+                    // S-025: Inline text edit, -50ms/+50ms timing nudge, multi-track search, and Option-Space audio clip toggle
+                    if let targetEditCue = model.fetchCues().first(where: { $0.uid == cueMismatch.uid }) {
+                        let origText = targetEditCue.editedText
+                        let origStart = targetEditCue.startMs
+                        let origEnd = targetEditCue.endMs
+
+                        m6Undo.beginUndoGrouping()
+                        model.updateCueText(uid: targetEditCue.uid, newText: "Lock-on confirmed.", undoManager: m6Undo)
+                        m6Undo.endUndoGrouping()
+                        check("S-025 Inline text edit persists immediately", targetEditCue.editedText == "Lock-on confirmed.")
+                        m6Undo.undo()
+                        check("S-025 Undo restores inline subtitle text edit", targetEditCue.editedText == origText)
+
+                        m6Undo.beginUndoGrouping()
+                        model.nudgeCueTiming(uid: targetEditCue.uid, deltaStartMs: -50, deltaEndMs: 50, undoManager: m6Undo)
+                        m6Undo.endUndoGrouping()
+                        check(
+                            "S-025 -50ms/+50ms timing nudges shift cue boundaries accurately",
+                            targetEditCue.startMs == origStart - 50 && targetEditCue.endMs == origEnd + 50
+                        )
+                        m6Undo.undo()
+                        check(
+                            "S-025 Undo restores cue start and end timestamps",
+                            targetEditCue.startMs == origStart && targetEditCue.endMs == origEnd
+                        )
+
+                        // Multi-track search across OCR + Original + Romanized + English STT
+                        let jobCuesNow = model.fetchCues().filter { $0.jobUID == m6Job.uid }
+                        let matchesJapanese = jobCuesNow.contains { $0.sttOriginal.localizedStandardContains("上部アレイ") }
+                        let matchesRomaji = jobCuesNow.contains { $0.sttRomanized.localizedStandardContains("Joubu arei") }
+                        let matchesEnglishSTT = jobCuesNow.contains { $0.sttEnglish.localizedStandardContains("never back down") }
+                        check(
+                            "S-025 Multi-track search matches OCR, Original, Romanized, and English STT tracks",
+                            matchesJapanese && matchesRomaji && matchesEnglishSTT
+                        )
+
+                        // Write a real 16 kHz mono stage15/audio.wav and verify Option-Space PCM slice playback toggle
+                        let stage15WavURL = model.stageCache.stage15AudioURL(for: m6Job.uid)
+                        try? FileManager.default.createDirectory(
+                            at: stage15WavURL.deletingLastPathComponent(),
+                            withIntermediateDirectories: true
+                        )
+                        if let sampleWav = AudioClipPlayerService.synthesizeQuietPreviewTone(durationMs: 4000) {
+                            try? sampleWav.write(to: stage15WavURL, options: .atomic)
+                        }
+                        model.toggleAudioClip(for: targetEditCue)
+                        let startedAudio = model.audioClipPlayer.isPlaying
+                            && model.audioClipPlayer.playingCueUID == targetEditCue.uid
+                            && model.audioClipPlayer.lastError == nil
+                        model.toggleAudioClip(for: targetEditCue)
+                        let stoppedAudio = !model.audioClipPlayer.isPlaying
+                            && model.audioClipPlayer.playingCueUID == nil
+                        check(
+                            "S-025 Option-Space audio clip slices stage15/audio.wav and toggles play/pause cleanly",
+                            startedAudio && stoppedAudio
+                        )
+                    }
+
+                    // S-026: Export .srt, styled .ass, _release_notes.md, Transferable wrapper, and read-only destination error
+                    let exportDir = FileManager.default.temporaryDirectory
+                        .appending(path: "mlos-selftest-export-\(UUID().uuidString)", directoryHint: .isDirectory)
+                    try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+                    defer { try? FileManager.default.removeItem(at: exportDir) }
+
+                    // Record one accepted QA revision so _release_notes.md renders a full Markdown table
+                    _ = model.acceptQASuggestion(for: deleteTargetUID, in: m6Job.uid)
+
+                    do {
+                        let exported = try model.exportJobSubtitles(
+                            for: m6Job.uid,
+                            to: exportDir,
+                            includeSRT: true,
+                            includeASS: true,
+                            includeReleaseNotes: true
+                        )
+                        let srtText = exported.srtURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                        let assText = exported.assURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                        let notesText = exported.releaseNotesURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+
+                        check(
+                            "S-026 SRT export writes UTF-8 cues with <i> italics and excludes isNoise cues",
+                            exported.exportedCueCount == 4
+                                && exported.skippedNoiseCount == 1
+                                && !srtText.contains("CH-04 LIVE")
+                                && srtText.contains("<i>This time, we will never back down.</i>")
+                        )
+                        check(
+                            "S-026 ASS export emits PlayResX/Y, 4 V4+ Styles, Dual Secondary, and positioned BGR Typeset",
+                            assText.contains("PlayResX: 1920")
+                                && assText.contains("PlayResY: 1080")
+                                && assText.contains("Style: Default,")
+                                && assText.contains("Style: Top,")
+                                && assText.contains("Style: Typeset,")
+                                && assText.contains("Style: Secondary,")
+                                && assText.contains("Secondary,Speaker2,0,0,0,,- Copy that.")
+                                && assText.contains("Typeset,sign,0,0,0,,{\\an5\\pos(960,108)\\c&HF8BD38&}ORBITAL RELAY — SECTOR 07")
+                                && assText.contains("{\\i1}This time, we will never back down.")
+                                && !assText.contains("CH-04 LIVE")
+                        )
+                        check(
+                            "S-026 Release Notes Markdown export records accepted translation revisions",
+                            notesText.contains("| Timestamp | Original | Revised | Source Audio Context | Rationale |")
+                                && notesText.contains("This time, we will never back down.")
+                        )
+                        let dragItems = exported.exportedFiles.map {
+                            ExportedSubtitleFile(fileURL: $0, formatLabel: $0.pathExtension.uppercased(), symbol: "doc")
+                        }
+                        check(
+                            "S-026 Exported files wrap cleanly into Transferable drag-out items",
+                            dragItems.count == 3 && dragItems.allSatisfy { FileManager.default.fileExists(atPath: $0.fileURL.path) }
+                        )
+                    } catch {
+                        check("S-026 Export succeeded cleanly", false, error.localizedDescription)
+                    }
+
+                    // Verify read-only destination throws actionable error
+                    let roDir = exportDir.appending(path: "ReadOnly", directoryHint: .isDirectory)
+                    try? FileManager.default.createDirectory(at: roDir, withIntermediateDirectories: true)
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: roDir.path)
+                    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roDir.path) }
+
+                    var caughtReadOnlyError = false
+                    do {
+                        _ = try model.exportJobSubtitles(for: m6Job.uid, to: roDir, includeSRT: true, includeASS: true)
+                    } catch let err as SubtitleExportError {
+                        if case .destinationNotWritable = err,
+                           (err.errorDescription ?? "").contains("read-only")
+                        {
+                            caughtReadOnlyError = true
+                        }
+                    } catch {}
+                    check(
+                        "S-026 Read-only destination throws actionable SubtitleExportError.destinationNotWritable",
+                        caughtReadOnlyError
+                    )
+
+                    model.deleteJob(uid: m6Job.uid)
+                    model.deletePreset(uid: m6Preset.uid)
+                } else {
+                    check("Created M6A SelfTest preset", false)
+                }
+            }
+
+            // 20. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)

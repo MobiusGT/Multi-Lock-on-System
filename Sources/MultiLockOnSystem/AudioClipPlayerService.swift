@@ -211,7 +211,7 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate {
         return data
     }
 
-    private nonisolated static func synthesizeQuietPreviewTone(durationMs: Int) -> Data? {
+    nonisolated static func synthesizeQuietPreviewTone(durationMs: Int) -> Data? {
         let sampleRate: UInt32 = 16_000
         let frameCount = max(1600, Int(Double(durationMs) / 1000.0 * Double(sampleRate)))
         let pcm = Data(count: frameCount * 2) // 16-bit silent PCM buffer
