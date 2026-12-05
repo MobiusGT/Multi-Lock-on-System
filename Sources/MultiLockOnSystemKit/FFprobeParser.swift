@@ -1,0 +1,395 @@
+import Foundation
+
+/// Parsed audio stream metadata from `ffprobe -print_format json -show_streams`.
+public struct AudioTrackInfo: Identifiable, Hashable, Codable, Sendable {
+    /// Absolute container stream index (`stream.index`).
+    public var streamIndex: Int
+    /// Zero-based audio stream ordinal used by `ffmpeg -map 0:a:<audioIndex>`.
+    public var audioIndex: Int
+    public var codecName: String
+    public var languageCode: String?
+    public var title: String?
+    public var channels: Int
+    public var channelLayout: String?
+    public var isDefault: Bool
+    public var isCommentary: Bool
+
+    public var id: Int { audioIndex }
+
+    public var displayLabel: String {
+        let langPart: String
+        if let code = languageCode, !code.isEmpty {
+            let readable = ISO639Language.displayName(for: code)
+            langPart = readable == code.uppercased() ? code : "\(readable) (\(code))"
+        } else {
+            langPart = "Undetermined"
+        }
+
+        var details: [String] = []
+        if let title, !title.isEmpty {
+            details.append(title)
+        }
+        let codecUpper = codecName.uppercased()
+        let chPart: String
+        switch channels {
+        case 1: chPart = "1.0"
+        case 2: chPart = "2.0"
+        case 6: chPart = "5.1"
+        case 8: chPart = "7.1"
+        default: chPart = "\(channels)ch"
+        }
+        details.append("\(codecUpper) \(chPart)")
+
+        return "Track \(audioIndex + 1) — \(langPart), \(details.joined(separator: ", "))"
+    }
+
+    public init(
+        streamIndex: Int,
+        audioIndex: Int,
+        codecName: String,
+        languageCode: String? = nil,
+        title: String? = nil,
+        channels: Int = 2,
+        channelLayout: String? = nil,
+        isDefault: Bool = false,
+        isCommentary: Bool = false
+    ) {
+        self.streamIndex = streamIndex
+        self.audioIndex = audioIndex
+        self.codecName = codecName
+        self.languageCode = languageCode
+        self.title = title
+        self.channels = channels
+        self.channelLayout = channelLayout
+        self.isDefault = isDefault
+        self.isCommentary = isCommentary
+    }
+}
+
+/// Probed video and audio metadata for one source video file.
+public struct ProbedMediaInfo: Equatable, Codable, Sendable {
+    public var videoCodec: String
+    public var width: Int
+    public var height: Int
+    public var sampleAspectRatio: String
+    public var displayAspectRatio: String
+    public var frameRate: Double
+    public var durationSeconds: Double
+    public var audioTracks: [AudioTrackInfo]
+
+    public var resolutionSummary: String {
+        "\(width)×\(height)"
+    }
+
+    public var displayAspectRatioValue: Double {
+        if let parsed = FFprobeParser.parseRatio(displayAspectRatio), parsed > 0 {
+            return parsed
+        }
+        let sar = FFprobeParser.parseRatio(sampleAspectRatio) ?? 1.0
+        guard height > 0 else { return 16.0 / 9.0 }
+        return (Double(width) * sar) / Double(height)
+    }
+
+    public var sampleAspectRatioValue: Double {
+        FFprobeParser.parseRatio(sampleAspectRatio) ?? 1.0
+    }
+
+    public var formattedDuration: String {
+        let totalSeconds = max(0, Int(durationSeconds.rounded()))
+        let h = totalSeconds / 3600
+        let m = (totalSeconds % 3600) / 60
+        let s = totalSeconds % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
+    }
+
+    public init(
+        videoCodec: String,
+        width: Int,
+        height: Int,
+        sampleAspectRatio: String = "1:1",
+        displayAspectRatio: String = "16:9",
+        frameRate: Double = 23.976,
+        durationSeconds: Double = 0,
+        audioTracks: [AudioTrackInfo] = []
+    ) {
+        self.videoCodec = videoCodec
+        self.width = width
+        self.height = height
+        self.sampleAspectRatio = sampleAspectRatio
+        self.displayAspectRatio = displayAspectRatio
+        self.frameRate = frameRate
+        self.durationSeconds = durationSeconds
+        self.audioTracks = audioTracks
+    }
+}
+
+/// Normalizes ISO 639-1 / ISO 639-2B / ISO 639-2T language tags used in MKV/MP4 containers.
+public enum ISO639Language: Sendable {
+    public struct Option: Identifiable, Hashable, Sendable {
+        public let code: String
+        public let name: String
+        public var id: String { code }
+        public var label: String { "\(name) (\(code))" }
+    }
+
+    public static let commonOptions: [Option] = [
+        Option(code: "jpn", name: "Japanese"),
+        Option(code: "eng", name: "English"),
+        Option(code: "zho", name: "Chinese"),
+        Option(code: "kor", name: "Korean"),
+        Option(code: "spa", name: "Spanish"),
+        Option(code: "fra", name: "French"),
+        Option(code: "deu", name: "German"),
+        Option(code: "ita", name: "Italian"),
+        Option(code: "por", name: "Portuguese"),
+        Option(code: "rus", name: "Russian"),
+    ]
+
+    private static let aliases: [String: String] = [
+        "ja": "jpn", "jp": "jpn", "jpn": "jpn", "japanese": "jpn",
+        "en": "eng", "eng": "eng", "english": "eng",
+        "zh": "zho", "chi": "zho", "zho": "zho", "cmn": "zho", "yue": "zho", "chinese": "zho",
+        "ko": "kor", "kor": "kor", "korean": "kor",
+        "es": "spa", "spa": "spa", "spanish": "spa",
+        "fr": "fra", "fre": "fra", "fra": "fra", "french": "fra",
+        "de": "deu", "ger": "deu", "deu": "deu", "german": "deu",
+        "it": "ita", "ita": "ita", "italian": "ita",
+        "pt": "por", "por": "por", "portuguese": "por",
+        "ru": "rus", "rus": "rus", "russian": "rus",
+    ]
+
+    public static func canonical(_ code: String?) -> String? {
+        guard let raw = code?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty
+        else { return nil }
+        let base = raw.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? raw
+        return aliases[base] ?? base
+    }
+
+    public static func matches(_ lhs: String?, _ rhs: String?) -> Bool {
+        guard let a = canonical(lhs), let b = canonical(rhs) else { return false }
+        return a == b
+    }
+
+    public static func displayName(for code: String) -> String {
+        if let canon = canonical(code),
+           let match = commonOptions.first(where: { $0.code == canon })
+        {
+            return match.name
+        }
+        return code.uppercased()
+    }
+}
+
+public enum FFprobeError: Error, Equatable, LocalizedError, Sendable {
+    case invalidJSON
+    case noVideoStream
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidJSON: "Could not read stream metadata returned by ffprobe."
+        case .noVideoStream: "This file does not contain a readable video stream."
+        }
+    }
+}
+
+/// Pure parser for `ffprobe -v quiet -print_format json -show_format -show_streams` output.
+public enum FFprobeParser: Sendable {
+    public static func arguments(for videoPath: String) -> [String] {
+        [
+            "-v", "quiet",
+            "-print_format", "json",
+            "-show_format",
+            "-show_streams",
+            videoPath,
+        ]
+    }
+
+    public static func parse(jsonData: Data) throws -> ProbedMediaInfo {
+        struct Root: Decodable {
+            struct Format: Decodable {
+                var duration: String?
+            }
+            struct Stream: Decodable {
+                struct Disposition: Decodable {
+                    var `default`: Int?
+                    var comment: Int?
+                    var commentary: Int?
+                }
+                var index: Int?
+                var codecType: String?
+                var codecName: String?
+                var width: Int?
+                var height: Int?
+                var sampleAspectRatio: String?
+                var displayAspectRatio: String?
+                var avgFrameRate: String?
+                var rFrameRate: String?
+                var duration: String?
+                var channels: Int?
+                var channelLayout: String?
+                var disposition: Disposition?
+                var tags: [String: String]?
+
+                enum CodingKeys: String, CodingKey {
+                    case index
+                    case codecType = "codec_type"
+                    case codecName = "codec_name"
+                    case width
+                    case height
+                    case sampleAspectRatio = "sample_aspect_ratio"
+                    case displayAspectRatio = "display_aspect_ratio"
+                    case avgFrameRate = "avg_frame_rate"
+                    case rFrameRate = "r_frame_rate"
+                    case duration
+                    case channels
+                    case channelLayout = "channel_layout"
+                    case disposition
+                    case tags
+                }
+            }
+            var format: Format?
+            var streams: [Stream]?
+        }
+
+        let root: Root
+        do {
+            root = try JSONDecoder().decode(Root.self, from: jsonData)
+        } catch {
+            throw FFprobeError.invalidJSON
+        }
+
+        let streams = root.streams ?? []
+        guard let video = streams.first(where: { $0.codecType == "video" }) else {
+            throw FFprobeError.noVideoStream
+        }
+
+        let width = video.width ?? 1920
+        let height = video.height ?? 1080
+        let sar = sanitizedAspectRatio(video.sampleAspectRatio) ?? "1:1"
+        let dar = sanitizedAspectRatio(video.displayAspectRatio) ?? "\(width):\(height)"
+        let fps = parseFrameRate(video.avgFrameRate)
+            ?? parseFrameRate(video.rFrameRate)
+            ?? 23.976
+        let duration = root.format?.duration.flatMap(Double.init)
+            ?? video.duration.flatMap(Double.init)
+            ?? 0.0
+
+        var audioTracks: [AudioTrackInfo] = []
+        var audioOrdinal = 0
+        for stream in streams where stream.codecType == "audio" {
+            let lowerTags = Dictionary(
+                uniqueKeysWithValues: (stream.tags ?? [:]).map { ($0.key.lowercased(), $0.value) }
+            )
+            let language = lowerTags["language"]
+            let title = lowerTags["title"]
+            let isDefault = (stream.disposition?.default ?? 0) == 1
+            let titleLower = (title ?? "").lowercased()
+            let isCommentary = (stream.disposition?.comment ?? 0) == 1
+                || (stream.disposition?.commentary ?? 0) == 1
+                || titleLower.contains("commentary")
+                || titleLower.contains("director")
+
+            audioTracks.append(
+                AudioTrackInfo(
+                    streamIndex: stream.index ?? audioOrdinal,
+                    audioIndex: audioOrdinal,
+                    codecName: stream.codecName ?? "unknown",
+                    languageCode: language,
+                    title: title,
+                    channels: stream.channels ?? 2,
+                    channelLayout: stream.channelLayout,
+                    isDefault: isDefault,
+                    isCommentary: isCommentary
+                )
+            )
+            audioOrdinal += 1
+        }
+
+        return ProbedMediaInfo(
+            videoCodec: video.codecName ?? "unknown",
+            width: width,
+            height: height,
+            sampleAspectRatio: sar,
+            displayAspectRatio: dar,
+            frameRate: fps,
+            durationSeconds: duration,
+            audioTracks: audioTracks
+        )
+    }
+
+    /// Auto-selects the best audio track index for a Show Preset's `sourceLanguage`:
+    /// 1. First non-commentary track matching `sourceLanguage` (preferring container default if multiple match)
+    /// 2. Any track matching `sourceLanguage` (even commentary if no primary track exists)
+    /// 3. Container default track
+    /// 4. Track 0
+    public static func recommendedAudioTrackIndex(
+        in tracks: [AudioTrackInfo],
+        preferredLanguage: String?
+    ) -> Int {
+        guard !tracks.isEmpty else { return 0 }
+
+        if let preferred = ISO639Language.canonical(preferredLanguage) {
+            let matchingPrimary = tracks.filter {
+                !$0.isCommentary && ISO639Language.matches($0.languageCode, preferred)
+            }
+            if let defaultPrimary = matchingPrimary.first(where: \.isDefault) {
+                return defaultPrimary.audioIndex
+            }
+            if let firstPrimary = matchingPrimary.first {
+                return firstPrimary.audioIndex
+            }
+            if let anyMatch = tracks.first(where: { ISO639Language.matches($0.languageCode, preferred) }) {
+                return anyMatch.audioIndex
+            }
+        }
+
+        if let defaultNonCommentary = tracks.first(where: { $0.isDefault && !$0.isCommentary }) {
+            return defaultNonCommentary.audioIndex
+        }
+        if let defaultTrack = tracks.first(where: \.isDefault) {
+            return defaultTrack.audioIndex
+        }
+        return tracks[0].audioIndex
+    }
+
+    public static func parseFrameRate(_ raw: String?) -> Double? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if raw.contains("/") {
+            let parts = raw.split(separator: "/")
+            guard parts.count == 2,
+                  let num = Double(parts[0]),
+                  let den = Double(parts[1]),
+                  den > 0, num > 0
+            else { return nil }
+            return num / den
+        }
+        guard let value = Double(raw), value > 0 else { return nil }
+        return value
+    }
+
+    public static func parseRatio(_ raw: String?) -> Double? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let sep: Character = raw.contains(":") ? ":" : "/"
+        let parts = raw.split(separator: sep)
+        guard parts.count == 2,
+              let num = Double(parts[0]),
+              let den = Double(parts[1]),
+              num > 0, den > 0
+        else { return nil }
+        return num / den
+    }
+
+    private static func sanitizedAspectRatio(_ raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              raw != "0:1",
+              raw != "N/A",
+              parseRatio(raw) != nil
+        else { return nil }
+        return raw
+    }
+}

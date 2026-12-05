@@ -133,7 +133,13 @@ Acceptance:
 - [unit] `FFprobeParser` parses multi-stream JSON (video codec/fps/dimensions + all audio tracks with ISO language tags, titles, channels) and auto-matches `ShowPreset.sourceLanguage` (e.g., `jpn` -> Japanese track, skipping commentary when a primary track matches).
 - [snap] Capture & Queue shows video metadata bar and native Audio Track picker listing all detected tracks in light and dark mode.
 - [self] Changing the active Show Preset's `sourceLanguage` updates auto-selected track unless the user manually pinned one.
-Status: todo
+UX:
+- Flow: Drop `.mkv`/`.mp4`/`.mov` files, click `Add Video…`, or press `⌘O` -> off-main-actor `ffprobe` inspects video & audio streams -> job appears with video metadata bar and auto-matched Audio Track -> override Audio Track inline (pins override) or switch Show Preset (auto-updates unless pinned) -> `⌘Z` undoes track override.
+- Surface: Inline metadata bar and `AdaptiveOptionPicker` inside Capture & Queue workspace; native `NSOpenPanel` for `Add Video…`; drag-and-drop onto window.
+- States: empty (`No Videos Queued` + `Add Video…`), probing (`Probing streams…`), loaded (metadata + track picker or static label for single-track files), error (inline message + link to Dependencies).
+- Words: "Add Video…", "Audio Track", "Show Preset", "Auto-matched", "Pinned", tooltip "Choose which audio track Stage 1.5 transcribes".
+- Access: Single-track videos render static text via `AdaptiveOptionPicker` (no 1-item dropdown); full keyboard and VoiceOver labels on every control.
+Status: done
 
 ### S-009 Scrub frames with FFmpeg and step frame-by-frame
 As the user, I scrub any video (`.mkv`, 10-bit HEVC, AV1) smoothly using on-demand `ffmpeg` JPEG frame extraction (VideoToolbox hardware decode when available) and step one frame at a time with `←` / `→`.

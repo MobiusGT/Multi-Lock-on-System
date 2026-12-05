@@ -31,27 +31,85 @@ enum SeedData {
         context.insert(animePreset)
         context.insert(docPreset)
 
+        let ep1Tracks = [
+            AudioTrackInfo(
+                streamIndex: 1,
+                audioIndex: 0,
+                codecName: "aac",
+                languageCode: "eng",
+                title: "English Dub",
+                channels: 2,
+                isDefault: true
+            ),
+            AudioTrackInfo(
+                streamIndex: 2,
+                audioIndex: 1,
+                codecName: "flac",
+                languageCode: "jpn",
+                title: "Japanese Original",
+                channels: 2,
+                isDefault: false
+            ),
+            AudioTrackInfo(
+                streamIndex: 3,
+                audioIndex: 2,
+                codecName: "aac",
+                languageCode: "jpn",
+                title: "Cast Commentary",
+                channels: 2,
+                isDefault: false,
+                isCommentary: true
+            ),
+        ]
+        let ep2Tracks = [
+            AudioTrackInfo(
+                streamIndex: 1,
+                audioIndex: 0,
+                codecName: "aac",
+                languageCode: "jpn",
+                title: "Japanese Original",
+                channels: 2,
+                isDefault: true
+            ),
+        ]
+
         let completedJob = ExtractionJob(
             title: "Episode_01_1080p_HEVC.mkv",
             sourcePath: "/Volumes/Media/SampleAnime/Episode_01_1080p_HEVC.mkv",
             status: .completed,
-            selectedAudioTrackIndex: 0,
-            selectedAudioTrackLabel: "Track 1 — Japanese (jpn, AAC 2.0)",
+            selectedAudioTrackIndex: 1,
+            selectedAudioTrackLabel: ep1Tracks[1].displayLabel,
+            probedAudioTracks: ep1Tracks,
+            presetUID: animePreset.uid,
             presetName: animePreset.name,
             cueCount: 8,
             flaggedCount: 5,
-            durationSeconds: 1440
+            durationSeconds: 1440,
+            videoCodec: "hevc",
+            videoWidth: 1920,
+            videoHeight: 1080,
+            sampleAspectRatio: "1:1",
+            displayAspectRatio: "16:9",
+            frameRate: 23.976
         )
         let queuedJob = ExtractionJob(
             title: "Episode_02_1080p_HEVC.mkv",
             sourcePath: "/Volumes/Media/SampleAnime/Episode_02_1080p_HEVC.mkv",
             status: .queued,
             selectedAudioTrackIndex: 0,
-            selectedAudioTrackLabel: "Track 1 — Japanese (jpn, AAC 2.0)",
+            selectedAudioTrackLabel: ep2Tracks[0].displayLabel,
+            probedAudioTracks: ep2Tracks,
+            presetUID: animePreset.uid,
             presetName: animePreset.name,
             cueCount: 0,
             flaggedCount: 0,
-            durationSeconds: 1438
+            durationSeconds: 1438,
+            videoCodec: "hevc",
+            videoWidth: 1920,
+            videoHeight: 1080,
+            sampleAspectRatio: "1:1",
+            displayAspectRatio: "16:9",
+            frameRate: 23.976
         )
         context.insert(completedJob)
         context.insert(queuedJob)

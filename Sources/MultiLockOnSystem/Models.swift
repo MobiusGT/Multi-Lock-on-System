@@ -35,11 +35,19 @@ final class ExtractionJob {
     var sourcePath: String = ""
     var statusRaw: String = JobStatus.queued.rawValue
     var selectedAudioTrackIndex: Int = 0
-    var selectedAudioTrackLabel: String = "Track 1 — Japanese (jpn, AAC 2.0)"
+    var selectedAudioTrackLabel: String = "Track 1 — Japanese (jpn), AAC 2.0"
+    var isAudioTrackManuallyPinned: Bool = false
+    var probedAudioTracksJSON: String = "[]"
+    var presetUID: UUID? = nil
     var presetName: String = "Default"
     var cueCount: Int = 0
     var flaggedCount: Int = 0
     var durationSeconds: Double = 0
+    var videoCodec: String = "hevc"
+    var videoWidth: Int = 1920
+    var videoHeight: Int = 1080
+    var sampleAspectRatio: String = "1:1"
+    var displayAspectRatio: String = "16:9"
     var videoResolution: String = "1920×1080"
     var frameRate: Double = 23.976
     var activeStageSummary: String = "Ready"
@@ -50,17 +58,84 @@ final class ExtractionJob {
         set { statusRaw = newValue.rawValue }
     }
 
+    var probedAudioTracks: [AudioTrackInfo] {
+        get {
+            guard let data = probedAudioTracksJSON.data(using: .utf8),
+                  let tracks = try? JSONDecoder().decode([AudioTrackInfo].self, from: data)
+            else { return [] }
+            return tracks
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                probedAudioTracksJSON = json
+            }
+        }
+    }
+
+    var probedMediaInfo: ProbedMediaInfo {
+        ProbedMediaInfo(
+            videoCodec: videoCodec,
+            width: videoWidth,
+            height: videoHeight,
+            sampleAspectRatio: sampleAspectRatio,
+            displayAspectRatio: displayAspectRatio,
+            frameRate: frameRate,
+            durationSeconds: durationSeconds,
+            audioTracks: probedAudioTracks
+        )
+    }
+
+    func applyProbedInfo(_ info: ProbedMediaInfo, preferredLanguage: String?) {
+        videoCodec = info.videoCodec
+        videoWidth = info.width
+        videoHeight = info.height
+        sampleAspectRatio = info.sampleAspectRatio
+        displayAspectRatio = info.displayAspectRatio
+        videoResolution = info.resolutionSummary
+        frameRate = info.frameRate
+        durationSeconds = info.durationSeconds
+        probedAudioTracks = info.audioTracks
+
+        if !isAudioTrackManuallyPinned {
+            let bestIndex = FFprobeParser.recommendedAudioTrackIndex(
+                in: info.audioTracks,
+                preferredLanguage: preferredLanguage
+            )
+            selectedAudioTrackIndex = bestIndex
+        }
+        if let selected = info.audioTracks.first(where: { $0.audioIndex == selectedAudioTrackIndex }) {
+            selectedAudioTrackLabel = selected.displayLabel
+        } else if let first = info.audioTracks.first {
+            selectedAudioTrackIndex = first.audioIndex
+            selectedAudioTrackLabel = first.displayLabel
+        } else {
+            selectedAudioTrackIndex = 0
+            selectedAudioTrackLabel = "No Audio Track"
+        }
+    }
+
     init(
         uid: UUID = UUID(),
         title: String,
         sourcePath: String,
         status: JobStatus = .queued,
         selectedAudioTrackIndex: Int = 0,
-        selectedAudioTrackLabel: String = "Track 1 — Japanese (jpn, AAC 2.0)",
+        selectedAudioTrackLabel: String = "Track 1 — Japanese (jpn), AAC 2.0",
+        isAudioTrackManuallyPinned: Bool = false,
+        probedAudioTracks: [AudioTrackInfo] = [],
+        presetUID: UUID? = nil,
         presetName: String = "Default",
         cueCount: Int = 0,
         flaggedCount: Int = 0,
-        durationSeconds: Double = 0
+        durationSeconds: Double = 0,
+        videoCodec: String = "hevc",
+        videoWidth: Int = 1920,
+        videoHeight: Int = 1080,
+        sampleAspectRatio: String = "1:1",
+        displayAspectRatio: String = "16:9",
+        frameRate: Double = 23.976
     ) {
         self.uid = uid
         self.title = title
@@ -68,10 +143,24 @@ final class ExtractionJob {
         self.statusRaw = status.rawValue
         self.selectedAudioTrackIndex = selectedAudioTrackIndex
         self.selectedAudioTrackLabel = selectedAudioTrackLabel
+        self.isAudioTrackManuallyPinned = isAudioTrackManuallyPinned
+        self.presetUID = presetUID
         self.presetName = presetName
         self.cueCount = cueCount
         self.flaggedCount = flaggedCount
         self.durationSeconds = durationSeconds
+        self.videoCodec = videoCodec
+        self.videoWidth = videoWidth
+        self.videoHeight = videoHeight
+        self.sampleAspectRatio = sampleAspectRatio
+        self.displayAspectRatio = displayAspectRatio
+        self.videoResolution = "\(videoWidth)×\(videoHeight)"
+        self.frameRate = frameRate
+        if let data = try? JSONEncoder().encode(probedAudioTracks),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.probedAudioTracksJSON = json
+        }
     }
 }
 
@@ -295,6 +384,9 @@ final class AppModel {
     var selectedPresetUID: UUID?
     var searchText: String = ""
     var showInspector: Bool = false
+    var isProbingVideo: Bool = false
+    var probeErrorMessage: String? = nil
+    var addVideoTriggerCount: Int = 0
     var isExtracting: Bool = false {
         didSet {
             AppIconController.shared.isExtracting = isExtracting
@@ -358,6 +450,167 @@ final class AppModel {
     func fetchPresets() -> [ShowPreset] {
         let descriptor = FetchDescriptor<ShowPreset>(sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
         return (try? container.mainContext.fetch(descriptor)) ?? []
+    }
+
+    func requestAddVideoPanel() {
+        sidebar = .captureQueue
+        addVideoTriggerCount += 1
+    }
+
+    /// Adds one or more video files to the Queue, probes streams via `ffprobe` off the main actor,
+    /// and auto-matches the Audio Track to the active Show Preset's `sourceLanguage`.
+    @discardableResult
+    func importVideos(urls: [URL], undoManager: UndoManager? = nil) async -> [UUID] {
+        let supportedExts: Set<String> = ["mkv", "mp4", "mov", "m4v", "ts", "webm", "avi"]
+        let validURLs = urls.filter { supportedExts.contains($0.pathExtension.lowercased()) }
+        guard !validURLs.isEmpty else { return [] }
+
+        probeErrorMessage = nil
+        isProbingVideo = true
+        defer { isProbingVideo = false }
+
+        let presets = fetchPresets()
+        let activePreset = presets.first(where: { $0.uid == selectedPresetUID }) ?? presets.first
+        let ffprobePath = dependencies.probes[.ffprobe]?.executablePath
+
+        var created: [ExtractionJob] = []
+        for url in validURLs {
+            let job = ExtractionJob(
+                title: url.lastPathComponent,
+                sourcePath: url.path,
+                status: .queued,
+                presetUID: activePreset?.uid,
+                presetName: activePreset?.name ?? "Default"
+            )
+
+            if let ffprobePath {
+                do {
+                    let info = try await MediaProbeService.probe(videoURL: url, ffprobePath: ffprobePath)
+                    job.applyProbedInfo(info, preferredLanguage: activePreset?.sourceLanguage)
+                } catch {
+                    probeErrorMessage = "Could not probe \(url.lastPathComponent): \(error.localizedDescription)"
+                }
+            } else {
+                probeErrorMessage = "Install or locate ffprobe in Settings > Dependencies to inspect video and audio tracks."
+            }
+
+            container.mainContext.insert(job)
+            created.append(job)
+        }
+
+        try? container.mainContext.save()
+        if let last = created.last {
+            selectedJobUID = last.uid
+        }
+        syncMenuState()
+
+        let addedUIDs = created.map(\.uid)
+        if !addedUIDs.isEmpty {
+            undoManager?.registerUndo(withTarget: self) { model in
+                for uid in addedUIDs {
+                    model.deleteJob(uid: uid)
+                }
+            }
+            undoManager?.setActionName(addedUIDs.count == 1 ? "Add Video" : "Add \(addedUIDs.count) Videos")
+        }
+        return addedUIDs
+    }
+
+    func deleteJob(uid: UUID) {
+        guard let job = fetchJobs().first(where: { $0.uid == uid }) else { return }
+        container.mainContext.delete(job)
+        try? container.mainContext.save()
+        if selectedJobUID == uid {
+            selectedJobUID = fetchJobs().first?.uid
+        }
+        syncMenuState()
+    }
+
+    func selectAudioTrack(
+        _ audioIndex: Int,
+        for jobUID: UUID,
+        manualPin: Bool,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        let prevIndex = job.selectedAudioTrackIndex
+        let prevPinned = job.isAudioTrackManuallyPinned
+        guard prevIndex != audioIndex || prevPinned != manualPin else { return }
+
+        job.selectedAudioTrackIndex = audioIndex
+        job.isAudioTrackManuallyPinned = manualPin
+        if let track = job.probedAudioTracks.first(where: { $0.audioIndex == audioIndex }) {
+            job.selectedAudioTrackLabel = track.displayLabel
+        }
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.selectAudioTrack(prevIndex, for: jobUID, manualPin: prevPinned, undoManager: undoManager)
+        }
+        undoManager?.setActionName(manualPin ? "Select Audio Track" : "Auto-Match Audio Track")
+    }
+
+    func assignPreset(_ preset: ShowPreset, to jobUID: UUID, undoManager: UndoManager? = nil) {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        let prevPresetUID = job.presetUID
+        let prevPresetName = job.presetName
+        let prevTrackIndex = job.selectedAudioTrackIndex
+        let prevTrackLabel = job.selectedAudioTrackLabel
+
+        job.presetUID = preset.uid
+        job.presetName = preset.name
+        if !job.isAudioTrackManuallyPinned, !job.probedAudioTracks.isEmpty {
+            let best = FFprobeParser.recommendedAudioTrackIndex(
+                in: job.probedAudioTracks,
+                preferredLanguage: preset.sourceLanguage
+            )
+            job.selectedAudioTrackIndex = best
+            if let track = job.probedAudioTracks.first(where: { $0.audioIndex == best }) {
+                job.selectedAudioTrackLabel = track.displayLabel
+            }
+        }
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            guard let target = model.fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+            target.presetUID = prevPresetUID
+            target.presetName = prevPresetName
+            target.selectedAudioTrackIndex = prevTrackIndex
+            target.selectedAudioTrackLabel = prevTrackLabel
+            try? model.container.mainContext.save()
+        }
+        undoManager?.setActionName("Assign Show Preset")
+    }
+
+    /// Re-evaluates auto-matched audio tracks on every unpinned job using a Show Preset
+    /// whenever that preset's `sourceLanguage` changes.
+    func updatePresetSourceLanguage(
+        _ newLanguage: String,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.sourceLanguage
+        guard previous != newLanguage else { return }
+        preset.sourceLanguage = newLanguage
+
+        for job in fetchJobs() where (job.presetUID == presetUID || job.presetName == preset.name) && !job.isAudioTrackManuallyPinned {
+            guard !job.probedAudioTracks.isEmpty else { continue }
+            let best = FFprobeParser.recommendedAudioTrackIndex(
+                in: job.probedAudioTracks,
+                preferredLanguage: newLanguage
+            )
+            job.selectedAudioTrackIndex = best
+            if let track = job.probedAudioTracks.first(where: { $0.audioIndex == best }) {
+                job.selectedAudioTrackLabel = track.displayLabel
+            }
+        }
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.updatePresetSourceLanguage(previous, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Change Source Language")
     }
 
     func addPreset(name: String = "New Show Preset", undoManager: UndoManager? = nil) {

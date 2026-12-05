@@ -58,7 +58,7 @@ struct AppCommandSet: Commands {
 
         CommandGroup(replacing: .newItem) {
             Button("Add Video…") {
-                model.sidebar = .captureQueue
+                model.requestAddVideoPanel()
             }
             .keyboardShortcut("o", modifiers: [.command])
 

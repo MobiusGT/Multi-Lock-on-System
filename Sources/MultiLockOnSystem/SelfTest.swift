@@ -222,7 +222,45 @@ enum SelfTest {
             check("switching back to Custom restores preserved Ollama tweak", model.engines.configuration.stage2Engine == .ollamaLlamaCpp)
             model.engines.applyPreset(.maxAccuracy, visionBudgetGB: model.modelCache.effectiveBudgetGB)
 
-            // 13. Settings tab switch
+            // 13. S-008: Live multi-audio MKV import, ffprobe stream detection, auto-match & manual pin
+            if let ffmpegPath = model.dependencies.probes[.ffmpeg]?.executablePath {
+                let sampleMKV = URL(fileURLWithPath: "/tmp/MultiLockOnSystem-selftest-multiaudio.mkv")
+                try? FileManager.default.removeItem(at: sampleMKV)
+                let genOK = await Self.generateTestMultiAudioMKV(ffmpegPath: ffmpegPath, outputURL: sampleMKV)
+                check("Generated live multi-audio test MKV via ffmpeg lavfi", genOK)
+                if genOK {
+                    let s008Undo = UndoManager()
+                    let preset = ShowPreset(name: "SelfTest JPN Preset", sourceLanguage: "jpn")
+                    model.container.mainContext.insert(preset)
+                    try? model.container.mainContext.save()
+                    model.selectedPresetUID = preset.uid
+
+                    let importedUIDs = await model.importVideos(urls: [sampleMKV], undoManager: s008Undo)
+                    if let jobUID = importedUIDs.first,
+                       let job = model.fetchJobs().first(where: { $0.uid == jobUID }) {
+                        check("ffprobe detected 2 audio tracks on multi-audio MKV", job.probedAudioTracks.count == 2)
+                        check("Auto-matched Japanese track (index 1) for jpn preset", job.selectedAudioTrackIndex == 1 && !job.isAudioTrackManuallyPinned)
+
+                        // Changing preset sourceLanguage to eng updates unpinned job to track 0
+                        model.updatePresetSourceLanguage("eng", for: preset.uid, undoManager: s008Undo)
+                        check("Changing preset language updates unpinned track to eng (index 0)", job.selectedAudioTrackIndex == 0)
+
+                        // Manually pinning track 1 prevents language change from overwriting it
+                        model.selectAudioTrack(1, for: job.uid, manualPin: true, undoManager: s008Undo)
+                        model.updatePresetSourceLanguage("jpn", for: preset.uid, undoManager: s008Undo)
+                        model.updatePresetSourceLanguage("eng", for: preset.uid, undoManager: s008Undo)
+                        check("Manually pinned Audio Track resists preset language change", job.selectedAudioTrackIndex == 1 && job.isAudioTrackManuallyPinned)
+
+                        model.deleteJob(uid: job.uid)
+                    } else {
+                        check("importVideos created ExtractionJob", false)
+                    }
+                    model.deletePreset(uid: preset.uid)
+                    try? FileManager.default.removeItem(at: sampleMKV)
+                }
+            }
+
+            // 14. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)
@@ -254,6 +292,35 @@ enum SelfTest {
             }
         }
         return totalR > totalG
+    }
+
+    private static func generateTestMultiAudioMKV(ffmpegPath: String, outputURL: URL) async -> Bool {
+        await Task.detached(priority: .utility) {
+            let gen = Process()
+            gen.executableURL = URL(fileURLWithPath: ffmpegPath)
+            gen.arguments = [
+                "-nostdin", "-y", "-v", "error",
+                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=2",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                "-f", "lavfi", "-i", "sine=frequency=660:duration=2",
+                "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+                "-c:v", "mpeg4", "-c:a", "aac",
+                "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=English Dub",
+                "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "title=Japanese Original",
+                "-disposition:a:0", "default",
+                outputURL.path,
+            ]
+            gen.standardInput = FileHandle.nullDevice
+            gen.standardOutput = FileHandle.nullDevice
+            gen.standardError = FileHandle.nullDevice
+            do {
+                try gen.run()
+                gen.waitUntilExit()
+                return gen.terminationStatus == 0
+            } catch {
+                return false
+            }
+        }.value
     }
 
     static func finish(code: Int32) {
