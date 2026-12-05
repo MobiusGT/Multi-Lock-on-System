@@ -14,6 +14,7 @@ from multi_lock_on_system_worker import __version__
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, parse_request_line
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
+from multi_lock_on_system_worker.stage15_stt import Stage15ProviderError, run_stage15_stt
 from multi_lock_on_system_worker.stage2_ocr import Stage2ProviderError, run_stage2_ocr
 
 _CANCEL_EVENT = threading.Event()
@@ -214,30 +215,68 @@ def _handle_stage15_stt(
     *,
     out_stream: TextIO | None = None,
 ) -> dict[str, Any]:
-    engine = str(payload.get("engine", "mlxWhisper"))
-    emit_event(
-        request_id=request_id,
-        command="stage15_stt",
-        kind="progress",
-        fraction=0.5,
-        current=1,
-        total=2,
-        message=f"Preparing Stage 1.5 STT ({engine})…",
-        stream=out_stream,
-    )
+    def _on_progress(fraction: float, current: int, total: int, message: str) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage15_stt",
+            kind="progress",
+            fraction=fraction,
+            current=current,
+            total=total,
+            message=message,
+            stream=out_stream,
+        )
+
+    def _on_memory(report: MemoryReleaseReport) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage15_stt",
+            kind="memory",
+            memory_action=", ".join(report.actions),
+            message=f"Released unified memory after {report.stage_label}",
+            stream=out_stream,
+        )
+
+    def _on_rate_limited(event: RateLimitEvent) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage15_stt",
+            kind="rate_limited",
+            retry_after_seconds=event.retry_after_seconds,
+            completed_batches=event.completed_batches,
+            total_batches=event.total_batches,
+            quota_scope=event.quota_scope,
+            message=event.message,
+            stream=out_stream,
+        )
+
+    try:
+        result = run_stage15_stt(
+            payload,
+            on_progress=_on_progress,
+            on_memory=_on_memory,
+            on_rate_limited=_on_rate_limited,
+        )
+    except Stage15ProviderError as exc:
+        return emit_event(
+            request_id=request_id,
+            command="stage15_stt",
+            kind="error",
+            error_code="stage15_provider_error",
+            message=str(exc),
+            stream=out_stream,
+        )
+
     return emit_event(
         request_id=request_id,
         command="stage15_stt",
         kind="result",
-        message=f"Stage 1.5 STT schema validated for {engine}.",
-        generic_result={
-            "command": "stage15_stt",
-            "status": "ok",
-            "itemCount": 0,
-            "outputPath": str(payload.get("outputDir", "")),
-            "detail": f"Stage 1.5 STT handler ready ({engine}).",
-            "memoryReleased": True,
-        },
+        message=(
+            f"Paused (Rate Limited): {result.get('completedBatches', 0)}/{result.get('totalBatches', 0)} audio chunks checkpointed."
+            if result.get("pausedRateLimited")
+            else f"Stage 1.5 Audio STT complete ({len(result['segments'])} segments)."
+        ),
+        stage15_result=result,
         stream=out_stream,
     )
 

@@ -98,6 +98,21 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
+/// Optional word-level timestamp inside a canonical Stage 1.5 STT segment.
+public struct STTWordTimestamp: Equatable, Codable, Sendable {
+    public var word: String
+    public var startMs: Int
+    public var endMs: Int
+    public var confidence: Double?
+
+    public init(word: String, startMs: Int, endMs: Int, confidence: Double? = nil) {
+        self.word = word
+        self.startMs = startMs
+        self.endMs = endMs
+        self.confidence = confidence
+    }
+}
+
 /// Persisted Stage 1.5 audio STT segment written to `jobs/<jobID>/stage15/stt.json`.
 public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
     public var id: UUID
@@ -105,19 +120,32 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
     public var endMs: Int
     public var language: String
     public var text: String
+    public var words: [STTWordTimestamp]?
 
     public init(
         id: UUID = UUID(),
         startMs: Int,
         endMs: Int,
         language: String,
-        text: String
+        text: String,
+        words: [STTWordTimestamp]? = nil
     ) {
         self.id = id
         self.startMs = startMs
         self.endMs = endMs
         self.language = language
         self.text = text
+        self.words = words
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        startMs = try c.decode(Int.self, forKey: .startMs)
+        endMs = try c.decode(Int.self, forKey: .endMs)
+        language = try c.decode(String.self, forKey: .language)
+        text = try c.decode(String.self, forKey: .text)
+        words = try c.decodeIfPresent([STTWordTimestamp].self, forKey: .words)
     }
 }
 

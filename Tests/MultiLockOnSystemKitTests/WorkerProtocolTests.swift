@@ -88,7 +88,10 @@ struct WorkerProtocolTests {
                 sourceLanguage: "jpn",
                 engine: Stage15STTEngine.mlxWhisper.rawValue,
                 model: "kaiinui/kotoba-whisper-v2.0-mlx",
-                outputDir: tmpOut.path
+                outputDir: tmpOut.path,
+                mockChunkResponses: [
+                    #"{"segments":[{"start_ms":500,"end_ms":2100,"text":"全リレー稼働"}]}"#,
+                ]
             ), requestID: "rt-stage15"),
             .stage2OCR(WorkerStage2OCRPayload(
                 jobID: "job-rt",
@@ -151,6 +154,11 @@ struct WorkerProtocolTests {
                 #expect(te.ok)
                 #expect(te.ready)
                 #expect(!te.workerVersion.isEmpty)
+            case .stage15STT:
+                let s15 = try #require(response.terminalEvent.stage15Result)
+                #expect(s15.segments.count == 1)
+                #expect(s15.segments[0].text == "全リレー稼働")
+                #expect(s15.memoryReleased)
             case .stage2OCR:
                 let s2 = try #require(response.terminalEvent.stage2Result)
                 #expect(s2.cues.count == 1)

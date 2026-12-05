@@ -205,7 +205,19 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
     public var sourceLanguage: String
     public var engine: String
     public var model: String
+    public var baseURL: String?
+    public var glossary: [WorkerGlossaryTerm]
+    public var chunkDurationSeconds: Int
+    public var chunkOverlapSeconds: Int
     public var outputDir: String
+    public var checkpointFingerprint: String?
+    public var maxRateLimitWaitSeconds: Int?
+    public var dailyQuotaAction: String?
+    public var fallbackEngine: String?
+    public var fallbackModel: String?
+    public var fallbackBaseURL: String?
+    /// Optional local mock chunk payloads used strictly in offline automated unit/self tests.
+    public var mockChunkResponses: [String]?
 
     public init(
         jobID: String,
@@ -213,14 +225,36 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         sourceLanguage: String,
         engine: String,
         model: String,
-        outputDir: String
+        baseURL: String? = nil,
+        glossary: [WorkerGlossaryTerm] = [],
+        chunkDurationSeconds: Int = 300,
+        chunkOverlapSeconds: Int = 5,
+        outputDir: String,
+        checkpointFingerprint: String? = nil,
+        maxRateLimitWaitSeconds: Int? = nil,
+        dailyQuotaAction: String? = nil,
+        fallbackEngine: String? = nil,
+        fallbackModel: String? = nil,
+        fallbackBaseURL: String? = nil,
+        mockChunkResponses: [String]? = nil
     ) {
         self.jobID = jobID
         self.audioWavPath = audioWavPath
         self.sourceLanguage = sourceLanguage
         self.engine = engine
         self.model = model
+        self.baseURL = baseURL
+        self.glossary = glossary
+        self.chunkDurationSeconds = chunkDurationSeconds
+        self.chunkOverlapSeconds = chunkOverlapSeconds
         self.outputDir = outputDir
+        self.checkpointFingerprint = checkpointFingerprint
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+        self.dailyQuotaAction = dailyQuotaAction
+        self.fallbackEngine = fallbackEngine
+        self.fallbackModel = fallbackModel
+        self.fallbackBaseURL = fallbackBaseURL
+        self.mockChunkResponses = mockChunkResponses
     }
 }
 
@@ -464,6 +498,72 @@ public struct WorkerTestEngineResult: Equatable, Codable, Sendable {
     }
 }
 
+/// Canonical Stage 1.5 STT segment output returned by every Stage 1.5 provider.
+public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
+    public var id: String
+    public var startMs: Int
+    public var endMs: Int
+    public var language: String
+    public var text: String
+    public var words: [STTWordTimestamp]?
+
+    public init(
+        id: String = UUID().uuidString,
+        startMs: Int,
+        endMs: Int,
+        language: String,
+        text: String,
+        words: [STTWordTimestamp]? = nil
+    ) {
+        self.id = id
+        self.startMs = startMs
+        self.endMs = endMs
+        self.language = language
+        self.text = text
+        self.words = words
+    }
+}
+
+public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
+    public var segments: [WorkerStage15STTSegmentOutput]
+    public var provider: String
+    public var model: String
+    public var language: String
+    public var chunksProcessed: Int
+    public var completedBatches: Int?
+    public var totalBatches: Int?
+    public var memoryReleased: Bool
+    public var pausedRateLimited: Bool?
+    public var retryAfterSeconds: Double?
+    public var quotaScope: String?
+
+    public init(
+        segments: [WorkerStage15STTSegmentOutput],
+        provider: String,
+        model: String,
+        language: String,
+        chunksProcessed: Int = 1,
+        completedBatches: Int? = nil,
+        totalBatches: Int? = nil,
+        memoryReleased: Bool = false,
+        pausedRateLimited: Bool? = nil,
+        retryAfterSeconds: Double? = nil,
+        quotaScope: String? = nil
+    ) {
+        self.segments = segments
+        self.provider = provider
+        self.model = model
+        self.language = language
+        self.chunksProcessed = chunksProcessed
+        self.completedBatches = completedBatches
+        self.totalBatches = totalBatches
+        self.memoryReleased = memoryReleased
+        self.pausedRateLimited = pausedRateLimited
+        self.retryAfterSeconds = retryAfterSeconds
+        self.quotaScope = quotaScope
+    }
+}
+
 /// Strict per-cue Vision OCR result returned by Stage 2 providers.
 public struct WorkerStage2CueOutput: Equatable, Codable, Sendable {
     public var id: String
@@ -622,6 +722,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var totalBatches: Int?
     public var quotaScope: String?
     public var testEngineResult: WorkerTestEngineResult?
+    public var stage15Result: WorkerStage15STTResult?
     public var stage2Result: WorkerStage2OCRResult?
     public var genericResult: WorkerGenericStageResult?
 
@@ -641,6 +742,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         totalBatches: Int? = nil,
         quotaScope: String? = nil,
         testEngineResult: WorkerTestEngineResult? = nil,
+        stage15Result: WorkerStage15STTResult? = nil,
         stage2Result: WorkerStage2OCRResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
@@ -659,6 +761,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.totalBatches = totalBatches
         self.quotaScope = quotaScope
         self.testEngineResult = testEngineResult
+        self.stage15Result = stage15Result
         self.stage2Result = stage2Result
         self.genericResult = genericResult
     }

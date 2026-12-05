@@ -346,7 +346,14 @@ Depends: S-008, S-016
 Acceptance:
 - [unit] Audio extractor maps `selectedAudioTrackIndex` (`-map 0:a:<idx>`) to 16 kHz mono WAV cached under `jobs/<jobID>/stage15/audio.wav`.
 - [unit] Python `stage15_stt.py` normalizes outputs from every provider into one canonical `STTSegment` JSON schema (`start_ms`, `end_ms`, `language`, `text`, optional `words`) and releases MLX Metal cache on exit.
-Status: todo
+UX:
+- Name: Stage 1.5 Audio Extraction & Pluggable STT (runs seamlessly inside `Capture & Queue`'s inline progress strip and updates the `Stage 1.5 · Audio STT` cache badge in the Job Inspector).
+- Flow: Extracts the job's selected `Audio Track` (`-map 0:a:<idx>`) to 16 kHz mono WAV (`jobs/<jobID>/stage15/audio.wav`), transcribes via `mlx-whisper` (defaulting to `kotoba-whisper-v2.0-mlx` for Japanese and `whisper-large-v3-turbo` otherwise), `gemini-3.5-transcribe` (5-minute overlapping chunks with Show Glossary, `rate_limit.py` per-chunk checkpointing, and drift-free merge), LAN `/v1/audio/transcriptions`, `whisper.cpp`, or `faster-whisper`, persists canonical `jobs/<jobID>/stage15/stt.json`, and releases MLX Metal unified memory before Stage 2.
+- Where: Inline extraction progress strip inside `Capture & Queue`, `Stage 1.5 · Audio STT` cache pill & `Re-run from Stage 1.5` action in the trailing Job Inspector & `Pipeline` menu (no extra modals).
+- States: Disabled (skipped cleanly) | Extracting Audio Track #N -> Transcribing chunk X / Y -> Paused (Rate Limited) with Resume Now banner -> Releasing unified memory -> Cached (`N segments`).
+- Words: "Extracting Audio Track #N to 16 kHz WAV…", "Transcribing audio chunk X / Y…", "Stage 1.5 STT complete".
+- Access: Live progress updates VoiceOver status; `Stop` (`⌘.`) terminates the worker tree cleanly; prolonged cloud rate-limit waits restore the standby Dock icon.
+Status: done
 
 ### S-020 Detect silently missed subtitle lines via STT gap cross-check
 As the user, whenever spoken audio exceeds my configurable threshold (default `>= 1.0 s`) with zero overlapping Stage 1 OCR cue, the pipeline extracts a midpoint full-frame + zone snapshot and queues it to Stage 2 as a `missing_line_probe`.

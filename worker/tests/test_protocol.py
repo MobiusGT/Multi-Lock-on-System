@@ -40,7 +40,21 @@ def test_parse_request_line_rejects_malformed_envelopes() -> None:
     [
         ("test_engine", "testEngine", {"stage": "stage2VisionOCR", "engine": "geminiAPI", "model": "gemini-4-hydrogen", "apiKeyPresent": True}),
         ("stage1", "stage1", {"jobID": "j1", "videoPath": "/tmp/v.mkv", "engine": "paddleOCR", "outputDir": "/tmp"}),
-        ("stage15_stt", "stage15STT", {"jobID": "j1", "audioWavPath": "/tmp/a.wav", "sourceLanguage": "jpn", "engine": "mlxWhisper", "model": "kotoba", "outputDir": "/tmp"}),
+        (
+            "stage15_stt",
+            "stage15STT",
+            {
+                "jobID": "j1",
+                "audioWavPath": "/tmp/a.wav",
+                "sourceLanguage": "jpn",
+                "engine": "mlxWhisper",
+                "model": "kaiinui/kotoba-whisper-v2.0-mlx",
+                "outputDir": "/tmp/mlos-pytest-protocol-s15",
+                "mockChunkResponses": [
+                    json.dumps({"segments": [{"start_ms": 500, "end_ms": 2000, "text": "全リレー稼働"}]})
+                ],
+            },
+        ),
         (
             "stage2_ocr",
             "stage2OCR",

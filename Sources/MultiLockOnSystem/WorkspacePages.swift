@@ -392,12 +392,7 @@ struct InspectorPanel: View {
                     Menu {
                         ForEach(PipelineStage.allCases) { stage in
                             Button("Re-run from \(shortStageTitle(stage))") {
-                                model.invalidateStageCache(from: stage, for: job.uid)
-                                if stage == .stage1CueDetection {
-                                    model.startStage1Extraction(for: job.uid, forceRerun: true)
-                                } else if stage == .stage2VisionOCR {
-                                    model.startStage2Extraction(for: job.uid, forceRerun: true)
-                                }
+                                model.rerunFromStage(stage, for: job.uid)
                             }
                         }
                         Divider()

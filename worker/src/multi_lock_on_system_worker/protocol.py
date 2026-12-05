@@ -81,6 +81,7 @@ def emit_event(
     total_batches: int | None = None,
     quota_scope: str | None = None,
     test_engine_result: dict[str, Any] | None = None,
+    stage15_result: dict[str, Any] | None = None,
     stage2_result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -113,6 +114,8 @@ def emit_event(
         payload["quotaScope"] = str(quota_scope)
     if test_engine_result is not None:
         payload["testEngineResult"] = test_engine_result
+    if stage15_result is not None:
+        payload["stage15Result"] = stage15_result
     if stage2_result is not None:
         payload["stage2Result"] = stage2_result
     if generic_result is not None:

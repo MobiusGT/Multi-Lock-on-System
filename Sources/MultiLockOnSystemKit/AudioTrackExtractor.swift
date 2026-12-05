@@ -1,0 +1,139 @@
+import Foundation
+
+/// Errors raised while extracting an audio track into 16 kHz mono PCM WAV for Stage 1.5 STT.
+public enum AudioTrackExtractionError: Error, LocalizedError, Sendable {
+    case missingFFmpeg
+    case missingSourceVideo(String)
+    case ffmpegFailed(Int32, String)
+    case invalidOutputWAV
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingFFmpeg:
+            "Install or locate ffmpeg in Settings > Dependencies to extract audio for Stage 1.5."
+        case .missingSourceVideo(let path):
+            "Source video not found at \(path)."
+        case .ffmpegFailed(let code, let detail):
+            detail.isEmpty
+                ? "ffmpeg audio extraction failed with exit status \(code)."
+                : "ffmpeg audio extraction failed (\(code)): \(detail)"
+        case .invalidOutputWAV:
+            "Extracted audio WAV file was empty or malformed."
+        }
+    }
+}
+
+/// Builds and runs deterministic `ffmpeg` audio extraction commands mapping `selectedAudioTrackIndex`
+/// (`-map 0:a:<idx>`) into 16 kHz mono 16-bit PCM WAV under `jobs/<jobID>/stage15/audio.wav`.
+public enum AudioTrackExtractor: Sendable {
+    public static let japaneseDefaultMLXModel = "kaiinui/kotoba-whisper-v2.0-mlx"
+    public static let multilingualFallbackMLXModel = "mlx-community/whisper-large-v3-turbo"
+
+    /// Recommends the best local `mlx-whisper` model for the show's source language:
+    /// Japanese audio defaults to `kotoba-whisper-v2.0-mlx`; all other languages use `whisper-large-v3-turbo`.
+    public static func recommendedMLXWhisperModel(for sourceLanguage: String) -> String {
+        if ISO639Language.canonical(sourceLanguage) == "jpn" {
+            return japaneseDefaultMLXModel
+        }
+        return multilingualFallbackMLXModel
+    }
+
+    /// Maps ISO 639-2/3 codes (e.g. `jpn`, `zho`, `kor`, `eng`) to Whisper's 2-letter language codes.
+    public static func whisperLanguageCode(for sourceLanguage: String) -> String {
+        switch ISO639Language.canonical(sourceLanguage) {
+        case "jpn": "ja"
+        case "zho": "zh"
+        case "kor": "ko"
+        case "eng": "en"
+        case "spa": "es"
+        case "fra": "fr"
+        case "deu": "de"
+        case "ita": "it"
+        case "por": "pt"
+        case "rus": "ru"
+        default:
+            String(sourceLanguage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(2))
+        }
+    }
+
+    /// Builds exact `ffmpeg` arguments extracting audio stream `0:a:<audioTrackIndex>` to 16 kHz mono PCM WAV.
+    public static func extractWavArguments(
+        videoPath: String,
+        audioTrackIndex: Int,
+        outputWavPath: String
+    ) -> [String] {
+        let safeIndex = max(0, audioTrackIndex)
+        return [
+            "-hide_banner",
+            "-loglevel", "error",
+            "-nostdin",
+            "-y",
+            "-i", videoPath,
+            "-map", "0:a:\(safeIndex)",
+            "-vn", "-sn", "-dn",
+            "-ac", "1",
+            "-ar", "16000",
+            "-c:a", "pcm_s16le",
+            outputWavPath,
+        ]
+    }
+
+    /// Verifies that a file on disk begins with a valid `RIFF....WAVE` header and has PCM payload bytes.
+    public static func isValidWaveFile(at url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 44), header.count >= 44 else { return false }
+        let riff = Data("RIFF".utf8)
+        let wave = Data("WAVE".utf8)
+        guard header.prefix(4) == riff, header.subdata(in: 8..<12) == wave else { return false }
+        let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
+        return fileSize > 44
+    }
+
+    /// Extracts the selected audio track synchronously (call from a background/detached task) into `outputWavURL`.
+    public static func extractWav(
+        ffmpegPath: String,
+        videoPath: String,
+        audioTrackIndex: Int,
+        outputWavURL: URL
+    ) throws -> URL {
+        guard FileManager.default.isExecutableFile(atPath: ffmpegPath) else {
+            throw AudioTrackExtractionError.missingFFmpeg
+        }
+        guard FileManager.default.fileExists(atPath: videoPath) else {
+            throw AudioTrackExtractionError.missingSourceVideo(videoPath)
+        }
+
+        let parent = outputWavURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+
+        let args = extractWavArguments(
+            videoPath: videoPath,
+            audioTrackIndex: audioTrackIndex,
+            outputWavPath: outputWavURL.path
+        )
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffmpegPath)
+        process.arguments = args
+        let errPipe = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errPipe
+
+        try process.run()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+
+        guard process.terminationStatus == 0 else {
+            let detail = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw AudioTrackExtractionError.ffmpegFailed(process.terminationStatus, detail)
+        }
+
+        guard isValidWaveFile(at: outputWavURL) else {
+            throw AudioTrackExtractionError.invalidOutputWAV
+        }
+
+        return outputWavURL
+    }
+}

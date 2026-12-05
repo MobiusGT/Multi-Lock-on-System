@@ -1,0 +1,321 @@
+import Foundation
+import MultiLockOnSystemKit
+
+/// Snapshot of live Stage 1.5 progress (including audio extraction and cloud rate-limit waits).
+struct Stage15ProgressUpdate: Equatable, Sendable {
+    let fraction: Double
+    let message: String
+    let isRateLimited: Bool
+    let retryAfterSeconds: Double?
+    let quotaScope: String?
+
+    nonisolated init(
+        fraction: Double,
+        message: String,
+        isRateLimited: Bool = false,
+        retryAfterSeconds: Double? = nil,
+        quotaScope: String? = nil
+    ) {
+        self.fraction = min(max(0.0, fraction), 1.0)
+        self.message = message
+        self.isRateLimited = isRateLimited
+        self.retryAfterSeconds = retryAfterSeconds
+        self.quotaScope = quotaScope
+    }
+}
+
+/// Pure Sendable input bundle for off-main Stage 1.5 Audio Extraction + Speech-to-Text execution.
+struct Stage15RunRequest: Sendable {
+    let jobUID: UUID
+    let videoPath: String
+    let selectedAudioTrackIndex: Int
+    let ffmpegPath: String?
+    let preset: ShowPresetSnapshot
+    let engines: EngineConfiguration
+    let resolvedBaseURL: String?
+    let fallbackEngine: String?
+    let fallbackModel: String?
+    let fallbackBaseURL: String?
+    let launchConfiguration: WorkerLaunchConfiguration
+    let cacheRootDirectory: URL
+    let stage15Fingerprint: String
+    /// Optional scripted chunk responses used strictly in offline automated tests.
+    let mockChunkResponses: [String]?
+}
+
+/// Completed or rate-limit-paused Stage 1.5 STT output returned back to the main actor.
+struct Stage15RunOutcome: Sendable {
+    let segments: [CachedSTTSegment]
+    let audioWavURL: URL?
+    let chunksProcessed: Int
+    let totalBatches: Int
+    let memoryReleased: Bool
+    let pausedRateLimited: Bool
+    let retryAfterSeconds: Double?
+    let quotaScope: String?
+    let usedCache: Bool
+    let wasCancelled: Bool
+}
+
+enum Stage15RunnerError: Error, LocalizedError, Sendable {
+    case workerEnvironmentUnavailable
+    case missingAPIKey(String)
+    case missingRemoteServer
+    case missingStage15Result
+
+    var errorDescription: String? {
+        switch self {
+        case .workerEnvironmentUnavailable:
+            "Python worker environment is not synced. Run Install / Update in Settings > Dependencies."
+        case .missingAPIKey(let label):
+            "Save your \(label) in Settings > Engines & Pipeline before running Stage 1.5 STT."
+        case .missingRemoteServer:
+            "Select or add a LAN / Remote Server supporting Audio STT in Settings > Engines & Pipeline."
+        case .missingStage15Result:
+            "Python worker finished without returning a Stage 1.5 STT result."
+        }
+    }
+}
+
+/// Executes Stage 1.5 off the main actor:
+/// 1. Extracts `selectedAudioTrackIndex` via `ffmpeg -map 0:a:<idx>` into 16 kHz mono WAV under
+///    `jobs/<jobID>/stage15/audio.wav` (reusing an existing valid WAV when present).
+/// 2. Streams the WAV into `multi_lock_on_system_worker` (`stage15_stt`), keeping API keys strictly in
+///    subprocess environment variables, persisting canonical `jobs/<jobID>/stage15/stt.json`, and
+///    enforcing explicit MLX Metal cache release on local STT exit.
+enum Stage15Runner {
+    nonisolated static func secretEnvironment(
+        for engine: Stage15STTEngine,
+        model: String,
+        remoteServer: RemoteServerProfile? = nil,
+        readSecret: (APIKeyAccount) -> String?,
+        readRemoteToken: ((RemoteServerProfile) -> String?)? = nil
+    ) throws -> [String: String] {
+        if engine == .remoteLAN {
+            guard let server = remoteServer else {
+                throw Stage15RunnerError.missingRemoteServer
+            }
+            if let token = readRemoteToken?(server)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !token.isEmpty
+            {
+                return ["REMOTE_LAN_API_KEY": token]
+            }
+            return [:]
+        }
+
+        if engine == .cloudSTT {
+            let isGemini = model.lowercased().hasPrefix("gemini")
+            let account: APIKeyAccount = isGemini ? .gemini : .openAICustom
+            guard let key = readSecret(account)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !key.isEmpty
+            else {
+                throw Stage15RunnerError.missingAPIKey(account.label)
+            }
+            return isGemini ? ["GEMINI_API_KEY": key] : ["OPENAI_API_KEY": key]
+        }
+
+        return [:]
+    }
+
+    nonisolated static func run(
+        request: Stage15RunRequest,
+        processBox: WorkerProcessBox,
+        onProgress: @escaping @Sendable (Stage15ProgressUpdate) -> Void
+    ) async throws -> Stage15RunOutcome {
+        let cacheManager = StageCacheManager(rootDirectory: request.cacheRootDirectory)
+        let audioWavURL = cacheManager.stage15AudioURL(for: request.jobUID)
+        let stage15Dir = audioWavURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: stage15Dir, withIntermediateDirectories: true)
+
+        if request.engines.stage15Engine == .disabled {
+            try cacheManager.saveStage15STT(
+                [],
+                fingerprint: request.stage15Fingerprint,
+                jobUID: request.jobUID
+            )
+            onProgress(Stage15ProgressUpdate(fraction: 1.0, message: "Stage 1.5 Audio STT disabled."))
+            return Stage15RunOutcome(
+                segments: [],
+                audioWavURL: nil,
+                chunksProcessed: 0,
+                totalBatches: 0,
+                memoryReleased: false,
+                pausedRateLimited: false,
+                retryAfterSeconds: nil,
+                quotaScope: nil,
+                usedCache: false,
+                wasCancelled: false
+            )
+        }
+
+        // Step 1: Extract 16 kHz mono WAV from selectedAudioTrackIndex unless already extracted or offline mock.
+        var wavPath = audioWavURL.path
+        if request.mockChunkResponses == nil || FileManager.default.fileExists(atPath: request.videoPath) {
+            if !AudioTrackExtractor.isValidWaveFile(at: audioWavURL),
+               let ffmpegPath = request.ffmpegPath,
+               FileManager.default.fileExists(atPath: request.videoPath)
+            {
+                onProgress(
+                    Stage15ProgressUpdate(
+                        fraction: 0.12,
+                        message: "Extracting Audio Track #\(request.selectedAudioTrackIndex + 1) to 16 kHz WAV…"
+                    )
+                )
+                let extracted = try AudioTrackExtractor.extractWav(
+                    ffmpegPath: ffmpegPath,
+                    videoPath: request.videoPath,
+                    audioTrackIndex: request.selectedAudioTrackIndex,
+                    outputWavURL: audioWavURL
+                )
+                wavPath = extracted.path
+            }
+        }
+
+        if Task.isCancelled {
+            return Stage15RunOutcome(
+                segments: [],
+                audioWavURL: audioWavURL,
+                chunksProcessed: 0,
+                totalBatches: 0,
+                memoryReleased: false,
+                pausedRateLimited: false,
+                retryAfterSeconds: nil,
+                quotaScope: nil,
+                usedCache: false,
+                wasCancelled: true
+            )
+        }
+
+        // Step 2: Resolve model (Japanese defaults to kotoba-whisper-v2.0-mlx for mlx-whisper).
+        let rawModel = request.engines.stage15Model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedModel: String
+        if request.engines.stage15Engine == .mlxWhisper && (rawModel.isEmpty || rawModel.lowercased() == "auto") {
+            resolvedModel = AudioTrackExtractor.recommendedMLXWhisperModel(for: request.preset.sourceLanguage)
+        } else if rawModel.isEmpty {
+            resolvedModel = request.engines.stage15Engine.recommendedModels.first ?? ""
+        } else {
+            resolvedModel = rawModel
+        }
+
+        let glossaryTerms = request.preset.glossaryEntries.map {
+            WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
+        }
+
+        let payload = WorkerStage15STTPayload(
+            jobID: request.jobUID.uuidString,
+            audioWavPath: wavPath,
+            sourceLanguage: request.preset.sourceLanguage,
+            engine: request.engines.stage15Engine.rawValue,
+            model: resolvedModel,
+            baseURL: request.resolvedBaseURL,
+            glossary: glossaryTerms,
+            chunkDurationSeconds: 300,
+            chunkOverlapSeconds: 5,
+            outputDir: stage15Dir.path,
+            checkpointFingerprint: request.stage15Fingerprint,
+            maxRateLimitWaitSeconds: request.engines.geminiMaxRateLimitWaitSeconds,
+            dailyQuotaAction: request.engines.geminiDailyQuotaAction == .fallbackLocalOrLAN ? "fallback" : "pause",
+            fallbackEngine: request.fallbackEngine,
+            fallbackModel: request.fallbackModel,
+            fallbackBaseURL: request.fallbackBaseURL,
+            mockChunkResponses: request.mockChunkResponses
+        )
+
+        onProgress(
+            Stage15ProgressUpdate(
+                fraction: 0.20,
+                message: "Starting Stage 1.5 STT (\(request.engines.stage15Engine.title))…"
+            )
+        )
+
+        let workerRequest = WorkerRequest.stage15STT(payload)
+        let execution = try await WorkerProcessClient.execute(
+            request: workerRequest,
+            launch: request.launchConfiguration,
+            processBox: processBox
+        ) { event in
+            switch event.kind {
+            case .progress:
+                let mapped = 0.20 + (event.fraction ?? 0.0) * 0.78
+                onProgress(
+                    Stage15ProgressUpdate(
+                        fraction: mapped,
+                        message: event.message ?? "Running Stage 1.5 Audio STT…"
+                    )
+                )
+            case .rateLimited:
+                onProgress(
+                    Stage15ProgressUpdate(
+                        fraction: 0.20 + (event.fraction ?? 0.5) * 0.75,
+                        message: event.message ?? "Rate limited — waiting before retrying audio chunk…",
+                        isRateLimited: true,
+                        retryAfterSeconds: event.retryAfterSeconds,
+                        quotaScope: event.quotaScope
+                    )
+                )
+            case .memory:
+                onProgress(
+                    Stage15ProgressUpdate(
+                        fraction: 0.99,
+                        message: event.message ?? "Releasing unified memory…"
+                    )
+                )
+            case .log, .result, .error:
+                break
+            }
+        }
+
+        guard let s15 = execution.terminalEvent.stage15Result else {
+            throw Stage15RunnerError.missingStage15Result
+        }
+
+        let cachedSegments: [CachedSTTSegment] = s15.segments.map { seg in
+            CachedSTTSegment(
+                id: UUID(uuidString: seg.id) ?? UUID(),
+                startMs: seg.startMs,
+                endMs: seg.endMs,
+                language: seg.language,
+                text: seg.text,
+                words: seg.words
+            )
+        }
+
+        let paused = s15.pausedRateLimited == true
+        if !paused {
+            try cacheManager.saveStage15STT(
+                cachedSegments,
+                fingerprint: request.stage15Fingerprint,
+                jobUID: request.jobUID
+            )
+            onProgress(
+                Stage15ProgressUpdate(
+                    fraction: 1.0,
+                    message: "Stage 1.5 complete (\(cachedSegments.count) segments)"
+                )
+            )
+        } else {
+            onProgress(
+                Stage15ProgressUpdate(
+                    fraction: Double(s15.completedBatches ?? s15.chunksProcessed) / Double(max(1, s15.totalBatches ?? 1)),
+                    message: "Paused (Rate Limited) — \(s15.completedBatches ?? s15.chunksProcessed) / \(s15.totalBatches ?? 1) chunks saved.",
+                    isRateLimited: true,
+                    retryAfterSeconds: s15.retryAfterSeconds,
+                    quotaScope: s15.quotaScope ?? "daily"
+                )
+            )
+        }
+
+        return Stage15RunOutcome(
+            segments: cachedSegments,
+            audioWavURL: FileManager.default.fileExists(atPath: wavPath) ? URL(fileURLWithPath: wavPath) : nil,
+            chunksProcessed: s15.completedBatches ?? s15.chunksProcessed,
+            totalBatches: s15.totalBatches ?? max(1, s15.chunksProcessed),
+            memoryReleased: s15.memoryReleased,
+            pausedRateLimited: paused,
+            retryAfterSeconds: s15.retryAfterSeconds,
+            quotaScope: s15.quotaScope,
+            usedCache: false,
+            wasCancelled: false
+        )
+    }
+}
