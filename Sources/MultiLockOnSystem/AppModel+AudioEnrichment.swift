@@ -1,0 +1,464 @@
+import Foundation
+import MultiLockOnSystemKit
+import SwiftData
+
+/// Stage 1.5 Audio Speech-to-Text and Stage 2.5 STT Romanization / Translation Enrichment lifecycles.
+extension AppModel {
+    // MARK: - S-019 Stage 1.5 Audio STT Lifecycle
+
+    func startStage15Extraction(
+        for jobUID: UUID,
+        forceRerun: Bool = false,
+        launchOverride: WorkerLaunchConfiguration? = nil,
+        mockChunkResponses: [String]? = nil
+    ) {
+        guard !isExtracting else { return }
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+
+        extractionErrorMessage = nil
+        rateLimitStatusMessage = nil
+        if rateLimitPausedJobUID == jobUID {
+            rateLimitPausedJobUID = nil
+        }
+
+        let inputs = stageCacheInputs(for: job)
+        let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
+        let currentStates = stageCacheStates(for: job)
+
+        if !forceRerun,
+           currentStates[.stage15AudioSTT] == .cached,
+           let cachedSTT = stageCache.loadStage15STT(jobUID: jobUID)
+        {
+            job.status = .completed
+            job.activeStageSummary = "Reused Stage 1.5 STT cache (\(cachedSTT.count) segments)"
+            try? container.mainContext.save()
+            cacheRevision &+= 1
+            return
+        }
+
+        if launchOverride == nil {
+            workerSync.syncSourcesOnLaunch()
+        }
+
+        let uvPath = dependencies.probes[.uv]?.executablePath
+        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+            extractionErrorMessage = Stage15RunnerError.workerEnvironmentUnavailable.localizedDescription
+            return
+        }
+
+        let remoteServer = inputs.engines.stage15Engine == .remoteLAN
+            ? engines.remoteServer(id: inputs.engines.stage15RemoteServerID)
+            : nil
+        let resolvedBaseURL: String? = remoteServer.map { RemoteServerDiscovery.inferenceBaseURL(for: $0) }
+
+        if mockChunkResponses == nil {
+            do {
+                let secrets = try Stage15Runner.secretEnvironment(
+                    for: inputs.engines.stage15Engine,
+                    model: inputs.engines.stage15Model,
+                    remoteServer: remoteServer,
+                    readSecret: { [weak self] account in
+                        (try? self?.engines.secretStore.read(account: account)) ?? nil
+                    },
+                    readRemoteToken: { [weak self] server in
+                        self?.engines.readRemoteServerToken(for: server)
+                    }
+                )
+                for (k, v) in secrets {
+                    launch.environmentOverrides[k] = v
+                }
+            } catch {
+                extractionErrorMessage = error.localizedDescription
+                return
+            }
+        }
+
+        var fallbackEngine: String? = nil
+        var fallbackModel: String? = nil
+        var fallbackBaseURL: String? = nil
+        if inputs.engines.stage15Engine == .cloudSTT && inputs.engines.geminiDailyQuotaAction == .fallbackLocalOrLAN {
+            if let lan = engines.remoteServersForAudioSTT.first {
+                fallbackEngine = Stage15STTEngine.remoteLAN.rawValue
+                fallbackModel = lan.discoveredModels.first ?? Stage15STTEngine.remoteLAN.recommendedModels.first
+                fallbackBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: lan)
+                if let token = engines.readRemoteServerToken(for: lan), !token.isEmpty {
+                    launch.environmentOverrides["REMOTE_LAN_API_KEY"] = token
+                }
+            } else {
+                fallbackEngine = Stage15STTEngine.mlxWhisper.rawValue
+                fallbackModel = AudioTrackExtractor.recommendedMLXWhisperModel(for: inputs.preset.sourceLanguage)
+            }
+        }
+
+        let request = Stage15RunRequest(
+            jobUID: job.uid,
+            videoPath: job.sourcePath,
+            selectedAudioTrackIndex: job.selectedAudioTrackIndex,
+            ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath,
+            preset: inputs.preset,
+            engines: inputs.engines,
+            resolvedBaseURL: resolvedBaseURL,
+            fallbackEngine: fallbackEngine,
+            fallbackModel: fallbackModel,
+            fallbackBaseURL: fallbackBaseURL,
+            launchConfiguration: launch,
+            cacheRootDirectory: presetAssetsRootDirectory,
+            stage15Fingerprint: fingerprints.stage15,
+            mockChunkResponses: mockChunkResponses
+        )
+
+        isExtracting = true
+        activeRunningStage = .stage15AudioSTT
+        extractionProgressFraction = 0
+        extractionProgressText = "Preparing Stage 1.5 Audio STT…"
+        job.status = .extracting
+        job.activeStageSummary = "Running Stage 1.5 Audio STT…"
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+
+        let processBox = workerProcessBox
+        let progressHandler: @Sendable (Stage15ProgressUpdate) -> Void = { [weak self] update in
+            Task { @MainActor in
+                guard let self, self.isExtracting else { return }
+                self.extractionProgressFraction = update.fraction
+                self.extractionProgressText = update.message
+                let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
+                self.isRateLimitWaiting = longWait
+            }
+        }
+
+        extractionTask = Task { [weak self] in
+            do {
+                let detached = Task.detached(priority: .userInitiated) {
+                    try await Stage15Runner.run(
+                        request: request,
+                        processBox: processBox,
+                        onProgress: progressHandler
+                    )
+                }
+                let outcome = try await withTaskCancellationHandler {
+                    try await detached.value
+                } onCancel: {
+                    detached.cancel()
+                    processBox.terminateTreeAndClear()
+                }
+                guard let self else { return }
+                self.finishStage15Extraction(jobUID: jobUID, outcome: outcome, error: nil)
+            } catch is CancellationError {
+                guard let self else { return }
+                self.finishStage15Extraction(
+                    jobUID: jobUID,
+                    outcome: Stage15RunOutcome(
+                        segments: [],
+                        audioWavURL: nil,
+                        chunksProcessed: 0,
+                        totalBatches: 0,
+                        memoryReleased: true,
+                        pausedRateLimited: false,
+                        retryAfterSeconds: nil,
+                        quotaScope: nil,
+                        usedCache: false,
+                        wasCancelled: true
+                    ),
+                    error: nil
+                )
+            } catch {
+                guard let self else { return }
+                self.finishStage15Extraction(jobUID: jobUID, outcome: nil, error: error)
+            }
+        }
+    }
+
+    private func finishStage15Extraction(
+        jobUID: UUID,
+        outcome: Stage15RunOutcome?,
+        error: Error?
+    ) {
+        extractionTask = nil
+        isRateLimitWaiting = false
+        isExtracting = false
+        activeRunningStage = nil
+        extractionProgressText = ""
+        extractionProgressFraction = 0
+
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+            cacheRevision &+= 1
+            return
+        }
+
+        if let error {
+            extractionErrorMessage = error.localizedDescription
+            job.status = .failed
+            job.activeStageSummary = "Stage 1.5 STT failed"
+        } else if let outcome {
+            if outcome.wasCancelled {
+                job.status = .queued
+                job.activeStageSummary = "Stopped"
+            } else if outcome.pausedRateLimited {
+                job.status = .pausedRateLimited
+                let savedMsg = "Paused after \(outcome.chunksProcessed) / \(outcome.totalBatches) audio chunks (saved on disk). Resume whenever quota resets."
+                job.activeStageSummary = "Paused (Rate Limited — \(outcome.chunksProcessed)/\(outcome.totalBatches) chunks)"
+                rateLimitStatusMessage = savedMsg
+                rateLimitPausedJobUID = job.uid
+                rateLimitPausedStage = .stage15AudioSTT
+            } else {
+                var remainingStale = job.staleStages
+                remainingStale.remove(.stage15AudioSTT)
+                job.staleStages = remainingStale
+                job.status = .completed
+                job.activeStageSummary = "Stage 1.5 STT complete (\(outcome.segments.count) segments)"
+            }
+        }
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+        syncMenuState()
+    }
+
+    // MARK: - S-021 Stage 2.5 STT Enrichment & Timestamp Alignment Lifecycle
+
+    func startStage25Extraction(
+        for jobUID: UUID,
+        forceRerun: Bool = false,
+        launchOverride: WorkerLaunchConfiguration? = nil,
+        mockBatchResponses: [String]? = nil
+    ) {
+        guard !isExtracting else { return }
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+
+        extractionErrorMessage = nil
+        rateLimitStatusMessage = nil
+        if rateLimitPausedJobUID == jobUID {
+            rateLimitPausedJobUID = nil
+        }
+
+        let inputs = stageCacheInputs(for: job)
+        let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
+        let currentStates = stageCacheStates(for: job)
+
+        if !forceRerun,
+           currentStates[.stage25Enrichment] == .cached,
+           let cachedEnriched = stageCache.loadStage25Enrichment(jobUID: jobUID)
+        {
+            applyStage25Enrichment(cachedEnriched, to: job)
+            job.status = .completed
+            job.activeStageSummary = "Reused Stage 2.5 enrichment cache (\(cachedEnriched.count) segments)"
+            try? container.mainContext.save()
+            cacheRevision &+= 1
+            return
+        }
+
+        guard let sttSegments = stageCache.loadStage15STT(jobUID: jobUID), !sttSegments.isEmpty else {
+            extractionErrorMessage = Stage25RunnerError.missingStage15Segments.localizedDescription
+            return
+        }
+
+        if launchOverride == nil {
+            workerSync.syncSourcesOnLaunch()
+        }
+
+        let uvPath = dependencies.probes[.uv]?.executablePath
+        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+            extractionErrorMessage = Stage25RunnerError.workerEnvironmentUnavailable.localizedDescription
+            return
+        }
+
+        let remoteServer = inputs.engines.translatorEngine == .remoteLAN
+            ? engines.remoteServer(id: inputs.engines.stage25RemoteServerID)
+            : nil
+        let resolvedBaseURL: String? = remoteServer.map { RemoteServerDiscovery.inferenceBaseURL(for: $0) }
+
+        if mockBatchResponses == nil {
+            do {
+                let secrets = try Stage25Runner.secretEnvironment(
+                    for: inputs.engines.translatorEngine,
+                    romanizer: inputs.engines.romanizerEngine,
+                    model: inputs.engines.translatorModel,
+                    remoteServer: remoteServer,
+                    readSecret: { [weak self] account in
+                        (try? self?.engines.secretStore.read(account: account)) ?? nil
+                    },
+                    readRemoteToken: { [weak self] server in
+                        self?.engines.readRemoteServerToken(for: server)
+                    }
+                )
+                for (k, v) in secrets {
+                    launch.environmentOverrides[k] = v
+                }
+            } catch {
+                extractionErrorMessage = error.localizedDescription
+                return
+            }
+        }
+
+        var fallbackEngine: String? = nil
+        var fallbackModel: String? = nil
+        var fallbackBaseURL: String? = nil
+        if inputs.engines.translatorEngine == .cloudLLM && inputs.engines.geminiDailyQuotaAction == .fallbackLocalOrLAN {
+            if let lan = engines.remoteServersForVisionLLM.first {
+                fallbackEngine = TranslatorEngine.remoteLAN.rawValue
+                fallbackModel = lan.discoveredModels.first ?? TranslatorEngine.remoteLAN.recommendedModels.first
+                fallbackBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: lan)
+                if let token = engines.readRemoteServerToken(for: lan), !token.isEmpty {
+                    launch.environmentOverrides["REMOTE_LAN_API_KEY"] = token
+                }
+            } else {
+                fallbackEngine = TranslatorEngine.localLLM.rawValue
+                fallbackModel = modelCache.recommendedVisionModelID
+            }
+        }
+
+        let request = Stage25RunRequest(
+            jobUID: job.uid,
+            sttSegments: sttSegments,
+            preset: inputs.preset,
+            engines: inputs.engines,
+            resolvedBaseURL: resolvedBaseURL,
+            fallbackEngine: fallbackEngine,
+            fallbackModel: fallbackModel,
+            fallbackBaseURL: fallbackBaseURL,
+            launchConfiguration: launch,
+            cacheRootDirectory: presetAssetsRootDirectory,
+            stage25Fingerprint: fingerprints.stage25,
+            mockBatchResponses: mockBatchResponses
+        )
+
+        isExtracting = true
+        activeRunningStage = .stage25Enrichment
+        extractionProgressFraction = 0
+        extractionProgressText = "Preparing Stage 2.5 STT Enrichment…"
+        job.status = .extracting
+        job.activeStageSummary = "Running Stage 2.5 STT Enrichment…"
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+
+        let processBox = workerProcessBox
+        let progressHandler: @Sendable (Stage25ProgressUpdate) -> Void = { [weak self] update in
+            Task { @MainActor in
+                guard let self, self.isExtracting else { return }
+                self.extractionProgressFraction = update.fraction
+                self.extractionProgressText = update.message
+                let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
+                self.isRateLimitWaiting = longWait
+            }
+        }
+
+        extractionTask = Task { [weak self] in
+            do {
+                let detached = Task.detached(priority: .userInitiated) {
+                    try await Stage25Runner.run(
+                        request: request,
+                        processBox: processBox,
+                        onProgress: progressHandler
+                    )
+                }
+                let outcome = try await withTaskCancellationHandler {
+                    try await detached.value
+                } onCancel: {
+                    detached.cancel()
+                    processBox.terminateTreeAndClear()
+                }
+                guard let self else { return }
+                self.finishStage25Extraction(jobUID: jobUID, outcome: outcome, error: nil)
+            } catch is CancellationError {
+                guard let self else { return }
+                self.finishStage25Extraction(
+                    jobUID: jobUID,
+                    outcome: Stage25RunOutcome(
+                        segments: [],
+                        batchesProcessed: 0,
+                        totalBatches: 0,
+                        memoryReleased: true,
+                        pausedRateLimited: false,
+                        retryAfterSeconds: nil,
+                        quotaScope: nil,
+                        usedCache: false,
+                        wasCancelled: true
+                    ),
+                    error: nil
+                )
+            } catch {
+                guard let self else { return }
+                self.finishStage25Extraction(jobUID: jobUID, outcome: nil, error: error)
+            }
+        }
+    }
+
+    private func finishStage25Extraction(
+        jobUID: UUID,
+        outcome: Stage25RunOutcome?,
+        error: Error?
+    ) {
+        extractionTask = nil
+        isRateLimitWaiting = false
+        isExtracting = false
+        activeRunningStage = nil
+        extractionProgressText = ""
+        extractionProgressFraction = 0
+
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+            cacheRevision &+= 1
+            return
+        }
+
+        if let error {
+            extractionErrorMessage = error.localizedDescription
+            job.status = .failed
+            job.activeStageSummary = "Stage 2.5 Enrichment failed"
+        } else if let outcome {
+            if outcome.wasCancelled {
+                job.status = .queued
+                job.activeStageSummary = "Stopped"
+            } else if outcome.pausedRateLimited {
+                if !outcome.segments.isEmpty {
+                    applyStage25Enrichment(outcome.segments, to: job)
+                }
+                job.status = .pausedRateLimited
+                let savedMsg = "Paused after \(outcome.batchesProcessed) / \(outcome.totalBatches) enrichment batches (saved on disk). Resume whenever quota resets."
+                job.activeStageSummary = "Paused (Rate Limited — \(outcome.batchesProcessed)/\(outcome.totalBatches) batches)"
+                rateLimitStatusMessage = savedMsg
+                rateLimitPausedJobUID = job.uid
+                rateLimitPausedStage = .stage25Enrichment
+            } else {
+                applyStage25Enrichment(outcome.segments, to: job)
+                var remainingStale = job.staleStages
+                remainingStale.remove(.stage25Enrichment)
+                job.staleStages = remainingStale
+                job.status = .completed
+                job.activeStageSummary = "Stage 2.5 complete (\(outcome.segments.count) enriched segments)"
+            }
+        }
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+        syncMenuState()
+    }
+
+    /// Aligns enriched Stage 2.5 STT segments to every `SubtitleCue` by timestamp and flags obvious
+    /// OCR-vs-STT meaning divergences with `"STT Meaning Divergence"`.
+    func applyStage25Enrichment(_ segments: [CachedEnrichedSTTSegment], to job: ExtractionJob) {
+        let cues = fetchCues().filter { $0.jobUID == job.uid }
+        for cue in cues {
+            let aligned = STTTimestampAligner.align(
+                cueStartMs: cue.startMs,
+                cueEndMs: cue.endMs,
+                segments: segments
+            )
+            cue.sttOriginal = aligned.original
+            cue.sttRomanized = aligned.romanized
+            cue.sttEnglish = aligned.english
+
+            let ocrText = cue.editedText.isEmpty ? (cue.engineBText.isEmpty ? cue.engineAText : cue.engineBText) : cue.editedText
+            let diverged = !cue.isNoise && STTTimestampAligner.detectMeaningDivergence(
+                ocrEnglish: ocrText,
+                sttEnglish: aligned.english
+            )
+            var reasons = cue.flagReasons.filter { $0 != "STT Meaning Divergence" }
+            if diverged {
+                reasons.append("STT Meaning Divergence")
+                cue.isVerified = false
+            }
+            cue.flagReasonsRaw = reasons.joined(separator: "|")
+        }
+        job.flaggedCount = cues.filter(\.isFlagged).count
+        try? container.mainContext.save()
+    }
+}
