@@ -866,6 +866,11 @@ private struct JobSummaryCard: View {
                             Text("\(job.cueCount) cues (\(job.flaggedCount) flagged)")
                                 .monospacedDigit()
                         }
+                        if let stale = job.staleStagesSummary {
+                            Text("•")
+                            Text(stale)
+                                .foregroundStyle(Surface.warning)
+                        }
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)

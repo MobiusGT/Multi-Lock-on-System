@@ -52,11 +52,49 @@ final class ExtractionJob {
     var videoResolution: String = "1920×1080"
     var frameRate: Double = 23.976
     var activeStageSummary: String = "Ready"
+    var staleStagesRaw: String = ""
     var createdAt: Date = Date.now
 
     var status: JobStatus {
         get { JobStatus(rawValue: statusRaw) ?? .queued }
         set { statusRaw = newValue.rawValue }
+    }
+
+    var staleStages: Set<PipelineStage> {
+        get {
+            Set(
+                staleStagesRaw
+                    .split(separator: "|")
+                    .compactMap { PipelineStage(rawValue: String($0)) }
+            )
+        }
+        set {
+            let ordered = PipelineStage.allCases.filter { newValue.contains($0) }.map(\.rawValue)
+            staleStagesRaw = ordered.joined(separator: "|")
+        }
+    }
+
+    func markStagesStale(_ stages: [PipelineStage]) {
+        var next = staleStages
+        for stage in stages {
+            next.insert(stage)
+        }
+        staleStages = next
+    }
+
+    var staleStagesSummary: String? {
+        let active = PipelineStage.allCases.filter { staleStages.contains($0) }
+        guard !active.isEmpty else { return nil }
+        let labels = active.map { stage -> String in
+            switch stage {
+            case .stage1CueDetection: "1"
+            case .stage15AudioSTT: "1.5"
+            case .stage2VisionOCR: "2"
+            case .stage25Enrichment: "2.5"
+            case .stage35TranslationQA: "3.5"
+            }
+        }
+        return "Stale cache: Stage \(labels.joined(separator: ", "))"
     }
 
     var probedAudioTracks: [AudioTrackInfo] {
@@ -266,6 +304,8 @@ final class ShowPreset {
     var exclusionMaskCount: Int = 0
     var styleSamplesJSON: String = "[]"
     var styleSampleCount: Int = 0
+    var timingRulesJSON: String = ""
+    var glossaryEntriesJSON: String = ""
     var glossaryTermsRaw: String = ""
     var createdAt: Date = Date.now
 
@@ -339,8 +379,69 @@ final class ShowPreset {
         }
     }
 
+    var timingRules: TimingCleanupRules {
+        get {
+            guard !timingRulesJSON.isEmpty,
+                  let data = timingRulesJSON.data(using: .utf8),
+                  let rules = try? JSONDecoder().decode(TimingCleanupRules.self, from: data)
+            else { return .default }
+            return rules
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                timingRulesJSON = json
+            }
+        }
+    }
+
+    var glossaryEntries: [ShowGlossaryEntry] {
+        get {
+            if !glossaryEntriesJSON.isEmpty,
+               let data = glossaryEntriesJSON.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode([ShowGlossaryEntry].self, from: data)
+            {
+                return decoded
+            }
+            return glossaryTerms.map { ShowGlossaryEntry(term: $0, readingOrAlias: "", category: "Term") }
+        }
+        set {
+            glossaryTermsRaw = newValue
+                .map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                glossaryEntriesJSON = json
+            }
+        }
+    }
+
     var glossaryTerms: [String] {
         glossaryTermsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    var snapshot: ShowPresetSnapshot {
+        ShowPresetSnapshot(
+            sourceLanguage: sourceLanguage,
+            bottomZone: bottomZone,
+            hasTopZone: hasTopZone,
+            topZone: topZone,
+            exclusionMasks: exclusionMasks,
+            styleSampleFilenames: styleSamples.map(\.filename),
+            timingRules: timingRules,
+            glossaryEntries: glossaryEntries
+        )
+    }
+
+    var glossaryHash: String {
+        ShowPresetFingerprint.glossaryHash(entries: glossaryEntries)
+    }
+
+    var presetHash: String {
+        ShowPresetFingerprint.presetHash(snapshot: snapshot)
     }
 
     init(
@@ -354,6 +455,8 @@ final class ShowPreset {
         exclusionMaskCount: Int? = nil,
         styleSamples: [StyleSampleReference] = [],
         styleSampleCount: Int? = nil,
+        timingRules: TimingCleanupRules = .default,
+        glossaryEntries: [ShowGlossaryEntry]? = nil,
         glossaryTerms: [String] = []
     ) {
         self.uid = uid
@@ -380,9 +483,25 @@ final class ShowPreset {
         {
             self.styleSamplesJSON = json
         }
+        if let data = try? JSONEncoder().encode(timingRules),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.timingRulesJSON = json
+        }
+        let resolvedEntries = glossaryEntries ?? glossaryTerms.map {
+            ShowGlossaryEntry(term: $0, readingOrAlias: "", category: "Term")
+        }
+        if let data = try? JSONEncoder().encode(resolvedEntries),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.glossaryEntriesJSON = json
+        }
         self.exclusionMaskCount = exclusionMaskCount ?? exclusionMasks.count
         self.styleSampleCount = styleSampleCount ?? styleSamples.count
-        self.glossaryTermsRaw = glossaryTerms.joined(separator: "\n")
+        self.glossaryTermsRaw = resolvedEntries
+            .map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
     }
 }
 
@@ -802,7 +921,8 @@ final class AppModel {
         let snapshotTopZone = preset.topZone
         let snapshotMasks = preset.exclusionMasks
         let snapshotSamples = preset.styleSamples
-        let snapshotGlossary = preset.glossaryTerms
+        let snapshotTiming = preset.timingRules
+        let snapshotGlossaryEntries = preset.glossaryEntries
 
         container.mainContext.delete(preset)
         try? container.mainContext.save()
@@ -818,13 +938,194 @@ final class AppModel {
                 topZone: snapshotTopZone,
                 exclusionMasks: snapshotMasks,
                 styleSamples: snapshotSamples,
-                glossaryTerms: snapshotGlossary
+                timingRules: snapshotTiming,
+                glossaryEntries: snapshotGlossaryEntries
             )
             model.container.mainContext.insert(restored)
             try? model.container.mainContext.save()
             model.selectedPresetUID = uid
         }
         undoManager?.setActionName("Delete Show Preset")
+    }
+
+    // MARK: - S-012 Show Preset CRUD, Glossary & Cache Invalidation
+
+    func markDownstreamCachesStale(for presetUID: UUID, stages: [PipelineStage]) {
+        guard !stages.isEmpty else { return }
+        let presetName = fetchPresets().first(where: { $0.uid == presetUID })?.name
+        let matchingJobs = fetchJobs().filter { job in
+            job.presetUID == presetUID || (presetName != nil && job.presetName == presetName)
+        }
+        guard !matchingJobs.isEmpty else { return }
+        for job in matchingJobs {
+            job.markStagesStale(stages)
+        }
+        try? container.mainContext.save()
+    }
+
+    @discardableResult
+    func duplicatePreset(uid: UUID, undoManager: UndoManager? = nil) -> UUID? {
+        guard let source = fetchPresets().first(where: { $0.uid == uid }) else { return nil }
+        let copyUID = UUID()
+
+        // Copy lossless Style Sample PNGs into the duplicate preset's dedicated samples/ folder.
+        var copiedSamples: [StyleSampleReference] = []
+        for sample in source.styleSamples {
+            let newSample = StyleSampleReference(
+                id: UUID(),
+                filename: sample.filename,
+                label: sample.label,
+                zone: sample.zone,
+                timestampSeconds: sample.timestampSeconds,
+                pixelWidth: sample.pixelWidth,
+                pixelHeight: sample.pixelHeight
+            )
+            if let data = styleSampleData(filename: sample.filename, presetUID: source.uid) {
+                _ = try? StyleSampleStorage.writePNGData(
+                    data,
+                    filename: newSample.filename,
+                    rootDirectory: presetAssetsRootDirectory,
+                    presetUID: copyUID
+                )
+            }
+            copiedSamples.append(newSample)
+        }
+
+        let duplicate = ShowPreset(
+            uid: copyUID,
+            name: "\(source.name) Copy",
+            sourceLanguage: source.sourceLanguage,
+            hasTopZone: source.hasTopZone,
+            bottomZone: source.bottomZone,
+            topZone: source.topZone,
+            exclusionMasks: source.exclusionMasks.map {
+                ExclusionMask(id: UUID(), label: $0.label, rect: $0.rect)
+            },
+            styleSamples: copiedSamples,
+            timingRules: source.timingRules,
+            glossaryEntries: source.glossaryEntries.map {
+                ShowGlossaryEntry(id: UUID(), term: $0.term, readingOrAlias: $0.readingOrAlias, category: $0.category)
+            }
+        )
+        container.mainContext.insert(duplicate)
+        try? container.mainContext.save()
+        selectedPresetUID = copyUID
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.deletePreset(uid: copyUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Duplicate Show Preset")
+        return copyUID
+    }
+
+    func renamePreset(_ newName: String, for presetUID: UUID, undoManager: UndoManager? = nil) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let preset = fetchPresets().first(where: { $0.uid == presetUID }),
+              preset.name != trimmed
+        else { return }
+        let previous = preset.name
+        preset.name = trimmed
+        for job in fetchJobs() where job.presetUID == presetUID {
+            job.presetName = trimmed
+        }
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.renamePreset(previous, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Rename Show Preset")
+    }
+
+    func updatePresetTimingRules(
+        _ newRules: TimingCleanupRules,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.timingRules
+        guard previous != newRules else { return }
+        preset.timingRules = newRules
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.updatePresetTimingRules(previous, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Update Timing & Cleanup Defaults")
+    }
+
+    func replaceGlossaryEntries(
+        _ newEntries: [ShowGlossaryEntry],
+        for presetUID: UUID,
+        actionName: String = "Edit Show Glossary",
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.glossaryEntries
+        guard previous != newEntries else { return }
+        preset.glossaryEntries = newEntries
+        try? container.mainContext.save()
+
+        markDownstreamCachesStale(
+            for: presetUID,
+            stages: ShowPresetFingerprint.stagesInvalidatedByGlossaryChange()
+        )
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.replaceGlossaryEntries(previous, for: presetUID, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
+    }
+
+    @discardableResult
+    func addGlossaryEntry(
+        term: String,
+        readingOrAlias: String = "",
+        category: String = "Name",
+        to presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) -> UUID? {
+        let trimmedTerm = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTerm.isEmpty,
+              let preset = fetchPresets().first(where: { $0.uid == presetUID })
+        else { return nil }
+
+        let entry = ShowGlossaryEntry(
+            term: trimmedTerm,
+            readingOrAlias: readingOrAlias.trimmingCharacters(in: .whitespacesAndNewlines),
+            category: category
+        )
+        var updated = preset.glossaryEntries
+        updated.append(entry)
+        replaceGlossaryEntries(updated, for: presetUID, actionName: "Add Glossary Term", undoManager: undoManager)
+        return entry.id
+    }
+
+    func updateGlossaryEntry(
+        _ edited: ShowGlossaryEntry,
+        in presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        var updated = preset.glossaryEntries
+        guard let index = updated.firstIndex(where: { $0.id == edited.id }) else { return }
+        updated[index] = edited
+        replaceGlossaryEntries(updated, for: presetUID, actionName: "Edit Glossary Term", undoManager: undoManager)
+    }
+
+    func removeGlossaryEntry(
+        id: UUID,
+        from presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let updated = preset.glossaryEntries.filter { $0.id != id }
+        replaceGlossaryEntries(updated, for: presetUID, actionName: "Delete Glossary Term", undoManager: undoManager)
+    }
+
+    func applyPresetToSelectedJob(_ preset: ShowPreset, undoManager: UndoManager? = nil) {
+        guard let jobUID = selectedJobUID ?? fetchJobs().first?.uid else { return }
+        assignPreset(preset, to: jobUID, undoManager: undoManager)
     }
 
     // MARK: - S-010 Crop Zones & Exclusion Masks (Undoable)

@@ -1,0 +1,662 @@
+import MultiLockOnSystemKit
+import SwiftData
+import SwiftUI
+
+/// Presets & Glossary workspace: manage reusable Show Presets (identity, source language,
+/// Crop Zones & Exclusion Masks summary, Target Style Samples, timing/cleanup defaults,
+/// deterministic cache hashes, and inline editable Show Glossary table).
+struct PresetsGlossaryPage: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    @Query(sort: \ShowPreset.createdAt, order: .reverse) private var presets: [ShowPreset]
+    @Query(sort: \ExtractionJob.createdAt, order: .reverse) private var jobs: [ExtractionJob]
+
+    private var filteredPresets: [ShowPreset] {
+        guard !model.searchText.isEmpty else { return presets }
+        return presets.filter { preset in
+            preset.name.localizedStandardContains(model.searchText)
+                || preset.glossaryEntries.contains(where: {
+                    $0.term.localizedStandardContains(model.searchText)
+                        || $0.readingOrAlias.localizedStandardContains(model.searchText)
+                })
+        }
+    }
+
+    private var selectedPreset: ShowPreset? {
+        if let uid = model.selectedPresetUID, let match = presets.first(where: { $0.uid == uid }) {
+            return match
+        }
+        return filteredPresets.first ?? presets.first
+    }
+
+    private var selectedJob: ExtractionJob? {
+        if let uid = model.selectedJobUID, let match = jobs.first(where: { $0.uid == uid }) {
+            return match
+        }
+        return jobs.first
+    }
+
+    private var subtitleText: String {
+        presets.isEmpty ? "No presets saved" : "\(presets.count) show \(presets.count == 1 ? "preset" : "presets")"
+    }
+
+    var body: some View {
+        Group {
+            if presets.isEmpty {
+                VStack(alignment: .leading, spacing: Space.lg) {
+                    ContentUnavailableView {
+                        Label("No Show Presets", systemImage: SidebarItem.presetsGlossary.symbol)
+                    } description: {
+                        Text("Save crop zones, exclusion masks, target style samples, timing rules, and glossary terms once to reuse across episodes.")
+                    } actions: {
+                        Button("New Show Preset") {
+                            model.addPreset(undoManager: undoManager)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .help("Create a new reusable Show Preset (⌘Z to undo)")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .gridProbe("empty", area: "page")
+                }
+                .padding(Space.margin)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .gridArea("page")
+            } else {
+                HStack(alignment: .top, spacing: Space.lg) {
+                    // Left column: Show Preset list
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Space.sm) {
+                            ForEach(filteredPresets, id: \.uid) { preset in
+                                PresetListRowCard(
+                                    preset: preset,
+                                    isSelected: selectedPreset?.uid == preset.uid,
+                                    onSelect: { model.selectedPresetUID = preset.uid }
+                                )
+                                .contextMenu {
+                                    Button("Duplicate") {
+                                        model.duplicatePreset(uid: preset.uid, undoManager: undoManager)
+                                    }
+                                    if selectedJob != nil {
+                                        Button("Apply to Selected Job") {
+                                            model.applyPresetToSelectedJob(preset, undoManager: undoManager)
+                                        }
+                                    }
+                                    Divider()
+                                    Button("Delete", role: .destructive) {
+                                        model.deletePreset(uid: preset.uid, undoManager: undoManager)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .frame(width: LayoutMetric.presetListWidth)
+                    .gridProbe("presets", area: "page", edge: "list")
+
+                    // Right column: Selected Show Preset editor + inline Show Glossary table
+                    if let preset = selectedPreset {
+                        ScrollView {
+                            PresetDetailEditor(
+                                preset: preset,
+                                selectedJobTitle: selectedJob?.title,
+                                onApplyToJob: selectedJob == nil ? nil : {
+                                    model.applyPresetToSelectedJob(preset, undoManager: undoManager)
+                                },
+                                onDuplicate: {
+                                    model.duplicatePreset(uid: preset.uid, undoManager: undoManager)
+                                },
+                                onDelete: {
+                                    model.deletePreset(uid: preset.uid, undoManager: undoManager)
+                                },
+                                onEditZonesInCapture: {
+                                    if let job = selectedJob {
+                                        model.assignPreset(preset, to: job.uid, undoManager: undoManager)
+                                    }
+                                    model.sidebar = .captureQueue
+                                }
+                            )
+                            .id(preset.uid)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                }
+                .padding(Space.margin)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .gridArea("page")
+            }
+        }
+        .navigationTitle(SidebarItem.presetsGlossary.title)
+        .navigationSubtitle(subtitleText)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                PipelinePresetToolbarMenu()
+            }
+            ToolbarSpacer(.flexible)
+            ToolbarItemGroup {
+                if let preset = selectedPreset {
+                    Button("Duplicate", systemImage: "plus.square.on.square") {
+                        model.duplicatePreset(uid: preset.uid, undoManager: undoManager)
+                    }
+                    .help("Duplicate the selected Show Preset including zones, masks, style samples, and glossary")
+                }
+                Button("New Show Preset", systemImage: "plus") {
+                    model.addPreset(undoManager: undoManager)
+                }
+                .help("Create a reusable Show Preset")
+            }
+        }
+    }
+}
+
+private struct PresetListRowCard: View {
+    @Environment(\.appearsActive) private var appearsActive
+
+    let preset: ShowPreset
+    let isSelected: Bool
+    let onSelect: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+        let border: Color = isSelected
+            ? (appearsActive ? Palette.accent : Surface.hairline)
+            : Surface.hairline
+
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                    Text(preset.name)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: Space.xs)
+                    StatusBadge(
+                        title: preset.sourceLanguage.uppercased(),
+                        symbol: "globe",
+                        tone: isSelected ? .info : .neutral
+                    )
+                    .fixedSize()
+                }
+
+                Text(summaryLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(2)
+            }
+            .padding(Space.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Surface.card, in: shape)
+            .overlay(shape.strokeBorder(border, lineWidth: isSelected ? 2 : 1))
+        }
+        .buttonStyle(.plain)
+        .help("Select \(preset.name) to inspect or edit its zones, style samples, timing rules, and glossary")
+    }
+
+    private var summaryLine: String {
+        let zones = preset.hasTopZone ? "2 zones" : "1 zone"
+        let masks = "\(preset.exclusionMaskCount) \(preset.exclusionMaskCount == 1 ? "mask" : "masks")"
+        let samples = "\(preset.styleSamples.count) \(preset.styleSamples.count == 1 ? "sample" : "samples")"
+        let terms = "\(preset.glossaryEntries.count) \(preset.glossaryEntries.count == 1 ? "term" : "terms")"
+        return "\(zones) • \(masks) • \(samples) • \(terms)"
+    }
+}
+
+private struct PresetDetailEditor: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+
+    let preset: ShowPreset
+    let selectedJobTitle: String?
+    let onApplyToJob: (() -> Void)?
+    let onDuplicate: () -> Void
+    let onDelete: () -> Void
+    let onEditZonesInCapture: () -> Void
+
+    @State private var nameDraft: String = ""
+    @State private var showTimingRules: Bool = true
+    @State private var newTerm: String = ""
+    @State private var newReading: String = ""
+    @State private var newCategory: String = "Name"
+
+    private var languageCodes: [String] {
+        ISO639Language.commonOptions.map(\.code)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.lg) {
+            identityAndZonesCard
+                .gridProbe("identity", area: "page", edge: "editor")
+            styleSamplesCard
+                .gridProbe("samples", area: "page", edge: "editor")
+            timingRulesCard
+                .gridProbe("timing", area: "page", edge: "editor")
+            glossaryCard
+                .gridProbe("glossary", area: "page", edge: "editor")
+        }
+        .onAppear {
+            nameDraft = preset.name
+        }
+        .onChange(of: preset.name) { _, updated in
+            if nameDraft != updated {
+                nameDraft = updated
+            }
+        }
+    }
+
+    private var identityAndZonesCard: some View {
+        SectionCard {
+            VStack(alignment: .leading, spacing: Space.md) {
+                HStack(spacing: Space.sm) {
+                    TextField("Show Preset Name", text: $nameDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.headline)
+                        .onSubmit {
+                            model.renamePreset(nameDraft, for: preset.uid, undoManager: undoManager)
+                        }
+                        .accessibilityLabel("Show Preset Name")
+                        .help("Press Return to rename this Show Preset (⌘Z to undo)")
+
+                    if let onApplyToJob, let jobTitle = selectedJobTitle {
+                        Button("Apply to Selected Job") {
+                            onApplyToJob()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .help("Assign this Show Preset to \(jobTitle)")
+                    }
+
+                    Button {
+                        onDuplicate()
+                    } label: {
+                        Label("Duplicate", systemImage: "plus.square.on.square")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Create a copy of this Show Preset with its zones, masks, style samples, and glossary")
+
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Delete Show Preset")
+                    .help("Delete this Show Preset (⌘Z to undo)")
+                }
+
+                Divider()
+
+                Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+                    GridRow {
+                        Text("Source Language")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+
+                        AdaptiveOptionPicker(
+                            "Source Language",
+                            options: languageCodes,
+                            selection: Binding(
+                                get: {
+                                    languageCodes.contains(preset.sourceLanguage) ? preset.sourceLanguage : "jpn"
+                                },
+                                set: { code in
+                                    model.updatePresetSourceLanguage(code, for: preset.uid, undoManager: undoManager)
+                                }
+                            ),
+                            help: "Primary spoken language used to auto-match unpinned Audio Tracks and guide Stage 1.5 STT"
+                        ) { code in
+                            ISO639Language.commonOptions.first(where: { $0.code == code })?.label ?? code.uppercased()
+                        }
+                        .labelsHidden()
+                    }
+
+                    GridRow {
+                        Text("Zones & Masks")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: Space.sm) {
+                            Text(zonesSummary)
+                                .font(.callout)
+                                .monospacedDigit()
+                            Button("Edit in Capture & Queue") {
+                                onEditZonesInCapture()
+                            }
+                            .buttonStyle(.link)
+                            .controlSize(.small)
+                            .help("Switch to Capture & Queue to adjust Crop Zones and red Exclusion Masks on a video frame")
+                        }
+                    }
+
+                    GridRow {
+                        HStack(spacing: Space.xs) {
+                            Text("Cache Hashes")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            InfoPopoverButton(
+                                title: "Deterministic Stage Cache Hashes",
+                                message: "Multi Lock-on System hashes this preset's zones, masks, style samples, timing rules, and Show Glossary with SHA-256. Editing the Show Glossary changes the Glossary hash and automatically marks Stage 2, 2.5, and 3.5 caches stale on jobs using this preset while keeping Stage 1 and 1.5 valid."
+                            )
+                        }
+
+                        HStack(spacing: Space.md) {
+                            Text("Preset #\(preset.presetHash.prefix(8))")
+                            Text("•")
+                                .foregroundStyle(.tertiary)
+                            Text("Glossary #\(preset.glossaryHash.prefix(8))")
+                        }
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var styleSamplesCard: some View {
+        SectionCard {
+            StyleSampleStripView(
+                preset: preset,
+                canCapture: false,
+                onCapture: nil,
+                onRemove: { sampleID in
+                    model.removeStyleSample(id: sampleID, for: preset.uid, undoManager: undoManager)
+                }
+            )
+        }
+    }
+
+    private var timingRulesCard: some View {
+        let rules = preset.timingRules
+        return SectionCard {
+            FullRowDisclosure(
+                "Timing & Cleanup Defaults",
+                collapsedTitle: "Timing & Cleanup Defaults (\(rules.minDisplayDurationMs) ms min • \(rules.mergeGapThresholdMs) ms gap merge)",
+                help: "Expand or collapse Stage 3 subtitle timing and OCR cleanup defaults for this Show Preset",
+                isExpanded: $showTimingRules
+            ) {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+                        GridRow {
+                            Text("Min Display Duration")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Stepper(
+                                value: Binding(
+                                    get: { preset.timingRules.minDisplayDurationMs },
+                                    set: { val in
+                                        var updated = preset.timingRules
+                                        updated.minDisplayDurationMs = val
+                                        model.updatePresetTimingRules(updated, for: preset.uid, undoManager: undoManager)
+                                    }
+                                ),
+                                in: 200...5000,
+                                step: 50
+                            ) {
+                                Text("\(rules.minDisplayDurationMs) ms")
+                                    .font(.callout.monospacedDigit())
+                            }
+                            .help("Minimum subtitle on-screen duration enforced during Stage 3 timing polish")
+                        }
+
+                        GridRow {
+                            Text("Merge Short Gaps")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Stepper(
+                                value: Binding(
+                                    get: { preset.timingRules.mergeGapThresholdMs },
+                                    set: { val in
+                                        var updated = preset.timingRules
+                                        updated.mergeGapThresholdMs = val
+                                        model.updatePresetTimingRules(updated, for: preset.uid, undoManager: undoManager)
+                                    }
+                                ),
+                                in: 0...1000,
+                                step: 25
+                            ) {
+                                Text("\(rules.mergeGapThresholdMs) ms")
+                                    .font(.callout.monospacedDigit())
+                            }
+                            .help("Maximum gap duration to bridge between adjacent identical cues")
+                        }
+                    }
+
+                    Divider()
+
+                    HStack(spacing: Space.lg) {
+                        Toggle(
+                            "Fix I / l / 1 swaps",
+                            isOn: Binding(
+                                get: { preset.timingRules.fixILLSwaps },
+                                set: { val in
+                                    var updated = preset.timingRules
+                                    updated.fixILLSwaps = val
+                                    model.updatePresetTimingRules(updated, for: preset.uid, undoManager: undoManager)
+                                }
+                            )
+                        )
+                        .help("Apply Subtitle Edit-style heuristics to resolve I, l, and 1 OCR confusions")
+
+                        Toggle(
+                            "Recover dropped spaces",
+                            isOn: Binding(
+                                get: { preset.timingRules.fixDroppedSpaces },
+                                set: { val in
+                                    var updated = preset.timingRules
+                                    updated.fixDroppedSpaces = val
+                                    model.updatePresetTimingRules(updated, for: preset.uid, undoManager: undoManager)
+                                }
+                            )
+                        )
+                        .help("Recover missing spaces after punctuation or merged OCR words")
+
+                        Toggle(
+                            "Resolve overlaps",
+                            isOn: Binding(
+                                get: { preset.timingRules.resolveOverlaps },
+                                set: { val in
+                                    var updated = preset.timingRules
+                                    updated.resolveOverlaps = val
+                                    model.updatePresetTimingRules(updated, for: preset.uid, undoManager: undoManager)
+                                }
+                            )
+                        )
+                        .help("Trim overlapping end timestamps automatically before export")
+                    }
+                    .font(.callout)
+                }
+            }
+        }
+    }
+
+    private var glossaryCard: some View {
+        let entries = preset.glossaryEntries
+        return SectionCard {
+            VStack(alignment: .leading, spacing: Space.md) {
+                HStack(spacing: Space.xs) {
+                    Text("Show Glossary (\(entries.count))")
+                        .font(.headline)
+                        .monospacedDigit()
+                    InfoPopoverButton(
+                        title: "Show Glossary",
+                        message: "Add character names, mecha, organizations, and recurring terms once per series. Stage 2 Vision OCR and Stage 2.5 STT Translation receive these canonical spellings automatically. Adding or editing a term registers an undo action and marks Stage 2, 2.5, and 3.5 caches stale on jobs using this preset."
+                    )
+                    Spacer()
+                }
+
+                // Inline Add Term row
+                HStack(spacing: Space.sm) {
+                    TextField("Canonical term…", text: $newTerm)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(commitNewTerm)
+                        .accessibilityLabel("New glossary term")
+                        .help("Enter canonical proper noun or show-specific spelling")
+
+                    TextField("Reading or alias (optional)", text: $newReading)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(commitNewTerm)
+                        .accessibilityLabel("New glossary reading or alias")
+                        .help("Optional source-language spelling, katakana reading, or alternate romanization")
+
+                    AdaptiveOptionPicker(
+                        "Category",
+                        options: ShowGlossaryEntry.categories,
+                        selection: $newCategory,
+                        help: "Choose a category for the new glossary entry"
+                    ) { $0 }
+                    .labelsHidden()
+                    .frame(width: LayoutMetric.glossaryCategoryWidth)
+
+                    Button("Add Term") {
+                        commitNewTerm()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(newTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("Add term to Show Glossary and invalidate downstream Stage 2/2.5/3.5 caches (⌘Z to undo)")
+                }
+
+                if entries.isEmpty {
+                    Text("No glossary terms yet. Add character names or show-specific terminology above.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        HStack(spacing: Space.sm) {
+                            Text("Term")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text("Reading / Alias")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text("Category")
+                                .frame(width: LayoutMetric.glossaryCategoryWidth, alignment: .leading)
+                            Spacer()
+                                .frame(width: Space.xxl)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                        Divider()
+
+                        ForEach(entries) { entry in
+                            GlossaryEntryRow(
+                                entry: entry,
+                                onCommit: { edited in
+                                    model.updateGlossaryEntry(edited, in: preset.uid, undoManager: undoManager)
+                                },
+                                onDelete: {
+                                    model.removeGlossaryEntry(id: entry.id, from: preset.uid, undoManager: undoManager)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func commitNewTerm() {
+        let trimmed = newTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        model.addGlossaryEntry(
+            term: trimmed,
+            readingOrAlias: newReading,
+            category: newCategory,
+            to: preset.uid,
+            undoManager: undoManager
+        )
+        newTerm = ""
+        newReading = ""
+    }
+
+    private var zonesSummary: String {
+        let zoneDesc = preset.hasTopZone ? "Bottom + Top (\\an8) Zones" : "Bottom Zone"
+        let maskDesc = "\(preset.exclusionMaskCount) \(preset.exclusionMaskCount == 1 ? "Exclusion Mask" : "Exclusion Masks")"
+        return "\(zoneDesc) • \(maskDesc)"
+    }
+}
+
+private struct GlossaryEntryRow: View {
+    let entry: ShowGlossaryEntry
+    let onCommit: (ShowGlossaryEntry) -> Void
+    let onDelete: () -> Void
+
+    @State private var termDraft: String = ""
+    @State private var readingDraft: String = ""
+    @FocusState private var isFieldFocused: Bool
+
+    var body: some View {
+        HStack(spacing: Space.sm) {
+            TextField("Term", text: $termDraft)
+                .textFieldStyle(.roundedBorder)
+                .focused($isFieldFocused)
+                .onSubmit(commitTextEdits)
+                .accessibilityLabel("Glossary term \(entry.term)")
+                .help("Edit canonical term and press Return (⌘Z to undo)")
+
+            TextField("Reading / Alias", text: $readingDraft)
+                .textFieldStyle(.roundedBorder)
+                .focused($isFieldFocused)
+                .onSubmit(commitTextEdits)
+                .accessibilityLabel("Reading or alias for \(entry.term)")
+                .help("Edit source-language reading or alias and press Return")
+
+            AdaptiveOptionPicker(
+                "Category",
+                options: ShowGlossaryEntry.categories,
+                selection: Binding(
+                    get: {
+                        ShowGlossaryEntry.categories.contains(entry.category) ? entry.category : "Term"
+                    },
+                    set: { nextCat in
+                        var updated = entry
+                        updated.term = termDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? entry.term : termDraft
+                        updated.readingOrAlias = readingDraft
+                        updated.category = nextCat
+                        onCommit(updated)
+                    }
+                ),
+                help: "Change category for \(entry.term)"
+            ) { $0 }
+            .labelsHidden()
+            .frame(width: LayoutMetric.glossaryCategoryWidth)
+
+            Button(role: .destructive) {
+                onDelete()
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .frame(width: Space.xxl)
+            .accessibilityLabel("Delete glossary term \(entry.term)")
+            .help("Remove \(entry.term) from Show Glossary (⌘Z to undo)")
+        }
+        .onAppear {
+            termDraft = entry.term
+            readingDraft = entry.readingOrAlias
+        }
+        .onChange(of: entry) { _, updated in
+            if termDraft != updated.term { termDraft = updated.term }
+            if readingDraft != updated.readingOrAlias { readingDraft = updated.readingOrAlias }
+        }
+        .onChange(of: isFieldFocused) { _, focused in
+            if !focused {
+                commitTextEdits()
+            }
+        }
+    }
+
+    private func commitTextEdits() {
+        let trimmedTerm = termDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTerm.isEmpty else {
+            termDraft = entry.term
+            return
+        }
+        let trimmedReading = readingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedTerm != entry.term || trimmedReading != entry.readingOrAlias else { return }
+        var updated = entry
+        updated.term = trimmedTerm
+        updated.readingOrAlias = trimmedReading
+        onCommit(updated)
+    }
+}

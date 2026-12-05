@@ -326,119 +326,6 @@ struct STTComparePage: View {
     }
 }
 
-// MARK: - Presets & Glossary
-
-struct PresetsGlossaryPage: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.undoManager) private var undoManager
-    @Query(sort: \ShowPreset.createdAt, order: .reverse) private var presets: [ShowPreset]
-
-    private var subtitleText: String {
-        presets.isEmpty ? "No presets saved" : "\(presets.count) show \(presets.count == 1 ? "preset" : "presets")"
-    }
-
-    var body: some View {
-        Group {
-            if presets.isEmpty {
-                VStack(alignment: .leading, spacing: Space.lg) {
-                    ContentUnavailableView {
-                        Label("No Show Presets", systemImage: SidebarItem.presetsGlossary.symbol)
-                    } description: {
-                        Text("Save crop zones, exclusion masks, style samples, and glossary terms once to reuse across episodes.")
-                    } actions: {
-                        Button("New Show Preset") {
-                            model.addPreset(undoManager: undoManager)
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .gridProbe("empty", area: "page")
-                }
-                .padding(Space.margin)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .gridArea("page")
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.md) {
-                        ForEach(presets, id: \.uid) { preset in
-                            SectionCard {
-                                VStack(alignment: .leading, spacing: Space.sm) {
-                                    HStack(alignment: .firstTextBaseline) {
-                                        Text(preset.name)
-                                            .font(.headline)
-                                        Spacer()
-                                        StatusBadge(
-                                            title: preset.sourceLanguage.uppercased(),
-                                            symbol: "globe",
-                                            tone: .info
-                                        )
-                                    }
-                                    HStack(spacing: Space.md) {
-                                        Text(preset.hasTopZone ? "Bottom + Top Zones" : "Bottom Zone")
-                                        Text("•")
-                                        Text("\(preset.exclusionMaskCount) \(preset.exclusionMaskCount == 1 ? "Exclusion Mask" : "Exclusion Masks")")
-                                            .monospacedDigit()
-                                        Text("•")
-                                        Text("\(preset.styleSampleCount) \(preset.styleSampleCount == 1 ? "Style Sample" : "Style Samples")")
-                                            .monospacedDigit()
-                                        Text("•")
-                                        Text("\(preset.glossaryTerms.count) \(preset.glossaryTerms.count == 1 ? "Glossary Term" : "Glossary Terms")")
-                                            .monospacedDigit()
-                                    }
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-
-                                    if !preset.glossaryTerms.isEmpty {
-                                        Text(preset.glossaryTerms.joined(separator: ", "))
-                                            .font(.callout)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
-                                    }
-
-                                    if !preset.styleSamples.isEmpty {
-                                        Divider()
-                                        StyleSampleStripView(
-                                            preset: preset,
-                                            canCapture: false,
-                                            onCapture: nil,
-                                            onRemove: { sampleID in
-                                                model.removeStyleSample(id: sampleID, for: preset.uid, undoManager: undoManager)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                            .contextMenu {
-                                Button("Delete", role: .destructive) {
-                                    model.deletePreset(uid: preset.uid, undoManager: undoManager)
-                                }
-                            }
-                        }
-                    }
-                    .gridProbe("presets", area: "page")
-                    .padding(Space.margin)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .gridArea("page")
-                }
-            }
-        }
-        .navigationTitle(SidebarItem.presetsGlossary.title)
-        .navigationSubtitle(subtitleText)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                PipelinePresetToolbarMenu()
-            }
-            ToolbarSpacer(.flexible)
-            ToolbarItem {
-                Button("New Show Preset", systemImage: "plus") {
-                    model.addPreset(undoManager: undoManager)
-                }
-                .help("Create a reusable Show Preset")
-            }
-        }
-    }
-}
-
 // MARK: - Inspector
 
 struct InspectorPanel: View {
@@ -460,6 +347,9 @@ struct InspectorPanel: View {
                     LabeledContent("Status", value: job.status.title)
                     LabeledContent("Audio Track", value: job.selectedAudioTrackLabel)
                     LabeledContent("Show Preset", value: job.presetName)
+                    if let stale = job.staleStagesSummary {
+                        LabeledContent("Stage Cache", value: stale)
+                    }
                 }
             }
         }

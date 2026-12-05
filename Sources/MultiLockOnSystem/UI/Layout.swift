@@ -28,6 +28,8 @@ enum LayoutMetric {
     static let styleSampleThumbWidth: CGFloat = 200
     static let styleSampleThumbHeight: CGFloat = 44
     static let styleSamplePopoverWidth: CGFloat = 420
+    static let presetListWidth: CGFloat = 256
+    static let glossaryCategoryWidth: CGFloat = 120
     static let logViewerHeight: CGFloat = 160
     static let iconPreviewSize: CGFloat = 64
 }

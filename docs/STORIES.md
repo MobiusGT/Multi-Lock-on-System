@@ -200,7 +200,14 @@ Acceptance:
 - [unit] `ShowPreset` serializes/deserializes cleanly in SwiftData and exports deterministic preset & glossary hashes for Stage Cache invalidation.
 - [snap] `Presets & Glossary` displays preset list, zone/mask summary, style sample strip, source language picker, timing rules, and inline editable Show Glossary table in light and dark mode.
 - [self] Adding or editing a glossary term registers an undo action and marks downstream Stage 2/2.5/3.5 caches stale on jobs using that preset.
-Status: todo
+UX:
+- Name: `Presets & Glossary` (two-column Show Preset manager and inline Show Glossary table).
+- Flow: User picks or creates a Show Preset in the left list (or duplicates/deletes/applies it to the active job), edits its name, source language, timing/cleanup defaults, and Style Samples inline on the right, and adds/edits/removes Show Glossary entries (term, optional reading/alias, category). Every mutation registers a `⌘Z` undo action; glossary edits mark Stage 2, Stage 2.5, and Stage 3.5 caches stale on jobs using that preset.
+- Where: Full workspace in the `Presets & Glossary` sidebar page (no modal dialogs; `FullRowDisclosure` for Timing & Cleanup defaults; `InfoPopoverButton` beside Glossary and Stage Cache hashes).
+- States: Empty state with `New Show Preset` primary button; populated master-detail view with inline editable rows, deterministic SHA-256 fingerprint summary, and stale-cache awareness.
+- Words: "Show Presets", "New Show Preset", "Duplicate", "Apply to Selected Job", "Source Language", "Timing & Cleanup Defaults", "Show Glossary", "Add Term", "Term", "Reading / Alias", "Category".
+- Access: Every editable field, picker, disclosure row (`FullRowDisclosure`), and row action has VoiceOver labels and `.help(...)` tooltips; `AdaptiveOptionPicker` used for all option pickers; respects Reduce Motion.
+Status: done
 
 ---
 

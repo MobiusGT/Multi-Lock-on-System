@@ -1,0 +1,191 @@
+import CryptoKit
+import Foundation
+
+/// A canonical proper noun, title, or show-specific glossary entry injected into Stage 2 OCR
+/// and Stage 2.5 STT translation.
+public struct ShowGlossaryEntry: Identifiable, Equatable, Hashable, Codable, Sendable {
+    public static let categories: [String] = ["Name", "Term", "Place", "Organization"]
+
+    public var id: UUID
+    public var term: String
+    public var readingOrAlias: String
+    public var category: String
+
+    public init(
+        id: UUID = UUID(),
+        term: String,
+        readingOrAlias: String = "",
+        category: String = "Name"
+    ) {
+        self.id = id
+        self.term = term
+        self.readingOrAlias = readingOrAlias
+        self.category = category
+    }
+}
+
+/// Subtitle timing and OCR cleanup rules stored per Show Preset.
+public struct TimingCleanupRules: Equatable, Hashable, Codable, Sendable {
+    public var minDisplayDurationMs: Int
+    public var mergeGapThresholdMs: Int
+    public var fixDroppedSpaces: Bool
+    public var fixILLSwaps: Bool
+    public var resolveOverlaps: Bool
+
+    public static let `default` = TimingCleanupRules(
+        minDisplayDurationMs: 800,
+        mergeGapThresholdMs: 150,
+        fixDroppedSpaces: true,
+        fixILLSwaps: true,
+        resolveOverlaps: true
+    )
+
+    public init(
+        minDisplayDurationMs: Int = 800,
+        mergeGapThresholdMs: Int = 150,
+        fixDroppedSpaces: Bool = true,
+        fixILLSwaps: Bool = true,
+        resolveOverlaps: Bool = true
+    ) {
+        self.minDisplayDurationMs = min(max(200, minDisplayDurationMs), 5000)
+        self.mergeGapThresholdMs = min(max(0, mergeGapThresholdMs), 1000)
+        self.fixDroppedSpaces = fixDroppedSpaces
+        self.fixILLSwaps = fixILLSwaps
+        self.resolveOverlaps = resolveOverlaps
+    }
+}
+
+/// Pure, Codable snapshot of every semantic field on a `ShowPreset` that affects pipeline outputs.
+public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
+    public var sourceLanguage: String
+    public var bottomZone: NormalizedRect
+    public var hasTopZone: Bool
+    public var topZone: NormalizedRect
+    public var exclusionMasks: [ExclusionMask]
+    public var styleSampleFilenames: [String]
+    public var timingRules: TimingCleanupRules
+    public var glossaryEntries: [ShowGlossaryEntry]
+
+    public init(
+        sourceLanguage: String,
+        bottomZone: NormalizedRect,
+        hasTopZone: Bool,
+        topZone: NormalizedRect,
+        exclusionMasks: [ExclusionMask],
+        styleSampleFilenames: [String],
+        timingRules: TimingCleanupRules,
+        glossaryEntries: [ShowGlossaryEntry]
+    ) {
+        self.sourceLanguage = sourceLanguage
+        self.bottomZone = bottomZone
+        self.hasTopZone = hasTopZone
+        self.topZone = topZone
+        self.exclusionMasks = exclusionMasks
+        self.styleSampleFilenames = styleSampleFilenames
+        self.timingRules = timingRules
+        self.glossaryEntries = glossaryEntries
+    }
+}
+
+/// Computes deterministic SHA-256 hashes over Show Presets and Show Glossaries for Stage Cache
+/// invalidation, and declares which downstream stages become stale on each preset mutation.
+public enum ShowPresetFingerprint: Sendable {
+    /// Deterministic SHA-256 hex digest of Show Glossary entries (order-independent, whitespace-trimmed).
+    public static func glossaryHash(entries: [ShowGlossaryEntry]) -> String {
+        let canonicalLines = entries
+            .map { entry -> String in
+                let term = entry.term.trimmingCharacters(in: .whitespacesAndNewlines)
+                let alias = entry.readingOrAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cat = entry.category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return "\(term)\u{1F}\(alias)\u{1F}\(cat)"
+            }
+            .filter { !$0.hasPrefix("\u{1F}") }
+            .sorted()
+
+        return sha256Hex(canonicalLines.joined(separator: "\n"))
+    }
+
+    /// Deterministic SHA-256 hex digest of Include Zones and Exclusion Masks.
+    public static func zonesHash(
+        bottomZone: NormalizedRect,
+        hasTopZone: Bool,
+        topZone: NormalizedRect,
+        exclusionMasks: [ExclusionMask]
+    ) -> String {
+        var parts: [String] = [
+            "bottom:\(quantize(bottomZone))",
+            "hasTop:\(hasTopZone ? 1 : 0)",
+        ]
+        if hasTopZone {
+            parts.append("top:\(quantize(topZone))")
+        }
+        let sortedMasks = exclusionMasks
+            .map { quantize($0.rect) }
+            .sorted()
+        for mask in sortedMasks {
+            parts.append("mask:\(mask)")
+        }
+        return sha256Hex(parts.joined(separator: "|"))
+    }
+
+    /// Deterministic SHA-256 hex digest of the full semantic Show Preset configuration.
+    public static func presetHash(snapshot: ShowPresetSnapshot) -> String {
+        let lang = ISO639Language.canonical(snapshot.sourceLanguage) ?? snapshot.sourceLanguage.lowercased()
+        let zones = zonesHash(
+            bottomZone: snapshot.bottomZone,
+            hasTopZone: snapshot.hasTopZone,
+            topZone: snapshot.topZone,
+            exclusionMasks: snapshot.exclusionMasks
+        )
+        let samples = snapshot.styleSampleFilenames
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .sorted()
+            .joined(separator: ",")
+        let timing = [
+            "\(snapshot.timingRules.minDisplayDurationMs)",
+            "\(snapshot.timingRules.mergeGapThresholdMs)",
+            snapshot.timingRules.fixDroppedSpaces ? "1" : "0",
+            snapshot.timingRules.fixILLSwaps ? "1" : "0",
+            snapshot.timingRules.resolveOverlaps ? "1" : "0",
+        ].joined(separator: ":")
+        let glossary = glossaryHash(entries: snapshot.glossaryEntries)
+
+        let payload = [
+            "lang=\(lang)",
+            "zones=\(zones)",
+            "samples=\(samples)",
+            "timing=\(timing)",
+            "glossary=\(glossary)",
+        ].joined(separator: "\n")
+
+        return sha256Hex(payload)
+    }
+
+    /// Stages whose cached outputs become stale when Show Glossary entries change.
+    /// Stage 1 (cue detection) and Stage 1.5 (raw audio STT) remain valid!
+    public static func stagesInvalidatedByGlossaryChange() -> [PipelineStage] {
+        [.stage2VisionOCR, .stage25Enrichment, .stage35TranslationQA]
+    }
+
+    /// Stages invalidated when Include Zones or Exclusion Masks change.
+    public static func stagesInvalidatedByZoneChange() -> [PipelineStage] {
+        [.stage1CueDetection, .stage2VisionOCR, .stage25Enrichment, .stage35TranslationQA]
+    }
+
+    /// Stages invalidated when Target Style Samples change.
+    public static func stagesInvalidatedByStyleSampleChange() -> [PipelineStage] {
+        [.stage2VisionOCR, .stage35TranslationQA]
+    }
+
+    private static func quantize(_ rect: NormalizedRect) -> String {
+        let c = rect.clamped()
+        let locale = Locale(identifier: "en_US_POSIX")
+        return String(format: "%.5f,%.5f,%.5f,%.5f", locale: locale, c.x, c.y, c.width, c.height)
+    }
+
+    private static func sha256Hex(_ text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}

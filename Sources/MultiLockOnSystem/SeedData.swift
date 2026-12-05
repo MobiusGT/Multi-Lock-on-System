@@ -25,7 +25,14 @@ enum SeedData {
                 ),
             ],
             styleSampleCount: 2,
-            glossaryTerms: ["Lockon Stratos", "Ptolemaios", "Celestial Being", "GN Drive", "Veda", "Haros"]
+            glossaryEntries: [
+                ShowGlossaryEntry(term: "Lockon Stratos", readingOrAlias: "ロックオン・ストラトス", category: "Name"),
+                ShowGlossaryEntry(term: "Ptolemaios", readingOrAlias: "プトレマイオス", category: "Place"),
+                ShowGlossaryEntry(term: "Celestial Being", readingOrAlias: "ソレスタルビーイング", category: "Organization"),
+                ShowGlossaryEntry(term: "GN Drive", readingOrAlias: "GNドライヴ", category: "Term"),
+                ShowGlossaryEntry(term: "Veda", readingOrAlias: "ヴェーダ", category: "Term"),
+                ShowGlossaryEntry(term: "Haro", readingOrAlias: "ハロ", category: "Name"),
+            ]
         )
         let docPreset = ShowPreset(
             name: "Broadcast Doc — ENG",
@@ -40,7 +47,10 @@ enum SeedData {
                 ),
             ],
             styleSampleCount: 1,
-            glossaryTerms: ["Orbital Elevator", "Solar Array"]
+            glossaryEntries: [
+                ShowGlossaryEntry(term: "Orbital Elevator", readingOrAlias: "軌道エレベーター", category: "Place"),
+                ShowGlossaryEntry(term: "Solar Array", readingOrAlias: "太陽光発電システム", category: "Term"),
+            ]
         )
         context.insert(animePreset)
         context.insert(docPreset)

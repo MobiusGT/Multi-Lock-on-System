@@ -440,7 +440,85 @@ enum SelfTest {
                 check("Created S-011 test preset and synthetic frame", false)
             }
 
-            // 16. Settings tab switch
+            // 16. S-012: ShowPreset CRUD, deterministic hashes, glossary undo & Stage 2/2.5/3.5 cache invalidation
+            let s012Undo = UndoManager()
+            s012Undo.groupsByEvent = false
+            model.addPreset(name: "S-012 Glossary Test")
+            if let glossaryPreset = model.fetchPresets().first(where: { $0.name == "S-012 Glossary Test" }) {
+                let testJob = ExtractionJob(
+                    title: "S012_Episode.mkv",
+                    sourcePath: "/tmp/S012_Episode.mkv",
+                    status: .completed,
+                    presetUID: glossaryPreset.uid,
+                    presetName: glossaryPreset.name
+                )
+                model.container.mainContext.insert(testJob)
+                try? model.container.mainContext.save()
+
+                let hashBefore = glossaryPreset.glossaryHash
+                check("Job starts with zero stale stages", testJob.staleStages.isEmpty)
+
+                s012Undo.beginUndoGrouping()
+                let entryID = model.addGlossaryEntry(
+                    term: "Ptolemaios",
+                    readingOrAlias: "プトレマイオス",
+                    category: "Place",
+                    to: glossaryPreset.uid,
+                    undoManager: s012Undo
+                )
+                s012Undo.endUndoGrouping()
+
+                check(
+                    "Adding glossary term updates deterministic glossaryHash",
+                    entryID != nil && glossaryPreset.glossaryHash != hashBefore
+                )
+                check(
+                    "Adding glossary term marks Stage 2, 2.5, and 3.5 stale while keeping Stage 1 and 1.5 valid",
+                    testJob.staleStages == [.stage2VisionOCR, .stage25Enrichment, .stage35TranslationQA]
+                )
+
+                // Edit term and verify undo restores previous spelling
+                if let entryID, var existing = glossaryPreset.glossaryEntries.first(where: { $0.id == entryID }) {
+                    existing.term = "Ptolemaios II"
+                    s012Undo.beginUndoGrouping()
+                    model.updateGlossaryEntry(existing, in: glossaryPreset.uid, undoManager: s012Undo)
+                    s012Undo.endUndoGrouping()
+                    check(
+                        "Editing glossary term updates entry cleanly",
+                        glossaryPreset.glossaryEntries.first(where: { $0.id == entryID })?.term == "Ptolemaios II"
+                    )
+
+                    s012Undo.undo()
+                    check(
+                        "Undo restores edited glossary term",
+                        glossaryPreset.glossaryEntries.first(where: { $0.id == entryID })?.term == "Ptolemaios"
+                    )
+                }
+
+                s012Undo.undo()
+                check(
+                    "Second undo removes added glossary term and restores original glossaryHash",
+                    glossaryPreset.glossaryEntries.isEmpty && glossaryPreset.glossaryHash == hashBefore
+                )
+
+                // Duplicate preset test
+                s012Undo.beginUndoGrouping()
+                let dupUID = model.duplicatePreset(uid: glossaryPreset.uid, undoManager: s012Undo)
+                s012Undo.endUndoGrouping()
+                check(
+                    "Duplicate Show Preset creates persisted copy",
+                    dupUID != nil && model.fetchPresets().contains(where: { $0.uid == dupUID })
+                )
+                if let dupUID {
+                    model.deletePreset(uid: dupUID)
+                }
+                model.deleteJob(uid: testJob.uid)
+                model.deletePreset(uid: glossaryPreset.uid)
+            } else {
+                check("Created S-012 test preset", false)
+            }
+
+            // 17. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)
