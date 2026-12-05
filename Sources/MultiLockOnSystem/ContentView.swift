@@ -5,6 +5,7 @@ struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
     @SceneStorage("sidebar.selection") private var storedSidebarRaw: String = SidebarItem.captureQueue.rawValue
+    @State private var showExportSheet: Bool = false
 
     var body: some View {
         @Bindable var model = model
@@ -59,6 +60,14 @@ struct ContentView: View {
             if let newValue {
                 storedSidebarRaw = newValue.rawValue
             }
+        }
+        .onChange(of: model.exportTriggerCount) { _, _ in
+            guard model.activeExportJob() != nil else { return }
+            showExportSheet = true
+        }
+        .sheet(isPresented: $showExportSheet) {
+            ExportSheetView()
+                .environment(model)
         }
         .task {
             SeedData.insertIfRequested(into: model)

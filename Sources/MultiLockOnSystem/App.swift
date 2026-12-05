@@ -65,7 +65,7 @@ struct AppCommandSet: Commands {
             Divider()
 
             Button("Export…") {
-                // Export flow wired in Milestone 6.
+                model.exportTriggerCount += 1
             }
             .keyboardShortcut("e", modifiers: [.command])
             .disabled(!menuState.hasAnyCues)

@@ -465,7 +465,14 @@ Depends: S-022, S-024, S-025
 Acceptance:
 - [unit] `SRTExporter` and `ASSExporter` emit valid UTF-8 `.srt` and ASS v4+ files mapping italics (`<i>`/`{\i1}`), top cues (`\an8` + `Top` style), dual speakers, and excluding `isNoise` cues.
 - [self] Export writes files cleanly, offers Finder reveal + `Transferable` file drag-out, and handles read-only destination errors with an actionable alert.
-Status: todo
+UX:
+- Name: Export Subtitles Sheet (`⌘E`, toolbar `Export…`, and `Transferable` drag-out file badges).
+- Flow: Opens a clean sheet showing active job resolution, exportable cue count, excluded noise count, and format checkboxes for `.srt`, styled Aegisub `.ass` (`PlayResX`/`PlayResY`, `Default`, `Top` `\an8`, `Secondary` dual speaker, positioned BGR-colored `Typeset`), and optional `<filename>_release_notes.md`; defaults destination beside the source video (or Downloads if unavailable) with `Choose Folder…`, surfaces actionable inline recovery if the folder is read-only, and reveals exported files in Finder or lets the user drag any exported file badge straight into Finder, Aegisub, or MKVToolNix.
+- Where: Presented as a sheet over `Flagged Review`, `STT Compare`, or any workspace via `File > Export…` (`⌘E`) or toolbar `Export…`.
+- States: Ready to Export | Destination Read-Only warning & actionable error banner with `Choose Writable Folder…` | Exported (`Reveal in Finder` + draggable `Transferable` file chips).
+- Words: "Export Subtitles", "SubRip (.srt)", "Advanced SubStation Alpha (.ass)", "Translation Release Notes (_release_notes.md)", "Beside Source Video", "Choose Folder…", "Reveal in Finder".
+- Access: Every checkbox, destination control, and draggable file badge includes `.help(...)` tooltips and full keyboard support (`Return` to export, `Esc` to dismiss); color warnings pair icons and text.
+Status: done
 
 ### S-027 Run multi-episode Batch Queue sequentially with per-job progress and memory safety
 As the user, I drag multiple episodes into the Queue, assign a Show Preset to all or individual jobs, and extract the batch sequentially with per-job stage progress, resumable cache reuse, and automatic memory handoff between jobs.
