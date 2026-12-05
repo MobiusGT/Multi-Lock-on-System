@@ -1,0 +1,224 @@
+import AppKit
+import MultiLockOnSystemKit
+import SwiftUI
+
+/// Settings > Dependencies: manage uv, ffmpeg/ffprobe, custom binary overrides,
+/// and live streaming command log.
+struct DependenciesSettings: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+
+    var body: some View {
+        @Bindable var deps = model.dependencies
+
+        Section {
+            HStack(spacing: Space.sm) {
+                if let label = deps.activeTaskLabel {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(label)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Stop") {
+                        deps.stopActiveCommand()
+                    }
+                    .controlSize(.small)
+                } else {
+                    Text(deps.homebrewPath != nil ? "Homebrew detected for automatic installs and updates." : "No Homebrew detected; tools install into Application Support.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Install / Update All") {
+                        deps.installOrUpdateAll()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+
+            ForEach(DependencyTool.allCases) { tool in
+                DependencyToolRow(
+                    tool: tool,
+                    probe: deps.probes[tool] ?? DependencyProbeResult(tool: tool, executablePath: nil, source: .missing),
+                    errorMessage: deps.toolErrors[tool],
+                    isRunningThisTool: deps.activeTool == tool,
+                    isAnyCommandRunning: deps.isBusy,
+                    onAction: { action in deps.runAction(action, for: tool) },
+                    onLocate: { locateBinary(for: tool) },
+                    onClearOverride: deps.customPaths[tool] != nil
+                        ? { deps.setCustomPath(nil, for: tool, undoManager: undoManager) }
+                        : nil
+                )
+            }
+        } header: {
+            Text("External Tools")
+        } footer: {
+            Text("Multi Lock-on System checks Homebrew, ~/.local/bin, PATH, and Application Support automatically.")
+        }
+
+        Section {
+            DisclosureGroup(
+                deps.isCommandLogExpanded ? "Hide Command Log" : "Show Command Log",
+                isExpanded: $deps.isCommandLogExpanded
+            ) {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    ScrollView {
+                        Text(deps.commandLog.isEmpty ? "No commands run yet." : deps.commandLog.joined(separator: "\n"))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(deps.commandLog.isEmpty ? .secondary : .primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(Space.sm)
+                    }
+                    .frame(height: LayoutMetric.logViewerHeight)
+                    .background(Surface.logBackground, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                            .strokeBorder(Surface.hairline, lineWidth: 1)
+                    )
+
+                    HStack {
+                        Button("Re-check Tools") {
+                            Task { await deps.probeAll() }
+                        }
+                        .controlSize(.small)
+                        .disabled(deps.isBusy)
+
+                        Spacer()
+
+                        Button("Clear Log") {
+                            deps.clearLog()
+                        }
+                        .controlSize(.small)
+                        .disabled(deps.commandLog.isEmpty)
+                    }
+                }
+                .padding(.top, Space.sm)
+            }
+        } header: {
+            Text("Command Log")
+        }
+    }
+
+    private func locateBinary(for tool: DependencyTool) {
+        let panel = NSOpenPanel()
+        panel.title = "Locate \(tool.displayName)"
+        panel.message = "Choose the \(tool.binaryName) executable to use."
+        panel.prompt = "Locate"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        if panel.runModal() == .OK, let url = panel.url {
+            model.dependencies.setCustomPath(url.path, for: tool, undoManager: undoManager)
+        }
+    }
+}
+
+private struct DependencyToolRow: View {
+    let tool: DependencyTool
+    let probe: DependencyProbeResult
+    let errorMessage: String?
+    let isRunningThisTool: Bool
+    let isAnyCommandRunning: Bool
+    let onAction: (DependencyAction) -> Void
+    let onLocate: () -> Void
+    let onClearOverride: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(alignment: .center, spacing: Space.sm) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: Space.sm) {
+                        Text(tool.displayName)
+                            .font(.headline)
+                        if probe.isInstalled {
+                            StatusBadge(
+                                title: probe.version.map { "Ready · \($0)" } ?? "Ready",
+                                symbol: "checkmark.circle.fill",
+                                tone: .ready
+                            )
+                            Text(probe.source.rawValue)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            StatusBadge(
+                                title: "Not Installed",
+                                symbol: "exclamationmark.triangle.fill",
+                                tone: .warning
+                            )
+                        }
+                    }
+
+                    if let path = probe.executablePath {
+                        Text(path)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(path)
+                    } else {
+                        Text("Not found on PATH or in Application Support")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer(minLength: Space.sm)
+
+                if isRunningThisTool {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    if probe.isInstalled {
+                        Menu {
+                            Button("Update") { onAction(.update) }
+                            Button("Reinstall") { onAction(.reinstall) }
+                            if let onClearOverride {
+                                Divider()
+                                Button("Clear Custom Path", action: onClearOverride)
+                            }
+                        } label: {
+                            Text("Update")
+                        } primaryAction: {
+                            onAction(.update)
+                        }
+                        .controlSize(.small)
+                        .disabled(isAnyCommandRunning)
+                        .accessibilityLabel("Update \(tool.displayName)")
+                    } else {
+                        Button("Install") {
+                            onAction(.install)
+                        }
+                        .controlSize(.small)
+                        .disabled(isAnyCommandRunning)
+                        .accessibilityLabel("Install \(tool.displayName)")
+                    }
+
+                    Button("Locate…", action: onLocate)
+                        .controlSize(.small)
+                        .disabled(isAnyCommandRunning)
+                        .accessibilityLabel("Locate \(tool.displayName)")
+                }
+            }
+
+            if let errorMessage {
+                HStack(spacing: Space.xs) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(Surface.danger)
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(Surface.danger)
+                    Spacer()
+                    Button("Retry") {
+                        onAction(probe.isInstalled ? .update : .install)
+                    }
+                    .controlSize(.mini)
+                }
+            }
+        }
+        .padding(.vertical, Space.xs)
+    }
+}

@@ -114,7 +114,23 @@ enum SelfTest {
             check("banner action opens Settings on Dependencies tab", model.settingsTab == .dependencies)
             model.dependencies.simulatedMissingTools = nil
 
-            // 7. Settings tab switch
+            // 7. S-003: Custom Locate override updates probe immediately and supports Undo
+            let depUndo = UndoManager()
+            let originalCustomFFmpeg = model.dependencies.customPaths[.ffmpeg]
+            let testExecutable = "/usr/bin/true"
+            model.dependencies.setCustomPath(testExecutable, for: .ffmpeg, undoManager: depUndo)
+            check(
+                "Locate override sets Custom source for ffmpeg",
+                model.dependencies.customPaths[.ffmpeg] == testExecutable
+                    && model.dependencies.probes[.ffmpeg]?.source == .custom
+            )
+            depUndo.undo()
+            check(
+                "Undo restores previous ffmpeg path override",
+                model.dependencies.customPaths[.ffmpeg] == originalCustomFFmpeg
+            )
+
+            // 8. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)

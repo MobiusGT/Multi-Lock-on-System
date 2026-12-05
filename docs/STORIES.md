@@ -53,7 +53,7 @@ UX:
 - States: missing (`Not Installed`, button `Install`); outdated (`Update Available`, button `Update`); running (indeterminate/determinate progress + `Stop`); ready (`Ready` + version + `Update`/`Reinstall`); error (inline message under row with retry action).
 - Words: "Install / Update All", "Install", "Update", "Reinstall", "Locate…", "Show Command Log", "Hide Command Log".
 - Access: Status badges combine SF Symbol + text; log uses monospaced selectable text; every row action is Tab-reachable and VoiceOver-labeled with tool name (e.g., "Update ffmpeg").
-Status: todo
+Status: done
 
 ### S-004 Sync bundled Python worker automatically and manage modular uv extras
 As the user, when I launch a newly built app or toggle optional engine extras (`audio`, `mlx-vlm`, `paddle`, `romanize`), the app automatically syncs updated Python source files into `~/Library/Application Support/Multi Lock-on System/worker/` and runs `uv sync` only when `pyproject.toml`, `uv.lock`, or selected extras change.

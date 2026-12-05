@@ -2,7 +2,8 @@ import Foundation
 import MultiLockOnSystemKit
 import Observation
 
-/// Coordinates asynchronous off-main-actor dependency probing and readiness status.
+/// Coordinates asynchronous off-main-actor dependency probing, installation,
+/// updates, custom path overrides, and live command logging.
 @Observable
 final class DependencyManager {
     private(set) var probes: [DependencyTool: DependencyProbeResult] = [:]
@@ -10,11 +11,25 @@ final class DependencyManager {
     private(set) var isProbing: Bool = false
     private(set) var homebrewPath: String? = nil
 
-    /// Optional override used only by snapshot/self-test verification to deterministically
-    /// demonstrate the missing-tools inline banner on machines that already have tools installed.
+    private(set) var activeTaskLabel: String? = nil
+    private(set) var activeTool: DependencyTool? = nil
+    private(set) var toolErrors: [DependencyTool: String] = [:]
+    private(set) var commandLog: [String] = []
+    var isCommandLogExpanded: Bool = false
+
+    /// Used strictly in snapshot/self-test verification to render the missing-tools banner
+    /// deterministically even when Homebrew tools are installed locally.
     var simulatedMissingTools: [String]? = nil
 
     var customPaths: [DependencyTool: String] = [:]
+
+    @ObservationIgnored
+    private let runner = StreamingProcessRunner()
+
+    @ObservationIgnored
+    private var runningTask: Task<Void, Never>?
+
+    var isBusy: Bool { activeTaskLabel != nil }
 
     init() {
         if !Store.isOverridden {
@@ -37,6 +52,7 @@ final class DependencyManager {
         guard previous != newValue else { return }
 
         customPaths[tool] = newValue
+        toolErrors[tool] = nil
         if !Store.isOverridden {
             if let newValue {
                 UserDefaults.standard.set(newValue, forKey: Self.overrideKey(for: tool))
@@ -44,6 +60,10 @@ final class DependencyManager {
                 UserDefaults.standard.removeObject(forKey: Self.overrideKey(for: tool))
             }
         }
+
+        // Update probe immediately for responsive UI & synchronous self-tests, then verify version async.
+        let immediate = DependencyResolver.resolve(tool: tool, customOverridePath: newValue)
+        probes[tool] = immediate
 
         undoManager?.registerUndo(withTarget: self) { manager in
             manager.setCustomPath(previous, for: tool, undoManager: undoManager)
@@ -70,6 +90,121 @@ final class DependencyManager {
             probes: probes,
             missingExtras: missingExtras
         )
+    }
+
+    func appendLog(_ line: String) {
+        commandLog.append(line)
+        if commandLog.count > 600 {
+            commandLog.removeFirst(commandLog.count - 600)
+        }
+    }
+
+    func clearLog() {
+        commandLog.removeAll()
+    }
+
+    func stopActiveCommand() {
+        runner.cancelCurrent()
+        runningTask?.cancel()
+        runningTask = nil
+        appendLog("Stopped by user.")
+        activeTaskLabel = nil
+        activeTool = nil
+    }
+
+    func runAction(_ action: DependencyAction, for tool: DependencyTool) {
+        guard !isBusy else { return }
+        let probe = probes[tool] ?? DependencyProbeResult(tool: tool, executablePath: nil, source: .missing)
+        let plan = DependencyCommandBuilder.plan(
+            for: tool,
+            action: action,
+            probe: probe,
+            homebrewPath: homebrewPath
+        )
+        toolErrors[tool] = nil
+        activeTool = tool
+        activeTaskLabel = plan.summary
+        appendLog("$ \(plan.displayCommand)")
+
+        runningTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.runner.run(
+                executable: plan.executable,
+                arguments: plan.arguments,
+                environmentOverrides: plan.environmentOverrides
+            ) { [weak self] line in
+                Task { @MainActor in
+                    self?.appendLog(line)
+                }
+            }
+            if !result.cancelled && result.exitCode != 0 {
+                self.toolErrors[tool] = "Could not \(action.rawValue) \(tool.displayName). Open the command log for details and retry."
+            } else {
+                self.toolErrors[tool] = nil
+            }
+            self.activeTaskLabel = nil
+            self.activeTool = nil
+            self.runningTask = nil
+            await self.probeAll()
+        }
+    }
+
+    func installOrUpdateAll() {
+        guard !isBusy else { return }
+        let plans = DependencyCommandBuilder.planAll(probes: probes, homebrewPath: homebrewPath)
+        toolErrors.removeAll()
+        activeTool = nil
+        activeTaskLabel = "Installing and updating tools…"
+
+        runningTask = Task { [weak self] in
+            guard let self else { return }
+            for plan in plans {
+                if Task.isCancelled { break }
+                self.activeTaskLabel = plan.summary
+                self.appendLog("$ \(plan.displayCommand)")
+                let result = await self.runner.run(
+                    executable: plan.executable,
+                    arguments: plan.arguments,
+                    environmentOverrides: plan.environmentOverrides
+                ) { [weak self] line in
+                    Task { @MainActor in
+                        self?.appendLog(line)
+                    }
+                }
+                if result.cancelled { break }
+                if result.exitCode != 0 {
+                    self.appendLog("Command finished with an error. Check details above.")
+                }
+            }
+            self.activeTaskLabel = nil
+            self.activeTool = nil
+            self.runningTask = nil
+            await self.probeAll()
+        }
+    }
+
+    func runExternalCommand(
+        summary: String,
+        executable: String,
+        arguments: [String],
+        workingDirectory: URL? = nil,
+        environmentOverrides: [String: String] = [:]
+    ) async -> Bool {
+        guard !isBusy else { return false }
+        activeTaskLabel = summary
+        appendLog("$ \(([executable] + arguments).joined(separator: " "))")
+        let result = await runner.run(
+            executable: executable,
+            arguments: arguments,
+            workingDirectory: workingDirectory,
+            environmentOverrides: environmentOverrides
+        ) { [weak self] line in
+            Task { @MainActor in
+                self?.appendLog(line)
+            }
+        }
+        activeTaskLabel = nil
+        return !result.cancelled && result.exitCode == 0
     }
 
     /// Probes all external CLI tools asynchronously off the main actor.
@@ -99,10 +234,10 @@ final class DependencyManager {
                 customOverridePath: overrides[tool],
                 environment: env
             )
-            if let path = probe.executablePath {
-                if let output = readVersionOutput(executablePath: path, arguments: tool.versionArguments) {
-                    probe.version = DependencyVersionParser.parse(tool: tool, output: output)
-                }
+            if let path = probe.executablePath,
+               let output = readVersionOutput(executablePath: path, arguments: tool.versionArguments)
+            {
+                probe.version = DependencyVersionParser.parse(tool: tool, output: output)
             }
             results[tool] = probe
         }

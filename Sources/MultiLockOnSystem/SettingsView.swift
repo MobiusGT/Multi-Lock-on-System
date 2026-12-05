@@ -22,7 +22,7 @@ struct SettingsView: View {
         Form {
             switch tab {
             case .dependencies:
-                DependenciesPlaceholderSettings()
+                DependenciesSettings()
             case .engines:
                 EnginesPlaceholderSettings()
             case .appearance:
@@ -32,34 +32,6 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .fitsContent()
         .frame(width: LayoutMetric.settingsWidth)
-    }
-}
-
-private struct DependenciesPlaceholderSettings: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        Section("External Tools") {
-            ForEach(DependencyTool.allCases) { tool in
-                let probe = model.dependencies.probes[tool]
-                LabeledContent(tool.displayName) {
-                    if let probe, probe.isInstalled {
-                        HStack(spacing: Space.sm) {
-                            Text(probe.source.rawValue)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            StatusBadge(
-                                title: probe.version ?? "Ready",
-                                symbol: "checkmark.circle.fill",
-                                tone: .ready
-                            )
-                        }
-                    } else {
-                        StatusBadge(title: "Not Installed", symbol: "exclamationmark.triangle.fill", tone: .warning)
-                    }
-                }
-            }
-        }
     }
 }
 
