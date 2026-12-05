@@ -292,7 +292,14 @@ Depends: S-015, S-016
 Acceptance:
 - [unit] Python `contact_sheet.py` produces deterministic vertical PNG sheets with bold `#001`–`#020` headers, separator bars, exact ID mapping, and handles mixed Bottom/Top cue widths cleanly.
 - [unit] Batch splitter preserves overlapping context metadata (neighbor cues, Show Glossary, aligned STT snippets) per sheet.
-Status: todo
+UX:
+- Name: Stage 2 Contact Sheet Builder & Context Batching (internal Stage 2 visual preprocessing persisted under `jobs/<jobID>/stage2/sheets/`).
+- Flow: Before calling the selected Stage 2 Vision OCR provider, the worker batches 15–20 consecutive Stage 1 cue crops into deterministic vertical PNG contact sheets (`#001`–`#020` bold headers, dark separator bars, centered mixed Bottom/Top widths without distortion), attaches the Show Preset's Target Style Samples as visual anchors, and packages overlapping neighbor cues, Show Glossary terms, and aligned STT snippets per sheet.
+- Where: Persisted inside `jobs/<jobID>/stage2/sheets/` with live progress surfaced in `Capture & Queue`'s inline extraction bar (no extra UI dialogs).
+- States: Building sheet `1 / N` -> Ready for Stage 2 Vision OCR.
+- Words: "Building contact sheet X / Y…".
+- Access: High-contrast header bars and lossless RGB output ensure accurate machine reading without visual distortion.
+Status: done
 
 ### S-018 Run pluggable Stage 2 Vision OCR providers with structured JSON output
 As the user, Stage 2 transcribes contact sheets using my selected provider (`Gemini API` via `google-genai` with configurable `media_resolution`, `OpenAI / Claude / Custom Vision API`, `Local MLX Vision LLM` via `mlx-vlm`, `Ollama / llama.cpp`, or `PaddleOCR Local`) and returns strict per-cue JSON separating dual speakers and flagging baked-in source hardsubs/noise.
