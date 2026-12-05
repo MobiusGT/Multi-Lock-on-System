@@ -86,7 +86,7 @@ UX:
 - States: not downloaded (`Download`), downloading (progress bar + percentage + `Stop`), ready (disk size + `Verify` + `Delete`), verification failed (inline message + `Redownload`).
 - Words: "Local Model Cache", "Download", "Verify", "Delete", "Delete Model Cache?", "You can download it again later."
 - Access: Progress announces stage and percent; delete confirmation repeats action name.
-Status: todo
+Status: done
 
 ### S-006 Configure pluggable stage engines and Keychain API keys
 As the user, I configure independent engines, models, API keys (stored in macOS Keychain), and advanced parameters for all 5 pipeline stages in `Settings > Engines & Pipeline`, and run a 1-second `Test Engine` check on any stage.

@@ -1,4 +1,5 @@
 import Foundation
+import MultiLockOnSystemKit
 import SwiftData
 
 /// Deterministic sample dataset for `APP_SEED=1` (snapshots and self-tests).
@@ -174,5 +175,15 @@ enum SeedData {
         model.selectedCueUID = cues[1].uid
         model.selectedPresetUID = animePreset.uid
         model.syncMenuState()
+
+        // Seed one verified local model in /tmp test cache so Settings > Dependencies snapshots show both states.
+        if let kotoba = LocalModelSpec.catalog.first {
+            let dir = model.modelCache.rootDirectory.appending(path: kotoba.directoryName, directoryHint: .isDirectory)
+            try? FileManager.default.removeItem(at: model.modelCache.rootDirectory)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? Data("{\"model_type\":\"whisper\"}".utf8).write(to: dir.appending(path: "config.json"))
+            try? Data(repeating: 0x2A, count: 65_536).write(to: dir.appending(path: "weights.safetensors"))
+            model.modelCache.refresh()
+        }
     }
 }

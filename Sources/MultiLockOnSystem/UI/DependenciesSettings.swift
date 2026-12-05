@@ -8,10 +8,12 @@ struct DependenciesSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @State private var showResetWorkerConfirmation = false
+    @State private var modelPendingDeletion: LocalModelSpec?
 
     var body: some View {
         @Bindable var deps = model.dependencies
         let worker = model.workerSync
+        let modelCache = model.modelCache
 
         Section {
             HStack(spacing: Space.sm) {
@@ -142,6 +144,63 @@ struct DependenciesSettings: View {
         }
 
         Section {
+            ForEach(modelCache.statuses) { item in
+                LocalModelCacheRow(
+                    status: item,
+                    message: modelCache.modelMessages[item.spec.id],
+                    isDownloadingThis: modelCache.downloadingModelID == item.spec.id,
+                    downloadProgress: modelCache.downloadProgress,
+                    isAnyCommandRunning: deps.isBusy,
+                    onDownload: {
+                        Task {
+                            await modelCache.download(
+                                spec: item.spec,
+                                dependencies: deps,
+                                workerSync: worker
+                            )
+                        }
+                    },
+                    onStop: { deps.stopActiveCommand() },
+                    onVerify: { modelCache.verify(spec: item.spec) },
+                    onRequestDelete: { modelPendingDeletion = item.spec }
+                )
+            }
+        } header: {
+            HStack {
+                Text("Local Model Cache")
+                Spacer()
+                if modelCache.totalCachedBytes > 0 {
+                    Text(ModelCacheScanner.formatByteCount(modelCache.totalCachedBytes))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } footer: {
+            Text("Models are stored under Application Support and reused across jobs.")
+        }
+        .confirmationDialog(
+            modelPendingDeletion.map { "Delete \($0.displayName)?" } ?? "Delete Model Cache?",
+            isPresented: Binding(
+                get: { modelPendingDeletion != nil },
+                set: { if !$0 { modelPendingDeletion = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                if let spec = modelPendingDeletion {
+                    modelCache.delete(spec: spec)
+                }
+                modelPendingDeletion = nil
+            }
+            Button("Cancel", role: .cancel) {
+                modelPendingDeletion = nil
+            }
+        } message: {
+            Text("You can download it again later.")
+        }
+
+        Section {
             DisclosureGroup(
                 deps.isCommandLogExpanded ? "Hide Command Log" : "Show Command Log",
                 isExpanded: $deps.isCommandLogExpanded
@@ -183,6 +242,7 @@ struct DependenciesSettings: View {
         } header: {
             Text("Command Log")
         }
+        .id("dependencies-bottom")
     }
 
     private func locateBinary(for tool: DependencyTool) {
@@ -300,6 +360,111 @@ private struct DependencyToolRow: View {
                     }
                     .controlSize(.mini)
                 }
+            }
+        }
+        .padding(.vertical, Space.xs)
+    }
+}
+
+private struct LocalModelCacheRow: View {
+    let status: LocalModelStatus
+    let message: String?
+    let isDownloadingThis: Bool
+    let downloadProgress: Double
+    let isAnyCommandRunning: Bool
+    let onDownload: () -> Void
+    let onStop: () -> Void
+    let onVerify: () -> Void
+    let onRequestDelete: () -> Void
+
+    private var badgeTone: StatusTone {
+        switch status.presence {
+        case .verified: .ready
+        case .incomplete: .warning
+        case .notDownloaded: .neutral
+        }
+    }
+
+    private var badgeSymbol: String {
+        switch status.presence {
+        case .verified: "checkmark.circle.fill"
+        case .incomplete: "exclamationmark.triangle.fill"
+        case .notDownloaded: "arrow.down.circle"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(alignment: .center, spacing: Space.sm) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: Space.sm) {
+                        Text(status.spec.displayName)
+                            .font(.headline)
+                            .lineLimit(1)
+                        StatusBadge(
+                            title: status.presence == .verified ? status.formattedSize : status.presence.rawValue,
+                            symbol: badgeSymbol,
+                            tone: badgeTone
+                        )
+                    }
+                    HStack(spacing: Space.sm) {
+                        Text(status.spec.repoID)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(status.spec.repoID)
+                        if status.presence == .notDownloaded {
+                            Text("· \(status.spec.approximateDownloadSize)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Spacer(minLength: Space.sm)
+
+                if isDownloadingThis {
+                    ProgressView(value: downloadProgress)
+                        .frame(width: Space.section * 2)
+                    Text("\(Int(downloadProgress * 100))%")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Button("Stop", action: onStop)
+                        .controlSize(.small)
+                } else {
+                    switch status.presence {
+                    case .notDownloaded:
+                        Button("Download", action: onDownload)
+                            .controlSize(.small)
+                            .disabled(isAnyCommandRunning)
+                            .accessibilityLabel("Download \(status.spec.displayName)")
+                    case .incomplete:
+                        Button("Redownload", action: onDownload)
+                            .controlSize(.small)
+                            .disabled(isAnyCommandRunning)
+                        Button("Delete", role: .destructive, action: onRequestDelete)
+                            .controlSize(.small)
+                            .disabled(isAnyCommandRunning)
+                            .accessibilityLabel("Delete \(status.spec.displayName)")
+                    case .verified:
+                        Button("Verify", action: onVerify)
+                            .controlSize(.small)
+                            .disabled(isAnyCommandRunning)
+                            .accessibilityLabel("Verify \(status.spec.displayName)")
+                        Button("Delete", role: .destructive, action: onRequestDelete)
+                            .controlSize(.small)
+                            .disabled(isAnyCommandRunning)
+                            .accessibilityLabel("Delete \(status.spec.displayName)")
+                    }
+                }
+            }
+
+            if let message {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(status.presence == .incomplete ? Surface.warning : .secondary)
             }
         }
         .padding(.vertical, Space.xs)

@@ -54,10 +54,17 @@ enum Snapshot {
                 for mode in ["light", "dark"] {
                     NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
                     for tab in SettingsTab.allCases {
+                        model.settingsScrollTarget = nil
                         model.settingsTab = tab
                         try? await Task.sleep(for: .seconds(0.8))
                         let settings = NSApp.windows.first { $0.isVisible && $0 !== main && !$0.isSheet }
                         capture(to: "\(dir)/settings-\(tab.rawValue)-\(mode).png", window: settings)
+                        if tab == .dependencies {
+                            model.settingsScrollTarget = "dependencies-bottom"
+                            try? await Task.sleep(for: .seconds(0.5))
+                            capture(to: "\(dir)/settings-dependencies-models-\(mode).png", window: settings)
+                            model.settingsScrollTarget = nil
+                        }
                     }
                 }
             }

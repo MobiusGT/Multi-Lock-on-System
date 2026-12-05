@@ -51,6 +51,7 @@ struct ContentView: View {
             SeedData.insertIfRequested(into: model)
             model.workerSync.syncSourcesOnLaunch()
             await model.dependencies.probeAll()
+            await model.modelCache.refreshAsync()
             SelfTest.runIfRequested(model: model, openSettings: openSettings)
             Snapshot.runIfRequested(model: model, openSettings: openSettings)
         }

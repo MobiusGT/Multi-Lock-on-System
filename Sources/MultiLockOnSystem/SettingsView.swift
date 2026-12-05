@@ -19,19 +19,26 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func page(_ tab: SettingsTab) -> some View {
-        Form {
-            switch tab {
-            case .dependencies:
-                DependenciesSettings()
-            case .engines:
-                EnginesPlaceholderSettings()
-            case .appearance:
-                AppearanceSettings()
+        ScrollViewReader { proxy in
+            Form {
+                switch tab {
+                case .dependencies:
+                    DependenciesSettings()
+                case .engines:
+                    EnginesPlaceholderSettings()
+                case .appearance:
+                    AppearanceSettings()
+                }
+            }
+            .formStyle(.grouped)
+            .fitsContent()
+            .frame(width: LayoutMetric.settingsWidth)
+            .onChange(of: model.settingsScrollTarget) { _, target in
+                if let target {
+                    proxy.scrollTo(target, anchor: .bottom)
+                }
             }
         }
-        .formStyle(.grouped)
-        .fitsContent()
-        .frame(width: LayoutMetric.settingsWidth)
     }
 }
 

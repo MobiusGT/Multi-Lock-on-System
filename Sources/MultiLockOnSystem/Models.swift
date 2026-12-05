@@ -283,6 +283,7 @@ final class AppModel {
     let container: ModelContainer
     let dependencies = DependencyManager()
     let workerSync = WorkerSyncService()
+    let modelCache = ModelCacheManager()
 
     var sidebar: SidebarItem? = .captureQueue
     var selectedJobUID: UUID? { didSet { syncMenuState() } }
@@ -308,6 +309,7 @@ final class AppModel {
             }
         }
     }
+    var settingsScrollTarget: String? = nil
 
     init(container: ModelContainer) {
         self.container = container

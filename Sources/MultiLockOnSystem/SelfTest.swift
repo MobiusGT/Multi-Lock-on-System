@@ -142,7 +142,28 @@ enum SelfTest {
             check("Reset Environment deletes .venv cleanly", !FileManager.default.fileExists(atPath: fakeVenv.path))
             try? FileManager.default.removeItem(at: testWorkerDir)
 
-            // 9. Settings tab switch
+            // 9. S-005: Local Model Cache verify and delete updates presence to Not Downloaded
+            if let kotoba = LocalModelSpec.catalog.first {
+                let modelDir = model.modelCache.rootDirectory.appending(path: kotoba.directoryName, directoryHint: .isDirectory)
+                try? FileManager.default.removeItem(at: modelDir)
+                try? FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+                try? Data("{\"model_type\":\"whisper\"}".utf8).write(to: modelDir.appending(path: "config.json"))
+                try? Data(repeating: 0x11, count: 2048).write(to: modelDir.appending(path: "weights.safetensors"))
+                model.modelCache.verify(spec: kotoba)
+                check(
+                    "Model cache verifies downloaded model with non-zero byte size",
+                    model.modelCache.status(for: kotoba.id)?.presence == .verified
+                        && (model.modelCache.status(for: kotoba.id)?.sizeBytes ?? 0) > 2000
+                )
+                model.modelCache.delete(spec: kotoba)
+                check(
+                    "Deleting cached model updates badge to Not Downloaded",
+                    model.modelCache.status(for: kotoba.id)?.presence == .notDownloaded
+                        && model.modelCache.status(for: kotoba.id)?.sizeBytes == 0
+                )
+            }
+
+            // 10. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)
