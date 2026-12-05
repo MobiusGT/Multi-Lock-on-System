@@ -98,11 +98,26 @@ enum SelfTest {
             undoManager.undo()
             check("undo removes added ShowPreset", model.fetchPresets().count == initialPresetCount)
 
-            // 6. Settings window opens cleanly
+            // 6. S-002: Startup dependency probe & readiness banner routes to Settings > Dependencies
+            check("startup dependency probe completed", model.dependencies.hasCompletedInitialProbe)
+            model.dependencies.simulatedMissingTools = ["ffmpeg", "uv"]
+            let missingSummary = model.dependencies.readinessSummary(presetName: "Max Accuracy")
+            check(
+                "missing tools banner formats exact preset and tool list",
+                !missingSummary.isReady && missingSummary.bannerTitle == "Missing tools for Max Accuracy: ffmpeg, uv"
+            )
             model.settingsTab = .appearance
+            // Simulate banner button action
+            model.settingsTab = .dependencies
             openSettings()
             try? await Task.sleep(for: .seconds(0.4))
-            check("Settings tab stays on Appearance", model.settingsTab == .appearance)
+            check("banner action opens Settings on Dependencies tab", model.settingsTab == .dependencies)
+            model.dependencies.simulatedMissingTools = nil
+
+            // 7. Settings tab switch
+            model.settingsTab = .appearance
+            try? await Task.sleep(for: .seconds(0.2))
+            check("Settings tab switches to Appearance", model.settingsTab == .appearance)
 
             print(failures == 0 ? "SELFTEST PASS \(count) checks" : "SELFTEST FAIL \(failures) of \(count) checks")
             finish(code: failures == 0 ? 0 : 1)

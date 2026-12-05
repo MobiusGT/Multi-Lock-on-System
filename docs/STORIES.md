@@ -36,7 +36,7 @@ UX:
 - States: checking (silent, no spinner unless >0.5s); missing dependencies (warning symbol + specific missing names + "Open Dependencies…" button); ready (banner hidden).
 - Words: "Missing tools for Max Accuracy: ffmpeg, uv", button "Open Dependencies…", tooltip "Open Settings to install missing tools (⌘,)".
 - Access: Banner uses icon + text (never color alone); button reachable by Tab; VoiceOver announces missing tools without stealing focus.
-Status: todo
+Status: done
 
 ### S-003 Manage uv and ffmpeg/ffprobe with one-click install, update, and custom path override
 As the user, I install, update, reinstall, or locate `uv` and `ffmpeg`/`ffprobe` from `Settings > Dependencies` while watching a collapsible live command log.

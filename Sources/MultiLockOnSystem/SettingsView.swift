@@ -1,3 +1,4 @@
+import MultiLockOnSystemKit
 import SwiftUI
 
 /// Standard macOS Settings window (⌘,). Each tab is a grouped Form sized to its content.
@@ -35,13 +36,28 @@ struct SettingsView: View {
 }
 
 private struct DependenciesPlaceholderSettings: View {
+    @Environment(AppModel.self) private var model
+
     var body: some View {
         Section("External Tools") {
-            LabeledContent("uv") {
-                StatusBadge(title: "Pending Probe", symbol: "clock", tone: .neutral)
-            }
-            LabeledContent("ffmpeg / ffprobe") {
-                StatusBadge(title: "Pending Probe", symbol: "clock", tone: .neutral)
+            ForEach(DependencyTool.allCases) { tool in
+                let probe = model.dependencies.probes[tool]
+                LabeledContent(tool.displayName) {
+                    if let probe, probe.isInstalled {
+                        HStack(spacing: Space.sm) {
+                            Text(probe.source.rawValue)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            StatusBadge(
+                                title: probe.version ?? "Ready",
+                                symbol: "checkmark.circle.fill",
+                                tone: .ready
+                            )
+                        }
+                    } else {
+                        StatusBadge(title: "Not Installed", symbol: "exclamationmark.triangle.fill", tone: .warning)
+                    }
+                }
             }
         }
     }

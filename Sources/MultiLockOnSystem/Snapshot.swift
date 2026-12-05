@@ -33,9 +33,17 @@ enum Snapshot {
             for mode in ["light", "dark"] {
                 NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
                 for page in SidebarItem.allCases where only?.contains(page.rawValue) ?? true {
+                    model.dependencies.simulatedMissingTools = nil
                     model.sidebar = page
                     try? await Task.sleep(for: .seconds(0.8))
                     capture(to: "\(dir)/\(page.rawValue)-\(mode).png")
+                }
+                if only == nil || only?.contains("capture-queue-missing-deps") == true {
+                    model.sidebar = .captureQueue
+                    model.dependencies.simulatedMissingTools = ["ffmpeg", "uv"]
+                    try? await Task.sleep(for: .seconds(0.8))
+                    capture(to: "\(dir)/capture-queue-missing-deps-\(mode).png")
+                    model.dependencies.simulatedMissingTools = nil
                 }
             }
 

@@ -1,3 +1,4 @@
+import MultiLockOnSystemKit
 import SwiftData
 import SwiftUI
 
@@ -5,6 +6,8 @@ import SwiftUI
 
 struct CaptureQueuePage: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(sort: \ExtractionJob.createdAt, order: .reverse) private var jobs: [ExtractionJob]
 
     private var filteredJobs: [ExtractionJob] {
@@ -15,14 +18,38 @@ struct CaptureQueuePage: View {
         }
     }
 
+    private var readiness: ReadinessSummary {
+        model.dependencies.readinessSummary()
+    }
+
     private var subtitleText: String {
         jobs.isEmpty ? "No jobs queued" : "\(jobs.count) \(jobs.count == 1 ? "job" : "jobs") in queue"
+    }
+
+    @ViewBuilder
+    private var readinessBanner: some View {
+        if !readiness.isReady {
+            InlineBanner(
+                symbol: "exclamationmark.triangle.fill",
+                title: readiness.bannerTitle,
+                detail: "Install or locate these tools in Settings to run extraction jobs.",
+                tone: .warning,
+                actionTitle: "Open Dependencies…",
+                actionHelp: "Open Settings to install missing tools (⌘,)"
+            ) {
+                model.settingsTab = .dependencies
+                openSettings()
+            }
+            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            .gridProbe("banner", area: "page")
+        }
     }
 
     var body: some View {
         Group {
             if jobs.isEmpty {
                 VStack(alignment: .leading, spacing: Space.lg) {
+                    readinessBanner
                     ContentUnavailableView {
                         Label("No Videos Queued", systemImage: SidebarItem.captureQueue.symbol)
                     } description: {
@@ -39,9 +66,11 @@ struct CaptureQueuePage: View {
                 .padding(Space.margin)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .gridArea("page")
+                .animation(Motion.appear(reduceMotion: reduceMotion), value: readiness.isReady)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.lg) {
+                        readinessBanner
                         SectionCard {
                             VStack(alignment: .leading, spacing: Space.sm) {
                                 HStack(alignment: .firstTextBaseline) {
