@@ -1,0 +1,129 @@
+"""Prompt construction and strict JSON schema definitions for Stage 2 Vision OCR."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from multi_lock_on_system_worker.contact_sheet import ContactSheetArtifact, format_timestamp_ms
+
+STAGE2_SYSTEM_INSTRUCTION = """You are a precision burned-in subtitle OCR engine for Multi Lock-on System.
+
+TRANSCRIPTION RULES (STRICT):
+1. VERBATIM ACCURACY: Transcribe visible target subtitles verbatim. Preserve exact punctuation, ellipses (...), musical notes (♪), capitalization/casing, hyphenation, contractions, and intentional line breaks (\\n). Never paraphrase, summarize, censor, or translate target subtitles.
+2. AMBIGUOUS GLYPH RESOLUTION (I / l / 1, 0 / O): Use the Show Glossary, surrounding neighbor cues, and aligned Audio STT context to resolve visually ambiguous characters accurately without hallucinating words not visible in the image.
+3. TARGET STYLE SAMPLES & NOISE REJECTION: Compare each numbered crop against the attached Target Style Samples. If visible text is a baked-in source hardsub (different language/font), background sign, credits, broadcast clock, or watermark rather than the target subtitle style, set "is_source_hardsub_or_noise": true and give a concise "noise_reason".
+4. DUAL SPEAKER SEPARATION: When two speakers appear simultaneously in one cue (for example, stacked dialogue dashes "- Hold on.\\n- Wait for me!"), set "is_dual_speaker": true, put the primary speaker's line in "text", and put the second speaker's line in "secondary_text". Otherwise set "is_dual_speaker": false and "secondary_text": null.
+5. ITALICS: Set "italic": true when the subtitle text is italicized (off-screen voice, flashback, internal thoughts, radio comms).
+6. CLIPPED TEXT SAFETY NET: Only set "is_text_clipped": true if characters or words remain visibly cut off at the border of the cropped frame even after Stage 1 Auto-Expand.
+7. STRICT JSON OUTPUT: Return ONLY a single valid JSON object matching {"cues": [...]} with one entry for EVERY numbered header (#001..#0NN) on the contact sheet in order. No markdown commentary outside the JSON."""
+
+
+STAGE2_RESPONSE_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["cues"],
+    "properties": {
+        "cues": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "text",
+                    "italic",
+                    "is_dual_speaker",
+                    "secondary_text",
+                    "is_source_hardsub_or_noise",
+                    "noise_reason",
+                    "is_text_clipped",
+                    "confidence",
+                ],
+                "properties": {
+                    "id": {"type": "string", "description": "Exact contact-sheet header label such as #001"},
+                    "text": {"type": "string", "description": "Verbatim primary target subtitle text (use \\n for multi-line)"},
+                    "italic": {"type": "boolean"},
+                    "is_dual_speaker": {"type": "boolean"},
+                    "secondary_text": {"type": ["string", "null"]},
+                    "is_source_hardsub_or_noise": {"type": "boolean"},
+                    "noise_reason": {"type": ["string", "null"]},
+                    "is_text_clipped": {"type": "boolean"},
+                    "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                },
+            },
+        }
+    },
+}
+
+
+def build_batch_prompt(
+    artifact: ContactSheetArtifact,
+    *,
+    source_language: str = "jpn",
+    retry_feedback: str | None = None,
+) -> str:
+    """Builds the context-rich batch prompt accompanying a numbered contact sheet and Target Style Samples."""
+    lines: list[str] = [
+        f"Transcribe every numbered subtitle cue on the attached vertical contact sheet (Sheet #{artifact.batch_index + 1}).",
+        f"Audio source language: {source_language}.",
+        "",
+        "EXPECTED CUE IDS ON THIS SHEET (return all in exact order):",
+    ]
+    for entry in artifact.entries:
+        cue = entry.cue
+        zone_note = "top (\\an8)" if cue.zone == "top" else "bottom"
+        flags: list[str] = []
+        if cue.was_auto_expanded:
+            flags.append("auto-expanded")
+        if cue.is_missing_line_probe:
+            flags.append("missing-line-probe")
+        flag_str = f" [{', '.join(flags)}]" if flags else ""
+        lines.append(
+            f"- {entry.sheet_label} ({format_timestamp_ms(cue.start_ms)} -> {format_timestamp_ms(cue.end_ms)}, {zone_note}){flag_str}"
+        )
+
+    if artifact.style_samples:
+        lines.append("")
+        lines.append("ATTACHED TARGET STYLE SAMPLES (visual reference for target subtitle font/outline/color):")
+        for idx, sample in enumerate(artifact.style_samples, start=1):
+            lines.append(f"- Style Sample #{idx}: {sample.label} ({sample.zone})")
+
+    if artifact.glossary:
+        lines.append("")
+        lines.append("SHOW GLOSSARY (use exact spelling for names, places, and terminology; resolve I/l/1 accordingly):")
+        for entry in artifact.glossary:
+            reading_part = f" / {entry.reading}" if entry.reading else ""
+            lines.append(f"- {entry.term} [{entry.category}]{reading_part}")
+
+    if artifact.prev_context_cues:
+        lines.append("")
+        lines.append("PRECEDING NEIGHBOR CUES (context only — do NOT output these IDs):")
+        for prev in artifact.prev_context_cues:
+            lines.append(f"- [{format_timestamp_ms(prev.start_ms)}] {prev.stage1_text}")
+
+    if artifact.next_context_cues:
+        lines.append("")
+        lines.append("FOLLOWING NEIGHBOR CUES (context only — do NOT output these IDs):")
+        for nxt in artifact.next_context_cues:
+            lines.append(f"- [{format_timestamp_ms(nxt.start_ms)}] {nxt.stage1_text}")
+
+    if artifact.aligned_stt:
+        lines.append("")
+        lines.append("ALIGNED AUDIO STT CONTEXT (for disambiguation only — always transcribe what is visually printed):")
+        for seg in artifact.aligned_stt:
+            parts = [seg.text]
+            if seg.romanized:
+                parts.append(f"Romaji: {seg.romanized}")
+            if seg.english_translation:
+                parts.append(f"EN: {seg.english_translation}")
+            lines.append(f"- [{format_timestamp_ms(seg.start_ms)}-{format_timestamp_ms(seg.end_ms)}] " + " | ".join(parts))
+
+    if retry_feedback:
+        lines.append("")
+        lines.append(f"IMPORTANT RETRY CORRECTION: {retry_feedback}")
+
+    lines.append("")
+    lines.append(
+        'Return strict JSON only: {"cues": [{"id": "#001", "text": "...", "italic": false, '
+        '"is_dual_speaker": false, "secondary_text": null, "is_source_hardsub_or_noise": false, '
+        '"noise_reason": null, "is_text_clipped": false, "confidence": 0.99}]}'
+    )
+    return "\n".join(lines)

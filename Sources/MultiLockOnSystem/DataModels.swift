@@ -217,6 +217,7 @@ final class SubtitleCue {
     var isDualSpeaker: Bool = false
     var secondaryText: String = ""
     var isNoise: Bool = false
+    var noiseReason: String = ""
     var isMissingLineProbe: Bool = false
     var isVerified: Bool = false
     var flagReasonsRaw: String = ""
@@ -230,6 +231,7 @@ final class SubtitleCue {
     var clippedEdgesRaw: String = ""
     /// Reserved for Stage 2's VLM safety net if text remains clipped after Stage 1 auto-expansion.
     var isTextClipped: Bool = false
+    var stage2Confidence: Double = 1.0
 
     var effectiveCropRect: NormalizedRect? {
         get {

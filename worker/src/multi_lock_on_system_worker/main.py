@@ -11,7 +11,9 @@ import time
 from typing import Any, TextIO
 
 from multi_lock_on_system_worker import __version__
+from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, parse_request_line
+from multi_lock_on_system_worker.stage2_ocr import Stage2ProviderError, run_stage2_ocr
 
 _CANCEL_EVENT = threading.Event()
 
@@ -245,48 +247,50 @@ def _handle_stage2_ocr(
     *,
     out_stream: TextIO | None = None,
 ) -> dict[str, Any]:
-    engine = str(payload.get("engine", "geminiAPI"))
-    model = str(payload.get("model", ""))
-    cues = payload.get("cues") or []
-    emit_event(
-        request_id=request_id,
-        command="stage2_ocr",
-        kind="progress",
-        fraction=0.5,
-        current=0,
-        total=len(cues),
-        message=f"Preparing Stage 2 Vision OCR ({engine}) for {len(cues)} cues…",
-        stream=out_stream,
-    )
-    outputs = [
-        {
-            "id": str(cue.get("id", "")),
-            "sheetLabel": f"#{idx + 1:03d}",
-            "text": str(cue.get("stage1Text", "")),
-            "italic": False,
-            "isDualSpeaker": False,
-            "secondaryText": None,
-            "isSourceHardsubOrNoise": False,
-            "noiseReason": None,
-            "isTextClipped": False,
-            "confidence": 1.0,
-        }
-        for idx, cue in enumerate(cues)
-    ]
+    def _on_progress(fraction: float, current: int, total: int, message: str) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage2_ocr",
+            kind="progress",
+            fraction=fraction,
+            current=current,
+            total=total,
+            message=message,
+            stream=out_stream,
+        )
+
+    def _on_memory(report: MemoryReleaseReport) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage2_ocr",
+            kind="memory",
+            memory_action=", ".join(report.actions),
+            message=f"Released unified memory after {report.stage_label}",
+            stream=out_stream,
+        )
+
+    try:
+        result = run_stage2_ocr(
+            payload,
+            on_progress=_on_progress,
+            on_memory=_on_memory,
+        )
+    except Stage2ProviderError as exc:
+        return emit_event(
+            request_id=request_id,
+            command="stage2_ocr",
+            kind="error",
+            error_code="stage2_provider_error",
+            message=str(exc),
+            stream=out_stream,
+        )
+
     return emit_event(
         request_id=request_id,
         command="stage2_ocr",
         kind="result",
-        message=f"Stage 2 schema validated ({len(outputs)} cues).",
-        stage2_result={
-            "cues": outputs,
-            "sheetPaths": [],
-            "batchesProcessed": 1 if outputs else 0,
-            "retriesUsed": 0,
-            "provider": engine,
-            "model": model,
-            "memoryReleased": True,
-        },
+        message=f"Stage 2 Vision OCR complete ({len(result['cues'])} cues).",
+        stage2_result=result,
         stream=out_stream,
     )
 

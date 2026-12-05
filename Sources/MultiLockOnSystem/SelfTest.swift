@@ -705,6 +705,79 @@ enum SelfTest {
                                 "synced=\(syncedCues.count)"
                             )
 
+                            // S-017 & S-018: Stage 2 contact sheet + strict JSON schema + memory handoff + cache persistence
+                            let repoWorkerVenvPython = "/Users/mobius/Desktop/Multi-Lock-on-System/worker/.venv/bin/python"
+                            if FileManager.default.isExecutableFile(atPath: repoWorkerVenvPython), detected.count >= 2 {
+                                let s2Launch = WorkerLaunchConfiguration(
+                                    executablePath: repoWorkerVenvPython,
+                                    arguments: ["-m", "multi_lock_on_system_worker.main", "--stdio"],
+                                    workingDirectory: model.workerSync.runtimeDirectory,
+                                    environmentOverrides: [
+                                        "PYTHONPATH": model.workerSync.runtimeDirectory.appending(path: "src").path,
+                                    ]
+                                )
+                                var mockItems: [[String: Any]] = []
+                                for idx in detected.indices {
+                                    let label = String(format: "#%03d", idx + 1)
+                                    if idx == 0 {
+                                        mockItems.append([
+                                            "id": label,
+                                            "text": "ALL TARGETING RELAYS ONLINE",
+                                            "italic": false,
+                                            "is_dual_speaker": false,
+                                            "secondary_text": NSNull(),
+                                            "is_source_hardsub_or_noise": false,
+                                            "noise_reason": NSNull(),
+                                            "is_text_clipped": false,
+                                            "confidence": 0.99,
+                                        ])
+                                    } else {
+                                        mockItems.append([
+                                            "id": label,
+                                            "text": "- ORBITAL COMMAND LINE ONE",
+                                            "italic": false,
+                                            "is_dual_speaker": true,
+                                            "secondary_text": "- HOLD FIRE FOR VEDA",
+                                            "is_source_hardsub_or_noise": false,
+                                            "noise_reason": NSNull(),
+                                            "is_text_clipped": false,
+                                            "confidence": 0.96,
+                                        ])
+                                    }
+                                }
+                                if let mockJSONData = try? JSONSerialization.data(withJSONObject: ["cues": mockItems]),
+                                   let mockJSON = String(data: mockJSONData, encoding: .utf8)
+                                {
+                                    model.startStage2Extraction(
+                                        for: job.uid,
+                                        forceRerun: true,
+                                        launchOverride: s2Launch,
+                                        mockBatchResponses: ["{malformed-first-attempt", mockJSON]
+                                    )
+                                    await model.waitForExtraction()
+
+                                    let s2States = model.stageCacheStates(for: job)
+                                    let s2Cached = model.stageCache.loadStage2OCR(jobUID: job.uid) ?? []
+                                    let sheetURL = model.stageCache.stage2OCRURL(for: job.uid)
+                                        .deletingLastPathComponent()
+                                        .appending(path: "sheets/sheet_001.png")
+                                    let updatedCues = model.fetchCues().filter { $0.jobUID == job.uid }
+
+                                    check(
+                                        "Stage 2 builds contact sheet PNG, retries malformed batch, and caches stage2/ocr.json",
+                                        s2States[.stage2VisionOCR] == .cached
+                                            && s2Cached.count == detected.count
+                                            && FileManager.default.fileExists(atPath: sheetURL.path),
+                                        "state=\(String(describing: s2States[.stage2VisionOCR])), count=\(s2Cached.count)"
+                                    )
+                                    check(
+                                        "Stage 2 syncs dual-speaker separation onto SwiftData SubtitleCue",
+                                        updatedCues.contains(where: { $0.isDualSpeaker && $0.secondaryText == "- HOLD FIRE FOR VEDA" }),
+                                        "cues=\(updatedCues.map { "\($0.isDualSpeaker):\($0.secondaryText)" })"
+                                    )
+                                }
+                            }
+
                             // Verify Stop (⌘.) cancels an in-flight Stage 1 scan in under 1 second
                             let stopClock = ContinuousClock()
                             model.startStage1Extraction(for: job.uid, forceRerun: true)

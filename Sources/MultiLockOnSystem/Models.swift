@@ -44,6 +44,9 @@ final class AppModel {
     @ObservationIgnored
     let extractionProcessBox = ActiveProcessBox()
 
+    @ObservationIgnored
+    let workerProcessBox = WorkerProcessBox()
+
     var stageCache: StageCacheManager {
         StageCacheManager(rootDirectory: presetAssetsRootDirectory)
     }

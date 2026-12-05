@@ -41,7 +41,36 @@ def test_parse_request_line_rejects_malformed_envelopes() -> None:
         ("test_engine", "testEngine", {"stage": "stage2VisionOCR", "engine": "geminiAPI", "model": "gemini-4-hydrogen", "apiKeyPresent": True}),
         ("stage1", "stage1", {"jobID": "j1", "videoPath": "/tmp/v.mkv", "engine": "paddleOCR", "outputDir": "/tmp"}),
         ("stage15_stt", "stage15STT", {"jobID": "j1", "audioWavPath": "/tmp/a.wav", "sourceLanguage": "jpn", "engine": "mlxWhisper", "model": "kotoba", "outputDir": "/tmp"}),
-        ("stage2_ocr", "stage2OCR", {"jobID": "j1", "engine": "geminiAPI", "model": "gemini-4-hydrogen", "cues": [{"id": "c1", "index": 1, "startMs": 500, "endMs": 2000, "cropPath": "/tmp/c1.png", "stage1Text": "Hello"}], "outputDir": "/tmp"}),
+        (
+            "stage2_ocr",
+            "stage2OCR",
+            {
+                "jobID": "j1",
+                "engine": "geminiAPI",
+                "model": "gemini-4-hydrogen",
+                "cues": [{"id": "c1", "index": 1, "startMs": 500, "endMs": 2000, "cropPath": "/tmp/c1.png", "stage1Text": "Hello"}],
+                "outputDir": "/tmp/mlos-pytest-protocol-s2",
+                "mockBatchResponses": [
+                    json.dumps(
+                        {
+                            "cues": [
+                                {
+                                    "id": "#001",
+                                    "text": "Hello",
+                                    "italic": False,
+                                    "is_dual_speaker": False,
+                                    "secondary_text": None,
+                                    "is_source_hardsub_or_noise": False,
+                                    "noise_reason": None,
+                                    "is_text_clipped": False,
+                                    "confidence": 0.99,
+                                }
+                            ]
+                        }
+                    )
+                ],
+            },
+        ),
         ("stage25_enrich", "stage25Enrich", {"jobID": "j1", "sourceLanguage": "jpn", "romanizerEngine": "deterministic", "translatorEngine": "cloudLLM", "translatorModel": "gemini-4-hydrogen", "segments": [{"id": "s1", "startMs": 500, "endMs": 2000, "language": "jpn", "text": "テスト"}], "outputDir": "/tmp"}),
         ("stage35_qa", "stage35QA", {"jobID": "j1", "sourceLanguage": "jpn", "engine": "geminiAPI", "model": "gemini-4-neon", "cues": [{"id": "c1", "index": 1, "startMs": 500, "endMs": 2000, "ocrText": "Hello"}], "outputDir": "/tmp"}),
     ],

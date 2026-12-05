@@ -309,7 +309,14 @@ Acceptance:
 - [unit] Provider registry validates structured JSON schema (`id`, `text`, `italic`, `is_dual_speaker`, `secondary_text`, `is_source_hardsub_or_noise`, `noise_reason`, `confidence`) and retries malformed batches cleanly.
 - [unit] Gemini provider wires `media_resolution` (`MEDIUM`, `HIGH`, `ULTRA_HIGH`) and prompt rules (verbatim punctuation, `♪`, casing, `I`/`l`/`1` resolution via glossary + STT context, dual speaker separation, source hardsub rejection).
 - [unit] Local MLX/PyTorch stages invoke explicit memory handoff (`mx.metal.clear_cache()` / subprocess recycling) before handing off to the next heavy local stage.
-Status: todo
+UX:
+- Name: Pluggable Stage 2 Vision OCR & Unified Memory Handoff (runs seamlessly after Stage 1 inside `Capture & Queue`'s inline progress bar and updates Job Inspector Stage 2 cache badge).
+- Flow: Stage 2 streams numbered contact sheets + Target Style Samples + Show Glossary + aligned STT context to the selected provider (`Gemini API` with `media_resolution` + Gemini 4 `thinking_level`, `OpenAI / Claude / Custom`, `Local MLX Vision LLM`, `Ollama / llama.cpp`, or `PaddleOCR Local`), validates strict per-cue JSON with automatic malformed-batch retries, persists `jobs/<jobID>/stage2/ocr.json`, syncs dual-speaker / noise / clipped-text metadata onto `SubtitleCue`, and explicitly releases MLX/PyTorch unified memory (`mx.metal.clear_cache()` + subprocess exit) before the next heavy stage.
+- Where: Inline progress strip (`Transcribing sheet X / Y…`) inside `Capture & Queue` and `Stage 2 · Vision OCR` cache pill in the trailing Job Inspector (no modal dialogs).
+- States: Building contact sheets -> Transcribing sheet `X / Y` -> Releasing local model memory -> Completed (`Cached`) -> Retry notice on malformed JSON -> Error banner on missing key/network error.
+- Words: "Transcribing sheet X / Y…", "Releasing unified memory…", "Stage 2 complete".
+- Access: Live progress updates VoiceOver status; `Stop` (`⌘.`) terminates the Python worker tree cleanly with zero orphaned processes.
+Status: done
 
 ---
 

@@ -105,7 +105,10 @@ struct WorkerProtocolTests {
                         stage1Text: "All relays online."
                     ),
                 ],
-                outputDir: tmpOut.path
+                outputDir: tmpOut.path,
+                mockBatchResponses: [
+                    ##"{"cues":[{"id":"#001","text":"All relays online.","italic":false,"is_dual_speaker":false,"secondary_text":null,"is_source_hardsub_or_noise":false,"noise_reason":null,"is_text_clipped":false,"confidence":0.99}]}"##,
+                ]
             ), requestID: "rt-stage2"),
             .stage25Enrich(WorkerStage25EnrichPayload(
                 jobID: "job-rt",

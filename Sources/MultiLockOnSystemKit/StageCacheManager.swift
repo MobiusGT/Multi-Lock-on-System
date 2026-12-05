@@ -97,6 +97,9 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
+/// Persisted Stage 2 Vision OCR cue output written to `jobs/<jobID>/stage2/ocr.json`.
+public typealias CachedStage2Cue = WorkerStage2CueOutput
+
 /// All deterministic inputs that govern per-stage cache fingerprints for one job.
 public struct StageCacheInputs: Equatable, Sendable {
     public var sourcePath: String
@@ -503,6 +506,26 @@ public struct StageCacheManager: Sendable {
         let url = stage15STTURL(for: jobUID)
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? makeDecoder().decode([CachedSTTSegment].self, from: data)
+    }
+
+    public func saveStage2OCR(
+        _ cues: [CachedStage2Cue],
+        fingerprint: String,
+        jobUID: UUID
+    ) throws {
+        try saveJSONArtifact(
+            cues,
+            for: .stage2VisionOCR,
+            itemCount: cues.count,
+            fingerprint: fingerprint,
+            jobUID: jobUID
+        )
+    }
+
+    public func loadStage2OCR(jobUID: UUID) -> [CachedStage2Cue]? {
+        let url = stage2OCRURL(for: jobUID)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? makeDecoder().decode([CachedStage2Cue].self, from: data)
     }
 
     /// Writes a generic JSON artifact for Stage 2, Stage 2.5, or Stage 3.5 and records its fingerprint.

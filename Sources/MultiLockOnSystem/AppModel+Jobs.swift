@@ -379,6 +379,7 @@ extension AppModel {
     func stopExtraction() {
         extractionTask?.cancel()
         extractionProcessBox.terminateAndClear()
+        workerProcessBox.terminateTreeAndClear()
         if isExtracting {
             isExtracting = false
             activeRunningStage = nil
@@ -465,6 +466,214 @@ extension AppModel {
         }
         job.cueCount = cached.count
         job.flaggedCount = cached.filter { $0.isTextClipped }.count
+        try? container.mainContext.save()
+    }
+
+    // MARK: - S-018 Stage 2 Vision OCR Lifecycle
+
+    func startStage2Extraction(
+        for jobUID: UUID,
+        forceRerun: Bool = false,
+        launchOverride: WorkerLaunchConfiguration? = nil,
+        mockBatchResponses: [String]? = nil
+    ) {
+        guard !isExtracting else { return }
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+
+        extractionErrorMessage = nil
+        workerSync.syncSourcesOnLaunch()
+
+        let inputs = stageCacheInputs(for: job)
+        let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
+        let currentStates = stageCacheStates(for: job)
+
+        if !forceRerun,
+           currentStates[.stage2VisionOCR] == .cached,
+           let cachedOCR = stageCache.loadStage2OCR(jobUID: jobUID)
+        {
+            applyStage2Outputs(cachedOCR, to: job)
+            job.status = .completed
+            job.activeStageSummary = "Reused Stage 2 cache (\(cachedOCR.count) cues)"
+            try? container.mainContext.save()
+            cacheRevision &+= 1
+            return
+        }
+
+        guard let stage1Cues = stageCache.loadStage1Cues(jobUID: jobUID), !stage1Cues.isEmpty else {
+            extractionErrorMessage = Stage2RunnerError.missingStage1Cues.localizedDescription
+            return
+        }
+
+        let uvPath = dependencies.probes[.uv]?.executablePath
+        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+            extractionErrorMessage = Stage2RunnerError.workerEnvironmentUnavailable.localizedDescription
+            return
+        }
+
+        if mockBatchResponses == nil {
+            do {
+                let secrets = try Stage2Runner.secretEnvironment(
+                    for: inputs.engines.stage2Engine,
+                    readSecret: { [weak self] account in
+                        (try? self?.engines.secretStore.read(account: account)) ?? nil
+                    }
+                )
+                for (k, v) in secrets {
+                    launch.environmentOverrides[k] = v
+                }
+            } catch {
+                extractionErrorMessage = error.localizedDescription
+                return
+            }
+        }
+
+        let sttSegments = stageCache.loadStage15STT(jobUID: jobUID) ?? []
+        let request = Stage2RunRequest(
+            jobUID: job.uid,
+            presetUID: resolvedPreset(for: job)?.uid,
+            stage1Cues: stage1Cues,
+            sttSegments: sttSegments,
+            preset: inputs.preset,
+            engines: inputs.engines,
+            launchConfiguration: launch,
+            cacheRootDirectory: presetAssetsRootDirectory,
+            stage2Fingerprint: fingerprints.stage2,
+            mockBatchResponses: mockBatchResponses
+        )
+
+        isExtracting = true
+        activeRunningStage = .stage2VisionOCR
+        extractionProgressFraction = 0
+        extractionProgressText = "Preparing Stage 2 Vision OCR…"
+        job.status = .extracting
+        job.activeStageSummary = "Running Stage 2 Vision OCR…"
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+
+        let processBox = workerProcessBox
+        let progressHandler: @Sendable (Stage2ProgressUpdate) -> Void = { [weak self] update in
+            Task { @MainActor in
+                guard let self, self.isExtracting else { return }
+                self.extractionProgressFraction = update.fraction
+                self.extractionProgressText = update.message
+            }
+        }
+
+        extractionTask = Task { [weak self] in
+            do {
+                let detached = Task.detached(priority: .userInitiated) {
+                    try await Stage2Runner.run(
+                        request: request,
+                        processBox: processBox,
+                        onProgress: progressHandler
+                    )
+                }
+                let outcome = try await withTaskCancellationHandler {
+                    try await detached.value
+                } onCancel: {
+                    detached.cancel()
+                    processBox.terminateTreeAndClear()
+                }
+                guard let self else { return }
+                self.finishStage2Extraction(jobUID: jobUID, outcome: outcome, error: nil)
+            } catch is CancellationError {
+                guard let self else { return }
+                self.finishStage2Extraction(
+                    jobUID: jobUID,
+                    outcome: Stage2RunOutcome(
+                        cues: [],
+                        sheetPaths: [],
+                        batchesProcessed: 0,
+                        retriesUsed: 0,
+                        memoryReleased: true,
+                        usedCache: false,
+                        wasCancelled: true
+                    ),
+                    error: nil
+                )
+            } catch {
+                guard let self else { return }
+                self.finishStage2Extraction(jobUID: jobUID, outcome: nil, error: error)
+            }
+        }
+    }
+
+    private func finishStage2Extraction(
+        jobUID: UUID,
+        outcome: Stage2RunOutcome?,
+        error: Error?
+    ) {
+        extractionTask = nil
+        isExtracting = false
+        activeRunningStage = nil
+        extractionProgressText = ""
+        extractionProgressFraction = 0
+
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+            cacheRevision &+= 1
+            return
+        }
+
+        if let error {
+            extractionErrorMessage = error.localizedDescription
+            job.status = .failed
+            job.activeStageSummary = "Stage 2 failed"
+        } else if let outcome {
+            if outcome.wasCancelled {
+                job.status = .queued
+                job.activeStageSummary = "Stopped"
+            } else {
+                applyStage2Outputs(outcome.cues, to: job)
+                var remainingStale = job.staleStages
+                remainingStale.remove(.stage2VisionOCR)
+                job.staleStages = remainingStale
+                job.status = .completed
+                let noiseCount = outcome.cues.filter(\.isSourceHardsubOrNoise).count
+                job.activeStageSummary = noiseCount > 0
+                    ? "Stage 2 complete (\(outcome.cues.count) cues, \(noiseCount) noise flagged)"
+                    : "Stage 2 complete (\(outcome.cues.count) cues)"
+            }
+        }
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+        syncMenuState()
+    }
+
+    func applyStage2Outputs(_ outputs: [CachedStage2Cue], to job: ExtractionJob) {
+        let cues = fetchCues().filter { $0.jobUID == job.uid }
+        let byID = Dictionary(uniqueKeysWithValues: cues.map { ($0.uid.uuidString, $0) })
+
+        for output in outputs {
+            guard let cue = byID[output.id] else { continue }
+            cue.engineBText = output.text
+            cue.editedText = output.text
+            cue.isItalic = output.italic
+            cue.isDualSpeaker = output.isDualSpeaker
+            cue.secondaryText = output.secondaryText ?? ""
+            cue.isNoise = output.isSourceHardsubOrNoise
+            cue.noiseReason = output.noiseReason ?? ""
+            cue.isTextClipped = output.isTextClipped
+            cue.stage2Confidence = output.confidence
+
+            var reasons: [String] = []
+            if output.isDualSpeaker {
+                reasons.append("Dual Speaker")
+            }
+            if output.isSourceHardsubOrNoise {
+                reasons.append("Source Hardsub / Noise")
+            }
+            if output.isTextClipped {
+                reasons.append("Clipped Text")
+            }
+            let sim = CueClusterer.textSimilarity(cue.engineAText, output.text)
+            if !cue.engineAText.isEmpty && !output.text.isEmpty && sim < 0.85 && !output.isSourceHardsubOrNoise {
+                reasons.append("OCR Mismatch")
+            }
+            cue.flagReasonsRaw = reasons.joined(separator: "|")
+            cue.isVerified = reasons.isEmpty && output.confidence >= 0.90 && !output.isSourceHardsubOrNoise
+        }
+
+        job.flaggedCount = cues.filter(\.isFlagged).count
         try? container.mainContext.save()
     }
 }

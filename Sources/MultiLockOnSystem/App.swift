@@ -159,6 +159,8 @@ struct AppCommandSet: Commands {
                             model.invalidateStageCache(from: stage, for: uid)
                             if stage == .stage1CueDetection {
                                 model.startStage1Extraction(for: uid, forceRerun: true)
+                            } else if stage == .stage2VisionOCR {
+                                model.startStage2Extraction(for: uid, forceRerun: true)
                             }
                         }
                     }
