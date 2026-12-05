@@ -591,6 +591,26 @@ public struct StageCacheManager: Sendable {
         return try? makeDecoder().decode([CachedStage2Cue].self, from: data)
     }
 
+    public func saveStage25Enrichment(
+        _ segments: [CachedEnrichedSTTSegment],
+        fingerprint: String,
+        jobUID: UUID
+    ) throws {
+        try saveJSONArtifact(
+            segments,
+            for: .stage25Enrichment,
+            itemCount: segments.count,
+            fingerprint: fingerprint,
+            jobUID: jobUID
+        )
+    }
+
+    public func loadStage25Enrichment(jobUID: UUID) -> [CachedEnrichedSTTSegment]? {
+        let url = stage25EnrichURL(for: jobUID)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? makeDecoder().decode([CachedEnrichedSTTSegment].self, from: data)
+    }
+
     /// Writes a generic JSON artifact for Stage 2, Stage 2.5, or Stage 3.5 and records its fingerprint.
     public func saveJSONArtifact<T: Encodable>(
         _ value: T,

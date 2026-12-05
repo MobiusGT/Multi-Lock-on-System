@@ -16,6 +16,7 @@ from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, pars
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
 from multi_lock_on_system_worker.stage15_stt import Stage15ProviderError, run_stage15_stt
 from multi_lock_on_system_worker.stage2_ocr import Stage2ProviderError, run_stage2_ocr
+from multi_lock_on_system_worker.stage25_enrich import Stage25ProviderError, run_stage25_enrich
 
 _CANCEL_EVENT = threading.Event()
 
@@ -359,30 +360,68 @@ def _handle_stage25_enrich(
     *,
     out_stream: TextIO | None = None,
 ) -> dict[str, Any]:
-    segments = payload.get("segments") or []
-    emit_event(
-        request_id=request_id,
-        command="stage25_enrich",
-        kind="progress",
-        fraction=0.5,
-        current=0,
-        total=len(segments),
-        message=f"Preparing Stage 2.5 Enrichment for {len(segments)} segments…",
-        stream=out_stream,
-    )
+    def _on_progress(fraction: float, current: int, total: int, message: str) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage25_enrich",
+            kind="progress",
+            fraction=fraction,
+            current=current,
+            total=total,
+            message=message,
+            stream=out_stream,
+        )
+
+    def _on_memory(report: MemoryReleaseReport) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage25_enrich",
+            kind="memory",
+            memory_action=", ".join(report.actions),
+            message=f"Released unified memory after {report.stage_label}",
+            stream=out_stream,
+        )
+
+    def _on_rate_limited(event: RateLimitEvent) -> None:
+        emit_event(
+            request_id=request_id,
+            command="stage25_enrich",
+            kind="rate_limited",
+            retry_after_seconds=event.retry_after_seconds,
+            completed_batches=event.completed_batches,
+            total_batches=event.total_batches,
+            quota_scope=event.quota_scope,
+            message=event.message,
+            stream=out_stream,
+        )
+
+    try:
+        result = run_stage25_enrich(
+            payload,
+            on_progress=_on_progress,
+            on_memory=_on_memory,
+            on_rate_limited=_on_rate_limited,
+        )
+    except Stage25ProviderError as exc:
+        return emit_event(
+            request_id=request_id,
+            command="stage25_enrich",
+            kind="error",
+            error_code="stage25_provider_error",
+            message=str(exc),
+            stream=out_stream,
+        )
+
     return emit_event(
         request_id=request_id,
         command="stage25_enrich",
         kind="result",
-        message=f"Stage 2.5 schema validated ({len(segments)} segments).",
-        generic_result={
-            "command": "stage25_enrich",
-            "status": "ok",
-            "itemCount": len(segments),
-            "outputPath": str(payload.get("outputDir", "")),
-            "detail": "Stage 2.5 enrichment handler ready.",
-            "memoryReleased": True,
-        },
+        message=(
+            f"Paused (Rate Limited): {result.get('completedBatches', 0)}/{result.get('totalBatches', 0)} enrichment batches checkpointed."
+            if result.get("pausedRateLimited")
+            else f"Stage 2.5 STT Enrichment complete ({len(result['segments'])} segments)."
+        ),
+        stage25_result=result,
         stream=out_stream,
     )
 

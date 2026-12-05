@@ -85,7 +85,22 @@ def test_parse_request_line_rejects_malformed_envelopes() -> None:
                 ],
             },
         ),
-        ("stage25_enrich", "stage25Enrich", {"jobID": "j1", "sourceLanguage": "jpn", "romanizerEngine": "deterministic", "translatorEngine": "cloudLLM", "translatorModel": "gemini-4-hydrogen", "segments": [{"id": "s1", "startMs": 500, "endMs": 2000, "language": "jpn", "text": "テスト"}], "outputDir": "/tmp"}),
+        (
+            "stage25_enrich",
+            "stage25Enrich",
+            {
+                "jobID": "j1",
+                "sourceLanguage": "jpn",
+                "romanizerEngine": "deterministic",
+                "translatorEngine": "cloudLLM",
+                "translatorModel": "gemini-4-hydrogen",
+                "segments": [{"id": "s1", "startMs": 500, "endMs": 2000, "language": "jpn", "text": "テスト"}],
+                "outputDir": "/tmp/mlos-pytest-protocol-s25",
+                "mockBatchResponses": [
+                    json.dumps({"segments": [{"id": "s1", "romanized": "", "english_translation": "Test."}]})
+                ],
+            },
+        ),
         ("stage35_qa", "stage35QA", {"jobID": "j1", "sourceLanguage": "jpn", "engine": "geminiAPI", "model": "gemini-4-neon", "cues": [{"id": "c1", "index": 1, "startMs": 500, "endMs": 2000, "ocrText": "Hello"}], "outputDir": "/tmp"}),
     ],
 )

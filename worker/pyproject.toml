@@ -32,6 +32,7 @@ paddle = [
 ]
 romanize = [
     "cutlet>=0.4.0",
+    "unidic-lite>=1.0.8",
     "pykakasi>=2.3.0",
     "pypinyin>=0.52.0",
     "korean-romanizer>=0.28.0",

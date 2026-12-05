@@ -378,7 +378,14 @@ Depends: S-019
 Acceptance:
 - [unit] Deterministic local romanizers produce accurate Romaji/Pinyin/Korean romanization offline with zero API calls; LLM romanizer/translator batches include Show Glossary terms.
 - [unit] Timestamp aligner attaches overlapping `STTSegment` records to every `SubtitleCue` and persists results to `jobs/<jobID>/stage25/enrich.json`.
-Status: todo
+UX:
+- Name: Stage 2.5 STT Romanization & JP→EN Translation Enrichment (runs off-main with per-batch `rate_limit.py` checkpointing and populates the 4-layer STT tracks on every `SubtitleCue`).
+- Flow: Runs deterministic offline romanization (`cutlet`/`pykakasi` for Japanese, `pypinyin` for Chinese, `korean-romanizer` for Korean) with zero API calls or context-aware LLM romanization, then batches JP→EN translation with neighboring lines + Show Glossary via Cloud LLM, Local MLX/Ollama, LAN Server, or DeepL, persists `jobs/<jobID>/stage25/enrich.json`, aligns overlapping Original/Romanized/English STT onto each `SubtitleCue`, and flags obvious OCR-vs-STT meaning mismatches with `"STT Meaning Divergence"`.
+- Where: Inline progress strip (`Enriching STT batch X / Y…`) inside `Capture & Queue`, `Stage 2.5 · Enrichment` cache pill & `Re-run from Stage 2.5` action in the trailing Job Inspector & `Pipeline` menu (no extra modals).
+- States: Deterministic offline (instant) | Batched LLM/DeepL (`Enriching STT batch X / Y…`) | Paused (Rate Limited) with Resume Now banner | Releasing unified memory (local LLM) | Cached (`N enriched segments`).
+- Words: "Romanizing N STT segments locally…", "Enriching STT batch X / Y…", "Stage 2.5 complete", "STT Meaning Divergence".
+- Access: Divergence flags pair clear text badges with symbols rather than color alone; `Stop` (`⌘.`) cancels in-flight batches cleanly while preserving completed checkpoints.
+Status: done
 
 ### S-022 Run optional Stage 3.5 Translation / Idiom QA and track Release Notes
 As the user, when I enable Translation QA, an independent LLM compares verified OCR subtitles against aligned source STT and STT English translation to flag suspected mistranslations or mangled idioms without modifying my subtitle text, and logs approved revisions for `<filename>_release_notes.md`.

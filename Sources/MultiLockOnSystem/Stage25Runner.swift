@@ -1,0 +1,236 @@
+import Foundation
+import MultiLockOnSystemKit
+
+/// Snapshot of live Stage 2.5 progress (including rate-limit waits).
+struct Stage25ProgressUpdate: Equatable, Sendable {
+    let fraction: Double
+    let message: String
+    let isRateLimited: Bool
+    let retryAfterSeconds: Double?
+    let quotaScope: String?
+
+    nonisolated init(
+        fraction: Double,
+        message: String,
+        isRateLimited: Bool = false,
+        retryAfterSeconds: Double? = nil,
+        quotaScope: String? = nil
+    ) {
+        self.fraction = min(max(0.0, fraction), 1.0)
+        self.message = message
+        self.isRateLimited = isRateLimited
+        self.retryAfterSeconds = retryAfterSeconds
+        self.quotaScope = quotaScope
+    }
+}
+
+/// Pure Sendable request for off-main Stage 2.5 STT Romanization & JP->EN Translation Enrichment.
+struct Stage25RunRequest: Sendable {
+    let jobUID: UUID
+    let sttSegments: [CachedSTTSegment]
+    let preset: ShowPresetSnapshot
+    let engines: EngineConfiguration
+    let resolvedBaseURL: String?
+    let fallbackEngine: String?
+    let fallbackModel: String?
+    let fallbackBaseURL: String?
+    let launchConfiguration: WorkerLaunchConfiguration
+    let cacheRootDirectory: URL
+    let stage25Fingerprint: String
+    let mockBatchResponses: [String]?
+}
+
+struct Stage25RunOutcome: Sendable {
+    let segments: [CachedEnrichedSTTSegment]
+    let batchesProcessed: Int
+    let totalBatches: Int
+    let memoryReleased: Bool
+    let pausedRateLimited: Bool
+    let retryAfterSeconds: Double?
+    let quotaScope: String?
+    let usedCache: Bool
+    let wasCancelled: Bool
+}
+
+enum Stage25RunnerError: Error, LocalizedError, Sendable {
+    case missingStage15Segments
+    case workerEnvironmentUnavailable
+    case missingAPIKey(String)
+    case missingRemoteServer
+    case missingStage25Result
+
+    var errorDescription: String? {
+        switch self {
+        case .missingStage15Segments:
+            "Stage 1.5 Audio STT segments must exist before running Stage 2.5 Enrichment."
+        case .workerEnvironmentUnavailable:
+            "Python worker environment is not synced. Run Install / Update in Settings > Dependencies."
+        case .missingAPIKey(let label):
+            "Save your \(label) in Settings > Engines & Pipeline before running Stage 2.5 Enrichment."
+        case .missingRemoteServer:
+            "Select or add a compatible LAN / Remote Server in Settings > Engines & Pipeline for Stage 2.5."
+        case .missingStage25Result:
+            "Python worker finished without returning a Stage 2.5 Enrichment result."
+        }
+    }
+}
+
+/// Executes Stage 2.5 STT Romanization & Translation Enrichment off the main actor via `WorkerProcessClient`,
+/// passing secrets strictly through subprocess environment variables and persisting `jobs/<jobID>/stage25/enrich.json`.
+enum Stage25Runner {
+    nonisolated static func secretEnvironment(
+        for engine: TranslatorEngine,
+        romanizer: RomanizerEngine,
+        model: String,
+        remoteServer: RemoteServerProfile? = nil,
+        readSecret: (APIKeyAccount) -> String?,
+        readRemoteToken: ((RemoteServerProfile) -> String?)? = nil
+    ) throws -> [String: String] {
+        let needsRemote = engine == .remoteLAN
+        if needsRemote {
+            guard let server = remoteServer else {
+                throw Stage25RunnerError.missingRemoteServer
+            }
+            if let token = readRemoteToken?(server)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !token.isEmpty
+            {
+                return ["REMOTE_LAN_API_KEY": token]
+            }
+            return [:]
+        }
+
+        if engine == .deepl {
+            guard let key = readSecret(.deepl)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+                throw Stage25RunnerError.missingAPIKey(APIKeyAccount.deepl.label)
+            }
+            return ["DEEPL_API_KEY": key]
+        }
+
+        if engine == .cloudLLM || (engine == .disabled && romanizer == .llm) {
+            let isGemini = model.lowercased().hasPrefix("gemini") || model.isEmpty
+            let account: APIKeyAccount = isGemini ? .gemini : .openAICustom
+            guard let key = readSecret(account)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+                throw Stage25RunnerError.missingAPIKey(account.label)
+            }
+            return isGemini ? ["GEMINI_API_KEY": key] : ["OPENAI_API_KEY": key]
+        }
+
+        return [:]
+    }
+
+    nonisolated static func run(
+        request: Stage25RunRequest,
+        processBox: WorkerProcessBox,
+        onProgress: @escaping @Sendable (Stage25ProgressUpdate) -> Void
+    ) async throws -> Stage25RunOutcome {
+        guard !request.sttSegments.isEmpty else {
+            throw Stage25RunnerError.missingStage15Segments
+        }
+
+        let cacheManager = StageCacheManager(rootDirectory: request.cacheRootDirectory)
+        let stage25Dir = cacheManager.stage25EnrichURL(for: request.jobUID).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: stage25Dir, withIntermediateDirectories: true)
+
+        let segInputs = request.sttSegments.map {
+            WorkerSTTSegmentInput(
+                id: $0.id.uuidString,
+                startMs: $0.startMs,
+                endMs: $0.endMs,
+                language: $0.language,
+                text: $0.text
+            )
+        }
+        let glossaryInputs = request.preset.glossaryEntries.map {
+            WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
+        }
+
+        let payload = WorkerStage25EnrichPayload(
+            jobID: request.jobUID.uuidString,
+            sourceLanguage: request.preset.sourceLanguage,
+            romanizerEngine: request.engines.romanizerEngine.rawValue,
+            translatorEngine: request.engines.translatorEngine.rawValue,
+            translatorModel: request.engines.translatorModel,
+            baseURL: request.resolvedBaseURL,
+            batchSize: request.engines.stage25BatchSize,
+            temperature: request.engines.stage25Temperature,
+            glossary: glossaryInputs,
+            segments: segInputs,
+            outputDir: stage25Dir.path,
+            checkpointFingerprint: request.stage25Fingerprint,
+            maxRateLimitWaitSeconds: request.engines.geminiMaxRateLimitWaitSeconds,
+            dailyQuotaAction: request.engines.geminiDailyQuotaAction == .fallbackLocalOrLAN ? "fallback" : "pause",
+            fallbackEngine: request.fallbackEngine,
+            fallbackModel: request.fallbackModel,
+            fallbackBaseURL: request.fallbackBaseURL,
+            mockBatchResponses: request.mockBatchResponses
+        )
+
+        let execution = try await WorkerProcessClient.execute(
+            request: .stage25Enrich(payload),
+            launch: request.launchConfiguration,
+            processBox: processBox
+        ) { event in
+            switch event.kind {
+            case .progress:
+                onProgress(
+                    Stage25ProgressUpdate(
+                        fraction: event.fraction ?? 0,
+                        message: event.message ?? "Enriching STT segments…"
+                    )
+                )
+            case .rateLimited:
+                onProgress(
+                    Stage25ProgressUpdate(
+                        fraction: event.fraction ?? 0.5,
+                        message: event.message ?? "Rate limited — waiting before retrying Stage 2.5 batch…",
+                        isRateLimited: true,
+                        retryAfterSeconds: event.retryAfterSeconds,
+                        quotaScope: event.quotaScope
+                    )
+                )
+            case .memory:
+                onProgress(Stage25ProgressUpdate(fraction: 0.99, message: event.message ?? "Releasing unified memory…"))
+            case .log, .result, .error:
+                break
+            }
+        }
+
+        guard let result = execution.terminalEvent.stage25Result else {
+            throw Stage25RunnerError.missingStage25Result
+        }
+
+        let enriched: [CachedEnrichedSTTSegment] = result.segments.map { seg in
+            CachedEnrichedSTTSegment(
+                id: UUID(uuidString: seg.id) ?? UUID(),
+                startMs: seg.startMs,
+                endMs: seg.endMs,
+                language: seg.language,
+                text: seg.text,
+                romanized: seg.romanized,
+                englishTranslation: seg.englishTranslation
+            )
+        }
+
+        let paused = result.pausedRateLimited == true
+        if !paused {
+            try cacheManager.saveStage25Enrichment(
+                enriched,
+                fingerprint: request.stage25Fingerprint,
+                jobUID: request.jobUID
+            )
+            onProgress(Stage25ProgressUpdate(fraction: 1.0, message: "Stage 2.5 complete (\(enriched.count) segments)"))
+        }
+
+        return Stage25RunOutcome(
+            segments: enriched,
+            batchesProcessed: result.completedBatches ?? result.batchesProcessed,
+            totalBatches: result.totalBatches ?? max(1, result.batchesProcessed),
+            memoryReleased: result.memoryReleased,
+            pausedRateLimited: paused,
+            retryAfterSeconds: result.retryAfterSeconds,
+            quotaScope: result.quotaScope,
+            usedCache: false,
+            wasCancelled: false
+        )
+    }
+}

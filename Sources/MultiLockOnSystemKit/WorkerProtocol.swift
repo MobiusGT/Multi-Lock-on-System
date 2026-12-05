@@ -335,11 +335,20 @@ public struct WorkerStage25EnrichPayload: Equatable, Codable, Sendable {
     public var romanizerEngine: String
     public var translatorEngine: String
     public var translatorModel: String
+    public var baseURL: String?
     public var batchSize: Int
     public var temperature: Double
     public var glossary: [WorkerGlossaryTerm]
     public var segments: [WorkerSTTSegmentInput]
     public var outputDir: String
+    public var checkpointFingerprint: String?
+    public var maxRateLimitWaitSeconds: Int?
+    public var dailyQuotaAction: String?
+    public var fallbackEngine: String?
+    public var fallbackModel: String?
+    public var fallbackBaseURL: String?
+    /// Optional local mock batch responses used strictly in offline automated unit/self tests.
+    public var mockBatchResponses: [String]?
 
     public init(
         jobID: String,
@@ -347,22 +356,38 @@ public struct WorkerStage25EnrichPayload: Equatable, Codable, Sendable {
         romanizerEngine: String,
         translatorEngine: String,
         translatorModel: String,
+        baseURL: String? = nil,
         batchSize: Int = 25,
         temperature: Double = 0.1,
         glossary: [WorkerGlossaryTerm] = [],
         segments: [WorkerSTTSegmentInput],
-        outputDir: String
+        outputDir: String,
+        checkpointFingerprint: String? = nil,
+        maxRateLimitWaitSeconds: Int? = nil,
+        dailyQuotaAction: String? = nil,
+        fallbackEngine: String? = nil,
+        fallbackModel: String? = nil,
+        fallbackBaseURL: String? = nil,
+        mockBatchResponses: [String]? = nil
     ) {
         self.jobID = jobID
         self.sourceLanguage = sourceLanguage
         self.romanizerEngine = romanizerEngine
         self.translatorEngine = translatorEngine
         self.translatorModel = translatorModel
+        self.baseURL = baseURL
         self.batchSize = batchSize
         self.temperature = temperature
         self.glossary = glossary
         self.segments = segments
         self.outputDir = outputDir
+        self.checkpointFingerprint = checkpointFingerprint
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+        self.dailyQuotaAction = dailyQuotaAction
+        self.fallbackEngine = fallbackEngine
+        self.fallbackModel = fallbackModel
+        self.fallbackBaseURL = fallbackBaseURL
+        self.mockBatchResponses = mockBatchResponses
     }
 }
 
@@ -671,6 +696,75 @@ public struct WorkerStage2OCRResult: Equatable, Codable, Sendable {
     }
 }
 
+/// Enriched Stage 2.5 STT segment output returned by `stage25_enrich`.
+public struct WorkerStage25SegmentOutput: Equatable, Codable, Sendable {
+    public var id: String
+    public var startMs: Int
+    public var endMs: Int
+    public var language: String
+    public var text: String
+    public var romanized: String
+    public var englishTranslation: String
+
+    public init(
+        id: String,
+        startMs: Int,
+        endMs: Int,
+        language: String,
+        text: String,
+        romanized: String = "",
+        englishTranslation: String = ""
+    ) {
+        self.id = id
+        self.startMs = startMs
+        self.endMs = endMs
+        self.language = language
+        self.text = text
+        self.romanized = romanized
+        self.englishTranslation = englishTranslation
+    }
+}
+
+public struct WorkerStage25EnrichResult: Equatable, Codable, Sendable {
+    public var segments: [WorkerStage25SegmentOutput]
+    public var romanizerProvider: String
+    public var translatorProvider: String
+    public var translatorModel: String
+    public var batchesProcessed: Int
+    public var completedBatches: Int?
+    public var totalBatches: Int?
+    public var memoryReleased: Bool
+    public var pausedRateLimited: Bool?
+    public var retryAfterSeconds: Double?
+    public var quotaScope: String?
+
+    public init(
+        segments: [WorkerStage25SegmentOutput],
+        romanizerProvider: String,
+        translatorProvider: String,
+        translatorModel: String,
+        batchesProcessed: Int = 0,
+        completedBatches: Int? = nil,
+        totalBatches: Int? = nil,
+        memoryReleased: Bool = false,
+        pausedRateLimited: Bool? = nil,
+        retryAfterSeconds: Double? = nil,
+        quotaScope: String? = nil
+    ) {
+        self.segments = segments
+        self.romanizerProvider = romanizerProvider
+        self.translatorProvider = translatorProvider
+        self.translatorModel = translatorModel
+        self.batchesProcessed = batchesProcessed
+        self.completedBatches = completedBatches
+        self.totalBatches = totalBatches
+        self.memoryReleased = memoryReleased
+        self.pausedRateLimited = pausedRateLimited
+        self.retryAfterSeconds = retryAfterSeconds
+        self.quotaScope = quotaScope
+    }
+}
+
 public struct WorkerGenericStageResult: Equatable, Codable, Sendable {
     public var command: String
     public var status: String
@@ -724,6 +818,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var testEngineResult: WorkerTestEngineResult?
     public var stage15Result: WorkerStage15STTResult?
     public var stage2Result: WorkerStage2OCRResult?
+    public var stage25Result: WorkerStage25EnrichResult?
     public var genericResult: WorkerGenericStageResult?
 
     public init(
@@ -744,6 +839,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         testEngineResult: WorkerTestEngineResult? = nil,
         stage15Result: WorkerStage15STTResult? = nil,
         stage2Result: WorkerStage2OCRResult? = nil,
+        stage25Result: WorkerStage25EnrichResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -763,6 +859,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.testEngineResult = testEngineResult
         self.stage15Result = stage15Result
         self.stage2Result = stage2Result
+        self.stage25Result = stage25Result
         self.genericResult = genericResult
     }
 }

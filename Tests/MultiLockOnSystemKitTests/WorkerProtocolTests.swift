@@ -122,7 +122,10 @@ struct WorkerProtocolTests {
                 segments: [
                     WorkerSTTSegmentInput(id: "seg-1", startMs: 500, endMs: 2000, language: "jpn", text: "全リレー稼働"),
                 ],
-                outputDir: tmpOut.path
+                outputDir: tmpOut.path,
+                mockBatchResponses: [
+                    #"{"segments":[{"id":"seg-1","romanized":"","english_translation":"All relays operational."}]}"#,
+                ]
             ), requestID: "rt-stage25"),
             .stage35QA(WorkerStage35QAPayload(
                 jobID: "job-rt",
@@ -163,6 +166,11 @@ struct WorkerProtocolTests {
                 let s2 = try #require(response.terminalEvent.stage2Result)
                 #expect(s2.cues.count == 1)
                 #expect(s2.cues[0].id == "cue-1")
+            case .stage25Enrich:
+                let s25 = try #require(response.terminalEvent.stage25Result)
+                #expect(s25.segments.count == 1)
+                #expect(!s25.segments[0].romanized.isEmpty)
+                #expect(s25.segments[0].englishTranslation == "All relays operational.")
             default:
                 let generic = try #require(response.terminalEvent.genericResult)
                 #expect(generic.status == "ok")
