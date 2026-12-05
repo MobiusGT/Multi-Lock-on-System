@@ -1,12 +1,10 @@
-import MultiLockOnSystemKit
 import SwiftUI
 
-/// Settings > Appearance: accent color picker and automatic standby/active Dock icon indicator.
+/// Settings > Appearance: accent color picker.
 /// Light and dark appearance follow macOS System Settings.
 struct AppearanceSettings: View {
     @Environment(\.undoManager) private var undoManager
     @Bindable private var store = ThemeStore.shared
-    private var iconController = AppIconController.shared
 
     var body: some View {
         Section {
@@ -32,19 +30,6 @@ struct AppearanceSettings: View {
         } footer: {
             Text("Light and dark appearance follow macOS System Settings.")
         }
-
-        Section {
-            DockIconPreviewStrip(
-                activeState: iconController.resolvedState,
-                standbyImage: iconController.standbyPreviewImage,
-                activeImage: iconController.activeDockImage
-            )
-            .padding(.vertical, Space.xs)
-        } header: {
-            Text("Dock Icon")
-        } footer: {
-            Text("Shows the dark green standby icon while closed or idle, and switches to the orange/yellow/red active lock-on icon automatically while an extraction job is running.")
-        }
     }
 
     private func chooseAccent(_ newID: String) {
@@ -55,85 +40,6 @@ struct AppearanceSettings: View {
             themeStore.themeID = previous
         }
         undoManager?.setActionName("Change Accent Color")
-    }
-}
-
-private struct DockIconPreviewStrip: View {
-    @Environment(\.appearsActive) private var appearsActive
-    let activeState: DockIconState
-    let standbyImage: NSImage?
-    let activeImage: NSImage?
-
-    var body: some View {
-        HStack(spacing: Space.md) {
-            iconTile(
-                title: "Standby",
-                subtitle: "Closed / Idle",
-                image: standbyImage,
-                fallbackSymbol: "scope",
-                isCurrent: activeState == .standby
-            )
-            iconTile(
-                title: "Active Lock-on",
-                subtitle: "During Extraction",
-                image: activeImage,
-                fallbackSymbol: "target",
-                isCurrent: activeState == .active
-            )
-        }
-    }
-
-    private func iconTile(
-        title: String,
-        subtitle: String,
-        image: NSImage?,
-        fallbackSymbol: String,
-        isCurrent: Bool
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
-        let borderColor: Color = isCurrent
-            ? (appearsActive ? Palette.accent : Surface.hairline)
-            : Surface.hairline
-
-        return HStack(spacing: Space.md) {
-            Group {
-                if let image {
-                    Image(nsImage: image)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                } else {
-                    Image(systemName: fallbackSymbol)
-                        .font(.title2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: LayoutMetric.iconPreviewSize, height: LayoutMetric.iconPreviewSize)
-            .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Text(title)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                StatusBadge(
-                    title: isCurrent ? "Active in Dock" : "Standby",
-                    symbol: isCurrent ? "checkmark.circle.fill" : "circle.dashed",
-                    tone: isCurrent ? .ready : .neutral
-                )
-                .fixedSize()
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(Space.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Surface.card, in: shape)
-        .overlay(shape.strokeBorder(borderColor, lineWidth: isCurrent ? 2 : 1))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title) Dock icon, \(subtitle)\(isCurrent ? ", currently active" : "")")
     }
 }
 

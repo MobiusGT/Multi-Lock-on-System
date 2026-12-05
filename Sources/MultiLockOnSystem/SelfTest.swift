@@ -165,8 +165,14 @@ enum SelfTest {
             model.engines.deleteAPIKey(for: .gemini)
             check("Deleting API key restores API Key Missing badge", model.engines.status(for: .stage2VisionOCR, modelCache: model.modelCache) == .apiKeyMissing)
 
-            // 11. M1 Polish: RAM budget modes, custom models, Gemini 3.x defaults & live list
-            check("Stage 2 defaults to Gemini 3.x multimodal model", model.engines.configuration.stage2Model.hasPrefix("gemini-3"))
+            // 11. Pre-M3 Polish: RAM budget modes, custom models, Gemini 4 defaults & thinking_level
+            check(
+                "Stage 2 defaults to gemini-4-hydrogen (low thinking) and Stage 3.5 to gemini-4-neon (medium thinking)",
+                model.engines.configuration.stage2Model == "gemini-4-hydrogen"
+                    && model.engines.configuration.stage2GeminiThinkingLevel == .low
+                    && model.engines.configuration.stage35Model == "gemini-4-neon"
+                    && model.engines.configuration.stage35GeminiThinkingLevel == .medium
+            )
             let customRepo = "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
             let addedCustom = model.modelCache.addCustomHuggingFaceModel(repoID: customRepo, kind: .visionLLM, peakRAMGB: 24.0)
             check("Custom Hugging Face model added to cache catalog", addedCustom != nil)

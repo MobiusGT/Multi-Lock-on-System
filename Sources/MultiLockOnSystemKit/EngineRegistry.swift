@@ -65,7 +65,7 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
         case .fasterWhisper:
             ["large-v3-turbo", "kotoba-tech/kotoba-whisper-v2.0-faster"]
         case .cloudSTT:
-            ["gpt-4o-transcribe", "whisper-1"]
+            [GeminiModelCatalog.defaultCloudSTTModelID, "gpt-4o-transcribe", "whisper-1"]
         case .disabled:
             []
         }
@@ -293,6 +293,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage2Engine: Stage2VisionEngine = .geminiAPI
     public var stage2Model: String = GeminiModelCatalog.defaultVisionModelID
     public var stage2MediaResolution: GeminiMediaResolution = .high
+    public var stage2GeminiThinkingLevel: GeminiThinkingLevel = .low
     public var stage2BatchSize: Int = 18
     public var stage2Temperature: Double = 0.0
     public var stage2CustomBaseURL: String = ""
@@ -307,9 +308,42 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     // Stage 3.5
     public var stage35Engine: Stage35QAEngine = .geminiAPI
     public var stage35Model: String = GeminiModelCatalog.defaultQAModelID
+    public var stage35GeminiThinkingLevel: GeminiThinkingLevel = .medium
     public var stage35Temperature: Double = 0.1
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stage1Engine = try c.decodeIfPresent(Stage1Engine.self, forKey: .stage1Engine) ?? .appleVision
+        stage1ScanFPS = try c.decodeIfPresent(Double.self, forKey: .stage1ScanFPS) ?? 4.0
+        stage1SimilarityThreshold = try c.decodeIfPresent(Double.self, forKey: .stage1SimilarityThreshold) ?? 0.85
+
+        stage15Engine = try c.decodeIfPresent(Stage15STTEngine.self, forKey: .stage15Engine) ?? .mlxWhisper
+        stage15Model = try c.decodeIfPresent(String.self, forKey: .stage15Model) ?? "kaiinui/kotoba-whisper-v2.0-mlx"
+        stage15MissingLineThresholdMs = try c.decodeIfPresent(Int.self, forKey: .stage15MissingLineThresholdMs) ?? 1000
+
+        stage2Engine = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2Engine) ?? .geminiAPI
+        stage2Model = try c.decodeIfPresent(String.self, forKey: .stage2Model) ?? GeminiModelCatalog.defaultVisionModelID
+        stage2MediaResolution = try c.decodeIfPresent(GeminiMediaResolution.self, forKey: .stage2MediaResolution) ?? .high
+        let rawStage2Thinking = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .stage2GeminiThinkingLevel) ?? .low
+        stage2GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(rawStage2Thinking, for: stage2Model)
+        stage2BatchSize = try c.decodeIfPresent(Int.self, forKey: .stage2BatchSize) ?? 18
+        stage2Temperature = try c.decodeIfPresent(Double.self, forKey: .stage2Temperature) ?? 0.0
+        stage2CustomBaseURL = try c.decodeIfPresent(String.self, forKey: .stage2CustomBaseURL) ?? ""
+
+        romanizerEngine = try c.decodeIfPresent(RomanizerEngine.self, forKey: .romanizerEngine) ?? .deterministic
+        translatorEngine = try c.decodeIfPresent(TranslatorEngine.self, forKey: .translatorEngine) ?? .cloudLLM
+        translatorModel = try c.decodeIfPresent(String.self, forKey: .translatorModel) ?? GeminiModelCatalog.defaultVisionModelID
+        stage25BatchSize = try c.decodeIfPresent(Int.self, forKey: .stage25BatchSize) ?? 25
+        stage25Temperature = try c.decodeIfPresent(Double.self, forKey: .stage25Temperature) ?? 0.1
+
+        stage35Engine = try c.decodeIfPresent(Stage35QAEngine.self, forKey: .stage35Engine) ?? .geminiAPI
+        stage35Model = try c.decodeIfPresent(String.self, forKey: .stage35Model) ?? GeminiModelCatalog.defaultQAModelID
+        let rawStage35Thinking = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .stage35GeminiThinkingLevel) ?? .medium
+        stage35GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(rawStage35Thinking, for: stage35Model)
+        stage35Temperature = try c.decodeIfPresent(Double.self, forKey: .stage35Temperature) ?? 0.1
+    }
 }
 
 /// Registry mapping Pipeline Presets, RAM-aware defaults, required tools/extras, and per-stage readiness.
@@ -329,11 +363,13 @@ public enum EngineRegistry: Sendable {
             config.stage2Engine = .geminiAPI
             config.stage2Model = GeminiModelCatalog.defaultVisionModelID
             config.stage2MediaResolution = .high
+            config.stage2GeminiThinkingLevel = .low
             config.romanizerEngine = .deterministic
             config.translatorEngine = .cloudLLM
             config.translatorModel = GeminiModelCatalog.defaultVisionModelID
             config.stage35Engine = .geminiAPI
             config.stage35Model = GeminiModelCatalog.defaultQAModelID
+            config.stage35GeminiThinkingLevel = .medium
 
         case .localOffline:
             config.stage1Engine = .appleVision

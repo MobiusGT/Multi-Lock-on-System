@@ -268,6 +268,10 @@ private struct Stage2Card: View {
                                 undoManager: undoManager
                             ) {
                                 $0.stage2Model = value
+                                $0.stage2GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(
+                                    $0.stage2GeminiThinkingLevel,
+                                    for: value
+                                )
                             }
                         }
                     )
@@ -323,9 +327,38 @@ private struct Stage2Card: View {
 
             FullRowDisclosure(
                 "Advanced Parameters",
-                help: "Click anywhere on this row to show or hide Stage 2 batching and endpoint parameters",
+                help: "Click anywhere on this row to show or hide Stage 2 batching, thinking level, and endpoint parameters",
                 isExpanded: $showAdvanced
             ) {
+                if activeEngine == .geminiAPI {
+                    let supportedThinking = GeminiModelCatalog.supportedThinkingLevels(for: engines.configuration.stage2Model)
+                    HStack(spacing: Space.xs) {
+                        AdaptiveOptionPicker(
+                            "Thinking level",
+                            options: supportedThinking,
+                            selection: Binding(
+                                get: {
+                                    GeminiModelCatalog.clampedThinkingLevel(
+                                        engines.configuration.stage2GeminiThinkingLevel,
+                                        for: engines.configuration.stage2Model
+                                    )
+                                },
+                                set: { value in
+                                    engines.update(actionName: "Change Stage 2 Thinking Level", undoManager: undoManager) {
+                                        $0.stage2GeminiThinkingLevel = value
+                                    }
+                                }
+                            ),
+                            help: "Gemini 4 thinking_level sent with Stage 2 OCR requests (Low is fastest and lowest cost for verbatim OCR)"
+                        ) { $0.title }
+
+                        InfoPopoverButton(
+                            title: "Gemini Thinking Level",
+                            message: "Controls Gemini 4 reasoning depth (thinking_level):\n\n• Low (Default for OCR): Fast, low-cost verbatim transcription\n• Medium / High: Deeper disambiguation for ambiguous fonts or dual speakers\n• XHigh: Maximum reasoning depth (supported on gemini-4-hydrogen and gemini-4-neon; gemini-4-carbon supports Low–High)\n\nMulti Lock-on System never sends 'minimal', which Gemini 4 rejects."
+                        )
+                    }
+                }
+
                 Stepper(
                     value: Binding(
                         get: { engines.configuration.stage2BatchSize },
@@ -507,8 +540,14 @@ private struct Stage35Card: View {
                     set: { value in
                         engines.update(actionName: "Change Stage 3.5 QA Engine", undoManager: undoManager) {
                             $0.stage35Engine = value
-                            if value == .geminiAPI, let first = engines.cachedGeminiModels.first {
-                                $0.stage35Model = first
+                            if value == .geminiAPI {
+                                $0.stage35Model = engines.cachedGeminiModels.contains(GeminiModelCatalog.defaultQAModelID)
+                                    ? GeminiModelCatalog.defaultQAModelID
+                                    : (engines.cachedGeminiModels.first ?? GeminiModelCatalog.defaultQAModelID)
+                                $0.stage35GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(
+                                    $0.stage35GeminiThinkingLevel,
+                                    for: $0.stage35Model
+                                )
                             } else if value == .localLLM {
                                 $0.stage35Model = model.modelCache.recommendedVisionModelID
                             } else if let first = value.recommendedModels.first {
@@ -532,6 +571,10 @@ private struct Stage35Card: View {
                             set: { value in
                                 engines.update(actionName: "Change QA Model", undoManager: undoManager) {
                                     $0.stage35Model = value
+                                    $0.stage35GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(
+                                        $0.stage35GeminiThinkingLevel,
+                                        for: value
+                                    )
                                 }
                             }
                         )
@@ -547,9 +590,38 @@ private struct Stage35Card: View {
 
                 FullRowDisclosure(
                     "Advanced Parameters",
-                    help: "Click anywhere on this row to show or hide Stage 3.5 QA sampling parameters",
+                    help: "Click anywhere on this row to show or hide Stage 3.5 QA thinking level and sampling parameters",
                     isExpanded: $showAdvanced
                 ) {
+                    if qaEngine == .geminiAPI {
+                        let supportedThinking = GeminiModelCatalog.supportedThinkingLevels(for: engines.configuration.stage35Model)
+                        HStack(spacing: Space.xs) {
+                            AdaptiveOptionPicker(
+                                "Thinking level",
+                                options: supportedThinking,
+                                selection: Binding(
+                                    get: {
+                                        GeminiModelCatalog.clampedThinkingLevel(
+                                            engines.configuration.stage35GeminiThinkingLevel,
+                                            for: engines.configuration.stage35Model
+                                        )
+                                    },
+                                    set: { value in
+                                        engines.update(actionName: "Change QA Thinking Level", undoManager: undoManager) {
+                                            $0.stage35GeminiThinkingLevel = value
+                                        }
+                                    }
+                                ),
+                                help: "Gemini 4 thinking_level for Stage 3.5 Translation QA (Medium or High recommended for idiom review)"
+                            ) { $0.title }
+
+                            InfoPopoverButton(
+                                title: "QA Thinking Level",
+                                message: "Medium or High gives Gemini 4 room to compare idioms and cultural nuance between the source audio transcript and OCR subtitles without rewriting lines automatically. gemini-4-carbon supports Low–High; gemini-4-hydrogen and gemini-4-neon also support XHigh."
+                            )
+                        }
+                    }
+
                     LabeledContent("Temperature") {
                         Text(String(format: "%.2f", engines.configuration.stage35Temperature))
                             .monospacedDigit()

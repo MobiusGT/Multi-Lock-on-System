@@ -4,8 +4,8 @@ import Testing
 
 @Suite("GeminiModelCatalog")
 struct GeminiModelCatalogTests {
-    @Test("Filters to generateContent Gemini models and sorts Gemini 4.x and 3.x newest-first")
-    func parsesFiltersAndSortsNewestFirst() throws {
+    @Test("Filters to generateContent Gemini models, excludes deprecated gemini-4-argon, and sorts Gemini 4 first")
+    func parsesFiltersAndSortsGemini4First() throws {
         let json = """
         {
           "models": [
@@ -15,33 +15,33 @@ struct GeminiModelCatalogTests {
               "supportedGenerationMethods": ["embedContent"]
             },
             {
-              "name": "models/gemini-2.5-flash",
-              "displayName": "Gemini 2.5 Flash",
+              "name": "models/gemini-3.5-flash-lite",
+              "displayName": "Gemini 3.5 Flash Lite",
               "supportedGenerationMethods": ["generateContent"]
             },
             {
-              "name": "models/gemini-3-flash",
-              "displayName": "Gemini 3 Flash",
+              "name": "models/gemini-3.8-flash",
+              "displayName": "Gemini 3.8 Flash",
               "supportedGenerationMethods": ["generateContent"]
             },
             {
-              "name": "models/gemini-3.5-flash",
-              "displayName": "Gemini 3.5 Flash",
+              "name": "models/gemini-4-argon",
+              "displayName": "Gemini 4 Argon (Deprecated)",
               "supportedGenerationMethods": ["generateContent"]
             },
             {
-              "name": "models/gemini-3.5-pro",
-              "displayName": "Gemini 3.5 Pro",
+              "name": "models/gemini-4-carbon",
+              "displayName": "Gemini 4 Carbon",
               "supportedGenerationMethods": ["generateContent"]
             },
             {
-              "name": "models/gemini-4.0-pro-preview",
-              "displayName": "Gemini 4.0 Pro Preview",
+              "name": "models/gemini-4-neon",
+              "displayName": "Gemini 4 Neon",
               "supportedGenerationMethods": ["generateContent"]
             },
             {
-              "name": "models/gemini-3.1-pro",
-              "displayName": "Gemini 3.1 Pro",
+              "name": "models/gemini-4-hydrogen",
+              "displayName": "Gemini 4 Hydrogen",
               "supportedGenerationMethods": ["generateContent"]
             },
             {
@@ -54,19 +54,45 @@ struct GeminiModelCatalogTests {
         """
         let models = try GeminiModelCatalog.parseAndSortModels(from: Data(json.utf8))
         #expect(models.map(\.id) == [
-            "gemini-4.0-pro-preview",
-            "gemini-3.5-pro",
-            "gemini-3.5-flash",
-            "gemini-3.1-pro",
-            "gemini-3-flash",
-            "gemini-2.5-flash",
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
         ])
+        #expect(!models.map(\.id).contains("gemini-4-argon"))
     }
 
-    @Test("Defaults use current Gemini 3.x multimodal models")
-    func defaultsUseGemini3x() {
-        #expect(GeminiModelCatalog.defaultVisionModelID == "gemini-3.5-flash")
-        #expect(GeminiModelCatalog.defaultQAModelID == "gemini-3.5-pro")
-        #expect(GeminiModelCatalog.fallbackModels.allSatisfy { $0.hasPrefix("gemini-3") })
+    @Test("Curated defaults use official Gemini 4 slugs and exclude deprecated gemini-4-argon")
+    func curatedGemini4Defaults() {
+        #expect(GeminiModelCatalog.defaultVisionModelID == "gemini-4-hydrogen")
+        #expect(GeminiModelCatalog.defaultQAModelID == "gemini-4-neon")
+        #expect(GeminiModelCatalog.defaultCloudSTTModelID == "gemini-3.5-transcribe")
+        #expect(GeminiModelCatalog.fallbackModels == [
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+        ])
+        #expect(!GeminiModelCatalog.fallbackModels.contains("gemini-4-argon"))
+        #expect(Stage15STTEngine.cloudSTT.recommendedModels.contains("gemini-3.5-transcribe"))
+    }
+
+    @Test("Gemini 4 thinking_level never includes minimal and clamps xhigh on gemini-4-carbon")
+    func thinkingLevelSupportAndClamping() {
+        #expect(!GeminiThinkingLevel.allCases.map(\.rawValue).contains("minimal"))
+        #expect(GeminiModelCatalog.supportedThinkingLevels(for: "gemini-4-hydrogen") == [.low, .medium, .high, .xhigh])
+        #expect(GeminiModelCatalog.supportedThinkingLevels(for: "gemini-4-neon") == [.low, .medium, .high, .xhigh])
+        #expect(GeminiModelCatalog.supportedThinkingLevels(for: "gemini-4-carbon") == [.low, .medium, .high])
+
+        #expect(GeminiModelCatalog.clampedThinkingLevel(.xhigh, for: "gemini-4-carbon") == .high)
+        #expect(GeminiModelCatalog.clampedThinkingLevel(.xhigh, for: "gemini-4-hydrogen") == .xhigh)
+
+        let maxAcc = EngineRegistry.configuration(for: .maxAccuracy)
+        #expect(maxAcc.stage2Model == "gemini-4-hydrogen")
+        #expect(maxAcc.stage2GeminiThinkingLevel == .low)
+        #expect(maxAcc.stage35Model == "gemini-4-neon")
+        #expect(maxAcc.stage35GeminiThinkingLevel == .medium)
     }
 }

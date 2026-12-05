@@ -27,7 +27,7 @@ struct ContentView: View {
                         )
                         .toolbar {
                             ToolbarSpacer(.flexible)
-                            ToolbarItem {
+                            ToolbarItemGroup {
                                 Button {
                                     model.showInspector.toggle()
                                 } label: {
@@ -37,6 +37,13 @@ struct ContentView: View {
                                     )
                                 }
                                 .help("Show or hide the inspector (Control-Command-I)")
+
+                                Button {
+                                    openSettings()
+                                } label: {
+                                    Label("Settings", systemImage: "gearshape")
+                                }
+                                .help("Open Settings (⌘,)")
                             }
                         }
                 }

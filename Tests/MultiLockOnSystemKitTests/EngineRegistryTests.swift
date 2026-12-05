@@ -50,8 +50,10 @@ struct EngineRegistryTests {
         #expect(maxAcc.stage1Engine == .appleVision)
         #expect(maxAcc.stage15Engine == .mlxWhisper)
         #expect(maxAcc.stage2Engine == .geminiAPI)
-        #expect(maxAcc.stage2Model == "gemini-3.5-flash")
-        #expect(maxAcc.stage35Model == "gemini-3.5-pro")
+        #expect(maxAcc.stage2Model == "gemini-4-hydrogen")
+        #expect(maxAcc.stage2GeminiThinkingLevel == .low)
+        #expect(maxAcc.stage35Model == "gemini-4-neon")
+        #expect(maxAcc.stage35GeminiThinkingLevel == .medium)
         #expect(maxAcc.stage2MediaResolution == .high)
         #expect(EngineRegistry.matchingPreset(for: maxAcc) == .maxAccuracy)
 

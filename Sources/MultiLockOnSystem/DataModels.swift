@@ -1,0 +1,587 @@
+import Foundation
+import MultiLockOnSystemKit
+import SwiftData
+
+/// Job lifecycle status persisted as raw string in SwiftData.
+enum JobStatus: String, CaseIterable, Codable, Sendable {
+    case queued
+    case extracting
+    case completed
+    case failed
+
+    var title: String {
+        switch self {
+        case .queued: "Queued"
+        case .extracting: "Extracting"
+        case .completed: "Completed"
+        case .failed: "Failed"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .queued: "clock"
+        case .extracting: "arrow.trianglehead.2.clockwise"
+        case .completed: "checkmark.circle.fill"
+        case .failed: "exclamationmark.triangle.fill"
+        }
+    }
+}
+
+@Model
+final class ExtractionJob {
+    var uid: UUID = UUID()
+    var title: String = ""
+    var sourcePath: String = ""
+    var statusRaw: String = JobStatus.queued.rawValue
+    var selectedAudioTrackIndex: Int = 0
+    var selectedAudioTrackLabel: String = "Track 1 — Japanese (jpn), AAC 2.0"
+    var isAudioTrackManuallyPinned: Bool = false
+    var probedAudioTracksJSON: String = "[]"
+    var presetUID: UUID? = nil
+    var presetName: String = "Default"
+    var cueCount: Int = 0
+    var flaggedCount: Int = 0
+    var durationSeconds: Double = 0
+    var videoCodec: String = "hevc"
+    var videoWidth: Int = 1920
+    var videoHeight: Int = 1080
+    var sampleAspectRatio: String = "1:1"
+    var displayAspectRatio: String = "16:9"
+    var videoResolution: String = "1920×1080"
+    var frameRate: Double = 23.976
+    var activeStageSummary: String = "Ready"
+    var staleStagesRaw: String = ""
+    var createdAt: Date = Date.now
+
+    var status: JobStatus {
+        get { JobStatus(rawValue: statusRaw) ?? .queued }
+        set { statusRaw = newValue.rawValue }
+    }
+
+    var staleStages: Set<PipelineStage> {
+        get {
+            Set(
+                staleStagesRaw
+                    .split(separator: "|")
+                    .compactMap { PipelineStage(rawValue: String($0)) }
+            )
+        }
+        set {
+            let ordered = PipelineStage.allCases.filter { newValue.contains($0) }.map(\.rawValue)
+            staleStagesRaw = ordered.joined(separator: "|")
+        }
+    }
+
+    func markStagesStale(_ stages: [PipelineStage]) {
+        var next = staleStages
+        for stage in stages {
+            next.insert(stage)
+        }
+        staleStages = next
+    }
+
+    var staleStagesSummary: String? {
+        let active = PipelineStage.allCases.filter { staleStages.contains($0) }
+        guard !active.isEmpty else { return nil }
+        let labels = active.map { stage -> String in
+            switch stage {
+            case .stage1CueDetection: "1"
+            case .stage15AudioSTT: "1.5"
+            case .stage2VisionOCR: "2"
+            case .stage25Enrichment: "2.5"
+            case .stage35TranslationQA: "3.5"
+            }
+        }
+        return "Stale cache: Stage \(labels.joined(separator: ", "))"
+    }
+
+    var probedAudioTracks: [AudioTrackInfo] {
+        get {
+            guard let data = probedAudioTracksJSON.data(using: .utf8),
+                  let tracks = try? JSONDecoder().decode([AudioTrackInfo].self, from: data)
+            else { return [] }
+            return tracks
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                probedAudioTracksJSON = json
+            }
+        }
+    }
+
+    var probedMediaInfo: ProbedMediaInfo {
+        ProbedMediaInfo(
+            videoCodec: videoCodec,
+            width: videoWidth,
+            height: videoHeight,
+            sampleAspectRatio: sampleAspectRatio,
+            displayAspectRatio: displayAspectRatio,
+            frameRate: frameRate,
+            durationSeconds: durationSeconds,
+            audioTracks: probedAudioTracks
+        )
+    }
+
+    func applyProbedInfo(_ info: ProbedMediaInfo, preferredLanguage: String?) {
+        videoCodec = info.videoCodec
+        videoWidth = info.width
+        videoHeight = info.height
+        sampleAspectRatio = info.sampleAspectRatio
+        displayAspectRatio = info.displayAspectRatio
+        videoResolution = info.resolutionSummary
+        frameRate = info.frameRate
+        durationSeconds = info.durationSeconds
+        probedAudioTracks = info.audioTracks
+
+        if !isAudioTrackManuallyPinned {
+            let bestIndex = FFprobeParser.recommendedAudioTrackIndex(
+                in: info.audioTracks,
+                preferredLanguage: preferredLanguage
+            )
+            selectedAudioTrackIndex = bestIndex
+        }
+        if let selected = info.audioTracks.first(where: { $0.audioIndex == selectedAudioTrackIndex }) {
+            selectedAudioTrackLabel = selected.displayLabel
+        } else if let first = info.audioTracks.first {
+            selectedAudioTrackIndex = first.audioIndex
+            selectedAudioTrackLabel = first.displayLabel
+        } else {
+            selectedAudioTrackIndex = 0
+            selectedAudioTrackLabel = "No Audio Track"
+        }
+    }
+
+    init(
+        uid: UUID = UUID(),
+        title: String,
+        sourcePath: String,
+        status: JobStatus = .queued,
+        selectedAudioTrackIndex: Int = 0,
+        selectedAudioTrackLabel: String = "Track 1 — Japanese (jpn), AAC 2.0",
+        isAudioTrackManuallyPinned: Bool = false,
+        probedAudioTracks: [AudioTrackInfo] = [],
+        presetUID: UUID? = nil,
+        presetName: String = "Default",
+        cueCount: Int = 0,
+        flaggedCount: Int = 0,
+        durationSeconds: Double = 0,
+        videoCodec: String = "hevc",
+        videoWidth: Int = 1920,
+        videoHeight: Int = 1080,
+        sampleAspectRatio: String = "1:1",
+        displayAspectRatio: String = "16:9",
+        frameRate: Double = 23.976
+    ) {
+        self.uid = uid
+        self.title = title
+        self.sourcePath = sourcePath
+        self.statusRaw = status.rawValue
+        self.selectedAudioTrackIndex = selectedAudioTrackIndex
+        self.selectedAudioTrackLabel = selectedAudioTrackLabel
+        self.isAudioTrackManuallyPinned = isAudioTrackManuallyPinned
+        self.presetUID = presetUID
+        self.presetName = presetName
+        self.cueCount = cueCount
+        self.flaggedCount = flaggedCount
+        self.durationSeconds = durationSeconds
+        self.videoCodec = videoCodec
+        self.videoWidth = videoWidth
+        self.videoHeight = videoHeight
+        self.sampleAspectRatio = sampleAspectRatio
+        self.displayAspectRatio = displayAspectRatio
+        self.videoResolution = "\(videoWidth)×\(videoHeight)"
+        self.frameRate = frameRate
+        if let data = try? JSONEncoder().encode(probedAudioTracks),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.probedAudioTracksJSON = json
+        }
+    }
+}
+
+@Model
+final class SubtitleCue {
+    var uid: UUID = UUID()
+    var jobUID: UUID = UUID()
+    var index: Int = 1
+    var startMs: Int = 0
+    var endMs: Int = 2000
+    var zoneRaw: String = "bottom"
+    var engineAText: String = ""
+    var engineBText: String = ""
+    var editedText: String = ""
+    var isItalic: Bool = false
+    var isDualSpeaker: Bool = false
+    var secondaryText: String = ""
+    var isNoise: Bool = false
+    var isMissingLineProbe: Bool = false
+    var isVerified: Bool = false
+    var flagReasonsRaw: String = ""
+    var sttOriginal: String = ""
+    var sttRomanized: String = ""
+    var sttEnglish: String = ""
+    var qaNote: String = ""
+
+    var flagReasons: [String] {
+        flagReasonsRaw.split(separator: "|").map(String.init).filter { !$0.isEmpty }
+    }
+
+    var isFlagged: Bool {
+        !isVerified && !isNoise && (!flagReasons.isEmpty || isMissingLineProbe || !qaNote.isEmpty)
+    }
+
+    var formattedTimeRange: String {
+        "\(Self.formatMs(startMs)) → \(Self.formatMs(endMs))"
+    }
+
+    static func formatMs(_ ms: Int) -> String {
+        let clamped = max(0, ms)
+        let hours = clamped / 3_600_000
+        let minutes = (clamped % 3_600_000) / 60_000
+        let seconds = (clamped % 60_000) / 1_000
+        let millis = clamped % 1_000
+        return String(format: "%02d:%02d:%02d.%03d", hours, minutes, seconds, millis)
+    }
+
+    init(
+        uid: UUID = UUID(),
+        jobUID: UUID,
+        index: Int,
+        startMs: Int,
+        endMs: Int,
+        zoneRaw: String = "bottom",
+        engineAText: String,
+        engineBText: String,
+        editedText: String,
+        isItalic: Bool = false,
+        isDualSpeaker: Bool = false,
+        secondaryText: String = "",
+        isNoise: Bool = false,
+        isMissingLineProbe: Bool = false,
+        isVerified: Bool = false,
+        flagReasons: [String] = [],
+        sttOriginal: String = "",
+        sttRomanized: String = "",
+        sttEnglish: String = "",
+        qaNote: String = ""
+    ) {
+        self.uid = uid
+        self.jobUID = jobUID
+        self.index = index
+        self.startMs = startMs
+        self.endMs = endMs
+        self.zoneRaw = zoneRaw
+        self.engineAText = engineAText
+        self.engineBText = engineBText
+        self.editedText = editedText
+        self.isItalic = isItalic
+        self.isDualSpeaker = isDualSpeaker
+        self.secondaryText = secondaryText
+        self.isNoise = isNoise
+        self.isMissingLineProbe = isMissingLineProbe
+        self.isVerified = isVerified
+        self.flagReasonsRaw = flagReasons.joined(separator: "|")
+        self.sttOriginal = sttOriginal
+        self.sttRomanized = sttRomanized
+        self.sttEnglish = sttEnglish
+        self.qaNote = qaNote
+    }
+}
+
+@Model
+final class ShowPreset {
+    var uid: UUID = UUID()
+    var name: String = ""
+    var sourceLanguage: String = "jpn"
+    var hasTopZone: Bool = false
+    var bottomZoneJSON: String = ""
+    var topZoneJSON: String = ""
+    var exclusionMasksJSON: String = "[]"
+    var exclusionMaskCount: Int = 0
+    var styleSamplesJSON: String = "[]"
+    var styleSampleCount: Int = 0
+    var timingRulesJSON: String = ""
+    var glossaryEntriesJSON: String = ""
+    var glossaryTermsRaw: String = ""
+    var createdAt: Date = Date.now
+
+    var bottomZone: NormalizedRect {
+        get {
+            guard !bottomZoneJSON.isEmpty,
+                  let data = bottomZoneJSON.data(using: .utf8),
+                  let rect = try? JSONDecoder().decode(NormalizedRect.self, from: data)
+            else { return .defaultBottomZone }
+            return rect.clamped()
+        }
+        set {
+            let clamped = newValue.clamped()
+            if let data = try? JSONEncoder().encode(clamped),
+               let json = String(data: data, encoding: .utf8)
+            {
+                bottomZoneJSON = json
+            }
+        }
+    }
+
+    var topZone: NormalizedRect {
+        get {
+            guard !topZoneJSON.isEmpty,
+                  let data = topZoneJSON.data(using: .utf8),
+                  let rect = try? JSONDecoder().decode(NormalizedRect.self, from: data)
+            else { return .defaultTopZone }
+            return rect.clamped()
+        }
+        set {
+            let clamped = newValue.clamped()
+            if let data = try? JSONEncoder().encode(clamped),
+               let json = String(data: data, encoding: .utf8)
+            {
+                topZoneJSON = json
+            }
+        }
+    }
+
+    var exclusionMasks: [ExclusionMask] {
+        get {
+            guard let data = exclusionMasksJSON.data(using: .utf8),
+                  let masks = try? JSONDecoder().decode([ExclusionMask].self, from: data)
+            else { return [] }
+            return masks
+        }
+        set {
+            exclusionMaskCount = newValue.count
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                exclusionMasksJSON = json
+            }
+        }
+    }
+
+    var styleSamples: [StyleSampleReference] {
+        get {
+            guard let data = styleSamplesJSON.data(using: .utf8),
+                  let samples = try? JSONDecoder().decode([StyleSampleReference].self, from: data)
+            else { return [] }
+            return samples
+        }
+        set {
+            styleSampleCount = newValue.count
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                styleSamplesJSON = json
+            }
+        }
+    }
+
+    var timingRules: TimingCleanupRules {
+        get {
+            guard !timingRulesJSON.isEmpty,
+                  let data = timingRulesJSON.data(using: .utf8),
+                  let rules = try? JSONDecoder().decode(TimingCleanupRules.self, from: data)
+            else { return .default }
+            return rules
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                timingRulesJSON = json
+            }
+        }
+    }
+
+    var glossaryEntries: [ShowGlossaryEntry] {
+        get {
+            if !glossaryEntriesJSON.isEmpty,
+               let data = glossaryEntriesJSON.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode([ShowGlossaryEntry].self, from: data)
+            {
+                return decoded
+            }
+            return glossaryTerms.map { ShowGlossaryEntry(term: $0, readingOrAlias: "", category: "Term") }
+        }
+        set {
+            glossaryTermsRaw = newValue
+                .map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                glossaryEntriesJSON = json
+            }
+        }
+    }
+
+    var glossaryTerms: [String] {
+        glossaryTermsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    var snapshot: ShowPresetSnapshot {
+        ShowPresetSnapshot(
+            sourceLanguage: sourceLanguage,
+            bottomZone: bottomZone,
+            hasTopZone: hasTopZone,
+            topZone: topZone,
+            exclusionMasks: exclusionMasks,
+            styleSampleFilenames: styleSamples.map(\.filename),
+            timingRules: timingRules,
+            glossaryEntries: glossaryEntries
+        )
+    }
+
+    var glossaryHash: String {
+        ShowPresetFingerprint.glossaryHash(entries: glossaryEntries)
+    }
+
+    var presetHash: String {
+        ShowPresetFingerprint.presetHash(snapshot: snapshot)
+    }
+
+    init(
+        uid: UUID = UUID(),
+        name: String,
+        sourceLanguage: String = "jpn",
+        hasTopZone: Bool = false,
+        bottomZone: NormalizedRect = .defaultBottomZone,
+        topZone: NormalizedRect = .defaultTopZone,
+        exclusionMasks: [ExclusionMask] = [],
+        exclusionMaskCount: Int? = nil,
+        styleSamples: [StyleSampleReference] = [],
+        styleSampleCount: Int? = nil,
+        timingRules: TimingCleanupRules = .default,
+        glossaryEntries: [ShowGlossaryEntry]? = nil,
+        glossaryTerms: [String] = []
+    ) {
+        self.uid = uid
+        self.name = name
+        self.sourceLanguage = sourceLanguage
+        self.hasTopZone = hasTopZone
+        if let data = try? JSONEncoder().encode(bottomZone.clamped()),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.bottomZoneJSON = json
+        }
+        if let data = try? JSONEncoder().encode(topZone.clamped()),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.topZoneJSON = json
+        }
+        if let data = try? JSONEncoder().encode(exclusionMasks),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.exclusionMasksJSON = json
+        }
+        if let data = try? JSONEncoder().encode(styleSamples),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.styleSamplesJSON = json
+        }
+        if let data = try? JSONEncoder().encode(timingRules),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.timingRulesJSON = json
+        }
+        let resolvedEntries = glossaryEntries ?? glossaryTerms.map {
+            ShowGlossaryEntry(term: $0, readingOrAlias: "", category: "Term")
+        }
+        if let data = try? JSONEncoder().encode(resolvedEntries),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.glossaryEntriesJSON = json
+        }
+        self.exclusionMaskCount = exclusionMaskCount ?? exclusionMasks.count
+        self.styleSampleCount = styleSampleCount ?? styleSamples.count
+        self.glossaryTermsRaw = resolvedEntries
+            .map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+}
+
+/// Four top-level sidebar pages. Snapshot mode walks through every case.
+enum SidebarItem: String, CaseIterable, Identifiable {
+    case captureQueue = "capture-queue"
+    case flaggedReview = "flagged-review"
+    case sttCompare = "stt-compare"
+    case presetsGlossary = "presets-glossary"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .captureQueue: "Capture & Queue"
+        case .flaggedReview: "Flagged Review"
+        case .sttCompare: "STT Compare"
+        case .presetsGlossary: "Presets & Glossary"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .captureQueue: "film.stack"
+        case .flaggedReview: "checklist.checked"
+        case .sttCompare: "captions.bubble"
+        case .presetsGlossary: "slider.horizontal.3"
+        }
+    }
+}
+
+/// Settings window tabs (⌘,). Snapshot mode walks through every case.
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case dependencies = "dependencies"
+    case engines = "engines"
+    case appearance = "appearance"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dependencies: "Dependencies"
+        case .engines: "Engines & Pipeline"
+        case .appearance: "Appearance"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .dependencies: "shippingbox"
+        case .engines: "cpu"
+        case .appearance: "paintpalette"
+        }
+    }
+}
+
+/// Observable mirror for SwiftUI `Commands`, which do not reliably observe `@Observable` models.
+@MainActor
+final class MenuState: ObservableObject {
+    static let shared = MenuState()
+
+    @Published private(set) var hasSelectedJob: Bool = false
+    @Published private(set) var hasSelectedCue: Bool = false
+    @Published private(set) var hasAnyCues: Bool = false
+    @Published private(set) var isExtracting: Bool = false
+    @Published private(set) var textScale: Double = 1.0
+    @Published private(set) var activePreset: PipelinePreset = .maxAccuracy
+
+    func update(
+        hasSelectedJob: Bool,
+        hasSelectedCue: Bool,
+        hasAnyCues: Bool,
+        isExtracting: Bool,
+        textScale: Double,
+        activePreset: PipelinePreset
+    ) {
+        if self.hasSelectedJob != hasSelectedJob { self.hasSelectedJob = hasSelectedJob }
+        if self.hasSelectedCue != hasSelectedCue { self.hasSelectedCue = hasSelectedCue }
+        if self.hasAnyCues != hasAnyCues { self.hasAnyCues = hasAnyCues }
+        if self.isExtracting != isExtracting { self.isExtracting = isExtracting }
+        if self.textScale != textScale { self.textScale = textScale }
+        if self.activePreset != activePreset { self.activePreset = activePreset }
+    }
+}

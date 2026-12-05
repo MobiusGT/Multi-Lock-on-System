@@ -1,5 +1,25 @@
 import Foundation
 
+/// Gemini 4 `thinking_level` parameter. Note: `minimal` is intentionally omitted because
+/// Gemini 4 models reject `minimal`.
+public enum GeminiThinkingLevel: String, CaseIterable, Identifiable, Codable, Sendable {
+    case low
+    case medium
+    case high
+    case xhigh
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        case .xhigh: "XHigh"
+        }
+    }
+}
+
 /// Parsed Gemini model descriptor returned from Google's `/v1beta/models` API.
 public struct GeminiModelDescriptor: Identifiable, Hashable, Codable, Sendable {
     public var id: String
@@ -11,20 +31,57 @@ public struct GeminiModelDescriptor: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-/// Manages current Gemini 3.x defaults and live `/v1beta/models` response parsing & sorting
-/// (automatically surfacing Gemini 4.x and 3.x newest-first while excluding non-generateContent models).
+/// Manages curated Gemini 4 API slugs, supported `thinking_level` options, and live
+/// `/v1beta/models` response parsing & sorting (surfacing Gemini 4 first, excluding
+/// deprecated `gemini-4-argon` and non-generateContent models).
 public enum GeminiModelCatalog: Sendable {
     public static let modelsEndpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/models")!
 
-    public static let defaultVisionModelID = "gemini-3.5-flash"
-    public static let defaultQAModelID = "gemini-3.5-pro"
+    /// Fast, 1M-context multimodal default for Stage 2 Vision OCR and Stage 2.5 Translation.
+    public static let defaultVisionModelID = "gemini-4-hydrogen"
+    /// Frontier multimodal balance (paid tier) default for Stage 3.5 Translation QA.
+    public static let defaultQAModelID = "gemini-4-neon"
+    /// Optional Gemini Cloud STT slug for Stage 1.5.
+    public static let defaultCloudSTTModelID = "gemini-3.5-transcribe"
 
-    public static let fallbackModels: [String] = [
-        "gemini-3.5-pro",
-        "gemini-3.5-flash",
-        "gemini-3.1-pro",
-        "gemini-3-flash",
+    /// Deprecated model slugs excluded from curated defaults and live model lists.
+    public static let deprecatedModelIDs: Set<String> = [
+        "gemini-4-argon",
     ]
+
+    /// Curated Gemini API model defaults ordered by recommended role (Gemini 4 first,
+    /// followed by low-cost / high-volume Gemini 3.x fallbacks).
+    public static let fallbackModels: [String] = [
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+    ]
+
+    /// Supported `thinking_level` values for a Gemini model slug.
+    /// `gemini-4-carbon` supports `low`, `medium`, `high`; `gemini-4-hydrogen` and
+    /// `gemini-4-neon` also support `xhigh`. Never includes `minimal`.
+    public static func supportedThinkingLevels(for modelID: String) -> [GeminiThinkingLevel] {
+        let lower = modelID.lowercased()
+        if lower.contains("carbon") {
+            return [.low, .medium, .high]
+        }
+        return [.low, .medium, .high, .xhigh]
+    }
+
+    /// Clamps a selected `thinking_level` so switching to a model like `gemini-4-carbon`
+    /// never leaves an unsupported level (`xhigh`) active.
+    public static func clampedThinkingLevel(
+        _ level: GeminiThinkingLevel,
+        for modelID: String
+    ) -> GeminiThinkingLevel {
+        let supported = supportedThinkingLevels(for: modelID)
+        if supported.contains(level) {
+            return level
+        }
+        return supported.last ?? .high
+    }
 
     public static func makeListModelsRequest(apiKey: String) -> URLRequest {
         var request = URLRequest(url: modelsEndpoint, timeoutInterval: 8.0)
@@ -56,10 +113,15 @@ public enum GeminiModelCatalog: Sendable {
             let slug = item.name.hasPrefix("models/")
                 ? String(item.name.dropFirst("models/".count))
                 : item.name
-            guard slug.lowercased().hasPrefix("gemini-") else { continue }
-            // Exclude pure embedding/aqa/audio-only tuning entries.
             let lower = slug.lowercased()
-            if lower.contains("embedding") || lower.contains("aqa") || lower.contains("tts") {
+            guard lower.hasPrefix("gemini-") else { continue }
+            // Exclude deprecated slugs (e.g. gemini-4-argon) and non-vision utility models.
+            if deprecatedModelIDs.contains(lower)
+                || lower.contains("embedding")
+                || lower.contains("aqa")
+                || lower.contains("tts")
+                || lower.contains("transcribe")
+            {
                 continue
             }
             guard seen.insert(slug).inserted else { continue }
@@ -75,7 +137,7 @@ public enum GeminiModelCatalog: Sendable {
     }
 
     /// Computes a deterministic descending version tuple `(major, minor, tierRank, stabilityRank)`
-    /// so Gemini 4.x > Gemini 3.5 Pro > Gemini 3.5 Flash > Gemini 3.1 Pro > Gemini 3 Flash.
+    /// sorting Gemini 4 (`hydrogen` > `neon` > `carbon` > other Gemini 4) ahead of Gemini 3.x.
     public static func sortKey(for modelID: String) -> (Int, Int, Int, Int) {
         let lower = modelID.lowercased()
         let pattern = /gemini-(\d+)(?:\.(\d+))?/
@@ -87,7 +149,13 @@ public enum GeminiModelCatalog: Sendable {
         }
 
         let tierRank: Int
-        if lower.contains("ultra") {
+        if lower.contains("hydrogen") {
+            tierRank = 7
+        } else if lower.contains("neon") {
+            tierRank = 6
+        } else if lower.contains("carbon") {
+            tierRank = 5
+        } else if lower.contains("ultra") {
             tierRank = 4
         } else if lower.contains("pro") {
             tierRank = 3
