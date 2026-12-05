@@ -16,7 +16,14 @@ enum SeedData {
             name: "Sample Anime — JPN",
             sourceLanguage: "jpn",
             hasTopZone: true,
-            exclusionMaskCount: 1,
+            bottomZone: .defaultBottomZone,
+            topZone: .defaultTopZone,
+            exclusionMasks: [
+                ExclusionMask(
+                    label: "Mask 1",
+                    rect: NormalizedRect(x: 0.85, y: 0.03, width: 0.13, height: 0.08) // grid: ok normalized 0...1 video fraction
+                ),
+            ],
             styleSampleCount: 2,
             glossaryTerms: ["Lockon Stratos", "Ptolemaios", "Celestial Being", "GN Drive", "Veda", "Haros"]
         )
@@ -24,7 +31,14 @@ enum SeedData {
             name: "Broadcast Doc — ENG",
             sourceLanguage: "eng",
             hasTopZone: false,
-            exclusionMaskCount: 1,
+            bottomZone: .defaultBottomZone,
+            topZone: .defaultTopZone,
+            exclusionMasks: [
+                ExclusionMask(
+                    label: "Channel Bug",
+                    rect: NormalizedRect(x: 0.03, y: 0.03, width: 0.14, height: 0.08) // grid: ok normalized 0...1 video fraction
+                ),
+            ],
             styleSampleCount: 1,
             glossaryTerms: ["Orbital Elevator", "Solar Array"]
         )

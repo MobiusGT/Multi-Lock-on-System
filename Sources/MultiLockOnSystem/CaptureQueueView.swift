@@ -108,9 +108,15 @@ struct CaptureQueuePage: View {
                         probeErrorBanner
 
                         if let job = selectedJob {
+                            let activePreset = presets.first(where: { $0.uid == job.presetUID || $0.name == job.presetName }) ?? presets.first
                             SelectedJobMetadataCard(
                                 job: job,
                                 presets: presets,
+                                activePreset: activePreset,
+                                overlaySelection: Binding(
+                                    get: { model.selectedOverlayRegion },
+                                    set: { model.selectedOverlayRegion = $0 }
+                                ),
                                 scrubTimestamp: model.scrubTimestamp(for: job),
                                 scrubber: model.frameScrubber,
                                 onScrub: { seconds, isDragging in
@@ -121,6 +127,34 @@ struct CaptureQueuePage: View {
                                 },
                                 onStepSeconds: { delta in
                                     model.stepJob(job, deltaSeconds: delta)
+                                },
+                                onCommitBottomZone: { rect in
+                                    guard let presetUID = activePreset?.uid else { return }
+                                    model.updateBottomZone(rect, for: presetUID, undoManager: undoManager)
+                                },
+                                onCommitTopZone: { rect in
+                                    guard let presetUID = activePreset?.uid else { return }
+                                    model.updateTopZone(rect, for: presetUID, undoManager: undoManager)
+                                },
+                                onCommitExclusionMask: { maskID, rect in
+                                    guard let presetUID = activePreset?.uid else { return }
+                                    model.updateExclusionMask(maskID, rect: rect, for: presetUID, undoManager: undoManager)
+                                },
+                                onToggleTopZone: {
+                                    guard let presetUID = activePreset?.uid else { return }
+                                    model.toggleTopZone(for: presetUID, undoManager: undoManager)
+                                },
+                                onAddExclusionMask: {
+                                    guard let presetUID = activePreset?.uid else { return }
+                                    model.addExclusionMask(for: presetUID, undoManager: undoManager)
+                                },
+                                onRemoveExclusionMask: { maskID in
+                                    guard let presetUID = activePreset?.uid else { return }
+                                    model.removeExclusionMask(maskID, for: presetUID, undoManager: undoManager)
+                                },
+                                onResetZones: {
+                                    guard let presetUID = activePreset?.uid else { return }
+                                    model.resetZones(for: presetUID, undoManager: undoManager)
                                 },
                                 onSelectPreset: { preset in
                                     model.assignPreset(preset, to: job.uid, undoManager: undoManager)
@@ -274,11 +308,20 @@ struct CaptureQueuePage: View {
 private struct SelectedJobMetadataCard: View {
     let job: ExtractionJob
     let presets: [ShowPreset]
+    let activePreset: ShowPreset?
+    @Binding var overlaySelection: OverlayRegionSelection
     let scrubTimestamp: Double
     let scrubber: FrameScrubberController
     let onScrub: (Double, Bool) -> Void
     let onStepFrame: (Int) -> Void
     let onStepSeconds: (Double) -> Void
+    let onCommitBottomZone: (NormalizedRect) -> Void
+    let onCommitTopZone: (NormalizedRect) -> Void
+    let onCommitExclusionMask: (UUID, NormalizedRect) -> Void
+    let onToggleTopZone: () -> Void
+    let onAddExclusionMask: () -> Void
+    let onRemoveExclusionMask: (UUID) -> Void
+    let onResetZones: () -> Void
     let onSelectPreset: (ShowPreset) -> Void
     let onSelectAudioTrack: (Int) -> Void
     let onResetAudioTrackAuto: () -> Void
@@ -326,11 +369,20 @@ private struct SelectedJobMetadataCard: View {
 
                 VideoFrameScrubberSection(
                     job: job,
+                    activePreset: activePreset,
+                    overlaySelection: $overlaySelection,
                     timestamp: scrubTimestamp,
                     scrubber: scrubber,
                     onScrub: onScrub,
                     onStepFrame: onStepFrame,
-                    onStepSeconds: onStepSeconds
+                    onStepSeconds: onStepSeconds,
+                    onCommitBottomZone: onCommitBottomZone,
+                    onCommitTopZone: onCommitTopZone,
+                    onCommitExclusionMask: onCommitExclusionMask,
+                    onToggleTopZone: onToggleTopZone,
+                    onAddExclusionMask: onAddExclusionMask,
+                    onRemoveExclusionMask: onRemoveExclusionMask,
+                    onResetZones: onResetZones
                 )
 
                 Divider()
@@ -429,11 +481,20 @@ private struct SelectedJobMetadataCard: View {
 
 private struct VideoFrameScrubberSection: View {
     let job: ExtractionJob
+    let activePreset: ShowPreset?
+    @Binding var overlaySelection: OverlayRegionSelection
     let timestamp: Double
     let scrubber: FrameScrubberController
     let onScrub: (Double, Bool) -> Void
     let onStepFrame: (Int) -> Void
     let onStepSeconds: (Double) -> Void
+    let onCommitBottomZone: (NormalizedRect) -> Void
+    let onCommitTopZone: (NormalizedRect) -> Void
+    let onCommitExclusionMask: (UUID, NormalizedRect) -> Void
+    let onToggleTopZone: () -> Void
+    let onAddExclusionMask: () -> Void
+    let onRemoveExclusionMask: (UUID) -> Void
+    let onResetZones: () -> Void
 
     @State private var isDraggingSlider = false
 
@@ -458,6 +519,55 @@ private struct VideoFrameScrubberSection: View {
         FFmpegFrameCommand.frameIndex(atSeconds: timestamp, fps: job.frameRate)
     }
 
+    private var bottomZone: NormalizedRect {
+        activePreset?.bottomZone ?? .defaultBottomZone
+    }
+
+    private var hasTopZone: Bool {
+        activePreset?.hasTopZone ?? false
+    }
+
+    private var topZone: NormalizedRect {
+        activePreset?.topZone ?? .defaultTopZone
+    }
+
+    private var exclusionMasks: [ExclusionMask] {
+        activePreset?.exclusionMasks ?? []
+    }
+
+    private var selectedMaskID: UUID? {
+        if case .exclusionMask(let id) = overlaySelection,
+           exclusionMasks.contains(where: { $0.id == id })
+        {
+            return id
+        }
+        return nil
+    }
+
+    private var selectedRegionReadout: String {
+        let codedW = max(2, job.videoWidth)
+        let codedH = max(2, job.videoHeight)
+        switch overlaySelection {
+        case .bottomZone:
+            let px = CropFilterBuilder.codedPixelRect(for: bottomZone, codedWidth: codedW, codedHeight: codedH)
+            return "Bottom: \(px.summary)"
+        case .topZone:
+            if hasTopZone {
+                let px = CropFilterBuilder.codedPixelRect(for: topZone, codedWidth: codedW, codedHeight: codedH)
+                return "Top (\\an8): \(px.summary)"
+            }
+            let px = CropFilterBuilder.codedPixelRect(for: bottomZone, codedWidth: codedW, codedHeight: codedH)
+            return "Bottom: \(px.summary)"
+        case .exclusionMask(let id):
+            if let mask = exclusionMasks.first(where: { $0.id == id }) {
+                let px = CropFilterBuilder.codedPixelRect(for: mask.rect, codedWidth: codedW, codedHeight: codedH)
+                return "\(mask.label): \(px.summary)"
+            }
+            let px = CropFilterBuilder.codedPixelRect(for: bottomZone, codedWidth: codedW, codedHeight: codedH)
+            return "Bottom: \(px.summary)"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             ZStack {
@@ -468,6 +578,24 @@ private struct VideoFrameScrubberSection: View {
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(aspectRatio, contentMode: .fit)
+                        .overlay {
+                            VideoCropOverlay(
+                                bottomZone: bottomZone,
+                                hasTopZone: hasTopZone,
+                                topZone: topZone,
+                                exclusionMasks: exclusionMasks,
+                                codedWidth: max(2, job.videoWidth),
+                                codedHeight: max(2, job.videoHeight),
+                                selection: $overlaySelection,
+                                onCommitBottomZone: onCommitBottomZone,
+                                onCommitTopZone: onCommitTopZone,
+                                onCommitExclusionMask: onCommitExclusionMask,
+                                onToggleTopZone: onToggleTopZone,
+                                onAddExclusionMask: onAddExclusionMask,
+                                onRemoveExclusionMask: onRemoveExclusionMask
+                            )
+                            .disabled(activePreset == nil)
+                        }
                 } else if scrubber.isDecoding {
                     VStack(spacing: Space.sm) {
                         ProgressView()
@@ -514,9 +642,9 @@ private struct VideoFrameScrubberSection: View {
                 }
                 return .ignored
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Video frame preview at \(currentTimecode), frame \(currentFrameNumber)")
-            .help("Click canvas then press ← or → to step one frame, or ⇧← / ⇧→ to jump one second")
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Video frame canvas at \(currentTimecode), frame \(currentFrameNumber)")
+            .help("Drag Crop Zones or Exclusion Masks directly on the frame; press ← or → on the background stage to step frames")
 
             if let error = scrubber.errorMessage, scrubber.currentFrame != nil {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -598,7 +726,65 @@ private struct VideoFrameScrubberSection: View {
                     }
                     InfoPopoverButton(
                         title: "Fast Frame Scrubber",
-                        message: "Extracts single frames on demand via ffmpeg fast seek (-ss before -i) using VideoToolbox hardware decode on Apple Silicon with automatic software fallback for 10-bit HEVC or AV1. Focus the canvas and press ←/→ to step 1 frame or ⇧←/⇧→ to jump 1 second."
+                        message: "Extracts single frames on demand via ffmpeg fast seek (-ss before -i) using VideoToolbox hardware decode on Apple Silicon with automatic software fallback for 10-bit HEVC or AV1. Press ←/→ to step 1 frame or ⇧←/⇧→ to jump 1 second."
+                    )
+                }
+            }
+
+            HStack(spacing: Space.sm) {
+                Toggle(isOn: Binding(
+                    get: { hasTopZone },
+                    set: { _ in onToggleTopZone() }
+                )) {
+                    Label("Top Zone (\\an8)", systemImage: "crop")
+                }
+                .toggleStyle(.button)
+                .tint(KitInk.topZone)
+                .controlSize(.small)
+                .disabled(activePreset == nil)
+                .help("Enable or disable the optional Top Zone for \\an8 upper subtitles and signs (⌘Z to undo)")
+
+                Button {
+                    onAddExclusionMask()
+                } label: {
+                    Label("Add Exclusion Mask", systemImage: "nosign")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(activePreset == nil)
+                .help("Add a red hatched Exclusion Mask to paint out station clocks, watermarks, or channel bugs before OCR")
+
+                if let maskID = selectedMaskID {
+                    Button(role: .destructive) {
+                        onRemoveExclusionMask(maskID)
+                    } label: {
+                        Label("Remove Mask", systemImage: "trash")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Remove the selected Exclusion Mask (⌘Z to undo)")
+                }
+
+                Button("Reset Zones") {
+                    onResetZones()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(activePreset == nil)
+                .help("Restore Bottom and Top Zones to default coordinates (⌘Z to undo)")
+
+                Spacer()
+
+                HStack(spacing: Space.xs) {
+                    Text(selectedRegionReadout)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help("Exact even-pixel crop or drawbox coordinates for ffmpeg")
+
+                    InfoPopoverButton(
+                        title: "Crop Zones & Exclusion Masks",
+                        message: "Bottom (green) and optional Top (\\an8, dashed blue) Include Zones tell Stage 1 where to scan for burned-in subtitles. Red diagonally hatched Exclusion Masks are painted solid black via ffmpeg drawbox before cropping so broadcast clocks, channel bugs, and corner watermarks never trigger false cues. Click any region and press arrow keys (⇧ for 16 px, ⌥+arrows to resize) to adjust precisely without a pointer."
                     )
                 }
             }

@@ -259,10 +259,66 @@ final class ShowPreset {
     var name: String = ""
     var sourceLanguage: String = "jpn"
     var hasTopZone: Bool = false
+    var bottomZoneJSON: String = ""
+    var topZoneJSON: String = ""
+    var exclusionMasksJSON: String = "[]"
     var exclusionMaskCount: Int = 0
     var styleSampleCount: Int = 0
     var glossaryTermsRaw: String = ""
     var createdAt: Date = Date.now
+
+    var bottomZone: NormalizedRect {
+        get {
+            guard !bottomZoneJSON.isEmpty,
+                  let data = bottomZoneJSON.data(using: .utf8),
+                  let rect = try? JSONDecoder().decode(NormalizedRect.self, from: data)
+            else { return .defaultBottomZone }
+            return rect.clamped()
+        }
+        set {
+            let clamped = newValue.clamped()
+            if let data = try? JSONEncoder().encode(clamped),
+               let json = String(data: data, encoding: .utf8)
+            {
+                bottomZoneJSON = json
+            }
+        }
+    }
+
+    var topZone: NormalizedRect {
+        get {
+            guard !topZoneJSON.isEmpty,
+                  let data = topZoneJSON.data(using: .utf8),
+                  let rect = try? JSONDecoder().decode(NormalizedRect.self, from: data)
+            else { return .defaultTopZone }
+            return rect.clamped()
+        }
+        set {
+            let clamped = newValue.clamped()
+            if let data = try? JSONEncoder().encode(clamped),
+               let json = String(data: data, encoding: .utf8)
+            {
+                topZoneJSON = json
+            }
+        }
+    }
+
+    var exclusionMasks: [ExclusionMask] {
+        get {
+            guard let data = exclusionMasksJSON.data(using: .utf8),
+                  let masks = try? JSONDecoder().decode([ExclusionMask].self, from: data)
+            else { return [] }
+            return masks
+        }
+        set {
+            exclusionMaskCount = newValue.count
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                exclusionMasksJSON = json
+            }
+        }
+    }
 
     var glossaryTerms: [String] {
         glossaryTermsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
@@ -273,7 +329,10 @@ final class ShowPreset {
         name: String,
         sourceLanguage: String = "jpn",
         hasTopZone: Bool = false,
-        exclusionMaskCount: Int = 0,
+        bottomZone: NormalizedRect = .defaultBottomZone,
+        topZone: NormalizedRect = .defaultTopZone,
+        exclusionMasks: [ExclusionMask] = [],
+        exclusionMaskCount: Int? = nil,
         styleSampleCount: Int = 0,
         glossaryTerms: [String] = []
     ) {
@@ -281,7 +340,22 @@ final class ShowPreset {
         self.name = name
         self.sourceLanguage = sourceLanguage
         self.hasTopZone = hasTopZone
-        self.exclusionMaskCount = exclusionMaskCount
+        if let data = try? JSONEncoder().encode(bottomZone.clamped()),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.bottomZoneJSON = json
+        }
+        if let data = try? JSONEncoder().encode(topZone.clamped()),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.topZoneJSON = json
+        }
+        if let data = try? JSONEncoder().encode(exclusionMasks),
+           let json = String(data: data, encoding: .utf8)
+        {
+            self.exclusionMasksJSON = json
+        }
+        self.exclusionMaskCount = exclusionMaskCount ?? exclusionMasks.count
         self.styleSampleCount = styleSampleCount
         self.glossaryTermsRaw = glossaryTerms.joined(separator: "\n")
     }
@@ -380,9 +454,11 @@ final class AppModel {
     let frameScrubber = FrameScrubberController()
 
     var sidebar: SidebarItem? = .captureQueue
+    var showKitGallery: Bool = ProcessInfo.processInfo.environment["APP_KIT_GALLERY"] == "1"
     var selectedJobUID: UUID? { didSet { syncMenuState() } }
     var selectedCueUID: UUID? { didSet { syncMenuState() } }
     var selectedPresetUID: UUID?
+    var selectedOverlayRegion: OverlayRegionSelection = .bottomZone
     var scrubTimestampByJob: [UUID: Double] = [:]
     var searchText: String = ""
     var showInspector: Bool = false
@@ -697,7 +773,9 @@ final class AppModel {
         let snapshotName = preset.name
         let snapshotLang = preset.sourceLanguage
         let snapshotTop = preset.hasTopZone
-        let snapshotMasks = preset.exclusionMaskCount
+        let snapshotBottomZone = preset.bottomZone
+        let snapshotTopZone = preset.topZone
+        let snapshotMasks = preset.exclusionMasks
         let snapshotSamples = preset.styleSampleCount
         let snapshotGlossary = preset.glossaryTerms
 
@@ -711,7 +789,9 @@ final class AppModel {
                 name: snapshotName,
                 sourceLanguage: snapshotLang,
                 hasTopZone: snapshotTop,
-                exclusionMaskCount: snapshotMasks,
+                bottomZone: snapshotBottomZone,
+                topZone: snapshotTopZone,
+                exclusionMasks: snapshotMasks,
                 styleSampleCount: snapshotSamples,
                 glossaryTerms: snapshotGlossary
             )
@@ -720,6 +800,209 @@ final class AppModel {
             model.selectedPresetUID = uid
         }
         undoManager?.setActionName("Delete Show Preset")
+    }
+
+    // MARK: - S-010 Crop Zones & Exclusion Masks (Undoable)
+
+    func updateBottomZone(_ rect: NormalizedRect, for presetUID: UUID, undoManager: UndoManager? = nil) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.bottomZone
+        let clamped = rect.clamped()
+        guard previous != clamped else { return }
+        preset.bottomZone = clamped
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.updateBottomZone(previous, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Adjust Bottom Zone")
+    }
+
+    func updateTopZone(_ rect: NormalizedRect, for presetUID: UUID, undoManager: UndoManager? = nil) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.topZone
+        let clamped = rect.clamped()
+        guard previous != clamped else { return }
+        preset.topZone = clamped
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.updateTopZone(previous, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Adjust Top Zone")
+    }
+
+    func setTopZoneEnabled(_ enabled: Bool, for presetUID: UUID, undoManager: UndoManager? = nil) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.hasTopZone
+        guard previous != enabled else { return }
+        preset.hasTopZone = enabled
+        if enabled {
+            selectedOverlayRegion = .topZone
+        } else if selectedOverlayRegion == .topZone {
+            selectedOverlayRegion = .bottomZone
+        }
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.setTopZoneEnabled(previous, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName(enabled ? "Enable Top Zone" : "Disable Top Zone")
+    }
+
+    func toggleTopZone(for presetUID: UUID, undoManager: UndoManager? = nil) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        setTopZoneEnabled(!preset.hasTopZone, for: presetUID, undoManager: undoManager)
+    }
+
+    @discardableResult
+    func addExclusionMask(for presetUID: UUID, rect: NormalizedRect? = nil, undoManager: UndoManager? = nil) -> UUID? {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return nil }
+        let previousMasks = preset.exclusionMasks
+        let nextNumber = previousMasks.count + 1
+        // Offset each additional mask slightly so multiple masks never stack blindly on top of each other.
+        let offset = Double((previousMasks.count % 4)) * 0.05
+        let baseRect = rect ?? NormalizedRect(
+            x: max(0.02, NormalizedRect.defaultExclusionMask.x - offset),
+            y: min(0.85, NormalizedRect.defaultExclusionMask.y + offset),
+            width: NormalizedRect.defaultExclusionMask.width,
+            height: NormalizedRect.defaultExclusionMask.height
+        )
+        let created = ExclusionMask(label: "Mask \(nextNumber)", rect: baseRect)
+        var updated = previousMasks
+        updated.append(created)
+        preset.exclusionMasks = updated
+        selectedOverlayRegion = .exclusionMask(created.id)
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.restoreExclusionMasks(previousMasks, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Add Exclusion Mask")
+        return created.id
+    }
+
+    func updateExclusionMask(
+        _ maskID: UUID,
+        rect: NormalizedRect,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previousMasks = preset.exclusionMasks
+        guard let index = previousMasks.firstIndex(where: { $0.id == maskID }) else { return }
+        let clamped = rect.clamped()
+        guard previousMasks[index].rect != clamped else { return }
+        var updated = previousMasks
+        updated[index].rect = clamped
+        preset.exclusionMasks = updated
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.restoreExclusionMasks(previousMasks, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Adjust Exclusion Mask")
+    }
+
+    func removeExclusionMask(_ maskID: UUID, for presetUID: UUID, undoManager: UndoManager? = nil) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previousMasks = preset.exclusionMasks
+        let updated = previousMasks.filter { $0.id != maskID }
+        guard updated.count != previousMasks.count else { return }
+        preset.exclusionMasks = updated
+        if selectedOverlayRegion == .exclusionMask(maskID) {
+            selectedOverlayRegion = .bottomZone
+        }
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.restoreExclusionMasks(previousMasks, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Remove Exclusion Mask")
+    }
+
+    func restoreExclusionMasks(_ masks: [ExclusionMask], for presetUID: UUID, undoManager: UndoManager? = nil) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previousMasks = preset.exclusionMasks
+        preset.exclusionMasks = masks
+        if case .exclusionMask(let id) = selectedOverlayRegion, !masks.contains(where: { $0.id == id }) {
+            selectedOverlayRegion = .bottomZone
+        }
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.restoreExclusionMasks(previousMasks, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Update Exclusion Masks")
+    }
+
+    func resetZones(for presetUID: UUID, undoManager: UndoManager? = nil) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let prevBottom = preset.bottomZone
+        let prevTop = preset.topZone
+        let prevHasTop = preset.hasTopZone
+        preset.bottomZone = .defaultBottomZone
+        preset.topZone = .defaultTopZone
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            guard let target = model.fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+            target.bottomZone = prevBottom
+            target.topZone = prevTop
+            target.hasTopZone = prevHasTop
+            try? model.container.mainContext.save()
+        }
+        undoManager?.setActionName("Reset Crop Zones")
+    }
+
+    /// Keyboard / accessibility helper to nudge any overlay region by coded pixels (undoable).
+    func nudgeOverlayRegion(
+        _ region: OverlayRegionSelection,
+        dxPixels: Int,
+        dyPixels: Int,
+        codedWidth: Int,
+        codedHeight: Int,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let dx = Double(dxPixels) / Double(max(1, codedWidth))
+        let dy = Double(dyPixels) / Double(max(1, codedHeight))
+        switch region {
+        case .bottomZone:
+            updateBottomZone(preset.bottomZone.moved(dx: dx, dy: dy), for: presetUID, undoManager: undoManager)
+        case .topZone:
+            updateTopZone(preset.topZone.moved(dx: dx, dy: dy), for: presetUID, undoManager: undoManager)
+        case .exclusionMask(let id):
+            if let mask = preset.exclusionMasks.first(where: { $0.id == id }) {
+                updateExclusionMask(id, rect: mask.rect.moved(dx: dx, dy: dy), for: presetUID, undoManager: undoManager)
+            }
+        }
+    }
+
+    /// Keyboard / accessibility helper to resize any overlay region by coded pixels (undoable).
+    func resizeOverlayRegion(
+        _ region: OverlayRegionSelection,
+        dwPixels: Int,
+        dhPixels: Int,
+        codedWidth: Int,
+        codedHeight: Int,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let dw = Double(dwPixels) / Double(max(1, codedWidth))
+        let dh = Double(dhPixels) / Double(max(1, codedHeight))
+        switch region {
+        case .bottomZone:
+            updateBottomZone(preset.bottomZone.resized(dw: dw, dh: dh), for: presetUID, undoManager: undoManager)
+        case .topZone:
+            updateTopZone(preset.topZone.resized(dw: dw, dh: dh), for: presetUID, undoManager: undoManager)
+        case .exclusionMask(let id):
+            if let mask = preset.exclusionMasks.first(where: { $0.id == id }) {
+                updateExclusionMask(id, rect: mask.rect.resized(dw: dw, dh: dh), for: presetUID, undoManager: undoManager)
+            }
+        }
     }
 
     func verifySelectedCue(undoManager: UndoManager? = nil) {

@@ -166,7 +166,14 @@ Acceptance:
 - [unit] Normalized coordinate math clamps rects inside `0...1`, converts cleanly to pixel rects for `ffmpeg` `crop` and `drawbox=color=black@1:t=fill`, and supports `⌘Z` undo/redo.
 - [snap] `VideoCropOverlay` renders Bottom/Top zones, red hatched Exclusion Masks, corner handles, and captions in light/dark mode and in `KitGallery`.
 - [self] Keyboard accessibility actions ("Move Up/Down/Left/Right", resize, toggle Top Zone, add/remove Exclusion Mask) work without a pointer.
-Status: todo
+UX:
+- Name: `VideoCropOverlay` (DesignKit interactive normalized zone and mask overlay over the Capture frame canvas + `KitGallery` state viewer).
+- Flow: Bottom include Zone is always active; user drags interiors to move or 8 pt corner handles to resize with live coded pixel readouts on dark scrim pills, toggles optional Top `\an8` Zone, and adds/removes 0–N red diagonally hatched Exclusion Masks. Every committed move, resize, toggle, add, or delete registers a single `⌘Z` undo step on the active Show Preset.
+- Where: Directly overlaid on the aspect-fitted video frame in `Capture & Queue`, with an inline Zone & Mask control bar directly beneath the transport bar (no modal).
+- States: `rest` (1.5 pt stroke, 10% fill), `hover` (2 pt stroke, handles shown), `selected` (2 pt stroke, solid corner handles), `dragging` (live pixel readout pill), `focused` (keyboard focus ring + arrow nudging), `disabled` (40% opacity).
+- Words: "Bottom", "Top (\an8)", "Mask 1", "Top Zone (\an8)", "Add Exclusion Mask", "Remove Mask", "Reset Zones", plus `InfoPopoverButton` explaining Exclusion Masks (`drawbox` solid black fill before `crop`).
+- Access: Distinct non-color patterns (solid = Bottom, dashed = Top, diagonal hatch = Exclusion Mask); keyboard nudging (4 px / 16 px Shift) & resize (`⌥`+arrows); VoiceOver announcements with pixel crop dimensions and named actions ("Move Up/Down/Left/Right", "Widen", "Narrow", "Increase Height", "Decrease Height", "Toggle Top Zone", "Add Exclusion Mask", "Remove Exclusion Mask").
+Status: done
 
 ### S-011 Capture Target Style Samples from the current frame
 As the user, I click `Capture Style Sample` on 1–2 frames showing typical target fansubs (regular and italic/secondary color) and attach them to the active Show Preset so Stage 2 distinguishes target subtitles from baked-in source signs.

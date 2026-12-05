@@ -297,7 +297,90 @@ enum SelfTest {
                 }
             }
 
-            // 14. Settings tab switch
+            // 14. S-010: VideoCropOverlay keyboard/accessibility actions & undo/redo
+            let s010Undo = UndoManager()
+            s010Undo.groupsByEvent = false
+            model.addPreset(name: "S-010 Overlay Test")
+            if let overlayPreset = model.fetchPresets().first(where: { $0.name == "S-010 Overlay Test" }) {
+                let initialBottom = overlayPreset.bottomZone
+                s010Undo.beginUndoGrouping()
+                model.nudgeOverlayRegion(
+                    .bottomZone,
+                    dxPixels: 16,
+                    dyPixels: -16,
+                    codedWidth: 1920,
+                    codedHeight: 1080,
+                    for: overlayPreset.uid,
+                    undoManager: s010Undo
+                )
+                s010Undo.endUndoGrouping()
+                let movedBottom = overlayPreset.bottomZone
+                check(
+                    "Keyboard nudge moves Bottom Zone cleanly without a pointer",
+                    movedBottom.x > initialBottom.x && movedBottom.y < initialBottom.y
+                )
+                s010Undo.undo()
+                check("Undo restores Bottom Zone after keyboard nudge", overlayPreset.bottomZone == initialBottom)
+
+                s010Undo.beginUndoGrouping()
+                model.resizeOverlayRegion(
+                    .bottomZone,
+                    dwPixels: -32,
+                    dhPixels: 16,
+                    codedWidth: 1920,
+                    codedHeight: 1080,
+                    for: overlayPreset.uid,
+                    undoManager: s010Undo
+                )
+                s010Undo.endUndoGrouping()
+                check(
+                    "Keyboard resize adjusts Bottom Zone width and height",
+                    overlayPreset.bottomZone.width < initialBottom.width
+                        && overlayPreset.bottomZone.height > initialBottom.height
+                )
+                s010Undo.undo()
+
+                let initialHasTop = overlayPreset.hasTopZone
+                s010Undo.beginUndoGrouping()
+                model.toggleTopZone(for: overlayPreset.uid, undoManager: s010Undo)
+                s010Undo.endUndoGrouping()
+                check("Toggle Top Zone switches \\an8 active state", overlayPreset.hasTopZone == !initialHasTop)
+                s010Undo.undo()
+                check("Undo restores Top Zone state", overlayPreset.hasTopZone == initialHasTop)
+
+                let initialMaskCount = overlayPreset.exclusionMasks.count
+                s010Undo.beginUndoGrouping()
+                let addedMaskID = model.addExclusionMask(for: overlayPreset.uid, undoManager: s010Undo)
+                s010Undo.endUndoGrouping()
+                check(
+                    "Add Exclusion Mask appends normalized mask and updates count",
+                    addedMaskID != nil && overlayPreset.exclusionMasks.count == initialMaskCount + 1
+                )
+                if let addedMaskID {
+                    s010Undo.beginUndoGrouping()
+                    model.removeExclusionMask(addedMaskID, for: overlayPreset.uid, undoManager: s010Undo)
+                    s010Undo.endUndoGrouping()
+                    check(
+                        "Remove Exclusion Mask deletes mask cleanly",
+                        overlayPreset.exclusionMasks.count == initialMaskCount
+                    )
+                    s010Undo.undo()
+                    check(
+                        "Undo restores removed Exclusion Mask",
+                        overlayPreset.exclusionMasks.count == initialMaskCount + 1
+                    )
+                    s010Undo.undo()
+                    check(
+                        "Second undo removes added Exclusion Mask",
+                        overlayPreset.exclusionMasks.count == initialMaskCount
+                    )
+                }
+                model.deletePreset(uid: overlayPreset.uid)
+            } else {
+                check("Created S-010 test preset", false)
+            }
+
+            // 15. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)

@@ -9,34 +9,40 @@ struct ContentView: View {
     var body: some View {
         @Bindable var model = model
 
-        NavigationSplitView {
-            sidebar
-        } detail: {
-            detailWorkspace
-        }
-        .inspector(isPresented: $model.showInspector) {
-            InspectorPanel()
-                .inspectorColumnWidth(
-                    min: LayoutMetric.inspectorMin,
-                    ideal: LayoutMetric.inspectorIdeal,
-                    max: LayoutMetric.inspectorMax
-                )
-                .toolbar {
-                    ToolbarSpacer(.flexible)
-                    ToolbarItem {
-                        Button {
-                            model.showInspector.toggle()
-                        } label: {
-                            Label(
-                                model.showInspector ? "Hide Inspector" : "Show Inspector",
-                                systemImage: "sidebar.trailing"
-                            )
-                        }
-                        .help("Show or hide the inspector (Control-Command-I)")
-                    }
+        Group {
+            if model.showKitGallery {
+                KitGalleryView()
+            } else {
+                NavigationSplitView {
+                    sidebar
+                } detail: {
+                    detailWorkspace
                 }
+                .inspector(isPresented: $model.showInspector) {
+                    InspectorPanel()
+                        .inspectorColumnWidth(
+                            min: LayoutMetric.inspectorMin,
+                            ideal: LayoutMetric.inspectorIdeal,
+                            max: LayoutMetric.inspectorMax
+                        )
+                        .toolbar {
+                            ToolbarSpacer(.flexible)
+                            ToolbarItem {
+                                Button {
+                                    model.showInspector.toggle()
+                                } label: {
+                                    Label(
+                                        model.showInspector ? "Hide Inspector" : "Show Inspector",
+                                        systemImage: "sidebar.trailing"
+                                    )
+                                }
+                                .help("Show or hide the inspector (Control-Command-I)")
+                            }
+                        }
+                }
+                .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search OCR and STT tracks")
+            }
         }
-        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search OCR and STT tracks")
         .onAppear {
             if !Store.isOverridden, let restored = SidebarItem(rawValue: storedSidebarRaw) {
                 model.sidebar = restored
