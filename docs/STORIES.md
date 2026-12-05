@@ -255,7 +255,14 @@ Acceptance:
 - [unit] Binary-search boundary solver narrows a coarse `4 fps` transition (`±250 ms`) to exact single-frame millisecond precision in `≤ 4` probes per boundary.
 - [unit] Temporal median compositor reduces moving-background variance across 3–5 synthetic frames while keeping static text pixels crisp, falling back to the highest-Laplacian-variance frame when motion is minimal or cue is very short.
 - [unit] Output crops are saved as full-color RGB PNGs inside `jobs/<jobID>/stage1/crops/` (no fragile binarization).
-Status: todo
+UX:
+- Name: Stage 1 Boundary Refinement, Temporal-Median Crops & Auto-Expand Re-Crop (seamless phase inside Stage 1 progress bar + cue metadata).
+- Flow: Immediately after coarse scanning, Stage 1 refines each cue's start/end boundaries to exact single-frame millisecond precision in `≤ 4` binary-search probes, composites 3–5 middle frames via pixel-wise temporal median (or sharpest Laplacian fallback), automatically expands only touched crop edges (`+15%` vertical / `+10%` horizontal, up to 2 passes while preserving all red Exclusion Masks) whenever `EdgeClipDetector` flags a clipped subtitle, and saves clean full-color RGB PNG crops inside `jobs/<jobID>/stage1/crops/`.
+- Where: Inline progress text (`Refining cue X / Y…`) inside `Capture & Queue`'s active extraction card, plus `auto-expanded` count in the completed job summary (no extra modal).
+- States: Scanning -> Refining cues (`Refining cue 2 / 8…`) -> Completed (`N cues, M auto-expanded`) -> Cached reuse on reopen.
+- Words: "Refining cue X / Y…", "Stage 1 complete (N cues, M auto-expanded)".
+- Access: Progress bar updates smoothly with VoiceOver status announcements; respects Reduce Motion.
+Status: done
 
 ---
 

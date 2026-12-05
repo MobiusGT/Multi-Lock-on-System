@@ -629,6 +629,51 @@ enum SelfTest {
                                 "edges=\(detected.map(\.clippedEdges))"
                             )
 
+                            // S-015 checks: binary-search boundary refinement, lossless RGB PNG crops, and Auto-Expand Crop
+                            if let cue1 = detected.first(where: { $0.rawText.uppercased().contains("RELAYS") }) {
+                                check(
+                                    "Stage 1 binary-search refines cue boundaries to single-frame precision (~500ms..2000ms)",
+                                    abs(cue1.startMs - 500) <= 60 && abs(cue1.endMs - 2000) <= 60,
+                                    "startMs=\(cue1.startMs), endMs=\(cue1.endMs)"
+                                )
+                            } else {
+                                check("Stage 1 binary-search refines cue boundaries to single-frame precision (~500ms..2000ms)", false, "cue1 missing")
+                            }
+
+                            let cropsDir = model.stageCache.stage1CropsDirectory(for: job.uid)
+                            let pngSignature = Data([0x89, 0x50, 0x4E, 0x47])
+                            let allCropsValidPNG = !detected.isEmpty && detected.allSatisfy { cue in
+                                guard let name = cue.cropFilename, !name.isEmpty else { return false }
+                                let url = cropsDir.appending(path: name, directoryHint: .notDirectory)
+                                guard let bytes = try? Data(contentsOf: url), bytes.count > 64 else { return false }
+                                return bytes.prefix(4) == pngSignature
+                            }
+                            check(
+                                "Stage 1 saves lossless full-color RGB PNG cue crops under jobs/<jobID>/stage1/crops/",
+                                allCropsValidPNG,
+                                "files=\(detected.compactMap(\.cropFilename))"
+                            )
+
+                            let expandedCue = detected.first(where: { $0.wasAutoExpanded })
+                            let expandedText = expandedCue?.rawText.uppercased() ?? ""
+                            let expandedHeight = expandedCue?.effectiveCropRect?.height ?? 0
+                            check(
+                                "Stage 1 Auto-Expand Crop widens touched edges and recovers clipped lines",
+                                expandedCue != nil
+                                    && expandedHeight > s14Preset.bottomZone.height
+                                    && (expandedText.contains("ORBITAL") || expandedText.contains("HOLD FIRE")),
+                                "wasAutoExpanded=\(expandedCue != nil), height=\(expandedHeight) vs \(s14Preset.bottomZone.height), text=\(expandedText)"
+                            )
+
+                            let syncedCues = model.fetchCues().filter { $0.jobUID == job.uid }
+                            check(
+                                "SwiftData SubtitleCue syncs effectiveCropRect, cropFilename, and wasAutoExpanded",
+                                syncedCues.count == detected.count
+                                    && syncedCues.contains(where: { $0.wasAutoExpanded && !$0.cropFilename.isEmpty })
+                                    && syncedCues.allSatisfy({ !$0.isTextClipped }),
+                                "synced=\(syncedCues.count)"
+                            )
+
                             // Verify Stop (⌘.) cancels an in-flight Stage 1 scan in under 1 second
                             let stopClock = ContinuousClock()
                             model.startStage1Extraction(for: job.uid, forceRerun: true)

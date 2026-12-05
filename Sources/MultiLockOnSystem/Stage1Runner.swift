@@ -9,11 +9,25 @@ private typealias CropNormRect = MultiLockOnSystemKit.NormalizedRect
 struct Stage1ProgressUpdate: Equatable, Sendable {
     let scannedFrames: Int
     let totalFrames: Int
+    let fraction: Double
     let message: String
 
-    var fraction: Double {
-        guard totalFrames > 0 else { return 0 }
-        return min(max(0.0, Double(scannedFrames) / Double(totalFrames)), 1.0)
+    nonisolated init(
+        scannedFrames: Int,
+        totalFrames: Int,
+        fraction: Double? = nil,
+        message: String
+    ) {
+        self.scannedFrames = scannedFrames
+        self.totalFrames = totalFrames
+        if let fraction {
+            self.fraction = min(max(0.0, fraction), 1.0)
+        } else if totalFrames > 0 {
+            self.fraction = min(max(0.0, Double(scannedFrames) / Double(totalFrames)), 1.0)
+        } else {
+            self.fraction = 0
+        }
+        self.message = message
     }
 }
 
@@ -140,35 +154,66 @@ enum Stage1Runner {
             return lhs.zone == .bottom && rhs.zone == .top
         }
 
+        let cacheManager = StageCacheManager(rootDirectory: request.cacheRootDirectory)
+        let cropsDir = cacheManager.stage1CropsDirectory(for: request.jobUID)
+        try? FileManager.default.removeItem(at: cropsDir)
+        try FileManager.default.createDirectory(at: cropsDir, withIntermediateDirectories: true)
+
+        let maxVideoMs = max(1, Int((max(0.1, request.durationSeconds) * 1000.0).rounded()))
+        let cueCount = allClustered.count
         var cachedCues: [CachedStage1Cue] = []
+        cachedCues.reserveCapacity(cueCount)
+
         for (idx, cue) in allClustered.enumerated() {
+            if Task.isCancelled {
+                return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
+            }
+
+            let refineFraction = 0.65 + (0.35 * (Double(idx) / Double(max(1, cueCount))))
+            onProgress(
+                Stage1ProgressUpdate(
+                    scannedFrames: totalScanned,
+                    totalFrames: max(1, totalScanned),
+                    fraction: refineFraction,
+                    message: "Refining cue \(idx + 1) / \(cueCount)…"
+                )
+            )
+
             let baseZone = (cue.zone == .top && request.preset.hasTopZone)
                 ? request.preset.topZone
                 : request.preset.bottomZone
-            let edgeNames = CropEdge.allCases.filter { cue.clippedEdges.contains($0) }.map(\.rawValue)
-            cachedCues.append(
-                CachedStage1Cue(
-                    id: cue.id,
-                    index: idx + 1,
-                    startMs: cue.startMs,
-                    endMs: cue.endMs,
-                    zone: cue.zone,
-                    rawText: cue.representativeText,
-                    cropFilename: nil,
-                    effectiveCropRect: baseZone,
-                    wasAutoExpanded: false,
-                    clippedEdges: edgeNames,
-                    isTextClipped: false,
-                    confidence: cue.confidence
-                )
+
+            let refined = await refineAndCompositeCue(
+                cue: cue,
+                cueIndex: idx + 1,
+                baseZone: baseZone,
+                exclusionMasks: masks,
+                maxVideoMs: maxVideoMs,
+                request: request,
+                cacheManager: cacheManager,
+                processBox: processBox
             )
+
+            if Task.isCancelled {
+                return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
+            }
+
+            cachedCues.append(refined)
         }
 
-        let cacheManager = StageCacheManager(rootDirectory: request.cacheRootDirectory)
         try cacheManager.saveStage1Cues(
             cachedCues,
             fingerprint: request.stage1Fingerprint,
             jobUID: request.jobUID
+        )
+
+        onProgress(
+            Stage1ProgressUpdate(
+                scannedFrames: totalScanned,
+                totalFrames: max(1, totalScanned),
+                fraction: 1.0,
+                message: "Stage 1 complete (\(cachedCues.count) cues)"
+            )
         )
 
         return Stage1RunOutcome(
@@ -177,6 +222,342 @@ enum Stage1Runner {
             usedCache: false,
             wasCancelled: false
         )
+    }
+
+    // MARK: - S-015 Boundary Refinement, Temporal-Median Crop & Auto-Expand
+
+    private nonisolated static func refineAndCompositeCue(
+        cue: ClusteredCue,
+        cueIndex: Int,
+        baseZone: CropNormRect,
+        exclusionMasks: [CropNormRect],
+        maxVideoMs: Int,
+        request: Stage1RunRequest,
+        cacheManager: StageCacheManager,
+        processBox: ActiveProcessBox
+    ) async -> CachedStage1Cue {
+        let isFrameDelta = request.engines.stage1Engine == .frameDelta
+        let matchThreshold = max(0.55, request.engines.stage1SimilarityThreshold - 0.20)
+
+        let isCuePresentAt: (Int) async -> Bool = { timestampMs in
+            guard !Task.isCancelled else { return false }
+            let clampedSec = min(max(0.0, Double(timestampMs) / 1000.0), max(0.0, request.durationSeconds - 0.005))
+            guard let frame = extractSingleCroppedRGBA(
+                request: request,
+                atSeconds: clampedSec,
+                zoneRect: baseZone,
+                exclusionMasks: exclusionMasks,
+                processBox: processBox
+            ) else {
+                return false
+            }
+            if isFrameDelta {
+                return hasSubtitleLumaPresence(rgba: frame.data)
+            }
+            guard let cgImage = FFmpegStage1Pipeline.makeCGImage(
+                fromRGBA: frame.data,
+                width: frame.width,
+                height: frame.height
+            ) else {
+                return false
+            }
+            let ocr = recognizeText(in: cgImage, sourceLanguage: request.preset.sourceLanguage)
+            guard !CueClusterer.normalizeForComparison(ocr.text).isEmpty else { return false }
+            return CueClusterer.textSimilarity(ocr.text, cue.representativeText) >= matchThreshold
+        }
+
+        // 1. Binary-search start and end boundaries (≤ 4 probes each) to exact frame precision.
+        let refinedStart = await BoundaryRefiner.refineStart(
+            lowMs: max(0, cue.startBracketLowMs),
+            highMs: min(maxVideoMs, cue.startMs),
+            fps: request.frameRate,
+            maxProbes: 4,
+            isCuePresentAt: isCuePresentAt
+        )
+
+        let endLowMs = min(maxVideoMs, cue.sampleTimestampsMs.last ?? cue.startMs)
+        let endHighMs = min(maxVideoMs, max(endLowMs, cue.endBracketHighMs))
+        let refinedEnd = await BoundaryRefiner.refineEnd(
+            lowMs: endLowMs,
+            highMs: endHighMs,
+            fps: request.frameRate,
+            maxProbes: 4,
+            isCuePresentAt: isCuePresentAt
+        )
+
+        let finalStartMs = refinedStart.timestampMs
+        let minFrameMs = max(1, Int((1000.0 / FFmpegFrameCommand.sanitizedFPS(request.frameRate)).rounded()))
+        let finalEndMs = max(finalStartMs + minFrameMs, refinedEnd.timestampMs)
+
+        // 2. Extract 3–5 middle frames and composite full-color RGB temporal median (or sharpest fallback).
+        let middleTimestamps = TemporalMedianCompositor.sampleTimestampsMs(
+            startMs: finalStartMs,
+            endMs: finalEndMs,
+            maxFrames: 5
+        )
+
+        var effectiveRect = baseZone
+        var wasAutoExpanded = false
+        var finalText = cue.representativeText
+        var finalConfidence = cue.confidence
+        var recordedClippedEdges = cue.clippedEdges
+        var activeClippedEdges = cue.clippedEdges
+
+        var composited = compositeCrop(
+            timestampsMs: middleTimestamps,
+            zoneRect: effectiveRect,
+            exclusionMasks: exclusionMasks,
+            request: request,
+            processBox: processBox
+        )
+
+        if let initialCrop = composited, !isFrameDelta, !Task.isCancelled {
+            let ocr = recognizeText(in: initialCrop.image, sourceLanguage: request.preset.sourceLanguage)
+            if !CueClusterer.normalizeForComparison(ocr.text).isEmpty {
+                if ocr.text.count >= finalText.count || ocr.confidence > finalConfidence {
+                    finalText = ocr.text
+                    finalConfidence = max(finalConfidence, ocr.confidence)
+                }
+            }
+            let report = EdgeClipDetector.detectClippedEdges(
+                textBoxes: ocr.textBoxes,
+                activeZone: effectiveRect,
+                exclusionMasks: exclusionMasks,
+                margin: request.engines.stage1EdgeClipMargin
+            )
+            activeClippedEdges.formUnion(report.touchedEdges)
+            recordedClippedEdges.formUnion(report.touchedEdges)
+        }
+
+        // 3. Auto-Expand Crop on Clipped Text: expand ONLY touched edge(s) (+15% V / +10% H),
+        // preserving all red Exclusion Masks, up to stage1MaxAutoExpandSteps until unclipped.
+        if request.engines.stage1AutoExpandEnabled && !activeClippedEdges.isEmpty {
+            let maxSteps = max(1, min(request.engines.stage1MaxAutoExpandSteps, 4))
+            for _ in 0..<maxSteps {
+                if Task.isCancelled || activeClippedEdges.isEmpty { break }
+
+                let expanded = effectiveRect.expandedForClippedEdges(
+                    activeClippedEdges,
+                    verticalPadFraction: 0.15,
+                    horizontalPadFraction: 0.10
+                )
+                guard expanded != effectiveRect else { break }
+
+                guard let expandedCrop = compositeCrop(
+                    timestampsMs: middleTimestamps,
+                    zoneRect: expanded,
+                    exclusionMasks: exclusionMasks,
+                    request: request,
+                    processBox: processBox
+                ) else {
+                    break
+                }
+
+                effectiveRect = expanded
+                wasAutoExpanded = true
+                composited = expandedCrop
+
+                if !isFrameDelta && !Task.isCancelled {
+                    let ocr = recognizeText(in: expandedCrop.image, sourceLanguage: request.preset.sourceLanguage)
+                    if !CueClusterer.normalizeForComparison(ocr.text).isEmpty {
+                        finalText = ocr.text
+                        finalConfidence = ocr.confidence
+                    }
+                    let nextReport = EdgeClipDetector.detectClippedEdges(
+                        textBoxes: ocr.textBoxes,
+                        activeZone: effectiveRect,
+                        exclusionMasks: exclusionMasks,
+                        margin: request.engines.stage1EdgeClipMargin
+                    )
+                    activeClippedEdges = nextReport.touchedEdges
+                    recordedClippedEdges.formUnion(nextReport.touchedEdges)
+                    if !nextReport.isClipped {
+                        break
+                    }
+                } else {
+                    break
+                }
+            }
+        }
+
+        // 4. Save full-color lossless RGB PNG crop inside jobs/<jobID>/stage1/crops/.
+        var savedFilename: String? = nil
+        if let finalCrop = composited, !Task.isCancelled {
+            let filename = String(format: "cue_%04d.png", cueIndex)
+            if (try? TemporalMedianCompositor.saveCropPNG(
+                finalCrop.image,
+                filename: filename,
+                jobUID: request.jobUID,
+                cacheManager: cacheManager
+            )) != nil {
+                savedFilename = filename
+            }
+        }
+
+        let edgeNames = CropEdge.allCases.filter { recordedClippedEdges.contains($0) }.map(\.rawValue)
+        return CachedStage1Cue(
+            id: cue.id,
+            index: cueIndex,
+            startMs: finalStartMs,
+            endMs: finalEndMs,
+            zone: cue.zone,
+            rawText: finalText,
+            cropFilename: savedFilename,
+            effectiveCropRect: effectiveRect,
+            wasAutoExpanded: wasAutoExpanded,
+            clippedEdges: edgeNames,
+            // Reserved as a safety-net flag for Stage 2's VLM if text remains clipped after auto-expand.
+            isTextClipped: false,
+            confidence: finalConfidence
+        )
+    }
+
+    private nonisolated static func compositeCrop(
+        timestampsMs: [Int],
+        zoneRect: CropNormRect,
+        exclusionMasks: [CropNormRect],
+        request: Stage1RunRequest,
+        processBox: ActiveProcessBox
+    ) -> CompositedCropResult? {
+        var frames: [Data] = []
+        frames.reserveCapacity(timestampsMs.count)
+        var frameW = 0
+        var frameH = 0
+
+        for tsMs in timestampsMs {
+            guard !Task.isCancelled else { return nil }
+            let sec = min(max(0.0, Double(tsMs) / 1000.0), max(0.0, request.durationSeconds - 0.005))
+            if let extracted = extractSingleCroppedRGBA(
+                request: request,
+                atSeconds: sec,
+                zoneRect: zoneRect,
+                exclusionMasks: exclusionMasks,
+                processBox: processBox
+            ) {
+                if frameW == 0 {
+                    frameW = extracted.width
+                    frameH = extracted.height
+                }
+                if extracted.width == frameW && extracted.height == frameH {
+                    frames.append(extracted.data)
+                }
+            }
+        }
+
+        guard !frames.isEmpty, frameW > 0, frameH > 0 else { return nil }
+        return TemporalMedianCompositor.composite(
+            rgbaFrames: frames,
+            width: frameW,
+            height: frameH
+        )
+    }
+
+    private nonisolated static func extractSingleCroppedRGBA(
+        request: Stage1RunRequest,
+        atSeconds seconds: Double,
+        zoneRect: CropNormRect,
+        exclusionMasks: [CropNormRect],
+        processBox: ActiveProcessBox
+    ) -> (data: Data, width: Int, height: Int)? {
+        guard !Task.isCancelled else { return nil }
+        if let hw = runSingleCroppedFFmpeg(
+            request: request,
+            atSeconds: seconds,
+            zoneRect: zoneRect,
+            exclusionMasks: exclusionMasks,
+            useVideoToolbox: true,
+            processBox: processBox
+        ) {
+            return hw
+        }
+        guard !Task.isCancelled else { return nil }
+        return runSingleCroppedFFmpeg(
+            request: request,
+            atSeconds: seconds,
+            zoneRect: zoneRect,
+            exclusionMasks: exclusionMasks,
+            useVideoToolbox: false,
+            processBox: processBox
+        )
+    }
+
+    private nonisolated static func runSingleCroppedFFmpeg(
+        request: Stage1RunRequest,
+        atSeconds seconds: Double,
+        zoneRect: CropNormRect,
+        exclusionMasks: [CropNormRect],
+        useVideoToolbox: Bool,
+        processBox: ActiveProcessBox
+    ) -> (data: Data, width: Int, height: Int)? {
+        let dims = FFmpegStage1Pipeline.outputDimensions(
+            for: zoneRect,
+            codedWidth: request.codedWidth,
+            codedHeight: request.codedHeight,
+            sampleAspectRatio: request.sampleAspectRatio
+        )
+        let expectedBytes = dims.width * dims.height * 4
+        guard expectedBytes > 0, !Task.isCancelled else { return nil }
+
+        let args = FFmpegStage1Pipeline.singleCroppedFrameArguments(
+            videoPath: request.videoPath,
+            atSeconds: seconds,
+            zone: zoneRect,
+            exclusionMasks: exclusionMasks,
+            codedWidth: request.codedWidth,
+            codedHeight: request.codedHeight,
+            sampleAspectRatio: request.sampleAspectRatio,
+            useVideoToolbox: useVideoToolbox
+        )
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: request.ffmpegPath)
+        process.arguments = args
+        let outPipe = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = outPipe
+        process.standardError = FileHandle.nullDevice
+
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+
+        processBox.store(process)
+        if Task.isCancelled {
+            process.terminate()
+            processBox.clearIfMatching(process)
+            return nil
+        }
+        defer {
+            if process.isRunning {
+                process.terminate()
+            }
+            processBox.clearIfMatching(process)
+        }
+
+        let reader = outPipe.fileHandleForReading
+        var buffer = Data()
+        buffer.reserveCapacity(expectedBytes)
+        while buffer.count < expectedBytes {
+            if Task.isCancelled {
+                process.terminate()
+                return nil
+            }
+            let chunk = reader.availableData
+            if chunk.isEmpty { break }
+            buffer.append(chunk)
+        }
+
+        if Task.isCancelled {
+            process.terminate()
+            return nil
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, buffer.count >= expectedBytes else {
+            return nil
+        }
+        return (Data(buffer.prefix(expectedBytes)), dims.width, dims.height)
     }
 
     // MARK: - Streaming Zone Scanner
@@ -365,6 +746,7 @@ enum Stage1Runner {
                         Stage1ProgressUpdate(
                             scannedFrames: globalFrame,
                             totalFrames: totalDisplay,
+                            fraction: 0.65 * (Double(globalFrame) / Double(max(1, totalDisplay))),
                             message: "Scanning frame \(globalFrame.formatted()) / \(totalDisplay.formatted())…"
                         )
                     )

@@ -203,6 +203,8 @@ public enum CueClusterer: Sendable {
             var representativeText: String
             var bestScore: Double
             var clippedEdges: Set<CropEdge>
+            var firstEmptyAfterLastMs: Int?
+            var lastEmptyAfterLastMs: Int?
         }
 
         var finished: [ClusteredCue] = []
@@ -238,11 +240,17 @@ public enum CueClusterer: Sendable {
             let isEmpty = normalizeForComparison(trimmed).isEmpty
 
             if isEmpty {
-                if let open = current {
+                if var open = current {
+                    if open.firstEmptyAfterLastMs == nil {
+                        open.firstEmptyAfterLastMs = sample.timestampMs
+                    }
+                    open.lastEmptyAfterLastMs = sample.timestampMs
                     let gap = sample.timestampMs - (open.samples.last?.timestampMs ?? sample.timestampMs)
                     if gap > maxMergeGapMs {
-                        finalize(open, endBracketHighMs: sample.timestampMs)
+                        finalize(open, endBracketHighMs: open.firstEmptyAfterLastMs ?? sample.timestampMs)
                         current = nil
+                    } else {
+                        current = open
                     }
                 }
                 if current == nil {
@@ -266,6 +274,8 @@ public enum CueClusterer: Sendable {
                     open.samples.append(sample)
                     open.lastHash = sample.dHash
                     open.clippedEdges.formUnion(sample.clippedEdges)
+                    open.firstEmptyAfterLastMs = nil
+                    open.lastEmptyAfterLastMs = nil
                     // Prefer the longest clean high-confidence text as representative OCR text.
                     let score = sample.confidence * Double(trimmed.count)
                     if score > open.bestScore {
@@ -275,15 +285,17 @@ public enum CueClusterer: Sendable {
                     current = open
                 } else {
                     // Clean split on direct subtitle transition!
-                    finalize(open, endBracketHighMs: sample.timestampMs)
+                    finalize(open, endBracketHighMs: open.firstEmptyAfterLastMs ?? sample.timestampMs)
                     current = OpenCluster(
                         zone: sample.zone,
-                        startBracketLowMs: lastTimestamp,
+                        startBracketLowMs: open.lastEmptyAfterLastMs ?? lastTimestamp,
                         samples: [sample],
                         lastHash: sample.dHash,
                         representativeText: trimmed,
                         bestScore: sample.confidence * Double(trimmed.count),
-                        clippedEdges: sample.clippedEdges
+                        clippedEdges: sample.clippedEdges,
+                        firstEmptyAfterLastMs: nil,
+                        lastEmptyAfterLastMs: nil
                     )
                 }
             } else {
@@ -294,14 +306,16 @@ public enum CueClusterer: Sendable {
                     lastHash: sample.dHash,
                     representativeText: trimmed,
                     bestScore: sample.confidence * Double(trimmed.count),
-                    clippedEdges: sample.clippedEdges
+                    clippedEdges: sample.clippedEdges,
+                    firstEmptyAfterLastMs: nil,
+                    lastEmptyAfterLastMs: nil
                 )
             }
         }
 
         if let open = current {
             let lastTs = open.samples.last?.timestampMs ?? 0
-            finalize(open, endBracketHighMs: lastTs + safeStep)
+            finalize(open, endBracketHighMs: open.firstEmptyAfterLastMs ?? (lastTs + safeStep))
         }
 
         return finished
