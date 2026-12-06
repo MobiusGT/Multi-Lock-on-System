@@ -110,7 +110,8 @@ extension AppModel {
             return false
         }
         do {
-            let cues = try SubtitleFileParser.parse(url: url)
+            let parsedTrack = try SubtitleFileParser.parseTrack(url: url)
+            let cues = parsedTrack.cues
             guard !cues.isEmpty else {
                 subCompareErrorMessage = "No subtitle cues found in \(url.lastPathComponent)."
                 return false
@@ -121,7 +122,8 @@ extension AppModel {
                 slotIndex: slot,
                 label: label,
                 sourcePath: url.path,
-                cues: cues
+                cues: cues,
+                nonDialogueASS: parsedTrack.nonDialogueASS
             )
             subCompareTracks.removeAll { $0.slotIndex == slot }
             subCompareTracks.append(track)
@@ -1286,7 +1288,8 @@ extension AppModel {
             title: subCompareSessionTitle,
             presetName: preset?.name ?? "Master Comparison",
             sourceLanguage: preset?.sourceLanguage ?? "jpn",
-            assStyle: styleOverride ?? preset?.assStyleOptions ?? .default
+            assStyle: styleOverride ?? preset?.assStyleOptions ?? .default,
+            assStyleMerge: resolvedSubCompareASSStyleMerge()
         )
         return try SubtitleExporter.export(
             cues: cues,
@@ -1335,6 +1338,58 @@ extension AppModel {
         )
     }
 
+    // MARK: - S-039 Consistency Linter & Non-Dialogue .ass Merger
+
+    var subCompareTracksWithNonDialogueASS: [SubCompareTrack] {
+        subCompareTracks.filter { track in
+            if let pkg = track.nonDialogueASS {
+                return !pkg.isEmpty
+            }
+            return false
+        }
+    }
+
+    var subCompareConsistencyIssues: [MasterConsistencyIssue] {
+        guard !subCompareRows.isEmpty else { return [] }
+        let preset = resolvedSubComparePreset()
+        let lines = subCompareRows.map { row in
+            MasterConsistencyLine(
+                id: row.id,
+                index: row.rowIndex,
+                startMs: row.masterStartMs,
+                text: row.masterText,
+                candidateTexts: row.cells.values.map(\.text)
+            )
+        }
+        return MasterConsistencyLinter.lint(
+            lines: lines,
+            glossary: preset?.glossaryEntries ?? [],
+            policy: preset?.honorificsPolicy ?? .flagMismatches
+        )
+    }
+
+    func applySubCompareConsistencyFix(
+        _ issue: MasterConsistencyIssue,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let suggested = issue.suggestedLineText else { return }
+        updateSubCompareMasterText(rowID: issue.rowID, text: suggested, undoManager: undoManager)
+        undoManager?.setActionName("Apply Canonical Fix")
+    }
+
+    func resolvedSubCompareASSStyleMerge() -> ASSMergeInput? {
+        guard let slot = subCompareMergeNonDialogueSlot,
+              let track = subCompareTracks.first(where: { $0.slotIndex == slot }),
+              let pkg = track.nonDialogueASS,
+              !pkg.isEmpty
+        else { return nil }
+        return ASSMergeInput(
+            package: pkg,
+            trackOffsetMs: track.effectiveOffsetMs,
+            fpsScaleFactor: track.fpsScaleFactor
+        )
+    }
+
     // MARK: - S-036 Persistent Sessions, Consensus Auto-Fill & Conflict Stepping
 
     var subCompareUnreviewedConflictCount: Int {
@@ -1365,7 +1420,8 @@ extension AppModel {
             originalCCCues: subCompareOriginalCCCues,
             sceneCutMs: subCompareSceneCutMs,
             trackScores: subCompareTrackScores,
-            recommendedTimingSlot: subCompareRecommendedSlot
+            recommendedTimingSlot: subCompareRecommendedSlot,
+            mergeNonDialogueSlot: subCompareMergeNonDialogueSlot
         )
     }
 
@@ -1404,6 +1460,7 @@ extension AppModel {
         subCompareSceneCutMs = session.sceneCutMs
         subCompareTrackScores = session.trackScores
         subCompareRecommendedSlot = session.recommendedTimingSlot
+        subCompareMergeNonDialogueSlot = session.mergeNonDialogueSlot
         subComparePolishSuggestions = [:]
         subCompareErrorMessage = nil
 
@@ -1427,6 +1484,7 @@ extension AppModel {
         subCompareSessionTitle = "Untitled Comparison"
         subCompareTracks = []
         subCompareAnchorSlot = 0
+        subCompareMergeNonDialogueSlot = nil
         subCompareAlignmentMode = .autoHybrid
         subCompareTimingMode = .recommendedTrack
         subComparePinnedTimingSlot = nil

@@ -48,6 +48,8 @@ public struct SubCompareTrack: Identifiable, Equatable, Codable, Sendable {
     public var estimatedOffsetMs: Int
     public var manualOffsetMs: Int
     public var fpsScaleFactor: Double
+    /// Preserved `[V4+ Styles]` and non-dialogue `Dialogue:` events when loaded from an `.ass` / `.ssa` track (S-039).
+    public var nonDialogueASS: ASSNonDialoguePackage?
 
     public var effectiveOffsetMs: Int {
         estimatedOffsetMs + manualOffsetMs
@@ -62,7 +64,8 @@ public struct SubCompareTrack: Identifiable, Equatable, Codable, Sendable {
         cues: [SubCompareCue],
         estimatedOffsetMs: Int = 0,
         manualOffsetMs: Int = 0,
-        fpsScaleFactor: Double = 1.0
+        fpsScaleFactor: Double = 1.0,
+        nonDialogueASS: ASSNonDialoguePackage? = nil
     ) {
         self.id = id
         self.slotIndex = min(max(0, slotIndex), 3)
@@ -73,6 +76,22 @@ public struct SubCompareTrack: Identifiable, Equatable, Codable, Sendable {
         self.estimatedOffsetMs = estimatedOffsetMs
         self.manualOffsetMs = manualOffsetMs
         self.fpsScaleFactor = fpsScaleFactor > 0 ? fpsScaleFactor : 1.0
+        self.nonDialogueASS = nonDialogueASS
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        slotIndex = min(max(0, try c.decode(Int.self, forKey: .slotIndex)), 3)
+        label = try c.decode(String.self, forKey: .label)
+        sourcePath = try c.decodeIfPresent(String.self, forKey: .sourcePath)
+        sourceJobUID = try c.decodeIfPresent(UUID.self, forKey: .sourceJobUID)
+        cues = try c.decodeIfPresent([SubCompareCue].self, forKey: .cues) ?? []
+        estimatedOffsetMs = try c.decodeIfPresent(Int.self, forKey: .estimatedOffsetMs) ?? 0
+        manualOffsetMs = try c.decodeIfPresent(Int.self, forKey: .manualOffsetMs) ?? 0
+        let decodedScale = try c.decodeIfPresent(Double.self, forKey: .fpsScaleFactor) ?? 1.0
+        fpsScaleFactor = decodedScale > 0 ? decodedScale : 1.0
+        nonDialogueASS = try c.decodeIfPresent(ASSNonDialoguePackage.self, forKey: .nonDialogueASS)
     }
 
     public func adjustedTimestamp(_ ms: Int) -> Int {
@@ -279,6 +298,11 @@ public enum SubtitleFileParser: Sendable {
     public static let supportedExtensions: Set<String> = ["srt", "ass", "ssa", "vtt"]
 
     public static func parse(url: URL) throws -> [SubCompareCue] {
+        try parseTrack(url: url).cues
+    }
+
+    /// Parses any supported subtitle file and also preserves non-dialogue `.ass` styles & events (`Sign` / `Typeset` / `OP` / `ED`).
+    public static func parseTrack(url: URL) throws -> (cues: [SubCompareCue], nonDialogueASS: ASSNonDialoguePackage?) {
         let data = try Data(contentsOf: url)
         let text: String
         if let utf8 = String(data: data, encoding: .utf8) {
@@ -290,24 +314,32 @@ public enum SubtitleFileParser: Sendable {
         } else {
             text = String(decoding: data, as: UTF8.self)
         }
-        return parse(content: text, formatHint: url.pathExtension.lowercased())
+        return parseTrack(content: text, formatHint: url.pathExtension.lowercased())
     }
 
     public static func parse(content: String, formatHint: String? = nil) -> [SubCompareCue] {
+        parseTrack(content: content, formatHint: formatHint).cues
+    }
+
+    public static func parseTrack(
+        content: String,
+        formatHint: String? = nil
+    ) -> (cues: [SubCompareCue], nonDialogueASS: ASSNonDialoguePackage?) {
         let cleaned = stripBOM(content)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
+        guard !trimmed.isEmpty else { return ([], nil) }
 
         let hint = (formatHint ?? "").lowercased()
         if hint == "ass" || hint == "ssa" || trimmed.contains("[Events]") || trimmed.contains("[Script Info]") {
-            return parseASS(cleaned)
+            let pkg = ASSStyleMerger.extractNonDialogue(fromASSContent: cleaned)
+            return (parseASS(cleaned), pkg.isEmpty ? nil : pkg)
         }
         if hint == "vtt" || trimmed.hasPrefix("WEBVTT") {
-            return parseVTT(cleaned)
+            return (parseVTT(cleaned), nil)
         }
-        return parseSRT(cleaned)
+        return (parseSRT(cleaned), nil)
     }
 
     /// Converts cues from the app's active extraction job directly into `SubCompareCue` entries.

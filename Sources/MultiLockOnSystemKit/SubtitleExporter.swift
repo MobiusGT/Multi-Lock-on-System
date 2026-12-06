@@ -90,6 +90,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     public var presetName: String
     public var sourceLanguage: String
     public var assStyle: ASSStyleOptions
+    public var assStyleMerge: ASSMergeInput?
 
     public init(
         exportSRT: Bool = true,
@@ -100,7 +101,8 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         title: String = "Untitled",
         presetName: String = "",
         sourceLanguage: String = "jpn",
-        assStyle: ASSStyleOptions = .default
+        assStyle: ASSStyleOptions = .default,
+        assStyleMerge: ASSMergeInput? = nil
     ) {
         self.exportSRT = exportSRT
         self.exportASS = exportASS
@@ -111,6 +113,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         self.presetName = presetName
         self.sourceLanguage = sourceLanguage
         self.assStyle = assStyle
+        self.assStyleMerge = assStyleMerge
     }
 }
 
@@ -353,7 +356,15 @@ public enum ASSExporter: Sendable {
             }
         }
 
-        return lines.joined(separator: "\n") + "\n"
+        let rendered = lines.joined(separator: "\n") + "\n"
+        if let mergeInput = options.assStyleMerge, !mergeInput.package.isEmpty {
+            return ASSStyleMerger.merge(
+                renderedMasterASS: rendered,
+                input: mergeInput,
+                globalTimingOffsetMs: timingOffset
+            )
+        }
+        return rendered
     }
 
     private static func splitDualSpeakerLines(

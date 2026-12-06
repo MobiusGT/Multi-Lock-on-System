@@ -673,6 +673,26 @@ private struct PresetDetailEditor: View {
                     Spacer()
                 }
 
+                // Honorifics Policy (S-039)
+                HStack(spacing: Space.sm) {
+                    AdaptiveOptionPicker(
+                        "Honorifics Policy",
+                        options: HonorificsPolicy.allCases,
+                        selection: Binding(
+                            get: { preset.honorificsPolicy },
+                            set: { newPolicy in
+                                model.updatePresetHonorificsPolicy(newPolicy, for: preset.uid, undoManager: undoManager)
+                            }
+                        ),
+                        help: "Choose how Sub Compare's consistency linter checks honorifics (-san, -kun, -chan, Onii-chan vs Big Brother) across mixed tracks"
+                    ) { $0.title }
+
+                    InfoPopoverButton(
+                        title: "Honorifics & Naming Consistency Policy",
+                        message: "• Flag Mismatches Only (Default): Warns when the same character mixes honorifics (e.g. Tanaka-san vs Tanaka) or mixes Japanese and localized kinship terms (Onii-chan vs Big Brother).\n\n• Keep Honorifics: Flags bare occurrences of characters who use honorifics elsewhere.\n\n• Drop Honorifics: Flags any remaining Japanese honorifics or kinship terms with 1-click localization fixes."
+                    )
+                }
+
                 // Inline Add Term row
                 HStack(spacing: Space.sm) {
                     TextField("Canonical term…", text: $newTerm)

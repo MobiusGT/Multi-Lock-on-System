@@ -608,6 +608,14 @@ Acceptance:
 - [unit] `MossSecondPassTests` and `worker/tests/test_stt_reconcile.py` verify backward-compatible `EngineConfiguration`/`CachedSTTSegment`/`SubCompareRow` decoding, cross-chunk speaker stitching, heuristic repetition-loop penalty + Show Glossary proper-noun boost, single-shot LLM tie-breaker batching only ambiguous divergent turns, explicit Pass 1 -> Pass 2 sequential memory release, and ASS `Name` (Actor) column export without overwriting `Typeset` categories.
 Status: in-review (pending M10 verification)
 
+### S-039 Mixed-track honorifics/glossary consistency linter & non-dialogue `.ass` style merger
+As the user, I can configure a series-level `HonorificsPolicy` (`Flag Mismatches Only`, `Keep Honorifics`, or `Drop Honorifics`) on each `ShowPreset`, review mixed honorifics, Japanese-vs-localized kinship terms, and Show Glossary variant drift via a non-blocking toolbar popover in `Sub Compare` (with 1-click **Jump to Row** and `⌘Z`-undoable **Apply Canonical Fix**), and choose any loaded `.ass` track containing non-dialogue `Sign`/`Typeset`/`OP`/`ED` styles to deduplicate and merge chronologically into my exported Master `.ass` without overwriting Master dialogue.
+Screens: presets-glossary, sub-compare, export-sheet
+Depends: S-038
+Acceptance:
+- [unit] `MasterConsistencyLinter` detects mixed honorifics (`Tanaka-san` vs `Tanaka`), kinship drift (`Onii-chan` vs `Big Brother`), policy violations, and Show Glossary alias/variant drift with 1-click fixes; `ASSStyleMerger` extracts non-dialogue `[V4+ Styles]` and `Dialogue:` events, deduplicates styles, applies aligned track + global timing offsets, and merges chronologically into exported `.ass`.
+Status: in-review (pending M10 verification)
+
 ---
 
 ## Seed Data

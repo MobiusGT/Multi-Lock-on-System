@@ -325,6 +325,44 @@ struct ExportSheetView: View {
                     help: "Export a styled Aegisub-compatible .ass file preserving positioning, italics, dual speakers, and colored signs"
                 )
 
+                if isSubCompareExport && includeASS && !model.subCompareTracksWithNonDialogueASS.isEmpty {
+                    let mergeTracks = model.subCompareTracksWithNonDialogueASS
+                    let slotOptions: [Int] = [-1] + mergeTracks.map(\.slotIndex)
+                    HStack(spacing: Space.sm) {
+                        AdaptiveOptionPicker(
+                            "Merge Non-Dialogue Styles (Signs / OP / ED) from",
+                            options: slotOptions,
+                            selection: Binding(
+                                get: {
+                                    if let active = model.subCompareMergeNonDialogueSlot,
+                                       mergeTracks.contains(where: { $0.slotIndex == active })
+                                    {
+                                        return active
+                                    }
+                                    return -1
+                                },
+                                set: { chosen in
+                                    model.subCompareMergeNonDialogueSlot = chosen >= 0 ? chosen : nil
+                                    model.persistCurrentSubCompareSession()
+                                }
+                            ),
+                            help: "Append Sign, Typeset, OP, and ED styles and events from a loaded .ass track into the exported Master .ass"
+                        ) { slot in
+                            if slot < 0 {
+                                return "None"
+                            }
+                            let count = mergeTracks.first(where: { $0.slotIndex == slot })?.nonDialogueASS?.events.count ?? 0
+                            return "Track \(slot + 1) (\(count) events)"
+                        }
+
+                        InfoPopoverButton(
+                            title: "Merge Non-Dialogue Styles (.ass)",
+                            message: "Appends deduplicated [V4+ Styles] and merges Sign, Typeset, OP, ED, and positioned events chronologically (applying both the track's aligned offset and your global export offset) without altering Master dialogue."
+                        )
+                    }
+                    .padding(.leading, Space.xl)
+                }
+
                 Divider()
 
                 formatToggleRow(

@@ -23,6 +23,8 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
     public var sceneCutMs: [Int]
     public var trackScores: [TrackTimingScore]
     public var recommendedTimingSlot: Int
+    /// Optional source track slot whose non-dialogue `.ass` styles & events (`Sign` / `OP` / `ED`) merge into Master `.ass` export.
+    public var mergeNonDialogueSlot: Int?
 
     public init(
         id: UUID = UUID(),
@@ -43,7 +45,8 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
         originalCCCues: [SubCompareCue] = [],
         sceneCutMs: [Int] = [],
         trackScores: [TrackTimingScore] = [],
-        recommendedTimingSlot: Int = 0
+        recommendedTimingSlot: Int = 0,
+        mergeNonDialogueSlot: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -64,6 +67,31 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
         self.sceneCutMs = sceneCutMs
         self.trackScores = trackScores
         self.recommendedTimingSlot = recommendedTimingSlot
+        self.mergeNonDialogueSlot = mergeNonDialogueSlot
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Untitled Comparison"
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date.now
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date.now
+        tracks = try c.decodeIfPresent([SubCompareTrack].self, forKey: .tracks) ?? []
+        anchorSlotIndex = try c.decodeIfPresent(Int.self, forKey: .anchorSlotIndex) ?? 0
+        alignmentMode = try c.decodeIfPresent(SubCompareAlignmentMode.self, forKey: .alignmentMode) ?? .autoHybrid
+        timingMode = try c.decodeIfPresent(SubCompareMasterTimingMode.self, forKey: .timingMode) ?? .recommendedTrack
+        pinnedTimingSlot = try c.decodeIfPresent(Int.self, forKey: .pinnedTimingSlot)
+        rows = try c.decodeIfPresent([SubCompareRow].self, forKey: .rows) ?? []
+        selectedRowID = try c.decodeIfPresent(UUID.self, forKey: .selectedRowID)
+        attachedVideoPath = try c.decodeIfPresent(String.self, forKey: .attachedVideoPath)
+        videoWidth = try c.decodeIfPresent(Int.self, forKey: .videoWidth) ?? 1920
+        videoHeight = try c.decodeIfPresent(Int.self, forKey: .videoHeight) ?? 1080
+        originalCCSourceLabel = try c.decodeIfPresent(String.self, forKey: .originalCCSourceLabel)
+        originalCCCues = try c.decodeIfPresent([SubCompareCue].self, forKey: .originalCCCues) ?? []
+        sceneCutMs = try c.decodeIfPresent([Int].self, forKey: .sceneCutMs) ?? []
+        trackScores = try c.decodeIfPresent([TrackTimingScore].self, forKey: .trackScores) ?? []
+        recommendedTimingSlot = try c.decodeIfPresent(Int.self, forKey: .recommendedTimingSlot) ?? 0
+        mergeNonDialogueSlot = try c.decodeIfPresent(Int.self, forKey: .mergeNonDialogueSlot)
     }
 
     public var summary: SubCompareSessionSummary {

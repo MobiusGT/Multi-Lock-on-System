@@ -508,6 +508,7 @@ final class ShowPreset {
     var timingRulesJSON: String = ""
     var glossaryEntriesJSON: String = ""
     var glossaryTermsRaw: String = ""
+    var honorificsPolicyRaw: String = HonorificsPolicy.flagMismatches.rawValue
     var assFontName: String = "Arial"
     var assFontSize: Int = 48
     var assOutlineWidth: Double = 2.0
@@ -628,6 +629,11 @@ final class ShowPreset {
 
     var glossaryTerms: [String] {
         glossaryTermsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    var honorificsPolicy: HonorificsPolicy {
+        get { HonorificsPolicy(rawValue: honorificsPolicyRaw) ?? .flagMismatches }
+        set { honorificsPolicyRaw = newValue.rawValue }
     }
 
     var assStyleOptions: ASSStyleOptions {

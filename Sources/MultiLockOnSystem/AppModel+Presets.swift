@@ -195,6 +195,23 @@ extension AppModel {
         undoManager?.setActionName("Update ASS Styling & Timing")
     }
 
+    func updatePresetHonorificsPolicy(
+        _ newPolicy: HonorificsPolicy,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.honorificsPolicy
+        guard previous != newPolicy else { return }
+        preset.honorificsPolicy = newPolicy
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.updatePresetHonorificsPolicy(previous, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Change Honorifics Policy")
+    }
+
     // MARK: - Show Glossary
 
     func replaceGlossaryEntries(

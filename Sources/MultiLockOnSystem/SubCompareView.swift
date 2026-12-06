@@ -18,6 +18,7 @@ struct SubComparePage: View {
     @State private var keyMonitor: Any? = nil
     @State private var isDropTargeted: Bool = false
     @State private var editingTrackSlot: Int? = nil
+    @State private var showConsistencyPopover: Bool = false
 
     private var visibleRows: [SubCompareRow] {
         model.visibleSubCompareRows
@@ -223,6 +224,63 @@ struct SubComparePage: View {
                         InfoPopoverButton(
                             title: "Track Timing Quality Scores",
                             message: timingScoresPopoverMessage
+                        )
+                    }
+                }
+
+                let consistencyIssues = model.subCompareConsistencyIssues
+                if !consistencyIssues.isEmpty {
+                    Button {
+                        showConsistencyPopover.toggle()
+                    } label: {
+                        StatusBadge(
+                            title: "\(consistencyIssues.count) Consistency \(consistencyIssues.count == 1 ? "Warning" : "Warnings")",
+                            symbol: "exclamationmark.triangle.fill",
+                            tone: .warning
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Inspect mixed honorifics, kinship terms, and Show Glossary drift across Master Track lines")
+                    .popover(isPresented: $showConsistencyPopover, arrowEdge: .bottom) {
+                        consistencyWarningsPopover(issues: consistencyIssues)
+                    }
+                }
+
+                if !model.subCompareTracksWithNonDialogueASS.isEmpty {
+                    let mergeTracks = model.subCompareTracksWithNonDialogueASS
+                    let slotOptions: [Int] = [-1] + mergeTracks.map(\.slotIndex)
+                    HStack(spacing: Space.xs) {
+                        AdaptiveOptionPicker(
+                            "Merge Signs/OP/ED",
+                            options: slotOptions,
+                            selection: Binding(
+                                get: {
+                                    if let active = model.subCompareMergeNonDialogueSlot,
+                                       mergeTracks.contains(where: { $0.slotIndex == active })
+                                    {
+                                        return active
+                                    }
+                                    return -1
+                                },
+                                set: { chosen in
+                                    model.subCompareMergeNonDialogueSlot = chosen >= 0 ? chosen : nil
+                                    model.persistCurrentSubCompareSession()
+                                }
+                            ),
+                            help: "Merge Sign, Typeset, OP, and ED styles/events from a loaded .ass track into Master .ass export"
+                        ) { slot in
+                            if slot < 0 {
+                                return "Signs/OP/ED: None"
+                            }
+                            let count = mergeTracks.first(where: { $0.slotIndex == slot })?.nonDialogueASS?.events.count ?? 0
+                            return "Merge T\(slot + 1) (\(count) events)"
+                        }
+                        .labelsHidden()
+                        .frame(width: 164)
+
+                        InfoPopoverButton(
+                            title: "Merge Non-Dialogue .ass Styles",
+                            message: "Appends deduplicated [V4+ Styles] and chronologically merges non-dialogue Sign, Typeset, OP, ED, Karaoke, and positioned overlay events from the selected .ass track (using its aligned timing offset) into your exported Master .ass without touching Master dialogue."
                         )
                     }
                 }
@@ -464,6 +522,86 @@ struct SubComparePage: View {
         }
         .buttonStyle(.plain)
         .help("Filter comparison rows to \(filter.title.lowercased())")
+    }
+
+    private func consistencyWarningsPopover(issues: [MasterConsistencyIssue]) -> some View {
+        let policyLabel = model.resolvedSubComparePreset()?.honorificsPolicy.shortTitle ?? HonorificsPolicy.flagMismatches.shortTitle
+        return VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.xs) {
+                Text("Consistency Warnings (\(issues.count))")
+                    .font(.headline)
+                    .monospacedDigit()
+                Spacer()
+                StatusBadge(title: policyLabel, symbol: "character.book.closed", tone: .info)
+            }
+
+            Text("Detected mixed honorifics, kinship terms, or Show Glossary spelling drift across Master Track lines.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    ForEach(issues) { issue in
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            HStack(spacing: Space.xs) {
+                                Text("#\(issue.rowIndex)")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                Text(SubtitleCue.formatMs(issue.startMs))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                StatusBadge(title: issue.kind.title, symbol: issue.kind.symbol, tone: .warning)
+                                Spacer()
+                            }
+
+                            Text(issue.title)
+                                .font(.callout.weight(.medium))
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            Text(issue.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            HStack(spacing: Space.xs) {
+                                Button("Jump to Row", systemImage: "arrow.turn.down.right") {
+                                    if !model.visibleSubCompareRows.contains(where: { $0.id == issue.rowID }) {
+                                        model.subCompareFilter = .all
+                                    }
+                                    model.subCompareSelectedRowID = issue.rowID
+                                    model.seekSubComparePlayer(toRowID: issue.rowID)
+                                    showConsistencyPopover = false
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .help("Select row #\(issue.rowIndex) and seek the embedded video player to it")
+
+                                if issue.suggestedLineText != nil {
+                                    Button("Apply Fix (\(issue.canonicalLabel))", systemImage: "wand.and.stars") {
+                                        model.applySubCompareConsistencyFix(issue, undoManager: undoManager)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.mini)
+                                    .help("Replace '\(issue.offendingSnippet)' with '\(issue.canonicalLabel)' on row #\(issue.rowIndex) (⌘Z to undo)")
+                                }
+                                Spacer()
+                            }
+                        }
+                        .padding(Space.sm)
+                        .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                                .strokeBorder(Surface.hairline, lineWidth: 1)
+                        )
+                    }
+                }
+            }
+            .frame(maxHeight: 320)
+        }
+        .padding(Space.lg)
+        .frame(width: 440)
     }
 
     private func layerTogglePill(_ title: String, isOn: Binding<Bool>, help: String) -> some View {

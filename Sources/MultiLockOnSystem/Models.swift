@@ -32,6 +32,7 @@ final class AppModel {
     var subCompareAlignmentMode: SubCompareAlignmentMode = .autoHybrid
     var subCompareTimingMode: SubCompareMasterTimingMode = .recommendedTrack
     var subComparePinnedTimingSlot: Int? = nil
+    var subCompareMergeNonDialogueSlot: Int? = nil
     var subCompareFilter: SubCompareFilterMode = .all
     var subCompareRows: [SubCompareRow] = [] { didSet { syncMenuState() } }
     var subCompareSelectedRowID: UUID? = nil
