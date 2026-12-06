@@ -69,6 +69,12 @@ public enum DependencyCommandBuilder: Sendable {
                 homebrewPath: homebrewPath,
                 managedBinDirectory: managedBinDirectory
             )
+        case .mkvmerge:
+            return planMKVToolNix(
+                action: action,
+                probe: probe,
+                homebrewPath: homebrewPath
+            )
         }
     }
 
@@ -224,6 +230,34 @@ public enum DependencyCommandBuilder: Sendable {
             summary: "\(action.buttonTitle) mpv via Homebrew",
             executable: brew,
             arguments: [subcommand, "mpv"]
+        )
+    }
+
+    private static func planMKVToolNix(
+        action: DependencyAction,
+        probe: DependencyProbeResult,
+        homebrewPath: String?
+    ) -> DependencyCommandPlan {
+        if let brew = homebrewPath, !brew.isEmpty {
+            let subcommand: String
+            switch action {
+            case .install:
+                subcommand = "install"
+            case .update:
+                subcommand = probe.isInstalled ? "upgrade" : "install"
+            case .reinstall:
+                subcommand = "reinstall"
+            }
+            return DependencyCommandPlan(
+                summary: "\(action.buttonTitle) mkvtoolnix via Homebrew",
+                executable: brew,
+                arguments: [subcommand, "mkvtoolnix"]
+            )
+        }
+        return DependencyCommandPlan(
+            summary: "Install mkvtoolnix (requires Homebrew)",
+            executable: "/bin/zsh",
+            arguments: ["-c", "echo 'Apple Silicon Homebrew (/opt/homebrew/bin/brew) is required to auto-install mkvtoolnix. Install Homebrew or download MKVToolNix and use Locate…'; exit 1"]
         )
     }
 

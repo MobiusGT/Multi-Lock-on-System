@@ -633,6 +633,14 @@ Acceptance:
 - [snap] `KitGallery` Control #5 (`AudioWaveformStripView`) and `Sub Compare` waveform strip render cleanly in light and dark mode.
 Status: in-review (pending M10 verification)
 
+### S-042 1-click non-destructive MKV muxing with font attachment (`mkvmerge` + `ffmpeg` fallback)
+As the user, I can optionally install `mkvtoolnix` (`mkvmerge`) from `Settings > Dependencies` and toggle **"Also create muxed `.mkv` copy"** inside the Export sheet (`⌘E`) whenever a source or companion video is attached, configuring Track Title, Language (`eng`), `Default`/`Forced` flags, and `.ttf`/`.otf`/`.ttc` font attachments to create a lossless, non-destructive `<stem>.muxed.mkv` (never modifying the source video) via `mkvmerge` or automatic `ffmpeg -c copy` fallback with cancellation-safe partial-file cleanup and **Reveal in Finder**.
+Screens: settings-dependencies, export-sheet
+Depends: S-041
+Acceptance:
+- [unit] `MKVMuxer` unit tests (added in M10) verify `buildMkvmergeArguments`, `buildFFmpegFallbackArguments`, font MIME types (`font/ttf`, `font/otf`, `font/collection`), hard in-place overwrite refusal, and `DependencyResolver` / `DependencyCommandBuilder` support for optional `.mkvmerge` (`mkvtoolnix`).
+Status: in-review (pending M10 verification)
+
 ---
 
 ## Seed Data

@@ -5,16 +5,28 @@ public enum DependencyTool: String, CaseIterable, Identifiable, Codable, Sendabl
     case uv
     case ffmpeg
     case ffprobe
+    case mkvmerge
 
     public var id: String { rawValue }
 
-    public var displayName: String { rawValue }
+    public var displayName: String {
+        switch self {
+        case .uv: "uv"
+        case .ffmpeg: "ffmpeg"
+        case .ffprobe: "ffprobe"
+        case .mkvmerge: "mkvtoolnix (mkvmerge)"
+        }
+    }
 
     public var binaryName: String { rawValue }
 
+    public var isOptional: Bool {
+        self == .mkvmerge
+    }
+
     public var versionArguments: [String] {
         switch self {
-        case .uv: ["--version"]
+        case .uv, .mkvmerge: ["--version"]
         case .ffmpeg, .ffprobe: ["-version"]
         }
     }
@@ -207,6 +219,14 @@ public enum DependencyVersionParser: Sendable {
             if let idx = parts.firstIndex(where: { $0.lowercased() == "version" }),
                parts.index(after: idx) < parts.endIndex {
                 return String(parts[parts.index(after: idx)])
+            }
+            return firstLine
+
+        case .mkvmerge:
+            // Example: "mkvmerge v89.0 ('And the Day Goes On') 64-bit"
+            let parts = firstLine.split(separator: " ")
+            if parts.count >= 2, parts[0].lowercased() == "mkvmerge" {
+                return String(parts[1])
             }
             return firstLine
         }

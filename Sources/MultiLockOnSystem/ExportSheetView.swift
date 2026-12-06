@@ -154,6 +154,17 @@ struct ExportSheetView: View {
     @State private var showStyleOverride: Bool = false
     @State private var qcReport: SubtitleQCReport = SubtitleQCReport()
     @State private var showQCDetails: Bool = false
+    @State private var alsoMuxMKV: Bool = false
+    @State private var showMuxSection: Bool = false
+    @State private var muxTrackTitle: String = "English (Multi Lock-on)"
+    @State private var muxLanguageCode: String = "eng"
+    @State private var muxIsDefault: Bool = true
+    @State private var muxIsForced: Bool = false
+    @State private var muxFontPaths: [String] = []
+    @State private var isMuxing: Bool = false
+    @State private var muxedResult: MKVMuxResult? = nil
+    @State private var muxErrorMessage: String? = nil
+    @State private var muxTask: Task<Void, Never>? = nil
     @State private var lastResult: SubtitleExportResult? = nil
     @State private var errorMessage: String? = nil
 
@@ -226,6 +237,30 @@ struct ExportSheetView: View {
         return SubtitleExporter.baseFilenameStem(forVideoPath: job.sourcePath, fallbackTitle: job.title)
     }
 
+    private var muxSourceVideoURL: URL? {
+        if isSubCompareExport {
+            if let url = model.subCompareVideoURL, FileManager.default.fileExists(atPath: url.path) {
+                return url
+            }
+            return nil
+        }
+        if let path = targetJob?.effectiveMediaPath,
+           !path.isEmpty,
+           FileManager.default.fileExists(atPath: path)
+        {
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    private var resolvedMkvmergePath: String? {
+        model.dependencies.probes[.mkvmerge]?.executablePath
+    }
+
+    private var resolvedFFmpegPath: String? {
+        model.dependencies.probes[.ffmpeg]?.executablePath
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             headerSection
@@ -237,6 +272,9 @@ struct ExportSheetView: View {
                         formatsSection
                         preExportQCSection
                         styleOverrideSection
+                        if muxSourceVideoURL != nil {
+                            muxMKVSection
+                        }
                         destinationSection
 
                         if let errorMessage {
@@ -245,6 +283,14 @@ struct ExportSheetView: View {
 
                         if let result = lastResult {
                             exportedFilesSection(result: result)
+                        }
+
+                        if isMuxing {
+                            muxingProgressBanner
+                        } else if let muxErrorMessage {
+                            muxErrorBanner(message: muxErrorMessage)
+                        } else if let muxedResult {
+                            muxedConfirmationBanner(result: muxedResult)
                         }
                     } else {
                         ContentUnavailableView(
@@ -275,6 +321,10 @@ struct ExportSheetView: View {
         }
         .onChange(of: styleDraft.globalTimingOffsetMs) { _, _ in
             refreshQCReport()
+        }
+        .onDisappear {
+            muxTask?.cancel()
+            muxTask = nil
         }
     }
 
@@ -696,6 +746,242 @@ struct ExportSheetView: View {
         }
     }
 
+    // MARK: - Non-Destructive MKV Muxing (S-042)
+
+    private var muxMKVSection: some View {
+        let engineSummary = resolvedMkvmergePath != nil ? "mkvmerge" : "ffmpeg fallback"
+        let collapsedTitle = alsoMuxMKV
+            ? "Mux Directly into MKV (Enabled · \(engineSummary))"
+            : "Mux Directly into MKV (Optional)"
+
+        return VStack(alignment: .leading, spacing: Space.sm) {
+            FullRowDisclosure(
+                "Mux Directly into MKV",
+                collapsedTitle: collapsedTitle,
+                help: "Click anywhere on this row to configure optional non-destructive MKV muxing with subtitle flags and font attachments",
+                isExpanded: $showMuxSection
+            ) {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    HStack(spacing: Space.xs) {
+                        Toggle("Also create muxed .mkv copy", isOn: $alsoMuxMKV)
+                            .toggleStyle(.checkbox)
+                            .help("Create a separate non-destructive <name>.muxed.mkv copy alongside exported subtitles")
+                        InfoPopoverButton(
+                            title: "Non-Destructive MKV Muxing",
+                            message: "Creates a separate <stem>.muxed.mkv file containing all original video, audio, subtitle, and chapter streams plus your newly exported subtitle track and optional attached fonts.\n\nYour original source video file is NEVER modified or overwritten."
+                        )
+                        Spacer()
+                    }
+
+                    if alsoMuxMKV {
+                        HStack(spacing: Space.sm) {
+                            if resolvedMkvmergePath != nil {
+                                StatusBadge(title: "Using mkvmerge", symbol: "checkmark.circle.fill", tone: .ready)
+                            } else if resolvedFFmpegPath != nil {
+                                StatusBadge(title: "Using ffmpeg fallback", symbol: "info.circle", tone: .info)
+                                Text("Install mkvtoolnix in Settings > Dependencies for best Matroska track flags and chapter preservation.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                StatusBadge(title: "No muxer installed", symbol: "exclamationmark.triangle.fill", tone: .warning)
+                            }
+                            Spacer(minLength: 0)
+                        }
+
+                        Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+                            GridRow {
+                                Text("Track Title")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                TextField("English (Multi Lock-on)", text: $muxTrackTitle)
+                                    .textFieldStyle(.roundedBorder)
+                                    .help("Matroska track name shown in media players (e.g. IINA, VLC, Plex)")
+                            }
+
+                            GridRow {
+                                Text("Language")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: Space.md) {
+                                    TextField("eng", text: $muxLanguageCode)
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(width: 84)
+                                        .help("ISO 639-2 language code (e.g. eng, jpn, spa)")
+
+                                    Toggle("Default track", isOn: $muxIsDefault)
+                                        .toggleStyle(.checkbox)
+                                        .help("Mark the new subtitle track as the default Matroska subtitle stream")
+
+                                    Toggle("Forced track", isOn: $muxIsForced)
+                                        .toggleStyle(.checkbox)
+                                        .help("Mark the new subtitle track as a forced subtitle stream (signs/songs)")
+                                }
+                            }
+
+                            GridRow {
+                                Text("Attached Fonts")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: Space.xs) {
+                                    HStack(spacing: Space.sm) {
+                                        Button("Attach Fonts (.ttf / .otf)…", systemImage: "textformat") {
+                                            pickFontAttachments()
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .help("Attach .ttf, .otf, or .ttc font files inside the muxed .mkv for styled .ass playback")
+
+                                        if !muxFontPaths.isEmpty {
+                                            Button("Clear Fonts") {
+                                                muxFontPaths.removeAll()
+                                            }
+                                            .buttonStyle(.borderless)
+                                            .controlSize(.small)
+                                            .foregroundStyle(.secondary)
+                                            .help("Remove all attached font files")
+                                        }
+                                    }
+
+                                    if !muxFontPaths.isEmpty {
+                                        VStack(alignment: .leading, spacing: Space.xs) {
+                                            ForEach(muxFontPaths, id: \.self) { fontPath in
+                                                HStack(spacing: Space.xs) {
+                                                    Image(systemName: "doc.text")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                    Text(URL(fileURLWithPath: fontPath).lastPathComponent)
+                                                        .font(.caption.monospaced())
+                                                        .lineLimit(1)
+                                                        .truncationMode(.middle)
+                                                    Spacer(minLength: Space.xs)
+                                                    Button {
+                                                        muxFontPaths.removeAll { $0 == fontPath }
+                                                    } label: {
+                                                        Image(systemName: "xmark.circle.fill")
+                                                            .font(.caption)
+                                                            .foregroundStyle(.secondary)
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                    .help("Remove \(URL(fileURLWithPath: fontPath).lastPathComponent)")
+                                                }
+                                                .padding(.horizontal, Space.sm)
+                                                .padding(.vertical, 2)
+                                                .background(Surface.infoFill.opacity(0.45), in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text("Output: \(filenameStem).muxed.mkv (original source video is never modified)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(Space.md)
+            .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                    .strokeBorder(Surface.hairline, lineWidth: 1)
+            )
+        }
+    }
+
+    private var muxingProgressBanner: some View {
+        HStack(spacing: Space.sm) {
+            ProgressView()
+                .controlSize(.small)
+            Text("Muxing \(filenameStem).muxed.mkv via \(resolvedMkvmergePath != nil ? "mkvmerge" : "ffmpeg")…")
+                .font(.callout)
+            Spacer()
+            Button("Cancel") {
+                muxTask?.cancel()
+                muxTask = nil
+                isMuxing = false
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Cancel MKV muxing and remove any partial output file")
+        }
+        .padding(Space.md)
+        .background(Surface.infoFill, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                .strokeBorder(Surface.info.opacity(0.45), lineWidth: 1)
+        )
+    }
+
+    private func muxErrorBanner(message: String) -> some View {
+        HStack(alignment: .top, spacing: Space.sm) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Surface.warning)
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("MKV Muxing Failed (Subtitles Were Still Exported)")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Surface.warning)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+        }
+        .padding(Space.md)
+        .background(Surface.warningFill, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                .strokeBorder(Surface.warning.opacity(0.45), lineWidth: 1)
+        )
+    }
+
+    private func muxedConfirmationBanner(result: MKVMuxResult) -> some View {
+        HStack(spacing: Space.sm) {
+            Image(systemName: "film.stack.fill")
+                .foregroundStyle(Surface.success)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Muxed \(result.outputURL.lastPathComponent)")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Surface.success)
+                Text(
+                    "Created non-destructively via \(result.engineUsed.displayLabel)"
+                        + (result.attachedFontCount > 0 ? " · \(result.attachedFontCount) font\(result.attachedFontCount == 1 ? "" : "s") attached" : "")
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Reveal in Finder", systemImage: "folder") {
+                NSWorkspace.shared.activateFileViewerSelecting([result.outputURL])
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Reveal \(result.outputURL.lastPathComponent) in Finder")
+        }
+        .padding(Space.md)
+        .background(Surface.successFill, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                .strokeBorder(Surface.success.opacity(0.45), lineWidth: 1)
+        )
+    }
+
+    private func pickFontAttachments() {
+        let panel = NSOpenPanel()
+        panel.title = "Attach Subtitle Fonts (.ttf, .otf, .ttc)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = ["ttf", "otf", "ttc"].compactMap { UTType(filenameExtension: $0) }
+        if panel.runModal() == .OK {
+            for url in panel.urls where !muxFontPaths.contains(url.path) {
+                muxFontPaths.append(url.path)
+            }
+        }
+    }
+
     private var destinationSection: some View {
         let sourceParent: URL? = if isSubCompareExport {
             model.subCompareVideoURL?.deletingLastPathComponent()
@@ -902,7 +1188,7 @@ struct ExportSheetView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .disabled(!hasExportTarget || (!includeSRT && !includeASS && !includeReleaseNotes))
+            .disabled(isMuxing || !hasExportTarget || (!includeSRT && !includeASS && !includeReleaseNotes))
             .help("Write selected subtitle files to the destination folder")
         }
         .padding(.horizontal, Space.xl)
@@ -950,6 +1236,51 @@ struct ExportSheetView: View {
             }
             lastResult = result
             errorMessage = nil
+            muxedResult = nil
+            muxErrorMessage = nil
+
+            if alsoMuxMKV,
+               let sourceVideo = muxSourceVideoURL,
+               let subtitleURL = result.assURL ?? result.srtURL
+            {
+                let outputURL = MKVMuxer.defaultOutputURL(
+                    forSourceVideo: sourceVideo,
+                    inDirectory: destinationURL,
+                    stem: filenameStem
+                )
+                let options = MKVMuxOptions(
+                    trackTitle: muxTrackTitle,
+                    languageCode: muxLanguageCode,
+                    isDefaultTrack: muxIsDefault,
+                    isForcedTrack: muxIsForced,
+                    fontAttachmentPaths: muxFontPaths,
+                    outputURL: outputURL
+                )
+                let mkvmergePath = resolvedMkvmergePath
+                let ffmpegPath = resolvedFFmpegPath
+
+                muxTask?.cancel()
+                isMuxing = true
+                muxTask = Task {
+                    do {
+                        let muxRes = try await MKVMuxer.mux(
+                            sourceVideoURL: sourceVideo,
+                            subtitleURL: subtitleURL,
+                            options: options,
+                            mkvmergePath: mkvmergePath,
+                            ffmpegPath: ffmpegPath
+                        )
+                        isMuxing = false
+                        muxedResult = muxRes
+                        muxErrorMessage = nil
+                    } catch MKVMuxError.cancelled {
+                        isMuxing = false
+                    } catch {
+                        isMuxing = false
+                        muxErrorMessage = error.localizedDescription
+                    }
+                }
+            }
         } catch {
             lastResult = nil
             errorMessage = error.localizedDescription

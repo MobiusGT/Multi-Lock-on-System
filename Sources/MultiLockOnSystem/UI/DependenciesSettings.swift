@@ -798,9 +798,15 @@ private struct DependencyToolRow: View {
                                 .foregroundStyle(.secondary)
                         } else {
                             StatusBadge(
-                                title: "Not Installed",
-                                symbol: "exclamationmark.triangle.fill",
-                                tone: .warning
+                                title: tool.isOptional ? "Optional (ffmpeg fallback)" : "Not Installed",
+                                symbol: tool.isOptional ? "info.circle" : "exclamationmark.triangle.fill",
+                                tone: tool.isOptional ? .neutral : .warning
+                            )
+                        }
+                        if tool == .mkvmerge {
+                            InfoPopoverButton(
+                                title: "MKVToolNix (mkvmerge)",
+                                message: "Enables fast, lossless, non-destructive MKV subtitle & .ttf/.otf/.ttc font muxing directly from Export (⌘E), preserving all original streams, chapters, and Matroska track flags.\n\nOptional: when not installed, Multi Lock-on System automatically falls back to ffmpeg -c copy."
                             )
                         }
                     }
@@ -843,12 +849,12 @@ private struct DependencyToolRow: View {
                         .help("Update or reinstall \(tool.displayName)")
                         .accessibilityLabel("Update \(tool.displayName)")
                     } else {
-                        Button("Install") {
+                        Button(tool == .mkvmerge ? "Install mkvtoolnix" : "Install") {
                             onAction(.install)
                         }
                         .controlSize(.small)
                         .disabled(isAnyCommandRunning)
-                        .help("Install \(tool.displayName) automatically")
+                        .help(tool == .mkvmerge ? "Install mkvtoolnix (mkvmerge) via Homebrew" : "Install \(tool.displayName) automatically")
                         .accessibilityLabel("Install \(tool.displayName)")
                     }
 
