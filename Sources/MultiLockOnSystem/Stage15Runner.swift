@@ -120,6 +120,7 @@ enum Stage15Runner {
     nonisolated static func run(
         request: Stage15RunRequest,
         processBox: WorkerProcessBox,
+        ffmpegProcessBox: ActiveProcessBox? = nil,
         onProgress: @escaping @Sendable (Stage15ProgressUpdate) -> Void
     ) async throws -> Stage15RunOutcome {
         let cacheManager = StageCacheManager(rootDirectory: request.cacheRootDirectory)
@@ -165,7 +166,13 @@ enum Stage15Runner {
                     ffmpegPath: ffmpegPath,
                     videoPath: request.videoPath,
                     audioTrackIndex: request.selectedAudioTrackIndex,
-                    outputWavURL: audioWavURL
+                    outputWavURL: audioWavURL,
+                    onProcessStarted: { proc in
+                        ffmpegProcessBox?.register(proc)
+                    },
+                    onProcessFinished: { proc in
+                        ffmpegProcessBox?.clearIfMatching(proc)
+                    }
                 )
                 wavPath = extracted.path
             }

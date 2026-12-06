@@ -129,6 +129,7 @@ extension AppModel {
         cacheRevision &+= 1
 
         let processBox = workerProcessBox
+        let ffmpegBox = extractionProcessBox
         let progressHandler: @Sendable (Stage15ProgressUpdate) -> Void = { [weak self] update in
             Task { @MainActor in
                 guard let self, self.isExtracting else { return }
@@ -145,6 +146,7 @@ extension AppModel {
                     try await Stage15Runner.run(
                         request: request,
                         processBox: processBox,
+                        ffmpegProcessBox: ffmpegBox,
                         onProgress: progressHandler
                     )
                 }
@@ -153,6 +155,7 @@ extension AppModel {
                 } onCancel: {
                     detached.cancel()
                     processBox.terminateTreeAndClear()
+                    ffmpegBox.terminateAndClear()
                 }
                 guard let self else { return }
                 self.finishStage15Extraction(jobUID: jobUID, outcome: outcome, error: nil)

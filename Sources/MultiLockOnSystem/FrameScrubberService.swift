@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreText
+import Darwin
 import Foundation
 import ImageIO
 import MultiLockOnSystemKit
@@ -28,38 +29,59 @@ enum FrameSourceBadge: Equatable, Sendable {
     }
 }
 
-/// Thread-safe handle to the currently running `ffmpeg` frame-extraction subprocess so rapid
-/// scrubbing cancels and terminates stale processes immediately without orphan leaks.
+/// Thread-safe handle tracking active `ffmpeg`/`ffprobe` subprocesses (single or concurrent)
+/// so rapid scrubbing and cancellation (`⌘.`) terminate every child immediately with SIGTERM → SIGKILL
+/// escalation and zero orphaned processes.
 nonisolated final class ActiveProcessBox: Sendable {
-    private let lock = OSAllocatedUnfairLock<Process?>(initialState: nil)
+    private let lock = OSAllocatedUnfairLock<[ObjectIdentifier: Process]>(initialState: [:])
 
+    /// Replaces any prior process(es) with `process` (used by coalesced frame scrubbing).
     func store(_ process: Process) {
-        let previous = lock.withLock { state -> Process? in
-            let old = state
-            state = process
+        let previous = lock.withLock { state -> [Process] in
+            let old = Array(state.values)
+            state = [ObjectIdentifier(process): process]
             return old
         }
-        if let previous, previous.isRunning {
-            previous.terminate()
+        for proc in previous where proc !== process {
+            Self.terminateSafely(proc)
+        }
+    }
+
+    /// Registers a concurrent subprocess without terminating sibling workers (used by Stage 1 parallel cue refinement).
+    func register(_ process: Process) {
+        lock.withLock { state in
+            state[ObjectIdentifier(process)] = process
         }
     }
 
     func clearIfMatching(_ process: Process) {
         lock.withLock { state in
-            if state === process {
-                state = nil
-            }
+            _ = state.removeValue(forKey: ObjectIdentifier(process))
         }
     }
 
     func terminateAndClear() {
-        let running = lock.withLock { state -> Process? in
-            let current = state
-            state = nil
-            return current
+        let running = lock.withLock { state -> [Process] in
+            let all = Array(state.values)
+            state.removeAll()
+            return all
         }
-        if let running, running.isRunning {
-            running.terminate()
+        for proc in running {
+            Self.terminateSafely(proc)
+        }
+    }
+
+    static func terminateSafely(_ process: Process) {
+        guard process.isRunning else { return }
+        let pid = process.processIdentifier
+        process.terminate()
+        // Wait briefly for graceful SIGTERM exit before escalating to SIGKILL to guarantee zero orphans.
+        let deadline = Date.now.addingTimeInterval(0.15)
+        while process.isRunning && Date.now < deadline {
+            usleep(10_000)
+        }
+        if process.isRunning && pid > 0 {
+            _ = Darwin.kill(pid, SIGKILL)
         }
     }
 }

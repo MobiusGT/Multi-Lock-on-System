@@ -112,6 +112,62 @@ public enum FFmpegStage1Pipeline: Sendable {
         return args
     }
 
+    /// Builds `ffmpeg` fast-seek arguments to stream up to `maxFrames` masked, cropped raw `rgba`
+    /// frames over `[startSeconds, startSeconds + durationSeconds]` in a single process invocation
+    /// (used for fast boundary bracket decoding and multi-frame temporal median compositing).
+    public static func croppedFrameRangeArguments(
+        videoPath: String,
+        startSeconds: Double,
+        durationSeconds: Double,
+        sampleFPS: Double? = nil,
+        maxFrames: Int,
+        zone: NormalizedRect,
+        exclusionMasks: [NormalizedRect],
+        codedWidth: Int,
+        codedHeight: Int,
+        sampleAspectRatio: String = "1:1",
+        useVideoToolbox: Bool = true
+    ) -> [String] {
+        let cropChain = CropFilterBuilder.filterGraph(
+            zone: zone,
+            exclusionMasks: exclusionMasks,
+            codedWidth: codedWidth,
+            codedHeight: codedHeight,
+            sampleAspectRatio: sampleAspectRatio
+        )
+        let vf: String
+        if let sampleFPS, sampleFPS > 0 {
+            let fpsStr = String(format: "%.4f", min(max(0.25, sampleFPS), 60.0))
+            vf = "fps=\(fpsStr),\(cropChain)"
+        } else {
+            vf = cropChain
+        }
+
+        var args: [String] = [
+            "-hide_banner",
+            "-loglevel", "error",
+            "-nostdin",
+        ]
+        if useVideoToolbox {
+            args.append(contentsOf: ["-hwaccel", "videotoolbox"])
+        }
+        args.append(contentsOf: [
+            "-ss", FFmpegFrameCommand.formattedSeekSeconds(max(0, startSeconds)),
+            "-i", videoPath,
+            "-t", String(format: "%.3f", max(0.05, durationSeconds)),
+            "-frames:v", "\(max(1, maxFrames))",
+            "-an", "-sn", "-dn",
+            "-vf", vf,
+            "-f", "rawvideo",
+            "-pix_fmt", "rgba",
+            "pipe:1",
+        ])
+        return args
+    }
+
+    private static let sharedSRGBColorSpace: CGColorSpace =
+        CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
     /// Constructs a full-color sRGB `CGImage` directly from a tightly packed `rgba` buffer
     /// (`width * height * 4` bytes).
     public static func makeCGImage(fromRGBA data: Data, width: Int, height: Int) -> CGImage? {
@@ -119,14 +175,13 @@ public enum FFmpegStage1Pipeline: Sendable {
         guard width > 0, height > 0, data.count >= expectedBytes else { return nil }
         let slice = data.count == expectedBytes ? data : data.prefix(expectedBytes)
         guard let provider = CGDataProvider(data: slice as CFData) else { return nil }
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         return CGImage(
             width: width,
             height: height,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
             bytesPerRow: width * 4,
-            space: colorSpace,
+            space: sharedSRGBColorSpace,
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
             provider: provider,
             decode: nil,

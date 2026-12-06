@@ -95,7 +95,9 @@ public enum AudioTrackExtractor: Sendable {
         ffmpegPath: String,
         videoPath: String,
         audioTrackIndex: Int,
-        outputWavURL: URL
+        outputWavURL: URL,
+        onProcessStarted: (@Sendable (Process) -> Void)? = nil,
+        onProcessFinished: (@Sendable (Process) -> Void)? = nil
     ) throws -> URL {
         guard FileManager.default.isExecutableFile(atPath: ffmpegPath) else {
             throw AudioTrackExtractionError.missingFFmpeg
@@ -122,6 +124,13 @@ public enum AudioTrackExtractor: Sendable {
         process.standardError = errPipe
 
         try process.run()
+        onProcessStarted?(process)
+        defer {
+            if process.isRunning {
+                process.terminate()
+            }
+            onProcessFinished?(process)
+        }
         let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 

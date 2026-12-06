@@ -327,6 +327,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (() -> Void)? = nil
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let benchPath = BenchmarkRunner.requestedVideoPath {
+            NSApp.setActivationPolicy(.prohibited)
+            BenchmarkRunner.runAndExit(videoPath: benchPath)
+            return
+        }
         NSApp.setActivationPolicy(.regular)
         AppIconController.shared.applyCurrentIcon()
         NSApp.activate()
