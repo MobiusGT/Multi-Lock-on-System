@@ -1,6 +1,6 @@
 <div align="center">
   <p>
-    <img src="Resources/AppIconStandbyPreview.png" height="88" alt="Multi Lock-on System macOS subtitle OCR standby app icon" />&nbsp;&nbsp;&nbsp;<img src="Resources/AppIconActiveDock.png" height="88" alt="Multi Lock-on System macOS subtitle OCR active lock-on app icon" />
+    <img src="Resources/AppIconStandbyPreview.png" width="256" height="256" alt="Multi Lock-on System macOS subtitle OCR standby app icon" />&nbsp;&nbsp;&nbsp;&nbsp;<img src="Resources/AppIconActiveDock.png" width="256" height="256" alt="Multi Lock-on System macOS subtitle OCR active lock-on app icon" />
   </p>
 
   <h1>Multi Lock-on System</h1>
@@ -62,7 +62,10 @@ Extracting hardcoded (burned-in) subtitles on macOS typically requires chaining 
 2. Open the `.dmg` and drag **Multi Lock-on System.app** into `/Applications`.
 3. Launch **Multi Lock-on System** and open **Settings > Dependencies** (`⌘,`) to install or verify `ffmpeg`, `ffprobe`, `uv`, and the Python worker extras for your chosen Pipeline Preset (`Max Accuracy`, `100% Local Offline`, or `Fast Draft`).
 
-> **Unsigned Build Note:** Releases are not notarized with an Apple Developer ID. If macOS Gatekeeper blocks launch, run `xattr -cr "/Applications/Multi Lock-on System.app"` or Right-click the app and choose **Open**.
+> **Unsigned Build Note (macOS 26 Gatekeeper):** Releases are not notarized with an Apple Developer ID, so macOS will block the first launch. Click **Done** (not *Move to Trash*), then open **System Settings > Privacy & Security**, scroll to **Security**, click **Open Anyway**, and authenticate to allow the app. Alternatively, clear the quarantine attribute in Terminal:
+> ```zsh
+> xattr -cr "/Applications/Multi Lock-on System.app"
+> ```
 
 ### Build from Source
 
@@ -109,8 +112,14 @@ This app was made using Gemini 4 Neon Extra High
 
 ---
 
-## License & Acknowledgements
-
-No `LICENSE` file is currently present in this repository; all rights remain reserved until a [LICENSE](./LICENSE) file is added.
+## Acknowledgements
 
 Built with [FFmpeg](https://ffmpeg.org/), [uv](https://github.com/astral-sh/uv), [MLX](https://github.com/ml-explore/mlx), [`mlx-whisper`](https://github.com/ml-explore/mlx-examples), [`mlx-vlm`](https://github.com/Blaizzy/mlx-vlm), [RapidOCR](https://github.com/RapidAI/RapidOCR), [`pysubs2`](https://github.com/tkarabela/pysubs2), [Pillow](https://python-pillow.org/), [NumPy](https://numpy.org/), [`cutlet`](https://github.com/polm/cutlet), [`pykakasi`](https://github.com/miurahr/pykakasi), [`pypinyin`](https://github.com/mozillazg/python-pinyin), and [`korean-romanizer`](https://github.com/osori/korean-romanizer).
+
+---
+
+## License
+
+Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**—see [LICENSE](./LICENSE) for full terms. Any derivative work or modified version distributed or offered as a network service must release its complete source code under AGPL-3.0.
+
+The copyright holder retains full rights to sell official builds or offer separate commercial licenses without AGPL-3.0 obligations. External contributions require accepting the [Contributor License Agreement](./CLA.md).
