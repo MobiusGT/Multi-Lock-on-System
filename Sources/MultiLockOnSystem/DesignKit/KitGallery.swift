@@ -6,6 +6,24 @@ import SwiftUI
 struct KitGalleryView: View {
     @State private var sampleSelection: OverlayRegionSelection = .bottomZone
     @State private var sampleCompareText: String = "We're not retreating this time."
+    @State private var sampleReadyPlayer: MPVPlayerController = {
+        let c = MPVPlayerController(autoInitialize: false)
+        c.setPreviewState(
+            probe: MPVLibraryProbeResult(
+                sourceKind: .iina,
+                dylibPath: MPVLibraryResolver.iinaDylibPath,
+                hostAppVersion: "1.5.1",
+                runtimeVersion: "mpv v0.40.0"
+            ),
+            videoTitle: nil
+        )
+        return c
+    }()
+    @State private var sampleMissingPlayer: MPVPlayerController = {
+        let c = MPVPlayerController(autoInitialize: false)
+        c.setPreviewState(probe: MPVLibraryProbeResult(sourceKind: .missing))
+        return c
+    }()
     private let sampleFrame: CGImage? = SyntheticFrameRenderer.render(
         displayAspectRatio: 16.0 / 9.0,
         timestamp: 18.120,
@@ -171,6 +189,48 @@ struct KitGalleryView: View {
                     }
                 }
                 .gridProbe("gallery-stt-card", area: "gallery")
+
+                SectionCard {
+                    VStack(alignment: .leading, spacing: Space.md) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Label("4. MPVPlayerView", systemImage: "play.tv")
+                                .font(.headline)
+                            Spacer()
+                            Text("Embedded-Only libmpv • IINA Auto-Reuse + Homebrew mpv Fallback")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        HStack(alignment: .top, spacing: Space.md) {
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                Text("Engine Ready (IINA libmpv)")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                MPVPlayerView(
+                                    controller: sampleReadyPlayer,
+                                    activeCueStartMs: 72_400,
+                                    activeCueEndMs: 75_100,
+                                    onSetStartFromPlayhead: { _ in },
+                                    onSetEndFromPlayhead: { _ in },
+                                    onAttachVideo: {}
+                                )
+                            }
+
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                Text("Missing Engine Setup Fallback")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                MPVPlayerView(
+                                    controller: sampleMissingPlayer,
+                                    canInstallHomebrewMPV: true,
+                                    onInstallHomebrewMPV: {},
+                                    onOpenDependenciesSettings: {}
+                                )
+                            }
+                        }
+                    }
+                }
+                .gridProbe("gallery-mpv-player", area: "gallery")
             }
             .padding(Space.margin)
             .frame(maxWidth: .infinity, alignment: .topLeading)

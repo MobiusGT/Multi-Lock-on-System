@@ -11,7 +11,16 @@ let package = Package(
             name: "MultiLockOnSystem",
             dependencies: ["MultiLockOnSystemKit"],
             // App code runs on the main actor unless explicitly marked otherwise.
-            swiftSettings: [.defaultIsolation(MainActor.self)]
+            swiftSettings: [
+                .defaultIsolation(MainActor.self),
+                .unsafeFlags(["-Xcc", "-DGL_SILENCE_DEPRECATION"]),
+            ],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-Xlinker", "-rpath", "-Xlinker", "/Applications/IINA.app/Contents/Frameworks",
+                    "-Xlinker", "-rpath", "-Xlinker", "/opt/homebrew/lib",
+                ]),
+            ]
         ),
         .testTarget(
             name: "MultiLockOnSystemKitTests",

@@ -1,0 +1,413 @@
+import AppKit
+import Darwin
+import MultiLockOnSystemKit
+import OpenGL.GL3
+import QuartzCore
+import SwiftUI
+
+/// Reusable embedded-only `libmpv` player (`DesignKit` Control #4) powered by `CAOpenGLLayer` +
+/// `libmpv` Render API (`vo=libmpv`, `hwdec=videotoolbox`). Never opens an external player window.
+/// Displays a friendly inline setup card when neither IINA nor Homebrew `mpv` is installed.
+struct MPVPlayerView: View {
+    let controller: MPVPlayerController
+    var activeCueStartMs: Int? = nil
+    var activeCueEndMs: Int? = nil
+    var canInstallHomebrewMPV: Bool = true
+    var isInstallingMPV: Bool = false
+    var onInstallHomebrewMPV: (() -> Void)? = nil
+    var onOpenDependenciesSettings: (() -> Void)? = nil
+    var onSetStartFromPlayhead: ((Int) -> Void)? = nil
+    var onSetEndFromPlayhead: ((Int) -> Void)? = nil
+    var onAttachVideo: (() -> Void)? = nil
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+
+        VStack(alignment: .leading, spacing: Space.sm) {
+            ZStack {
+                Surface.videoCanvas
+
+                if controller.probe.isAvailable {
+                    if controller.loadedVideoURL != nil {
+                        MPVOpenGLCanvasRepresentable(controller: controller)
+                    } else {
+                        noVideoOverlay
+                    }
+                } else {
+                    missingLibrarySetupOverlay
+                }
+            }
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: 320)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                    .strokeBorder(Surface.hairline, lineWidth: 1)
+            )
+
+            transportBar
+        }
+        .padding(Space.md)
+        .background(Surface.card, in: shape)
+        .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
+    }
+
+    // MARK: - Inline Missing Engine Setup Card (Never Crashes / Never Shows Raw dlopen Errors)
+
+    private var missingLibrarySetupOverlay: some View {
+        VStack(spacing: Space.md) {
+            Image(systemName: "play.rectangle.on.rectangle")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            VStack(spacing: Space.xs) {
+                Text("Embedded Video Engine Not Found")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text("Install Homebrew mpv or IINA to watch lines directly inside Sub Compare with live subtitle preview.")
+                    .font(.callout)
+                    .foregroundStyle(.white.opacity(0.78))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+            }
+
+            HStack(spacing: Space.sm) {
+                if let onInstallHomebrewMPV, canInstallHomebrewMPV {
+                    Button {
+                        onInstallHomebrewMPV()
+                    } label: {
+                        Label(
+                            isInstallingMPV ? "Installing mpv…" : "Install mpv via Homebrew",
+                            systemImage: "arrow.down.circle.fill"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(isInstallingMPV)
+                    .help("Install mpv via Homebrew (/opt/homebrew/lib/libmpv.2.dylib) for embedded playback")
+                }
+
+                Button("Download IINA…") {
+                    if let url = URL(string: "https://iina.io") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Open iina.io — Multi Lock-on System automatically reuses IINA's bundled libmpv.2.dylib")
+
+                if let onOpenDependenciesSettings {
+                    Button("Dependencies…") {
+                        onOpenDependenciesSettings()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Open Settings > Dependencies to configure the libmpv library source")
+                }
+            }
+        }
+        .padding(Space.lg)
+    }
+
+    private var noVideoOverlay: some View {
+        VStack(spacing: Space.sm) {
+            Image(systemName: "film")
+                .font(.title)
+                .foregroundStyle(.white.opacity(0.65))
+                .accessibilityHidden(true)
+            Text("Attach a Video to Preview Lines In-App")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.white.opacity(0.9))
+            Text("Embedded \(controller.probe.displayTitle) is ready — click any row to seek or loop.")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.68))
+
+            if let onAttachVideo {
+                Button("Attach Video…", systemImage: "plus.circle") {
+                    onAttachVideo()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .padding(.top, Space.xs)
+                .help("Attach an MKV, MP4, VOB, or M2TS video to the embedded libmpv player")
+            }
+        }
+        .padding(Space.lg)
+    }
+
+    // MARK: - Transport & Engine Status Bar
+
+    private var transportBar: some View {
+        HStack(spacing: Space.sm) {
+            Button {
+                controller.togglePlayPause()
+            } label: {
+                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                    .frame(width: Space.lg)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!controller.probe.isAvailable || controller.loadedVideoURL == nil)
+            .accessibilityLabel(controller.isPlaying ? "Pause video" : "Play video")
+            .help("Play or pause embedded video (Space / ⌥Space)")
+
+            Button {
+                if controller.abLoopEnabled {
+                    controller.clearABLoop()
+                } else if let start = activeCueStartMs, let end = activeCueEndMs {
+                    controller.setABLoop(startMs: start, endMs: end)
+                    controller.seek(toMs: max(0, start - 250))
+                    controller.play()
+                }
+            } label: {
+                Label("A-B Loop", systemImage: "repeat")
+                    .font(.caption.weight(controller.abLoopEnabled ? .semibold : .regular))
+            }
+            .buttonStyle(.bordered)
+            .tint(controller.abLoopEnabled ? Palette.accent : nil)
+            .controlSize(.small)
+            .disabled(!controller.probe.isAvailable || controller.loadedVideoURL == nil || activeCueStartMs == nil)
+            .help("Loop the active row with ±250 ms padding around its start and end timestamps")
+
+            AdaptiveOptionPicker(
+                "Speed",
+                options: MPVPlayerController.speedOptions,
+                selection: Binding(
+                    get: {
+                        MPVPlayerController.speedOptions.min(by: { abs($0 - controller.playbackSpeed) < abs($1 - controller.playbackSpeed) }) ?? 1.0
+                    },
+                    set: { controller.setSpeed($0) }
+                ),
+                help: "Change embedded playback speed (0.75×, 1.0×, or 1.25×)"
+            ) { speed in
+                String(format: "%.2g×", speed)
+            }
+            .labelsHidden()
+            .frame(width: 72)
+            .disabled(!controller.probe.isAvailable || controller.loadedVideoURL == nil)
+
+            if !controller.audioTracks.isEmpty {
+                AdaptiveOptionPicker(
+                    "Audio Track",
+                    options: controller.audioTracks.map(\.id),
+                    selection: Binding(
+                        get: { controller.selectedAudioTrackID },
+                        set: { controller.selectAudioTrack(id: $0) }
+                    ),
+                    help: "Switch audio stream inside the embedded video player"
+                ) { id in
+                    controller.audioTracks.first(where: { $0.id == id })?.displayLabel ?? "Track \(id)"
+                }
+                .labelsHidden()
+                .frame(maxWidth: 184)
+            }
+
+            Text("\(SubtitleCue.formatMs(controller.currentTimeMs)) / \(SubtitleCue.formatMs(controller.durationMs))")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            if let onSetStartFromPlayhead {
+                Button("Set Start") {
+                    onSetStartFromPlayhead(controller.currentTimeMs)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!controller.probe.isAvailable || controller.loadedVideoURL == nil)
+                .help("Set the selected row's start timestamp to the current video playhead")
+            }
+
+            if let onSetEndFromPlayhead {
+                Button("Set End") {
+                    onSetEndFromPlayhead(controller.currentTimeMs)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!controller.probe.isAvailable || controller.loadedVideoURL == nil)
+                .help("Set the selected row's end timestamp to the current video playhead")
+            }
+
+            Spacer(minLength: Space.xs)
+
+            StatusBadge(
+                title: controller.probe.compactBadgeTitle,
+                symbol: controller.probe.isAvailable ? "play.tv" : "exclamationmark.triangle.fill",
+                tone: controller.probe.isAvailable ? .info : .warning
+            )
+            .help(
+                controller.probe.isAvailable
+                    ? "Embedded playback powered by \(controller.probe.displayTitle)\(controller.probe.runtimeVersion.map { " (\($0))" } ?? "")"
+                    : "Install Homebrew mpv or IINA in Settings > Dependencies"
+            )
+        }
+    }
+}
+
+// MARK: - Embedded CAOpenGLLayer Surface (macOS OpenGL Render API for libmpv)
+
+private struct MPVOpenGLCanvasRepresentable: NSViewRepresentable {
+    let controller: MPVPlayerController
+
+    func makeNSView(context: Context) -> MPVOpenGLHostView {
+        MPVOpenGLHostView(controller: controller)
+    }
+
+    func updateNSView(_ nsView: MPVOpenGLHostView, context: Context) {
+        nsView.syncController(controller)
+    }
+
+    static func dismantleNSView(_ nsView: MPVOpenGLHostView, coordinator: ()) {
+        nsView.detachRenderSurface()
+    }
+}
+
+private final class MPVOpenGLHostView: NSView {
+    private weak var controller: MPVPlayerController?
+    private let glLayer = MPVCAOpenGLLayer()
+
+    init(controller: MPVPlayerController) {
+        self.controller = controller
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer = glLayer
+        glLayer.controller = controller
+        glLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let scale = window?.backingScaleFactor {
+            glLayer.contentsScale = scale
+        }
+        if window == nil {
+            detachRenderSurface()
+        } else {
+            glLayer.setNeedsDisplay()
+        }
+    }
+
+    func syncController(_ next: MPVPlayerController) {
+        if controller !== next {
+            detachRenderSurface()
+            controller = next
+            glLayer.controller = next
+            glLayer.setNeedsDisplay()
+        }
+    }
+
+    func detachRenderSurface() {
+        glLayer.detachFromMPV()
+    }
+}
+
+private nonisolated enum OpenGLSymbolLookup {
+    nonisolated(unsafe) static let frameworkHandle: UnsafeMutableRawPointer? =
+        dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_LAZY | RTLD_LOCAL)
+
+    static let procAddress: MPVGetProcAddressFn = { _, name in
+        guard let name else { return nil }
+        if let handle = OpenGLSymbolLookup.frameworkHandle, let sym = dlsym(handle, name) {
+            return sym
+        }
+        return dlsym(UnsafeMutableRawPointer(bitPattern: -2), name)
+    }
+}
+
+private nonisolated final class WeakCALayerBox: @unchecked Sendable {
+    weak var layer: CALayer?
+    init(_ layer: CALayer) { self.layer = layer }
+}
+
+private nonisolated final class MPVCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
+    weak var controller: MPVPlayerController?
+    private var isRenderAttached = false
+
+    override init() {
+        super.init()
+        isAsynchronous = false
+        isOpaque = true
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+        if let other = layer as? MPVCAOpenGLLayer {
+            self.controller = other.controller
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func copyCGLPixelFormat(forDisplayMask mask: UInt32) -> CGLPixelFormatObj {
+        let attrs: [CGLPixelFormatAttribute] = [
+            kCGLPFAOpenGLProfile, CGLPixelFormatAttribute(kCGLOGLPVersion_3_2_Core.rawValue),
+            kCGLPFAAccelerated,
+            kCGLPFADoubleBuffer,
+            kCGLPFAColorSize, CGLPixelFormatAttribute(24),
+            kCGLPFAAlphaSize, CGLPixelFormatAttribute(8),
+            kCGLPFAAllowOfflineRenderers,
+            CGLPixelFormatAttribute(0),
+        ]
+        var pix: CGLPixelFormatObj? = nil
+        var npix: GLint = 0
+        CGLChoosePixelFormat(attrs, &pix, &npix)
+        if let pix { return pix }
+        return super.copyCGLPixelFormat(forDisplayMask: mask)
+    }
+
+    override func copyCGLContext(forPixelFormat pf: CGLPixelFormatObj) -> CGLContextObj {
+        let ctx = super.copyCGLContext(forPixelFormat: pf)
+        var swapInt: GLint = 1
+        CGLSetParameter(ctx, kCGLCPSwapInterval, &swapInt)
+        return ctx
+    }
+
+    override func draw(
+        inCGLContext ctx: CGLContextObj,
+        pixelFormat pf: CGLPixelFormatObj,
+        forLayerTime t: CFTimeInterval,
+        displayTime ts: UnsafePointer<CVTimeStamp>?
+    ) {
+        CGLSetCurrentContext(ctx)
+
+        if !isRenderAttached, let controller {
+            let layerBox = WeakCALayerBox(self)
+            let attached = controller.attachRenderContext(
+                getProcAddress: OpenGLSymbolLookup.procAddress
+            ) {
+                DispatchQueue.main.async {
+                    layerBox.layer?.setNeedsDisplay()
+                }
+            }
+            isRenderAttached = attached
+        }
+
+        if isRenderAttached, let controller {
+            var fbo: GLint = 0
+            glGetIntegerv(GLenum(GL_DRAW_FRAMEBUFFER_BINDING), &fbo)
+            let w = Int32(max(1, (bounds.width * contentsScale).rounded()))
+            let h = Int32(max(1, (bounds.height * contentsScale).rounded()))
+            controller.renderFrame(fbo: fbo, width: w, height: h)
+        } else {
+            glClearColor(0.06, 0.08, 0.11, 1.0)
+            glClear(GLbitfield(GL_COLOR_BUFFER_BIT))
+        }
+
+        super.draw(inCGLContext: ctx, pixelFormat: pf, forLayerTime: t, displayTime: ts)
+    }
+
+    func detachFromMPV() {
+        if isRenderAttached {
+            controller?.detachRenderContext()
+            isRenderAttached = false
+        }
+    }
+}

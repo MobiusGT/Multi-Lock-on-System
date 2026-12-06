@@ -138,7 +138,7 @@ xattr -cr "$staged_app"
 # worker-manifest.json copies are complete and before hdiutil create.
 if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
   echo "Signing app bundle with Developer ID ($DEVELOPER_ID_APP)..."
-  codesign --force --deep --options runtime --timestamp --sign "$DEVELOPER_ID_APP" "$staged_app"
+  codesign --force --deep --options runtime --entitlements "$repo/tools/entitlements.plist" --timestamp --sign "$DEVELOPER_ID_APP" "$staged_app"
   signing_mode="Developer ID ($DEVELOPER_ID_APP)"
 else
   echo "Signing app bundle ad-hoc (DEVELOPER_ID_APP not set)..."

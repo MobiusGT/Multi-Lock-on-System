@@ -17,6 +17,14 @@ final class DependencyManager {
     private(set) var commandLog: [String] = []
     var isCommandLogExpanded: Bool = false
 
+    // S-031 Embedded Video Engine (`libmpv`)
+    private(set) var mpvProbe: MPVLibraryProbeResult = MPVLibraryProbeResult(sourceKind: .missing)
+    private(set) var mpvSourcePreference: MPVLibrarySourcePreference = .auto
+    private(set) var mpvCustomDylibPath: String? = nil
+    private(set) var isCheckingMPVUpdate: Bool = false
+    private(set) var mpvError: String? = nil
+    private(set) var mpvReloadRevision: Int = 0
+
     /// Used strictly in snapshot/self-test verification to render the missing-tools banner
     /// deterministically even when Homebrew tools are installed locally.
     var simulatedMissingTools: [String]? = nil
@@ -38,6 +46,122 @@ final class DependencyManager {
                     customPaths[tool] = saved
                 }
             }
+            if let rawPref = UserDefaults.standard.string(forKey: "player.mpvSourcePreference"),
+               let parsed = MPVLibrarySourcePreference(rawValue: rawPref)
+            {
+                mpvSourcePreference = parsed
+            }
+            if let savedDylib = UserDefaults.standard.string(forKey: "player.mpvCustomDylibPath"), !savedDylib.isEmpty {
+                mpvCustomDylibPath = savedDylib
+            }
+        }
+    }
+
+    func setMPVSourcePreference(_ preference: MPVLibrarySourcePreference, undoManager: UndoManager? = nil) {
+        let previous = mpvSourcePreference
+        guard previous != preference else { return }
+        mpvSourcePreference = preference
+        mpvError = nil
+        if !Store.isOverridden {
+            UserDefaults.standard.set(preference.rawValue, forKey: "player.mpvSourcePreference")
+        }
+        undoManager?.registerUndo(withTarget: self) { manager in
+            manager.setMPVSourcePreference(previous, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Change Player Library Source")
+        Task { await reloadMPVEngine() }
+    }
+
+    func setMPVCustomDylibPath(_ path: String?, undoManager: UndoManager? = nil) {
+        let previous = mpvCustomDylibPath
+        let normalized = path?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextValue = (normalized?.isEmpty == false) ? normalized : nil
+        guard previous != nextValue else { return }
+        mpvCustomDylibPath = nextValue
+        mpvError = nil
+        if !Store.isOverridden {
+            if let nextValue {
+                UserDefaults.standard.set(nextValue, forKey: "player.mpvCustomDylibPath")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "player.mpvCustomDylibPath")
+            }
+        }
+        undoManager?.registerUndo(withTarget: self) { manager in
+            manager.setMPVCustomDylibPath(previous, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Locate libmpv.2.dylib")
+        Task { await reloadMPVEngine() }
+    }
+
+    /// Re-probes `libmpv.2.dylib` off the main actor and notifies any mounted `MPVPlayerController`.
+    func reloadMPVEngine() async {
+        let pref = mpvSourcePreference
+        let custom = mpvCustomDylibPath
+        let outdatedKeep = mpvProbe.outdatedLatestVersion
+        let probed = await Task.detached(priority: .utility) {
+            Self.runBlockingMPVProbe(preference: pref, customPath: custom)
+        }.value
+        var updated = probed
+        if updated.sourceKind == .homebrew {
+            updated.outdatedLatestVersion = outdatedKeep
+        }
+        mpvProbe = updated
+        mpvError = updated.loadError
+        mpvReloadRevision &+= 1
+    }
+
+    /// On-demand `brew outdated --verbose mpv` check.
+    func checkMPVOutdated() async {
+        guard let brew = homebrewPath, !isCheckingMPVUpdate else { return }
+        isCheckingMPVUpdate = true
+        defer { isCheckingMPVUpdate = false }
+        let output = await Task.detached(priority: .utility) {
+            Self.readVersionOutput(executablePath: brew, arguments: ["outdated", "--verbose", "mpv"]) ?? ""
+        }.value
+        if let parsed = MPVLibraryResolver.parseBrewOutdatedMPV(output: output) {
+            mpvProbe.outdatedLatestVersion = parsed.available
+            appendLog("Homebrew mpv update available: \(parsed.installed ?? "installed") → \(parsed.available)")
+        } else {
+            mpvProbe.outdatedLatestVersion = nil
+            appendLog("Homebrew mpv is up to date.")
+        }
+    }
+
+    /// Installs or upgrades Homebrew `mpv` (`brew install mpv` / `brew upgrade mpv`) and reloads `libmpv`.
+    func installOrUpdateMPV() {
+        guard !isBusy else { return }
+        let hasBrewMPV = FileManager.default.fileExists(atPath: MPVLibraryResolver.homebrewDylibPath)
+            || FileManager.default.fileExists(atPath: MPVLibraryResolver.homebrewOptDylibPath)
+        let action: DependencyAction = hasBrewMPV ? .update : .install
+        guard let plan = DependencyCommandBuilder.planMPV(action: action, homebrewPath: homebrewPath) else {
+            mpvError = "Install Homebrew (/opt/homebrew/bin/brew) or install IINA from iina.io to enable embedded playback."
+            return
+        }
+        mpvError = nil
+        activeTool = nil
+        activeTaskLabel = plan.summary
+        appendLog("$ \(plan.displayCommand)")
+
+        runningTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.runner.run(
+                executable: plan.executable,
+                arguments: plan.arguments,
+                environmentOverrides: plan.environmentOverrides
+            ) { [weak self] line in
+                Task { @MainActor in
+                    self?.appendLog(line)
+                }
+            }
+            if !result.cancelled && result.exitCode != 0 {
+                self.mpvError = "Could not \(action.rawValue) mpv via Homebrew. Open the command log for details."
+            } else {
+                self.mpvError = nil
+                self.mpvProbe.outdatedLatestVersion = nil
+            }
+            self.activeTaskLabel = nil
+            self.runningTask = nil
+            await self.reloadMPVEngine()
         }
     }
 
@@ -207,18 +331,35 @@ final class DependencyManager {
         return !result.cancelled && result.exitCode == 0
     }
 
-    /// Probes all external CLI tools asynchronously off the main actor.
+    /// Probes all external CLI tools and `libmpv` asynchronously off the main actor.
     func probeAll() async {
         isProbing = true
         let overrides = customPaths
+        let pref = mpvSourcePreference
+        let customMPV = mpvCustomDylibPath
         let snapshot = await Task.detached(priority: .utility) {
-            Self.runBlockingProbe(overrides: overrides)
+            let cli = Self.runBlockingProbe(overrides: overrides)
+            let mpv = Self.runBlockingMPVProbe(preference: pref, customPath: customMPV)
+            return (cli.results, cli.homebrewPath, mpv)
         }.value
 
-        probes = snapshot.results
-        homebrewPath = snapshot.homebrewPath
+        probes = snapshot.0
+        homebrewPath = snapshot.1
+        mpvProbe = snapshot.2
+        mpvError = snapshot.2.loadError
         hasCompletedInitialProbe = true
         isProbing = false
+    }
+
+    private nonisolated static func runBlockingMPVProbe(
+        preference: MPVLibrarySourcePreference,
+        customPath: String?
+    ) -> MPVLibraryProbeResult {
+        let (_, probe) = MPVDynamicLibrary.loadBestAvailable(
+            preference: preference,
+            customPath: customPath
+        )
+        return probe
     }
 
     private nonisolated static func runBlockingProbe(
