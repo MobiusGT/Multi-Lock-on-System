@@ -58,14 +58,17 @@ Extracting hardcoded (burned-in) subtitles on macOS typically requires chaining 
 
 ### Install via DMG (Recommended)
 
-1. Download the latest `.dmg` from the [GitHub Releases](https://github.com/MobiusGT/Multi-Lock-on-System/releases) page.
-2. Open the `.dmg` and drag **Multi Lock-on System.app** into `/Applications`.
+1. Download the latest `Multi-Lock-on-System-<version>-arm64.dmg` (and optional `.sha256` checksum) from the [GitHub Releases](https://github.com/MobiusGT/Multi-Lock-on-System/releases) page.
+2. Open the `.dmg` and drag **Multi Lock-on System.app** into **Applications**.
 3. Launch **Multi Lock-on System** and open **Settings > Dependencies** (`⌘,`) to install or verify `ffmpeg`, `ffprobe`, `uv`, and the Python worker extras for your chosen Pipeline Preset (`Max Accuracy`, `100% Local Offline`, or `Fast Draft`).
 
-> **Unsigned Build Note (macOS 26 Gatekeeper):** Releases are not notarized with an Apple Developer ID, so macOS will block the first launch. Click **Done** (not *Move to Trash*), then open **System Settings > Privacy & Security**, scroll to **Security**, click **Open Anyway**, and authenticate to allow the app. Alternatively, clear the quarantine attribute in Terminal:
-> ```zsh
-> xattr -cr "/Applications/Multi Lock-on System.app"
-> ```
+> **First-Launch on macOS 26 (Ad-Hoc Signed):** Releases are ad-hoc signed rather than notarized with an Apple Developer ID, so macOS Gatekeeper will prompt on first launch:
+>
+> - **System Settings (Recommended):** Drag `Multi Lock-on System.app` to Applications, double-click it and click **Done** on the unverified warning, then go to **System Settings → Privacy & Security → Open Anyway** and authenticate.
+> - **Terminal Fallback:**
+>   ```zsh
+>   xattr -dr com.apple.quarantine "/Applications/Multi Lock-on System.app"
+>   ```
 
 ### Build from Source
 
@@ -76,6 +79,20 @@ cd Multi-Lock-on-System
 ```
 
 `./build.sh` builds the `arm64` release binary with SwiftPM, bundles `worker/` with a SHA-256 `worker-manifest.json`, installs `~/Applications/Multi Lock-on System.app`, and opens it (pass `--debug` for a debug build).
+
+### Packaging & Releases
+
+Build a local `arm64`-only `.dmg` and `.sha256` checksum into `dist/`:
+
+```zsh
+./tools/make_dmg.sh
+```
+
+To publish an automated GitHub Release via [`.github/workflows/release.yml`](.github/workflows/release.yml) (runs `swift test`, `pytest`, `grid-lint.sh`, builds and verifies the `arm64` `.dmg` + `.sha256`, optionally signs/notarizes when Apple Developer ID secrets are configured, and uploads the release assets):
+
+```zsh
+git tag v1.0.0 && git push origin v1.0.0
+```
 
 ---
 

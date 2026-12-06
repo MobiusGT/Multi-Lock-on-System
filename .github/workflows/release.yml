@@ -1,0 +1,217 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g., 1.0.0; defaults to CFBundleShortVersionString in Info.plist.in)'
+        required: false
+        type: string
+      draft:
+        description: 'Create as a draft GitHub Release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Verify & Release DMG (macOS 26 arm64)
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+          cache-dependency-glob: "worker/uv.lock"
+
+      - name: Ensure ffmpeg is installed
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            brew install ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+
+      - name: Install Python worker test dependencies
+        working-directory: worker
+        run: uv sync --frozen --extra dev
+
+      - name: Resolve and sync release version into Info.plist.in
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            TAG="$REF_NAME"
+            VERSION="${REF_NAME#v}"
+            DRAFT="false"
+          else
+            if [[ -n "$INPUT_VERSION" ]]; then
+              VERSION="${INPUT_VERSION#v}"
+            else
+              VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist.in)"
+              VERSION="${VERSION#v}"
+            fi
+            TAG="v${VERSION}"
+            DRAFT="${INPUT_DRAFT:-false}"
+          fi
+
+          if [[ -z "$VERSION" ]]; then
+            echo "error: unable to resolve release version" >&2
+            exit 1
+          fi
+
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" Info.plist.in
+          SYNCED="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist.in)"
+          if [[ "$SYNCED" != "$VERSION" ]]; then
+            echo "error: Info.plist.in version sync failed (expected $VERSION, got $SYNCED)" >&2
+            exit 1
+          fi
+          echo "Synced Info.plist.in CFBundleShortVersionString=$SYNCED (tag: $TAG, draft: $DRAFT)"
+
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "draft=$DRAFT"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run Swift unit tests
+        run: swift test
+
+      - name: Run Python worker tests
+        run: worker/.venv/bin/pytest worker/tests -q
+
+      - name: Run layout grid lint
+        run: ./tools/grid-lint.sh
+
+      - name: Build arm64 release app and package DMG
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          # Preserve precompiled committed icons even if git checkout timestamps differ.
+          if [[ -f Resources/Assets.car && -f Resources/AppIconActiveDock.png ]]; then
+            touch Resources/Assets.car Resources/AppIconActiveDock.png
+          fi
+
+          SIGNED="false"
+          if [[ -n "$APPLE_CERT_P12_BASE64" && -n "$APPLE_CERT_PASSWORD" && -n "$APPLE_DEVELOPER_ID" ]]; then
+            echo "Developer ID signing secrets detected; configuring temporary keychain..."
+            KEYCHAIN_PATH="$RUNNER_TEMP/release-signing.keychain-db"
+            P12_PATH="$RUNNER_TEMP/developer-id.p12"
+            KEYCHAIN_PASS="$(uuidgen)"
+
+            printf '%s' "$APPLE_CERT_P12_BASE64" | base64 --decode > "$P12_PATH"
+            chmod 600 "$P12_PATH"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$P12_PATH" \
+              -P "$APPLE_CERT_PASSWORD" \
+              -A -t cert -f pkcs12 \
+              -k "$KEYCHAIN_PATH"
+
+            EXISTING_KEYCHAINS=()
+            while IFS= read -r line; do
+              kc="$(echo "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+              if [[ -n "$kc" ]]; then
+                EXISTING_KEYCHAINS+=("$kc")
+              fi
+            done < <(security list-keychains -d user)
+            security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+            export DEVELOPER_ID_APP="$APPLE_DEVELOPER_ID"
+            SIGNED="true"
+
+            if [[ -n "$APPLE_NOTARY_KEY_BASE64" && -n "$APPLE_NOTARY_KEY_ID" && -n "$APPLE_NOTARY_ISSUER_ID" ]]; then
+              P8_PATH="$RUNNER_TEMP/AuthKey.p8"
+              printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$P8_PATH"
+              chmod 600 "$P8_PATH"
+              export NOTARY_KEY_PATH="$P8_PATH"
+              export NOTARY_KEY_ID="$APPLE_NOTARY_KEY_ID"
+              export NOTARY_ISSUER_ID="$APPLE_NOTARY_ISSUER_ID"
+            fi
+          else
+            echo "No Developer ID secrets configured; building strictly verified ad-hoc DMG."
+            unset DEVELOPER_ID_APP
+          fi
+
+          ./tools/make_dmg.sh "$VERSION"
+          (cd dist && shasum -a 256 -c *.sha256)
+
+          echo "signed=$SIGNED" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up temporary signing credentials
+        if: always()
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/release-signing.keychain-db"
+          if [[ -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/AuthKey.p8"
+
+      - name: Prepare release body
+        id: release_body
+        env:
+          SIGNED: ${{ steps.package.outputs.signed }}
+        run: |
+          if [[ "$SIGNED" == "true" ]]; then
+            {
+              echo "body<<RELEASE_BODY_EOF"
+              cat <<'MD'
+          **System Requirements:** Apple Silicon (M-series) & macOS 26.0+
+          MD
+              echo "RELEASE_BODY_EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "body<<RELEASE_BODY_EOF"
+              cat <<'MD'
+          **System Requirements:** Apple Silicon (M-series) & macOS 26.0+
+
+          ### First-Launch on macOS 26 (Ad-Hoc Signed)
+
+          This build is ad-hoc signed rather than notarized with an Apple Developer ID, so macOS Gatekeeper will prompt on first launch:
+
+          - **System Settings (Recommended):** Drag `Multi Lock-on System.app` to Applications, double-click it and click **Done** on the unverified warning, then go to **System Settings → Privacy & Security → Open Anyway** and authenticate.
+          - **Terminal Fallback:**
+            ```zsh
+            xattr -dr com.apple.quarantine "/Applications/Multi Lock-on System.app"
+            ```
+          MD
+              echo "RELEASE_BODY_EOF"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Multi Lock-on System ${{ steps.version.outputs.tag }}
+          draft: ${{ steps.version.outputs.draft == 'true' }}
+          body: ${{ steps.release_body.outputs.body }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.dmg
+            dist/*.sha256
