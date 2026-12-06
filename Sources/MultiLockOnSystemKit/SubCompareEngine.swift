@@ -192,6 +192,8 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
     public var romaji: String
     public var aiTranslation: String
     public var aiPolishNote: String
+    public var speakerLabel: String
+    public var reconciliationTooltip: String
 
     public init(
         id: UUID = UUID(),
@@ -209,7 +211,9 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         originalCC: String = "",
         romaji: String = "",
         aiTranslation: String = "",
-        aiPolishNote: String = ""
+        aiPolishNote: String = "",
+        speakerLabel: String = "",
+        reconciliationTooltip: String = ""
     ) {
         self.id = id
         self.rowIndex = rowIndex
@@ -227,6 +231,30 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         self.romaji = romaji
         self.aiTranslation = aiTranslation
         self.aiPolishNote = aiPolishNote
+        self.speakerLabel = speakerLabel
+        self.reconciliationTooltip = reconciliationTooltip
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        rowIndex = try c.decode(Int.self, forKey: .rowIndex)
+        cells = try c.decodeIfPresent([Int: SubCompareTrackCell].self, forKey: .cells) ?? [:]
+        status = try c.decode(SubCompareRowStatus.self, forKey: .status)
+        selectedTrackSlot = try c.decodeIfPresent(Int.self, forKey: .selectedTrackSlot)
+        masterText = try c.decodeIfPresent(String.self, forKey: .masterText) ?? ""
+        masterStartMs = max(0, try c.decodeIfPresent(Int.self, forKey: .masterStartMs) ?? 0)
+        masterEndMs = max(masterStartMs, try c.decodeIfPresent(Int.self, forKey: .masterEndMs) ?? masterStartMs)
+        masterIsItalic = try c.decodeIfPresent(Bool.self, forKey: .masterIsItalic) ?? false
+        masterIsTopZone = try c.decodeIfPresent(Bool.self, forKey: .masterIsTopZone) ?? false
+        timingSource = try c.decodeIfPresent(SubCompareRowTimingSource.self, forKey: .timingSource) ?? .track(0)
+        isReviewed = try c.decodeIfPresent(Bool.self, forKey: .isReviewed) ?? false
+        originalCC = try c.decodeIfPresent(String.self, forKey: .originalCC) ?? ""
+        romaji = try c.decodeIfPresent(String.self, forKey: .romaji) ?? ""
+        aiTranslation = try c.decodeIfPresent(String.self, forKey: .aiTranslation) ?? ""
+        aiPolishNote = try c.decodeIfPresent(String.self, forKey: .aiPolishNote) ?? ""
+        speakerLabel = try c.decodeIfPresent(String.self, forKey: .speakerLabel) ?? ""
+        reconciliationTooltip = try c.decodeIfPresent(String.self, forKey: .reconciliationTooltip) ?? ""
     }
 }
 

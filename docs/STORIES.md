@@ -600,6 +600,14 @@ Acceptance:
 - [unit] `ASRModelCapabilitiesTests`, updated `ModelCacheScannerTests`/`PreM5UpgradesTests`/`Stage15STTTests`, and `worker/tests/test_asr_guardrails.py` verify catalog sizing, zero Parakeet entries, hard `initial_prompt` blocking on `anime-whisper`, CUDA-only blocking on local `third-intelligence/Haas-ja-v1.0`, MOSS header normalization, and VAD `≤ 28 s` capping.
 Status: in-review (pending M10 verification)
 
+### S-038 Optional 2nd-pass MOSS-Transcribe-Diarize-JA-Anime (speaker labels, timestamps & dual-dialogue reconciliation)
+As the user, I can toggle an optional 2nd-pass `jaykwok/MOSS-Transcribe-Diarize-JA-Anime` diarizer under `Settings > Engines & Pipeline > Stage 1.5` (running either sequentially in local unified memory after explicit Pass 1 unload or on a configured Remote LAN Server), reconcile Primary ASR vs. MOSS dialogue turn-by-turn across 3 modes (`Auto (Glossary & Quality Heuristics)`, `Auto + LLM Tie-Breaker on Divergent Lines`, and `Always Keep Primary Dialogue`), see subtle speaker badges (`S01`, `S02`) with Primary-vs-MOSS reconciliation hover tooltips in `STT Compare` and `Sub Compare`, and export populated ASS `Name` (Actor) columns cleanly in `.ass`.
+Screens: settings-engines, stt-compare, sub-compare
+Depends: S-037
+Acceptance:
+- [unit] `MossSecondPassTests` and `worker/tests/test_stt_reconcile.py` verify backward-compatible `EngineConfiguration`/`CachedSTTSegment`/`SubCompareRow` decoding, cross-chunk speaker stitching, heuristic repetition-loop penalty + Show Glossary proper-noun boost, single-shot LLM tie-breaker batching only ambiguous divergent turns, explicit Pass 1 -> Pass 2 sequential memory release, and ASS `Name` (Actor) column export without overwriting `Typeset` categories.
+Status: in-review (pending M10 verification)
+
 ---
 
 ## Seed Data

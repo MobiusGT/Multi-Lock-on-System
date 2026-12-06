@@ -32,6 +32,8 @@ struct STTCompareCard: View {
     let sttRomanized: String
     let sttEnglish: String
     let qaSuggestion: String
+    var speakerLabel: String = ""
+    var reconciliationTooltip: String = ""
     let layers: STTLayerVisibility
     let isSelected: Bool
     let isPlayingAudio: Bool
@@ -139,6 +141,10 @@ struct STTCompareCard: View {
                     HStack(spacing: Space.xs) {
                         if isVerified {
                             StatusBadge(title: "Verified", symbol: "checkmark.circle.fill", tone: .ready)
+                        }
+                        if !speakerLabel.isEmpty {
+                            StatusBadge(title: speakerLabel, symbol: "person.wave.2", tone: .info)
+                                .help(reconciliationTooltip.isEmpty ? "Speaker \(speakerLabel)" : reconciliationTooltip)
                         }
                         if isTopZone {
                             StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)

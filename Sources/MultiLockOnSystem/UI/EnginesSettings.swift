@@ -258,6 +258,7 @@ private struct Stage15Card: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @State private var showAdvanced = false
+    @State private var showMossSecondPass = false
 
     var body: some View {
         let engines = model.engines
@@ -363,6 +364,94 @@ private struct Stage15Card: View {
 
                 if activeEngine.requiresAPIKey {
                     KeychainKeyRow(account: .cloudSTT)
+                }
+
+                if !caps.supportsNativeDiarization {
+                    FullRowDisclosure(
+                        "2nd-Pass MOSS Diarization & Reconciliation",
+                        collapsedTitle: engines.configuration.stage15EnableMossSecondPass
+                            ? "2nd-Pass MOSS Diarizer (Enabled · \(engines.configuration.stage15MossExecutionMode.title))"
+                            : "2nd-Pass MOSS Diarization & Reconciliation (Optional)",
+                        help: "Click anywhere on this row to configure optional 2nd-pass MOSS-Transcribe-Diarize-JA-Anime speaker diarization, crisp timing, and dual-dialogue reconciliation",
+                        isExpanded: $showMossSecondPass
+                    ) {
+                        HStack(spacing: Space.xs) {
+                            Toggle(
+                                "Enable 2nd-Pass MOSS Diarizer (jaykwok/MOSS-Transcribe-Diarize-JA-Anime)",
+                                isOn: Binding(
+                                    get: { engines.configuration.stage15EnableMossSecondPass },
+                                    set: { value in
+                                        engines.update(actionName: "Toggle 2nd-Pass MOSS Diarizer", undoManager: undoManager) {
+                                            $0.stage15EnableMossSecondPass = value
+                                            if value && $0.stage15MossExecutionMode == .remoteLAN && $0.stage15MossRemoteServerID == nil {
+                                                $0.stage15MossRemoteServerID = engines.remoteServersForAudioSTT.first?.id
+                                            }
+                                        }
+                                    }
+                                )
+                            )
+                            .help("Run MOSS-Transcribe-Diarize-JA-Anime sequentially after Primary ASR (explicitly unloading Pass 1 first) for speaker labels (S01/S02), crisp anime timestamps, and dual-dialogue reconciliation")
+
+                            InfoPopoverButton(
+                                title: "2nd-Pass MOSS Diarization & Reconciliation",
+                                message: "Runs Pass 1 Primary ASR first, explicitly releases unified memory, then runs 0.9B MOSS-Transcribe-Diarize-JA-Anime (60–180 s chunks, greedy decoding, repetition_penalty=1.10) to attach speaker labels (S01, S02…) and crisp segment bounds.\n\nReconciliation compares Primary vs. MOSS Japanese text turn-by-turn so MOSS can rescue hallucinated loops or out-of-domain anime terms while keeping the highest-accuracy dialogue."
+                            )
+                        }
+
+                        if engines.configuration.stage15EnableMossSecondPass {
+                            AdaptiveOptionPicker(
+                                "Execution",
+                                options: MossSecondPassExecutionMode.allCases,
+                                selection: Binding(
+                                    get: { engines.configuration.stage15MossExecutionMode },
+                                    set: { mode in
+                                        engines.update(actionName: "Change MOSS 2nd-Pass Execution", undoManager: undoManager) {
+                                            $0.stage15MossExecutionMode = mode
+                                            if mode == .remoteLAN && $0.stage15MossRemoteServerID == nil {
+                                                $0.stage15MossRemoteServerID = engines.remoteServersForAudioSTT.first?.id
+                                            }
+                                        }
+                                    }
+                                ),
+                                help: "Run MOSS locally after unloading Pass 1 memory, or offload MOSS to a configured LAN / Remote Server (including GGUF endpoints)"
+                            ) { $0.title }
+
+                            if engines.configuration.stage15MossExecutionMode == .remoteLAN {
+                                RemoteServerSelectionRow(
+                                    compatibleServers: engines.remoteServersForAudioSTT,
+                                    selectedServerID: Binding(
+                                        get: { engines.configuration.stage15MossRemoteServerID },
+                                        set: { newID in
+                                            engines.update(actionName: "Select MOSS LAN Server", undoManager: undoManager) {
+                                                $0.stage15MossRemoteServerID = newID
+                                            }
+                                        }
+                                    )
+                                ) { _ in }
+                            }
+
+                            HStack(spacing: Space.xs) {
+                                AdaptiveOptionPicker(
+                                    "Dialogue reconciliation",
+                                    options: MossDialogueReconciliationMode.allCases,
+                                    selection: Binding(
+                                        get: { engines.configuration.stage15MossReconciliationMode },
+                                        set: { mode in
+                                            engines.update(actionName: "Change MOSS Reconciliation Mode", undoManager: undoManager) {
+                                                $0.stage15MossReconciliationMode = mode
+                                            }
+                                        }
+                                    ),
+                                    help: "Choose how Primary ASR dialogue and 2nd-pass MOSS dialogue are reconciled for each speaker turn"
+                                ) { $0.title }
+
+                                InfoPopoverButton(
+                                    title: "Dual-Dialogue Reconciliation Modes",
+                                    message: "• Auto (Glossary & Quality Heuristics): Zero extra API cost. Keeps Primary when both agree; picks MOSS when Primary hits a repetition loop, drops text, or misses a Show Glossary proper noun.\n\n• Auto + LLM Tie-Breaker: Batches only genuinely ambiguous divergent lines into one single-shot LLM call.\n\n• Always Keep Primary Dialogue: Uses MOSS strictly for speaker labels and timestamps."
+                                )
+                            }
+                        }
+                    }
                 }
 
                 FullRowDisclosure(

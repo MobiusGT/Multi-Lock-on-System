@@ -134,6 +134,27 @@ public enum OriginalCCReferenceHelper: Sendable {
                 .map(\.englishTranslation)
                 .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 .joined(separator: " ")
+
+            var uniqueSpeakers: [String] = []
+            for seg in chosen {
+                let sp = (seg.speakerLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !sp.isEmpty && !uniqueSpeakers.contains(sp) {
+                    uniqueSpeakers.append(sp)
+                }
+            }
+            let joinedSpeaker = uniqueSpeakers.joined(separator: " / ")
+            output[i].speakerLabel = joinedSpeaker
+            let notable = chosen.first {
+                let src = ($0.reconciliationSource ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return src == "moss" || src == "llm_chosen"
+            } ?? chosen.first
+            output[i].reconciliationTooltip = AlignedSTTContext.formatReconciliationTooltip(
+                speakerLabel: joinedSpeaker,
+                reconciliationSource: notable?.reconciliationSource ?? "",
+                primaryDialogueText: chosen.compactMap(\.primaryDialogueText).joined(separator: " "),
+                mossDialogueText: chosen.compactMap(\.mossDialogueText).joined(separator: " "),
+                reconciliationNote: notable?.reconciliationNote ?? ""
+            )
         }
         return output
     }

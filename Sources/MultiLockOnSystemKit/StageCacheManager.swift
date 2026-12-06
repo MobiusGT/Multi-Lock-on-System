@@ -133,6 +133,11 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
     public var language: String
     public var text: String
     public var words: [STTWordTimestamp]?
+    public var speakerLabel: String?
+    public var primaryDialogueText: String?
+    public var mossDialogueText: String?
+    public var reconciliationSource: String?
+    public var reconciliationNote: String?
 
     public init(
         id: UUID = UUID(),
@@ -140,7 +145,12 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         endMs: Int,
         language: String,
         text: String,
-        words: [STTWordTimestamp]? = nil
+        words: [STTWordTimestamp]? = nil,
+        speakerLabel: String? = nil,
+        primaryDialogueText: String? = nil,
+        mossDialogueText: String? = nil,
+        reconciliationSource: String? = nil,
+        reconciliationNote: String? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -148,6 +158,11 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         self.language = language
         self.text = text
         self.words = words
+        self.speakerLabel = speakerLabel
+        self.primaryDialogueText = primaryDialogueText
+        self.mossDialogueText = mossDialogueText
+        self.reconciliationSource = reconciliationSource
+        self.reconciliationNote = reconciliationNote
     }
 
     public init(from decoder: Decoder) throws {
@@ -158,6 +173,11 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         language = try c.decode(String.self, forKey: .language)
         text = try c.decode(String.self, forKey: .text)
         words = try c.decodeIfPresent([STTWordTimestamp].self, forKey: .words)
+        speakerLabel = try c.decodeIfPresent(String.self, forKey: .speakerLabel)
+        primaryDialogueText = try c.decodeIfPresent(String.self, forKey: .primaryDialogueText)
+        mossDialogueText = try c.decodeIfPresent(String.self, forKey: .mossDialogueText)
+        reconciliationSource = try c.decodeIfPresent(String.self, forKey: .reconciliationSource)
+        reconciliationNote = try c.decodeIfPresent(String.self, forKey: .reconciliationNote)
     }
 }
 
@@ -477,6 +497,10 @@ public struct StageCacheManager: Sendable {
             "model=\(e.stage15Model)",
             "gap=\(e.stage15MissingLineThresholdMs)",
             "kotobaPad=\(e.stage15KotobaSilencePadding ? 1 : 0)",
+            "moss2=\(e.stage15EnableMossSecondPass ? 1 : 0)",
+            "mossExec=\(e.stage15MossExecutionMode.rawValue)",
+            "mossSrv=\(e.stage15MossRemoteServerID?.uuidString ?? "")",
+            "mossRec=\(e.stage15MossReconciliationMode.rawValue)",
         ].joined(separator: "\n"))
 
         let fp2 = sha256Hex([

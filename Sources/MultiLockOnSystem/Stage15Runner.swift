@@ -36,11 +36,61 @@ struct Stage15RunRequest: Sendable {
     let fallbackEngine: String?
     let fallbackModel: String?
     let fallbackBaseURL: String?
+    let mossBaseURL: String?
+    let tieBreakerEngine: String?
+    let tieBreakerModel: String?
+    let tieBreakerBaseURL: String?
     let launchConfiguration: WorkerLaunchConfiguration
     let cacheRootDirectory: URL
     let stage15Fingerprint: String
     /// Optional scripted chunk responses used strictly in offline automated tests.
     let mockChunkResponses: [String]?
+    let mockMossChunkResponses: [String]?
+    let mockTieBreakerResponse: String?
+
+    nonisolated init(
+        jobUID: UUID,
+        videoPath: String,
+        selectedAudioTrackIndex: Int,
+        ffmpegPath: String?,
+        preset: ShowPresetSnapshot,
+        engines: EngineConfiguration,
+        resolvedBaseURL: String?,
+        fallbackEngine: String?,
+        fallbackModel: String?,
+        fallbackBaseURL: String?,
+        mossBaseURL: String? = nil,
+        tieBreakerEngine: String? = nil,
+        tieBreakerModel: String? = nil,
+        tieBreakerBaseURL: String? = nil,
+        launchConfiguration: WorkerLaunchConfiguration,
+        cacheRootDirectory: URL,
+        stage15Fingerprint: String,
+        mockChunkResponses: [String]? = nil,
+        mockMossChunkResponses: [String]? = nil,
+        mockTieBreakerResponse: String? = nil
+    ) {
+        self.jobUID = jobUID
+        self.videoPath = videoPath
+        self.selectedAudioTrackIndex = selectedAudioTrackIndex
+        self.ffmpegPath = ffmpegPath
+        self.preset = preset
+        self.engines = engines
+        self.resolvedBaseURL = resolvedBaseURL
+        self.fallbackEngine = fallbackEngine
+        self.fallbackModel = fallbackModel
+        self.fallbackBaseURL = fallbackBaseURL
+        self.mossBaseURL = mossBaseURL
+        self.tieBreakerEngine = tieBreakerEngine
+        self.tieBreakerModel = tieBreakerModel
+        self.tieBreakerBaseURL = tieBreakerBaseURL
+        self.launchConfiguration = launchConfiguration
+        self.cacheRootDirectory = cacheRootDirectory
+        self.stage15Fingerprint = stage15Fingerprint
+        self.mockChunkResponses = mockChunkResponses
+        self.mockMossChunkResponses = mockMossChunkResponses
+        self.mockTieBreakerResponse = mockTieBreakerResponse
+    }
 }
 
 /// Completed or rate-limit-paused Stage 1.5 STT output returned back to the main actor.
@@ -228,6 +278,8 @@ enum Stage15Runner {
             WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
         }
 
+        let enableMossSecondPass = request.engines.stage15EnableMossSecondPass && !capabilities.supportsNativeDiarization
+
         let payload = WorkerStage15STTPayload(
             jobID: request.jobUID.uuidString,
             audioWavPath: wavPath,
@@ -246,7 +298,17 @@ enum Stage15Runner {
             fallbackModel: request.fallbackModel,
             fallbackBaseURL: request.fallbackBaseURL,
             silencePaddingSeconds: silencePaddingSeconds,
-            mockChunkResponses: request.mockChunkResponses
+            enableMossSecondPass: enableMossSecondPass ? true : nil,
+            mossExecutionMode: enableMossSecondPass ? request.engines.stage15MossExecutionMode.rawValue : nil,
+            mossModel: enableMossSecondPass ? ASRModelCapabilities.mossDiarizeRepoID : nil,
+            mossBaseURL: enableMossSecondPass ? request.mossBaseURL : nil,
+            mossReconciliationMode: enableMossSecondPass ? request.engines.stage15MossReconciliationMode.rawValue : nil,
+            tieBreakerEngine: enableMossSecondPass ? request.tieBreakerEngine : nil,
+            tieBreakerModel: enableMossSecondPass ? request.tieBreakerModel : nil,
+            tieBreakerBaseURL: enableMossSecondPass ? request.tieBreakerBaseURL : nil,
+            mockChunkResponses: request.mockChunkResponses,
+            mockMossChunkResponses: request.mockMossChunkResponses,
+            mockTieBreakerResponse: request.mockTieBreakerResponse
         )
 
         onProgress(
@@ -304,7 +366,12 @@ enum Stage15Runner {
                 endMs: seg.endMs,
                 language: seg.language,
                 text: seg.text,
-                words: seg.words
+                words: seg.words,
+                speakerLabel: seg.speakerLabel,
+                primaryDialogueText: seg.primaryDialogueText,
+                mossDialogueText: seg.mossDialogueText,
+                reconciliationSource: seg.reconciliationSource,
+                reconciliationNote: seg.reconciliationNote
             )
         }
 

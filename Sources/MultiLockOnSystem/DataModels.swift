@@ -335,6 +335,11 @@ final class SubtitleCue {
     var sttOriginal: String = ""
     var sttRomanized: String = ""
     var sttEnglish: String = ""
+    var sttSpeakerLabel: String = ""
+    var sttPrimaryDialogueText: String = ""
+    var sttMossDialogueText: String = ""
+    var sttReconciliationSource: String = ""
+    var sttReconciliationNote: String = ""
     var qaNote: String = ""
     var qaFlagReason: String = ""
     var qaSuggestion: String = ""
@@ -352,6 +357,16 @@ final class SubtitleCue {
     var isTypesetSweepProbe: Bool = false
     var typesetBoundsJSON: String = ""
     var stage2Confidence: Double = 1.0
+
+    var sttReconciliationTooltip: String {
+        AlignedSTTContext.formatReconciliationTooltip(
+            speakerLabel: sttSpeakerLabel,
+            reconciliationSource: sttReconciliationSource,
+            primaryDialogueText: sttPrimaryDialogueText,
+            mossDialogueText: sttMossDialogueText,
+            reconciliationNote: sttReconciliationNote
+        )
+    }
 
     var typesetBounds: NormalizedRect? {
         get {

@@ -15,6 +15,7 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
     public var typesetCategory: String
     public var textColorHex: String
     public var typesetBounds: NormalizedRect?
+    public var speakerLabel: String
 
     public init(
         index: Int,
@@ -29,7 +30,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         isTypeset: Bool = false,
         typesetCategory: String = "",
         textColorHex: String = "",
-        typesetBounds: NormalizedRect? = nil
+        typesetBounds: NormalizedRect? = nil,
+        speakerLabel: String = ""
     ) {
         self.index = index
         self.startMs = max(0, startMs)
@@ -44,6 +46,7 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         self.typesetCategory = typesetCategory
         self.textColorHex = textColorHex
         self.typesetBounds = typesetBounds
+        self.speakerLabel = speakerLabel
     }
 }
 
@@ -331,18 +334,22 @@ public enum ASSExporter: Sendable {
             }
             let prefix = tags.isEmpty ? "" : "{\(tags.joined())}"
 
+            let actorName = cue.speakerLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? ""
+                : sanitizeEventName(cue.speakerLabel)
+
             if cue.isDualSpeaker {
                 let (primaryLine, secondaryLine) = splitDualSpeakerLines(
                     primaryText: cue.text,
                     secondaryText: cue.secondaryText
                 )
-                lines.append("Dialogue: 0,\(start),\(end),\(style),,0,0,0,,\(prefix)\(escapeASSText(primaryLine))")
+                lines.append("Dialogue: 0,\(start),\(end),\(style),\(actorName),0,0,0,,\(prefix)\(escapeASSText(primaryLine))")
                 if let secondaryLine, !secondaryLine.isEmpty {
                     let secondaryPrefix = cue.isItalic ? "{\\i1}" : ""
                     lines.append("Dialogue: 1,\(start),\(end),Secondary,Speaker2,0,0,0,,\(secondaryPrefix)\(escapeASSText(secondaryLine))")
                 }
             } else {
-                lines.append("Dialogue: 0,\(start),\(end),\(style),,0,0,0,,\(prefix)\(escapeASSText(cue.text))")
+                lines.append("Dialogue: 0,\(start),\(end),\(style),\(actorName),0,0,0,,\(prefix)\(escapeASSText(cue.text))")
             }
         }
 

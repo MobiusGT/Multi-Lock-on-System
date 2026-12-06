@@ -9,6 +9,11 @@ public struct CachedEnrichedSTTSegment: Identifiable, Equatable, Codable, Sendab
     public var text: String
     public var romanized: String
     public var englishTranslation: String
+    public var speakerLabel: String?
+    public var primaryDialogueText: String?
+    public var mossDialogueText: String?
+    public var reconciliationSource: String?
+    public var reconciliationNote: String?
 
     public init(
         id: UUID = UUID(),
@@ -17,7 +22,12 @@ public struct CachedEnrichedSTTSegment: Identifiable, Equatable, Codable, Sendab
         language: String,
         text: String,
         romanized: String = "",
-        englishTranslation: String = ""
+        englishTranslation: String = "",
+        speakerLabel: String? = nil,
+        primaryDialogueText: String? = nil,
+        mossDialogueText: String? = nil,
+        reconciliationSource: String? = nil,
+        reconciliationNote: String? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -26,6 +36,27 @@ public struct CachedEnrichedSTTSegment: Identifiable, Equatable, Codable, Sendab
         self.text = text
         self.romanized = romanized
         self.englishTranslation = englishTranslation
+        self.speakerLabel = speakerLabel
+        self.primaryDialogueText = primaryDialogueText
+        self.mossDialogueText = mossDialogueText
+        self.reconciliationSource = reconciliationSource
+        self.reconciliationNote = reconciliationNote
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        startMs = try c.decode(Int.self, forKey: .startMs)
+        endMs = try c.decode(Int.self, forKey: .endMs)
+        language = try c.decode(String.self, forKey: .language)
+        text = try c.decode(String.self, forKey: .text)
+        romanized = try c.decodeIfPresent(String.self, forKey: .romanized) ?? ""
+        englishTranslation = try c.decodeIfPresent(String.self, forKey: .englishTranslation) ?? ""
+        speakerLabel = try c.decodeIfPresent(String.self, forKey: .speakerLabel)
+        primaryDialogueText = try c.decodeIfPresent(String.self, forKey: .primaryDialogueText)
+        mossDialogueText = try c.decodeIfPresent(String.self, forKey: .mossDialogueText)
+        reconciliationSource = try c.decodeIfPresent(String.self, forKey: .reconciliationSource)
+        reconciliationNote = try c.decodeIfPresent(String.self, forKey: .reconciliationNote)
     }
 }
 
@@ -35,21 +66,67 @@ public struct AlignedSTTContext: Equatable, Sendable {
     public var romanized: String
     public var english: String
     public var matchedSegmentIDs: [UUID]
+    public var speakerLabel: String
+    public var primaryDialogueText: String
+    public var mossDialogueText: String
+    public var reconciliationSource: String
+    public var reconciliationNote: String
 
     public init(
         original: String = "",
         romanized: String = "",
         english: String = "",
-        matchedSegmentIDs: [UUID] = []
+        matchedSegmentIDs: [UUID] = [],
+        speakerLabel: String = "",
+        primaryDialogueText: String = "",
+        mossDialogueText: String = "",
+        reconciliationSource: String = "",
+        reconciliationNote: String = ""
     ) {
         self.original = original
         self.romanized = romanized
         self.english = english
         self.matchedSegmentIDs = matchedSegmentIDs
+        self.speakerLabel = speakerLabel
+        self.primaryDialogueText = primaryDialogueText
+        self.mossDialogueText = mossDialogueText
+        self.reconciliationSource = reconciliationSource
+        self.reconciliationNote = reconciliationNote
     }
 
     public var isEmpty: Bool {
         original.isEmpty && romanized.isEmpty && english.isEmpty
+    }
+
+    /// Human-readable tooltip explaining speaker identity and dual-dialogue reconciliation when MOSS differed from Primary.
+    public static func formatReconciliationTooltip(
+        speakerLabel: String,
+        reconciliationSource: String,
+        primaryDialogueText: String,
+        mossDialogueText: String,
+        reconciliationNote: String
+    ) -> String {
+        var lines: [String] = []
+        let cleanSpeaker = speakerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSpeaker.isEmpty {
+            lines.append("Speaker \(cleanSpeaker)")
+        }
+        let src = reconciliationSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primary = primaryDialogueText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let moss = mossDialogueText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = reconciliationNote.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if src == "moss" || src == "llm_chosen" {
+            let label = src == "llm_chosen" ? "LLM Tie-Breaker Reconciliation" : "MOSS Dialogue Chosen"
+            lines.append(note.isEmpty ? label : "\(label): \(note)")
+            if !primary.isEmpty && !moss.isEmpty && primary != moss {
+                lines.append("Primary: \(primary)")
+                lines.append("MOSS: \(moss)")
+            }
+        } else if !note.isEmpty {
+            lines.append(note)
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -115,11 +192,34 @@ public enum STTTimestampAligner: Sendable {
         let romanized = matched.map(\.romanized).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let english = matched.map(\.englishTranslation).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
 
+        var uniqueSpeakers: [String] = []
+        for seg in matched {
+            let label = (seg.speakerLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !label.isEmpty && !uniqueSpeakers.contains(label) {
+                uniqueSpeakers.append(label)
+            }
+        }
+        let primaries = matched.compactMap(\.primaryDialogueText)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let mosses = matched.compactMap(\.mossDialogueText)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let notableReconciled = matched.first {
+            let src = ($0.reconciliationSource ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return src == "moss" || src == "llm_chosen"
+        } ?? matched.first { !($0.reconciliationSource ?? "").isEmpty }
+
         return AlignedSTTContext(
             original: originals.joined(separator: " "),
             romanized: romanized.joined(separator: " "),
             english: english.joined(separator: " "),
-            matchedSegmentIDs: matched.map(\.id)
+            matchedSegmentIDs: matched.map(\.id),
+            speakerLabel: uniqueSpeakers.joined(separator: " / "),
+            primaryDialogueText: primaries.joined(separator: " "),
+            mossDialogueText: mosses.joined(separator: " "),
+            reconciliationSource: notableReconciled?.reconciliationSource ?? "",
+            reconciliationNote: notableReconciled?.reconciliationNote ?? ""
         )
     }
 

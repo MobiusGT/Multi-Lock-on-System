@@ -93,6 +93,11 @@ public struct WorkerSTTSegmentInput: Equatable, Codable, Sendable {
     public var text: String
     public var romanized: String?
     public var englishTranslation: String?
+    public var speakerLabel: String?
+    public var primaryDialogueText: String?
+    public var mossDialogueText: String?
+    public var reconciliationSource: String?
+    public var reconciliationNote: String?
 
     public init(
         id: String,
@@ -101,7 +106,12 @@ public struct WorkerSTTSegmentInput: Equatable, Codable, Sendable {
         language: String,
         text: String,
         romanized: String? = nil,
-        englishTranslation: String? = nil
+        englishTranslation: String? = nil,
+        speakerLabel: String? = nil,
+        primaryDialogueText: String? = nil,
+        mossDialogueText: String? = nil,
+        reconciliationSource: String? = nil,
+        reconciliationNote: String? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -110,6 +120,11 @@ public struct WorkerSTTSegmentInput: Equatable, Codable, Sendable {
         self.text = text
         self.romanized = romanized
         self.englishTranslation = englishTranslation
+        self.speakerLabel = speakerLabel
+        self.primaryDialogueText = primaryDialogueText
+        self.mossDialogueText = mossDialogueText
+        self.reconciliationSource = reconciliationSource
+        self.reconciliationNote = reconciliationNote
     }
 }
 
@@ -227,8 +242,19 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
     public var fallbackBaseURL: String?
     /// Optional start/end silence padding in seconds for Kotoba Whisper v2.2 VAD segments.
     public var silencePaddingSeconds: Double?
+    /// Optional 2nd-pass MOSS diarization & dual-dialogue reconciliation parameters (S-038).
+    public var enableMossSecondPass: Bool?
+    public var mossExecutionMode: String?
+    public var mossModel: String?
+    public var mossBaseURL: String?
+    public var mossReconciliationMode: String?
+    public var tieBreakerEngine: String?
+    public var tieBreakerModel: String?
+    public var tieBreakerBaseURL: String?
     /// Optional local mock chunk payloads used strictly in offline automated unit/self tests.
     public var mockChunkResponses: [String]?
+    public var mockMossChunkResponses: [String]?
+    public var mockTieBreakerResponse: String?
 
     public init(
         jobID: String,
@@ -248,7 +274,17 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         fallbackModel: String? = nil,
         fallbackBaseURL: String? = nil,
         silencePaddingSeconds: Double? = nil,
-        mockChunkResponses: [String]? = nil
+        enableMossSecondPass: Bool? = nil,
+        mossExecutionMode: String? = nil,
+        mossModel: String? = nil,
+        mossBaseURL: String? = nil,
+        mossReconciliationMode: String? = nil,
+        tieBreakerEngine: String? = nil,
+        tieBreakerModel: String? = nil,
+        tieBreakerBaseURL: String? = nil,
+        mockChunkResponses: [String]? = nil,
+        mockMossChunkResponses: [String]? = nil,
+        mockTieBreakerResponse: String? = nil
     ) {
         self.jobID = jobID
         self.audioWavPath = audioWavPath
@@ -267,7 +303,17 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         self.fallbackModel = fallbackModel
         self.fallbackBaseURL = fallbackBaseURL
         self.silencePaddingSeconds = silencePaddingSeconds
+        self.enableMossSecondPass = enableMossSecondPass
+        self.mossExecutionMode = mossExecutionMode
+        self.mossModel = mossModel
+        self.mossBaseURL = mossBaseURL
+        self.mossReconciliationMode = mossReconciliationMode
+        self.tieBreakerEngine = tieBreakerEngine
+        self.tieBreakerModel = tieBreakerModel
+        self.tieBreakerBaseURL = tieBreakerBaseURL
         self.mockChunkResponses = mockChunkResponses
+        self.mockMossChunkResponses = mockMossChunkResponses
+        self.mockTieBreakerResponse = mockTieBreakerResponse
     }
 }
 
@@ -727,6 +773,11 @@ public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
     public var language: String
     public var text: String
     public var words: [STTWordTimestamp]?
+    public var speakerLabel: String?
+    public var primaryDialogueText: String?
+    public var mossDialogueText: String?
+    public var reconciliationSource: String?
+    public var reconciliationNote: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -734,7 +785,12 @@ public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
         endMs: Int,
         language: String,
         text: String,
-        words: [STTWordTimestamp]? = nil
+        words: [STTWordTimestamp]? = nil,
+        speakerLabel: String? = nil,
+        primaryDialogueText: String? = nil,
+        mossDialogueText: String? = nil,
+        reconciliationSource: String? = nil,
+        reconciliationNote: String? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -742,6 +798,11 @@ public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
         self.language = language
         self.text = text
         self.words = words
+        self.speakerLabel = speakerLabel
+        self.primaryDialogueText = primaryDialogueText
+        self.mossDialogueText = mossDialogueText
+        self.reconciliationSource = reconciliationSource
+        self.reconciliationNote = reconciliationNote
     }
 }
 
@@ -904,6 +965,11 @@ public struct WorkerStage25SegmentOutput: Equatable, Codable, Sendable {
     public var text: String
     public var romanized: String
     public var englishTranslation: String
+    public var speakerLabel: String?
+    public var primaryDialogueText: String?
+    public var mossDialogueText: String?
+    public var reconciliationSource: String?
+    public var reconciliationNote: String?
 
     public init(
         id: String,
@@ -912,7 +978,12 @@ public struct WorkerStage25SegmentOutput: Equatable, Codable, Sendable {
         language: String,
         text: String,
         romanized: String = "",
-        englishTranslation: String = ""
+        englishTranslation: String = "",
+        speakerLabel: String? = nil,
+        primaryDialogueText: String? = nil,
+        mossDialogueText: String? = nil,
+        reconciliationSource: String? = nil,
+        reconciliationNote: String? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -921,6 +992,11 @@ public struct WorkerStage25SegmentOutput: Equatable, Codable, Sendable {
         self.text = text
         self.romanized = romanized
         self.englishTranslation = englishTranslation
+        self.speakerLabel = speakerLabel
+        self.primaryDialogueText = primaryDialogueText
+        self.mossDialogueText = mossDialogueText
+        self.reconciliationSource = reconciliationSource
+        self.reconciliationNote = reconciliationNote
     }
 }
 

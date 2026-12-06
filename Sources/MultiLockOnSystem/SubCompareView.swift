@@ -1097,7 +1097,21 @@ private struct SubCompareRowCard: View {
     private var referenceSubBar: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
             if showOriginalCC && !row.originalCC.isEmpty {
-                referenceRow(label: "ORIG", text: row.originalCC, tone: Surface.info)
+                HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                    Text("ORIG")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Surface.info)
+                        .frame(width: 48, alignment: .leading)
+                    if !row.speakerLabel.isEmpty {
+                        StatusBadge(title: row.speakerLabel, symbol: "person.wave.2", tone: .info)
+                            .help(row.reconciliationTooltip.isEmpty ? "Speaker \(row.speakerLabel)" : row.reconciliationTooltip)
+                    }
+                    Text(row.originalCC)
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                    Spacer(minLength: 0)
+                }
             }
             if showRomaji && !row.romaji.isEmpty {
                 referenceRow(label: "ROMAJI", text: row.romaji, tone: Palette.accentText)

@@ -926,6 +926,8 @@ extension AppModel {
             }
         }
 
+        let mossResolved = resolveStage15MossAndTieBreaker(for: cfg, launch: &launch)
+
         let sessionUID = subCompareSessionID
         let ffmpegPath = dependencies.probes[.ffmpeg]?.executablePath
         let cacheRoot = presetAssetsRootDirectory
@@ -940,6 +942,10 @@ extension AppModel {
             fallbackEngine: nil,
             fallbackModel: nil,
             fallbackBaseURL: nil,
+            mossBaseURL: mossResolved.mossBaseURL,
+            tieBreakerEngine: mossResolved.tieBreakerEngine,
+            tieBreakerModel: mossResolved.tieBreakerModel,
+            tieBreakerBaseURL: mossResolved.tieBreakerBaseURL,
             launchConfiguration: launch,
             cacheRootDirectory: cacheRoot,
             stage15Fingerprint: "sub-compare-stt-\(sessionUID.uuidString)",
@@ -1205,7 +1211,8 @@ extension AppModel {
                 endMs: row.masterEndMs,
                 zone: row.masterIsTopZone ? .top : .bottom,
                 text: trimmed,
-                isItalic: row.masterIsItalic
+                isItalic: row.masterIsItalic,
+                speakerLabel: row.speakerLabel
             )
         }
     }

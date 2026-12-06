@@ -81,6 +81,38 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
     }
 }
 
+/// Execution mode for the optional 2nd-pass `MOSS-Transcribe-Diarize-JA-Anime` diarization pass.
+public enum MossSecondPassExecutionMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case localSequential = "local_sequential"
+    case remoteLAN = "remote_lan"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .localSequential: "Local (Sequential Unload)"
+        case .remoteLAN: "Remote LAN Server"
+        }
+    }
+}
+
+/// Strategy for reconciling Primary ASR dialogue against 2nd-pass MOSS diarized dialogue turns.
+public enum MossDialogueReconciliationMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case autoHeuristics = "auto_heuristics"
+    case autoPlusLLMTieBreaker = "auto_llm_tie_breaker"
+    case alwaysPrimaryDialogue = "always_primary"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .autoHeuristics: "Auto (Glossary & Quality Heuristics)"
+        case .autoPlusLLMTieBreaker: "Auto + LLM Tie-Breaker on Divergent Lines"
+        case .alwaysPrimaryDialogue: "Always Keep Primary Dialogue (MOSS Timing & Speakers Only)"
+        }
+    }
+}
+
 public enum GeminiMediaResolution: String, CaseIterable, Identifiable, Codable, Sendable {
     case medium = "MEDIUM"
     case high = "HIGH"
@@ -330,6 +362,10 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage15MissingLineThresholdMs: Int = 1000
     public var stage15RemoteServerID: UUID? = nil
     public var stage15KotobaSilencePadding: Bool = true
+    public var stage15EnableMossSecondPass: Bool = false
+    public var stage15MossExecutionMode: MossSecondPassExecutionMode = .localSequential
+    public var stage15MossRemoteServerID: UUID? = nil
+    public var stage15MossReconciliationMode: MossDialogueReconciliationMode = .autoHeuristics
 
     // Stage 2
     public var stage2Engine: Stage2VisionEngine = .geminiAPI
@@ -378,6 +414,10 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage15MissingLineThresholdMs = try c.decodeIfPresent(Int.self, forKey: .stage15MissingLineThresholdMs) ?? 1000
         stage15RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage15RemoteServerID)
         stage15KotobaSilencePadding = try c.decodeIfPresent(Bool.self, forKey: .stage15KotobaSilencePadding) ?? true
+        stage15EnableMossSecondPass = try c.decodeIfPresent(Bool.self, forKey: .stage15EnableMossSecondPass) ?? false
+        stage15MossExecutionMode = try c.decodeIfPresent(MossSecondPassExecutionMode.self, forKey: .stage15MossExecutionMode) ?? .localSequential
+        stage15MossRemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage15MossRemoteServerID)
+        stage15MossReconciliationMode = try c.decodeIfPresent(MossDialogueReconciliationMode.self, forKey: .stage15MossReconciliationMode) ?? .autoHeuristics
 
         stage2Engine = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2Engine) ?? .geminiAPI
         stage2Model = try c.decodeIfPresent(String.self, forKey: .stage2Model) ?? GeminiModelCatalog.defaultVisionModelID

@@ -102,6 +102,8 @@ extension AppModel {
             }
         }
 
+        let mossResolved = resolveStage15MossAndTieBreaker(for: inputs.engines, launch: &launch)
+
         let request = Stage15RunRequest(
             jobUID: job.uid,
             videoPath: effectiveAudioPath,
@@ -113,6 +115,10 @@ extension AppModel {
             fallbackEngine: fallbackEngine,
             fallbackModel: fallbackModel,
             fallbackBaseURL: fallbackBaseURL,
+            mossBaseURL: mossResolved.mossBaseURL,
+            tieBreakerEngine: mossResolved.tieBreakerEngine,
+            tieBreakerModel: mossResolved.tieBreakerModel,
+            tieBreakerBaseURL: mossResolved.tieBreakerBaseURL,
             launchConfiguration: launch,
             cacheRootDirectory: presetAssetsRootDirectory,
             stage15Fingerprint: fingerprints.stage15,
@@ -467,6 +473,11 @@ extension AppModel {
             cue.sttOriginal = aligned.original
             cue.sttRomanized = aligned.romanized
             cue.sttEnglish = aligned.english
+            cue.sttSpeakerLabel = aligned.speakerLabel
+            cue.sttPrimaryDialogueText = aligned.primaryDialogueText
+            cue.sttMossDialogueText = aligned.mossDialogueText
+            cue.sttReconciliationSource = aligned.reconciliationSource
+            cue.sttReconciliationNote = aligned.reconciliationNote
 
             let ocrText = cue.editedText.isEmpty ? (cue.engineBText.isEmpty ? cue.engineAText : cue.engineBText) : cue.editedText
             let diverged = !cue.isNoise && STTTimestampAligner.detectMeaningDivergence(
@@ -482,5 +493,71 @@ extension AppModel {
         }
         job.flaggedCount = cues.filter(\.isFlagged).count
         try? container.mainContext.save()
+    }
+
+    /// Resolves optional 2nd-pass MOSS Remote LAN server URL/token and single-shot LLM tie-breaker provider
+    /// for Stage 1.5 without embedding any secrets in JSON payloads.
+    func resolveStage15MossAndTieBreaker(
+        for cfg: EngineConfiguration,
+        launch: inout WorkerLaunchConfiguration
+    ) -> (mossBaseURL: String?, tieBreakerEngine: String?, tieBreakerModel: String?, tieBreakerBaseURL: String?) {
+        guard cfg.stage15EnableMossSecondPass else {
+            return (nil, nil, nil, nil)
+        }
+
+        var mossBaseURL: String? = nil
+        if cfg.stage15MossExecutionMode == .remoteLAN {
+            if let server = engines.remoteServer(id: cfg.stage15MossRemoteServerID) ?? engines.remoteServersForAudioSTT.first {
+                mossBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: server)
+                if let token = engines.readRemoteServerToken(for: server), !token.isEmpty {
+                    launch.environmentOverrides["MOSS_REMOTE_LAN_API_KEY"] = token
+                    if launch.environmentOverrides["REMOTE_LAN_API_KEY"] == nil {
+                        launch.environmentOverrides["REMOTE_LAN_API_KEY"] = token
+                    }
+                }
+            }
+        }
+
+        var tbEngine: String? = nil
+        var tbModel: String? = nil
+        var tbBaseURL: String? = nil
+
+        if cfg.stage15MossReconciliationMode == .autoPlusLLMTieBreaker {
+            switch cfg.translatorEngine {
+            case .cloudLLM:
+                tbEngine = TranslatorEngine.cloudLLM.rawValue
+                tbModel = cfg.translatorModel.isEmpty ? GeminiModelCatalog.defaultVisionModelID : cfg.translatorModel
+                let isGemini = (tbModel ?? "").lowercased().hasPrefix("gemini")
+                let account: APIKeyAccount = isGemini ? .gemini : .openAICustom
+                if let key = (try? engines.secretStore.read(account: account))?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !key.isEmpty
+                {
+                    launch.environmentOverrides[isGemini ? "GEMINI_API_KEY" : "OPENAI_API_KEY"] = key
+                }
+            case .remoteLAN:
+                if let server = engines.remoteServer(id: cfg.stage25RemoteServerID) ?? engines.remoteServersForVisionLLM.first {
+                    tbEngine = TranslatorEngine.remoteLAN.rawValue
+                    tbModel = cfg.translatorModel.isEmpty ? (server.discoveredModels.first ?? "") : cfg.translatorModel
+                    tbBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: server)
+                    if let token = engines.readRemoteServerToken(for: server), !token.isEmpty {
+                        launch.environmentOverrides["REMOTE_LAN_API_KEY"] = token
+                    }
+                }
+            case .localLLM:
+                tbEngine = TranslatorEngine.localLLM.rawValue
+                tbModel = cfg.translatorModel.isEmpty ? modelCache.recommendedVisionModelID : cfg.translatorModel
+            case .deepl, .disabled:
+                // Fall back to Gemini API key if present so single-shot LLM tie-breaker can still run cleanly
+                if let geminiKey = (try? engines.secretStore.read(account: .gemini))?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !geminiKey.isEmpty
+                {
+                    tbEngine = TranslatorEngine.cloudLLM.rawValue
+                    tbModel = GeminiModelCatalog.defaultVisionModelID
+                    launch.environmentOverrides["GEMINI_API_KEY"] = geminiKey
+                }
+            }
+        }
+
+        return (mossBaseURL, tbEngine, tbModel, tbBaseURL)
     }
 }

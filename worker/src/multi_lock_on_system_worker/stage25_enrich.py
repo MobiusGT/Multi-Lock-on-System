@@ -511,17 +511,26 @@ def run_stage25_enrich(
 
     segments: list[dict[str, Any]] = []
     for idx, seg in enumerate(raw_segments):
-        segments.append(
-            {
-                "id": str(seg.get("id") or f"seg-{idx + 1}"),
-                "startMs": int(seg.get("startMs") or 0),
-                "endMs": int(seg.get("endMs") or 0),
-                "language": canonical_iso639_2(str(seg.get("language") or canon_lang)),
-                "text": str(seg.get("text") or "").strip(),
-                "romanized": str(seg.get("romanized") or "").strip(),
-                "englishTranslation": str(seg.get("englishTranslation") or "").strip(),
-            }
-        )
+        rec: dict[str, Any] = {
+            "id": str(seg.get("id") or f"seg-{idx + 1}"),
+            "startMs": int(seg.get("startMs") or 0),
+            "endMs": int(seg.get("endMs") or 0),
+            "language": canonical_iso639_2(str(seg.get("language") or canon_lang)),
+            "text": str(seg.get("text") or "").strip(),
+            "romanized": str(seg.get("romanized") or "").strip(),
+            "englishTranslation": str(seg.get("englishTranslation") or "").strip(),
+        }
+        for opt_key in (
+            "speakerLabel",
+            "primaryDialogueText",
+            "mossDialogueText",
+            "reconciliationSource",
+            "reconciliationNote",
+        ):
+            opt_val = seg.get(opt_key)
+            if isinstance(opt_val, str) and opt_val.strip():
+                rec[opt_key] = opt_val.strip()
+        segments.append(rec)
 
     # Step 1: Deterministic local romanization runs offline in milliseconds with zero API calls.
     if romanizer_engine == "deterministic":

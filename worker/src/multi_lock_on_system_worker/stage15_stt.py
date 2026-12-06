@@ -22,6 +22,12 @@ from multi_lock_on_system_worker.rate_limit import (
     RateLimitEvent,
     execute_with_rate_limit_guard,
 )
+from multi_lock_on_system_worker.stt_reconcile import (
+    build_tie_breaker_prompt,
+    parse_tie_breaker_response,
+    reconcile_dialogue_turns,
+    stitch_chunk_speakers,
+)
 
 KOTOBA_V22_REPO = "kotoba-tech/kotoba-whisper-v2.2"
 JAPANESE_DEFAULT_MLX_MODEL = KOTOBA_V22_REPO
@@ -1202,6 +1208,74 @@ def _atomic_write_json(path: Path, data: Any) -> None:
     os.replace(tmp, path)
 
 
+def _invoke_tie_breaker_llm(
+    divergent_turns: list[dict[str, Any]],
+    *,
+    glossary: list[dict[str, Any]],
+    engine: str,
+    model: str,
+    base_url: str | None,
+    mock_response: str | None = None,
+    custom_call: Callable[[str], str] | None = None,
+) -> dict[str, tuple[str, str]]:
+    """Single-shot LLM tie-breaker resolving ONLY ambiguous divergent Primary vs. MOSS turns."""
+    if not divergent_turns:
+        return {}
+    prompt = build_tie_breaker_prompt(divergent_turns, glossary=glossary)
+    if mock_response is not None:
+        return parse_tie_breaker_response(mock_response)
+    if custom_call is not None:
+        return parse_tie_breaker_response(custom_call(prompt))
+
+    from multi_lock_on_system_worker.stage25_enrich import (
+        _call_gemini_text,
+        _call_local_mlx_or_ollama,
+        _call_openai_compatible_chat,
+    )
+
+    if engine == "remoteLAN":
+        if not base_url:
+            return {}
+        raw = _call_openai_compatible_chat(
+            prompt,
+            model=model,
+            base_url=base_url,
+            api_key=os.environ.get("REMOTE_LAN_API_KEY", "").strip(),
+            temperature=0.0,
+        )
+        return parse_tie_breaker_response(raw)
+
+    if engine == "localLLM":
+        raw = _call_local_mlx_or_ollama(
+            prompt,
+            model=model,
+            base_url=base_url,
+            temperature=0.0,
+        )
+        return parse_tie_breaker_response(raw)
+
+    # Cloud LLM default (Gemini or OpenAI-compatible)
+    if (model or "").lower().startswith("gemini") or not model:
+        raw = _call_gemini_text(
+            prompt,
+            model=model or "gemini-4-hydrogen",
+            temperature=0.0,
+        )
+        return parse_tie_breaker_response(raw)
+
+    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        return {}
+    raw = _call_openai_compatible_chat(
+        prompt,
+        model=model,
+        base_url=base_url or "https://api.openai.com/v1",
+        api_key=api_key,
+        temperature=0.0,
+    )
+    return parse_tie_breaker_response(raw)
+
+
 def run_stage15_stt(
     payload: dict[str, Any],
     *,
@@ -1209,6 +1283,8 @@ def run_stage15_stt(
     on_memory: Callable[[MemoryReleaseReport], None] | None = None,
     on_rate_limited: Callable[[RateLimitEvent], None] | None = None,
     provider_call: Callable[[AudioChunkSpec, str, str], Any] | None = None,
+    moss_provider_call: Callable[[AudioChunkSpec, str], Any] | None = None,
+    tie_breaker_call: Callable[[str], str] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
     """Executes Stage 1.5 Audio Speech-to-Text across all supported engines with canonical output,
@@ -1233,6 +1309,16 @@ def run_stage15_stt(
     fallback_base_url = payload.get("fallbackBaseURL")
     mock_responses: list[str] | None = payload.get("mockChunkResponses")
     mock_iter = iter(mock_responses) if isinstance(mock_responses, list) else None
+    enable_moss_second_pass = bool(payload.get("enableMossSecondPass"))
+    moss_execution_mode = str(payload.get("mossExecutionMode") or "local_sequential")
+    moss_model = str(payload.get("mossModel") or MOSS_DIARIZE_REPO)
+    moss_base_url = payload.get("mossBaseURL")
+    moss_reconciliation_mode = str(payload.get("mossReconciliationMode") or "auto_heuristics")
+    tie_breaker_engine = str(payload.get("tieBreakerEngine") or "cloudLLM")
+    tie_breaker_model = str(payload.get("tieBreakerModel") or "gemini-4-hydrogen")
+    tie_breaker_base_url = payload.get("tieBreakerBaseURL")
+    mock_moss_responses: list[str] | None = payload.get("mockMossChunkResponses")
+    mock_tie_breaker_response: str | None = payload.get("mockTieBreakerResponse")
 
     if engine == "disabled":
         if on_progress:
@@ -1513,18 +1599,135 @@ def run_stage15_stt(
                     f"Transcribed chunk {idx + 1} / {total_chunks} ({len(segs)} segments)…",
                 )
 
-        merged_segments = merge_chunk_segments(chunk_results, overlap_seconds=overlap_seconds)
+        if primary_guardrails["supports_diarization"] and len(chunk_results) > 1:
+            merged_segments = stitch_chunk_speakers(chunk_results, overlap_seconds=overlap_seconds)
+        else:
+            merged_segments = merge_chunk_segments(chunk_results, overlap_seconds=overlap_seconds)
         checkpoint_store.write_manifest(
             status="completed",
             completed_batches=list(range(total_chunks)),
         )
-        _atomic_write_json(output_dir / "stt.json", merged_segments)
     finally:
         if used_local_accelerator:
-            report = release_accelerator_memory(f"stage15_{active_engine}")
+            report = release_accelerator_memory(f"stage15_pass1_{active_engine}" if enable_moss_second_pass else f"stage15_{active_engine}")
             memory_released = True
             if on_memory:
                 on_memory(report)
+
+    # Optional S-038 Pass 2: MOSS-Transcribe-Diarize-JA-Anime (strictly AFTER Pass 1 memory unload!)
+    if enable_moss_second_pass and not primary_guardrails["supports_diarization"]:
+        moss_chunk_seconds = 120
+        moss_overlap_seconds = 5
+        moss_chunks: list[AudioChunkSpec]
+        if wav_file is not None and wav_file.is_file():
+            moss_chunks = split_wav_chunks(
+                wav_file,
+                output_dir / "moss_chunks",
+                chunk_duration_seconds=moss_chunk_seconds,
+                overlap_seconds=moss_overlap_seconds,
+            )
+        elif mock_moss_responses is not None or moss_provider_call is not None:
+            m_count = max(1, len(mock_moss_responses)) if isinstance(mock_moss_responses, list) else 1
+            step_ms = (moss_chunk_seconds - moss_overlap_seconds) * 1000
+            moss_chunks = [
+                AudioChunkSpec(
+                    chunk_index=i,
+                    start_offset_ms=i * step_ms,
+                    end_offset_ms=i * step_ms + moss_chunk_seconds * 1000,
+                    path=audio_wav_path or f"/tmp/virtual_moss_{i + 1:03d}.wav",
+                )
+                for i in range(m_count)
+            ]
+        else:
+            moss_chunks = []
+
+        moss_mock_iter = iter(mock_moss_responses) if isinstance(mock_moss_responses, list) else None
+        moss_results: list[tuple[AudioChunkSpec, list[dict[str, Any]]]] = []
+        used_local_moss = moss_execution_mode != "remote_lan"
+
+        try:
+            total_moss = max(1, len(moss_chunks))
+            for m_idx, m_spec in enumerate(moss_chunks):
+                if on_progress:
+                    on_progress(
+                        0.65 + (m_idx / total_moss) * 0.25,
+                        m_idx,
+                        total_moss,
+                        f"Pass 2 MOSS Diarizer chunk {m_idx + 1} / {total_moss}…",
+                    )
+                if moss_mock_iter is not None:
+                    try:
+                        raw_m = next(moss_mock_iter)
+                    except StopIteration as exc:
+                        raise Stage15ProviderError("Exhausted mockMossChunkResponses.") from exc
+                    m_segs = parse_moss_transcript(raw_m, default_language=canon_lang, offset_ms=m_spec.start_offset_ms)
+                elif moss_provider_call is not None:
+                    raw_out = moss_provider_call(m_spec, moss_model)
+                    if isinstance(raw_out, str):
+                        m_segs = parse_moss_transcript(raw_out, default_language=canon_lang, offset_ms=m_spec.start_offset_ms)
+                    elif isinstance(raw_out, list):
+                        m_segs = normalize_stt_segments(raw_out, default_language=canon_lang, offset_ms=m_spec.start_offset_ms)
+                    else:
+                        raise Stage15ProviderError(f"Unexpected MOSS provider output: {type(raw_out).__name__}")
+                elif moss_execution_mode == "remote_lan":
+                    if not moss_base_url:
+                        raise Stage15ProviderError("MOSS 2nd-Pass Remote LAN URL is not configured.")
+                    lan_key = (
+                        os.environ.get("MOSS_REMOTE_LAN_API_KEY", "").strip()
+                        or os.environ.get("REMOTE_LAN_API_KEY", "").strip()
+                    )
+                    raw_lan = _call_openai_compatible_stt(
+                        m_spec.path,
+                        model=moss_model,
+                        source_language=source_language,
+                        base_url=moss_base_url,
+                        api_key=lan_key,
+                        glossary=glossary,
+                    )
+                    m_segs = parse_moss_transcript(raw_lan, default_language=canon_lang, offset_ms=m_spec.start_offset_ms)
+                else:
+                    raw_m_items = _call_moss_diarize_hf(
+                        m_spec.path,
+                        model=moss_model,
+                        source_language=source_language,
+                    )
+                    m_segs = normalize_stt_segments(raw_m_items, default_language=canon_lang, offset_ms=m_spec.start_offset_ms)
+                moss_results.append((m_spec, m_segs))
+        finally:
+            if used_local_moss:
+                moss_report = release_accelerator_memory("stage15_pass2_moss")
+                memory_released = True
+                if on_memory:
+                    on_memory(moss_report)
+
+        if moss_results:
+            stitched_moss = stitch_chunk_speakers(moss_results, overlap_seconds=moss_overlap_seconds)
+            if on_progress:
+                on_progress(0.94, len(moss_chunks), len(moss_chunks), "Reconciling Primary ASR & MOSS speaker turns…")
+
+            tb_fn: Callable[[list[dict[str, Any]]], dict[str, tuple[str, str]]] | None = None
+            if moss_reconciliation_mode == "auto_llm_tie_breaker":
+                def _run_tie_breaker(turns: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
+                    return _invoke_tie_breaker_llm(
+                        turns,
+                        glossary=glossary,
+                        engine=tie_breaker_engine,
+                        model=tie_breaker_model,
+                        base_url=tie_breaker_base_url,
+                        mock_response=mock_tie_breaker_response,
+                        custom_call=tie_breaker_call,
+                    )
+                tb_fn = _run_tie_breaker
+
+            merged_segments = reconcile_dialogue_turns(
+                merged_segments,
+                stitched_moss,
+                mode=moss_reconciliation_mode,
+                glossary=glossary,
+                tie_breaker_fn=tb_fn,
+            )
+
+    _atomic_write_json(output_dir / "stt.json", merged_segments)
 
     return {
         "segments": merged_segments,

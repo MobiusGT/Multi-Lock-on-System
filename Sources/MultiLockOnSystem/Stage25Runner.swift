@@ -137,7 +137,12 @@ enum Stage25Runner {
                 startMs: $0.startMs,
                 endMs: $0.endMs,
                 language: $0.language,
-                text: $0.text
+                text: $0.text,
+                speakerLabel: $0.speakerLabel,
+                primaryDialogueText: $0.primaryDialogueText,
+                mossDialogueText: $0.mossDialogueText,
+                reconciliationSource: $0.reconciliationSource,
+                reconciliationNote: $0.reconciliationNote
             )
         }
         let glossaryInputs = request.preset.glossaryEntries.map {
@@ -207,7 +212,12 @@ enum Stage25Runner {
                 language: seg.language,
                 text: seg.text,
                 romanized: seg.romanized,
-                englishTranslation: seg.englishTranslation
+                englishTranslation: seg.englishTranslation,
+                speakerLabel: seg.speakerLabel,
+                primaryDialogueText: seg.primaryDialogueText,
+                mossDialogueText: seg.mossDialogueText,
+                reconciliationSource: seg.reconciliationSource,
+                reconciliationNote: seg.reconciliationNote
             )
         }
 

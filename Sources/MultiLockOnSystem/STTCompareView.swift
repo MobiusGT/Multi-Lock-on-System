@@ -228,6 +228,8 @@ struct STTComparePage: View {
                             sttRomanized: cue.sttRomanized,
                             sttEnglish: cue.sttEnglish,
                             qaSuggestion: cue.qaSuggestion,
+                            speakerLabel: cue.sttSpeakerLabel,
+                            reconciliationTooltip: cue.sttReconciliationTooltip,
                             layers: layerVisibility,
                             isSelected: (focusedCueUID ?? model.selectedCueUID) == cue.uid,
                             isPlayingAudio: model.audioClipPlayer.playingCueUID == cue.uid && model.audioClipPlayer.isPlaying,
@@ -362,6 +364,10 @@ struct STTComparePage: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundStyle(Surface.success)
+                    }
+                    if !cue.sttSpeakerLabel.isEmpty {
+                        StatusBadge(title: cue.sttSpeakerLabel, symbol: "person.wave.2", tone: .info)
+                            .help(cue.sttReconciliationTooltip.isEmpty ? "Speaker \(cue.sttSpeakerLabel)" : cue.sttReconciliationTooltip)
                     }
                 }
                 Text(SubtitleCue.formatMs(cue.startMs))

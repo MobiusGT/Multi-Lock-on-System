@@ -101,7 +101,8 @@ extension AppModel {
                 isTypeset: cue.isTypeset,
                 typesetCategory: cue.typesetCategory,
                 textColorHex: cue.textColorHex,
-                typesetBounds: cue.typesetBounds
+                typesetBounds: cue.typesetBounds,
+                speakerLabel: cue.sttSpeakerLabel
             )
         }
 
