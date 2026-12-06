@@ -185,6 +185,16 @@ struct CaptureQueuePage: View {
                         rateLimitPausedBanner
                         extractionProgressCard
 
+                        if model.isBatchRunning || model.isBatchPausedRateLimited {
+                            BatchQueueSectionView(
+                                jobs: filteredJobs,
+                                selectedJob: selectedJob
+                            ) { job in
+                                model.selectedJobUID = job.uid
+                            }
+                            .gridProbe("jobs", area: "page")
+                        }
+
                         if let job = selectedJob {
                             let activePreset = presets.first(where: { $0.uid == job.presetUID || $0.name == job.presetName }) ?? presets.first
                             SelectedJobMetadataCard(
@@ -281,13 +291,15 @@ struct CaptureQueuePage: View {
                             .gridProbe("metadata", area: "page")
                         }
 
-                        BatchQueueSectionView(
-                            jobs: filteredJobs,
-                            selectedJob: selectedJob
-                        ) { job in
-                            model.selectedJobUID = job.uid
+                        if !model.isBatchRunning && !model.isBatchPausedRateLimited {
+                            BatchQueueSectionView(
+                                jobs: filteredJobs,
+                                selectedJob: selectedJob
+                            ) { job in
+                                model.selectedJobUID = job.uid
+                            }
+                            .gridProbe("jobs", area: "page")
                         }
-                        .gridProbe("jobs", area: "page")
                     }
                     .padding(Space.margin)
                     .frame(maxWidth: .infinity, alignment: .topLeading)

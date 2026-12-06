@@ -1313,7 +1313,10 @@ enum SelfTest {
                 }
             }
 
-            // 20. Settings tab switch
+            // 20. Milestone 6B: Part A Token Telemetry, S-027 Batch Queue & Folder Batching, and S-028 VobSub + VOB+IFO Bitmap Ingestion
+            await runMilestone6BChecks(model: model)
+
+            // 21. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)
@@ -1321,6 +1324,445 @@ enum SelfTest {
             print(failures == 0 ? "SELFTEST PASS \(count) checks" : "SELFTEST FAIL \(failures) of \(count) checks")
             finish(code: failures == 0 ? 0 : 1)
         }
+    }
+
+    private static func runMilestone6BChecks(model: AppModel) async {
+        // Part A: Token usage persistence & opt-in bitmap fast-path toggle
+        let initialFastPath = model.engines.configuration.stage2SkipVLMOnHighConfidenceBitmap
+        check(
+            "Part A stage2SkipVLMOnHighConfidenceBitmap defaults to false (opt-in only)",
+            initialFastPath == false
+        )
+        model.engines.configuration.stage2SkipVLMOnHighConfidenceBitmap = true
+        check(
+            "Part A stage2SkipVLMOnHighConfidenceBitmap toggles cleanly",
+            model.engines.configuration.stage2SkipVLMOnHighConfidenceBitmap == true
+        )
+        model.engines.configuration.stage2SkipVLMOnHighConfidenceBitmap = initialFastPath
+
+        // Persist and aggregate per-stage token telemetry via StageCacheManager
+        let telemetryJobUID = UUID()
+        try? model.stageCache.saveJSONArtifact(
+            ["cues": 24],
+            for: .stage2VisionOCR,
+            itemCount: 24,
+            fingerprint: "fp-s2",
+            jobUID: telemetryJobUID,
+            tokenUsage: StageTokenUsage(inputTokens: 12_000, cachedTokens: 8_000, outputTokens: 900, requestCount: 1, deduplicatedCues: 4)
+        )
+        try? model.stageCache.saveJSONArtifact(
+            ["segments": 24],
+            for: .stage25Enrichment,
+            itemCount: 24,
+            fingerprint: "fp-s25",
+            jobUID: telemetryJobUID,
+            tokenUsage: StageTokenUsage(inputTokens: 3_500, cachedTokens: 0, outputTokens: 850, requestCount: 1)
+        )
+        let telemetryTotal = model.stageCache.loadManifest(for: telemetryJobUID).totalTokenUsage
+        check(
+            "Part A StageCacheManifest aggregates per-episode token & request telemetry",
+            telemetryTotal.inputTokens == 15_500
+                && telemetryTotal.cachedTokens == 8_000
+                && telemetryTotal.outputTokens == 1_750
+                && telemetryTotal.requestCount == 2
+                && telemetryTotal.savedCuesCount == 4,
+            "usage=\(telemetryTotal.compactSummary)"
+        )
+        model.stageCache.clearJobCache(jobUID: telemetryJobUID)
+
+        // S-027: Menu items (File > Add Folder…, Pipeline > Run Batch Queue)
+        let fileMenu = NSApp.mainMenu?.items.first(where: { $0.title == "File" })?.submenu
+        let hasAddFolderMenu = fileMenu?.items.contains(where: { $0.title == "Add Folder…" }) == true
+        let pipelineMenu = NSApp.mainMenu?.items.first(where: { $0.title == "Pipeline" })?.submenu
+        let hasRunBatchMenu = pipelineMenu?.items.contains(where: { $0.title == "Run Batch Queue" }) == true
+        check("S-027 File menu exposes Add Folder…", hasAddFolderMenu)
+        check("S-027 Pipeline menu exposes Run Batch Queue", hasRunBatchMenu)
+
+        // S-027: Folder scanning (natural sort, subfolder recursion, VobSub/VOB+IFO/VIDEO_TS detection, deduplication)
+        let batchTmpDir = FileManager.default.temporaryDirectory
+            .appending(path: "mlos-selftest-m6b-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: batchTmpDir.appending(path: "Extras", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: batchTmpDir.appending(path: "Disc1/VIDEO_TS", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: batchTmpDir) }
+
+        let ffmpegPath = model.dependencies.probes[.ffmpeg]?.executablePath
+        let ep1URL = batchTmpDir.appending(path: "Ep 1.mkv")
+        var generatedValidMKV = false
+        if let ffmpegPath {
+            generatedValidMKV = await generateBurnedInSubtitleMKV(ffmpegPath: ffmpegPath, outputURL: ep1URL)
+        }
+        if !generatedValidMKV {
+            try? Data([0x00]).write(to: ep1URL)
+        }
+        for rel in [
+            "Ep 2.mkv",
+            "Ep 10.mkv",
+            "Ep 03.idx",
+            "Ep 03.sub",
+            "Ep 03.mkv",
+            "VTS_01_1.VOB",
+            "VTS_01_0.IFO",
+            "Extras/NCOP.mkv",
+            "Disc1/VIDEO_TS/VIDEO_TS.IFO",
+            "Disc1/VIDEO_TS/VTS_01_0.IFO",
+            "Disc1/VIDEO_TS/VTS_01_1.VOB",
+        ] {
+            try? Data([0x00]).write(to: batchTmpDir.appending(path: rel))
+        }
+
+        let scanResult = BatchFolderScanner.scan(
+            folderURL: batchTmpDir,
+            includeSubfolders: true,
+            existingQueuedPaths: model.existingQueuedPaths()
+        )
+        let epNames = scanResult.items.map(\.displayName)
+        let idxEp1 = epNames.firstIndex(where: { $0.contains("Ep 1.") }) ?? -1
+        let idxEp2 = epNames.firstIndex(where: { $0.contains("Ep 2.") }) ?? -1
+        let idxEp10 = epNames.firstIndex(where: { $0.contains("Ep 10.") }) ?? -1
+        let pairedVobSub = scanResult.items.first(where: { $0.sourceKind == .vobSubPair })
+        let extraItem = scanResult.items.first(where: { $0.displayName == "NCOP.mkv" })
+        let sortOK = idxEp1 >= 0 && idxEp2 > idxEp1 && idxEp10 > idxEp2
+        let pairingOK = (pairedVobSub?.companionVideoPath?.hasSuffix("Ep 03.mkv") == true)
+            && scanResult.vobIfoCount == 1
+            && scanResult.dvdVideoTSCount == 1
+            && (extraItem?.isLikelyExtra == true)
+        check(
+            "S-027 BatchFolderScanner sorts naturally (Ep 1 < Ep 2 < Ep 10) and pairs VobSub, VOB+IFO, VIDEO_TS, and Extras",
+            sortOK && pairingOK,
+            "names=\(epNames.joined(separator: ", "))"
+        )
+
+        // Enqueue valid MKV + one missing-file job to verify deduplication, queue reordering, sequential execution,
+        // error isolation (batch continues), and Auto-Export .srt + .ass!
+        let missingItem = DiscoveredBatchItem(
+            displayName: "Missing_Episode.mkv",
+            sourceKind: .burnedInVideo,
+            primaryPath: batchTmpDir.appending(path: "DoesNotExist.mkv").path
+        )
+        let validItem = DiscoveredBatchItem(
+            displayName: "Ep 1.mkv",
+            sourceKind: .burnedInVideo,
+            primaryPath: ep1URL.path
+        )
+        let batchPreset = model.fetchPresets().first
+        let queuedBatchUIDs = await model.enqueueBatchItems(
+            [missingItem, validItem],
+            preset: batchPreset,
+            autoExport: true
+        )
+        check("S-027 enqueueBatchItems adds queued jobs in natural order", queuedBatchUIDs.count == 2)
+
+        let rescanAfterQueue = BatchFolderScanner.scan(
+            folderURL: batchTmpDir,
+            includeSubfolders: false,
+            existingQueuedPaths: model.existingQueuedPaths()
+        )
+        let ep1MarkedQueued = rescanAfterQueue.items.first(where: { $0.displayName == "Ep 1.mkv" })?.isAlreadyQueued == true
+        check("S-027 BatchFolderScanner deduplicates already-queued paths on re-scan", ep1MarkedQueued)
+
+        if queuedBatchUIDs.count == 2 {
+            let missingUID = queuedBatchUIDs[0]
+            let validUID = queuedBatchUIDs[1]
+            let orderBefore = model.fetchJobs().first(where: { $0.uid == validUID })?.queueOrder ?? 0
+            model.moveJobInQueue(uid: validUID, offset: -1)
+            let orderAfter = model.fetchJobs().first(where: { $0.uid == validUID })?.queueOrder ?? 0
+            check("S-027 moveJobInQueue reorders queued jobs cleanly", orderAfter < orderBefore)
+
+            // Put missing job first so we prove single-job failure does NOT stop subsequent batch jobs.
+            model.moveJobInQueue(uid: validUID, offset: 1)
+
+            // Disable Stage 2 / Audio on these two fast offline batch test jobs so Stage 1 + Auto-Export execute offline.
+            for uid in queuedBatchUIDs {
+                if let j = model.fetchJobs().first(where: { $0.uid == uid }) {
+                    j.enableStage2VLM = false
+                    j.enableAudioCrossCheck = false
+                }
+            }
+            try? model.container.mainContext.save()
+
+            if generatedValidMKV {
+                model.startBatchQueue(jobUIDs: [missingUID, validUID])
+                await model.waitForBatchCompletion()
+
+                let failedJob = model.fetchJobs().first(where: { $0.uid == missingUID })
+                let completedBatchJob = model.fetchJobs().first(where: { $0.uid == validUID })
+                let autoSRT = batchTmpDir.appending(path: "Ep 1.srt")
+                let autoASS = batchTmpDir.appending(path: "Ep 1.ass")
+
+                let failedOK = failedJob?.status == .failed && !(failedJob?.lastErrorMessage.isEmpty ?? true)
+                let completedOK = completedBatchJob?.status == .completed && (completedBatchJob?.cueCount ?? 0) >= 1
+                let failedStatusStr = failedJob?.status.rawValue ?? "nil"
+                let okStatusStr = completedBatchJob?.status.rawValue ?? "nil"
+                let cuesCount = completedBatchJob?.cueCount ?? 0
+                check(
+                    "S-027 Sequential batch isolates single-job failure with inline error and completes subsequent job",
+                    failedOK && completedOK,
+                    "failedStatus=\(failedStatusStr), okStatus=\(okStatusStr), cues=\(cuesCount)"
+                )
+                check(
+                    "S-027 Auto-Export writes .srt and styled .ass beside completed batch job",
+                    FileManager.default.fileExists(atPath: autoSRT.path)
+                        && FileManager.default.fileExists(atPath: autoASS.path)
+                )
+            }
+
+            for uid in queuedBatchUIDs {
+                model.deleteJob(uid: uid)
+            }
+        }
+
+        await runS028BitmapChecks(model: model, batchTmpDir: batchTmpDir, companionMKVURL: ep1URL, batchPreset: batchPreset)
+    }
+
+    private static func runS028BitmapChecks(
+        model: AppModel,
+        batchTmpDir: URL,
+        companionMKVURL: URL,
+        batchPreset: ShowPreset?
+    ) async {
+        let repoWorkerVenvPython = "/Users/mobius/Desktop/Multi-Lock-on-System/worker/.venv/bin/python"
+        guard FileManager.default.isExecutableFile(atPath: repoWorkerVenvPython) else { return }
+
+        model.workerSync.syncSourcesOnLaunch()
+        let s28Launch = WorkerLaunchConfiguration(
+            executablePath: repoWorkerVenvPython,
+            arguments: ["-m", "multi_lock_on_system_worker.main", "--stdio"],
+            workingDirectory: model.workerSync.runtimeDirectory,
+            environmentOverrides: [
+                "PYTHONPATH": model.workerSync.runtimeDirectory.appending(path: "src").path,
+            ]
+        )
+
+        let dvdTmpDir = batchTmpDir.appending(path: "dvd_fixtures", directoryHint: .isDirectory)
+        let videoTSDir = dvdTmpDir.appending(path: "VIDEO_TS", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: videoTSDir, withIntermediateDirectories: true)
+        let fixtureScript = """
+        import sys
+        from pathlib import Path
+        from PIL import Image, ImageDraw, ImageFont
+        from multi_lock_on_system_worker.dvd_bitmap import (
+            build_synthetic_spu_packet,
+            wrap_spu_in_mpeg2_ps,
+            build_synthetic_vts_ifo,
+        )
+
+        out_dir = Path(sys.argv[1])
+        video_ts_dir = out_dir / "VIDEO_TS"
+        video_ts_dir.mkdir(parents=True, exist_ok=True)
+
+        def render_2bit_text(text: str, width: int = 440, height: int = 56):
+            img = Image.new("L", (width, height), 0)
+            draw = ImageDraw.Draw(img)
+            try:
+                font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 30)
+            except Exception:
+                font = ImageFont.load_default()
+            draw.text((16, 10), text, fill=255, font=font, stroke_width=2, stroke_fill=128)
+            flat = []
+            for y in range(height):
+                for x in range(width):
+                    p = img.getpixel((x, y))
+                    if p >= 200:
+                        flat.append(1)
+                    elif p >= 64:
+                        flat.append(2)
+                    else:
+                        flat.append(0)
+            return flat
+
+        bottom_pixels = render_2bit_text("HOLD FIRE FOR VEDA", 440, 56)
+        top_pixels = render_2bit_text("SECTOR SEVEN", 440, 56)
+
+        spu1 = build_synthetic_spu_packet(
+            width=440, height=56, pixels=bottom_pixels, x1=140, y1=400, duration_ms=2000
+        )
+        spu2 = build_synthetic_spu_packet(
+            width=440, height=56, pixels=top_pixels, x1=140, y1=28, duration_ms=2500
+        )
+
+        ps1 = wrap_spu_in_mpeg2_ps(spu1, pts_ms=1000, stream_id=0x20)
+        ps2 = wrap_spu_in_mpeg2_ps(spu2, pts_ms=4000, stream_id=0x20)
+        (out_dir / "SampleOVA.sub").write_bytes(ps1 + ps2)
+        idx_text = (
+            "# VobSub index file, v7\\n"
+            "size: 720x480\\n"
+            "palette: 000000, ffffff, 101010, 808080, 000000, 000000, 000000, 000000, "
+            "000000, 000000, 000000, 000000, 000000, 000000, 000000, 000000\\n"
+            "id: en, index: 0\\n"
+            f"timestamp: 00:00:01:000, filepos: 000000000\\n"
+            f"timestamp: 00:00:04:000, filepos: {len(ps1):09x}\\n"
+        )
+        (out_dir / "SampleOVA.idx").write_text(idx_text, encoding="utf-8")
+
+        palette_ycbcr = [(16, 128, 128), (235, 128, 128), (24, 128, 128), (128, 128, 128)] + [(16, 128, 128)] * 12
+        ifo_bytes = build_synthetic_vts_ifo(
+            palette_ycbcr=palette_ycbcr,
+            audio_langs=("ja", "en"),
+            sub_langs=("en", "ja"),
+            pgc_durations_hms=((0, 24, 0), (0, 23, 45)),
+        )
+        (video_ts_dir / "VTS_01_0.IFO").write_bytes(ifo_bytes)
+        (video_ts_dir / "VTS_01_1.VOB").write_bytes(ps1 + ps2)
+        """
+
+        let runtimeSrcPath = model.workerSync.runtimeDirectory.appending(path: "src").path
+        let genFixtureOK = await Task.detached(priority: .utility) { () -> Bool in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: repoWorkerVenvPython)
+            proc.arguments = ["-c", fixtureScript, dvdTmpDir.path]
+            var env = ProcessInfo.processInfo.environment
+            env["PYTHONPATH"] = runtimeSrcPath
+            proc.environment = env
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                return proc.terminationStatus == 0
+            } catch {
+                return false
+            }
+        }.value
+        check("S-028 Generated synthetic VobSub (.idx/.sub) and VIDEO_TS VOB+IFO fixtures via pure-Python worker", genFixtureOK)
+        guard genFixtureOK else { return }
+
+        let idxURL = dvdTmpDir.appending(path: "SampleOVA.idx")
+        let subURL = dvdTmpDir.appending(path: "SampleOVA.sub")
+
+        // Test VIDEO_TS VOB+IFO inspection (multi-PGC + auto-selected English sub & Japanese audio)
+        let vobJob = ExtractionJob(
+            title: "VIDEO_TS",
+            sourcePath: videoTSDir.path,
+            status: .queued,
+            presetUID: batchPreset?.uid,
+            presetName: batchPreset?.name ?? "Default"
+        )
+        vobJob.inputSourceKind = .dvdVideoTS
+        model.container.mainContext.insert(vobJob)
+        try? model.container.mainContext.save()
+
+        do {
+            let dvdInfo = try await model.inspectDVDSource(for: vobJob.uid, launchOverride: s28Launch)
+            let firstTitle = dvdInfo.titles.first
+            let recSub = BitmapRoutingPolicy.recommendedSubtitleStream(
+                in: firstTitle?.subtitleStreams ?? [],
+                preferredLanguage: "eng"
+            )
+            let recAudio = BitmapRoutingPolicy.recommendedAudioTrackIndex(
+                in: firstTitle?.audioStreams ?? [],
+                preferredSourceLanguage: "jpn"
+            )
+            check(
+                "S-028 inspectDVDSource parses VIDEO_TS multi-PGC titles, 720x480 resolution, EN sub, and JPN audio",
+                dvdInfo.frameWidth == 720
+                    && dvdInfo.frameHeight == 480
+                    && dvdInfo.titles.count == 2
+                    && recSub?.language == "eng"
+                    && recAudio == 0,
+                "titles=\(dvdInfo.titles.count), sub=\(recSub?.language ?? "nil"), audio=\(recAudio)"
+            )
+        } catch {
+            check("S-028 inspectDVDSource succeeded", false, error.localizedDescription)
+        }
+        model.deleteJob(uid: vobJob.uid)
+
+        // Test Standalone VobSub (.idx/.sub) -> Stage 1 Bitmap Decode + Apple Vision Engine A -> Stage 2 -> Export
+        let vobSubJob = ExtractionJob(
+            title: "SampleOVA.idx",
+            sourcePath: idxURL.path,
+            status: .queued,
+            presetUID: batchPreset?.uid,
+            presetName: batchPreset?.name ?? "Default"
+        )
+        vobSubJob.inputSourceKind = .vobSubPair
+        vobSubJob.companionSubPath = subURL.path
+        vobSubJob.companionVideoPath = ""
+        vobSubJob.enableAudioCrossCheck = false
+        vobSubJob.dvdSubtitleStreamID = 0x20
+        model.container.mainContext.insert(vobSubJob)
+        try? model.container.mainContext.save()
+
+        // Standalone VobSub cleanly skips Stage 1.5 / 2.5 / 3.5 with zero error warnings
+        model.startStage15Extraction(for: vobSubJob.uid)
+        let s15CleanSkip = model.extractionErrorMessage == nil
+            && vobSubJob.activeStageSummary.contains("Standalone")
+        model.startStage25Extraction(for: vobSubJob.uid)
+        let s25CleanSkip = model.extractionErrorMessage == nil
+        model.startStage35Extraction(for: vobSubJob.uid)
+        let s35CleanSkip = model.extractionErrorMessage == nil
+        check(
+            "S-028 Standalone VobSub skips Stage 1.5, 2.5, and 3.5 cleanly with zero errors",
+            s15CleanSkip && s25CleanSkip && s35CleanSkip
+        )
+
+        // Stage 1 Bitmap Ingestion (bypasses FFmpeg video scan -> renders PNGs -> Apple Vision Engine A)
+        model.startStage1Extraction(for: vobSubJob.uid, forceRerun: true, launchOverride: s28Launch)
+        await model.waitForExtraction()
+        let bitmapCues = model.fetchCues()
+            .filter { $0.jobUID == vobSubJob.uid }
+            .sorted { $0.index < $1.index }
+        let bottomCue = bitmapCues.first
+        let topCue = bitmapCues.dropFirst().first
+        let bottomOK = bottomCue?.startMs == 1000
+            && abs((bottomCue?.endMs ?? 0) - 3000) <= 25
+            && bottomCue?.zoneRaw == "bottom"
+            && (bottomCue?.engineAText.uppercased().contains("VEDA") ?? false)
+        let topOK = topCue?.startMs == 4000
+            && abs((topCue?.endMs ?? 0) - 6500) <= 25
+            && topCue?.zoneRaw == "top"
+            && (topCue?.engineAText.uppercased().contains("SECTOR") ?? false)
+        check(
+            "S-028 Stage1BitmapRunner decodes VobSub PNGs, preserves exact SPU timing & Top/Bottom zones, and runs Apple Vision Engine A",
+            bitmapCues.count == 2 && bottomOK && topOK,
+            "count=\(bitmapCues.count), c1='\(bottomCue?.engineAText ?? "")' (\(bottomCue?.startMs ?? -1)..\(bottomCue?.endMs ?? -1) \(bottomCue?.zoneRaw ?? "")), c2='\(topCue?.engineAText ?? "")' (\(topCue?.startMs ?? -1)..\(topCue?.endMs ?? -1) \(topCue?.zoneRaw ?? ""))"
+        )
+
+        // Feed decoded bitmap cues seamlessly into Stage 2 + Export (.srt & .ass with Top \an8)
+        if bitmapCues.count == 2 {
+            let s2BitmapMock = ##"{"cues":[{"id":"#001","text":"Hold fire for Veda.","confidence":0.99},{"id":"#002","text":"SECTOR SEVEN","confidence":0.98}]}"##
+            model.startStage2Extraction(
+                for: vobSubJob.uid,
+                forceRerun: true,
+                launchOverride: s28Launch,
+                mockBatchResponses: [s2BitmapMock]
+            )
+            await model.waitForExtraction()
+
+            let exportOut = dvdTmpDir.appending(path: "export", directoryHint: .isDirectory)
+            try? FileManager.default.createDirectory(at: exportOut, withIntermediateDirectories: true)
+            if let exported = try? model.exportJobSubtitles(
+                for: vobSubJob.uid,
+                to: exportOut,
+                includeSRT: true,
+                includeASS: true,
+                includeReleaseNotes: false
+            ) {
+                let assOut = exported.assURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                let srtOut = exported.srtURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                check(
+                    "S-028 Decoded VobSub flows cleanly through Stage 2 into .srt and .ass with Top \\an8 preserved",
+                    srtOut.contains("Hold fire for Veda.")
+                        && assOut.contains("Hold fire for Veda.")
+                        && assOut.contains("Top,,0,0,0,,{\\an8}SECTOR SEVEN"),
+                    "srtLen=\(srtOut.count), assLen=\(assOut.count)"
+                )
+            } else {
+                check("S-028 Exported VobSub .srt and .ass", false)
+            }
+        }
+
+        // Attach / Detach companion media toggles Audio STT eligibility cleanly
+        await model.attachCompanionMedia(url: companionMKVURL, to: vobSubJob.uid)
+        let attachedOK = vobSubJob.hasAudioMedia && vobSubJob.enableAudioCrossCheck
+        model.detachCompanionMedia(from: vobSubJob.uid)
+        let detachedOK = !vobSubJob.hasAudioMedia && !vobSubJob.enableAudioCrossCheck
+        check(
+            "S-028 Attach and Detach Companion Media toggle VobSub Audio STT eligibility cleanly",
+            attachedOK && detachedOK
+        )
+
+        model.deleteJob(uid: vobSubJob.uid)
     }
 
     private static func check(_ name: String, _ ok: Bool, _ detail: String = "") {

@@ -135,10 +135,39 @@ enum SeedData {
             displayAspectRatio: "16:9",
             frameRate: 23.976
         )
+        let vobSubJob = ExtractionJob(
+            title: "OVA_Special_01_VobSub.idx",
+            sourcePath: "/Volumes/Media/SampleAnime/OVA_Special_01_VobSub.idx",
+            status: .queued,
+            selectedAudioTrackIndex: 0,
+            selectedAudioTrackLabel: ep2Tracks[0].displayLabel,
+            probedAudioTracks: ep2Tracks,
+            presetUID: animePreset.uid,
+            presetName: animePreset.name,
+            cueCount: 0,
+            flaggedCount: 0,
+            durationSeconds: 1620,
+            videoCodec: "mpeg2video",
+            videoWidth: 720,
+            videoHeight: 480,
+            sampleAspectRatio: "32:27",
+            displayAspectRatio: "16:9",
+            frameRate: 29.97
+        )
+        vobSubJob.inputSourceKind = .vobSubPair
+        vobSubJob.companionSubPath = "/Volumes/Media/SampleAnime/OVA_Special_01_VobSub.sub"
+        vobSubJob.companionVideoPath = "/Volumes/Media/SampleAnime/OVA_Special_01_DVD.mkv"
+        vobSubJob.dvdSubtitleStreamID = 0x20
+        vobSubJob.dvdSubtitleTrackLabel = "Track 0 — English (0x20)"
+        vobSubJob.autoExportOnCompletion = true
+        vobSubJob.enableStage2VLM = true
+        vobSubJob.enableAudioCrossCheck = true
         completedJob.queueOrder = 1
         queuedJob.queueOrder = 2
+        vobSubJob.queueOrder = 3
         context.insert(completedJob)
         context.insert(queuedJob)
+        context.insert(vobSubJob)
 
         let cue7 = SubtitleCue(
             jobUID: completedJob.uid,
