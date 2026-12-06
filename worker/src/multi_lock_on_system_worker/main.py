@@ -11,6 +11,11 @@ import time
 from typing import Any, TextIO
 
 from multi_lock_on_system_worker import __version__
+from multi_lock_on_system_worker.dvd_bitmap import (
+    DVDBitmapError,
+    decode_bitmap_subtitles,
+    inspect_dvd_source,
+)
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, parse_request_line
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
@@ -83,6 +88,14 @@ def handle_request(
         return _handle_stage25_enrich(request_id, request.get("stage25Enrich") or {}, out_stream=out_stream)
     if command == "stage35_qa":
         return _handle_stage35_qa(request_id, request.get("stage35QA") or {}, out_stream=out_stream)
+    if command == "inspect_dvd":
+        return _handle_inspect_dvd(request_id, request.get("inspectDVD") or {}, out_stream=out_stream)
+    if command == "decode_bitmap_subtitles":
+        return _handle_decode_bitmap_subtitles(
+            request_id,
+            request.get("decodeBitmapSubtitles") or {},
+            out_stream=out_stream,
+        )
 
     return emit_event(
         request_id=request_id,
@@ -495,6 +508,72 @@ def _handle_stage35_qa(
             else f"Stage 3.5 Translation QA complete ({len(result['suggestions'])} advisory suggestions)."
         ),
         stage35_result=result,
+        stream=out_stream,
+    )
+
+
+def _handle_inspect_dvd(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    try:
+        result = inspect_dvd_source(payload)
+    except DVDBitmapError as exc:
+        return emit_event(
+            request_id=request_id,
+            command="inspect_dvd",
+            kind="error",
+            error_code="dvd_inspect_error",
+            message=str(exc),
+            stream=out_stream,
+        )
+    return emit_event(
+        request_id=request_id,
+        command="inspect_dvd",
+        kind="result",
+        message=f"Inspected DVD subtitle source ({len(result.get('titles') or [])} titles).",
+        dvd_inspect_result=result,
+        stream=out_stream,
+    )
+
+
+def _handle_decode_bitmap_subtitles(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    def _on_progress(fraction: float, current: int, total: int, message: str) -> None:
+        emit_event(
+            request_id=request_id,
+            command="decode_bitmap_subtitles",
+            kind="progress",
+            fraction=fraction,
+            current=current,
+            total=total,
+            message=message,
+            stream=out_stream,
+        )
+
+    try:
+        result = decode_bitmap_subtitles(payload, on_progress=_on_progress)
+    except DVDBitmapError as exc:
+        return emit_event(
+            request_id=request_id,
+            command="decode_bitmap_subtitles",
+            kind="error",
+            error_code="bitmap_decode_error",
+            message=str(exc),
+            stream=out_stream,
+        )
+    return emit_event(
+        request_id=request_id,
+        command="decode_bitmap_subtitles",
+        kind="result",
+        message=f"Decoded {len(result.get('cues') or [])} bitmap subtitle cues.",
+        bitmap_decode_result=result,
         stream=out_stream,
     )
 

@@ -8,6 +8,8 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case stage2OCR = "stage2_ocr"
     case stage25Enrich = "stage25_enrich"
     case stage35QA = "stage35_qa"
+    case inspectDVD = "inspect_dvd"
+    case decodeBitmapSubtitles = "decode_bitmap_subtitles"
 }
 
 // MARK: - Shared Input Data Types
@@ -465,6 +467,51 @@ public struct WorkerStage35QAPayload: Equatable, Codable, Sendable {
     }
 }
 
+// MARK: - S-028 DVD & VobSub Bitmap Subtitle Payloads
+
+public struct WorkerInspectDVDPayload: Equatable, Codable, Sendable {
+    public var sourceKind: String
+    public var sourcePath: String
+    public var companionIFOPath: String?
+
+    public init(sourceKind: String, sourcePath: String, companionIFOPath: String? = nil) {
+        self.sourceKind = sourceKind
+        self.sourcePath = sourcePath
+        self.companionIFOPath = companionIFOPath
+    }
+}
+
+public struct WorkerDecodeBitmapPayload: Equatable, Codable, Sendable {
+    public var jobID: String
+    public var sourceKind: String
+    public var sourcePath: String
+    public var companionSubPath: String?
+    public var companionIFOPath: String?
+    public var subtitleStreamID: Int
+    public var titleNumber: Int
+    public var outputDir: String
+
+    public init(
+        jobID: String,
+        sourceKind: String,
+        sourcePath: String,
+        companionSubPath: String? = nil,
+        companionIFOPath: String? = nil,
+        subtitleStreamID: Int = 0x20,
+        titleNumber: Int = 1,
+        outputDir: String
+    ) {
+        self.jobID = jobID
+        self.sourceKind = sourceKind
+        self.sourcePath = sourcePath
+        self.companionSubPath = companionSubPath
+        self.companionIFOPath = companionIFOPath
+        self.subtitleStreamID = subtitleStreamID
+        self.titleNumber = titleNumber
+        self.outputDir = outputDir
+    }
+}
+
 // MARK: - Request Envelope
 
 public struct WorkerRequest: Equatable, Codable, Sendable {
@@ -479,6 +526,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var stage2OCR: WorkerStage2OCRPayload?
     public var stage25Enrich: WorkerStage25EnrichPayload?
     public var stage35QA: WorkerStage35QAPayload?
+    public var inspectDVD: WorkerInspectDVDPayload?
+    public var decodeBitmapSubtitles: WorkerDecodeBitmapPayload?
 
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
@@ -489,7 +538,9 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         stage15STT: WorkerStage15STTPayload? = nil,
         stage2OCR: WorkerStage2OCRPayload? = nil,
         stage25Enrich: WorkerStage25EnrichPayload? = nil,
-        stage35QA: WorkerStage35QAPayload? = nil
+        stage35QA: WorkerStage35QAPayload? = nil,
+        inspectDVD: WorkerInspectDVDPayload? = nil,
+        decodeBitmapSubtitles: WorkerDecodeBitmapPayload? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.requestID = requestID
@@ -500,6 +551,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         self.stage2OCR = stage2OCR
         self.stage25Enrich = stage25Enrich
         self.stage35QA = stage35QA
+        self.inspectDVD = inspectDVD
+        self.decodeBitmapSubtitles = decodeBitmapSubtitles
     }
 
     public static func testEngine(_ payload: WorkerTestEnginePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
@@ -524,6 +577,14 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
 
     public static func stage35QA(_ payload: WorkerStage35QAPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
         WorkerRequest(requestID: requestID, command: .stage35QA, stage35QA: payload)
+    }
+
+    public static func inspectDVD(_ payload: WorkerInspectDVDPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .inspectDVD, inspectDVD: payload)
+    }
+
+    public static func decodeBitmapSubtitles(_ payload: WorkerDecodeBitmapPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .decodeBitmapSubtitles, decodeBitmapSubtitles: payload)
     }
 }
 
@@ -874,6 +935,144 @@ public struct WorkerStage35QAResult: Equatable, Codable, Sendable {
     }
 }
 
+// MARK: - S-028 DVD & VobSub Bitmap Subtitle Outputs
+
+public struct WorkerDVDSubtitleStream: Identifiable, Equatable, Codable, Sendable {
+    public var id: Int { streamID }
+    public var streamID: Int
+    public var index: Int
+    public var language: String
+    public var label: String
+    public var cueCount: Int?
+
+    public init(streamID: Int, index: Int, language: String, label: String, cueCount: Int? = nil) {
+        self.streamID = streamID
+        self.index = index
+        self.language = language
+        self.label = label
+        self.cueCount = cueCount
+    }
+}
+
+public struct WorkerDVDAudioStream: Identifiable, Equatable, Codable, Sendable {
+    public var id: Int { audioIndex }
+    public var audioIndex: Int
+    public var language: String
+    public var codec: String?
+    public var channels: Int?
+    public var label: String
+
+    public init(audioIndex: Int, language: String, codec: String? = nil, channels: Int? = nil, label: String) {
+        self.audioIndex = audioIndex
+        self.language = language
+        self.codec = codec
+        self.channels = channels
+        self.label = label
+    }
+}
+
+public struct WorkerDVDTitleInfo: Identifiable, Equatable, Codable, Sendable {
+    public var id: Int { titleNumber }
+    public var titleNumber: Int
+    public var vtsNumber: Int
+    public var pgcNumber: Int?
+    public var ifoPath: String?
+    public var durationSeconds: Double
+    public var vobPaths: [String]
+    public var subtitleStreams: [WorkerDVDSubtitleStream]
+    public var audioStreams: [WorkerDVDAudioStream]
+
+    public init(
+        titleNumber: Int,
+        vtsNumber: Int = 1,
+        pgcNumber: Int? = nil,
+        ifoPath: String? = nil,
+        durationSeconds: Double = 0,
+        vobPaths: [String] = [],
+        subtitleStreams: [WorkerDVDSubtitleStream] = [],
+        audioStreams: [WorkerDVDAudioStream] = []
+    ) {
+        self.titleNumber = titleNumber
+        self.vtsNumber = vtsNumber
+        self.pgcNumber = pgcNumber
+        self.ifoPath = ifoPath
+        self.durationSeconds = durationSeconds
+        self.vobPaths = vobPaths
+        self.subtitleStreams = subtitleStreams
+        self.audioStreams = audioStreams
+    }
+}
+
+public struct WorkerDVDInspectResult: Equatable, Codable, Sendable {
+    public var sourceKind: String
+    public var frameWidth: Int
+    public var frameHeight: Int
+    public var titles: [WorkerDVDTitleInfo]
+
+    public init(sourceKind: String, frameWidth: Int, frameHeight: Int, titles: [WorkerDVDTitleInfo]) {
+        self.sourceKind = sourceKind
+        self.frameWidth = frameWidth
+        self.frameHeight = frameHeight
+        self.titles = titles
+    }
+}
+
+public struct WorkerBitmapCueOutput: Equatable, Codable, Sendable {
+    public var index: Int
+    public var startMs: Int
+    public var endMs: Int
+    public var zone: String
+    public var isTypeset: Bool
+    public var isForced: Bool
+    public var cropFilename: String
+    public var cropPath: String
+    public var typesetBounds: NormalizedRect?
+
+    public init(
+        index: Int,
+        startMs: Int,
+        endMs: Int,
+        zone: String = "bottom",
+        isTypeset: Bool = false,
+        isForced: Bool = false,
+        cropFilename: String,
+        cropPath: String,
+        typesetBounds: NormalizedRect? = nil
+    ) {
+        self.index = index
+        self.startMs = startMs
+        self.endMs = endMs
+        self.zone = zone
+        self.isTypeset = isTypeset
+        self.isForced = isForced
+        self.cropFilename = cropFilename
+        self.cropPath = cropPath
+        self.typesetBounds = typesetBounds
+    }
+}
+
+public struct WorkerBitmapDecodeResult: Equatable, Codable, Sendable {
+    public var sourceKind: String
+    public var streamID: Int
+    public var frameWidth: Int
+    public var frameHeight: Int
+    public var cues: [WorkerBitmapCueOutput]
+
+    public init(
+        sourceKind: String,
+        streamID: Int,
+        frameWidth: Int,
+        frameHeight: Int,
+        cues: [WorkerBitmapCueOutput]
+    ) {
+        self.sourceKind = sourceKind
+        self.streamID = streamID
+        self.frameWidth = frameWidth
+        self.frameHeight = frameHeight
+        self.cues = cues
+    }
+}
+
 public struct WorkerGenericStageResult: Equatable, Codable, Sendable {
     public var command: String
     public var status: String
@@ -929,6 +1128,8 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var stage2Result: WorkerStage2OCRResult?
     public var stage25Result: WorkerStage25EnrichResult?
     public var stage35Result: WorkerStage35QAResult?
+    public var dvdInspectResult: WorkerDVDInspectResult?
+    public var bitmapDecodeResult: WorkerBitmapDecodeResult?
     public var genericResult: WorkerGenericStageResult?
 
     public init(
@@ -951,6 +1152,8 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         stage2Result: WorkerStage2OCRResult? = nil,
         stage25Result: WorkerStage25EnrichResult? = nil,
         stage35Result: WorkerStage35QAResult? = nil,
+        dvdInspectResult: WorkerDVDInspectResult? = nil,
+        bitmapDecodeResult: WorkerBitmapDecodeResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -972,6 +1175,8 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.stage2Result = stage2Result
         self.stage25Result = stage25Result
         self.stage35Result = stage35Result
+        self.dvdInspectResult = dvdInspectResult
+        self.bitmapDecodeResult = bitmapDecodeResult
         self.genericResult = genericResult
     }
 }

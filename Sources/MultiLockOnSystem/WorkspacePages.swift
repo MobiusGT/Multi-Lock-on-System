@@ -1,6 +1,8 @@
+import AppKit
 import MultiLockOnSystemKit
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Compact toolbar menu switching between named Pipeline Presets without animation.
 struct PipelinePresetToolbarMenu: View {
@@ -44,6 +46,7 @@ struct PipelinePresetToolbarMenu: View {
 
 struct InspectorPanel: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
     @Query(sort: \ExtractionJob.createdAt, order: .reverse) private var jobs: [ExtractionJob]
     @Query private var cues: [SubtitleCue]
 
@@ -70,9 +73,120 @@ struct InspectorPanel: View {
 
                 Section("Selected Job") {
                     LabeledContent("Title", value: job.title)
+                    LabeledContent("Source", value: job.inputSourceKind.badgeTitle)
                     LabeledContent("Status", value: job.status.title)
+                    if job.inputSourceKind.isBitmapSubtitle {
+                        LabeledContent(
+                            "Subtitle Track",
+                            value: job.dvdSubtitleTrackLabel.isEmpty
+                                ? String(format: "Stream 0x%02X", job.dvdSubtitleStreamID)
+                                : job.dvdSubtitleTrackLabel
+                        )
+                        Button {
+                            model.dvdPickerJobUID = job.uid
+                        } label: {
+                            Label(
+                                job.inputSourceKind == .vobSubPair ? "Choose Subtitle Track…" : "Choose Title / Track…",
+                                systemImage: "opticaldisc"
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Inspect IFO tables and choose DVD PGC title(s), subtitle stream, and audio stream")
+                    }
                     LabeledContent("Audio Track", value: job.selectedAudioTrackLabel)
+                    if job.inputSourceKind == .vobSubPair {
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            let companionName = job.companionVideoPath.isEmpty
+                                ? "Standalone (No Companion Media)"
+                                : URL(fileURLWithPath: job.companionVideoPath).lastPathComponent
+                            LabeledContent("Companion") {
+                                Text(companionName)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            HStack(spacing: Space.xs) {
+                                Button(job.companionVideoPath.isEmpty ? "Attach Video/Audio…" : "Change Media…") {
+                                    presentAttachCompanionPanel(for: job.uid)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .help("Attach a companion video or audio file to enable Stage 1.5 Audio STT cross-checking")
+
+                                if !job.companionVideoPath.isEmpty {
+                                    Button("Detach", role: .destructive) {
+                                        model.detachCompanionMedia(from: job.uid, undoManager: undoManager)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .help("Detach companion media and run this VobSub job in Standalone Bitmap Mode")
+                                }
+                            }
+                        }
+                    }
                     LabeledContent("Show Preset", value: job.presetName)
+                }
+
+                Section {
+                    Toggle(
+                        "Verify with Vision LLM (Stage 2)",
+                        isOn: Binding(
+                            get: { job.enableStage2VLM },
+                            set: { newValue in
+                                job.enableStage2VLM = newValue
+                                try? model.container.mainContext.save()
+                                model.cacheRevision &+= 1
+                            }
+                        )
+                    )
+                    .toggleStyle(.checkbox)
+                    .help("Send Stage 1 crops / decoded DVD bitmaps to your Stage 2 Vision LLM for high-accuracy verification, italic detection, and dual-speaker splitting")
+
+                    Toggle(
+                        "Cross-check with Audio STT (Stage 1.5 + 2.5)",
+                        isOn: Binding(
+                            get: { job.hasAudioMedia && job.enableAudioCrossCheck },
+                            set: { newValue in
+                                job.enableAudioCrossCheck = newValue
+                                try? model.container.mainContext.save()
+                                model.cacheRevision &+= 1
+                            }
+                        )
+                    )
+                    .toggleStyle(.checkbox)
+                    .disabled(!job.hasAudioMedia)
+                    .help("Transcribe spoken audio and align Romaji + English reference lines beside OCR cues")
+
+                    if !job.hasAudioMedia {
+                        Text("Standalone mode — attach companion video or audio to enable Audio STT.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Toggle(
+                        "Run Translation / Idiom QA (Stage 3.5)",
+                        isOn: Binding(
+                            get: { job.hasAudioMedia && job.enableAudioCrossCheck && job.enableTranslationQA },
+                            set: { newValue in
+                                job.enableTranslationQA = newValue
+                                try? model.container.mainContext.save()
+                                model.cacheRevision &+= 1
+                            }
+                        )
+                    )
+                    .toggleStyle(.checkbox)
+                    .disabled(!job.hasAudioMedia || !job.enableAudioCrossCheck)
+                    .help("Opt-in advisory translation & idiom QA comparing OCR English against Japanese STT (never overwrites subtitle text automatically)")
+                } header: {
+                    HStack(spacing: Space.xs) {
+                        Text("Pipeline Stages")
+                        InfoPopoverButton(
+                            title: "Per-Job Pipeline Stages",
+                            message: "Customize which verification stages run for this job. Standalone VobSub (.idx/.sub) jobs cleanly skip audio stages until a companion video or audio file is attached."
+                        )
+                    }
                 }
 
                 Section {
@@ -196,6 +310,33 @@ struct InspectorPanel: View {
         case .stale: .warning
         case .running: .info
         case .pending, .disabled: .neutral
+        }
+    }
+
+    private func presentAttachCompanionPanel(for jobUID: UUID) {
+        let panel = NSOpenPanel()
+        panel.title = "Attach Companion Video or Audio"
+        panel.message = "Choose a matching episode video (.mkv, .mp4, .mov, .vob) or audio (.wav, .m4a, .flac, .ac3, .mp3) file for Audio STT cross-checking."
+        panel.prompt = "Attach Media"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [
+            .movie,
+            .audio,
+            .mpeg4Movie,
+            .quickTimeMovie,
+            UTType(filenameExtension: "mkv") ?? .data,
+            UTType(filenameExtension: "vob") ?? .data,
+            UTType(filenameExtension: "ac3") ?? .data,
+            UTType(filenameExtension: "flac") ?? .data,
+            UTType(filenameExtension: "m4a") ?? .data,
+            UTType(filenameExtension: "wav") ?? .data,
+        ]
+        if panel.runModal() == .OK, let url = panel.url {
+            Task {
+                await model.attachCompanionMedia(url: url, to: jobUID, undoManager: undoManager)
+            }
         }
     }
 }

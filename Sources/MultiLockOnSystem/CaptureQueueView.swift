@@ -267,6 +267,15 @@ struct CaptureQueuePage: View {
                                         preferredLanguage: preset?.sourceLanguage
                                     )
                                     model.selectAudioTrack(best, for: job.uid, manualPin: false, undoManager: undoManager)
+                                },
+                                onChooseDVDTitleTrack: {
+                                    model.dvdPickerJobUID = job.uid
+                                },
+                                onAttachCompanionMedia: {
+                                    presentAttachCompanionPanel(for: job.uid)
+                                },
+                                onDetachCompanionMedia: {
+                                    model.detachCompanionMedia(from: job.uid, undoManager: undoManager)
                                 }
                             )
                             .gridProbe("metadata", area: "page")
@@ -320,6 +329,23 @@ struct CaptureQueuePage: View {
                     initialScan: model.pendingFolderInitialScan
                 )
                 .environment(model)
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.dvdPickerJobUID != nil },
+                set: { shown in
+                    if !shown {
+                        model.dvdPickerJobUID = nil
+                    }
+                }
+            )
+        ) {
+            if let uid = model.dvdPickerJobUID,
+               let targetJob = jobs.first(where: { $0.uid == uid })
+            {
+                DVDTitlePickerSheet(job: targetJob)
+                    .environment(model)
             }
         }
         .task(id: selectedJob?.uid) {
@@ -421,6 +447,33 @@ struct CaptureQueuePage: View {
         }
     }
 
+    private func presentAttachCompanionPanel(for jobUID: UUID) {
+        let panel = NSOpenPanel()
+        panel.title = "Attach Companion Video or Audio"
+        panel.message = "Choose a matching episode video (.mkv, .mp4, .mov, .vob) or audio (.wav, .m4a, .flac, .ac3, .mp3) file for Audio STT cross-checking."
+        panel.prompt = "Attach Media"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [
+            .movie,
+            .audio,
+            .mpeg4Movie,
+            .quickTimeMovie,
+            UTType(filenameExtension: "mkv") ?? .data,
+            UTType(filenameExtension: "vob") ?? .data,
+            UTType(filenameExtension: "ac3") ?? .data,
+            UTType(filenameExtension: "flac") ?? .data,
+            UTType(filenameExtension: "m4a") ?? .data,
+            UTType(filenameExtension: "wav") ?? .data,
+        ]
+        if panel.runModal() == .OK, let url = panel.url {
+            Task {
+                await model.attachCompanionMedia(url: url, to: jobUID, undoManager: undoManager)
+            }
+        }
+    }
+
     private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard !fileProviders.isEmpty else { return false }
@@ -492,6 +545,9 @@ private struct SelectedJobMetadataCard: View {
     let onSelectPreset: (ShowPreset) -> Void
     let onSelectAudioTrack: (Int) -> Void
     let onResetAudioTrackAuto: () -> Void
+    let onChooseDVDTitleTrack: () -> Void
+    let onAttachCompanionMedia: () -> Void
+    let onDetachCompanionMedia: () -> Void
 
     private var tracks: [AudioTrackInfo] {
         job.probedAudioTracks
@@ -520,49 +576,58 @@ private struct SelectedJobMetadataCard: View {
                     )
                 }
 
-                HStack(spacing: Space.md) {
-                    Label(job.videoCodec.uppercased(), systemImage: "film")
-                    Text("•")
-                    Text(job.videoResolution).monospacedDigit()
-                    Text("•")
-                    Text("\(String(format: "%.3f", job.frameRate)) fps").monospacedDigit()
-                    Text("•")
-                    Text("DAR \(job.displayAspectRatio)").monospacedDigit()
-                    if job.durationSeconds > 0 {
-                        Text("•")
-                        Text(job.probedMediaInfo.formattedDuration).monospacedDigit()
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-                VideoFrameScrubberSection(
-                    job: job,
-                    activePreset: activePreset,
-                    overlaySelection: $overlaySelection,
-                    timestamp: scrubTimestamp,
-                    scrubber: scrubber,
-                    onScrub: onScrub,
-                    onStepFrame: onStepFrame,
-                    onStepSeconds: onStepSeconds,
-                    onCommitBottomZone: onCommitBottomZone,
-                    onCommitTopZone: onCommitTopZone,
-                    onCommitExclusionMask: onCommitExclusionMask,
-                    onToggleTopZone: onToggleTopZone,
-                    onAddExclusionMask: onAddExclusionMask,
-                    onRemoveExclusionMask: onRemoveExclusionMask,
-                    onResetZones: onResetZones
-                )
-
-                if let activePreset {
-                    Divider()
-
-                    StyleSampleStripView(
-                        preset: activePreset,
-                        canCapture: scrubber.currentFrame != nil && scrubber.currentJobUID == job.uid,
-                        onCapture: onCaptureStyleSample,
-                        onRemove: onRemoveStyleSample
+                if job.inputSourceKind.isBitmapSubtitle {
+                    BitmapSubtitleSourceSection(
+                        job: job,
+                        onChooseDVDTitleTrack: onChooseDVDTitleTrack,
+                        onAttachCompanionMedia: onAttachCompanionMedia,
+                        onDetachCompanionMedia: onDetachCompanionMedia
                     )
+                } else {
+                    HStack(spacing: Space.md) {
+                        Label(job.videoCodec.uppercased(), systemImage: "film")
+                        Text("•")
+                        Text(job.videoResolution).monospacedDigit()
+                        Text("•")
+                        Text("\(String(format: "%.3f", job.frameRate)) fps").monospacedDigit()
+                        Text("•")
+                        Text("DAR \(job.displayAspectRatio)").monospacedDigit()
+                        if job.durationSeconds > 0 {
+                            Text("•")
+                            Text(job.probedMediaInfo.formattedDuration).monospacedDigit()
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    VideoFrameScrubberSection(
+                        job: job,
+                        activePreset: activePreset,
+                        overlaySelection: $overlaySelection,
+                        timestamp: scrubTimestamp,
+                        scrubber: scrubber,
+                        onScrub: onScrub,
+                        onStepFrame: onStepFrame,
+                        onStepSeconds: onStepSeconds,
+                        onCommitBottomZone: onCommitBottomZone,
+                        onCommitTopZone: onCommitTopZone,
+                        onCommitExclusionMask: onCommitExclusionMask,
+                        onToggleTopZone: onToggleTopZone,
+                        onAddExclusionMask: onAddExclusionMask,
+                        onRemoveExclusionMask: onRemoveExclusionMask,
+                        onResetZones: onResetZones
+                    )
+
+                    if let activePreset {
+                        Divider()
+
+                        StyleSampleStripView(
+                            preset: activePreset,
+                            canCapture: scrubber.currentFrame != nil && scrubber.currentJobUID == job.uid,
+                            onCapture: onCaptureStyleSample,
+                            onRemove: onRemoveStyleSample
+                        )
+                    }
                 }
 
                 Divider()
@@ -652,6 +717,108 @@ private struct SelectedJobMetadataCard: View {
                                 .help("Unpin manual audio track selection and auto-match the Show Preset language")
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct BitmapSubtitleSourceSection: View {
+    let job: ExtractionJob
+    let onChooseDVDTitleTrack: () -> Void
+    let onAttachCompanionMedia: () -> Void
+    let onDetachCompanionMedia: () -> Void
+
+    private var trackSummary: String {
+        if !job.dvdSubtitleTrackLabel.isEmpty {
+            return job.dvdSubtitleTrackLabel
+        }
+        return String(format: "Stream 0x%02X", job.dvdSubtitleStreamID)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.sm) {
+                StatusBadge(
+                    title: job.inputSourceKind.badgeTitle,
+                    symbol: job.inputSourceKind == .vobSubPair ? "captions.bubble.fill" : "opticaldisc.fill",
+                    tone: .info
+                )
+                Text(job.videoResolution)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Text("•")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                Text(trackSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Button(job.inputSourceKind == .vobSubPair ? "Choose Track…" : "Choose Title / Track…") {
+                    onChooseDVDTitleTrack()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Inspect DVD IFO tables and choose PGC titles, subtitle stream, and audio stream")
+            }
+
+            HStack(alignment: .top, spacing: Space.sm) {
+                Image(systemName: "bolt.horizontal.circle.fill")
+                    .foregroundStyle(Surface.success)
+                VStack(alignment: .leading, spacing: 2) { // grid: ok tight summary stack
+                    Text("Direct Bitmap Subtitle Pipeline — Video Frame Scan Bypassed")
+                        .font(.callout.weight(.medium))
+                    Text("Built-in SPU millisecond timing and (x, y) top / bottom / typeset coordinates are decoded directly into PNGs for Apple Vision (Engine A) and optional Stage 2 Vision LLM verification.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(Space.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                    .strokeBorder(Surface.hairline, lineWidth: 1)
+            )
+
+            if job.inputSourceKind == .vobSubPair {
+                HStack(spacing: Space.sm) {
+                    Image(systemName: job.hasAudioMedia ? "waveform.circle.fill" : "waveform.slash")
+                        .foregroundStyle(job.hasAudioMedia ? Palette.accent : .secondary)
+                    VStack(alignment: .leading, spacing: 2) { // grid: ok tight companion caption
+                        Text(
+                            job.hasAudioMedia
+                                ? "Paired Companion Media: \(URL(fileURLWithPath: job.companionVideoPath).lastPathComponent)"
+                                : "Standalone VobSub Mode (No Companion Video/Audio)"
+                        )
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        Text(
+                            job.hasAudioMedia
+                                ? "Stage 1.5 Audio STT + Stage 2.5 cross-checking enabled."
+                                : "Stage 1.5 / 2.5 / 3.5 audio stages skip cleanly with zero warnings."
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(job.hasAudioMedia ? "Change Media…" : "Attach Companion Video/Audio…") {
+                        onAttachCompanionMedia()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Pair a companion video or audio file with this VobSub job to enable Audio STT cross-checking")
+
+                    if job.hasAudioMedia {
+                        Button("Detach", role: .destructive) {
+                            onDetachCompanionMedia()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Remove the companion video/audio pairing and run in Standalone Bitmap Mode")
                     }
                 }
             }

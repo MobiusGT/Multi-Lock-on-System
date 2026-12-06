@@ -206,7 +206,7 @@ enum Stage2Runner {
         // uncovered spoken windows >= stage15MissingLineThresholdMs.
         var workingStage1Cues = request.stage1Cues
         var addedProbes = false
-        if !request.sttSegments.isEmpty && request.engines.stage15Engine != .disabled {
+        if !request.isBitmapInput && !request.sttSegments.isEmpty && request.engines.stage15Engine != .disabled {
             let gaps = MissingLineDetector.detectGaps(
                 sttSegments: request.sttSegments,
                 ocrCues: workingStage1Cues,
@@ -442,7 +442,8 @@ enum Stage2Runner {
             var recropCount = 0
 
             var totalStage2Usage = result.usage ?? StageTokenUsage()
-            if let ffmpegPath = request.ffmpegPath,
+            if !request.isBitmapInput,
+               let ffmpegPath = request.ffmpegPath,
                !request.videoPath.isEmpty,
                FileManager.default.fileExists(atPath: request.videoPath)
             {

@@ -59,6 +59,10 @@ extension AppModel {
 
     /// Ensures the active frame preview is loaded for `job` if not already decoded for it.
     func ensureFrameLoaded(for job: ExtractionJob) {
+        if job.inputSourceKind.isBitmapSubtitle {
+            frameScrubber.cancelAll()
+            return
+        }
         let timestamp = scrubTimestamp(for: job)
         if frameScrubber.currentJobUID == job.uid,
            frameScrubber.currentFrame != nil,
@@ -254,12 +258,26 @@ extension AppModel {
     func stageCacheStates(for job: ExtractionJob) -> [PipelineStage: StageCacheState] {
         _ = cacheRevision
         let running: PipelineStage? = (isExtracting && selectedJobUID == job.uid) ? activeRunningStage : nil
-        return stageCache.evaluateStates(
+        var states = stageCache.evaluateStates(
             jobUID: job.uid,
             inputs: stageCacheInputs(for: job),
             runningStage: running,
             explicitlyStale: job.staleStages
         )
+        let plan = bitmapPipelinePlan(for: job)
+        if !plan.runsStage2VLM, states[.stage2VisionOCR] == .pending {
+            states[.stage2VisionOCR] = .disabled
+        }
+        if !plan.runsAudioSTT, states[.stage15AudioSTT] == .pending {
+            states[.stage15AudioSTT] = .disabled
+        }
+        if !plan.runsStage25Enrichment, states[.stage25Enrichment] == .pending {
+            states[.stage25Enrichment] = .disabled
+        }
+        if !plan.runsStage35QA, states[.stage35TranslationQA] == .pending {
+            states[.stage35TranslationQA] = .disabled
+        }
+        return states
     }
 
     func stageCacheManifest(for job: ExtractionJob) -> StageCacheManifest {

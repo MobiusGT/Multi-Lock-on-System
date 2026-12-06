@@ -491,23 +491,41 @@ UX:
 - Access: Every queue control, reorder button, retry action, and sheet checkbox carries `.help(...)` tooltips and full keyboard support (`⇧⌘O`, `⇧⌘R`, `⌘.`).
 Status: done
 
+### S-028 Ingest DVD VOB+IFO (`VIDEO_TS` & single `.vob`/`.ifo`) and VobSub (`.idx`/`.sub`) bitmap subtitles directly
+As the user, I drop or add a `.vob`+`.ifo` pair, a DVD `VIDEO_TS` folder, or a VobSub `.idx`/`.sub` pair (either standalone or paired with companion video/audio), choose titles/tracks when needed, and decode crisp DVD bitmap PNGs directly with exact built-in millisecond timings and `(x, y)` spatial coordinates—bypassing video frame scanning completely—for Apple Vision Engine A, optional Stage 2 Vision LLM verification, optional Audio STT cross-checking, and `.ass`/`.srt` export.
+Screens: vobsub-inspector, capture-queue-batch
+Depends: S-027
+Acceptance:
+- [unit] Pure-Python `dvd_bitmap.py` decodes VobSub `.idx`/`.sub`, parses `VTS_XX_0.IFO` YCbCr->RGB CLUTs and multi-PGC titles, decodes 2-bit interlaced RLE SPU packets from MPEG-2 PS Private Stream 1 (`0xBD`), renders crisp PNGs, and classifies top (`\an8`), bottom, and off-band `isTypeset` + normalized `typesetBounds`.
+- [unit] `BitmapRoutingPolicy` enforces skipping video scanning for bitmap inputs, running standalone VobSub with zero audio-stage errors, enabling Stage 1.5/2.5/3.5 when companion media is attached, and auto-selecting English subtitle + Show Preset source-language audio streams.
+- [self] End-to-end synthetic VobSub + VOB+IFO ingestion decodes bitmaps -> Apple Vision Engine A -> Stage 2 -> `.ass`/`.srt` preserving exact timing and spatial coordinates; standalone vs. companion-attached toggle updates routing cleanly.
+- [snap] VobSub/VOB+IFO job card and Inspector (Source Type, Subtitle Track + Choose Title/Track…, Companion Media Attach/Detach, Per-Job Pipeline Stage checkboxes, API Usage telemetry) render cleanly in light and dark mode.
+UX:
+- Name: DVD VOB+IFO / `VIDEO_TS` & VobSub Bitmap Subtitle Ingestion + `DVDTitlePickerSheet` + Inspector Pipeline Stages.
+- Flow: Dropping or adding `.idx`/`.sub`, `.vob`+`.ifo`, or `VIDEO_TS` creates a bitmap subtitle job showing a Direct Bitmap Subtitle card instead of video scrubbing; for multi-episode `VIDEO_TS` or multi-track discs, `Choose Title / Track…` opens `DVDTitlePickerSheet` listing PGC titles, English-preferred subtitle streams, and source-language-matched audio streams; VobSub jobs auto-pair sibling videos or run in Standalone Mode with one-click `Attach Companion Video/Audio…` / `Detach` and per-job Stage 2 / Audio STT / Translation QA checkboxes in the Inspector.
+- Where: `Capture & Queue` selected job card, `InspectorPanel` (`Selected Job` & `Pipeline Stages` sections), and modal `DVDTitlePickerSheet`.
+- States: Standalone VobSub (Audio STT disabled cleanly) | Paired VobSub (Companion media probed, Audio STT enabled) | Single `.vob`+`.ifo` | Multi-Title `VIDEO_TS` (Title/Track picker sheet).
+- Words: "Direct Bitmap Subtitle Pipeline", "Choose Title / Track…", "Attach Companion Video/Audio…", "Detach", "Verify with Vision LLM (Stage 2)", "Cross-check with Audio STT (Stage 1.5 + 2.5)", "Run Translation / Idiom QA (Stage 3.5)".
+- Access: Every picker, checkbox, and companion media control has `.help(...)` tooltips, `InfoPopoverButton` context, and full `⌘Z` Undo support.
+Status: done
+
 ---
 
 ## Milestone 7 — Layout Grid Audit, Performance Pass & End-to-End Verification
 
-### S-028 Pass layout-grid, accessibility, and light/dark snapshot audits on every surface
+### S-029 Pass layout-grid, accessibility, and light/dark snapshot audits on every surface
 As the user, every page, Settings tab, custom DesignKit gallery part, and empty/loaded state aligns cleanly to the 4 pt grid with full keyboard/VoiceOver support in light and dark mode.
 Screens: all
-Depends: S-027
+Depends: S-028
 Acceptance:
 - [snap] `tools/snap.sh` captures light and dark PNGs + layout probes for all sidebar pages, Settings tabs, and `KitGallery`, with zero `tools/check-layout.swift` errors and zero `tools/grid-lint.sh` hits.
 - [manual] Accessibility Inspector audit reports zero issues across main views and custom DesignKit controls; Increase Contrast, Reduce Motion, and Reduce Transparency checks pass.
 Status: todo
 
-### S-029 Profile and verify full pipeline performance on a 24-minute 1080p MKV
+### S-030 Profile and verify full pipeline performance on a 24-minute 1080p MKV
 As the user, extracting a real 24-minute 1080p `.mkv` stays responsive on the main thread (zero UI hangs), bounds unified memory across local MLX stages via automatic memory handoff, and completes end-to-end tests cleanly.
 Screens: capture-queue-progress, flagged-review, stt-compare
-Depends: S-028
+Depends: S-029
 Acceptance:
 - [unit] `swift test` (`MultiLockOnSystemKitTests`) and `pytest` (`worker/tests`) pass 100%.
 - [self] `tools/selftest.sh` prints PASS for every automated check and exits 0.

@@ -1,0 +1,1193 @@
+"""Pure-Python DVD VobSub (.idx/.sub) and VOB+IFO (single .vob/.ifo & VIDEO_TS) bitmap subtitle decoder."""
+
+from __future__ import annotations
+
+import os
+import re
+import struct
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+from PIL import Image
+
+from multi_lock_on_system_worker.stage15_stt import canonical_iso639_2
+
+# High-contrast fallback 16-color RGB palette when a lone .vob has no companion .ifo or .idx omits palette.
+DEFAULT_HIGH_CONTRAST_PALETTE: list[tuple[int, int, int]] = [
+    (0, 0, 0),        # 0: black outline / background
+    (255, 255, 255),  # 1: crisp white fill
+    (220, 220, 220),  # 2: light anti-alias edge
+    (16, 16, 16),     # 3: dark border
+    (255, 230, 80),   # 4: yellow highlight
+    (128, 128, 128),  # 5: mid gray
+    (56, 189, 248),   # 6: sky cyan
+    (248, 113, 113),  # 7: coral red
+    (74, 222, 128),   # 8: green
+    (192, 192, 192),  # 9: silver
+    (64, 64, 64),     # 10: charcoal
+    (255, 255, 255),  # 11: white
+    (240, 240, 240),  # 12: off-white
+    (32, 32, 32),     # 13: dark gray
+    (180, 180, 180),  # 14: gray
+    (255, 255, 255),  # 15: white
+]
+
+BG_RENDER_CANVAS = (14, 18, 24)
+PNG_PADDING_PX = 16
+
+_IDX_SIZE_RE = re.compile(r"^size:\s*(\d+)\s*x\s*(\d+)", re.IGNORECASE)
+_IDX_PALETTE_RE = re.compile(r"^palette:\s*(.+)$", re.IGNORECASE)
+_IDX_ID_RE = re.compile(r"^id:\s*([A-Za-z0-9_-]+)\s*,\s*index:\s*(\d+)", re.IGNORECASE)
+_IDX_TS_RE = re.compile(
+    r"^timestamp:\s*([+-]?)(\d+):(\d+):(\d+):(\d+)\s*,\s*filepos:\s*([0-9a-fA-F]+)",
+    re.IGNORECASE,
+)
+_IDX_DELAY_RE = re.compile(r"^delay:\s*([+-]?)(\d+):(\d+):(\d+):(\d+)", re.IGNORECASE)
+_VTS_VOB_RE = re.compile(r"^VTS_(\d{2})_(\d)\.VOB$", re.IGNORECASE)
+
+
+class DVDBitmapError(RuntimeError):
+    """Raised when VobSub or DVD VOB/IFO decoding fails."""
+
+
+@dataclass(frozen=True)
+class DecodedSPU:
+    start_ms: int
+    end_ms: int
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+    width: int
+    height: int
+    pixels: list[int]  # 2-bit pixel values 0..3, length = width * height
+    color_indices: tuple[int, int, int, int]  # palette index for pixel 0, 1, 2, 3
+    alphas: tuple[int, int, int, int]         # 4-bit alpha (0..15) for pixel 0, 1, 2, 3
+    is_forced: bool = False
+
+
+@dataclass(frozen=True)
+class VTSIFOInfo:
+    vts_number: int
+    ifo_path: str
+    frame_width: int
+    frame_height: int
+    aspect_ratio: str
+    audio_streams: list[dict[str, Any]]
+    subtitle_streams: list[dict[str, Any]]
+    pgcs: list[dict[str, Any]]
+
+
+# MARK: - Palette & Color Utilities
+
+
+def ycbcr_to_rgb(y: int, cr: int, cb: int) -> tuple[int, int, int]:
+    """Converts ITU-R BT.601 DVD CLUT (Y, Cr, Cb) to clamped 8-bit sRGB (R, G, B)."""
+    yf = float(y) - 16.0
+    crf = float(cr) - 128.0
+    cbf = float(cb) - 128.0
+    r = int(round(1.164 * yf + 1.596 * crf))
+    g = int(round(1.164 * yf - 0.813 * crf - 0.391 * cbf))
+    b = int(round(1.164 * yf + 2.018 * cbf))
+    return (max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
+
+
+def _decode_bcd(byte_val: int) -> int:
+    return ((byte_val >> 4) & 0x0F) * 10 + (byte_val & 0x0F)
+
+
+def _decode_dvd_duration_seconds(bcd_bytes: bytes) -> float:
+    if len(bcd_bytes) < 4:
+        return 0.0
+    hours = _decode_bcd(bcd_bytes[0])
+    minutes = _decode_bcd(bcd_bytes[1])
+    seconds = _decode_bcd(bcd_bytes[2])
+    fps_bits = (bcd_bytes[3] >> 6) & 0x03
+    frames = _decode_bcd(bcd_bytes[3] & 0x3F)
+    fps = 25.0 if fps_bits == 1 else 29.97
+    return float(hours * 3600 + minutes * 60 + seconds) + (float(frames) / fps)
+
+
+def _parse_iso_lang_2(raw: bytes) -> str:
+    if len(raw) < 2:
+        return "und"
+    try:
+        code = raw[:2].decode("ascii").strip("\x00 ").lower()
+    except UnicodeDecodeError:
+        return "und"
+    if not code or not code.isalpha():
+        return "und"
+    return canonical_iso639_2(code)
+
+
+# MARK: - Pure-Python VTS_XX_0.IFO Parser (Zero libdvdread Dependency)
+
+
+def parse_vts_ifo(ifo_path: str | Path, *, vts_number: int = 1) -> VTSIFOInfo:
+    """Parses a DVD-Video `VTS_XX_0.IFO` directly to extract PGCs, 16-color YCbCr->RGB CLUTs,
+    video dimensions, subtitle stream languages (0x20..0x3F), and audio stream languages."""
+    p = Path(ifo_path)
+    data = p.read_bytes()
+    if len(data) < 0x0300 or not data.startswith(b"DVDVIDEO-VTS"):
+        raise DVDBitmapError(f"'{p.name}' is not a valid DVD-Video VTS IFO file (missing DVDVIDEO-VTS header).")
+
+    # Video attributes at 0x0200 (uint16 BE)
+    video_attr = struct.unpack_from(">H", data, 0x0200)[0]
+    tv_system = (video_attr >> 12) & 0x03  # 0 = NTSC (720x480), 1 = PAL (720x576)
+    aspect_bits = (video_attr >> 10) & 0x03
+    frame_width = 720
+    frame_height = 576 if tv_system == 1 else 480
+    aspect_ratio = "16:9" if aspect_bits == 3 else "4:3"
+
+    # Audio stream attributes: count at 0x0202, 8 bytes each starting at 0x0204 (max 8 streams)
+    nr_audio = min(8, struct.unpack_from(">H", data, 0x0202)[0])
+    audio_streams: list[dict[str, Any]] = []
+    coding_names = {0: "AC3", 2: "MPEG1", 3: "MPEG2", 4: "LPCM", 6: "DTS"}
+    for i in range(nr_audio):
+        off = 0x0204 + i * 8
+        if off + 8 > len(data):
+            break
+        b0, b1 = data[off], data[off + 1]
+        coding = coding_names.get((b0 >> 5) & 0x07, "Audio")
+        channels = (b1 & 0x07) + 1
+        lang = _parse_iso_lang_2(data[off + 2 : off + 4])
+        audio_streams.append(
+            {
+                "audioIndex": i,
+                "language": lang,
+                "codec": coding,
+                "channels": channels,
+                "label": f"Track {i + 1} — {lang.upper()}, {coding} {channels}ch",
+            }
+        )
+
+    # Subpicture stream attributes: count at 0x0254, 6 bytes each starting at 0x0256 (max 32 streams)
+    nr_subp = min(32, struct.unpack_from(">H", data, 0x0254)[0])
+    subtitle_streams: list[dict[str, Any]] = []
+    for i in range(nr_subp):
+        off = 0x0256 + i * 6
+        if off + 6 > len(data):
+            break
+        lang = _parse_iso_lang_2(data[off + 2 : off + 4])
+        stream_id = 0x20 + i
+        subtitle_streams.append(
+            {
+                "streamID": stream_id,
+                "index": i,
+                "language": lang,
+                "label": f"Sub {i + 1} (0x{stream_id:02X}) — {lang.upper()}",
+            }
+        )
+
+    # Program Chain Information Table (VTS_PGCIT) sector pointer at 0x00CC
+    pgcit_sector = struct.unpack_from(">I", data, 0x00CC)[0]
+    pgcit_offset = pgcit_sector * 2048
+    pgcs: list[dict[str, Any]] = []
+
+    if pgcit_sector > 0 and pgcit_offset + 8 <= len(data):
+        nr_pgcs = struct.unpack_from(">H", data, pgcit_offset)[0]
+        for pgc_idx in range(nr_pgcs):
+            srp_off = pgcit_offset + 8 + pgc_idx * 8
+            if srp_off + 8 > len(data):
+                break
+            pgc_rel = struct.unpack_from(">I", data, srp_off + 4)[0]
+            pgc_off = pgcit_offset + pgc_rel
+            if pgc_off + 0xE4 > len(data):
+                continue
+
+            duration_s = _decode_dvd_duration_seconds(data[pgc_off + 4 : pgc_off + 8])
+
+            # 16-color YCbCr CLUT palette at pgc_off + 0xA4 (16 x 4 bytes: [0x00, Y, Cr, Cb])
+            palette_rgb: list[tuple[int, int, int]] = []
+            for color_idx in range(16):
+                c_off = pgc_off + 0xA4 + color_idx * 4
+                y_val = data[c_off + 1]
+                cr_val = data[c_off + 2]
+                cb_val = data[c_off + 3]
+                palette_rgb.append(ycbcr_to_rgb(y_val, cr_val, cb_val))
+
+            # Active subpicture stream IDs for this PGC (32 x 4 bytes at pgc_off + 0x1C)
+            pgc_sub_ids: list[int] = []
+            for s_idx in range(min(32, max(1, nr_subp))):
+                s_off = pgc_off + 0x1C + s_idx * 4
+                if s_off + 4 > len(data):
+                    break
+                ctrl = struct.unpack_from(">I", data, s_off)[0]
+                if ctrl & 0x80000000:
+                    # Prefer wide (bits 16..20) or 4:3 (bits 24..28) stream ID
+                    wide_id = (ctrl >> 16) & 0x1F
+                    normal_id = (ctrl >> 24) & 0x1F
+                    chosen = wide_id if aspect_ratio == "16:9" else normal_id
+                    pgc_sub_ids.append(0x20 + chosen)
+
+            if not pgc_sub_ids and subtitle_streams:
+                pgc_sub_ids = [s["streamID"] for s in subtitle_streams]
+
+            pgcs.append(
+                {
+                    "pgcNumber": pgc_idx + 1,
+                    "durationSeconds": round(duration_s, 3),
+                    "paletteRGB": palette_rgb,
+                    "subtitleStreamIDs": pgc_sub_ids,
+                }
+            )
+
+    if not pgcs:
+        pgcs.append(
+            {
+                "pgcNumber": 1,
+                "durationSeconds": 0.0,
+                "paletteRGB": list(DEFAULT_HIGH_CONTRAST_PALETTE),
+                "subtitleStreamIDs": [s["streamID"] for s in subtitle_streams] or [0x20],
+            }
+        )
+
+    return VTSIFOInfo(
+        vts_number=vts_number,
+        ifo_path=str(p),
+        frame_width=frame_width,
+        frame_height=frame_height,
+        aspect_ratio=aspect_ratio,
+        audio_streams=audio_streams,
+        subtitle_streams=subtitle_streams,
+        pgcs=pgcs,
+    )
+
+
+# MARK: - DVD SPU 2-Bit Interlaced RLE Decoder & Control Sequence Parser
+
+
+class _NibbleReader:
+    __slots__ = ("data", "pos", "end", "high")
+
+    def __init__(self, data: bytes, start: int, end: int) -> None:
+        self.data = data
+        self.pos = start
+        self.end = min(len(data), end)
+        self.high = True
+
+    def read_nibble(self) -> int:
+        if self.pos >= self.end:
+            return 0
+        b = self.data[self.pos]
+        if self.high:
+            self.high = False
+            return (b >> 4) & 0x0F
+        self.high = True
+        self.pos += 1
+        return b & 0x0F
+
+    def align_byte(self) -> None:
+        if not self.high:
+            self.high = True
+            self.pos += 1
+
+
+def decode_rle_field(
+    data: bytes,
+    start_offset: int,
+    end_offset: int,
+    width: int,
+    height: int,
+    row_start: int,
+    pixels: list[int],
+) -> None:
+    """Decodes one interlaced field (even or odd scanlines) of DVD 2-bit RLE subpicture data."""
+    reader = _NibbleReader(data, start_offset, end_offset)
+    y = row_start
+    while y < height and reader.pos < reader.end:
+        x = 0
+        row_offset = y * width
+        while x < width and reader.pos < reader.end:
+            n0 = reader.read_nibble()
+            if n0 & 0x0C:
+                # 1-nibble code: count = 1..3
+                count = n0 >> 2
+                color = n0 & 0x03
+            else:
+                v = (n0 << 4) | reader.read_nibble()
+                if v & 0x30:
+                    # 2-nibble code: count = 4..15
+                    count = v >> 2
+                    color = v & 0x03
+                else:
+                    v = (v << 4) | reader.read_nibble()
+                    if v & 0xC0:
+                        # 3-nibble code: count = 16..63
+                        count = v >> 2
+                        color = v & 0x03
+                    else:
+                        v = (v << 4) | reader.read_nibble()
+                        # 4-nibble code: count = 0 means fill rest of scanline; else 64..255
+                        count = v >> 2
+                        color = v & 0x03
+                        if count == 0:
+                            count = width - x
+            run_end = min(width, x + count)
+            for px in range(x, run_end):
+                pixels[row_offset + px] = color
+            x = run_end
+        reader.align_byte()
+        y += 2
+
+
+def parse_spu_packet(spu_bytes: bytes, *, base_pts_ms: int, fallback_duration_ms: int = 3000) -> DecodedSPU | None:
+    """Parses a complete DVD SPU packet (control sequences + 2-bit interlaced RLE bitmap)."""
+    if len(spu_bytes) < 4:
+        return None
+    spu_size, ctrl_offset = struct.unpack_from(">HH", spu_bytes, 0)
+    if ctrl_offset < 4 or ctrl_offset >= len(spu_bytes):
+        return None
+
+    limit = min(len(spu_bytes), spu_size) if spu_size >= 4 else len(spu_bytes)
+
+    color_indices: tuple[int, int, int, int] = (0, 1, 2, 3)
+    alphas: tuple[int, int, int, int] = (0, 15, 15, 15)
+    x1, y1, x2, y2 = 0, 0, 0, 0
+    top_offset = 0
+    bottom_offset = 0
+    start_delay_ms = 0
+    stop_delay_ms: int | None = None
+    is_forced = False
+
+    seq_pos = ctrl_offset
+    visited: set[int] = set()
+    while seq_pos + 4 <= limit and seq_pos not in visited:
+        visited.add(seq_pos)
+        stm, next_seq = struct.unpack_from(">HH", spu_bytes, seq_pos)
+        delay_ms = int(round((stm * 1024.0) / 90.0))
+        cmd_pos = seq_pos + 4
+
+        while cmd_pos < limit:
+            cmd = spu_bytes[cmd_pos]
+            cmd_pos += 1
+            if cmd == 0xFF:  # CMD_END
+                break
+            elif cmd == 0x00:  # FSTA_DSP (forced display start)
+                is_forced = True
+                start_delay_ms = delay_ms
+            elif cmd == 0x01:  # STA_DSP (normal display start)
+                start_delay_ms = delay_ms
+            elif cmd == 0x02:  # STP_DSP (stop display)
+                stop_delay_ms = delay_ms
+            elif cmd == 0x03:  # SET_COLOR (2 bytes: e2, e1, p, b)
+                if cmd_pos + 2 > limit:
+                    break
+                b0, b1 = spu_bytes[cmd_pos], spu_bytes[cmd_pos + 1]
+                cmd_pos += 2
+                # Pixel 3 = high nibble b0, Pixel 2 = low nibble b0, Pixel 1 = high nibble b1, Pixel 0 = low nibble b1
+                color_indices = (b1 & 0x0F, (b1 >> 4) & 0x0F, b0 & 0x0F, (b0 >> 4) & 0x0F)
+            elif cmd == 0x04:  # SET_CONTR (2 bytes: alpha3, alpha2, alpha1, alpha0)
+                if cmd_pos + 2 > limit:
+                    break
+                b0, b1 = spu_bytes[cmd_pos], spu_bytes[cmd_pos + 1]
+                cmd_pos += 2
+                alphas = (b1 & 0x0F, (b1 >> 4) & 0x0F, b0 & 0x0F, (b0 >> 4) & 0x0F)
+            elif cmd == 0x05:  # SET_DAREA (6 bytes: x1, x2, y1, y2)
+                if cmd_pos + 6 > limit:
+                    break
+                b = spu_bytes[cmd_pos : cmd_pos + 6]
+                cmd_pos += 6
+                x1 = (b[0] << 4) | ((b[1] >> 4) & 0x0F)
+                x2 = ((b[1] & 0x0F) << 8) | b[2]
+                y1 = (b[3] << 4) | ((b[4] >> 4) & 0x0F)
+                y2 = ((b[4] & 0x0F) << 8) | b[5]
+            elif cmd == 0x06:  # SET_DSPXA (4 bytes: top field offset, bottom field offset)
+                if cmd_pos + 4 > limit:
+                    break
+                top_offset, bottom_offset = struct.unpack_from(">HH", spu_bytes, cmd_pos)
+                cmd_pos += 4
+            elif cmd == 0x07:  # CHG_COLCON (2-byte length + variable table)
+                if cmd_pos + 2 > limit:
+                    break
+                chg_len = struct.unpack_from(">H", spu_bytes, cmd_pos)[0]
+                cmd_pos += max(2, chg_len)
+            else:
+                break
+
+        if next_seq == seq_pos or next_seq >= limit:
+            break
+        seq_pos = next_seq
+
+    width = x2 - x1 + 1
+    height = y2 - y1 + 1
+    if width <= 0 or height <= 0 or width > 1920 or height > 1080:
+        return None
+    if top_offset < 4 or top_offset >= ctrl_offset:
+        return None
+
+    pixels = [0] * (width * height)
+    top_end = bottom_offset if bottom_offset > top_offset else ctrl_offset
+    decode_rle_field(spu_bytes, top_offset, top_end, width, height, 0, pixels)
+    if 4 <= bottom_offset < ctrl_offset:
+        decode_rle_field(spu_bytes, bottom_offset, ctrl_offset, width, height, 1, pixels)
+
+    start_ms = max(0, base_pts_ms + start_delay_ms)
+    if stop_delay_ms is not None and stop_delay_ms > start_delay_ms:
+        end_ms = base_pts_ms + stop_delay_ms
+    else:
+        end_ms = start_ms + max(500, fallback_duration_ms)
+
+    return DecodedSPU(
+        start_ms=start_ms,
+        end_ms=end_ms,
+        x1=x1,
+        y1=y1,
+        x2=x2,
+        y2=y2,
+        width=width,
+        height=height,
+        pixels=pixels,
+        color_indices=color_indices,
+        alphas=alphas,
+        is_forced=is_forced,
+    )
+
+
+# MARK: - MPEG-2 Program Stream Private Stream 1 (0xBD) Extractor
+
+
+def _parse_pes_pts_ms(header: bytes) -> int | None:
+    if len(header) < 5:
+        return None
+    p0, p1, p2, p3, p4 = header[0], header[1], header[2], header[3], header[4]
+    pts = (
+        (((p0 >> 1) & 0x07) << 30)
+        | (p1 << 22)
+        | (((p2 >> 1) & 0x7F) << 15)
+        | (p3 << 7)
+        | ((p4 >> 1) & 0x7F)
+    )
+    return int(round(pts / 90.0))
+
+
+def extract_spus_from_mpeg2_ps(
+    data: bytes,
+    *,
+    target_stream_id: int | None = None,
+) -> list[tuple[int, int, bytes]]:
+    """Extracts complete `(stream_id, pts_ms, spu_bytes)` packets from MPEG-2 PS Private Stream 1 (0xBD) data."""
+    n = len(data)
+    pos = 0
+    # Per-stream assembly buffer: stream_id -> [pts_ms, expected_size, bytearray]
+    assembling: dict[int, list[Any]] = {}
+    completed: list[tuple[int, int, bytes]] = []
+
+    while True:
+        idx = data.find(b"\x00\x00\x01\xbd", pos)
+        if idx < 0 or idx + 9 > n:
+            break
+        pes_len = struct.unpack_from(">H", data, idx + 4)[0]
+        if pes_len < 4:
+            pos = idx + 4
+            continue
+        packet_end = min(n, idx + 6 + pes_len)
+        flags2 = data[idx + 7]
+        header_len = data[idx + 8]
+        payload_start = idx + 9 + header_len
+        if payload_start >= packet_end:
+            pos = packet_end
+            continue
+
+        pts_ms: int | None = None
+        if (flags2 & 0x80) != 0 and idx + 14 <= packet_end:
+            pts_ms = _parse_pes_pts_ms(data[idx + 9 : idx + 14])
+
+        substream_id = data[payload_start]
+        pos = packet_end
+
+        if not (0x20 <= substream_id <= 0x3F):
+            continue
+        if target_stream_id is not None and substream_id != target_stream_id:
+            continue
+
+        chunk = data[payload_start + 1 : packet_end]
+        if not chunk:
+            continue
+
+        state = assembling.get(substream_id)
+        if state is None:
+            if len(chunk) < 2:
+                continue
+            expected_size = struct.unpack_from(">H", chunk, 0)[0]
+            if expected_size < 4:
+                continue
+            buf = bytearray(chunk)
+            assembling[substream_id] = [pts_ms or 0, expected_size, buf]
+        else:
+            if pts_ms is not None and state[0] == 0:
+                state[0] = pts_ms
+            state[2].extend(chunk)
+
+        state = assembling[substream_id]
+        if len(state[2]) >= state[1]:
+            expected_size = state[1]
+            completed.append((substream_id, int(state[0]), bytes(state[2][:expected_size])))
+            del assembling[substream_id]
+
+    return completed
+
+
+# MARK: - VobSub (.idx + .sub) Parser
+
+
+def _parse_idx_timestamp_ms(sign: str, h: str, m: str, s: str, ms: str) -> int:
+    total = ((int(h) * 3600 + int(m) * 60 + int(s)) * 1000) + int(ms)
+    return -total if sign == "-" else total
+
+
+def parse_vobsub_idx(idx_path: str | Path) -> dict[str, Any]:
+    """Parses a VobSub `.idx` file for frame dimensions, 16-color palette, language tracks, and timestamp/filepos entries."""
+    p = Path(idx_path)
+    text = p.read_text(encoding="utf-8", errors="replace")
+
+    frame_w, frame_h = 720, 480
+    palette: list[tuple[int, int, int]] = list(DEFAULT_HIGH_CONTRAST_PALETTE)
+    tracks: list[dict[str, Any]] = []
+    current_track: dict[str, Any] | None = None
+    delay_ms = 0
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+
+        m_size = _IDX_SIZE_RE.match(line)
+        if m_size:
+            frame_w = max(160, int(m_size.group(1)))
+            frame_h = max(120, int(m_size.group(2)))
+            continue
+
+        m_pal = _IDX_PALETTE_RE.match(line)
+        if m_pal:
+            parsed_colors: list[tuple[int, int, int]] = []
+            for tok in m_pal.group(1).split(","):
+                hx = tok.strip().lstrip("#")
+                if len(hx) == 6:
+                    try:
+                        parsed_colors.append((int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)))
+                    except ValueError:
+                        parsed_colors.append((255, 255, 255))
+            if len(parsed_colors) == 16:
+                palette = parsed_colors
+            continue
+
+        m_id = _IDX_ID_RE.match(line)
+        if m_id:
+            lang = canonical_iso639_2(m_id.group(1))
+            t_idx = int(m_id.group(2))
+            delay_ms = 0
+            current_track = {
+                "index": t_idx,
+                "streamID": 0x20 + t_idx,
+                "language": lang,
+                "label": f"Sub {t_idx + 1} (0x{0x20 + t_idx:02X}) — {lang.upper()}",
+                "entries": [],
+            }
+            tracks.append(current_track)
+            continue
+
+        m_delay = _IDX_DELAY_RE.match(line)
+        if m_delay:
+            delay_ms = _parse_idx_timestamp_ms(*m_delay.groups())
+            continue
+
+        m_ts = _IDX_TS_RE.match(line)
+        if m_ts:
+            if current_track is None:
+                current_track = {
+                    "index": 0,
+                    "streamID": 0x20,
+                    "language": "und",
+                    "label": "Sub 1 (0x20) — UND",
+                    "entries": [],
+                }
+                tracks.append(current_track)
+            ts_ms = max(0, _parse_idx_timestamp_ms(*m_ts.groups()[:5]) + delay_ms)
+            filepos = int(m_ts.group(6), 16)
+            current_track["entries"].append({"timestampMs": ts_ms, "filepos": filepos})
+
+    return {
+        "frameWidth": frame_w,
+        "frameHeight": frame_h,
+        "paletteRGB": palette,
+        "tracks": tracks,
+    }
+
+
+# MARK: - Spatial Placement & Crisp High-Contrast PNG Renderer
+
+
+def classify_spatial_placement(
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    frame_w: int,
+    frame_h: int,
+) -> tuple[str, bool, dict[str, float]]:
+    """Classifies DVD bitmap bounding box into `(zone, is_typeset, normalized_bounds)`:
+    - Upper ~25% centered -> zone='top', is_typeset=False (\\an8)
+    - Lower standard dialogue -> zone='bottom', is_typeset=False
+    - Mid-screen or significantly off-center -> is_typeset=True with exact (x, y, width, height) preserved!
+    """
+    fw = float(max(1, frame_w))
+    fh = float(max(1, frame_h))
+    nx = max(0.0, min(1.0, float(x1) / fw))
+    ny = max(0.0, min(1.0, float(y1) / fh))
+    nw = max(0.01, min(1.0 - nx, float(x2 - x1 + 1) / fw))
+    nh = max(0.01, min(1.0 - ny, float(y2 - y1 + 1) / fh))
+
+    center_x = nx + nw / 2.0
+    center_y = ny + nh / 2.0
+    off_center = abs(center_x - 0.5) > 0.22
+
+    if center_y <= 0.28:
+        zone = "top"
+        is_typeset = off_center
+    elif center_y >= 0.62 and not off_center:
+        zone = "bottom"
+        is_typeset = False
+    else:
+        zone = "top" if center_y < 0.50 else "bottom"
+        is_typeset = True
+
+    return (
+        zone,
+        is_typeset,
+        {
+            "x": round(nx, 5),
+            "y": round(ny, 5),
+            "width": round(nw, 5),
+            "height": round(nh, 5),
+        },
+    )
+
+
+def render_spu_to_png(
+    spu: DecodedSPU,
+    palette_rgb: Sequence[tuple[int, int, int]],
+    output_path: Path,
+) -> tuple[int, int]:
+    """Renders a decoded 2-bit SPU bitmap onto a clean, padded, high-contrast PNG for Apple Vision & VLM OCR."""
+    pal = list(palette_rgb) if len(palette_rgb) >= 16 else list(DEFAULT_HIGH_CONTRAST_PALETTE)
+    rgba = Image.new("RGBA", (spu.width, spu.height), (0, 0, 0, 0))
+    px_data: list[tuple[int, int, int, int]] = []
+
+    color_table: list[tuple[int, int, int, int]] = []
+    for p_idx in range(4):
+        pal_idx = spu.color_indices[p_idx] & 0x0F
+        r, g, b = pal[pal_idx]
+        alpha = min(255, max(0, spu.alphas[p_idx] * 17))
+        color_table.append((r, g, b, alpha))
+
+    # Fallback visibility guard: if every pixel alpha decoded to 0, keep pixel values 1..3 opaque.
+    if all(a == 0 for (_, _, _, a) in color_table):
+        color_table = [
+            (0, 0, 0, 0),
+            (255, 255, 255, 255),
+            (215, 215, 215, 255),
+            (18, 18, 18, 255),
+        ]
+
+    for val in spu.pixels:
+        px_data.append(color_table[val & 0x03])
+    rgba.putdata(px_data)
+
+    # Trim fully transparent margin around glyphs so PNG stays crisp and tight.
+    bbox = rgba.getbbox()
+    if bbox is not None:
+        rgba = rgba.crop(bbox)
+
+    # Upscale tiny DVD SD bitmaps cleanly (2x Lanczos) so thin serifs/punctuation read razor-sharp in Apple Vision.
+    if rgba.height < 48:
+        rgba = rgba.resize((rgba.width * 2, rgba.height * 2), Image.Resampling.LANCZOS)
+
+    out_w = rgba.width + PNG_PADDING_PX * 2
+    out_h = rgba.height + PNG_PADDING_PX * 2
+    canvas = Image.new("RGBA", (out_w, out_h), (*BG_RENDER_CANVAS, 255))
+    canvas.alpha_composite(rgba, (PNG_PADDING_PX, PNG_PADDING_PX))
+    rgb_out = canvas.convert("RGB")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    rgb_out.save(output_path, format="PNG", compress_level=6, optimize=False)
+    return rgb_out.size
+
+
+# MARK: - DVD Inspection & Unified Decode Entry Points
+
+
+def _discover_vts_vobs(video_ts_dir: Path, vts_number: int) -> list[str]:
+    prefix = f"VTS_{vts_number:02d}_"
+    vobs: list[Path] = []
+    for child in sorted(video_ts_dir.iterdir(), key=lambda c: c.name.upper()):
+        if not child.is_file():
+            continue
+        upper = child.name.upper()
+        m = _VTS_VOB_RE.match(upper)
+        if m and int(m.group(1)) == vts_number and int(m.group(2)) >= 1:
+            vobs.append(child)
+    return [str(v) for v in vobs]
+
+
+def inspect_dvd_source(payload: dict[str, Any]) -> dict[str, Any]:
+    """Inspects a VobSub (.idx), single .vob (+ optional .ifo), or full DVD VIDEO_TS folder."""
+    source_kind = str(payload.get("sourceKind") or "dvd_video_ts")
+    source_path = Path(str(payload.get("sourcePath") or ""))
+    companion_ifo = str(payload.get("companionIFOPath") or "").strip()
+
+    if not source_path.exists():
+        raise DVDBitmapError(f"Subtitle source not found: {source_path}")
+
+    if source_kind == "vobsub_pair" or source_path.suffix.lower() == ".idx":
+        parsed = parse_vobsub_idx(source_path)
+        tracks = [
+            {
+                "streamID": t["streamID"],
+                "index": t["index"],
+                "language": t["language"],
+                "label": f"{t['label']} ({len(t['entries'])} cues)",
+                "cueCount": len(t["entries"]),
+            }
+            for t in parsed["tracks"]
+        ]
+        return {
+            "sourceKind": "vobsub_pair",
+            "frameWidth": parsed["frameWidth"],
+            "frameHeight": parsed["frameHeight"],
+            "titles": [
+                {
+                    "titleNumber": 1,
+                    "vtsNumber": 1,
+                    "durationSeconds": 0.0,
+                    "vobPaths": [str(source_path)],
+                    "subtitleStreams": tracks,
+                    "audioStreams": [],
+                }
+            ],
+        }
+
+    if source_kind == "vob_ifo_single" or source_path.suffix.lower() == ".vob":
+        if companion_ifo and Path(companion_ifo).is_file():
+            ifo = parse_vts_ifo(companion_ifo, vts_number=1)
+            dur = max((p["durationSeconds"] for p in ifo.pgcs), default=0.0)
+            return {
+                "sourceKind": "vob_ifo_single",
+                "frameWidth": ifo.frame_width,
+                "frameHeight": ifo.frame_height,
+                "titles": [
+                    {
+                        "titleNumber": 1,
+                        "vtsNumber": 1,
+                        "durationSeconds": dur,
+                        "vobPaths": [str(source_path)],
+                        "subtitleStreams": ifo.subtitle_streams or [{"streamID": 0x20, "index": 0, "language": "und", "label": "Sub 1 (0x20)"}],
+                        "audioStreams": ifo.audio_streams,
+                    }
+                ],
+            }
+        # Lone .vob without .ifo -> inspect raw SPU stream IDs present inside VOB
+        raw_spus = extract_spus_from_mpeg2_ps(source_path.read_bytes())
+        found_ids = sorted({sid for sid, _, _ in raw_spus}) or [0x20]
+        return {
+            "sourceKind": "vob_ifo_single",
+            "frameWidth": 720,
+            "frameHeight": 480,
+            "titles": [
+                {
+                    "titleNumber": 1,
+                    "vtsNumber": 1,
+                    "durationSeconds": 0.0,
+                    "vobPaths": [str(source_path)],
+                    "subtitleStreams": [
+                        {"streamID": sid, "index": sid - 0x20, "language": "und", "label": f"Sub {sid - 0x1F} (0x{sid:02X})"}
+                        for sid in found_ids
+                    ],
+                    "audioStreams": [],
+                }
+            ],
+        }
+
+    # Full DVD VIDEO_TS directory: parse every VTS_XX_0.IFO and list every PGC / Title cleanly.
+    video_ts_dir = source_path if source_path.is_dir() else source_path.parent
+    ifo_files = sorted(
+        [
+            c
+            for c in video_ts_dir.iterdir()
+            if c.is_file() and c.name.upper().startswith("VTS_") and c.name.upper().endswith("_0.IFO")
+        ],
+        key=lambda c: c.name.upper(),
+    )
+    if not ifo_files:
+        raise DVDBitmapError(f"No VTS_XX_0.IFO files found inside '{video_ts_dir}'.")
+
+    titles: list[dict[str, Any]] = []
+    frame_w, frame_h = 720, 480
+    next_title_num = 1
+
+    for ifo_file in ifo_files:
+        m = re.match(r"^VTS_(\d{2})_0\.IFO$", ifo_file.name, re.IGNORECASE)
+        vts_num = int(m.group(1)) if m else 1
+        try:
+            info = parse_vts_ifo(ifo_file, vts_number=vts_num)
+        except DVDBitmapError:
+            continue
+        frame_w, frame_h = info.frame_width, info.frame_height
+        vob_paths = _discover_vts_vobs(video_ts_dir, vts_num)
+        for pgc in info.pgcs:
+            titles.append(
+                {
+                    "titleNumber": next_title_num,
+                    "vtsNumber": vts_num,
+                    "pgcNumber": pgc["pgcNumber"],
+                    "ifoPath": info.ifo_path,
+                    "durationSeconds": pgc["durationSeconds"],
+                    "vobPaths": vob_paths,
+                    "subtitleStreams": info.subtitle_streams
+                    or [{"streamID": 0x20, "index": 0, "language": "und", "label": "Sub 1 (0x20)"}],
+                    "audioStreams": info.audio_streams,
+                }
+            )
+            next_title_num += 1
+
+    return {
+        "sourceKind": "dvd_video_ts",
+        "frameWidth": frame_w,
+        "frameHeight": frame_h,
+        "titles": titles,
+    }
+
+
+def decode_bitmap_subtitles(
+    payload: dict[str, Any],
+    *,
+    on_progress: Callable[[float, int, int, str], None] | None = None,
+) -> dict[str, Any]:
+    """Decodes all SPU bitmap subtitles from VobSub (.idx/.sub), single .vob+.ifo, or VIDEO_TS into crisp PNGs."""
+    source_kind = str(payload.get("sourceKind") or "vobsub_pair")
+    source_path = Path(str(payload.get("sourcePath") or ""))
+    companion_sub_raw = str(payload.get("companionSubPath") or "").strip()
+    companion_ifo_raw = str(payload.get("companionIFOPath") or "").strip()
+    stream_id = int(payload.get("subtitleStreamID") if payload.get("subtitleStreamID") is not None else 0x20)
+    title_number = int(payload.get("titleNumber") or 1)
+    output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-bitmap-crops"))
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    if not source_path.exists():
+        raise DVDBitmapError(f"Bitmap subtitle source not found: {source_path}")
+
+    frame_w, frame_h = 720, 480
+    palette_rgb: list[tuple[int, int, int]] = list(DEFAULT_HIGH_CONTRAST_PALETTE)
+    decoded_spus: list[DecodedSPU] = []
+
+    if source_kind == "vobsub_pair" or source_path.suffix.lower() == ".idx":
+        idx_meta = parse_vobsub_idx(source_path)
+        frame_w = idx_meta["frameWidth"]
+        frame_h = idx_meta["frameHeight"]
+        palette_rgb = idx_meta["paletteRGB"]
+
+        sub_path = Path(companion_sub_raw) if companion_sub_raw else source_path.with_suffix(".sub")
+        if not sub_path.is_file():
+            raise DVDBitmapError(f"Matching VobSub .sub file not found alongside '{source_path.name}'.")
+        sub_bytes = sub_path.read_bytes()
+
+        tracks = idx_meta["tracks"]
+        chosen_track = next((t for t in tracks if t["streamID"] == stream_id), None)
+        if chosen_track is None and tracks:
+            chosen_track = tracks[0]
+            stream_id = chosen_track["streamID"]
+        entries = chosen_track["entries"] if chosen_track else []
+
+        if on_progress:
+            on_progress(0.1, 0, len(entries), f"Decoding {len(entries)} VobSub bitmap cues…")
+
+        for i, entry in enumerate(entries):
+            start_off = entry["filepos"]
+            end_off = entries[i + 1]["filepos"] if i + 1 < len(entries) else len(sub_bytes)
+            if end_off <= start_off:
+                end_off = len(sub_bytes)
+            slice_bytes = sub_bytes[start_off:end_off]
+            extracted = extract_spus_from_mpeg2_ps(slice_bytes, target_stream_id=stream_id)
+            if not extracted:
+                extracted = extract_spus_from_mpeg2_ps(slice_bytes, target_stream_id=None)
+            if not extracted:
+                continue
+            _, _pts, spu_bytes = extracted[0]
+            next_ts = entries[i + 1]["timestampMs"] if i + 1 < len(entries) else entry["timestampMs"] + 3000
+            fallback_dur = max(600, min(5000, next_ts - entry["timestampMs"]))
+            spu = parse_spu_packet(spu_bytes, base_pts_ms=entry["timestampMs"], fallback_duration_ms=fallback_dur)
+            if spu is not None:
+                decoded_spus.append(spu)
+
+    else:
+        # VOB+IFO (single .vob or VIDEO_TS folder)
+        vob_paths: list[Path] = []
+        ifo_path: Path | None = None
+
+        if source_kind == "dvd_video_ts" or source_path.is_dir():
+            inspected = inspect_dvd_source({"sourceKind": "dvd_video_ts", "sourcePath": str(source_path)})
+            titles = inspected.get("titles") or []
+            chosen_title = next((t for t in titles if t["titleNumber"] == title_number), None) or (titles[0] if titles else None)
+            if chosen_title is None:
+                raise DVDBitmapError(f"No playable titles found inside VIDEO_TS folder '{source_path}'.")
+            if chosen_title.get("ifoPath"):
+                ifo_path = Path(chosen_title["ifoPath"])
+            vob_paths = [Path(vp) for vp in (chosen_title.get("vobPaths") or []) if Path(vp).is_file()]
+            pgc_number = int(chosen_title.get("pgcNumber") or 1)
+        else:
+            vob_paths = [source_path]
+            if companion_ifo_raw and Path(companion_ifo_raw).is_file():
+                ifo_path = Path(companion_ifo_raw)
+            pgc_number = 1
+
+        if ifo_path is not None:
+            ifo_info = parse_vts_ifo(ifo_path)
+            frame_w = ifo_info.frame_width
+            frame_h = ifo_info.frame_height
+            pgc = next((p for p in ifo_info.pgcs if p["pgcNumber"] == pgc_number), None) or ifo_info.pgcs[0]
+            palette_rgb = pgc["paletteRGB"]
+
+        if not vob_paths:
+            raise DVDBitmapError(f"No VOB streams found to decode for '{source_path}'.")
+
+        raw_packets: list[tuple[int, int, bytes]] = []
+        for vob_idx, vp in enumerate(vob_paths):
+            if on_progress:
+                on_progress(
+                    0.05 + 0.35 * (vob_idx / max(1, len(vob_paths))),
+                    vob_idx,
+                    len(vob_paths),
+                    f"Scanning MPEG-2 SPU packets in {vp.name}…",
+                )
+            vob_bytes = vp.read_bytes()
+            raw_packets.extend(extract_spus_from_mpeg2_ps(vob_bytes, target_stream_id=stream_id))
+
+        # Normalize timeline relative to first PTS if DVD starts at a non-zero SCR/PTS offset (> 10 min)
+        if raw_packets:
+            min_pts = min(pts for _, pts, _ in raw_packets)
+            pts_base_offset = min_pts if min_pts > 600_000 else 0
+            for idx_pkt, (_sid, pts_ms, spu_bytes) in enumerate(raw_packets):
+                rel_pts = max(0, pts_ms - pts_base_offset)
+                next_rel = (
+                    max(rel_pts + 500, raw_packets[idx_pkt + 1][1] - pts_base_offset)
+                    if idx_pkt + 1 < len(raw_packets)
+                    else rel_pts + 3000
+                )
+                fallback_dur = max(600, min(5000, next_rel - rel_pts))
+                spu = parse_spu_packet(spu_bytes, base_pts_ms=rel_pts, fallback_duration_ms=fallback_dur)
+                if spu is not None:
+                    decoded_spus.append(spu)
+
+    # Render every decoded SPU bitmap to lossless PNG inside jobs/<jobID>/stage1/crops/
+    cues_out: list[dict[str, Any]] = []
+    total = len(decoded_spus)
+    for idx, spu in enumerate(decoded_spus, start=1):
+        filename = f"cue_{idx:04d}.png"
+        out_path = output_dir / filename
+        render_spu_to_png(spu, palette_rgb, out_path)
+        zone, is_typeset, norm_bounds = classify_spatial_placement(
+            spu.x1, spu.y1, spu.x2, spu.y2, frame_w, frame_h
+        )
+        cues_out.append(
+            {
+                "index": idx,
+                "startMs": spu.start_ms,
+                "endMs": max(spu.start_ms + 100, spu.end_ms),
+                "zone": zone,
+                "isTypeset": is_typeset,
+                "isForced": spu.is_forced,
+                "cropFilename": filename,
+                "cropPath": str(out_path),
+                "typesetBounds": norm_bounds,
+            }
+        )
+        if on_progress and (idx == total or idx % 10 == 0):
+            on_progress(
+                0.45 + 0.55 * (idx / max(1, total)),
+                idx,
+                total,
+                f"Rendered DVD bitmap cue {idx} / {total}…",
+            )
+
+    if on_progress:
+        on_progress(1.0, total, total, f"Decoded {total} DVD bitmap subtitle cues.")
+
+    return {
+        "sourceKind": source_kind,
+        "streamID": stream_id,
+        "frameWidth": frame_w,
+        "frameHeight": frame_h,
+        "cues": cues_out,
+    }
+
+
+# MARK: - Synthetic DVD/VobSub Binary Builders (Used by Automated Verification Tests)
+
+
+def encode_rle_field(pixels: Sequence[int], width: int, height: int, row_start: int) -> bytes:
+    """Encodes one interlaced field of 2-bit pixels (0..3) into valid DVD SPU RLE nibble stream."""
+    nibbles: list[int] = []
+    for y in range(row_start, height, 2):
+        row = pixels[y * width : (y + 1) * width]
+        x = 0
+        while x < width:
+            color = row[x] & 0x03
+            run = 1
+            while x + run < width and (row[x + run] & 0x03) == color and run < 255:
+                run += 1
+            if x + run == width and run >= 4:
+                # 4-nibble end-of-line run (count = 0)
+                nibbles.extend([0, 0, 0, color])
+            elif run <= 3:
+                nibbles.append((run << 2) | color)
+            elif run <= 15:
+                val = (run << 2) | color
+                nibbles.extend([(val >> 4) & 0x0F, val & 0x0F])
+            elif run <= 63:
+                val = (run << 2) | color
+                nibbles.extend([(val >> 8) & 0x0F, (val >> 4) & 0x0F, val & 0x0F])
+            else:
+                val = (run << 2) | color
+                nibbles.extend([(val >> 12) & 0x0F, (val >> 8) & 0x0F, (val >> 4) & 0x0F, val & 0x0F])
+            x += run
+        if len(nibbles) % 2 == 1:
+            nibbles.append(0)
+
+    out = bytearray()
+    for i in range(0, len(nibbles), 2):
+        hi = nibbles[i]
+        lo = nibbles[i + 1] if i + 1 < len(nibbles) else 0
+        out.append((hi << 4) | lo)
+    return bytes(out)
+
+
+def build_synthetic_spu_packet(
+    *,
+    width: int,
+    height: int,
+    pixels: Sequence[int],
+    x1: int,
+    y1: int,
+    duration_ms: int = 2000,
+    color_indices: tuple[int, int, int, int] = (0, 1, 2, 3),
+    alphas: tuple[int, int, int, int] = (0, 15, 15, 15),
+    is_forced: bool = False,
+) -> bytes:
+    """Encodes a valid DVD SPU packet containing 2-bit RLE top/bottom fields and display control sequences."""
+    top_rle = encode_rle_field(pixels, width, height, 0)
+    bot_rle = encode_rle_field(pixels, width, height, 1)
+    top_off = 4
+    bot_off = top_off + len(top_rle)
+    ctrl_off = bot_off + len(bot_rle)
+
+    x2 = x1 + width - 1
+    y2 = y1 + height - 1
+    c0, c1, c2, c3 = color_indices
+    a0, a1, a2, a3 = alphas
+
+    # Sequence 1 (start at delay=0)
+    seq1_cmds = bytearray()
+    seq1_cmds.append(0x00 if is_forced else 0x01)  # FSTA_DSP or STA_DSP
+    seq1_cmds.extend([0x03, ((c3 & 0x0F) << 4) | (c2 & 0x0F), ((c1 & 0x0F) << 4) | (c0 & 0x0F)])
+    seq1_cmds.extend([0x04, ((a3 & 0x0F) << 4) | (a2 & 0x0F), ((a1 & 0x0F) << 4) | (a0 & 0x0F)])
+    seq1_cmds.extend(
+        [
+            0x05,
+            (x1 >> 4) & 0xFF,
+            ((x1 & 0x0F) << 4) | ((x2 >> 8) & 0x0F),
+            x2 & 0xFF,
+            (y1 >> 4) & 0xFF,
+            ((y1 & 0x0F) << 4) | ((y2 >> 8) & 0x0F),
+            y2 & 0xFF,
+        ]
+    )
+    seq1_cmds.extend(struct.pack(">BHH", 0x06, top_off, bot_off))
+    seq1_cmds.append(0xFF)
+
+    seq2_off = ctrl_off + 4 + len(seq1_cmds)
+    stm_stop = max(1, int(round((duration_ms * 90.0) / 1024.0)))
+    seq1 = struct.pack(">HH", 0, seq2_off) + bytes(seq1_cmds)
+    seq2 = struct.pack(">HHBB", stm_stop, seq2_off, 0x02, 0xFF)  # STP_DSP + CMD_END
+
+    body = top_rle + bot_rle + seq1 + seq2
+    spu_size = 4 + len(body)
+    return struct.pack(">HH", spu_size, ctrl_off) + body
+
+
+def wrap_spu_in_mpeg2_ps(spu_bytes: bytes, *, pts_ms: int, stream_id: int = 0x20) -> bytes:
+    """Wraps an SPU packet inside a valid MPEG-2 PS Pack + Private Stream 1 (0xBD) PES packet with 90 kHz PTS."""
+    pts = int(round(max(0, pts_ms) * 90.0))
+    p0 = 0x21 | (((pts >> 30) & 0x07) << 1)
+    p1 = (pts >> 22) & 0xFF
+    p2 = 0x01 | (((pts >> 15) & 0x7F) << 1)
+    p3 = (pts >> 7) & 0xFF
+    p4 = 0x01 | ((pts & 0x7F) << 1)
+    pts_bytes = bytes([p0, p1, p2, p3, p4])
+
+    # Pack header (14 bytes, MPEG-2 PS)
+    pack = b"\x00\x00\x01\xba\x44\x00\x04\x00\x04\x01\x01\x89\xc3\xf8"
+    payload = bytes([stream_id]) + spu_bytes
+    pes_header = bytes([0x80, 0x80, 5]) + pts_bytes
+    pes_len = len(pes_header) + len(payload)
+    return pack + b"\x00\x00\x01\xbd" + struct.pack(">H", pes_len) + pes_header + payload
+
+
+def build_synthetic_vts_ifo(
+    *,
+    palette_ycbcr: Sequence[tuple[int, int, int]],
+    audio_langs: Sequence[str] = ("ja", "en"),
+    sub_langs: Sequence[str] = ("en", "ja"),
+    pgc_durations_hms: Sequence[tuple[int, int, int]] = ((0, 24, 0),),
+    is_pal: bool = False,
+) -> bytes:
+    """Builds a minimal valid DVD-Video `VTS_01_0.IFO` binary buffer for unit and self-test verification."""
+    sector0 = bytearray(2048)
+    sector0[0:12] = b"DVDVIDEO-VTS"
+    struct.pack_into(">I", sector0, 0x00CC, 1)  # VTS_PGCIT starts at sector 1 (offset 2048)
+
+    video_attr = ((1 if is_pal else 0) << 12) | (3 << 10)  # 16:9 NTSC or PAL
+    struct.pack_into(">H", sector0, 0x0200, video_attr)
+
+    struct.pack_into(">H", sector0, 0x0202, len(audio_langs))
+    for i, lang in enumerate(audio_langs[:8]):
+        off = 0x0204 + i * 8
+        sector0[off] = 0x00  # AC3
+        sector0[off + 1] = 0x01  # 2ch
+        sector0[off + 2 : off + 4] = lang[:2].encode("ascii")
+
+    struct.pack_into(">H", sector0, 0x0254, len(sub_langs))
+    for i, lang in enumerate(sub_langs[:32]):
+        off = 0x0256 + i * 6
+        sector0[off + 2 : off + 4] = lang[:2].encode("ascii")
+
+    # Build VTS_PGCIT in sector 1
+    pgcit = bytearray(4096)
+    nr_pgcs = len(pgc_durations_hms)
+    struct.pack_into(">H", pgcit, 0, nr_pgcs)
+
+    pgc_cursor = 8 + nr_pgcs * 8
+    for idx, (hh, mm, ss) in enumerate(pgc_durations_hms):
+        srp_off = 8 + idx * 8
+        struct.pack_into(">I", pgcit, srp_off + 4, pgc_cursor)
+
+        def to_bcd(v: int) -> int:
+            return ((v // 10) << 4) | (v % 10)
+
+        pgcit[pgc_cursor + 4] = to_bcd(hh)
+        pgcit[pgc_cursor + 5] = to_bcd(mm)
+        pgcit[pgc_cursor + 6] = to_bcd(ss)
+        pgcit[pgc_cursor + 7] = 0xC0  # 29.97 fps, 0 frames
+
+        for s_idx in range(len(sub_langs[:32])):
+            ctrl = 0x80000000 | (s_idx << 24) | (s_idx << 16)
+            struct.pack_into(">I", pgcit, pgc_cursor + 0x1C + s_idx * 4, ctrl)
+
+        for c_idx in range(16):
+            y_v, cr_v, cb_v = palette_ycbcr[c_idx] if c_idx < len(palette_ycbcr) else (16, 128, 128)
+            c_off = pgc_cursor + 0xA4 + c_idx * 4
+            pgcit[c_off : c_off + 4] = bytes([0x00, y_v & 0xFF, cr_v & 0xFF, cb_v & 0xFF])
+
+        pgc_cursor += 0x100
+
+    return bytes(sector0) + bytes(pgcit[:pgc_cursor])

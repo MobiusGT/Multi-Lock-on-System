@@ -21,6 +21,18 @@ extension AppModel {
             rateLimitPausedJobUID = nil
         }
 
+        // S-028: Standalone VobSub (no companion audio/video) or disabled audio cross-check skips Stage 1.5 cleanly without warnings.
+        let audioMediaPath = resolvedAudioMediaPath(for: job)
+        if !job.enableAudioCrossCheck || audioMediaPath == nil {
+            job.activeStageSummary = audioMediaPath == nil
+                ? "Skipped Stage 1.5 (Standalone Bitmap)"
+                : "Skipped Stage 1.5 (Audio Cross-Check Off)"
+            try? container.mainContext.save()
+            cacheRevision &+= 1
+            return
+        }
+        let effectiveAudioPath = audioMediaPath!
+
         let inputs = stageCacheInputs(for: job)
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
         let currentStates = stageCacheStates(for: job)
@@ -92,7 +104,7 @@ extension AppModel {
 
         let request = Stage15RunRequest(
             jobUID: job.uid,
-            videoPath: job.sourcePath,
+            videoPath: effectiveAudioPath,
             selectedAudioTrackIndex: job.selectedAudioTrackIndex,
             ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath,
             preset: inputs.preset,
@@ -229,6 +241,13 @@ extension AppModel {
         rateLimitStatusMessage = nil
         if rateLimitPausedJobUID == jobUID {
             rateLimitPausedJobUID = nil
+        }
+
+        if !job.enableAudioCrossCheck || resolvedAudioMediaPath(for: job) == nil {
+            job.activeStageSummary = "Skipped Stage 2.5 (Standalone Bitmap)"
+            try? container.mainContext.save()
+            cacheRevision &+= 1
+            return
         }
 
         let inputs = stageCacheInputs(for: job)

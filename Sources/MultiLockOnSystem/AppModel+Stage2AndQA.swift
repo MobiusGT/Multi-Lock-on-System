@@ -98,7 +98,7 @@ extension AppModel {
         let request = Stage2RunRequest(
             jobUID: job.uid,
             presetUID: resolvedPreset(for: job)?.uid,
-            videoPath: job.sourcePath,
+            videoPath: job.inputSourceKind.isBitmapSubtitle ? "" : job.sourcePath,
             codedWidth: max(2, job.videoWidth),
             codedHeight: max(2, job.videoHeight),
             sampleAspectRatio: job.sampleAspectRatio,
@@ -115,6 +115,7 @@ extension AppModel {
             launchConfiguration: launch,
             cacheRootDirectory: presetAssetsRootDirectory,
             stage2Fingerprint: fingerprints.stage2,
+            isBitmapInput: job.inputSourceKind.isBitmapSubtitle,
             mockBatchResponses: mockBatchResponses,
             mockRecropResponses: mockRecropResponses
         )
@@ -395,6 +396,13 @@ extension AppModel {
         rateLimitStatusMessage = nil
         if rateLimitPausedJobUID == jobUID {
             rateLimitPausedJobUID = nil
+        }
+
+        if !job.enableAudioCrossCheck || resolvedAudioMediaPath(for: job) == nil {
+            job.activeStageSummary = "Skipped Stage 3.5 QA (Standalone Bitmap)"
+            try? container.mainContext.save()
+            cacheRevision &+= 1
+            return
         }
 
         let inputs = stageCacheInputs(for: job)

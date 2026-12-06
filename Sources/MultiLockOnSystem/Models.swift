@@ -36,6 +36,8 @@ final class AppModel {
     var addFolderTriggerCount: Int = 0
     var pendingFolderImportURL: URL? = nil
     var pendingFolderInitialScan: BatchFolderScanResult? = nil
+    var dvdPickerJobUID: UUID? = nil
+    var dvdPickerMockResult: WorkerDVDInspectResult? = nil
     var isBatchRunning: Bool = false { didSet { syncMenuState() } }
     var isBatchPausedAfterCurrent: Bool = false
     var isBatchPausedRateLimited: Bool = false

@@ -1,0 +1,319 @@
+import Foundation
+import MultiLockOnSystemKit
+import SwiftData
+
+/// One chosen DVD title + subtitle stream + audio track pairing returned by `DVDTitlePickerSheet`.
+struct DVDTitleSelectionChoice: Equatable, Sendable {
+    let title: WorkerDVDTitleInfo
+    let subtitleStream: WorkerDVDSubtitleStream
+    let audioTrackIndex: Int
+    let audioTrackLabel: String
+}
+
+/// S-028 DVD VOB+IFO, `VIDEO_TS`, and VobSub (`.idx`/`.sub`) companion media pairing,
+/// off-main DVD title/stream inspection, and bitmap pipeline routing helpers.
+extension AppModel {
+    /// Evaluates which pipeline stages apply to `job` under `BitmapRoutingPolicy`.
+    func bitmapPipelinePlan(for job: ExtractionJob) -> BitmapPipelinePlan {
+        BitmapRoutingPolicy.plan(
+            sourceKind: job.inputSourceKind,
+            hasCompanionAudioMedia: !job.companionVideoPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            enableStage2VLM: job.enableStage2VLM,
+            enableAudioCrossCheck: job.enableAudioCrossCheck,
+            enableTranslationQA: job.enableTranslationQA,
+            engines: engines.configuration
+        )
+    }
+
+    /// Resolves the concrete audio-bearing media file path for Stage 1.5 FFmpeg extraction.
+    /// Returns `nil` for standalone VobSub jobs with no companion media attached.
+    func resolvedAudioMediaPath(for job: ExtractionJob) -> String? {
+        switch job.inputSourceKind {
+        case .burnedInVideo, .vobIfoSingle:
+            let path = job.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            return path.isEmpty ? nil : path
+        case .vobSubPair:
+            let path = job.companionVideoPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            return path.isEmpty ? nil : path
+        case .dvdVideoTS:
+            return resolveTitleVOBPath(inVideoTS: URL(fileURLWithPath: job.sourcePath), titleNumber: job.dvdTitleNumber)
+        }
+    }
+
+    func resolveTitleVOBPath(inVideoTS folder: URL, titleNumber: Int) -> String? {
+        let children = (try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        let titleVOBs = children
+            .filter {
+                let upper = $0.lastPathComponent.uppercased()
+                return upper.hasPrefix("VTS_") && upper.hasSuffix(".VOB") && !upper.hasSuffix("_0.VOB")
+            }
+            .sorted { BatchFolderScanner.naturalCompare($0.lastPathComponent, $1.lastPathComponent) }
+
+        let padded = String(format: "VTS_%02d_", max(1, titleNumber))
+        if let exact = titleVOBs.first(where: { $0.lastPathComponent.uppercased().hasPrefix(padded) }) {
+            return exact.path
+        }
+        return titleVOBs.first?.path
+    }
+
+    /// Attaches a companion video or audio file to a VobSub (`.idx`/`.sub`) job, probes its audio
+    /// streams via `ffprobe` off-main, auto-matches the Show Preset source language, and enables
+    /// Stage 1.5 + 2.5 Audio STT cross-checking.
+    func attachCompanionMedia(
+        url: URL,
+        to jobUID: UUID,
+        undoManager: UndoManager? = nil
+    ) async {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        let prevPath = job.companionVideoPath
+        let prevLabel = job.selectedAudioTrackLabel
+        let prevTracksJSON = job.probedAudioTracksJSON
+        let prevEnableAudio = job.enableAudioCrossCheck
+
+        job.companionVideoPath = url.path
+        job.enableAudioCrossCheck = true
+        job.isAudioTrackManuallyPinned = false
+        probeErrorMessage = nil
+
+        let preferredLang = resolvedPreset(for: job)?.sourceLanguage
+        if let ffprobePath = dependencies.probes[.ffprobe]?.executablePath {
+            do {
+                let info = try await MediaProbeService.probe(videoURL: url, ffprobePath: ffprobePath)
+                job.probedAudioTracks = info.audioTracks
+                let recommended = FFprobeParser.recommendedAudioTrackIndex(
+                    in: info.audioTracks,
+                    preferredLanguage: preferredLang
+                )
+                job.selectedAudioTrackIndex = recommended
+                if let track = info.audioTracks.first(where: { $0.audioIndex == recommended }) {
+                    job.selectedAudioTrackLabel = track.displayLabel
+                } else {
+                    job.selectedAudioTrackLabel = url.lastPathComponent
+                }
+                if job.durationSeconds <= 0, info.durationSeconds > 0 {
+                    job.durationSeconds = info.durationSeconds
+                }
+            } catch {
+                job.selectedAudioTrackLabel = url.lastPathComponent
+                probeErrorMessage = "Attached \(url.lastPathComponent), but ffprobe could not inspect audio tracks: \(error.localizedDescription)"
+            }
+        } else {
+            job.selectedAudioTrackLabel = url.lastPathComponent
+        }
+
+        // Invalidate stale audio-derived stages when switching companion media.
+        _ = try? stageCache.invalidateFrom(.stage15AudioSTT, jobUID: jobUID)
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+        syncMenuState()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            guard let target = model.fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+            target.companionVideoPath = prevPath
+            target.selectedAudioTrackLabel = prevLabel
+            target.probedAudioTracksJSON = prevTracksJSON
+            target.enableAudioCrossCheck = prevEnableAudio
+            try? model.container.mainContext.save()
+            model.cacheRevision &+= 1
+        }
+        undoManager?.setActionName("Attach Companion Media")
+    }
+
+    /// Detaches any companion video/audio file from a VobSub job, returning it cleanly to
+    /// Standalone Bitmap Mode (Stage 1.5 / 2.5 / 3.5 auto-skipped with zero errors).
+    func detachCompanionMedia(from jobUID: UUID, undoManager: UndoManager? = nil) {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        let prevPath = job.companionVideoPath
+        let prevLabel = job.selectedAudioTrackLabel
+        let prevTracksJSON = job.probedAudioTracksJSON
+        let prevEnableAudio = job.enableAudioCrossCheck
+
+        job.companionVideoPath = ""
+        job.probedAudioTracks = []
+        job.selectedAudioTrackIndex = 0
+        job.selectedAudioTrackLabel = "Standalone VobSub (No Companion Audio)"
+        job.isAudioTrackManuallyPinned = false
+        job.enableAudioCrossCheck = false
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+        syncMenuState()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            guard let target = model.fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+            target.companionVideoPath = prevPath
+            target.selectedAudioTrackLabel = prevLabel
+            target.probedAudioTracksJSON = prevTracksJSON
+            target.enableAudioCrossCheck = prevEnableAudio
+            try? model.container.mainContext.save()
+            model.cacheRevision &+= 1
+        }
+        undoManager?.setActionName("Detach Companion Media")
+    }
+
+    /// Inspects a `.vob`+`.ifo`, `VIDEO_TS` folder, or VobSub `.idx`/`.sub` off the main actor
+    /// using the pure-Python `dvd_bitmap` decoder to enumerate Titles/PGCs, subtitle streams,
+    /// resolution, and audio streams.
+    func inspectDVDSource(
+        for jobUID: UUID,
+        launchOverride: WorkerLaunchConfiguration? = nil
+    ) async throws -> WorkerDVDInspectResult {
+        if let mock = dvdPickerMockResult {
+            return mock
+        }
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+            throw Stage1BitmapRunnerError.missingDecodeResult
+        }
+
+        if launchOverride == nil {
+            workerSync.syncSourcesOnLaunch()
+        }
+        let uvPath = dependencies.probes[.uv]?.executablePath
+        guard let launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+            throw Stage1BitmapRunnerError.workerEnvironmentUnavailable
+        }
+
+        let payload = WorkerInspectDVDPayload(
+            sourceKind: job.inputSourceKind.rawValue,
+            sourcePath: job.sourcePath,
+            companionIFOPath: job.companionIFOPath.isEmpty ? nil : job.companionIFOPath
+        )
+
+        let processBox = WorkerProcessBox()
+        let result = try await Task.detached(priority: .userInitiated) { () async throws -> WorkerDVDInspectResult in
+            let execution = try await WorkerProcessClient.execute(
+                request: .inspectDVD(payload),
+                launch: launch,
+                processBox: processBox
+            ) { _ in }
+            guard let inspectResult = execution.terminalEvent.dvdInspectResult else {
+                throw Stage1BitmapRunnerError.missingDecodeResult
+            }
+            return inspectResult
+        }.value
+
+        return result
+    }
+
+    /// Applies one or more selected DVD titles/streams from `DVDTitlePickerSheet`.
+    /// The first selection updates `jobUID`; any additional selected titles (e.g., episodes on a
+    /// multi-episode `VIDEO_TS` disc) are enqueued immediately after it as separate jobs.
+    @discardableResult
+    func applyDVDTitleSelection(
+        for jobUID: UUID,
+        selections: [DVDTitleSelectionChoice],
+        inspectResult: WorkerDVDInspectResult?,
+        undoManager: UndoManager? = nil
+    ) -> [UUID] {
+        guard !selections.isEmpty,
+              let primaryJob = fetchJobs().first(where: { $0.uid == jobUID })
+        else { return [] }
+
+        let first = selections[0]
+        let streamChanged = primaryJob.dvdTitleNumber != first.title.titleNumber
+            || primaryJob.dvdSubtitleStreamID != first.subtitleStream.streamID
+
+        applySelectionChoice(first, to: primaryJob, inspectResult: inspectResult, appendTitleSuffix: selections.count > 1)
+        if streamChanged {
+            _ = try? stageCache.invalidateFrom(.stage1CueDetection, jobUID: primaryJob.uid)
+        }
+
+        var createdUIDs: [UUID] = []
+        if selections.count > 1 {
+            // Shift subsequent queueOrder values so additional disc titles land directly after primaryJob.
+            let insertBaseOrder = primaryJob.queueOrder
+            let extraCount = selections.count - 1
+            for existing in fetchJobs() where existing.uid != primaryJob.uid && existing.queueOrder > insertBaseOrder {
+                existing.queueOrder += extraCount
+            }
+
+            for (offset, choice) in selections.dropFirst().enumerated() {
+                let sibling = ExtractionJob(
+                    title: "\(baseTitleWithoutSuffix(primaryJob.title)) — Title \(choice.title.titleNumber)",
+                    sourcePath: primaryJob.sourcePath,
+                    status: .queued,
+                    presetUID: primaryJob.presetUID,
+                    presetName: primaryJob.presetName
+                )
+                sibling.queueOrder = insertBaseOrder + offset + 1
+                sibling.inputSourceKind = primaryJob.inputSourceKind
+                sibling.companionVideoPath = primaryJob.companionVideoPath
+                sibling.companionIFOPath = primaryJob.companionIFOPath
+                sibling.companionSubPath = primaryJob.companionSubPath
+                sibling.autoExportOnCompletion = primaryJob.autoExportOnCompletion
+                sibling.enableStage2VLM = primaryJob.enableStage2VLM
+                sibling.enableAudioCrossCheck = primaryJob.enableAudioCrossCheck
+                sibling.enableTranslationQA = primaryJob.enableTranslationQA
+                applySelectionChoice(choice, to: sibling, inspectResult: inspectResult, appendTitleSuffix: false)
+                container.mainContext.insert(sibling)
+                createdUIDs.append(sibling.uid)
+            }
+        }
+
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+        syncMenuState()
+
+        if !createdUIDs.isEmpty {
+            undoManager?.registerUndo(withTarget: self) { model in
+                for uid in createdUIDs {
+                    model.deleteJob(uid: uid)
+                }
+            }
+            undoManager?.setActionName("Select DVD Titles")
+        }
+        return createdUIDs
+    }
+
+    private func applySelectionChoice(
+        _ choice: DVDTitleSelectionChoice,
+        to job: ExtractionJob,
+        inspectResult: WorkerDVDInspectResult?,
+        appendTitleSuffix: Bool
+    ) {
+        job.dvdTitleNumber = choice.title.titleNumber
+        job.dvdSubtitleStreamID = choice.subtitleStream.streamID
+        job.dvdSubtitleTrackLabel = choice.subtitleStream.label
+        job.selectedAudioTrackIndex = choice.audioTrackIndex
+        if !choice.audioTrackLabel.isEmpty {
+            job.selectedAudioTrackLabel = choice.audioTrackLabel
+        }
+        if choice.title.durationSeconds > 0 {
+            job.durationSeconds = choice.title.durationSeconds
+        }
+        if let inspectResult {
+            if inspectResult.frameWidth > 0 && inspectResult.frameHeight > 0 {
+                job.videoWidth = inspectResult.frameWidth
+                job.videoHeight = inspectResult.frameHeight
+                job.videoResolution = "\(inspectResult.frameWidth)×\(inspectResult.frameHeight)"
+            }
+            if job.inputSourceKind != .vobSubPair, !choice.title.audioStreams.isEmpty {
+                job.probedAudioTracks = choice.title.audioStreams.map { stream in
+                    AudioTrackInfo(
+                        streamIndex: stream.audioIndex + 1,
+                        audioIndex: stream.audioIndex,
+                        codecName: stream.codec ?? "ac3",
+                        languageCode: stream.language,
+                        title: stream.label,
+                        channels: stream.channels ?? 2,
+                        isDefault: stream.audioIndex == 0
+                    )
+                }
+            }
+        }
+        if appendTitleSuffix {
+            let cleanBase = baseTitleWithoutSuffix(job.title)
+            job.title = "\(cleanBase) — Title \(choice.title.titleNumber)"
+        }
+    }
+
+    private func baseTitleWithoutSuffix(_ title: String) -> String {
+        if let range = title.range(of: " — Title ") {
+            return String(title[..<range.lowerBound])
+        }
+        return title
+    }
+}

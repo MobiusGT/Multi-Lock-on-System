@@ -12,7 +12,11 @@ extension AppModel {
         startStage1Extraction(for: uid, forceRerun: forceStage1)
     }
 
-    func startStage1Extraction(for jobUID: UUID, forceRerun: Bool = false) {
+    func startStage1Extraction(
+        for jobUID: UUID,
+        forceRerun: Bool = false,
+        launchOverride: WorkerLaunchConfiguration? = nil
+    ) {
         guard !isExtracting else { return }
         guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
 
@@ -21,7 +25,7 @@ extension AppModel {
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
         let currentStates = stageCacheStates(for: job)
 
-        // Reuse valid cached Stage 1 cues immediately without spawning ffmpeg unless forced.
+        // Reuse valid cached Stage 1 cues immediately without spawning ffmpeg/worker unless forced.
         if !forceRerun,
            currentStates[.stage1CueDetection] == .cached,
            let cachedCues = stageCache.loadStage1Cues(jobUID: jobUID)
@@ -31,6 +35,80 @@ extension AppModel {
             job.activeStageSummary = "Reused Stage 1 cache (\(cachedCues.count) cues)"
             try? container.mainContext.save()
             cacheRevision &+= 1
+            return
+        }
+
+        // S-028: DVD VobSub / VOB+IFO / VIDEO_TS bitmap subtitle inputs bypass FFmpeg video frame
+        // scanning & BoundaryRefiner completely — decode SPU bitmaps directly + Apple Vision Engine A.
+        if job.inputSourceKind.isBitmapSubtitle {
+            if launchOverride == nil {
+                workerSync.syncSourcesOnLaunch()
+            }
+            let uvPath = dependencies.probes[.uv]?.executablePath
+            guard let launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+                extractionErrorMessage = Stage1BitmapRunnerError.workerEnvironmentUnavailable.localizedDescription
+                return
+            }
+
+            let bitmapRequest = Stage1BitmapRunRequest(
+                jobUID: job.uid,
+                sourceKind: job.inputSourceKind,
+                sourcePath: job.sourcePath,
+                companionSubPath: job.companionSubPath.isEmpty ? nil : job.companionSubPath,
+                companionIFOPath: job.companionIFOPath.isEmpty ? nil : job.companionIFOPath,
+                subtitleStreamID: job.dvdSubtitleStreamID,
+                titleNumber: job.dvdTitleNumber,
+                launchConfiguration: launch,
+                cacheRootDirectory: presetAssetsRootDirectory,
+                stage1Fingerprint: fingerprints.stage1
+            )
+
+            isExtracting = true
+            activeRunningStage = .stage1CueDetection
+            extractionProgressFraction = 0
+            extractionProgressText = "Decoding DVD bitmap subtitles…"
+            job.status = .extracting
+            job.activeStageSummary = "Decoding DVD bitmaps…"
+            try? container.mainContext.save()
+            cacheRevision &+= 1
+
+            let processBox = workerProcessBox
+            let progressHandler: @Sendable (Stage1ProgressUpdate) -> Void = { [weak self] update in
+                Task { @MainActor in
+                    guard let self, self.isExtracting else { return }
+                    self.extractionProgressFraction = update.fraction
+                    self.extractionProgressText = update.message
+                }
+            }
+            extractionTask = Task { [weak self] in
+                do {
+                    let detached = Task.detached(priority: .userInitiated) {
+                        try await Stage1BitmapRunner.run(
+                            request: bitmapRequest,
+                            processBox: processBox,
+                            onProgress: progressHandler
+                        )
+                    }
+                    let outcome = try await withTaskCancellationHandler {
+                        try await detached.value
+                    } onCancel: {
+                        detached.cancel()
+                        processBox.terminateTreeAndClear()
+                    }
+                    guard let self else { return }
+                    self.finishStage1Extraction(jobUID: jobUID, outcome: outcome, error: nil)
+                } catch is CancellationError {
+                    guard let self else { return }
+                    self.finishStage1Extraction(
+                        jobUID: jobUID,
+                        outcome: Stage1RunOutcome(cues: [], scannedFrames: 0, usedCache: false, wasCancelled: true),
+                        error: nil
+                    )
+                } catch {
+                    guard let self else { return }
+                    self.finishStage1Extraction(jobUID: jobUID, outcome: nil, error: error)
+                }
+            }
             return
         }
 
@@ -192,7 +270,7 @@ extension AppModel {
             )
             cue.isTypesetSweepProbe = item.isTypesetSweepProbe
             cue.typesetBounds = item.typesetBounds
-            if item.isTypesetSweepProbe {
+            if item.isTypeset || item.isTypesetSweepProbe {
                 cue.isTypeset = true
             }
             container.mainContext.insert(cue)
