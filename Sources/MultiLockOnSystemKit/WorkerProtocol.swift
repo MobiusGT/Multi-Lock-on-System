@@ -225,6 +225,8 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
     public var fallbackEngine: String?
     public var fallbackModel: String?
     public var fallbackBaseURL: String?
+    /// Optional start/end silence padding in seconds for Kotoba Whisper v2.2 VAD segments.
+    public var silencePaddingSeconds: Double?
     /// Optional local mock chunk payloads used strictly in offline automated unit/self tests.
     public var mockChunkResponses: [String]?
 
@@ -245,6 +247,7 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         fallbackEngine: String? = nil,
         fallbackModel: String? = nil,
         fallbackBaseURL: String? = nil,
+        silencePaddingSeconds: Double? = nil,
         mockChunkResponses: [String]? = nil
     ) {
         self.jobID = jobID
@@ -263,6 +266,7 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         self.fallbackEngine = fallbackEngine
         self.fallbackModel = fallbackModel
         self.fallbackBaseURL = fallbackBaseURL
+        self.silencePaddingSeconds = silencePaddingSeconds
         self.mockChunkResponses = mockChunkResponses
     }
 }

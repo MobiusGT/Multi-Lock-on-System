@@ -476,6 +476,7 @@ public struct StageCacheManager: Sendable {
             "srv=\(e.stage15RemoteServerID?.uuidString ?? "")",
             "model=\(e.stage15Model)",
             "gap=\(e.stage15MissingLineThresholdMs)",
+            "kotobaPad=\(e.stage15KotobaSilencePadding ? 1 : 0)",
         ].joined(separator: "\n"))
 
         let fp2 = sha256Hex([

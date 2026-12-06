@@ -4,13 +4,22 @@ import Testing
 
 @Suite("ModelCacheScanner")
 struct ModelCacheScannerTests {
-    @Test("Catalog contains only newest model families (no Qwen2.5 or Qwen3)")
+    @Test("Catalog contains only newest Vision VLM and Japanese ASR model families (no Qwen2.5/Qwen3-VL or Parakeet)")
     func catalogContainsOnlyNewestFamilies() {
-        for spec in LocalModelSpec.catalog {
+        for spec in LocalModelSpec.visionCatalog {
             #expect(!spec.repoID.contains("Qwen2.5"))
             #expect(!spec.repoID.contains("Qwen3-"))
         }
+        for spec in LocalModelSpec.audioCatalog {
+            #expect(!spec.repoID.lowercased().contains("parakeet"))
+        }
         let repoIDs = Set(LocalModelSpec.catalog.map(\.repoID))
+        #expect(repoIDs.contains("kotoba-tech/kotoba-whisper-v2.2"))
+        #expect(repoIDs.contains("mlx-community/whisper-large-v3-turbo"))
+        #expect(repoIDs.contains("litagin/anime-whisper"))
+        #expect(repoIDs.contains("jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"))
+        #expect(repoIDs.contains("mrjnzzz/Haas-ja-v1.0-mlx"))
+        #expect(repoIDs.contains("jaykwok/MOSS-Transcribe-Diarize-JA-Anime"))
         #expect(repoIDs.contains("mlx-community/PaddleOCR-VL-1.8-8bit"))
         #expect(repoIDs.contains("mlx-community/gemma-4-e4b-it-4bit"))
         #expect(repoIDs.contains("mlx-community/gemma-4-12b-it-4bit"))
@@ -35,7 +44,7 @@ struct ModelCacheScannerTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: linkedDir, withIntermediateDirectories: true)
 
-        let kotoba = try #require(LocalModelSpec.catalog.first { $0.repoID == "kaiinui/kotoba-whisper-v2.0-mlx" })
+        let kotoba = try #require(LocalModelSpec.catalog.first { $0.repoID == "kotoba-tech/kotoba-whisper-v2.2" })
         let turbo = try #require(LocalModelSpec.catalog.first { $0.repoID == "mlx-community/whisper-large-v3-turbo" })
         let vlm = try #require(LocalModelSpec.catalog.first { $0.repoID == "mlx-community/Qwen3.8-27B-4bit" })
 

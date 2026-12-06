@@ -61,6 +61,7 @@ enum Stage15RunnerError: Error, LocalizedError, Sendable {
     case workerEnvironmentUnavailable
     case missingAPIKey(String)
     case missingRemoteServer
+    case unsupportedLocalModel(String)
     case missingStage15Result
 
     var errorDescription: String? {
@@ -71,6 +72,8 @@ enum Stage15RunnerError: Error, LocalizedError, Sendable {
             "Save your \(label) in Settings > Engines & Pipeline before running Stage 1.5 STT."
         case .missingRemoteServer:
             "Select or add a LAN / Remote Server supporting Audio STT in Settings > Engines & Pipeline."
+        case .unsupportedLocalModel(let reason):
+            reason
         case .missingStage15Result:
             "Python worker finished without returning a Stage 1.5 STT result."
         }
@@ -193,7 +196,7 @@ enum Stage15Runner {
             )
         }
 
-        // Step 2: Resolve model (Japanese defaults to kotoba-whisper-v2.0-mlx for mlx-whisper).
+        // Step 2: Resolve model (Japanese defaults to kotoba-tech/kotoba-whisper-v2.2 for local Apple Silicon ASR).
         let rawModel = request.engines.stage15Model.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedModel: String
         if request.engines.stage15Engine == .mlxWhisper && (rawModel.isEmpty || rawModel.lowercased() == "auto") {
@@ -203,6 +206,23 @@ enum Stage15Runner {
         } else {
             resolvedModel = rawModel
         }
+
+        if let platformBlock = ASRModelCapabilities.localPlatformBlockReason(
+            modelID: resolvedModel,
+            engine: request.engines.stage15Engine
+        ) {
+            throw Stage15RunnerError.unsupportedLocalModel(platformBlock)
+        }
+
+        let capabilities = ASRModelCapabilities.resolve(
+            forModelID: resolvedModel,
+            engine: request.engines.stage15Engine
+        )
+        let chunkDurationSeconds = capabilities.recommendedChunkSeconds ?? 300
+        let silencePaddingSeconds: Double? =
+            capabilities.defaultSilencePaddingSeconds > 0 && request.engines.stage15KotobaSilencePadding
+            ? capabilities.defaultSilencePaddingSeconds
+            : nil
 
         let glossaryTerms = request.preset.glossaryEntries.map {
             WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
@@ -216,7 +236,7 @@ enum Stage15Runner {
             model: resolvedModel,
             baseURL: request.resolvedBaseURL,
             glossary: glossaryTerms,
-            chunkDurationSeconds: 300,
+            chunkDurationSeconds: chunkDurationSeconds,
             chunkOverlapSeconds: 5,
             outputDir: stage15Dir.path,
             checkpointFingerprint: request.stage15Fingerprint,
@@ -225,6 +245,7 @@ enum Stage15Runner {
             fallbackEngine: request.fallbackEngine,
             fallbackModel: request.fallbackModel,
             fallbackBaseURL: request.fallbackBaseURL,
+            silencePaddingSeconds: silencePaddingSeconds,
             mockChunkResponses: request.mockChunkResponses
         )
 

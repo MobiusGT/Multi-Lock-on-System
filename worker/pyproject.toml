@@ -24,6 +24,14 @@ Homepage = "https://github.com/MobiusGT/Multi-Lock-on-System"
 audio = [
     "mlx-whisper>=0.4.0",
 ]
+audio-hf = [
+    "transformers>=4.48.0",
+    "accelerate>=1.2.0",
+    "torch>=2.5.0",
+]
+audio-haas = [
+    "haas-mlx>=0.1.0",
+]
 mlx-vlm = [
     "mlx-vlm>=0.1.20",
 ]

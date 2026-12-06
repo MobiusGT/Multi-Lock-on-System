@@ -48,7 +48,7 @@ def test_parse_request_line_rejects_malformed_envelopes() -> None:
                 "audioWavPath": "/tmp/a.wav",
                 "sourceLanguage": "jpn",
                 "engine": "mlxWhisper",
-                "model": "kaiinui/kotoba-whisper-v2.0-mlx",
+                "model": "kotoba-tech/kotoba-whisper-v2.2",
                 "outputDir": "/tmp/mlos-pytest-protocol-s15",
                 "mockChunkResponses": [
                     json.dumps({"segments": [{"start_ms": 500, "end_ms": 2000, "text": "全リレー稼働"}]})

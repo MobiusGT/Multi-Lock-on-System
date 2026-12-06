@@ -7,8 +7,12 @@ struct PreM5UpgradesTests {
     @Test("Every built-in Audio STT and Vision OCR model formats explicit RAM and Storage sizing")
     func explicitRAMAndStorageFormatting() throws {
         let expectations: [(String, String)] = [
-            ("kaiinui/kotoba-whisper-v2.0-mlx", "~1.5 GB RAM · ~1.5 GB Storage"),
+            ("kotoba-tech/kotoba-whisper-v2.2", "~2.0 GB RAM (FP16) · ~3.0 GB Storage"),
             ("mlx-community/whisper-large-v3-turbo", "~1.6 GB RAM · ~1.6 GB Storage"),
+            ("litagin/anime-whisper", "~2.2 GB RAM (FP16) · ~3.0 GB Storage"),
+            ("jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf", "~4.5 GB RAM · ~4.1 GB Storage"),
+            ("mrjnzzz/Haas-ja-v1.0-mlx", "~1.8 GB RAM · ~1.2 GB Storage"),
+            ("jaykwok/MOSS-Transcribe-Diarize-JA-Anime", "~2.5 GB RAM · ~1.8 GB Storage"),
             ("mlx-community/PaddleOCR-VL-1.8-8bit", "~1.9 GB RAM · ~1.1 GB Storage"),
             ("mlx-community/gemma-4-e4b-it-4bit", "~6.5 GB RAM · ~5.2 GB Storage"),
             ("mlx-community/gemma-4-12b-it-4bit", "~9.5 GB RAM · ~7.8 GB Storage"),

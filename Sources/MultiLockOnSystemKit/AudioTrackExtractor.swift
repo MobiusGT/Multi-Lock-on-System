@@ -26,11 +26,11 @@ public enum AudioTrackExtractionError: Error, LocalizedError, Sendable {
 /// Builds and runs deterministic `ffmpeg` audio extraction commands mapping `selectedAudioTrackIndex`
 /// (`-map 0:a:<idx>`) into 16 kHz mono 16-bit PCM WAV under `jobs/<jobID>/stage15/audio.wav`.
 public enum AudioTrackExtractor: Sendable {
-    public static let japaneseDefaultMLXModel = "kaiinui/kotoba-whisper-v2.0-mlx"
-    public static let multilingualFallbackMLXModel = "mlx-community/whisper-large-v3-turbo"
+    public static let japaneseDefaultMLXModel = ASRModelCapabilities.kotobaV22RepoID
+    public static let multilingualFallbackMLXModel = ASRModelCapabilities.whisperLargeV3TurboRepoID
 
-    /// Recommends the best local `mlx-whisper` model for the show's source language:
-    /// Japanese audio defaults to `kotoba-whisper-v2.0-mlx`; all other languages use `whisper-large-v3-turbo`.
+    /// Recommends the best local Apple Silicon ASR model for the show's source language:
+    /// Japanese audio defaults to `kotoba-tech/kotoba-whisper-v2.2`; all other languages use `whisper-large-v3-turbo`.
     public static func recommendedMLXWhisperModel(for sourceLanguage: String) -> String {
         if ISO639Language.canonical(sourceLanguage) == "jpn" {
             return japaneseDefaultMLXModel

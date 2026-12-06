@@ -47,7 +47,7 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
     public var id: String { rawValue }
     public var title: String {
         switch self {
-        case .mlxWhisper: "mlx-whisper"
+        case .mlxWhisper: "Local Apple Silicon ASR (MLX / HF)"
         case .whisperCpp: "whisper.cpp"
         case .fasterWhisper: "faster-whisper"
         case .cloudSTT: "Cloud STT"
@@ -63,13 +63,18 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
         case .mlxWhisper:
             LocalModelSpec.audioCatalog.map(\.repoID)
         case .whisperCpp:
-            ["ggml-large-v3-turbo", "ggml-kotoba-whisper-v2.0"]
+            ["ggml-kotoba-whisper-v2.2", "ggml-large-v3-turbo"]
         case .fasterWhisper:
-            ["large-v3-turbo", "kotoba-tech/kotoba-whisper-v2.0-faster"]
+            [ASRModelCapabilities.kotobaV22RepoID, "large-v3-turbo"]
         case .cloudSTT:
             [GeminiModelCatalog.defaultCloudSTTModelID, "gpt-4o-transcribe", "whisper-1"]
         case .remoteLAN:
-            ["Systran/faster-whisper-large-v3", "whisper-1"]
+            [
+                ASRModelCapabilities.mossDiarizeRepoID,
+                ASRModelCapabilities.haasOfficialCUDARepoID,
+                "Systran/faster-whisper-large-v3",
+                "whisper-1",
+            ]
         case .disabled:
             []
         }
@@ -321,9 +326,10 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
 
     // Stage 1.5
     public var stage15Engine: Stage15STTEngine = .mlxWhisper
-    public var stage15Model: String = "kaiinui/kotoba-whisper-v2.0-mlx"
+    public var stage15Model: String = ASRModelCapabilities.kotobaV22RepoID
     public var stage15MissingLineThresholdMs: Int = 1000
     public var stage15RemoteServerID: UUID? = nil
+    public var stage15KotobaSilencePadding: Bool = true
 
     // Stage 2
     public var stage2Engine: Stage2VisionEngine = .geminiAPI
@@ -368,9 +374,10 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage1TypesetScriptFilter = try c.decodeIfPresent(TypesetScriptFilter.self, forKey: .stage1TypesetScriptFilter) ?? .latinOnly
 
         stage15Engine = try c.decodeIfPresent(Stage15STTEngine.self, forKey: .stage15Engine) ?? .mlxWhisper
-        stage15Model = try c.decodeIfPresent(String.self, forKey: .stage15Model) ?? "kaiinui/kotoba-whisper-v2.0-mlx"
+        stage15Model = try c.decodeIfPresent(String.self, forKey: .stage15Model) ?? ASRModelCapabilities.kotobaV22RepoID
         stage15MissingLineThresholdMs = try c.decodeIfPresent(Int.self, forKey: .stage15MissingLineThresholdMs) ?? 1000
         stage15RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage15RemoteServerID)
+        stage15KotobaSilencePadding = try c.decodeIfPresent(Bool.self, forKey: .stage15KotobaSilencePadding) ?? true
 
         stage2Engine = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2Engine) ?? .geminiAPI
         stage2Model = try c.decodeIfPresent(String.self, forKey: .stage2Model) ?? GeminiModelCatalog.defaultVisionModelID
@@ -414,7 +421,7 @@ public enum EngineRegistry: Sendable {
             config.stage1Engine = .appleVision
             config.stage1ScanFPS = 4.0
             config.stage15Engine = .mlxWhisper
-            config.stage15Model = "kaiinui/kotoba-whisper-v2.0-mlx"
+            config.stage15Model = ASRModelCapabilities.kotobaV22RepoID
             config.stage2Engine = .geminiAPI
             config.stage2Model = GeminiModelCatalog.defaultVisionModelID
             config.stage2MediaResolution = .high
@@ -430,7 +437,7 @@ public enum EngineRegistry: Sendable {
             config.stage1Engine = .appleVision
             config.stage1ScanFPS = 4.0
             config.stage15Engine = .mlxWhisper
-            config.stage15Model = "kaiinui/kotoba-whisper-v2.0-mlx"
+            config.stage15Model = ASRModelCapabilities.kotobaV22RepoID
             config.stage2Engine = .mlxVLM
             config.stage2Model = recommendedLocalVLM
             config.romanizerEngine = .deterministic

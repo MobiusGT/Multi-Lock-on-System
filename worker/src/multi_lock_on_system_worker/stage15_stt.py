@@ -23,8 +23,14 @@ from multi_lock_on_system_worker.rate_limit import (
     execute_with_rate_limit_guard,
 )
 
-JAPANESE_DEFAULT_MLX_MODEL = "kaiinui/kotoba-whisper-v2.0-mlx"
+KOTOBA_V22_REPO = "kotoba-tech/kotoba-whisper-v2.2"
+JAPANESE_DEFAULT_MLX_MODEL = KOTOBA_V22_REPO
 MULTILINGUAL_FALLBACK_MLX_MODEL = "mlx-community/whisper-large-v3-turbo"
+ANIME_WHISPER_REPO = "litagin/anime-whisper"
+QWEN3_ASR_ANIME_REPO = "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"
+HAAS_MLX_REPO = "mrjnzzz/Haas-ja-v1.0-mlx"
+HAAS_CUDA_REPO = "third-intelligence/Haas-ja-v1.0"
+MOSS_DIARIZE_REPO = "jaykwok/MOSS-Transcribe-Diarize-JA-Anime"
 DEFAULT_CLOUD_STT_MODEL = "gemini-3.5-transcribe"
 
 LOCAL_MEMORY_HEAVY_ENGINES = frozenset({"mlxWhisper", "fasterWhisper"})
@@ -75,6 +81,12 @@ ISO3_TO_WHISPER = {
 
 _TS_CLOCK_RE = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[.,](\d{1,3}))?$")
 _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
+_MOSS_DOUBLE_OPEN_RE = re.compile(r"\[{2,}(S\d+)\]")
+_MOSS_DOUBLE_CLOSE_RE = re.compile(r"\[(S\d+)\]{2,}")
+_MOSS_TURN_RE = re.compile(
+    r"\[([0-9:.]+)\]\s*\[(S\d+)\]\s*(.*?)(?:\[([0-9:.]+)\])?(?=\s*\[[0-9:.]+\]\s*\[S\d+\]|\s*$)",
+    re.DOTALL,
+)
 
 
 class Stage15ProviderError(RuntimeError):
@@ -87,6 +99,212 @@ class AudioChunkSpec:
     start_offset_ms: int
     end_offset_ms: int
     path: str
+    pad_ms: int = 0
+
+
+def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper") -> dict[str, Any]:
+    """Resolves hard per-model inference guardrails matching `ASRModelCapabilities.resolve` in Swift."""
+    lower = (model_id or "").strip().lower()
+
+    if "anime-whisper" in lower:
+        backend = "remote_lan" if engine == "remoteLAN" else ("mlx_whisper" if "mlx" in lower else "transformers_whisper")
+        return {
+            "family": "anime-whisper",
+            "backend": backend,
+            "blocks_initial_prompt": True,
+            "forces_vad": True,
+            "max_vad_seconds": 28,
+            "condition_on_previous_text": False,
+            "no_repeat_ngram_size": 5,
+            "default_silence_padding_seconds": 0.0,
+            "requires_trust_remote_code": False,
+            "recommended_chunk_seconds": None,
+            "min_chunk_seconds": None,
+            "max_chunk_seconds": None,
+            "repetition_penalty": None,
+            "do_sample": False,
+            "supports_diarization": False,
+            "is_linux_cuda_only": False,
+        }
+
+    if "kotoba-whisper" in lower:
+        if engine == "remoteLAN":
+            backend = "remote_lan"
+        elif engine == "whisperCpp" or "ggml" in lower:
+            backend = "whisper_cpp"
+        elif engine == "fasterWhisper" or "faster" in lower:
+            backend = "faster_whisper"
+        elif "mlx" in lower:
+            backend = "mlx_whisper"
+        else:
+            backend = "transformers_whisper"
+        return {
+            "family": "kotoba-whisper-v2.2",
+            "backend": backend,
+            "blocks_initial_prompt": False,
+            "forces_vad": True,
+            "max_vad_seconds": 30,
+            "condition_on_previous_text": False,
+            "no_repeat_ngram_size": None,
+            "default_silence_padding_seconds": 0.5,
+            "requires_trust_remote_code": False,
+            "recommended_chunk_seconds": None,
+            "min_chunk_seconds": None,
+            "max_chunk_seconds": None,
+            "repetition_penalty": None,
+            "do_sample": False,
+            "supports_diarization": False,
+            "is_linux_cuda_only": False,
+        }
+
+    if "qwen3-asr" in lower:
+        return {
+            "family": "qwen3-asr-ja-anime",
+            "backend": "remote_lan" if engine == "remoteLAN" else "qwen3_asr_hf",
+            "blocks_initial_prompt": False,
+            "forces_vad": True,
+            "max_vad_seconds": 28,
+            "condition_on_previous_text": False,
+            "no_repeat_ngram_size": None,
+            "default_silence_padding_seconds": 0.0,
+            "requires_trust_remote_code": True,
+            "recommended_chunk_seconds": None,
+            "min_chunk_seconds": None,
+            "max_chunk_seconds": None,
+            "repetition_penalty": None,
+            "do_sample": False,
+            "supports_diarization": False,
+            "is_linux_cuda_only": False,
+        }
+
+    if "haas-ja" in lower or "haas_ja" in lower or "haas-asr" in lower:
+        is_mlx = "mlx" in lower
+        is_official_cuda = (not is_mlx) and ("third-intelligence" in lower or engine != "remoteLAN")
+        return {
+            "family": "haas-ja-v1.0-mlx" if is_mlx else "haas-ja-v1.0",
+            "backend": "remote_lan" if engine == "remoteLAN" else "haas_mlx",
+            "blocks_initial_prompt": True,
+            "forces_vad": False,
+            "max_vad_seconds": 30,
+            "condition_on_previous_text": False,
+            "no_repeat_ngram_size": None,
+            "default_silence_padding_seconds": 0.0,
+            "requires_trust_remote_code": False,
+            "recommended_chunk_seconds": None,
+            "min_chunk_seconds": None,
+            "max_chunk_seconds": None,
+            "repetition_penalty": None,
+            "do_sample": False,
+            "supports_diarization": False,
+            "is_linux_cuda_only": is_official_cuda and engine != "remoteLAN",
+        }
+
+    if "moss-transcribe-diarize" in lower or "moss_transcribe_diarize" in lower:
+        return {
+            "family": "moss-transcribe-diarize-ja-anime",
+            "backend": "remote_lan" if engine == "remoteLAN" else "moss_diarize_hf",
+            "blocks_initial_prompt": False,
+            "forces_vad": False,
+            "max_vad_seconds": 180,
+            "condition_on_previous_text": False,
+            "no_repeat_ngram_size": None,
+            "default_silence_padding_seconds": 0.0,
+            "requires_trust_remote_code": True,
+            "recommended_chunk_seconds": 120,
+            "min_chunk_seconds": 60,
+            "max_chunk_seconds": 180,
+            "repetition_penalty": 1.10,
+            "do_sample": False,
+            "supports_diarization": True,
+            "is_linux_cuda_only": False,
+        }
+
+    backend_map = {
+        "mlxWhisper": "mlx_whisper",
+        "whisperCpp": "whisper_cpp",
+        "fasterWhisper": "faster_whisper",
+        "cloudSTT": "gemini_transcribe",
+        "remoteLAN": "remote_lan",
+    }
+    return {
+        "family": "whisper-large-v3-turbo" if "whisper-large-v3-turbo" in lower else "generic-asr",
+        "backend": backend_map.get(engine, "mlx_whisper"),
+        "blocks_initial_prompt": False,
+        "forces_vad": False,
+        "max_vad_seconds": 30,
+        "condition_on_previous_text": False,
+        "no_repeat_ngram_size": None,
+        "default_silence_padding_seconds": 0.0,
+        "requires_trust_remote_code": False,
+        "recommended_chunk_seconds": None,
+        "min_chunk_seconds": None,
+        "max_chunk_seconds": None,
+        "repetition_penalty": None,
+        "do_sample": False,
+        "supports_diarization": False,
+        "is_linux_cuda_only": False,
+    }
+
+
+def sanitize_initial_prompt(prompt: str | None, model_id: str) -> str | None:
+    """Hard guardrail: strips any initial_prompt / Show Glossary prompt to None for models that ban prompts."""
+    if resolve_model_guardrails(model_id)["blocks_initial_prompt"]:
+        return None
+    cleaned = (prompt or "").strip()
+    return cleaned or None
+
+
+def normalize_moss_output_headers(text: str) -> str:
+    """Normalizes known MOSS double-bracket speaker artifacts (e.g. `[[S01]]` -> `[S01]`)."""
+    cleaned = _MOSS_DOUBLE_OPEN_RE.sub(r"[\1]", text or "")
+    cleaned = _MOSS_DOUBLE_CLOSE_RE.sub(r"[\1]", cleaned)
+    return cleaned
+
+
+def parse_moss_transcript(
+    raw_text: str,
+    *,
+    default_language: str = "jpn",
+    offset_ms: int = 0,
+) -> list[dict[str, Any]]:
+    """Parses MOSS `[start][S01]text[end]` output (or JSON fallback) into canonical diarized segments."""
+    stripped = (raw_text or "").strip()
+    if not stripped:
+        return []
+    if stripped.startswith("{") or stripped.startswith("[") and not re.match(r"^\[\d", stripped):
+        try:
+            parsed_json = _parse_stt_json_response(stripped)
+            return normalize_stt_segments(parsed_json, default_language=default_language, offset_ms=offset_ms)
+        except Stage15ProviderError:
+            pass
+
+    normalized_text = normalize_moss_output_headers(stripped)
+    matches = list(_MOSS_TURN_RE.finditer(normalized_text))
+    raw_items: list[dict[str, Any]] = []
+    for idx, m in enumerate(matches):
+        start_tok, speaker_tok, body, end_tok = m.group(1), m.group(2), m.group(3), m.group(4)
+        dialogue = " ".join(body.strip().split())
+        if not dialogue:
+            continue
+        start_assume_sec = ":" not in start_tok
+        start_ms = parse_timestamp_to_ms(start_tok, assume_seconds=start_assume_sec)
+        if end_tok:
+            end_assume_sec = ":" not in end_tok
+            end_ms = parse_timestamp_to_ms(end_tok, assume_seconds=end_assume_sec)
+        elif idx + 1 < len(matches):
+            next_start = matches[idx + 1].group(1)
+            end_ms = parse_timestamp_to_ms(next_start, assume_seconds=":" not in next_start)
+        else:
+            end_ms = start_ms + 2000
+        raw_items.append(
+            {
+                "startMs": start_ms,
+                "endMs": max(start_ms + 100, end_ms),
+                "text": dialogue,
+                "speakerLabel": speaker_tok,
+            }
+        )
+    return normalize_stt_segments(raw_items, default_language=default_language, offset_ms=offset_ms)
 
 
 def canonical_iso639_2(language: str) -> str:
@@ -246,6 +464,18 @@ def normalize_stt_segments(
         }
         if norm_words is not None:
             record["words"] = norm_words
+        speaker = str(item.get("speakerLabel") or item.get("speaker") or "").strip()
+        if speaker:
+            record["speakerLabel"] = speaker
+        for opt_key in (
+            "primaryDialogueText",
+            "mossDialogueText",
+            "reconciliationSource",
+            "reconciliationNote",
+        ):
+            opt_val = item.get(opt_key)
+            if isinstance(opt_val, str) and opt_val.strip():
+                record[opt_key] = opt_val.strip()
         normalized.append(record)
 
     normalized.sort(key=lambda s: (s["startMs"], s["endMs"]))
@@ -409,13 +639,168 @@ def build_gemini_transcribe_prompt(source_language: str, glossary: list[dict[str
     return "\n".join(lines)
 
 
-def _call_mlx_whisper(wav_path: str, *, model: str, source_language: str) -> list[dict[str, Any]]:
+def segment_audio_with_vad(
+    wav_path: Path,
+    out_dir: Path,
+    *,
+    max_segment_seconds: int = 28,
+    silence_padding_seconds: float = 0.0,
+    energy_threshold: float = 0.012,
+    min_silence_ms: int = 350,
+) -> list[AudioChunkSpec]:
+    """Pre-segments 16 kHz mono WAV into speech utterances strictly `<= max_segment_seconds`
+    using Silero VAD when available or deterministic PCM RMS energy VAD otherwise.
+    Optionally pads each utterance with `silence_padding_seconds` of zero PCM while tracking
+    `pad_ms` so downstream segment timestamps map back cleanly with zero drift."""
+    import numpy as np
+
+    max_sec = max(5, int(max_segment_seconds))
+    pad_sec = max(0.0, float(silence_padding_seconds))
+
+    with wave.open(str(wav_path), "rb") as wf:
+        n_channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        framerate = wf.getframerate()
+        total_frames = wf.getnframes()
+        if framerate <= 0 or total_frames <= 0:
+            return []
+        raw_pcm = wf.readframes(total_frames)
+
+    if sampwidth != 2:
+        # Non-16-bit fallback: deterministic fixed window slicing <= max_sec
+        return split_wav_chunks(wav_path, out_dir, chunk_duration_seconds=max_sec, overlap_seconds=0)
+
+    samples = np.frombuffer(raw_pcm, dtype=np.int16)
+    if n_channels > 1:
+        samples = samples.reshape(-1, n_channels).mean(axis=1).astype(np.int16)
+    float_samples = samples.astype(np.float32) / 32768.0
+    total_samples = len(samples)
+
+    spans_samples: list[tuple[int, int]] = []
+    # Optional Silero VAD fast path when installed in the worker venv
+    try:
+        from silero_vad import get_speech_timestamps, load_silero_vad  # type: ignore[import-not-found]
+        import torch  # type: ignore[import-not-found]
+
+        vad_model = load_silero_vad()
+        ts_list = get_speech_timestamps(
+            torch.from_numpy(float_samples),
+            vad_model,
+            sampling_rate=framerate,
+            max_speech_duration_s=max_sec,
+            min_silence_duration_ms=min_silence_ms,
+        )
+        for ts in ts_list:
+            s = max(0, int(ts["start"]))
+            e = min(total_samples, int(ts["end"]))
+            if e > s:
+                spans_samples.append((s, e))
+    except Exception:
+        # Pure-Python deterministic RMS energy VAD (30 ms frames)
+        frame_len = max(1, int(round(framerate * 0.03)))
+        min_silence_frames = max(1, int(round(min_silence_ms / 30.0)))
+        n_frames = (total_samples + frame_len - 1) // frame_len
+        voiced = [False] * n_frames
+        for fi in range(n_frames):
+            seg = float_samples[fi * frame_len : min(total_samples, (fi + 1) * frame_len)]
+            if seg.size > 0 and float(np.sqrt(np.mean(seg * seg))) >= energy_threshold:
+                voiced[fi] = True
+
+        # Bridge short internal pauses (< min_silence_frames)
+        in_speech = False
+        seg_start = 0
+        silent_run = 0
+        for fi, is_v in enumerate(voiced):
+            if is_v:
+                if not in_speech:
+                    in_speech = True
+                    seg_start = fi
+                silent_run = 0
+            elif in_speech:
+                silent_run += 1
+                if silent_run >= min_silence_frames:
+                    seg_end = fi - silent_run + 1
+                    spans_samples.append((seg_start * frame_len, min(total_samples, seg_end * frame_len)))
+                    in_speech = False
+                    silent_run = 0
+        if in_speech:
+            spans_samples.append((seg_start * frame_len, total_samples))
+
+    if not spans_samples:
+        spans_samples = [(0, total_samples)]
+
+    # Hard cap every utterance strictly <= max_sec (splitting at lowest-energy frame near limit)
+    max_samples = max_sec * framerate
+    capped_spans: list[tuple[int, int]] = []
+    for start_s, end_s in spans_samples:
+        cur = start_s
+        while end_s - cur > max_samples:
+            window_end = cur + max_samples
+            # Look back up to 2 s for the quietest split point
+            search_start = max(cur + framerate, window_end - 2 * framerate)
+            step = max(1, int(round(framerate * 0.05)))
+            best_pos = window_end
+            best_rms = float("inf")
+            for pos in range(search_start, window_end, step):
+                chunk = float_samples[pos : min(end_s, pos + step)]
+                if chunk.size > 0:
+                    rms = float(np.sqrt(np.mean(chunk * chunk)))
+                    if rms < best_rms:
+                        best_rms = rms
+                        best_pos = pos
+            capped_spans.append((cur, best_pos))
+            cur = best_pos
+        if end_s > cur:
+            capped_spans.append((cur, end_s))
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pad_samples = int(round(pad_sec * framerate))
+    pad_ms = int(round((pad_samples * 1000.0) / framerate))
+    zero_pad = np.zeros(pad_samples, dtype=np.int16) if pad_samples > 0 else None
+
+    specs: list[AudioChunkSpec] = []
+    for idx, (s, e) in enumerate(capped_spans):
+        slice_pcm = samples[s:e]
+        if zero_pad is not None:
+            slice_pcm = np.concatenate([zero_pad, slice_pcm, zero_pad])
+        seg_file = out_dir / f"vad_{idx + 1:04d}.wav"
+        with wave.open(str(seg_file), "wb") as out_wf:
+            out_wf.setnchannels(1)
+            out_wf.setsampwidth(2)
+            out_wf.setframerate(framerate)
+            out_wf.writeframes(slice_pcm.tobytes())
+        start_ms = int(round((s * 1000.0) / framerate))
+        end_ms = int(round((e * 1000.0) / framerate))
+        specs.append(
+            AudioChunkSpec(
+                chunk_index=idx,
+                start_offset_ms=start_ms,
+                end_offset_ms=end_ms,
+                path=str(seg_file),
+                pad_ms=pad_ms,
+            )
+        )
+    return specs
+
+
+def _call_mlx_whisper(
+    wav_path: str,
+    *,
+    model: str,
+    source_language: str,
+    initial_prompt: str | None = None,
+) -> list[dict[str, Any]]:
     try:
         import mlx_whisper  # type: ignore[import-not-found]
     except ImportError as exc:
         raise Stage15ProviderError(
             "mlx-whisper is not installed. Install the Audio STT extra in Settings > Dependencies."
         ) from exc
+
+    guardrails = resolve_model_guardrails(model, "mlxWhisper")
+    safe_prompt = sanitize_initial_prompt(initial_prompt, model)
+    if guardrails["blocks_initial_prompt"]:
+        assert safe_prompt is None, f"initial_prompt must be None for {model}"
 
     whisper_lang = whisper_iso639_1(source_language)
     kwargs: dict[str, Any] = {
@@ -424,14 +809,251 @@ def _call_mlx_whisper(wav_path: str, *, model: str, source_language: str) -> lis
         "condition_on_previous_text": False,
         "word_timestamps": True,
     }
+    if safe_prompt:
+        kwargs["initial_prompt"] = safe_prompt
     try:
         result = mlx_whisper.transcribe(wav_path, **kwargs)
     except TypeError:
         kwargs.pop("word_timestamps", None)
+        kwargs.pop("initial_prompt", None)
         result = mlx_whisper.transcribe(wav_path, **kwargs)
     if isinstance(result, dict):
         return list(result.get("segments") or [])
     return []
+
+
+def _call_transformers_whisper(
+    wav_path: str,
+    *,
+    model: str,
+    source_language: str,
+    output_dir: Path,
+    initial_prompt: str | None = None,
+    silence_padding_seconds: float | None = None,
+) -> list[dict[str, Any]]:
+    """Runs Hugging Face Transformers Whisper models on Apple Silicon MPS/CPU with hard guardrails:
+    - `kotoba-tech/kotoba-whisper-v2.2`: forced `ja`, VAD chunking, optional 0.5 s silence padding, pyannote disabled.
+    - `litagin/anime-whisper`: HARD BLOCK on `initial_prompt`, forced VAD <= 28 s, `condition_on_previous_text=False`,
+      and `no_repeat_ngram_size=5`."""
+    guardrails = resolve_model_guardrails(model, "mlxWhisper")
+    safe_prompt = sanitize_initial_prompt(initial_prompt, model)
+    if guardrails["blocks_initial_prompt"]:
+        assert safe_prompt is None, f"Hard guardrail violation: initial_prompt must be None for {model}"
+
+    try:
+        import torch  # type: ignore[import-not-found]
+        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, pipeline  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise Stage15ProviderError(
+            f"Model '{model}' requires transformers + torch + accelerate. "
+            "Run `uv sync --extra audio --extra audio-hf` inside the worker environment."
+        ) from exc
+
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    torch_dtype = torch.float16 if device == "mps" else torch.float32
+    whisper_lang = "ja" if guardrails["family"] in {"kotoba-whisper-v2.2", "anime-whisper"} else whisper_iso639_1(source_language)
+
+    vad_pad = (
+        float(silence_padding_seconds)
+        if silence_padding_seconds is not None
+        else float(guardrails["default_silence_padding_seconds"] or 0.0)
+    )
+    vad_specs = segment_audio_with_vad(
+        Path(wav_path),
+        output_dir / "vad_segments",
+        max_segment_seconds=int(guardrails["max_vad_seconds"]),
+        silence_padding_seconds=vad_pad,
+    )
+
+    processor = AutoProcessor.from_pretrained(model)
+    hf_model = AutoModelForSpeechSeq2Seq.from_pretrained(model, torch_dtype=torch_dtype)
+    hf_model.to(device)
+    asr = pipeline(
+        "automatic-speech-recognition",
+        model=hf_model,
+        tokenizer=processor.tokenizer,
+        feature_extractor=processor.feature_extractor,
+        torch_dtype=torch_dtype,
+        device=device,
+    )
+
+    generate_kwargs: dict[str, Any] = {
+        "language": whisper_lang,
+        "task": "transcribe",
+        "condition_on_previous_text": False,
+    }
+    if guardrails["no_repeat_ngram_size"] is not None:
+        generate_kwargs["no_repeat_ngram_size"] = int(guardrails["no_repeat_ngram_size"])
+    if safe_prompt is not None and not guardrails["blocks_initial_prompt"]:
+        prompt_ids = processor.get_prompt_ids(safe_prompt, return_tensors="pt")
+        generate_kwargs["prompt_ids"] = prompt_ids.to(device)
+
+    items: list[dict[str, Any]] = []
+    for seg_spec in vad_specs:
+        out = asr(seg_spec.path, generate_kwargs=generate_kwargs, return_timestamps=True)
+        chunks_out = out.get("chunks") if isinstance(out, dict) else None
+        if isinstance(chunks_out, list) and chunks_out:
+            for ch in chunks_out:
+                text = str(ch.get("text") or "").strip()
+                if not text:
+                    continue
+                ts = ch.get("timestamp") or (0.0, None)
+                rel_start_ms = max(0, int(round((float(ts[0] or 0.0)) * 1000.0)) - seg_spec.pad_ms)
+                raw_end = ts[1]
+                if raw_end is None:
+                    rel_end_ms = max(rel_start_ms + 200, seg_spec.end_offset_ms - seg_spec.start_offset_ms)
+                else:
+                    rel_end_ms = max(rel_start_ms + 100, int(round(float(raw_end) * 1000.0)) - seg_spec.pad_ms)
+                items.append(
+                    {
+                        "startMs": seg_spec.start_offset_ms + rel_start_ms,
+                        "endMs": min(seg_spec.end_offset_ms, seg_spec.start_offset_ms + rel_end_ms),
+                        "text": text,
+                    }
+                )
+        elif isinstance(out, dict) and str(out.get("text") or "").strip():
+            items.append(
+                {
+                    "startMs": seg_spec.start_offset_ms,
+                    "endMs": seg_spec.end_offset_ms,
+                    "text": str(out["text"]).strip(),
+                }
+            )
+    return items
+
+
+def _call_qwen3_asr_hf(
+    wav_path: str,
+    *,
+    model: str,
+    source_language: str,
+    output_dir: Path,
+) -> list[dict[str, Any]]:
+    """Loads `jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf` natively via transformers + accelerate on MPS/CPU
+    with forced VAD pre-segmentation <= 28 s."""
+    guardrails = resolve_model_guardrails(model, "mlxWhisper")
+    try:
+        import torch  # type: ignore[import-not-found]
+        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, pipeline  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise Stage15ProviderError(
+            f"Qwen3-ASR model '{model}' requires transformers + accelerate + torch. "
+            "Run `uv sync --extra audio --extra audio-hf` inside the worker environment."
+        ) from exc
+
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    torch_dtype = torch.float16 if device == "mps" else torch.float32
+    vad_specs = segment_audio_with_vad(
+        Path(wav_path),
+        output_dir / "vad_segments_qwen3",
+        max_segment_seconds=int(guardrails["max_vad_seconds"]),
+        silence_padding_seconds=0.0,
+    )
+
+    processor = AutoProcessor.from_pretrained(model, trust_remote_code=True)
+    hf_model = AutoModelForSpeechSeq2Seq.from_pretrained(
+        model,
+        torch_dtype=torch_dtype,
+        trust_remote_code=True,
+    )
+    hf_model.to(device)
+    asr = pipeline(
+        "automatic-speech-recognition",
+        model=hf_model,
+        tokenizer=getattr(processor, "tokenizer", None),
+        feature_extractor=getattr(processor, "feature_extractor", None),
+        torch_dtype=torch_dtype,
+        device=device,
+    )
+
+    items: list[dict[str, Any]] = []
+    for seg_spec in vad_specs:
+        out = asr(seg_spec.path)
+        text = str(out.get("text") if isinstance(out, dict) else out or "").strip()
+        if text:
+            items.append(
+                {
+                    "startMs": seg_spec.start_offset_ms,
+                    "endMs": seg_spec.end_offset_ms,
+                    "text": text,
+                }
+            )
+    return items
+
+
+def _call_haas_mlx(wav_path: str, *, model: str, source_language: str) -> list[dict[str, Any]]:
+    """Runs Apple Silicon `haas-mlx` (`mrjnzzz/Haas-ja-v1.0-mlx`).
+    Explicitly refuses Linux/CUDA-only `third-intelligence/Haas-ja-v1.0` locally on macOS and
+    NEVER imports CUDA-only `flash_linear_attention` / `Haas-ASR`."""
+    guardrails = resolve_model_guardrails(model, "mlxWhisper")
+    if guardrails["is_linux_cuda_only"]:
+        raise Stage15ProviderError(
+            f"{model} requires Linux/CUDA (flash-linear-attention) and cannot run locally on macOS. "
+            f"Use {HAAS_MLX_REPO} via haas-mlx locally, or configure a Linux/CUDA Remote LAN Server."
+        )
+    try:
+        import haas_mlx  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise Stage15ProviderError(
+            "haas-mlx is not installed. Run `uv sync --extra audio-haas` inside the worker environment "
+            f"to run {model} on Apple Silicon."
+        ) from exc
+
+    transcribe_fn = getattr(haas_mlx, "transcribe", None)
+    if transcribe_fn is None:
+        raise Stage15ProviderError("Installed haas_mlx module does not expose a transcribe() entrypoint.")
+    result = transcribe_fn(wav_path, model=model)
+    if isinstance(result, dict):
+        if isinstance(result.get("segments"), list):
+            return list(result["segments"])
+        text = str(result.get("text") or "").strip()
+        return [{"start": 0.0, "end": float(result.get("duration") or 0.0), "text": text}] if text else []
+    if isinstance(result, list):
+        return [item for item in result if isinstance(item, dict)]
+    text = str(result or "").strip()
+    return [{"start": 0.0, "end": 0.0, "text": text}] if text else []
+
+
+def _call_moss_diarize_hf(
+    wav_path: str,
+    *,
+    model: str,
+    source_language: str,
+) -> list[dict[str, Any]]:
+    """Runs `jaykwok/MOSS-Transcribe-Diarize-JA-Anime` locally with mandatory model-card guardrails:
+    `trust_remote_code=True`, greedy decoding (`do_sample=False`), `repetition_penalty=1.10`, and
+    double-bracket speaker header normalization (`[[S01]]` -> `[S01]`)."""
+    try:
+        import torch  # type: ignore[import-not-found]
+        from transformers import AutoModelForCausalLM, AutoProcessor  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise Stage15ProviderError(
+            f"MOSS Diarize model '{model}' requires transformers + accelerate + torch. "
+            "Run `uv sync --extra audio --extra audio-hf` inside the worker environment."
+        ) from exc
+
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    torch_dtype = torch.float16 if device == "mps" else torch.float32
+    processor = AutoProcessor.from_pretrained(model, trust_remote_code=True)
+    hf_model = AutoModelForCausalLM.from_pretrained(
+        model,
+        torch_dtype=torch_dtype,
+        trust_remote_code=True,
+    )
+    hf_model.to(device)
+    hf_model.eval()
+
+    inputs = processor(audio=wav_path, return_tensors="pt")
+    inputs = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
+    with torch.no_grad():
+        generated = hf_model.generate(
+            **inputs,
+            do_sample=False,
+            repetition_penalty=1.10,
+            max_new_tokens=2048,
+        )
+    decoded = processor.batch_decode(generated, skip_special_tokens=True)[0]
+    return parse_moss_transcript(decoded, default_language=canonical_iso639_2(source_language), offset_ms=0)
 
 
 def _call_faster_whisper(wav_path: str, *, model: str, source_language: str) -> list[dict[str, Any]]:
@@ -549,6 +1171,7 @@ def _call_openai_compatible_stt(
         headers["Authorization"] = f"Bearer {api_key}"
 
     prompt_terms = ", ".join(str(g.get("term") or "").strip() for g in glossary if str(g.get("term") or "").strip())
+    safe_prompt = sanitize_initial_prompt(prompt_terms[:800] if prompt_terms else None, model)
     data: list[tuple[str, str]] = [
         ("model", model),
         ("language", whisper_iso639_1(source_language)),
@@ -556,8 +1179,8 @@ def _call_openai_compatible_stt(
         ("timestamp_granularities[]", "segment"),
         ("timestamp_granularities[]", "word"),
     ]
-    if prompt_terms:
-        data.append(("prompt", prompt_terms[:800]))
+    if safe_prompt:
+        data.append(("prompt", safe_prompt))
 
     with open(audio_path, "rb") as audio_file:
         files = {"file": (Path(audio_path).name, audio_file, "audio/wav")}
@@ -600,6 +1223,8 @@ def run_stage15_stt(
     glossary = list(payload.get("glossary") or [])
     chunk_seconds = int(payload.get("chunkDurationSeconds") or 300)
     overlap_seconds = int(payload.get("chunkOverlapSeconds") or 5)
+    silence_padding_raw = payload.get("silencePaddingSeconds")
+    silence_padding_seconds: float | None = float(silence_padding_raw) if silence_padding_raw is not None else None
     checkpoint_fp = str(payload.get("checkpointFingerprint") or "")
     max_wait_s = float(payload.get("maxRateLimitWaitSeconds") or 900.0)
     daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()
@@ -623,13 +1248,26 @@ def run_stage15_stt(
             "memoryReleased": False,
         }
 
+    primary_guardrails = resolve_model_guardrails(model, engine)
+    if primary_guardrails["is_linux_cuda_only"]:
+        raise Stage15ProviderError(
+            f"{model} requires Linux/CUDA (flash-linear-attention) and cannot run locally on macOS. "
+            f"Switch to {HAAS_MLX_REPO} locally or select Engine: LAN / Remote Server."
+        )
+
+    if primary_guardrails["backend"] == "moss_diarize_hf":
+        min_c = int(primary_guardrails["min_chunk_seconds"] or 60)
+        max_c = int(primary_guardrails["max_chunk_seconds"] or 180)
+        default_c = int(primary_guardrails["recommended_chunk_seconds"] or 120)
+        chunk_seconds = max(min_c, min(max_c, chunk_seconds if min_c <= chunk_seconds <= max_c else default_c))
+
     wav_file = Path(audio_wav_path) if audio_wav_path else None
-    is_chunked_cloud = engine == "cloudSTT"
+    is_chunked_mode = engine == "cloudSTT" or primary_guardrails["backend"] == "moss_diarize_hf"
 
     # Build chunk schedule (real WAV slicing when file exists, or virtual chunk list for offline mock tests).
     chunks: list[AudioChunkSpec]
     if wav_file is not None and wav_file.is_file():
-        if is_chunked_cloud:
+        if is_chunked_mode:
             chunks = split_wav_chunks(
                 wav_file,
                 output_dir / "chunks",
@@ -641,7 +1279,7 @@ def run_stage15_stt(
                 dur_ms = int(round((wf.getnframes() * 1000.0) / max(1, wf.getframerate())))
             chunks = [AudioChunkSpec(chunk_index=0, start_offset_ms=0, end_offset_ms=dur_ms, path=str(wav_file))]
     elif mock_responses is not None or provider_call is not None:
-        count = max(1, len(mock_responses)) if isinstance(mock_responses, list) and is_chunked_cloud else 1
+        count = max(1, len(mock_responses)) if isinstance(mock_responses, list) and is_chunked_mode else 1
         step_ms = max(1000, (chunk_seconds - overlap_seconds) * 1000)
         chunks = [
             AudioChunkSpec(
@@ -687,6 +1325,8 @@ def run_stage15_stt(
                 raw = next(mock_iter)
             except StopIteration as exc:
                 raise Stage15ProviderError("Exhausted mockChunkResponses.") from exc
+            if resolve_model_guardrails(cur_model, cur_engine)["supports_diarization"]:
+                return parse_moss_transcript(raw, default_language=canon_lang, offset_ms=spec.start_offset_ms)
             parsed = _parse_stt_json_response(raw)
             return normalize_stt_segments(parsed, default_language=canon_lang, offset_ms=spec.start_offset_ms)
 
@@ -703,7 +1343,51 @@ def run_stage15_stt(
             return normalize_stt_segments(parsed, default_language=canon_lang, offset_ms=spec.start_offset_ms)
 
         if cur_engine == "mlxWhisper":
-            raw_items = _call_mlx_whisper(spec.path, model=cur_model, source_language=source_language)
+            cur_guardrails = resolve_model_guardrails(cur_model, cur_engine)
+            if cur_guardrails["is_linux_cuda_only"]:
+                raise Stage15ProviderError(
+                    f"{cur_model} requires Linux/CUDA and cannot run locally on macOS. Use {HAAS_MLX_REPO} locally."
+                )
+            glossary_prompt_terms = ", ".join(
+                str(g.get("term") or "").strip() for g in glossary if str(g.get("term") or "").strip()
+            )
+            safe_prompt = sanitize_initial_prompt(glossary_prompt_terms[:800] if glossary_prompt_terms else None, cur_model)
+            backend = cur_guardrails["backend"]
+            if backend == "transformers_whisper":
+                raw_items = _call_transformers_whisper(
+                    spec.path,
+                    model=cur_model,
+                    source_language=source_language,
+                    output_dir=output_dir,
+                    initial_prompt=safe_prompt,
+                    silence_padding_seconds=silence_padding_seconds,
+                )
+            elif backend == "qwen3_asr_hf":
+                raw_items = _call_qwen3_asr_hf(
+                    spec.path,
+                    model=cur_model,
+                    source_language=source_language,
+                    output_dir=output_dir,
+                )
+            elif backend == "haas_mlx":
+                raw_items = _call_haas_mlx(
+                    spec.path,
+                    model=cur_model,
+                    source_language=source_language,
+                )
+            elif backend == "moss_diarize_hf":
+                raw_items = _call_moss_diarize_hf(
+                    spec.path,
+                    model=cur_model,
+                    source_language=source_language,
+                )
+            else:
+                raw_items = _call_mlx_whisper(
+                    spec.path,
+                    model=cur_model,
+                    source_language=source_language,
+                    initial_prompt=safe_prompt,
+                )
             return normalize_stt_segments(raw_items, default_language=canon_lang, offset_ms=spec.start_offset_ms)
 
         if cur_engine == "fasterWhisper":

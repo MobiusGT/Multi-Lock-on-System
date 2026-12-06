@@ -28,9 +28,9 @@ struct Stage15STTTests {
         #expect(args.contains("pcm_s16le"))
         #expect(args.last == "/tmp/jobs/123/stage15/audio.wav")
 
-        // Japanese defaults to kotoba-whisper-v2.0-mlx; non-Japanese falls back to whisper-large-v3-turbo
-        #expect(AudioTrackExtractor.recommendedMLXWhisperModel(for: "jpn") == "kaiinui/kotoba-whisper-v2.0-mlx")
-        #expect(AudioTrackExtractor.recommendedMLXWhisperModel(for: "ja") == "kaiinui/kotoba-whisper-v2.0-mlx")
+        // Japanese defaults to kotoba-tech/kotoba-whisper-v2.2; non-Japanese falls back to whisper-large-v3-turbo
+        #expect(AudioTrackExtractor.recommendedMLXWhisperModel(for: "jpn") == "kotoba-tech/kotoba-whisper-v2.2")
+        #expect(AudioTrackExtractor.recommendedMLXWhisperModel(for: "ja") == "kotoba-tech/kotoba-whisper-v2.2")
         #expect(AudioTrackExtractor.recommendedMLXWhisperModel(for: "eng") == "mlx-community/whisper-large-v3-turbo")
         #expect(AudioTrackExtractor.recommendedMLXWhisperModel(for: "kor") == "mlx-community/whisper-large-v3-turbo")
         #expect(AudioTrackExtractor.whisperLanguageCode(for: "jpn") == "ja")
@@ -132,7 +132,7 @@ struct Stage15STTTests {
         let exec = try await WorkerProcessClient.execute(request: .stage15STT(payload), launch: launch)
         let s15 = try #require(exec.terminalEvent.stage15Result)
         #expect(s15.provider == "mlxWhisper")
-        #expect(s15.model == "kaiinui/kotoba-whisper-v2.0-mlx")
+        #expect(s15.model == "kotoba-tech/kotoba-whisper-v2.2")
         #expect(s15.language == "jpn")
         #expect(s15.memoryReleased)
         #expect(s15.segments.count == 1)

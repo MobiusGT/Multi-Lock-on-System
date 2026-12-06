@@ -87,7 +87,7 @@ struct WorkerProtocolTests {
                 audioWavPath: "/tmp/audio.wav",
                 sourceLanguage: "jpn",
                 engine: Stage15STTEngine.mlxWhisper.rawValue,
-                model: "kaiinui/kotoba-whisper-v2.0-mlx",
+                model: "kotoba-tech/kotoba-whisper-v2.2",
                 outputDir: tmpOut.path,
                 mockChunkResponses: [
                     #"{"segments":[{"start_ms":500,"end_ms":2100,"text":"全リレー稼働"}]}"#,

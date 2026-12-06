@@ -590,6 +590,18 @@ Status: done
 
 ---
 
+## Milestone 9 — Japanese ASR Catalog Upgrade & MOSS 2nd-Pass Diarization (`S-037`–`S-038`)
+
+### S-037 Japanese ASR model catalog upgrade & hard per-model guardrails
+As the user, I can pick from an upgraded Apple Silicon Japanese ASR catalog (`kotoba-tech/kotoba-whisper-v2.2`, `mlx-community/whisper-large-v3-turbo`, `litagin/anime-whisper`, `jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf`, `mrjnzzz/Haas-ja-v1.0-mlx`, and `jaykwok/MOSS-Transcribe-Diarize-JA-Anime`) with explicit RAM + Storage specs, inline model caveats/`InfoPopoverButton` guidance, and hard per-model inference guardrails in both Swift and Python (`anime-whisper` hard-blocking `initial_prompt` + VAD `≤ 28 s`, Kotoba v2.2 forced `ja` + optional `0.5 s` silence padding + pyannote off, Qwen3-ASR native Transformers + VAD `≤ 28 s`, Haas-ja using `haas-mlx` locally while blocking Linux/CUDA-only `third-intelligence/Haas-ja-v1.0` unless routed to LAN, and MOSS enforcing `trust_remote_code=True`, 60–180 s chunks, `do_sample=False`, `repetition_penalty=1.10`, and `[[S01]]` header normalization).
+Screens: settings-engines, settings-dependencies
+Depends: S-036
+Acceptance:
+- [unit] `ASRModelCapabilitiesTests`, updated `ModelCacheScannerTests`/`PreM5UpgradesTests`/`Stage15STTTests`, and `worker/tests/test_asr_guardrails.py` verify catalog sizing, zero Parakeet entries, hard `initial_prompt` blocking on `anime-whisper`, CUDA-only blocking on local `third-intelligence/Haas-ja-v1.0`, MOSS header normalization, and VAD `≤ 28 s` capping.
+Status: in-review (pending M10 verification)
+
+---
+
 ## Seed Data
 
 Deterministic sample data in `SeedData.swift` (loaded in `APP_SNAPSHOT=1` and `APP_SELFTEST=1` modes) creates only attributes reachable through stories above:

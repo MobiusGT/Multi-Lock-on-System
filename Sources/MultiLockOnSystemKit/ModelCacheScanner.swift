@@ -211,29 +211,75 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
     }
 
     /// Newest current local model families only:
-    /// Audio STT (`mlx-whisper` — Japanese-first defaults) + Vision OCR & JP->EN (PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4).
+    /// Audio STT (Japanese-first anime/general ASR catalog) + Vision OCR & JP->EN (PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4).
     public static let catalog: [LocalModelSpec] = [
-        // Audio STT (mlx-whisper) — Japanese-First Recommendations
+        // Audio STT — Japanese-First Recommendations & Specialized Anime/Galgame ASR
         LocalModelSpec(
-            id: "kotoba-whisper-v2",
-            repoID: "kaiinui/kotoba-whisper-v2.0-mlx",
-            displayName: "Kotoba Whisper v2.0 (MLX)",
+            id: "kotoba-whisper-v22",
+            repoID: ASRModelCapabilities.kotobaV22RepoID,
+            displayName: "Kotoba Whisper v2.2",
             kind: .audioSTT,
-            approximateDownloadSize: "~1.5 GB Storage",
-            peakRAMGB: 1.5,
-            estimatedStorageGB: 1.5,
-            note: "Recommended Default for Japanese Audio",
+            approximateDownloadSize: "~3.0 GB Storage",
+            peakRAMGB: 2.0,
+            estimatedStorageGB: 3.0,
+            offloadRAMNote: "FP16",
+            note: "Recommended Japanese Default (allow custom GGML/MLX override)",
             requiredExtra: .audio
         ),
         LocalModelSpec(
             id: "whisper-large-v3-turbo",
-            repoID: "mlx-community/whisper-large-v3-turbo",
+            repoID: ASRModelCapabilities.whisperLargeV3TurboRepoID,
             displayName: "Whisper Large v3 Turbo (MLX)",
             kind: .audioSTT,
             approximateDownloadSize: "~1.6 GB Storage",
             peakRAMGB: 1.6,
             estimatedStorageGB: 1.6,
             note: "Multilingual Fallback",
+            requiredExtra: .audio
+        ),
+        LocalModelSpec(
+            id: "anime-whisper",
+            repoID: ASRModelCapabilities.animeWhisperRepoID,
+            displayName: "Anime Whisper (litagin)",
+            kind: .audioSTT,
+            approximateDownloadSize: "~3.0 GB Storage",
+            peakRAMGB: 2.2,
+            estimatedStorageGB: 3.0,
+            offloadRAMNote: "FP16",
+            note: "Anime/Galgame Whisper fine-tune (initial_prompt hard-blocked, VAD ≤ 28 s forced)",
+            requiredExtra: .audio
+        ),
+        LocalModelSpec(
+            id: "qwen3-asr-ja-anime",
+            repoID: ASRModelCapabilities.qwen3ASRAnimeRepoID,
+            displayName: "Qwen3-ASR 1.7B JA Anime",
+            kind: .audioSTT,
+            approximateDownloadSize: "~4.1 GB Storage",
+            peakRAMGB: 4.5,
+            estimatedStorageGB: 4.1,
+            note: "Native Transformers Audio-LLM Japanese Anime/Galgame ASR (VAD ≤ 28 s forced)",
+            requiredExtra: .audio
+        ),
+        LocalModelSpec(
+            id: "haas-ja-v10-mlx",
+            repoID: ASRModelCapabilities.haasMLXRepoID,
+            displayName: "Haas-ja v1.0 (MLX / Third Intelligence)",
+            kind: .audioSTT,
+            approximateDownloadSize: "~1.2 GB Storage",
+            peakRAMGB: 1.8,
+            estimatedStorageGB: 1.2,
+            note: "Apple Silicon haas-mlx port (~76× RT; use third-intelligence/Haas-ja-v1.0 on Linux/CUDA LAN)",
+            requiredExtra: .audio
+        ),
+        LocalModelSpec(
+            id: "moss-diarize-ja-anime",
+            repoID: ASRModelCapabilities.mossDiarizeRepoID,
+            displayName: "MOSS Transcribe-Diarize JA Anime (0.9B)",
+            kind: .audioSTT,
+            approximateDownloadSize: "~1.8 GB Storage",
+            peakRAMGB: 2.5,
+            estimatedStorageGB: 1.8,
+            note: "0.9B Japanese Anime joint transcription + speaker diarization (primary or 2nd pass; GGUF/LAN compatible)",
             requiredExtra: .audio
         ),
 

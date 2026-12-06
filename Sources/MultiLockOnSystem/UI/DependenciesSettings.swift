@@ -457,7 +457,7 @@ struct DependenciesSettings: View {
                 }
             }
         } footer: {
-            Text("Newest model families only (PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4, mlx-whisper). Linked folders are verified in place without copying.")
+            Text("Newest model families only (Kotoba Whisper v2.2, Anime Whisper, Qwen3-ASR, Haas-ja MLX, MOSS Diarize, PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4). Linked folders are verified in place without copying.")
         }
         .sheet(isPresented: $showAddCustomModelSheet) {
             AddCustomModelSheet { spec in
@@ -930,6 +930,15 @@ private struct LocalModelCacheRow: View {
                             symbol: fitRating.symbol,
                             tone: fitTone
                         )
+                        if status.spec.kind == .audioSTT {
+                            let caps = ASRModelCapabilities.resolve(forModelID: status.spec.repoID)
+                            if !caps.uiWarningSummary.isEmpty {
+                                InfoPopoverButton(
+                                    title: caps.uiWarningTitle,
+                                    message: caps.uiGuardrailDetails
+                                )
+                            }
+                        }
                     }
 
                     HStack(spacing: Space.sm) {

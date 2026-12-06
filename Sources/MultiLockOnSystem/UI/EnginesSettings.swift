@@ -327,13 +327,47 @@ private struct Stage15Card: View {
                     )
                 )
 
+                let caps = ASRModelCapabilities.resolve(
+                    forModelID: engines.configuration.stage15Model,
+                    engine: activeEngine
+                )
+                if !caps.uiWarningSummary.isEmpty {
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        HStack(alignment: .top, spacing: Space.xs) {
+                            Image(systemName: caps.isWarningTone ? "exclamationmark.triangle.fill" : "info.circle")
+                                .font(.caption)
+                                .foregroundStyle(caps.isWarningTone ? Surface.warning : .secondary)
+                                .padding(.top, 1)
+                            Text(caps.uiWarningSummary)
+                                .font(.caption)
+                                .foregroundStyle(caps.isWarningTone ? Surface.warning : .secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: Space.xs)
+                            InfoPopoverButton(
+                                title: caps.uiWarningTitle,
+                                message: caps.uiGuardrailDetails
+                            )
+                        }
+
+                        if caps.isLinuxCUDAOnly, let alt = caps.appleSiliconAlternativeRepoID {
+                            Button("Switch to \(alt)") {
+                                engines.update(actionName: "Switch to Apple Silicon Haas MLX", undoManager: undoManager) {
+                                    $0.stage15Model = alt
+                                }
+                            }
+                            .controlSize(.small)
+                            .help("Use the native Apple Silicon haas-mlx port instead of the Linux/CUDA-only checkpoint")
+                        }
+                    }
+                }
+
                 if activeEngine.requiresAPIKey {
                     KeychainKeyRow(account: .cloudSTT)
                 }
 
                 FullRowDisclosure(
                     "Advanced Parameters",
-                    help: "Click anywhere on this row to show or hide Stage 1.5 speech gap detection parameters",
+                    help: "Click anywhere on this row to show or hide Stage 1.5 speech gap detection and model guardrail parameters",
                     isExpanded: $showAdvanced
                 ) {
                     Stepper(
@@ -355,6 +389,27 @@ private struct Stage15Card: View {
                         }
                     }
                     .help("Minimum spoken segment duration without an overlapping OCR cue before triggering a Missing-Line Probe")
+
+                    if caps.modelFamilyID == "kotoba-whisper-v2.2" {
+                        HStack(spacing: Space.xs) {
+                            Toggle(
+                                "0.5 s silence padding (Kotoba v2.2)",
+                                isOn: Binding(
+                                    get: { engines.configuration.stage15KotobaSilencePadding },
+                                    set: { value in
+                                        engines.update(actionName: "Toggle Kotoba Silence Padding", undoManager: undoManager) {
+                                            $0.stage15KotobaSilencePadding = value
+                                        }
+                                    }
+                                )
+                            )
+                            .help("Pad each VAD speech segment with 0.5 s of leading and trailing silence per the Kotoba Whisper v2.2 model card")
+                            InfoPopoverButton(
+                                title: "Kotoba v2.2 Silence Padding",
+                                message: "Per the Kotoba Whisper v2.2 model card, padding VAD utterances with 0.5 s of silence at start and end prevents clipped first/last syllables on fast Japanese anime lines."
+                            )
+                        }
+                    }
                 }
             }
         } header: {
