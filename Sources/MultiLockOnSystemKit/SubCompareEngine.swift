@@ -1095,14 +1095,17 @@ public enum SubCompareAligner: Sendable {
                 if j >= 2 {
                     let prev12 = dp[idx(i - 1, j - 2)]
                     if prev12 > negInf * 0.5 {
+                        let aCue = prepA[i - 1]
                         let b1 = prepB[j - 2]
                         let b2 = prepB[j - 1]
-                        if b2.startMs - b1.endMs <= 2500 {
+                        if b2.startMs - b1.endMs <= 2500
+                            && canGroupSplit(single: aCue, part1: b1, part2: b2, mode: mode)
+                        {
                             let mergedB = mergePrepared(b1, b2)
-                            let sim12 = pairScore(a: prepA[i - 1], b: mergedB, mode: mode)
-                            // Reward covering 2 cues together so a true split beats 1:1 + gap!
+                            let sim12 = pairScore(a: aCue, b: mergedB, mode: mode)
+                            // Reward covering 2 cues together so a true split beats 1:1 + gap
                             let cand = prev12 + (sim12 * 1.45) + splitBonusPenalty
-                            if sim12 > 0.20 && cand > bestScore {
+                            if sim12 > 0.25 && cand > bestScore {
                                 bestScore = cand
                                 bestMove = .split1to2
                             }
@@ -1116,11 +1119,14 @@ public enum SubCompareAligner: Sendable {
                     if prev21 > negInf * 0.5 {
                         let a1 = prepA[i - 2]
                         let a2 = prepA[i - 1]
-                        if a2.startMs - a1.endMs <= 2500 {
+                        let bCue = prepB[j - 1]
+                        if a2.startMs - a1.endMs <= 2500
+                            && canGroupSplit(single: bCue, part1: a1, part2: a2, mode: mode)
+                        {
                             let mergedA = mergePrepared(a1, a2)
-                            let sim21 = pairScore(a: mergedA, b: prepB[j - 1], mode: mode)
+                            let sim21 = pairScore(a: mergedA, b: bCue, mode: mode)
                             let cand = prev21 + (sim21 * 1.45) + splitBonusPenalty
-                            if sim21 > 0.20 && cand > bestScore {
+                            if sim21 > 0.25 && cand > bestScore {
                                 bestScore = cand
                                 bestMove = .merge2to1
                             }
@@ -1182,6 +1188,38 @@ public enum SubCompareAligner: Sendable {
             norm: norm,
             tokens: first.tokens.union(second.tokens)
         )
+    }
+
+    /// Ensures a 1-to-2 split or 2-to-1 merge only triggers when BOTH halves genuinely belong to `single`
+    /// (preventing a trailing missing cue in a secondary track from being falsely swallowed into the prior cue).
+    private static func canGroupSplit(
+        single: PreparedCue,
+        part1: PreparedCue,
+        part2: PreparedCue,
+        mode: SubCompareAlignmentMode
+    ) -> Bool {
+        let merged = mergePrepared(part1, part2)
+        let textMerged = dialogueSimilarity(aNorm: single.norm, aTokens: single.tokens, bNorm: merged.norm, bTokens: merged.tokens)
+        let text1 = dialogueSimilarity(aNorm: single.norm, aTokens: single.tokens, bNorm: part1.norm, bTokens: part1.tokens)
+        let text2 = dialogueSimilarity(aNorm: single.norm, aTokens: single.tokens, bNorm: part2.norm, bTokens: part2.tokens)
+
+        if mode == .dialogueOnly {
+            return textMerged > max(text1, text2) + 0.08 && text1 >= 0.12 && text2 >= 0.12
+        }
+
+        // In strictTime / autoHybrid, BOTH halves must overlap (or sit within 350 ms of) `single`
+        let overlap1 = min(single.endMs, part1.endMs) - max(single.startMs, part1.startMs)
+        let overlap2 = min(single.endMs, part2.endMs) - max(single.startMs, part2.startMs)
+        let bothNearInTime = overlap1 > -350 && overlap2 > -350
+        guard bothNearInTime else { return false }
+
+        if mode == .strictTime {
+            return overlap1 > 0 && overlap2 > 0
+        }
+
+        let bothOverlap = overlap1 > 0 && overlap2 > 0
+        let dialogueImproved = textMerged > max(text1, text2) + 0.04
+        return bothOverlap || dialogueImproved
     }
 
     /// Pairwise alignment reward in `[-1.0, +1.0]` combining timestamp overlap and dialogue similarity.

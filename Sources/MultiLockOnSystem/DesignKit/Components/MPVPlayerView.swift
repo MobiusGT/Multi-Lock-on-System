@@ -30,6 +30,7 @@ struct MPVPlayerView: View {
                 if controller.probe.isAvailable {
                     if controller.loadedVideoURL != nil {
                         MPVOpenGLCanvasRepresentable(controller: controller)
+                            .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     } else {
                         noVideoOverlay
                     }
@@ -37,8 +38,8 @@ struct MPVPlayerView: View {
                     missingLibrarySetupOverlay
                 }
             }
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            .frame(maxWidth: .infinity, maxHeight: 320)
+            .frame(maxWidth: .infinity)
+            .frame(height: 216)
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)

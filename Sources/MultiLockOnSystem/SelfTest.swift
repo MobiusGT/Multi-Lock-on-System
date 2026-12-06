@@ -1319,7 +1319,10 @@ enum SelfTest {
             // 21. Milestone 7 (v1.0.0): Bitmap Subs (⌘2), Blu-ray PGS (.sup), ASS Styling/Timing, Sleep Guard, Cache Manager, Softsubs, Find & Replace (⌥⌘F), Glossary Apply-All & Batch Recovery
             await runMilestone7Checks(model: model)
 
-            // 22. Settings tab switch
+            // 22. Milestone 8 (v1.1.0): Sub Compare (⌘6), Dynamic Embedded libmpv (IINA / Homebrew), 4-Track Aligner, Timing Scorer, JP CC Direct Stage 2.5, English+Romaji AI Polish, Sessions & Consensus Auto-Fill
+            await runMilestone8Checks(model: model)
+
+            // 23. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)
@@ -1769,10 +1772,12 @@ enum SelfTest {
     }
 
     private static func runMilestone7Checks(model: AppModel) async {
-        // 1. Five sidebar workspaces with Bitmap Subs as ⌘2 & Edit > Find and Replace… (⌥⌘F)
+        // 1. Six sidebar workspaces with Bitmap Subs as ⌘2, Sub Compare as ⌘6 & Edit > Find and Replace… (⌥⌘F)
         check(
-            "M7 SidebarItem exposes all 5 workspaces with Bitmap Subs at index 1 (⌘2)",
-            SidebarItem.allCases == [.captureQueue, .bitmapSubs, .flaggedReview, .sttCompare, .presetsGlossary]
+            "M7 SidebarItem exposes Bitmap Subs at index 1 (⌘2)",
+            SidebarItem.allCases.count == 6
+                && SidebarItem.allCases[0] == .captureQueue
+                && SidebarItem.allCases[1] == .bitmapSubs
         )
         let viewMenu = NSApp.mainMenu?.items.first(where: { $0.title == "View" })?.submenu
         let hasBitmapMenuItem = viewMenu?.items.contains(where: { $0.title == "Bitmap Subs" }) == true
@@ -2130,6 +2135,258 @@ enum SelfTest {
         )
         model.deleteJob(uid: recJob1.uid)
         model.deleteJob(uid: recJob2.uid)
+    }
+
+    private static func runMilestone8Checks(model: AppModel) async {
+        // 1. Sidebar 6th tab (Sub Compare ⌘6) & View menu command
+        check("M8 SidebarItem exposes 6 top-level pages including Sub Compare", SidebarItem.allCases.count == 6 && SidebarItem.allCases.last == .subCompare)
+        let viewMenu = NSApp.mainMenu?.items.first(where: { $0.title == "View" })?.submenu
+        let hasSubCompareMenuItem = viewMenu?.items.contains(where: { $0.title == "Sub Compare" && $0.keyEquivalent == "6" }) == true
+        check("M8 View menu exposes Sub Compare (⌘6)", hasSubCompareMenuItem)
+
+        // 2. S-031 Dynamic libmpv loader (live dlopen of IINA / Homebrew if present + graceful missing fallback)
+        let (liveLib, liveProbe) = MPVDynamicLibrary.loadBestAvailable(preference: .auto)
+        if let liveLib {
+            let ctx = liveLib.create()
+            let initCode = ctx.map { liveLib.initialize($0) } ?? -1
+            if let ctx { liveLib.terminateDestroy(ctx) }
+            check(
+                "M8 Dynamic libmpv loads \(liveProbe.displayTitle) and creates/destroys mpv handle cleanly",
+                liveProbe.isAvailable && ctx != nil && initCode >= 0 && !(liveProbe.runtimeVersion ?? "").isEmpty,
+                "source=\(liveProbe.sourceKind.rawValue), ver=\(liveProbe.runtimeVersion ?? "nil"), init=\(initCode)"
+            )
+        } else {
+            check("M8 Dynamic libmpv reports clean missing state when neither IINA nor Homebrew mpv is installed", liveProbe.sourceKind == .missing)
+        }
+        let (missingLib, missingProbe) = MPVDynamicLibrary.loadBestAvailable(preference: .custom, customPath: "/tmp/nonexistent-libmpv-\(UUID().uuidString).dylib")
+        check("M8 Missing custom libmpv path fails gracefully without crashing", missingLib == nil && !missingProbe.isAvailable)
+
+        // 3. S-032 + S-033: 3-track file parsing, hybrid alignment, timing quality scoring, Auto-Timing & per-line override with ⌘Z undo
+        let m8Tmp = FileManager.default.temporaryDirectory
+            .appending(path: "mlos-m8-selftest-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: m8Tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: m8Tmp) }
+
+        let bdASS = m8Tmp.appending(path: "Ep01_Bluray.ass")
+        let fanSRT = m8Tmp.appending(path: "Ep01_FansubA.srt")
+        let webVTT = m8Tmp.appending(path: "Ep01_Streaming.vtt")
+        let jpCCSRT = m8Tmp.appending(path: "Ep01_JP_CC.srt")
+
+        let assBody = """
+        [Script Info]
+        ScriptType: v4.00+
+        [V4+ Styles]
+        Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+        Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,40,40,30,1
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Lockon Stratos, sniping the targets!
+        Dialogue: 0,0:00:04.00,0:00:06.20,Default,,0,0,0,,Ptolemaios is entering the combat zone.
+        Dialogue: 0,0:00:07.50,0:00:09.80,Default,,0,0,0,,All GN Drives are at full output.
+        """
+        let srtBody = """
+        1
+        00:00:01,050 --> 00:00:03,050
+        Lockon Stratos sniping the targets!
+
+        2
+        00:00:04,120 --> 00:00:06,250
+        The Ptolemaios is moving into the battle sector.
+
+        3
+        00:00:07,520 --> 00:00:09,750
+        Every GN Drive is pushing maximum output!
+        """
+        let vttBody = """
+        WEBVTT
+
+        00:01.200 --> 00:02.950
+        Lockon Stratos, sniping the targets!
+
+        00:04.300 --> 00:05.900
+        Ptolemaios entering combat sector.
+        """
+        let jpBody = """
+        1
+        00:00:01,000 --> 00:00:02,950
+        ロックオン・ストラトス、目標を狙い撃つ！
+
+        2
+        00:00:04,000 --> 00:00:06,150
+        プトレマイオス、戦闘宙域に突入。
+
+        3
+        00:00:07,500 --> 00:00:09,700
+        全GNドライヴ、最大出力で稼働中。
+        """
+        try? assBody.write(to: bdASS, atomically: true, encoding: .utf8)
+        try? srtBody.write(to: fanSRT, atomically: true, encoding: .utf8)
+        try? vttBody.write(to: webVTT, atomically: true, encoding: .utf8)
+        try? jpBody.write(to: jpCCSRT, atomically: true, encoding: .utf8)
+
+        model.newSubCompareSession()
+        let added1 = model.addSubCompareTrack(from: bdASS)
+        let added2 = model.addSubCompareTrack(from: fanSRT)
+        let added3 = model.addSubCompareTrack(from: webVTT)
+        check(
+            "M8 Sub Compare parses ASS/SRT/VTT tracks, aligns 3 rows, and detects Missing in Track",
+            added1 && added2 && added3
+                && model.subCompareTracks.count == 3
+                && model.subCompareRows.count == 3
+                && model.subCompareRows[2].status == .missingInTrack,
+            "tracks=\(model.subCompareTracks.count), rows=\(model.subCompareRows.count)"
+        )
+
+        // S-033: Timing quality recommendation, Auto-Timing & per-line override with ⌘Z undo
+        model.subCompareSceneCutMs = [960, 4_000, 7_500]
+        model.recomputeSubCompareTimingScores(reapplyMode: true)
+        check(
+            "M8 Timing Recommendation scores all 3 tracks and picks highest-scoring track",
+            model.subCompareTrackScores.count == 3 && model.subCompareRecommendedScore != nil
+        )
+        let timingUndo = UndoManager()
+        model.setSubCompareTimingMode(.autoTiming, undoManager: timingUndo)
+        let autoStart0 = model.subCompareRows[0].masterStartMs
+        check(
+            "M8 Auto-Timing snaps cue start cleanly to nearby scene cut and sets .autoTimed source",
+            model.subCompareRows[0].timingSource == .autoTimed && autoStart0 == 960,
+            "start0=\(autoStart0)"
+        )
+        let row0ID = model.subCompareRows[0].id
+        let nudgeUndo = UndoManager()
+        model.nudgeSubCompareRowTiming(rowID: row0ID, deltaStartMs: -50, deltaEndMs: 0, undoManager: nudgeUndo)
+        let nudgedStart = model.subCompareRows[0].masterStartMs
+        nudgeUndo.undo()
+        check(
+            "M8 Per-line timing nudge marks .manual and reverts cleanly on ⌘Z",
+            nudgedStart == 910 && model.subCompareRows[0].masterStartMs == 960,
+            "nudged=\(nudgedStart), afterUndo=\(model.subCompareRows[0].masterStartMs)"
+        )
+
+        // S-034: JP CC direct Stage 2.5 enrichment (skipping Whisper!) + live polish_line CJK guard
+        let uvPath = model.dependencies.probes[.uv]?.executablePath
+        let repoWorkerVenvPython = "/Users/mobius/Desktop/Multi-Lock-on-System/worker/.venv/bin/python"
+        let workerLaunch: WorkerLaunchConfiguration? = model.workerSync.makeLaunchConfiguration(uvPath: uvPath)
+            ?? (FileManager.default.isExecutableFile(atPath: repoWorkerVenvPython)
+                ? WorkerLaunchConfiguration(
+                    executablePath: repoWorkerVenvPython,
+                    arguments: ["-m", "multi_lock_on_system_worker.main", "--stdio"],
+                    workingDirectory: model.workerSync.runtimeDirectory,
+                    environmentOverrides: [
+                        "PYTHONPATH": model.workerSync.runtimeDirectory.appending(path: "src").path,
+                    ]
+                )
+                : nil)
+        if let workerLaunch {
+            let mockEnrichItems: [[String: Any]] = [
+                ["romanized": "", "english_translation": "Lockon Stratos, sniping the targets!"],
+                ["romanized": "", "english_translation": "Ptolemaios entering combat sector."],
+                ["romanized": "", "english_translation": "All GN Drives at maximum output."],
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: ["segments": mockEnrichItems]),
+               let enrichJSON = String(data: data, encoding: .utf8)
+            {
+                model.loadOriginalCCReference(
+                    from: jpCCSRT,
+                    label: "JP CC",
+                    launchOverride: workerLaunch,
+                    mockBatchResponses: [enrichJSON]
+                )
+                for _ in 0..<40 {
+                    if !model.isSubCompareBusy { break }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                check(
+                    "M8 JP CC bypasses Whisper and populates Original + Romaji + AI EN layers via Stage 2.5",
+                    !model.subCompareRows[0].originalCC.isEmpty
+                        && !model.subCompareRows[0].romaji.isEmpty
+                        && model.subCompareRows[0].aiTranslation == "Lockon Stratos, sniping the targets!",
+                    "orig=\(model.subCompareRows[0].originalCC), rom=\(model.subCompareRows[0].romaji), en=\(model.subCompareRows[0].aiTranslation)"
+                )
+            }
+
+            let row1ID = model.subCompareRows[1].id
+            let leakJSON = #"{"suggestions":[{"text":"Ptolemaios entering battle!","tone":"Natural","note":"Matches 戦闘宙域"}]}"#
+            let cleanJSON = #"{"suggestions":[{"text":"The Ptolemaios is entering the combat zone.","tone":"Natural","note":"Smooth military phrasing matching 'sentou chuuiki'."}]}"#
+            model.askAIToPolishSubCompareRow(
+                rowID: row1ID,
+                launchOverride: workerLaunch,
+                mockResponses: [leakJSON, cleanJSON]
+            )
+            for _ in 0..<40 {
+                if model.subComparePolishingRowID == nil { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            let suggestions = model.subComparePolishSuggestions[row1ID] ?? []
+            let cleanScript = suggestions.allSatisfy {
+                !OriginalCCReferenceHelper.containsDisallowedNonLatinScript($0.text)
+                    && !OriginalCCReferenceHelper.containsDisallowedNonLatinScript($0.note)
+            }
+            let polishUndo = UndoManager()
+            let prePolishText = model.subCompareRows[1].masterText
+            if let firstSug = suggestions.first {
+                model.applySubComparePolishSuggestion(rowID: row1ID, suggestion: firstSug, undoManager: polishUndo)
+            }
+            let appliedPolishText = model.subCompareRows[1].masterText
+            polishUndo.undo()
+            check(
+                "M8 AI Line Polish rejects CJK leak via retry, returns English+Romaji only, and applies with ⌘Z undo",
+                suggestions.count == 1
+                    && cleanScript
+                    && appliedPolishText == "The Ptolemaios is entering the combat zone."
+                    && model.subCompareRows[1].masterText == prePolishText
+            )
+        } else {
+            check("M8 Python worker launch configuration ready for Stage 2.5 & polish_line", false)
+        }
+
+        // S-036: Consensus Auto-Fill (atomic ⌘Z undo), Next Conflict stepping, Session Persistence & Master Export
+        for i in model.subCompareRows.indices {
+            model.subCompareRows[i].isReviewed = false
+        }
+        let consensusUndo = UndoManager()
+        let filled = model.autoFillSubCompareConsensusRows(undoManager: consensusUndo)
+        let consensusFilledOK = filled == 1
+            && model.subCompareRows[0].isReviewed
+            && !model.subCompareRows[1].isReviewed
+        consensusUndo.undo()
+        check(
+            "M8 Auto-Fill Consensus marks agreeing row reviewed and reverts atomically on ⌘Z",
+            consensusFilledOK && !model.subCompareRows[0].isReviewed,
+            "filled=\(filled)"
+        )
+
+        let jumpedID = model.jumpToSubCompareConflict(direction: 1)
+        check(
+            "M8 Next Conflict skips identical row 1 and lands directly on disagreeing row 2",
+            jumpedID == model.subCompareRows[1].id
+        )
+
+        let savedID = model.subCompareSessionID
+        model.persistCurrentSubCompareSession()
+        let reloadedSession = try? model.subCompareSessionStore.load(id: savedID)
+        check(
+            "M8 SubCompareSessionStore persists and reloads active session atomically",
+            reloadedSession?.id == savedID && reloadedSession?.rows.count == 3
+        )
+
+        let masterExportDir = m8Tmp.appending(path: "master-export", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: masterExportDir, withIntermediateDirectories: true)
+        if let exported = try? model.exportSubCompareMaster(
+            to: masterExportDir,
+            includeSRT: true,
+            includeASS: true,
+            includeReleaseNotes: true
+        ) {
+            check(
+                "M8 Export Master writes valid .srt, styled .ass, and _release_notes.md",
+                exported.srtURL != nil && exported.assURL != nil && exported.releaseNotesURL != nil && exported.exportedCueCount == 3
+            )
+        } else {
+            check("M8 Export Master succeeded", false)
+        }
+
+        model.deleteSubCompareSession(id: savedID)
     }
 
     private static func check(_ name: String, _ ok: Bool, _ detail: String = "") {

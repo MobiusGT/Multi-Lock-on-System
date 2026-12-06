@@ -185,7 +185,7 @@ struct SubComparePage: View {
                 originalReferenceStrip
             }
 
-            // Row 2: Alignment, Timing Mode, Recommended Timing Score, Filter, Layers, Player toggle
+            // Row 2: Alignment, Timing Mode, Recommended Timing Score, Layers, Player toggle
             HStack(spacing: Space.sm) {
                 AdaptiveOptionPicker(
                     "Alignment",
@@ -227,13 +227,7 @@ struct SubComparePage: View {
                     }
                 }
 
-                HStack(spacing: Space.xs) {
-                    ForEach(SubCompareFilterMode.allCases) { filter in
-                        filterPill(filter)
-                    }
-                }
-
-                Spacer(minLength: Space.xs)
+                Spacer(minLength: Space.sm)
 
                 HStack(spacing: Space.xs) {
                     layerTogglePill("Orig", isOn: Bindable(model).subCompareShowOriginalCC, help: "Show or hide original-language CC / STT reference")
@@ -249,12 +243,22 @@ struct SubComparePage: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize(horizontal: true, vertical: false)
                 .help("Show or hide the embedded libmpv video player pane")
             }
 
-            // Row 3: Productivity Strip — Auto-Fill Consensus + Next/Previous Conflict Stepping
+            // Row 3: Filter Pills + Consensus Auto-Fill + Next/Previous Conflict Stepping
             if !model.subCompareRows.isEmpty {
                 HStack(spacing: Space.sm) {
+                    HStack(spacing: Space.xs) {
+                        ForEach(SubCompareFilterMode.allCases) { filter in
+                            filterPill(filter)
+                        }
+                    }
+
+                    Divider()
+                        .frame(height: 16)
+
                     Button {
                         _ = model.autoFillSubCompareConsensusRows(undoManager: undoManager)
                     } label: {
@@ -268,6 +272,7 @@ struct SubComparePage: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .fixedSize(horizontal: true, vertical: false)
                     .disabled(model.subCompareConsensusEligibleCount == 0)
                     .help("Auto-fill every row where all loaded tracks agree (modulo punctuation/whitespace) in one atomic undoable step (⌘Z)")
 
@@ -276,17 +281,22 @@ struct SubComparePage: View {
                         message: "Auto-Fill Consensus marks every row where all loaded tracks agree (ignoring minor whitespace or punctuation differences) as Reviewed using the highest-scoring track's punctuation, reversible in one ⌘Z undo.\n\nUse Previous Conflict (⌥⌘↑) and Next Conflict (⌥⌘↓) to jump strictly between disagreeing or missing lines while seeking the embedded video player."
                     )
 
-                    Divider()
-                        .frame(height: 16)
+                    Spacer(minLength: Space.sm)
+
+                    Text("\(model.subCompareUnreviewedConflictCount) conflict\(model.subCompareUnreviewedConflictCount == 1 ? "" : "s")")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
 
                     Button {
                         _ = model.jumpToSubCompareConflict(direction: -1)
                     } label: {
-                        Label("Prev Conflict", systemImage: "chevron.up")
+                        Label("Prev", systemImage: "chevron.up")
                             .font(.caption.weight(.medium))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .fixedSize(horizontal: true, vertical: false)
                     .disabled(model.subCompareDiffCount == 0)
                     .help("Jump to the previous disagreeing or missing line and seek embedded video (⌥⌘↑)")
 
@@ -298,20 +308,15 @@ struct SubComparePage: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .fixedSize(horizontal: true, vertical: false)
                     .disabled(model.subCompareDiffCount == 0)
                     .help("Jump to the next disagreeing or missing line and seek embedded video (⌥⌘↓)")
-
-                    Text("\(model.subCompareUnreviewedConflictCount) conflict\(model.subCompareUnreviewedConflictCount == 1 ? "" : "s") remaining")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-
-                    Spacer(minLength: 0)
                 }
             }
         }
+        .gridProbe("sub-compare-header", area: "page")
         .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.md)
-        .gridProbe("sub-compare-header", area: "page")
     }
 
     private func loadedTrackChip(_ track: SubCompareTrack) -> some View {
@@ -443,6 +448,8 @@ struct SubComparePage: View {
         } label: {
             Text(filter.title)
                 .font(.caption.weight(active ? .semibold : .regular))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(active ? Palette.accentText : .secondary)
                 .padding(.horizontal, Space.sm)
                 .padding(.vertical, Space.xs)
@@ -465,6 +472,8 @@ struct SubComparePage: View {
         } label: {
             Text(title)
                 .font(.caption2.weight(isOn.wrappedValue ? .semibold : .regular))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(isOn.wrappedValue ? Palette.accentText : .secondary)
                 .padding(.horizontal, Space.sm)
                 .padding(.vertical, Space.xs)
@@ -546,9 +555,9 @@ struct SubComparePage: View {
                 }
             )
         }
+        .gridProbe("sub-compare-player", area: "page")
         .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.md)
-        .gridProbe("sub-compare-player", area: "page")
     }
 
     // MARK: - Comparison Rows List
@@ -572,9 +581,9 @@ struct SubComparePage: View {
                         .id(row.id)
                     }
                 }
+                .gridProbe("sub-compare-rows", area: "page")
                 .padding(.horizontal, Space.margin)
                 .padding(.vertical, Space.md)
-                .gridProbe("sub-compare-rows", area: "page")
             }
             .onChange(of: model.subCompareSelectedRowID, initial: false) { _, newID in
                 guard let newID else { return }

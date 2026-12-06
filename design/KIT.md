@@ -1,12 +1,12 @@
 # Multi Lock-on System — DesignKit Spec
 
-Custom SwiftUI parts under `Sources/MultiLockOnSystem/DesignKit/` are **strictly limited to the 3 specialized controls macOS 26 lacks natively**. Every sidebar, toolbar, menu, list, form, picker, and Settings tab stays 100% native AppKit/SwiftUI using `design/DESIGN-SYSTEM.md`.
+Custom SwiftUI parts under `Sources/MultiLockOnSystem/DesignKit/` are **strictly limited to the 4 specialized controls macOS 26 lacks natively**. Every sidebar, toolbar, menu, list, form, picker, and Settings tab stays 100% native AppKit/SwiftUI using `design/DESIGN-SYSTEM.md`.
 
 ## Feel
 **Calm, precise, studio-grade.** Visual weight belongs to the video frame, cropped subtitle image, and text under review—never decorative chrome.
 
 ## Tokens
-All 3 DesignKit parts read `Space`, `Radius`, `Surface`, `Palette`, and `Motion` from `Sources/MultiLockOnSystem/UI/` plus the specialized overlay inks below (every color defines light, dark, high-contrast light, and high-contrast dark values):
+All 4 DesignKit parts read `Space`, `Radius`, `Surface`, `Palette`, and `Motion` from `Sources/MultiLockOnSystem/UI/` plus the specialized overlay inks below (every color defines light, dark, high-contrast light, and high-contrast dark values):
 
 | Token | Meaning | Light / Dark | High Contrast |
 | --- | --- | --- | --- |
@@ -21,7 +21,7 @@ All 3 DesignKit parts read `Space`, `Radius`, `Surface`, `Palette`, and `Motion`
 - System typography only: 13 pt body, 11 pt captions/timecodes (`.monospacedDigit()`), never below 10 pt.
 - Standard SF Symbols (`crop`, `nosign`, `waveform`, `play.fill`, `pause.fill`, `checkmark.circle.fill`, `sparkles`).
 
-## Parts (Strictly 3)
+## Parts (Strictly 4)
 
 ### 1. `VideoCropOverlay`
 Interactive normalized (`0...1`) overlay drawn over the video frame canvas in **Capture & Queue**.
@@ -42,4 +42,9 @@ Inline token-level diff bar in **Flagged Review** comparing Engine A baseline te
   2. **Editable OCR Layer:** Always-editable multi-line text field (`⌘Return` Verify & advance, `⌘I` Italic, `⇧⌘T` Top Zone, `⇧⌘D` Dual Speaker).
   3. **Toggleable STT Layers (0–3 sub-rows):** Original Transcript, Romanization, and English STT Translation (`sparkles` marked when model-generated) with `Copy to Editor` and `Insert Below` buttons.
 - **States:** `rest`, `selected` (accent border following `@Environment(\.appearsActive)`), `verified` (subtle green check badge), `flagged` (reason badges), `playingAudio` (active playhead scrub bar), `disabled`.
-- **Gallery:** `DesignKit/KitGallery.swift` renders all 3 parts across all states in light and dark mode when launched with `APP_KIT_GALLERY=1`.
+
+### 4. `MPVPlayerView`
+Embedded-only `libmpv` video preview canvas and transport strip in **Sub Compare** (`⌘6`).
+- **Anatomy:** 16:9 `CAOpenGLLayer` (`vo=libmpv`, `hwdec=videotoolbox`) canvas dynamically backed by IINA's bundled `libmpv.2.dylib` or updatable Homebrew `mpv` (never spawns an external player window), paired with a native transport bar (`Play`/`Pause`, `A-B Loop` ±250 ms, `0.75×`/`1.0×`/`1.25×` speed, audio track picker, monospaced timecode, `Set Start`/`Set End` from playhead, and engine status badge).
+- **States:** `ready` (IINA or Homebrew `libmpv` live playback + hot-reloaded Master `.ass` overlay), `noVideo` (inline `Attach Video…` stage), `missingLibrary` (friendly inline setup card with `Install mpv via Homebrew`, `Download IINA…`, and `Dependencies…` — never crashes or surfaces raw `dlopen` errors).
+- **Gallery:** `DesignKit/KitGallery.swift` renders all 4 parts across all states in light and dark mode when launched with `APP_KIT_GALLERY=1`.

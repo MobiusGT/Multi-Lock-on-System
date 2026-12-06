@@ -173,4 +173,29 @@ struct SubCompareEngineTests {
         let matchedRow2 = dlgRows.first(where: { $0.cells[0]?.cueIndices == [2] })
         #expect(matchedRow2?.cells[1]?.text == "All GN condensers are at full output.")
     }
+
+    @Test("Trailing missing cue in a secondary track stays Missing in Track instead of falsely merging 2-to-1")
+    func trailingMissingCueNotFalselyMerged() {
+        let t0 = SubCompareTrack(
+            slotIndex: 0,
+            label: "Blu-ray",
+            cues: [
+                SubCompareCue(index: 1, startMs: 1_000, endMs: 3_000, text: "Lockon Stratos, sniping the targets!"),
+                SubCompareCue(index: 2, startMs: 4_000, endMs: 6_200, text: "Ptolemaios is entering the combat zone."),
+                SubCompareCue(index: 3, startMs: 7_500, endMs: 9_800, text: "All GN Drives are at full output."),
+            ]
+        )
+        let t1 = SubCompareTrack(
+            slotIndex: 1,
+            label: "Streaming",
+            cues: [
+                SubCompareCue(index: 1, startMs: 1_200, endMs: 2_950, text: "Lockon Stratos, sniping the targets!"),
+                SubCompareCue(index: 2, startMs: 4_300, endMs: 5_900, text: "Ptolemaios entering combat sector."),
+            ]
+        )
+        let (_, rows) = SubCompareAligner.align(tracks: [t0, t1], anchorSlotIndex: 0, mode: .autoHybrid, autoEstimateOffsets: true)
+        #expect(rows.count == 3)
+        #expect(rows[2].status == .missingInTrack)
+        #expect(rows[2].cells[1] == nil)
+    }
 }

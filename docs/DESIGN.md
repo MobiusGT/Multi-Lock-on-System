@@ -10,7 +10,7 @@
 
 ## 2. Information Architecture
 
-Five top-level sidebar pages (single level, no deep nesting):
+Six top-level sidebar pages (single level, no deep nesting):
 
 | Sidebar Page | Shortcut | SF Symbol | Purpose |
 | --- | --- | --- | --- |
@@ -19,6 +19,7 @@ Five top-level sidebar pages (single level, no deep nesting):
 | **Flagged Review** | `⌘3` | `checklist.checked` | Minimal-effort fast triage of flagged cues only (`Flagged Only`, `Missing Probes`, `Typeset`, `Translation QA`, `All Cues`, `Noise`). Shows cropped frame, editable OCR text, inline Engine A/B diff strip, reason badges, inline Find & Replace (`⌥⌘F`), Glossary Apply-All banner, and `Return` to Verify. |
 | **STT Compare** | `⌘4` | `captions.bubble` | Dedicated 4-layer aligned comparison and inline editor for non-English audio/subs: cropped frame + `⌥Space` clip playback, always-editable OCR field, inline Find & Replace (`⌥⌘F`), and individually toggleable Original / Romanized / English STT sub-rows (card or compact split-table view). |
 | **Presets & Glossary** | `⌘5` | `slider.horizontal.3` | Manage reusable Show Presets (zones, exclusion masks, style samples, source language, timing/cleanup defaults, customizable ASS styling & global `±ms` timing offset) and Show Glossary terms. |
+| **Sub Compare** | `⌘6` | `square.split.2x2` | Compare up to 4 subtitle tracks (`.srt`/`.ass`/`.ssa`/`.vtt` or active extraction job) side by side with embedded `libmpv` playback (IINA auto-reuse or Homebrew `mpv`), timing quality scoring & Auto-Timing, Original-Language CC direct Stage 2.5 reference, English+Romaji-only AI line polish (`⇧⌘P`), persistent sessions, Consensus Auto-Fill, and Master Track export. |
 
 Every sidebar page sets `.navigationTitle` to the page/job name (never the app name) and always supplies a `.navigationSubtitle` (so toolbar height never jumps).
 
@@ -52,11 +53,14 @@ Menu bar order: **Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window,
 | **Cue** | Toggle Dual Speaker | `⇧⌘D` | Opens/closes secondary speaker line. |
 | **Cue** | Split Cue / Merge with Next | `⌥⌘S` / `⌥⌘M` | Undoes cleanly via `⌘Z`. |
 | **Cue** | Mark as Noise / Delete Cue | `⇧⌘N` / `⌘⌫` | Non-destructive noise flag or undoable cue delete. |
+| **Cue** | Ask AI to Polish Line (`Sub Compare`) | `⇧⌘P` | Requests 2–3 English + Romanization-only rewrites for the active Master row. |
+| **Cue** | Pick Track 1–4 (`Sub Compare`) | `⌥1`–`⌥4` | Copies Track 1–4 text & styling into the active Master row (`⌘Z` undo). |
+| **Cue** | Next / Previous Conflict (`Sub Compare`) | `⌥⌘↓` / `⌥⌘↑` | Steps strictly across disagreeing or missing rows and seeks embedded `libmpv`. |
 | **Pipeline** | Extract Selected Job | `⌘R` | Runs pipeline, reusing valid cached stages. |
 | **Pipeline** | Re-run from Stage… | `⇧⌘R` | Invalidates chosen stage + downstream stages only. |
 | **Pipeline** | Stop Extraction | `⌘.` | Cleanly terminates active subprocesses. |
 | **Pipeline** | Previous / Next Frame | `←` / `→` | Frame-accurate scrubbing on Capture canvas. |
-| **View** | Capture / Bitmap Subs / Review / STT / Presets | `⌘1`–`⌘5` | Switches directly between all 5 sidebar workspaces. |
+| **View** | Capture / Bitmap / Review / STT / Presets / Sub Compare | `⌘1`–`⌘6` | Switches directly between all 6 sidebar workspaces. |
 | **View** | Show/Hide Sidebar | `⌃⌘S` | `SidebarCommands()`. |
 | **View** | Show/Hide Toolbar / Customize | `⌥⌘T` | `ToolbarCommands()`. |
 | **View** | Show/Hide Inspector | `⌃⌘I` | `InspectorCommands()`. |
@@ -127,7 +131,8 @@ Local MLX/PyTorch stages (e.g., Stage 1.5 `mlx-whisper` followed by Stage 2 `mlx
 
 ## 8. Design System & Custom DesignKit Boundary
 - **Native system controls everywhere** using `design-system` tokens (`Theme.swift`, `Grid.swift`, `Surfaces.swift`, `Radius.swift`, `Layout.swift`, `Motion.swift`, `design/DESIGN-SYSTEM.md`).
-- **Custom `DesignKit/` (`design/KIT.md` + `KitGallery.swift`) strictly limited to 3 specialized controls:**
+- **Custom `DesignKit/` (`design/KIT.md` + `KitGallery.swift`) strictly limited to 4 specialized controls:**
   1. `VideoCropOverlay` — interactive normalized Bottom/Top include zones, red hatched Exclusion Masks, corner resize handles, keyboard-accessible nudging, and Style Sample capture highlight.
   2. `OCRDiffStrip` — inline token-level visual diff comparing Engine A baseline vs. Engine B output with contrast-safe light/dark and Differentiate Without Color cues.
   3. `STTCompareCard` — 4-layer synchronized card aligning cropped cue frame + audio playhead, live inline OCR text editor with CPS badge, and collapsible Original / Romanized / English STT sub-rows.
+  4. `MPVPlayerView` — embedded-only `CAOpenGLLayer` `libmpv` video player canvas (`vo=libmpv`, `hwdec=videotoolbox`) dynamically reusing IINA's or Homebrew's `libmpv.2.dylib` with A-B Cue Loop, live Master `.ass` hot-reload, and friendly missing-engine setup card.

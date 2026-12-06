@@ -534,6 +534,62 @@ Status: done
 
 ---
 
+## Milestone 8 — Sub Compare Studio & Embedded `libmpv` (`v1.1.0`)
+
+### S-031 Dynamic embedded-only `libmpv` video player engine (IINA auto-reuse + updatable Homebrew `mpv`)
+As the user, I can play any subtitle line directly inside Multi Lock-on System using an embedded-only `libmpv` player (`vo=libmpv`, `hwdec=videotoolbox`) that automatically reuses IINA's bundled `libmpv.2.dylib` if IINA is installed or updatable Homebrew `mpv` otherwise—never spawning an external player window and never statically bundling `libmpv`.
+Screens: settings-dependencies, kit-gallery, sub-compare
+Depends: S-030
+Acceptance:
+- [unit] `MPVLibraryResolver` resolves Auto (IINA -> Homebrew), Homebrew, IINA, and Custom `.dylib` preferences cleanly, reads IINA's `Info.plist` version, parses `brew outdated --verbose mpv`, and builds `brew install/upgrade mpv` plans.
+- [self] Live `MPVDynamicLibrary.loadBestAvailable` opens IINA's bundled `libmpv.2.dylib` cleanly (`create` -> `initialize` -> `terminateDestroy`) and fails gracefully without crashing on missing custom paths.
+- [snap] `Settings > Dependencies` Embedded Video Engine (`libmpv`) section and `DesignKit` Control #4 (`MPVPlayerView`) in `KitGallery` render cleanly in light and dark mode.
+Status: done
+
+### S-032 Universal subtitle parser, auto-offset/FPS estimator, and 4-track hybrid aligner
+As the user, I can load up to 4 `.srt`, `.ass`/`.ssa`, `.vtt` files or my active extraction job into `Sub Compare`, auto-estimate constant `±ms` offsets and PAL/NTSC FPS drift, and align all tracks cleanly with 1-to-2 / 2-to-1 split-line grouping, inline diffs, and status classification across `Auto (Time + Dialogue)`, `Strict Time`, and `Dialogue Only`.
+Screens: sub-compare
+Depends: S-031
+Acceptance:
+- [unit] `SubtitleFileParser`, `SubCompareOffsetEstimator`, and `SubCompareAligner` pass unit tests covering SRT/ASS/VTT parsing, constant shift & PAL/NTSC ratio detection, 1-to-2 split-line grouping, missing track flags, and all 3 alignment modes.
+Status: done
+
+### S-033 Track timing quality scorer, Master Timing Modes, scene-cut snapping, and per-line overrides
+As the user, `Sub Compare` scores every loaded track (`0–100`) on overlaps, flash cues (`<600 ms`), reading speed, speech alignment, and cached FFmpeg scene cuts, recommends the best timing track with a score breakdown popover, supports 3 Master Timing Modes (`Recommended Track`, `Best Timing Per Line`, `Auto-Timing` with `-80ms/+200ms` speech bounds & `±150ms` scene-cut snapping), and lets me override or nudge any single row (`T1`–`T4`, `Auto`, `±50ms`, Set Start/End from Playhead) with `⌘Z` undo.
+Screens: sub-compare
+Depends: S-032
+Acceptance:
+- [unit] `TimingRecommendationEngine` and `SceneCutDetector` pass unit tests verifying 0–100 scoring, `bestPerLine`, `autoTiming` speech/scene-cut snapping with zero overlaps, `showinfo` parsing, and manual override preservation.
+Status: done
+
+### S-034 Original-Language CC direct-to-Stage 2.5 reference & English+Romaji-only AI line polish
+As the user, when an attached video contains an embedded original-language text softsub (or I load an external JP/CJK/KO CC file), `Sub Compare` skips Whisper completely and feeds it straight into Stage 2.5 (`cutlet` Romaji + single-shot AI translation), offers 1-click "Transcribe JP Audio" when no CC exists, and lets me click `Ask AI to Polish` (`⇧⌘P`) for 2–3 natural English subtitle rewrites strictly enforced to English + Romanization only (zero CJK/Kana/Hangul output).
+Screens: sub-compare
+Depends: S-033
+Acceptance:
+- [unit] `OriginalCCReferenceHelper` detects embedded text CC tracks and aligns reference layers; `worker/tests/test_line_polish.py` and live Swift -> Python `polish_line` tests verify CJK/Kana/Hangul rejection with automatic corrective retry.
+Status: done
+
+### S-035 Dedicated `Sub Compare` (`⌘6`) workspace tab, Master Track editor, and Master export
+As the user, I have a dedicated 6th sidebar tab (`Sub Compare`, `⌘6`) with Track 1–4 drop/config chips, a collapsible embedded `MPVPlayerView` pane with live Master `.ass` reload, side-by-side track diff cards (`⌥1`–`⌥4`), Original/Romaji/AI EN reference layers, a Master Track live editor with CPS counter & AI Polish chips, and `Export Master…` (`⌘E`) writing `.srt`, styled `.ass`, and `_release_notes.md`.
+Screens: sub-compare
+Depends: S-034
+Acceptance:
+- [self] Live `SelfTest` verifies 6 sidebar tabs (`⌘6`), ASS/SRT/VTT loading, embedded `libmpv` loading, JP CC direct Stage 2.5 bypass, live `polish_line` CJK retry guard + `⌘Z` undo, and Master `.srt`/`.ass`/`_release_notes.md` export.
+- [snap] `sub-compare-light.png` and `sub-compare-dark.png` pass `tools/check-layout.swift` and visual inspection cleanly.
+Status: done
+
+### S-036 Persistent `Sub Compare` sessions, 1-click Consensus Auto-Fill & Next-Conflict stepping
+As the user, my `Sub Compare` sessions auto-save atomically and restore on relaunch with a Sessions switcher menu (`New Session`, recent sessions, `Delete Session`), a 1-click `Auto-Fill Consensus` button with single atomic `⌘Z` undo, and `Previous Conflict` (`⌥⌘↑`) / `Next Conflict` (`⌥⌘↓`) stepping that jumps directly between disagreeing or missing lines while seeking embedded `libmpv`.
+Screens: sub-compare
+Depends: S-035
+Acceptance:
+- [unit] `SubCompareSessionStore` and `SubCompareConsensusEngine` pass save/load/list/delete, punctuation-tolerant consensus auto-fill, and conflict stepping tests.
+- [self] Live `SelfTest` verifies Consensus Auto-Fill atomic `⌘Z` undo, Next Conflict stepping, and atomic JSON session persistence.
+Status: done
+
+---
+
 ## Seed Data
 
 Deterministic sample data in `SeedData.swift` (loaded in `APP_SNAPSHOT=1` and `APP_SELFTEST=1` modes) creates only attributes reachable through stories above:
