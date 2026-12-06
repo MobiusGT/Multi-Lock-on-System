@@ -152,6 +152,8 @@ struct ExportSheetView: View {
     @State private var destinationURL: URL = FileManager.default.temporaryDirectory
     @State private var styleDraft: ASSStyleOptions = .default
     @State private var showStyleOverride: Bool = false
+    @State private var qcReport: SubtitleQCReport = SubtitleQCReport()
+    @State private var showQCDetails: Bool = false
     @State private var lastResult: SubtitleExportResult? = nil
     @State private var errorMessage: String? = nil
 
@@ -233,6 +235,7 @@ struct ExportSheetView: View {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     if hasExportTarget {
                         formatsSection
+                        preExportQCSection
                         styleOverrideSection
                         destinationSection
 
@@ -268,6 +271,10 @@ struct ExportSheetView: View {
                 includeReleaseNotes = !job.translationRevisions.isEmpty
                 styleDraft = model.resolvedPreset(for: job)?.assStyleOptions ?? .default
             }
+            refreshQCReport()
+        }
+        .onChange(of: styleDraft.globalTimingOffsetMs) { _, _ in
+            refreshQCReport()
         }
     }
 
@@ -411,6 +418,178 @@ struct ExportSheetView: View {
         }
         .toggleStyle(.checkbox)
         .help(help)
+    }
+
+    // MARK: - Pre-Export Subtitle QC (S-040)
+
+    private var preExportQCSection: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            if qcReport.isClean {
+                HStack(spacing: Space.sm) {
+                    StatusBadge(title: "QC Passed — 0 Issues", symbol: "checkmark.seal.fill", tone: .ready)
+                    Text("Reading speed, line length, flash duration, overlaps, and punctuation look clean.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: Space.xs)
+                    InfoPopoverButton(
+                        title: "Pre-Export Subtitle QC",
+                        message: "Automatically checks all exportable cues for reading speed spikes (> 22 / > 28 CPS), line count (> 2 rows) and length (> 42 chars), sub-minimum flashes (< 500 ms), same-zone overlaps after timing offset, and punctuation or unclosed italic tag glitches."
+                    )
+                }
+                .padding(Space.md)
+                .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                        .strokeBorder(Surface.hairline, lineWidth: 1)
+                )
+            } else {
+                let errCount = qcReport.errorCount
+                let warnCount = qcReport.warningCount
+                let summaryTitle = "Pre-Export Subtitle QC — \(errCount) \(errCount == 1 ? "Error" : "Errors") · \(warnCount) \(warnCount == 1 ? "Warning" : "Warnings")"
+
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    FullRowDisclosure(
+                        "Pre-Export Subtitle QC",
+                        collapsedTitle: summaryTitle,
+                        help: "Click anywhere on this row to expand or collapse pre-export subtitle QC findings",
+                        isExpanded: $showQCDetails
+                    ) {
+                        HStack(spacing: Space.sm) {
+                            if errCount > 0 {
+                                StatusBadge(
+                                    title: "\(errCount) \(errCount == 1 ? "Error" : "Errors")",
+                                    symbol: "exclamationmark.octagon.fill",
+                                    tone: .error
+                                )
+                            }
+                            if warnCount > 0 {
+                                StatusBadge(
+                                    title: "\(warnCount) \(warnCount == 1 ? "Warning" : "Warnings")",
+                                    symbol: "exclamationmark.triangle.fill",
+                                    tone: .warning
+                                )
+                            }
+                            Spacer()
+                            InfoPopoverButton(
+                                title: "Pre-Export Subtitle QC",
+                                message: "QC checks are non-blocking: jump straight to any line to polish it, or export immediately as-is."
+                            )
+                        }
+
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: Space.md) {
+                                ForEach(qcReport.presentCategories) { category in
+                                    let catIssues = qcReport.issues(in: category)
+                                    VStack(alignment: .leading, spacing: Space.xs) {
+                                        Label("\(category.title) (\(catIssues.count))", systemImage: category.symbol)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+
+                                        ForEach(catIssues) { issue in
+                                            HStack(alignment: .center, spacing: Space.sm) {
+                                                Image(systemName: issue.severity.symbol)
+                                                    .font(.caption)
+                                                    .foregroundStyle(issue.severity == .error ? Surface.danger : Surface.warning)
+
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    HStack(spacing: Space.xs) {
+                                                        Text("#\(issue.cueIndex)")
+                                                            .font(.caption.weight(.semibold).monospacedDigit())
+                                                        Text(issue.timecodeLabel)
+                                                            .font(.caption2.monospacedDigit())
+                                                            .foregroundStyle(.secondary)
+                                                        Text(issue.measuredValue)
+                                                            .font(.caption2.monospacedDigit().weight(.medium))
+                                                            .foregroundStyle(issue.severity == .error ? Surface.danger : Surface.warning)
+                                                    }
+                                                    Text(issue.summary)
+                                                        .font(.caption)
+                                                        .foregroundStyle(.primary)
+                                                }
+
+                                                Spacer(minLength: Space.xs)
+
+                                                Button("Jump to Line") {
+                                                    jumpToQCIssue(issue)
+                                                }
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.mini)
+                                                .help("Dismiss Export and select line #\(issue.cueIndex) to edit")
+                                            }
+                                            .padding(.horizontal, Space.sm)
+                                            .padding(.vertical, Space.xs)
+                                            .background(
+                                                issue.severity == .error ? Surface.dangerFill : Surface.warningFill,
+                                                in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 220)
+                    }
+                }
+                .padding(Space.md)
+                .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                        .strokeBorder(errCount > 0 ? Surface.danger.opacity(0.45) : Surface.warning.opacity(0.45), lineWidth: 1)
+                )
+            }
+        }
+    }
+
+    private func refreshQCReport() {
+        let inputs: [SubtitleQCCueInput]
+        if isSubCompareExport {
+            inputs = model.subCompareRows.map { row in
+                SubtitleQCCueInput(
+                    id: row.id,
+                    index: row.rowIndex,
+                    startMs: row.masterStartMs,
+                    endMs: row.masterEndMs,
+                    zone: row.masterIsTopZone ? .top : .bottom,
+                    text: row.masterText,
+                    isTypeset: false,
+                    isNoise: false
+                )
+            }
+        } else {
+            inputs = jobCues.map { cue in
+                SubtitleQCCueInput(
+                    id: cue.uid,
+                    index: cue.index,
+                    startMs: cue.startMs,
+                    endMs: cue.endMs,
+                    zone: cue.zoneRaw == "top" ? .top : .bottom,
+                    text: cue.editedText,
+                    isTypeset: cue.isTypeset,
+                    isNoise: cue.isNoise
+                )
+            }
+        }
+        qcReport = SubtitleQCLinter.lint(cues: inputs, assStyle: styleDraft)
+    }
+
+    private func jumpToQCIssue(_ issue: SubtitleQCIssue) {
+        if isSubCompareExport {
+            if !model.visibleSubCompareRows.contains(where: { $0.id == issue.cueID }) {
+                model.subCompareFilter = .all
+            }
+            model.subCompareSelectedRowID = issue.cueID
+            model.seekSubComparePlayer(toRowID: issue.cueID)
+        } else {
+            model.selectedCueUID = issue.cueID
+            let isCueFlagged = jobCues.first(where: { $0.uid == issue.cueID })?.isFlagged ?? false
+            if model.sidebar == .flaggedReview && !isCueFlagged {
+                model.sidebar = .sttCompare
+            } else if model.sidebar != .flaggedReview && model.sidebar != .sttCompare {
+                model.sidebar = .sttCompare
+            }
+        }
+        dismiss()
     }
 
     // MARK: - Destination

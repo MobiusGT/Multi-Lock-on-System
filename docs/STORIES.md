@@ -616,6 +616,14 @@ Acceptance:
 - [unit] `MasterConsistencyLinter` detects mixed honorifics (`Tanaka-san` vs `Tanaka`), kinship drift (`Onii-chan` vs `Big Brother`), policy violations, and Show Glossary alias/variant drift with 1-click fixes; `ASSStyleMerger` extracts non-dialogue `[V4+ Styles]` and `Dialogue:` events, deduplicates styles, applies aligned track + global timing offsets, and merges chronologically into exported `.ass`.
 Status: in-review (pending M10 verification)
 
+### S-040 Pre-export Aegisub-style subtitle QC linter
+As the user, whenever I open the Export sheet (`⌘E`) for an Extraction Job or a `Sub Compare` Master Track (or adjust global timing offset), `SubtitleQCLinter` automatically scans all exportable cues for reading speed spikes (`> 22.0 CPS` warning / `> 28.0 CPS` error), line count (`> 2` rows) & single-line length (`> 42` chars, skipping `isTypeset` signs), sub-minimum flashes (`< 500 ms` / negative duration), same-zone overlaps, and punctuation/italic-tag hygiene, displaying a scannable `QC Passed — 0 Issues` badge or an expandable `FullRowDisclosure("Pre-Export Subtitle QC")` list with 1-click **Jump to Line** buttons that dismiss Export and select the target cue.
+Screens: export-sheet, stt-compare, sub-compare
+Depends: S-039
+Acceptance:
+- [unit] `SubtitleQCLinter` unit tests (added in M10) verify CPS warning/error thresholds with ASS tags stripped, 2-row / 42-char limits skipping typeset cues, `< 500 ms` flash and `<= 0 ms` error detection, post-offset same-zone overlap checks, and unclosed `<i>`/`{\i1}` + punctuation hygiene rules.
+Status: in-review (pending M10 verification)
+
 ---
 
 ## Seed Data
