@@ -162,12 +162,77 @@ enum SeedData {
         vobSubJob.autoExportOnCompletion = true
         vobSubJob.enableStage2VLM = true
         vobSubJob.enableAudioCrossCheck = true
+        vobSubJob.cueCount = 2
+
+        let pgsBlurayJob = ExtractionJob(
+            title: "Movie_BD_Remux_1080p.mkv",
+            sourcePath: "/Volumes/Media/SampleAnime/Movie_BD_Remux_1080p.mkv",
+            status: .completed,
+            selectedAudioTrackIndex: 1,
+            selectedAudioTrackLabel: ep1Tracks[1].displayLabel,
+            probedAudioTracks: ep1Tracks,
+            presetUID: animePreset.uid,
+            presetName: animePreset.name,
+            cueCount: 2,
+            flaggedCount: 0,
+            durationSeconds: 5400,
+            videoCodec: "hevc",
+            videoWidth: 1920,
+            videoHeight: 1080,
+            sampleAspectRatio: "1:1",
+            displayAspectRatio: "16:9",
+            frameRate: 23.976
+        )
+        pgsBlurayJob.inputSourceKind = .mkvEmbeddedBitmap
+        pgsBlurayJob.probedSubtitleTracks = [
+            SubtitleTrackInfo(streamIndex: 3, subtitleIndex: 0, codecName: "hdmv_pgs_subtitle", languageCode: "eng", title: "Full Blu-ray PGS", isDefault: true, isForced: false),
+            SubtitleTrackInfo(streamIndex: 4, subtitleIndex: 1, codecName: "hdmv_pgs_subtitle", languageCode: "eng", title: "Signs & Songs", isDefault: false, isForced: true),
+            SubtitleTrackInfo(streamIndex: 5, subtitleIndex: 2, codecName: "hdmv_pgs_subtitle", languageCode: "jpn", title: "Japanese SDH", isDefault: false, isForced: false),
+        ]
+        pgsBlurayJob.selectedSubtitleTrackIndex = 0
+        pgsBlurayJob.selectedSubtitleCodec = "hdmv_pgs_subtitle"
+        pgsBlurayJob.dvdSubtitleTrackLabel = pgsBlurayJob.probedSubtitleTracks[0].displayLabel
+        pgsBlurayJob.enableStage2VLM = true
+        pgsBlurayJob.enableAudioCrossCheck = true
+
         completedJob.queueOrder = 1
         queuedJob.queueOrder = 2
-        vobSubJob.queueOrder = 3
+        pgsBlurayJob.queueOrder = 3
+        vobSubJob.queueOrder = 4
         context.insert(completedJob)
         context.insert(queuedJob)
         context.insert(vobSubJob)
+        context.insert(pgsBlurayJob)
+
+        let pgsCue1 = SubtitleCue(
+            jobUID: pgsBlurayJob.uid,
+            index: 1,
+            startMs: 72_400,
+            endMs: 75_100,
+            zoneRaw: "bottom",
+            engineAText: "All GN condensers are at full output.",
+            engineBText: "All GN condensers are at full output.",
+            editedText: "All GN condensers are at full output.",
+            isVerified: true
+        )
+        pgsCue1.typesetBounds = NormalizedRect(x: 0.21, y: 0.83, width: 0.58, height: 0.08) // grid: ok normalized 0...1 fraction
+        let pgsCue2 = SubtitleCue(
+            jobUID: pgsBlurayJob.uid,
+            index: 2,
+            startMs: 76_200,
+            endMs: 79_850,
+            zoneRaw: "top",
+            engineAText: "ORBITAL ELEVATOR — AFRICA TOWER",
+            engineBText: "ORBITAL ELEVATOR — AFRICA TOWER",
+            editedText: "ORBITAL ELEVATOR — AFRICA TOWER",
+            isVerified: true
+        )
+        pgsCue2.isForced = true
+        pgsCue2.isTypeset = true
+        pgsCue2.typesetCategory = "sign"
+        pgsCue2.typesetBounds = NormalizedRect(x: 0.24, y: 0.07, width: 0.52, height: 0.07) // grid: ok normalized 0...1 fraction
+        context.insert(pgsCue1)
+        context.insert(pgsCue2)
 
         let cue7 = SubtitleCue(
             jobUID: completedJob.uid,

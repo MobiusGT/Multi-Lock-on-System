@@ -691,9 +691,10 @@ final class ShowPreset {
     }
 }
 
-/// Four top-level sidebar pages. Snapshot mode walks through every case.
+/// Five top-level sidebar pages. Snapshot mode walks through every case.
 enum SidebarItem: String, CaseIterable, Identifiable {
     case captureQueue = "capture-queue"
+    case bitmapSubs = "bitmap-subs"
     case flaggedReview = "flagged-review"
     case sttCompare = "stt-compare"
     case presetsGlossary = "presets-glossary"
@@ -703,6 +704,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .captureQueue: "Capture & Queue"
+        case .bitmapSubs: "Bitmap Subs"
         case .flaggedReview: "Flagged Review"
         case .sttCompare: "STT Compare"
         case .presetsGlossary: "Presets & Glossary"
@@ -712,6 +714,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .captureQueue: "film.stack"
+        case .bitmapSubs: "sparkles.tv"
         case .flaggedReview: "checklist.checked"
         case .sttCompare: "captions.bubble"
         case .presetsGlossary: "slider.horizontal.3"

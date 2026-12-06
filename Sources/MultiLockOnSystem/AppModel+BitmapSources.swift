@@ -318,4 +318,101 @@ extension AppModel {
         }
         return title
     }
+
+    // MARK: - M7 Part A.2 Bitmap Subs Tab Helpers
+
+    /// Converts an MKV/M2TS video job carrying embedded bitmap tracks (PGS/VobSub) into an
+    /// `.mkvEmbeddedBitmap` job and navigates directly to the dedicated `Bitmap Subs` (`⌘2`) tab.
+    func openJobInBitmapSubs(_ jobUID: UUID, undoManager: UndoManager? = nil) {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        if !job.inputSourceKind.isBitmapSubtitle, !job.bitmapSubtitleTracks.isEmpty {
+            let prevKind = job.inputSourceKind
+            let bestIdx = FFprobeParser.recommendedSubtitleTrackIndex(in: job.bitmapSubtitleTracks, preferredLanguage: "eng")
+            let chosen = job.bitmapSubtitleTracks.first(where: { $0.subtitleIndex == bestIdx }) ?? job.bitmapSubtitleTracks[0]
+            job.inputSourceKind = .mkvEmbeddedBitmap
+            job.selectedSubtitleTrackIndex = chosen.subtitleIndex
+            job.selectedSubtitleCodec = chosen.codecName
+            job.dvdSubtitleTrackLabel = chosen.displayLabel
+            _ = try? stageCache.invalidateFrom(.stage1CueDetection, jobUID: job.uid)
+            try? container.mainContext.save()
+            cacheRevision &+= 1
+
+            undoManager?.registerUndo(withTarget: self) { model in
+                guard let target = model.fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+                target.inputSourceKind = prevKind
+                try? model.container.mainContext.save()
+                model.cacheRevision &+= 1
+            }
+            undoManager?.setActionName("Switch to Bitmap Subs")
+        }
+        selectedJobUID = jobUID
+        sidebar = .bitmapSubs
+    }
+
+    /// Selects an embedded bitmap subtitle stream (`0:s:<idx>`) on an MKV/M2TS bitmap job.
+    func selectEmbeddedSubtitleTrack(
+        _ subtitleIndex: Int,
+        for jobUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        let prevIndex = job.selectedSubtitleTrackIndex
+        let prevCodec = job.selectedSubtitleCodec
+        let prevLabel = job.dvdSubtitleTrackLabel
+        guard prevIndex != subtitleIndex else { return }
+
+        job.selectedSubtitleTrackIndex = subtitleIndex
+        if let track = job.bitmapSubtitleTracks.first(where: { $0.subtitleIndex == subtitleIndex }) {
+            job.selectedSubtitleCodec = track.codecName
+            job.dvdSubtitleTrackLabel = track.displayLabel
+        }
+        _ = try? stageCache.invalidateFrom(.stage1CueDetection, jobUID: jobUID)
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            guard let target = model.fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+            target.selectedSubtitleTrackIndex = prevIndex
+            target.selectedSubtitleCodec = prevCodec
+            target.dvdSubtitleTrackLabel = prevLabel
+            try? model.container.mainContext.save()
+            model.cacheRevision &+= 1
+        }
+        undoManager?.setActionName("Select Embedded Subtitle Track")
+    }
+
+    /// Imports `.sup`, `.idx`/`.sub`, `.vob`/`.ifo`, `VIDEO_TS`, or `.mkv`/`.m2ts` containers directly from
+    /// the `Bitmap Subs` tab. Containers carrying embedded PGS/VobSub tracks automatically become
+    /// `.mkvEmbeddedBitmap` jobs ready for instant direct decode.
+    @discardableResult
+    func importBitmapSources(urls: [URL], undoManager: UndoManager? = nil) async -> [UUID] {
+        let items = BatchFolderScanner.resolveIndividualURLs(urls, existingQueuedPaths: existingQueuedPaths())
+        let candidates = items.filter { !$0.isAlreadyQueued }
+        let addedUIDs = await enqueueBatchItems(candidates, undoManager: undoManager)
+        var bitmapCount = 0
+        for uid in addedUIDs {
+            guard let job = fetchJobs().first(where: { $0.uid == uid }) else { continue }
+            if job.inputSourceKind == .burnedInVideo && !job.bitmapSubtitleTracks.isEmpty {
+                let bestIdx = FFprobeParser.recommendedSubtitleTrackIndex(in: job.bitmapSubtitleTracks, preferredLanguage: "eng")
+                let chosen = job.bitmapSubtitleTracks.first(where: { $0.subtitleIndex == bestIdx }) ?? job.bitmapSubtitleTracks[0]
+                job.inputSourceKind = .mkvEmbeddedBitmap
+                job.selectedSubtitleTrackIndex = chosen.subtitleIndex
+                job.selectedSubtitleCodec = chosen.codecName
+                job.dvdSubtitleTrackLabel = chosen.displayLabel
+                bitmapCount += 1
+            } else if job.inputSourceKind.isBitmapSubtitle {
+                bitmapCount += 1
+            }
+        }
+        if bitmapCount > 0 {
+            try? container.mainContext.save()
+            cacheRevision &+= 1
+        }
+        if let firstBitmapUID = addedUIDs.first(where: { uid in
+            fetchJobs().first(where: { $0.uid == uid })?.inputSourceKind.isBitmapSubtitle == true
+        }) {
+            selectedJobUID = firstBitmapUID
+        }
+        return addedUIDs
+    }
 }

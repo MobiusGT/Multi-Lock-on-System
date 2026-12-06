@@ -185,6 +185,25 @@ struct CaptureQueuePage: View {
                         rateLimitPausedBanner
                         extractionProgressCard
 
+                        if let job = selectedJob,
+                           !job.inputSourceKind.isBitmapSubtitle,
+                           !job.bitmapSubtitleTracks.isEmpty
+                        {
+                            let trackCount = job.bitmapSubtitleTracks.count
+                            let codecs = Set(job.bitmapSubtitleTracks.map(\.shortCodecLabel)).sorted().joined(separator: " / ")
+                            InlineBanner(
+                                symbol: "sparkles.tv",
+                                title: "Embedded Bitmap Subtitles Detected (\(trackCount) \(codecs) \(trackCount == 1 ? "track" : "tracks"))",
+                                detail: "This container already includes bitmap subtitles. Decode them directly in Bitmap Subs instead of scanning burned-in video frames.",
+                                tone: .info,
+                                actionTitle: "Open in Bitmap Subs",
+                                actionHelp: "Switch this job to MKV Embedded Bitmap mode and open the Bitmap Subs workspace (⌘2)"
+                            ) {
+                                model.openJobInBitmapSubs(job.uid, undoManager: undoManager)
+                            }
+                            .gridProbe("embedded-bitmap-banner", area: "page")
+                        }
+
                         if model.isBatchRunning || model.isBatchPausedRateLimited {
                             BatchQueueSectionView(
                                 jobs: filteredJobs,
@@ -286,6 +305,9 @@ struct CaptureQueuePage: View {
                                 },
                                 onDetachCompanionMedia: {
                                     model.detachCompanionMedia(from: job.uid, undoManager: undoManager)
+                                },
+                                onOpenInBitmapSubs: {
+                                    model.openJobInBitmapSubs(job.uid, undoManager: undoManager)
                                 }
                             )
                             .gridProbe("metadata", area: "page")
@@ -426,6 +448,7 @@ struct CaptureQueuePage: View {
             UTType(filenameExtension: "m2ts") ?? .data,
             UTType(filenameExtension: "ts") ?? .data,
             UTType(filenameExtension: "avi") ?? .data,
+            UTType(filenameExtension: "sup") ?? .data,
             UTType(filenameExtension: "idx") ?? .data,
             UTType(filenameExtension: "sub") ?? .data,
             UTType(filenameExtension: "vob") ?? .data,
@@ -560,6 +583,7 @@ private struct SelectedJobMetadataCard: View {
     let onChooseDVDTitleTrack: () -> Void
     let onAttachCompanionMedia: () -> Void
     let onDetachCompanionMedia: () -> Void
+    let onOpenInBitmapSubs: () -> Void
 
     private var tracks: [AudioTrackInfo] {
         job.probedAudioTracks
@@ -593,7 +617,8 @@ private struct SelectedJobMetadataCard: View {
                         job: job,
                         onChooseDVDTitleTrack: onChooseDVDTitleTrack,
                         onAttachCompanionMedia: onAttachCompanionMedia,
-                        onDetachCompanionMedia: onDetachCompanionMedia
+                        onDetachCompanionMedia: onDetachCompanionMedia,
+                        onOpenInBitmapSubs: onOpenInBitmapSubs
                     )
                 } else {
                     HStack(spacing: Space.md) {
@@ -741,6 +766,7 @@ private struct BitmapSubtitleSourceSection: View {
     let onChooseDVDTitleTrack: () -> Void
     let onAttachCompanionMedia: () -> Void
     let onDetachCompanionMedia: () -> Void
+    let onOpenInBitmapSubs: () -> Void
 
     private var trackSummary: String {
         if !job.dvdSubtitleTrackLabel.isEmpty {
@@ -754,7 +780,7 @@ private struct BitmapSubtitleSourceSection: View {
             HStack(spacing: Space.sm) {
                 StatusBadge(
                     title: job.inputSourceKind.badgeTitle,
-                    symbol: job.inputSourceKind == .vobSubPair ? "captions.bubble.fill" : "opticaldisc.fill",
+                    symbol: job.inputSourceKind.symbol,
                     tone: .info
                 )
                 Text(job.videoResolution)
@@ -768,12 +794,12 @@ private struct BitmapSubtitleSourceSection: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
-                Button(job.inputSourceKind == .vobSubPair ? "Choose Track…" : "Choose Title / Track…") {
-                    onChooseDVDTitleTrack()
+                Button("Open in Bitmap Subs") {
+                    onOpenInBitmapSubs()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .help("Inspect DVD IFO tables and choose PGC titles, subtitle stream, and audio stream")
+                .help("Configure bitmap tracks, preview decoded cues, and inspect spatial placement in Bitmap Subs (⌘2)")
             }
 
             HStack(alignment: .top, spacing: Space.sm) {
@@ -795,7 +821,7 @@ private struct BitmapSubtitleSourceSection: View {
                     .strokeBorder(Surface.hairline, lineWidth: 1)
             )
 
-            if job.inputSourceKind == .vobSubPair {
+            if job.inputSourceKind == .vobSubPair || job.inputSourceKind == .pgsSup {
                 HStack(spacing: Space.sm) {
                     Image(systemName: job.hasAudioMedia ? "waveform.circle.fill" : "waveform.slash")
                         .foregroundStyle(job.hasAudioMedia ? Palette.accent : .secondary)
@@ -803,7 +829,7 @@ private struct BitmapSubtitleSourceSection: View {
                         Text(
                             job.hasAudioMedia
                                 ? "Paired Companion Media: \(URL(fileURLWithPath: job.companionVideoPath).lastPathComponent)"
-                                : "Standalone VobSub Mode (No Companion Video/Audio)"
+                                : "Standalone Bitmap Mode (No Companion Video/Audio)"
                         )
                         .font(.caption.weight(.medium))
                         .lineLimit(1)

@@ -98,6 +98,8 @@ struct ContentView: View {
         switch model.sidebar ?? .captureQueue {
         case .captureQueue:
             CaptureQueuePage()
+        case .bitmapSubs:
+            BitmapSubsPage()
         case .flaggedReview:
             FlaggedReviewPage()
         case .sttCompare:

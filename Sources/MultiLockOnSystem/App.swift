@@ -218,6 +218,34 @@ struct AppCommandSet: Commands {
         ToolbarCommands()
         InspectorCommands()
 
+        CommandGroup(after: .sidebar) {
+            Divider()
+            Button("Capture & Queue") {
+                model.sidebar = .captureQueue
+            }
+            .keyboardShortcut("1", modifiers: [.command])
+
+            Button("Bitmap Subs") {
+                model.sidebar = .bitmapSubs
+            }
+            .keyboardShortcut("2", modifiers: [.command])
+
+            Button("Flagged Review") {
+                model.sidebar = .flaggedReview
+            }
+            .keyboardShortcut("3", modifiers: [.command])
+
+            Button("STT Compare") {
+                model.sidebar = .sttCompare
+            }
+            .keyboardShortcut("4", modifiers: [.command])
+
+            Button("Presets & Glossary") {
+                model.sidebar = .presetsGlossary
+            }
+            .keyboardShortcut("5", modifiers: [.command])
+        }
+
         CommandGroup(after: .toolbar) {
             Divider()
             Button("Bigger") {
