@@ -20,6 +20,7 @@ from multi_lock_on_system_worker.pgs_bitmap import (
     PGSBitmapError,
     decode_pgs_subtitles,
 )
+from multi_lock_on_system_worker.line_polish import LinePolishError, run_polish_line
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, parse_request_line
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
@@ -98,6 +99,12 @@ def handle_request(
         return _handle_decode_bitmap_subtitles(
             request_id,
             request.get("decodeBitmapSubtitles") or {},
+            out_stream=out_stream,
+        )
+    if command == "polish_line":
+        return _handle_polish_line(
+            request_id,
+            request.get("polishLine") or {},
             out_stream=out_stream,
         )
 
@@ -583,6 +590,74 @@ def _handle_decode_bitmap_subtitles(
         kind="result",
         message=f"Decoded {len(result.get('cues') or [])} bitmap subtitle cues.",
         bitmap_decode_result=result,
+        stream=out_stream,
+    )
+
+
+def _handle_polish_line(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    def _on_progress(fraction: float, current: int, total: int, message: str) -> None:
+        emit_event(
+            request_id=request_id,
+            command="polish_line",
+            kind="progress",
+            fraction=fraction,
+            current=current,
+            total=total,
+            message=message,
+            stream=out_stream,
+        )
+
+    def _on_memory(report: MemoryReleaseReport) -> None:
+        emit_event(
+            request_id=request_id,
+            command="polish_line",
+            kind="memory",
+            memory_action=", ".join(report.actions),
+            message=f"Released unified memory after {report.stage_label}",
+            stream=out_stream,
+        )
+
+    def _on_rate_limited(event: RateLimitEvent) -> None:
+        emit_event(
+            request_id=request_id,
+            command="polish_line",
+            kind="rate_limited",
+            retry_after_seconds=event.retry_after_seconds,
+            completed_batches=event.completed_batches,
+            total_batches=event.total_batches,
+            quota_scope=event.quota_scope,
+            message=event.message,
+            stream=out_stream,
+        )
+
+    try:
+        result = run_polish_line(
+            payload,
+            on_progress=_on_progress,
+            on_memory=_on_memory,
+            on_rate_limited=_on_rate_limited,
+        )
+    except LinePolishError as exc:
+        return emit_event(
+            request_id=request_id,
+            command="polish_line",
+            kind="error",
+            error_code="polish_line_error",
+            message=str(exc),
+            stream=out_stream,
+        )
+
+    return emit_event(
+        request_id=request_id,
+        command="polish_line",
+        kind="result",
+        message=f"Generated {len(result.get('suggestions') or [])} English polish suggestions.",
+        polish_line_result=result,
         stream=out_stream,
     )
 

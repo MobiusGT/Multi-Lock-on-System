@@ -10,6 +10,7 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case stage35QA = "stage35_qa"
     case inspectDVD = "inspect_dvd"
     case decodeBitmapSubtitles = "decode_bitmap_subtitles"
+    case polishLine = "polish_line"
 }
 
 // MARK: - Shared Input Data Types
@@ -515,6 +516,86 @@ public struct WorkerDecodeBitmapPayload: Equatable, Codable, Sendable {
     }
 }
 
+// MARK: - S-034 AI Line Polish Payloads
+
+public struct WorkerPolishCandidate: Equatable, Codable, Sendable {
+    public var slotIndex: Int
+    public var label: String
+    public var text: String
+
+    public init(slotIndex: Int, label: String, text: String) {
+        self.slotIndex = slotIndex
+        self.label = label
+        self.text = text
+    }
+}
+
+public struct WorkerPolishContextLine: Equatable, Codable, Sendable {
+    public var text: String
+    public var romaji: String
+
+    public init(text: String, romaji: String = "") {
+        self.text = text
+        self.romaji = romaji
+    }
+}
+
+public struct WorkerPolishLinePayload: Equatable, Codable, Sendable {
+    public var engine: String
+    public var model: String
+    public var baseURL: String?
+    public var temperature: Double
+    public var sourceLanguage: String
+    public var currentMasterText: String
+    public var candidateLines: [WorkerPolishCandidate]
+    public var originalCC: String
+    public var romaji: String
+    public var aiTranslation: String
+    public var prevContext: [WorkerPolishContextLine]
+    public var nextContext: [WorkerPolishContextLine]
+    public var glossary: [WorkerGlossaryTerm]
+    public var toneHint: String?
+    public var maxRateLimitWaitSeconds: Int?
+    /// Optional local mock JSON payloads used strictly in offline automated unit/self tests.
+    public var mockResponses: [String]?
+
+    public init(
+        engine: String,
+        model: String,
+        baseURL: String? = nil,
+        temperature: Double = 0.35,
+        sourceLanguage: String = "jpn",
+        currentMasterText: String,
+        candidateLines: [WorkerPolishCandidate] = [],
+        originalCC: String = "",
+        romaji: String = "",
+        aiTranslation: String = "",
+        prevContext: [WorkerPolishContextLine] = [],
+        nextContext: [WorkerPolishContextLine] = [],
+        glossary: [WorkerGlossaryTerm] = [],
+        toneHint: String? = nil,
+        maxRateLimitWaitSeconds: Int? = 60,
+        mockResponses: [String]? = nil
+    ) {
+        self.engine = engine
+        self.model = model
+        self.baseURL = baseURL
+        self.temperature = temperature
+        self.sourceLanguage = sourceLanguage
+        self.currentMasterText = currentMasterText
+        self.candidateLines = candidateLines
+        self.originalCC = originalCC
+        self.romaji = romaji
+        self.aiTranslation = aiTranslation
+        self.prevContext = prevContext
+        self.nextContext = nextContext
+        self.glossary = glossary
+        self.toneHint = toneHint
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+        self.mockResponses = mockResponses
+    }
+}
+
 // MARK: - Request Envelope
 
 public struct WorkerRequest: Equatable, Codable, Sendable {
@@ -531,6 +612,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var stage35QA: WorkerStage35QAPayload?
     public var inspectDVD: WorkerInspectDVDPayload?
     public var decodeBitmapSubtitles: WorkerDecodeBitmapPayload?
+    public var polishLine: WorkerPolishLinePayload?
 
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
@@ -543,7 +625,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         stage25Enrich: WorkerStage25EnrichPayload? = nil,
         stage35QA: WorkerStage35QAPayload? = nil,
         inspectDVD: WorkerInspectDVDPayload? = nil,
-        decodeBitmapSubtitles: WorkerDecodeBitmapPayload? = nil
+        decodeBitmapSubtitles: WorkerDecodeBitmapPayload? = nil,
+        polishLine: WorkerPolishLinePayload? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.requestID = requestID
@@ -556,6 +639,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         self.stage35QA = stage35QA
         self.inspectDVD = inspectDVD
         self.decodeBitmapSubtitles = decodeBitmapSubtitles
+        self.polishLine = polishLine
     }
 
     public static func testEngine(_ payload: WorkerTestEnginePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
@@ -588,6 +672,10 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
 
     public static func decodeBitmapSubtitles(_ payload: WorkerDecodeBitmapPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
         WorkerRequest(requestID: requestID, command: .decodeBitmapSubtitles, decodeBitmapSubtitles: payload)
+    }
+
+    public static func polishLine(_ payload: WorkerPolishLinePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .polishLine, polishLine: payload)
     }
 }
 
@@ -1076,6 +1164,44 @@ public struct WorkerBitmapDecodeResult: Equatable, Codable, Sendable {
     }
 }
 
+public struct LinePolishSuggestion: Identifiable, Equatable, Codable, Sendable {
+    public var id: String { "\(tone)::\(text)" }
+    public var text: String
+    public var tone: String
+    public var note: String
+
+    public init(text: String, tone: String = "Natural", note: String = "") {
+        self.text = text
+        self.tone = tone
+        self.note = note
+    }
+}
+
+public struct WorkerPolishLineResult: Equatable, Codable, Sendable {
+    public var suggestions: [LinePolishSuggestion]
+    public var provider: String
+    public var model: String
+    public var retriedForScript: Bool
+    public var memoryReleased: Bool
+    public var usage: StageTokenUsage?
+
+    public init(
+        suggestions: [LinePolishSuggestion],
+        provider: String,
+        model: String,
+        retriedForScript: Bool = false,
+        memoryReleased: Bool = false,
+        usage: StageTokenUsage? = nil
+    ) {
+        self.suggestions = suggestions
+        self.provider = provider
+        self.model = model
+        self.retriedForScript = retriedForScript
+        self.memoryReleased = memoryReleased
+        self.usage = usage
+    }
+}
+
 public struct WorkerGenericStageResult: Equatable, Codable, Sendable {
     public var command: String
     public var status: String
@@ -1133,6 +1259,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var stage35Result: WorkerStage35QAResult?
     public var dvdInspectResult: WorkerDVDInspectResult?
     public var bitmapDecodeResult: WorkerBitmapDecodeResult?
+    public var polishLineResult: WorkerPolishLineResult?
     public var genericResult: WorkerGenericStageResult?
 
     public init(
@@ -1157,6 +1284,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         stage35Result: WorkerStage35QAResult? = nil,
         dvdInspectResult: WorkerDVDInspectResult? = nil,
         bitmapDecodeResult: WorkerBitmapDecodeResult? = nil,
+        polishLineResult: WorkerPolishLineResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -1180,6 +1308,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.stage35Result = stage35Result
         self.dvdInspectResult = dvdInspectResult
         self.bitmapDecodeResult = bitmapDecodeResult
+        self.polishLineResult = polishLineResult
         self.genericResult = genericResult
     }
 }

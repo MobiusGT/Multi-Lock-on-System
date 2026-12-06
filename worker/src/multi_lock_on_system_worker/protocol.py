@@ -18,6 +18,7 @@ VALID_COMMANDS = frozenset(
         "stage35_qa",
         "inspect_dvd",
         "decode_bitmap_subtitles",
+        "polish_line",
     }
 )
 
@@ -89,6 +90,7 @@ def emit_event(
     stage35_result: dict[str, Any] | None = None,
     dvd_inspect_result: dict[str, Any] | None = None,
     bitmap_decode_result: dict[str, Any] | None = None,
+    polish_line_result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
@@ -132,6 +134,8 @@ def emit_event(
         payload["dvdInspectResult"] = dvd_inspect_result
     if bitmap_decode_result is not None:
         payload["bitmapDecodeResult"] = bitmap_decode_result
+    if polish_line_result is not None:
+        payload["polishLineResult"] = polish_line_result
     if generic_result is not None:
         payload["genericResult"] = generic_result
 
