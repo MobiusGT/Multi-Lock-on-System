@@ -38,6 +38,7 @@ struct MultiLockOnSystemApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             AppCommandSet(model: model, menuState: menuState)
+            AppViewHelpCommandSet(model: model, menuState: menuState)
         }
 
         Settings {
@@ -231,7 +232,16 @@ struct AppCommandSet: Commands {
             .keyboardShortcut(".", modifiers: [.command])
             .disabled(!menuState.isExtracting && !model.isBatchRunning)
         }
+    }
+}
 
+/// View, Window, and Help commands kept in a separate `Commands` group so each
+/// `CommandsBuilder` block stays within the macOS 26 SDK's 10-child limit.
+struct AppViewHelpCommandSet: Commands {
+    let model: AppModel
+    @ObservedObject var menuState: MenuState
+
+    var body: some Commands {
         SidebarCommands()
         ToolbarCommands()
         InspectorCommands()
