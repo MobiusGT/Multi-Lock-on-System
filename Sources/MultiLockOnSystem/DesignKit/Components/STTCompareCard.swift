@@ -221,6 +221,7 @@ struct STTCompareCard: View {
                             .font(.caption)
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Delete cue #\(index)")
                     .help("Delete cue (⌘⌫, undoable with ⌘Z)")
                 }
             }

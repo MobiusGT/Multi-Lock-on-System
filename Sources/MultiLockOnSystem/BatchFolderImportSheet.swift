@@ -139,18 +139,29 @@ struct BatchFolderImportSheet: View {
                     .help("Recursively scan nested season/disc subfolders")
 
                 if !presets.isEmpty {
+                    let presetUIDs = presets.map(\.uid)
                     HStack(spacing: Space.xs) {
                         Text("Show Preset:")
                             .font(.callout)
                             .foregroundStyle(.secondary)
-                        Picker("Show Preset", selection: $selectedPresetUID) {
-                            ForEach(presets, id: \.uid) { preset in
-                                Text(preset.name).tag(Optional(preset.uid))
-                            }
+                        AdaptiveOptionPicker(
+                            "Show Preset",
+                            options: presetUIDs,
+                            selection: Binding(
+                                get: {
+                                    if let sel = selectedPresetUID, presetUIDs.contains(sel) {
+                                        return sel
+                                    }
+                                    return presetUIDs[0]
+                                },
+                                set: { selectedPresetUID = $0 }
+                            ),
+                            help: "Show Preset and preferred audio language applied to every imported job"
+                        ) { uid in
+                            presets.first(where: { $0.uid == uid })?.name ?? "Show Preset"
                         }
                         .labelsHidden()
                         .frame(maxWidth: 220)
-                        .help("Show Preset and preferred audio language applied to every imported job")
                     }
                 }
 

@@ -311,6 +311,7 @@ private struct BatchJobRowCard: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .disabled(isBatchRunning)
+                    .accessibilityLabel("Retry extraction for \(job.title)")
                     .help("Retry extraction for \(job.title)")
                 }
 
@@ -321,6 +322,7 @@ private struct BatchJobRowCard: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .disabled(position <= 1 || isBatchRunning)
+                    .accessibilityLabel("Move \(job.title) earlier in queue")
                     .help("Move job earlier in the Batch Queue")
 
                     Button(action: onMoveDown) {
@@ -329,6 +331,7 @@ private struct BatchJobRowCard: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .disabled(position >= totalJobs || isBatchRunning)
+                    .accessibilityLabel("Move \(job.title) later in queue")
                     .help("Move job later in the Batch Queue")
                 }
             }

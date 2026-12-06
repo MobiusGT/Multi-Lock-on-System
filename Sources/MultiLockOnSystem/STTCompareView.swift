@@ -368,16 +368,17 @@ struct STTComparePage: View {
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                 HStack(spacing: Space.xs) {
+                    let playing = model.audioClipPlayer.playingCueUID == cue.uid && model.audioClipPlayer.isPlaying
                     Button {
                         model.selectedCueUID = cue.uid
                         model.toggleAudioClip(for: cue)
                     } label: {
-                        let playing = model.audioClipPlayer.playingCueUID == cue.uid && model.audioClipPlayer.isPlaying
                         Image(systemName: playing ? "stop.fill" : "play.fill")
                             .font(.caption2)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
+                    .accessibilityLabel(playing ? "Stop audio clip for cue #\(cue.index)" : "Play audio clip for cue #\(cue.index)")
                     .help("Play audio clip (⌥Space)")
 
                     Button {
@@ -388,6 +389,7 @@ struct STTComparePage: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
+                    .accessibilityLabel("Verify cue #\(cue.index) and advance")
                     .help("Verify & advance (⌘Return)")
                 }
             }
@@ -473,6 +475,7 @@ struct STTComparePage: View {
                 model.sidebar = .captureQueue
             }
             .buttonStyle(.borderedProminent)
+            .help("Switch to Capture & Queue to add media and run extraction (⌘1)")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(Space.margin)
@@ -492,6 +495,7 @@ struct STTComparePage: View {
                 .keyboardShortcut(.escape, modifiers: [])
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .help("Close full-frame inspection sheet (Escape)")
             }
             ZStack {
                 Surface.videoCanvas

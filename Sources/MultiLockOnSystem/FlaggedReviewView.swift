@@ -637,6 +637,7 @@ struct FlaggedReviewPage: View {
                 model.sidebar = .captureQueue
             }
             .buttonStyle(.borderedProminent)
+            .help("Switch to Capture & Queue to add media and run extraction (⌘1)")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(Space.margin)
@@ -662,11 +663,13 @@ struct FlaggedReviewPage: View {
                         model.reviewFilter = .allCues
                     }
                     .buttonStyle(.bordered)
+                    .help("Switch filter to display every non-noise cue in this episode")
                 }
                 Button("Export…") {
                     model.exportTriggerCount += 1
                 }
                 .buttonStyle(.borderedProminent)
+                .help("Export .srt, styled .ass, and optional release notes (⌘E)")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -689,6 +692,7 @@ struct FlaggedReviewPage: View {
                 .keyboardShortcut(.escape, modifiers: [])
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .help("Close full-frame preview sheet (Escape)")
             }
 
             ZStack {
