@@ -290,7 +290,7 @@ final class WorkerSyncService {
         }
 
         if plan.needsDependencyFilesCopy {
-            for fileName in ["pyproject.toml", "uv.lock"] {
+            for fileName in ["pyproject.toml", "uv.lock", ".python-version"] {
                 let src = bundledDir.appending(path: fileName)
                 if fm.fileExists(atPath: src.path) {
                     let dst = runtimeDir.appending(path: fileName)

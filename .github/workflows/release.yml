@@ -46,7 +46,7 @@ jobs:
 
       - name: Install Python worker test dependencies
         working-directory: worker
-        run: uv sync --frozen --extra dev --extra romanize
+        run: uv sync --frozen --python 3.12 --extra dev --extra romanize
 
       - name: Resolve and sync release version into Info.plist.in
         id: meta
