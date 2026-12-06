@@ -415,4 +415,34 @@ extension AppModel {
         }
         return addedUIDs
     }
+
+    // MARK: - M7 Part B.3 Embedded Softsub Extraction
+
+    /// Extracts an embedded text softsub (`ass`, `ssa`, `subrip`, `webvtt`, `mov_text`) off-main via `ffmpeg`.
+    @discardableResult
+    func extractEmbeddedSoftsub(
+        track: SubtitleTrackInfo,
+        from jobUID: UUID,
+        to destinationURL: URL
+    ) async throws -> URL {
+        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+            throw SoftsubExtractError.extractionFailed("Selected job no longer exists.")
+        }
+        guard let ffmpegPath = dependencies.probes[.ffmpeg]?.executablePath else {
+            throw SoftsubExtractError.ffmpegMissing
+        }
+        let sourcePath = job.sourcePath
+        let extractedURL = try await Task.detached(priority: .userInitiated) {
+            try SoftsubExtractor.extract(
+                ffmpegPath: ffmpegPath,
+                inputPath: sourcePath,
+                track: track,
+                outputURL: destinationURL
+            )
+        }.value
+
+        lastExtractedSoftsubURL = extractedURL
+        softsubStatusMessage = "Extracted \(extractedURL.lastPathComponent) cleanly."
+        return extractedURL
+    }
 }

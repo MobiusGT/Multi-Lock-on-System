@@ -281,6 +281,10 @@ extension AppModel {
                 batchCompletedCount += 1
             case .rateLimitedPaused:
                 isBatchPausedRateLimited = true
+                NotificationService.shared.notifyRateLimitPaused(
+                    jobTitle: job.title,
+                    detail: rateLimitStatusMessage ?? "Daily quota reached. Checkpoints saved on disk."
+                )
                 return
             case .failed(let message):
                 batchFailedCount += 1
@@ -297,6 +301,13 @@ extension AppModel {
             if isBatchPausedAfterCurrent {
                 break
             }
+        }
+
+        if !Task.isCancelled && !isBatchPausedRateLimited && (batchCompletedCount > 0 || batchFailedCount > 0) {
+            NotificationService.shared.notifyBatchCompleted(
+                completedCount: batchCompletedCount,
+                failedCount: batchFailedCount
+            )
         }
     }
 

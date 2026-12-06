@@ -5,6 +5,7 @@ import SwiftUI
 struct AppearanceSettings: View {
     @Environment(\.undoManager) private var undoManager
     @Bindable private var store = ThemeStore.shared
+    @Bindable private var notifications = NotificationService.shared
 
     var body: some View {
         Section {
@@ -29,6 +30,18 @@ struct AppearanceSettings: View {
             Text("Accent")
         } footer: {
             Text("Light and dark appearance follow macOS System Settings.")
+        }
+
+        Section {
+            Toggle(
+                "Notify on batch completion and rate-limit pauses",
+                isOn: $notifications.notificationsEnabled
+            )
+            .help("Show a native macOS notification (or Dock bounce if notifications are disabled) when a batch finishes or pauses on a daily API quota")
+        } header: {
+            Text("Notifications")
+        } footer: {
+            Text("Multi Lock-on System also keeps your Mac awake automatically while an extraction or batch run is active.")
         }
     }
 

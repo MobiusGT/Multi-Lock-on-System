@@ -225,6 +225,25 @@ struct InspectorPanel: View {
                         .accessibilityLabel("\(stage.title): \(state.title)")
                     }
 
+                    let jobBytes = model.stageCache.jobCacheSizeBytes(for: job.uid)
+                    LabeledContent("Cache Size") {
+                        Text(ModelCacheScanner.formatByteCount(jobBytes))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button {
+                        _ = model.stageCache.purgeHeavyCache(for: job.uid)
+                        model.cacheRevision &+= 1
+                    } label: {
+                        Label("Purge Heavy Cache (Keep Final Subtitles)", systemImage: "trash.slash")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(jobBytes == 0)
+                    .help("Delete raw WAV audio, stage1 PNG crops, and contact sheets for this job while preserving SwiftData cues, manifests, and exported subtitles")
+
                     Menu {
                         ForEach(PipelineStage.allCases) { stage in
                             Button("Re-run from \(shortStageTitle(stage))") {

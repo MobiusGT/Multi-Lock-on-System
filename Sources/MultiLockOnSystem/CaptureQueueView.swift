@@ -204,6 +204,25 @@ struct CaptureQueuePage: View {
                             .gridProbe("embedded-bitmap-banner", area: "page")
                         }
 
+                        if let job = selectedJob,
+                           !job.inputSourceKind.isBitmapSubtitle,
+                           !job.textSubtitleTracks.isEmpty
+                        {
+                            let trackCount = job.textSubtitleTracks.count
+                            let codecs = Set(job.textSubtitleTracks.map(\.shortCodecLabel)).sorted().joined(separator: " / ")
+                            InlineBanner(
+                                symbol: "doc.text.magnifyingglass",
+                                title: "Embedded Text Softsubs Found (\(trackCount) \(codecs) \(trackCount == 1 ? "track" : "tracks"))",
+                                detail: model.softsubStatusMessage ?? "Extract clean text subtitles directly via ffmpeg without running OCR.",
+                                tone: .info,
+                                actionTitle: "Extract Embedded Subtitles…",
+                                actionHelp: "Save the embedded text subtitle track directly to .ass or .srt via ffmpeg"
+                            ) {
+                                presentExtractSoftsubPanel(for: job)
+                            }
+                            .gridProbe("embedded-softsub-banner", area: "page")
+                        }
+
                         if model.isBatchRunning || model.isBatchPausedRateLimited {
                             BatchQueueSectionView(
                                 jobs: filteredJobs,
@@ -505,6 +524,37 @@ struct CaptureQueuePage: View {
         if panel.runModal() == .OK, let url = panel.url {
             Task {
                 await model.attachCompanionMedia(url: url, to: jobUID, undoManager: undoManager)
+            }
+        }
+    }
+
+    private func presentExtractSoftsubPanel(for job: ExtractionJob) {
+        let tracks = job.textSubtitleTracks
+        guard !tracks.isEmpty else { return }
+        let recIdx = FFprobeParser.recommendedSubtitleTrackIndex(in: tracks, preferredLanguage: "eng")
+        let track = tracks.first(where: { $0.subtitleIndex == recIdx }) ?? tracks[0]
+        let ext = track.preferredTextExtension
+        let stem = SubtitleExporter.baseFilenameStem(forVideoPath: job.sourcePath, fallbackTitle: job.title)
+
+        let panel = NSSavePanel()
+        panel.title = "Extract Embedded Subtitles"
+        panel.message = "Saving \(track.displayLabel)"
+        panel.prompt = "Extract"
+        panel.nameFieldStringValue = "\(stem).\(ext)"
+        panel.directoryURL = model.defaultExportDirectory(for: job)
+        panel.allowedContentTypes = [
+            UTType(filenameExtension: ext) ?? .plainText,
+            UTType(filenameExtension: "srt") ?? .plainText,
+            UTType(filenameExtension: "ass") ?? .plainText,
+        ]
+        if panel.runModal() == .OK, let dest = panel.url {
+            Task {
+                do {
+                    let savedURL = try await model.extractEmbeddedSoftsub(track: track, from: job.uid, to: dest)
+                    NSWorkspace.shared.activateFileViewerSelecting([savedURL])
+                } catch {
+                    model.extractionErrorMessage = error.localizedDescription
+                }
             }
         }
     }

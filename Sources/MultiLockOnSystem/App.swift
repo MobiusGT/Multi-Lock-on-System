@@ -26,6 +26,12 @@ struct MultiLockOnSystemApp: App {
                 .overlay { if GridOverlay.enabled { GridOverlay() } }
                 .frame(minWidth: LayoutMetric.windowMinWidth, minHeight: LayoutMetric.windowMinHeight)
                 .noInitialFocus()
+                .onAppear {
+                    let activeModel = model
+                    delegate.onTerminate = { [weak activeModel] in
+                        activeModel?.releaseSleepPreventionActivity()
+                    }
+                }
         }
         .modelContainer(model.container)
         .defaultSize(width: LayoutMetric.windowDefaultWidth, height: LayoutMetric.windowDefaultHeight)
@@ -306,6 +312,8 @@ enum AboutPanel {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onTerminate: (() -> Void)? = nil
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         AppIconController.shared.applyCurrentIcon()
@@ -315,6 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
+        onTerminate?()
         // Always restore bundled dark green standby icon in Dock when quitting.
         AppIconController.shared.resetForTermination()
         if SelfTest.requested { exit(SelfTest.exitCode) }

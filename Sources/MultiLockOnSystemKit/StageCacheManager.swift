@@ -360,10 +360,12 @@ public struct StageCacheManager: Sendable {
 
     // MARK: - Deterministic Paths
 
+    public var jobsDirectory: URL {
+        rootDirectory.appending(path: "jobs", directoryHint: .isDirectory)
+    }
+
     public func jobDirectory(for jobUID: UUID) -> URL {
-        rootDirectory
-            .appending(path: "jobs", directoryHint: .isDirectory)
-            .appending(path: jobUID.uuidString, directoryHint: .isDirectory)
+        jobsDirectory.appending(path: jobUID.uuidString, directoryHint: .isDirectory)
     }
 
     public func manifestURL(for jobUID: UUID) -> URL {
@@ -804,6 +806,84 @@ public struct StageCacheManager: Sendable {
 
     public func clearJobCache(jobUID: UUID) {
         try? FileManager.default.removeItem(at: jobDirectory(for: jobUID))
+    }
+
+    // MARK: - M7 Part B.2 Job Cache Storage Manager
+
+    /// Total bytes occupied on disk inside `jobs/<jobID>/`.
+    public func jobCacheSizeBytes(for jobUID: UUID) -> Int64 {
+        directorySizeBytes(at: jobDirectory(for: jobUID))
+    }
+
+    /// Total bytes occupied across all jobs under `jobs/`.
+    public func totalJobsCacheSizeBytes() -> Int64 {
+        directorySizeBytes(at: jobsDirectory)
+    }
+
+    /// Deletes heavy media/image intermediate files (`stage15/audio.wav`, `stage1/crops/*.png`,
+    /// `stage2/sheets/*.png`, `stage1/extracted.sup`, `stage1/extracted_vobsub.mkv`) for `jobUID`
+    /// while strictly preserving `manifest.json`, structured JSON caches, and final subtitles.
+    /// Returns the number of bytes reclaimed.
+    @discardableResult
+    public func purgeHeavyCache(for jobUID: UUID) -> Int64 {
+        let dir = jobDirectory(for: jobUID)
+        let heavyTargets: [URL] = [
+            stage15AudioURL(for: jobUID),
+            stage1CropsDirectory(for: jobUID),
+            dir.appending(path: "stage2", directoryHint: .isDirectory).appending(path: "sheets", directoryHint: .isDirectory),
+            dir.appending(path: "stage1", directoryHint: .isDirectory).appending(path: "extracted.sup", directoryHint: .notDirectory),
+            dir.appending(path: "stage1", directoryHint: .isDirectory).appending(path: "extracted_vobsub.mkv", directoryHint: .notDirectory),
+        ]
+        var freed: Int64 = 0
+        let fm = FileManager.default
+        for target in heavyTargets where fm.fileExists(atPath: target.path) {
+            freed += directorySizeBytes(at: target)
+            try? fm.removeItem(at: target)
+        }
+        return freed
+    }
+
+    /// Purges heavy intermediate cache files across every job directory under `jobs/`, returning bytes freed.
+    @discardableResult
+    public func purgeAllHeavyCaches() -> Int64 {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: jobsDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var totalFreed: Int64 = 0
+        for entry in entries {
+            if let uid = UUID(uuidString: entry.lastPathComponent) {
+                totalFreed += purgeHeavyCache(for: uid)
+            }
+        }
+        return totalFreed
+    }
+
+    private func directorySizeBytes(at url: URL) -> Int64 {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
+        if !isDir.boolValue {
+            let attrs = try? fm.attributesOfItem(atPath: url.path)
+            return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        }
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var sum: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            if let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               values.isRegularFile == true,
+               let size = values.fileSize
+            {
+                sum += Int64(size)
+            }
+        }
+        return sum
     }
 
     private func makeEncoder() -> JSONEncoder {

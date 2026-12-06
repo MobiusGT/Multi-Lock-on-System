@@ -119,13 +119,18 @@ extension AppModel {
             sourceLanguage: preset?.sourceLanguage ?? "jpn"
         )
 
-        return try SubtitleExporter.export(
+        let result = try SubtitleExporter.export(
             cues: exportables,
             revisions: job.translationRevisions,
             stem: stem,
             to: directory,
             options: options
         )
+        if autoPurgeHeavyCacheAfterExport {
+            _ = stageCache.purgeHeavyCache(for: jobUID)
+            cacheRevision &+= 1
+        }
+        return result
     }
 }
 

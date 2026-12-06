@@ -38,7 +38,12 @@ final class AppModel {
     var pendingFolderInitialScan: BatchFolderScanResult? = nil
     var dvdPickerJobUID: UUID? = nil
     var dvdPickerMockResult: WorkerDVDInspectResult? = nil
-    var isBatchRunning: Bool = false { didSet { syncMenuState() } }
+    var isBatchRunning: Bool = false {
+        didSet {
+            syncSleepPreventionActivity()
+            syncMenuState()
+        }
+    }
     var isBatchPausedAfterCurrent: Bool = false
     var isBatchPausedRateLimited: Bool = false
     var batchCurrentIndex: Int = 0
@@ -50,19 +55,59 @@ final class AppModel {
     var extractionProgressText: String = ""
     var extractionProgressFraction: Double = 0
     var extractionErrorMessage: String? = nil
+    var softsubStatusMessage: String? = nil
+    var lastExtractedSoftsubURL: URL? = nil
     var rateLimitStatusMessage: String? = nil
     var rateLimitPausedJobUID: UUID? = nil
     var rateLimitPausedStage: PipelineStage? = nil
     var isRateLimitWaiting: Bool = false {
         didSet {
             AppIconController.shared.isExtracting = isExtracting && !isRateLimitWaiting
+            syncSleepPreventionActivity()
         }
     }
     var cacheRevision: Int = 0
     var isExtracting: Bool = false {
         didSet {
             AppIconController.shared.isExtracting = isExtracting && !isRateLimitWaiting
+            syncSleepPreventionActivity()
             syncMenuState()
+        }
+    }
+
+    var autoPurgeHeavyCacheAfterExport: Bool = UserDefaults.standard.bool(forKey: "cache.autoPurgeHeavyAfterExport") {
+        didSet {
+            if !Store.isOverridden {
+                UserDefaults.standard.set(autoPurgeHeavyCacheAfterExport, forKey: "cache.autoPurgeHeavyAfterExport")
+            }
+        }
+    }
+
+    @ObservationIgnored
+    private var sleepPreventionActivity: NSObjectProtocol? = nil
+
+    var isSleepPrevented: Bool {
+        sleepPreventionActivity != nil
+    }
+
+    func syncSleepPreventionActivity() {
+        let shouldKeepAwake = (isExtracting || isBatchRunning) && !isRateLimitWaiting
+        if shouldKeepAwake {
+            if sleepPreventionActivity == nil {
+                sleepPreventionActivity = ProcessInfo.processInfo.beginActivity(
+                    options: [.idleSystemSleepDisabled, .automaticTerminationDisabled],
+                    reason: "Active subtitle extraction"
+                )
+            }
+        } else {
+            releaseSleepPreventionActivity()
+        }
+    }
+
+    func releaseSleepPreventionActivity() {
+        if let activity = sleepPreventionActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            sleepPreventionActivity = nil
         }
     }
 

@@ -371,6 +371,44 @@ struct DependenciesSettings: View {
         }
 
         Section {
+            let _ = model.cacheRevision
+            let totalCacheBytes = model.stageCache.totalJobsCacheSizeBytes()
+            LabeledContent("Job Cache Usage") {
+                Text(ModelCacheScanner.formatByteCount(totalCacheBytes))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: Space.sm) {
+                Button("Purge Heavy Cache (Keep Final Subtitles)") {
+                    _ = model.stageCache.purgeAllHeavyCaches()
+                    model.cacheRevision &+= 1
+                }
+                .controlSize(.small)
+                .disabled(totalCacheBytes == 0)
+                .help("Delete stage15 audio.wav, raw stage1 crop PNGs, contact sheets, and temp demuxed streams while keeping manifests, SwiftData cues, and exported subtitles")
+                Spacer()
+            }
+            HStack(spacing: Space.xs) {
+                Toggle(
+                    "Auto-purge heavy cache after export",
+                    isOn: Binding(
+                        get: { model.autoPurgeHeavyCacheAfterExport },
+                        set: { model.autoPurgeHeavyCacheAfterExport = $0 }
+                    )
+                )
+                .help("Automatically remove large temporary WAV and PNG crops once .srt / .ass files are exported")
+                InfoPopoverButton(
+                    title: "Auto-Purge Heavy Cache",
+                    message: "Off by default so you can re-inspect crops and cue audio clips anytime. Enable this to automatically delete stage15/audio.wav, raw stage1/crops PNGs, contact sheets, and extracted bitmap tracks immediately after a successful subtitle export."
+                )
+            }
+        } header: {
+            Text("Job Cache Storage")
+        } footer: {
+            Text("Purging heavy cache reclaims disk space under jobs/ while preserving your extracted subtitle cues, manifests, and exported .srt / .ass files.")
+        }
+
+        Section {
             FullRowDisclosure(
                 "Hide Command Log",
                 collapsedTitle: "Show Command Log",

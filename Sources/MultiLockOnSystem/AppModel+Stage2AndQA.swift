@@ -223,6 +223,9 @@ extension AppModel {
                 rateLimitStatusMessage = savedMsg
                 rateLimitPausedJobUID = job.uid
                 rateLimitPausedStage = .stage2VisionOCR
+                if !isBatchRunning {
+                    NotificationService.shared.notifyRateLimitPaused(jobTitle: job.title, detail: savedMsg)
+                }
             } else {
                 if let updatedStage1 = outcome.updatedStage1Cues {
                     syncUpdatedRecrops(updatedStage1, for: job)
