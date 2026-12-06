@@ -1,0 +1,1380 @@
+import AppKit
+import MultiLockOnSystemKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// S-035 Dedicated `Sub Compare` (`⌘6`) workspace tab:
+/// - Compare up to 4 subtitle tracks (`.srt`, `.ass`/`.ssa`, `.vtt`, or active OCR job)
+/// - Watch any line in the embedded-only `libmpv` player (`MPVPlayerView`) with live Master `.ass` preview
+/// - Intelligent track timing quality scorer, Master Timing Modes, and per-line timing overrides
+/// - Original-Language CC direct-to-Stage 2.5 reference (skipping Whisper) or on-demand JP Audio STT
+/// - Side-by-side inline word diffs + Master Track editor with English+Romaji-only `Ask AI to Polish` (`⇧⌘P`)
+struct SubComparePage: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var keyMonitor: Any? = nil
+    @State private var isDropTargeted: Bool = false
+    @State private var editingTrackSlot: Int? = nil
+
+    private var visibleRows: [SubCompareRow] {
+        model.visibleSubCompareRows
+    }
+
+    private var selectedRow: SubCompareRow? {
+        model.subCompareSelectedRow
+    }
+
+    private var subtitleText: String {
+        if model.subCompareTracks.isEmpty {
+            return "Load up to 4 subtitle tracks to compare"
+        }
+        return "\(model.subCompareTracks.count) tracks • \(model.subCompareRows.count) rows • \(model.subCompareDiffCount) diffs • \(model.subCompareReviewedCount) reviewed"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            setupAndControlsDeck
+                .overlay(alignment: .bottom) { Divider() }
+
+            if let error = model.subCompareErrorMessage {
+                inlineBanner(message: error, isError: true) {
+                    model.subCompareErrorMessage = nil
+                }
+                .overlay(alignment: .bottom) { Divider() }
+            } else if let status = model.subCompareStatusMessage {
+                inlineBanner(message: status, isError: false) {
+                    model.subCompareStatusMessage = nil
+                }
+                .overlay(alignment: .bottom) { Divider() }
+            }
+
+            if model.subCompareShowVideoPane {
+                embeddedPlayerSection
+                    .overlay(alignment: .bottom) { Divider() }
+            }
+
+            if model.subCompareTracks.isEmpty {
+                emptyWorkspaceState
+            } else if visibleRows.isEmpty {
+                filteredEmptyState
+            } else {
+                comparisonRowsList
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .gridArea("page")
+        .navigationTitle(SidebarItem.subCompare.title)
+        .navigationSubtitle(subtitleText)
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
+                    .strokeBorder(Palette.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    .background(Palette.accentSoft.opacity(0.45))
+                    .padding(Space.sm)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleFileDrop)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                PipelinePresetToolbarMenu()
+            }
+            ToolbarSpacer(.flexible)
+            ToolbarItemGroup {
+                Button("Add Track…", systemImage: "plus.rectangle.on.rectangle") {
+                    pickSubtitleTrackFiles()
+                }
+                .disabled(model.subCompareTracks.count >= 4)
+                .help("Load one or more .srt, .ass, .ssa, or .vtt tracks into Sub Compare (up to 4 tracks)")
+
+                Button("Import Job", systemImage: "tray.and.arrow.down") {
+                    _ = model.importActiveJobAsSubCompareTrack()
+                }
+                .disabled(model.activeExportJob() == nil || model.subCompareTracks.count >= 4)
+                .help("Import cues from the active extraction job directly as a comparison track")
+
+                Button("Attach Video…", systemImage: "film") {
+                    pickVideoFile()
+                }
+                .help("Attach an MKV, MP4, M2TS, or VOB video to the embedded libmpv player")
+
+                Button("Export Master…", systemImage: "square.and.arrow.up") {
+                    model.exportTriggerCount += 1
+                }
+                .disabled(model.subCompareRows.isEmpty)
+                .help("Export Master Track to .srt, styled .ass, and optional release notes (⌘E)")
+            }
+        }
+        .onAppear {
+            if !Store.isOverridden {
+                model.ensureSubComparePlayerReady()
+            } else if !model.subComparePlayer.probe.isAvailable {
+                // Lightweight probe only in snapshot/test mode
+                model.subComparePlayer.setPreviewState(
+                    probe: MPVLibraryResolver.resolve(
+                        preference: model.dependencies.mpvSourcePreference,
+                        customPath: model.dependencies.mpvCustomDylibPath
+                    ),
+                    videoTitle: model.subCompareVideoURL?.lastPathComponent,
+                    currentMs: selectedRow?.masterStartMs ?? 72_400,
+                    durationMs: 1_440_000,
+                    isPlaying: false
+                )
+            }
+            installKeyboardMonitor()
+        }
+        .onDisappear {
+            removeKeyboardMonitor()
+            model.subComparePlayer.pause()
+        }
+        .onChange(of: model.dependencies.mpvReloadRevision) { _, _ in
+            if !Store.isOverridden {
+                model.reloadSubComparePlayerEngine()
+            }
+        }
+    }
+
+    // MARK: - Top Setup & Controls Deck
+
+    private var setupAndControlsDeck: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            // Row 1: Loaded Track 1..4 Chips + Original-Language Reference Controls
+            HStack(spacing: Space.sm) {
+                ForEach(0..<4, id: \.self) { slot in
+                    if let track = model.subCompareTracks.first(where: { $0.slotIndex == slot }) {
+                        loadedTrackChip(track)
+                    } else if slot == model.subCompareTracks.count || slot < 2 {
+                        emptyTrackSlotButton(slot: slot)
+                    }
+                }
+
+                Spacer(minLength: Space.sm)
+
+                originalReferenceStrip
+            }
+
+            // Row 2: Alignment, Timing Mode, Recommended Timing Score, Filter, Layers, Player toggle
+            HStack(spacing: Space.sm) {
+                AdaptiveOptionPicker(
+                    "Alignment",
+                    options: SubCompareAlignmentMode.allCases,
+                    selection: Binding(
+                        get: { model.subCompareAlignmentMode },
+                        set: { model.setSubCompareAlignmentMode($0) }
+                    ),
+                    help: "Choose how tracks align: Auto hybrid time+dialogue, Strict Time, or Dialogue Only for commercial cuts"
+                ) { $0.title }
+                .labelsHidden()
+                .frame(width: 176)
+
+                AdaptiveOptionPicker(
+                    "Timing",
+                    options: SubCompareMasterTimingMode.allCases,
+                    selection: Binding(
+                        get: { model.subCompareTimingMode },
+                        set: { model.setSubCompareTimingMode($0, pinnedSlot: nil, undoManager: undoManager) }
+                    ),
+                    help: "Choose how the Master Track gets its timestamps: Recommended Track, Best Timing Per Line, or Auto-Timing"
+                ) { $0.shortTitle }
+                .labelsHidden()
+                .frame(width: 136)
+
+                if let recommended = model.subCompareRecommendedScore {
+                    HStack(spacing: Space.xs) {
+                        StatusBadge(
+                            title: "Rec: T\(recommended.slotIndex + 1) \(recommended.totalScore)/100",
+                            symbol: "timer",
+                            tone: recommended.totalScore >= 80 ? .ready : (recommended.totalScore >= 60 ? .warning : .error)
+                        )
+                        .help("Highest timing quality track: \(recommended.label) (\(recommended.summary))")
+
+                        InfoPopoverButton(
+                            title: "Track Timing Quality Scores",
+                            message: timingScoresPopoverMessage
+                        )
+                    }
+                }
+
+                HStack(spacing: Space.xs) {
+                    ForEach(SubCompareFilterMode.allCases) { filter in
+                        filterPill(filter)
+                    }
+                }
+
+                Spacer(minLength: Space.xs)
+
+                HStack(spacing: Space.xs) {
+                    layerTogglePill("Orig", isOn: Bindable(model).subCompareShowOriginalCC, help: "Show or hide original-language CC / STT reference")
+                    layerTogglePill("Romaji", isOn: Bindable(model).subCompareShowRomaji, help: "Show or hide phonetic Romanization reference")
+                    layerTogglePill("AI EN", isOn: Bindable(model).subCompareShowAITranslation, help: "Show or hide AI English reference translation")
+                }
+
+                Button {
+                    model.subCompareShowVideoPane.toggle()
+                } label: {
+                    Label(model.subCompareShowVideoPane ? "Hide Video" : "Show Video", systemImage: "play.tv")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Show or hide the embedded libmpv video player pane")
+            }
+        }
+        .padding(.horizontal, Space.margin)
+        .padding(.vertical, Space.md)
+        .gridProbe("sub-compare-header", area: "page")
+    }
+
+    private func loadedTrackChip(_ track: SubCompareTrack) -> some View {
+        let isAnchor = track.slotIndex == model.subCompareAnchorSlot
+        let isRecommended = track.slotIndex == model.subCompareRecommendedSlot && !model.subCompareTrackScores.isEmpty
+        let ink = Surface.trackInk(for: track.slotIndex)
+        let fill = Surface.trackFill(for: track.slotIndex)
+        let isPopoverPresented = Binding<Bool>(
+            get: { editingTrackSlot == track.slotIndex },
+            set: { editingTrackSlot = $0 ? track.slotIndex : nil }
+        )
+
+        return Button {
+            editingTrackSlot = track.slotIndex
+        } label: {
+            HStack(spacing: Space.xs) {
+                Circle()
+                    .fill(ink)
+                    .frame(width: Space.sm, height: Space.sm)
+
+                Text("T\(track.slotIndex + 1)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(ink)
+
+                Text(track.label)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 112, alignment: .leading)
+
+                if isAnchor {
+                    Image(systemName: "star.fill")
+                        .font(.caption2)
+                        .foregroundStyle(ink)
+                }
+
+                if track.effectiveOffsetMs != 0 {
+                    Text(formatSignedMs(track.effectiveOffsetMs))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                if isRecommended {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Surface.success)
+                }
+            }
+            .padding(.horizontal, Space.sm)
+            .padding(.vertical, Space.xs)
+            .background(fill, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                    .strokeBorder(ink.opacity(isAnchor ? 0.65 : 0.3), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .help("Configure Track \(track.slotIndex + 1) (\(track.label)): rename, set anchor, adjust ±ms offset, or remove")
+        .popover(isPresented: isPopoverPresented, arrowEdge: .bottom) {
+            SubCompareTrackConfigPopover(track: track)
+                .environment(model)
+        }
+    }
+
+    private func emptyTrackSlotButton(slot: Int) -> some View {
+        Button {
+            pickSubtitleTrackFiles(preferredSlot: slot)
+        } label: {
+            HStack(spacing: Space.xs) {
+                Image(systemName: "plus")
+                    .font(.caption2)
+                Text("Track \(slot + 1)")
+                    .font(.caption)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, Space.sm)
+            .padding(.vertical, Space.xs)
+            .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                    .strokeBorder(Surface.hairline, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            )
+        }
+        .buttonStyle(.plain)
+        .help("Load a subtitle file (.srt, .ass, .ssa, .vtt) into Track \(slot + 1)")
+    }
+
+    private var originalReferenceStrip: some View {
+        HStack(spacing: Space.xs) {
+            if let ccLabel = model.subCompareOriginalCCSourceLabel {
+                StatusBadge(title: ccLabel, symbol: "captions.bubble.fill", tone: .info)
+                    .help("Original-language reference active — Whisper STT skipped automatically when CC is loaded")
+            } else if model.subCompareVideoURL != nil {
+                Button {
+                    model.transcribeSubCompareJPAudio()
+                } label: {
+                    Label(
+                        model.isSubCompareBusy ? "Transcribing…" : "Transcribe JP Audio",
+                        systemImage: "waveform"
+                    )
+                    .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(model.isSubCompareBusy)
+                .help("No original-language CC found — run Stage 1.5 Whisper STT + Stage 2.5 Romaji & AI English translation on demand")
+            }
+
+            Button {
+                pickOriginalCCFile()
+            } label: {
+                Label(
+                    model.subCompareOriginalCCSourceLabel == nil ? "Load JP CC…" : "Replace CC…",
+                    systemImage: "doc.text"
+                )
+                .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(model.isSubCompareBusy)
+            .help("Attach an original-language CC file (.srt/.ass/.vtt) to run directly through Romaji & AI translation without Whisper")
+        }
+    }
+
+    private func filterPill(_ filter: SubCompareFilterMode) -> some View {
+        let active = model.subCompareFilter == filter
+        return Button {
+            model.subCompareFilter = filter
+        } label: {
+            Text(filter.title)
+                .font(.caption.weight(active ? .semibold : .regular))
+                .foregroundStyle(active ? Palette.accentText : .secondary)
+                .padding(.horizontal, Space.sm)
+                .padding(.vertical, Space.xs)
+                .background(
+                    active ? Palette.accentSoft : Surface.card,
+                    in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                        .strokeBorder(active ? Palette.accent.opacity(0.45) : Surface.hairline, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .help("Filter comparison rows to \(filter.title.lowercased())")
+    }
+
+    private func layerTogglePill(_ title: String, isOn: Binding<Bool>, help: String) -> some View {
+        Button {
+            isOn.wrappedValue.toggle()
+        } label: {
+            Text(title)
+                .font(.caption2.weight(isOn.wrappedValue ? .semibold : .regular))
+                .foregroundStyle(isOn.wrappedValue ? Palette.accentText : .secondary)
+                .padding(.horizontal, Space.sm)
+                .padding(.vertical, Space.xs)
+                .background(
+                    isOn.wrappedValue ? Palette.accentSoft : Surface.card,
+                    in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                        .strokeBorder(isOn.wrappedValue ? Palette.accent.opacity(0.45) : Surface.hairline, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private var timingScoresPopoverMessage: String {
+        guard !model.subCompareTrackScores.isEmpty else {
+            return "Load subtitle tracks to evaluate timing quality across overlaps, flash cues (<600 ms), reading speed, speech alignment, and video scene cuts."
+        }
+        let lines = model.subCompareTrackScores.map { score in
+            let star = score.slotIndex == model.subCompareRecommendedSlot ? "★ " : ""
+            return "\(star)Track \(score.slotIndex + 1) (\(score.label)): \(score.summary)"
+        }
+        return lines.joined(separator: "\n\n") + "\n\nTip: Click any row's timestamp pill to override timing per line (T1–T4, Auto, ±50 ms nudge, or Set from Playhead)."
+    }
+
+    // MARK: - Collapsible Embedded Video Player Pane
+
+    private var embeddedPlayerSection: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.md) {
+                Label(
+                    model.subCompareVideoURL?.lastPathComponent ?? "Embedded Video Preview (libmpv)",
+                    systemImage: "play.rectangle.fill"
+                )
+                .font(.callout.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+                Spacer(minLength: Space.sm)
+
+                Toggle("Auto-Play on Select", isOn: Bindable(model).subCompareAutoPlayOnSelect)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .help("Automatically play the embedded video whenever you select a comparison row")
+
+                if !model.subCompareSceneCutMs.isEmpty {
+                    StatusBadge(
+                        title: "\(model.subCompareSceneCutMs.count) Scene Cuts",
+                        symbol: "scissors",
+                        tone: .neutral
+                    )
+                    .help("Cached FFmpeg scene-change boundaries used for timing quality scoring and Auto-Timing ±150 ms snapping")
+                }
+            }
+
+            MPVPlayerView(
+                controller: model.subComparePlayer,
+                activeCueStartMs: selectedRow?.masterStartMs,
+                activeCueEndMs: selectedRow?.masterEndMs,
+                canInstallHomebrewMPV: model.dependencies.homebrewPath != nil,
+                isInstallingMPV: model.dependencies.isBusy,
+                onInstallHomebrewMPV: {
+                    model.dependencies.installOrUpdateMPV()
+                },
+                onOpenDependenciesSettings: {
+                    model.settingsTab = .dependencies
+                    openSettings()
+                },
+                onSetStartFromPlayhead: { ms in
+                    model.setSubCompareRowStartFromPlayhead(ms, undoManager: undoManager)
+                },
+                onSetEndFromPlayhead: { ms in
+                    model.setSubCompareRowEndFromPlayhead(ms, undoManager: undoManager)
+                },
+                onAttachVideo: {
+                    pickVideoFile()
+                }
+            )
+        }
+        .padding(.horizontal, Space.margin)
+        .padding(.vertical, Space.md)
+        .gridProbe("sub-compare-player", area: "page")
+    }
+
+    // MARK: - Comparison Rows List
+
+    private var comparisonRowsList: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.md) {
+                    ForEach(visibleRows) { row in
+                        SubCompareRowCard(
+                            row: row,
+                            tracks: model.subCompareTracks,
+                            isSelected: model.subCompareSelectedRowID == row.id,
+                            showOriginalCC: model.subCompareShowOriginalCC,
+                            showRomaji: model.subCompareShowRomaji,
+                            showAITranslation: model.subCompareShowAITranslation,
+                            suggestions: model.subComparePolishSuggestions[row.id] ?? [],
+                            isPolishing: model.subComparePolishingRowID == row.id,
+                            undoManager: undoManager
+                        )
+                        .id(row.id)
+                    }
+                }
+                .padding(.horizontal, Space.margin)
+                .padding(.vertical, Space.md)
+                .gridProbe("sub-compare-rows", area: "page")
+            }
+            .onChange(of: model.subCompareSelectedRowID, initial: false) { _, newID in
+                guard let newID else { return }
+                withAnimation(Motion.ui(reduceMotion: reduceMotion)) {
+                    proxy.scrollTo(newID, anchor: .center)
+                }
+            }
+        }
+    }
+
+    // MARK: - Empty States & Banners
+
+    private var emptyWorkspaceState: some View {
+        ContentUnavailableView {
+            Label("Compare Up to 4 Subtitle Tracks", systemImage: "square.split.2x2")
+        } description: {
+            Text("Drop .srt, .ass, .ssa, or .vtt files here — or import your active extraction job — to diff dialogue side by side, watch lines in embedded libmpv, and assemble one polished Master track.")
+        } actions: {
+            HStack(spacing: Space.sm) {
+                Button("Add Subtitle Tracks…", systemImage: "plus.rectangle.on.rectangle") {
+                    pickSubtitleTrackFiles()
+                }
+                .buttonStyle(.borderedProminent)
+                .help("Open subtitle files to compare side by side")
+
+                if model.activeExportJob() != nil {
+                    Button("Import Active Extraction Job", systemImage: "tray.and.arrow.down") {
+                        _ = model.importActiveJobAsSubCompareTrack()
+                    }
+                    .buttonStyle(.bordered)
+                    .help("Import cues from the current extraction job into Track 1")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .gridProbe("sub-compare-rows", area: "page")
+    }
+
+    private var filteredEmptyState: some View {
+        ContentUnavailableView {
+            Label("No Matching Comparison Rows", systemImage: "line.3.horizontal.decrease.circle")
+        } description: {
+            Text("No rows match the active filter or search query.")
+        } actions: {
+            Button("Show All Rows") {
+                model.subCompareFilter = .all
+                model.searchText = ""
+            }
+            .buttonStyle(.bordered)
+            .help("Reset filter and search query to show all aligned rows")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .gridProbe("sub-compare-rows", area: "page")
+    }
+
+    private func inlineBanner(message: String, isError: Bool, dismiss: @escaping () -> Void) -> some View {
+        HStack(spacing: Space.sm) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                .foregroundStyle(isError ? Surface.danger : Surface.info)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer(minLength: Space.sm)
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2)
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss message")
+        }
+        .padding(.horizontal, Space.margin)
+        .padding(.vertical, Space.sm)
+        .background(isError ? Surface.dangerFill : Surface.infoFill)
+    }
+
+    // MARK: - File Pickers & Drag-and-Drop
+
+    private func pickSubtitleTrackFiles(preferredSlot: Int? = nil) {
+        let panel = NSOpenPanel()
+        panel.title = "Select Subtitle Track(s)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = preferredSlot == nil
+        panel.allowedContentTypes = SubtitleFileParser.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
+        if panel.runModal() == .OK {
+            for (offset, url) in panel.urls.enumerated() {
+                let targetSlot = offset == 0 ? preferredSlot : nil
+                if !model.addSubCompareTrack(from: url, preferredSlot: targetSlot) {
+                    break
+                }
+            }
+        }
+    }
+
+    private func pickVideoFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Attach Video for Embedded Preview"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        let videoExts = ["mkv", "mp4", "m4v", "mov", "m2ts", "ts", "vob", "webm"]
+        panel.allowedContentTypes = videoExts.compactMap { UTType(filenameExtension: $0) } + [.movie]
+        if panel.runModal() == .OK, let url = panel.url {
+            model.attachVideoToSubCompare(url: url)
+        }
+    }
+
+    private func pickOriginalCCFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Load Original-Language Closed Captions (JP / CJK / KO)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = SubtitleFileParser.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
+        if panel.runModal() == .OK, let url = panel.url {
+            model.attachExternalOriginalCC(url: url)
+        }
+    }
+
+    private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
+        let videoExts: Set<String> = ["mkv", "mp4", "m4v", "mov", "m2ts", "ts", "vob", "webm"]
+        var accepted = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            accepted = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let resolvedURL: URL?
+                if let data = item as? Data {
+                    resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let url = item as? URL {
+                    resolvedURL = url
+                } else {
+                    resolvedURL = nil
+                }
+                guard let url = resolvedURL else { return }
+                let ext = url.pathExtension.lowercased()
+                Task { @MainActor in
+                    if SubtitleFileParser.supportedExtensions.contains(ext) {
+                        _ = model.addSubCompareTrack(from: url)
+                    } else if videoExts.contains(ext) {
+                        model.attachVideoToSubCompare(url: url)
+                    }
+                }
+            }
+        }
+        return accepted
+    }
+
+    // MARK: - Keyboard Navigation (`⌥1`–`⌥4`, `⌘↓`/`⌘↑`, `⌥Space`)
+
+    private func installKeyboardMonitor() {
+        removeKeyboardMonitor()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model, undoManager] event in
+            guard model.sidebar == .subCompare else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+            // ⌥1 .. ⌥4 -> Pick Track 1..4 for active row
+            if flags == [.option], let chars = event.charactersIgnoringModifiers {
+                if let digit = Int(chars), (1...4).contains(digit) {
+                    if let rowID = model.subCompareSelectedRowID ?? model.visibleSubCompareRows.first?.id {
+                        model.selectTrackForSubCompareRow(rowID: rowID, slot: digit - 1, undoManager: undoManager)
+                        return nil
+                    }
+                }
+            }
+
+            // ⌥Space -> Play / Pause active cue in embedded libmpv
+            if flags == [.option] && event.keyCode == 49 {
+                if let rowID = model.subCompareSelectedRowID ?? model.visibleSubCompareRows.first?.id {
+                    if model.subComparePlayer.isPlaying {
+                        model.subComparePlayer.pause()
+                    } else {
+                        model.seekSubComparePlayer(toRowID: rowID, autoPlay: true)
+                    }
+                    return nil
+                }
+            }
+
+            // ⌘↓ / ⌘↑ -> Step between visible comparison rows
+            if flags == [.command] && (event.keyCode == 125 || event.keyCode == 126) {
+                let list = model.visibleSubCompareRows
+                guard !list.isEmpty else { return event }
+                let delta = event.keyCode == 125 ? 1 : -1
+                if let currentID = model.subCompareSelectedRowID,
+                   let idx = list.firstIndex(where: { $0.id == currentID })
+                {
+                    let nextIdx = min(max(0, idx + delta), list.count - 1)
+                    model.seekSubComparePlayer(toRowID: list[nextIdx].id)
+                } else if let first = list.first {
+                    model.seekSubComparePlayer(toRowID: first.id)
+                }
+                return nil
+            }
+
+            return event
+        }
+    }
+
+    private func removeKeyboardMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+
+    private func formatSignedMs(_ ms: Int) -> String {
+        ms >= 0 ? "+\(ms)ms" : "\(ms)ms"
+    }
+}
+
+// MARK: - Track Configuration Popover (Rename, Anchor, ±ms Offset, Remove)
+
+private struct SubCompareTrackConfigPopover: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    let track: SubCompareTrack
+    @State private var draftLabel: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            HStack(spacing: Space.xs) {
+                Circle()
+                    .fill(Surface.trackInk(for: track.slotIndex))
+                    .frame(width: Space.sm, height: Space.sm)
+                Text("Track \(track.slotIndex + 1)")
+                    .font(.headline)
+                Spacer()
+                Text("\(track.cues.count) cues")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Label")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField("Track label", text: $draftLabel)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        model.renameSubCompareTrack(slot: track.slotIndex, label: draftLabel)
+                    }
+                    .help("Give this subtitle track a clear name (for example, Blu-ray or Fansub A)")
+            }
+
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack {
+                    Text("Manual Timing Offset")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(track.manualOffsetMs >= 0 ? "+" : "")\(track.manualOffsetMs) ms")
+                        .font(.caption.monospacedDigit())
+                }
+
+                HStack(spacing: Space.xs) {
+                    Button("-100 ms") {
+                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs - 100)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Shift this track 100 ms earlier")
+
+                    Button("-25 ms") {
+                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs - 25)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Shift this track 25 ms earlier")
+
+                    Button("0") {
+                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: 0)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Reset manual offset to 0 ms")
+
+                    Button("+25 ms") {
+                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs + 25)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Shift this track 25 ms later")
+
+                    Button("+100 ms") {
+                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs + 100)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Shift this track 100 ms later")
+                }
+
+                if track.estimatedOffsetMs != 0 || abs(track.fpsScaleFactor - 1.0) > 0.001 {
+                    Text("Auto-estimated: \(track.estimatedOffsetMs >= 0 ? "+" : "")\(track.estimatedOffsetMs) ms · FPS ×\(String(format: "%.4f", track.fpsScaleFactor))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: Space.sm) {
+                Button {
+                    model.renameSubCompareTrack(slot: track.slotIndex, label: draftLabel)
+                    model.setSubCompareAnchor(slot: track.slotIndex)
+                    dismiss()
+                } label: {
+                    Label(
+                        track.slotIndex == model.subCompareAnchorSlot ? "Anchor Track" : "Set as Anchor",
+                        systemImage: "star.fill"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(track.slotIndex == model.subCompareAnchorSlot)
+                .help("Use this track as the baseline Anchor for alignment and inline diff highlighting")
+
+                Spacer()
+
+                Button("Remove", role: .destructive) {
+                    model.removeSubCompareTrack(slot: track.slotIndex)
+                    dismiss()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Remove this subtitle track from Sub Compare")
+            }
+        }
+        .padding(Space.lg)
+        .frame(width: 312)
+        .onAppear {
+            draftLabel = track.label
+        }
+        .onDisappear {
+            if draftLabel != track.label {
+                model.renameSubCompareTrack(slot: track.slotIndex, label: draftLabel)
+            }
+        }
+    }
+}
+
+// MARK: - Comparison Row Card (Track Diffs + Reference Layers + Master Editor + AI Polish)
+
+private struct SubCompareRowCard: View {
+    @Environment(AppModel.self) private var model
+
+    let row: SubCompareRow
+    let tracks: [SubCompareTrack]
+    let isSelected: Bool
+    let showOriginalCC: Bool
+    let showRomaji: Bool
+    let showAITranslation: Bool
+    let suggestions: [LinePolishSuggestion]
+    let isPolishing: Bool
+    let undoManager: UndoManager?
+
+    @State private var showTimingPopover: Bool = false
+
+    private var masterDurationMs: Int {
+        max(1, row.masterEndMs - row.masterStartMs)
+    }
+
+    private var masterCharCount: Int {
+        row.masterText.replacingOccurrences(of: "\n", with: "").count
+    }
+
+    private var masterCPS: Double {
+        Double(masterCharCount) / (Double(masterDurationMs) / 1000.0)
+    }
+
+    private var hasVisibleReference: Bool {
+        (showOriginalCC && !row.originalCC.isEmpty)
+            || (showRomaji && !row.romaji.isEmpty)
+            || (showAITranslation && !row.aiTranslation.isEmpty)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+
+        VStack(alignment: .leading, spacing: Space.sm) {
+            rowHeaderBar
+
+            if hasVisibleReference {
+                referenceSubBar
+            }
+
+            candidateTracksStrip
+
+            masterEditorStrip
+        }
+        .padding(Space.md)
+        .background(isSelected ? Surface.cardHover : Surface.card, in: shape)
+        .overlay(
+            shape.strokeBorder(
+                isSelected ? Palette.accent.opacity(0.65) : Surface.hairline,
+                lineWidth: isSelected ? 1.5 : 1
+            )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            model.seekSubComparePlayer(toRowID: row.id)
+        }
+    }
+
+    // MARK: - Row Header
+
+    private var rowHeaderBar: some View {
+        HStack(spacing: Space.sm) {
+            Text("#\(row.rowIndex)")
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+
+            rowStatusBadge
+
+            Button {
+                showTimingPopover = true
+            } label: {
+                HStack(spacing: Space.xs) {
+                    Image(systemName: "clock")
+                        .font(.caption2)
+                    Text("\(SubtitleCue.formatMs(row.masterStartMs)) → \(SubtitleCue.formatMs(row.masterEndMs))")
+                        .font(.caption.monospacedDigit())
+                    Text("· \(row.timingSource.shortLabel)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Palette.accentText)
+                }
+                .padding(.horizontal, Space.sm)
+                .padding(.vertical, Space.xs)
+                .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                        .strokeBorder(Surface.hairline, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Inspect or override this row's Master timing (T1–T4, Auto, ±50 ms nudge, or Set from Playhead)")
+            .popover(isPresented: $showTimingPopover, arrowEdge: .bottom) {
+                SubCompareTimingOverridePopover(row: row, tracks: tracks, undoManager: undoManager)
+                    .environment(model)
+            }
+
+            Button {
+                model.seekSubComparePlayer(toRowID: row.id, autoPlay: true)
+            } label: {
+                Image(systemName: "play.fill")
+                    .font(.caption2)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(model.subCompareVideoURL == nil)
+            .help("Jump embedded libmpv player to this line and play (⌥Space)")
+
+            Spacer(minLength: Space.sm)
+
+            Button {
+                model.toggleSubCompareRowReviewed(rowID: row.id)
+            } label: {
+                Label(
+                    row.isReviewed ? "Reviewed" : "Mark Reviewed",
+                    systemImage: row.isReviewed ? "checkmark.circle.fill" : "circle"
+                )
+                .font(.caption.weight(row.isReviewed ? .semibold : .regular))
+                .foregroundStyle(row.isReviewed ? Surface.success : .secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Toggle whether this row's Master subtitle line is finalized")
+
+            Menu {
+                Button("Split Row") {
+                    model.splitSubCompareRow(rowID: row.id, undoManager: undoManager)
+                }
+                Button("Merge with Next Row") {
+                    model.mergeSubCompareRowWithNext(rowID: row.id, undoManager: undoManager)
+                }
+                Divider()
+                Button("Delete Row", role: .destructive) {
+                    model.deleteSubCompareRow(rowID: row.id, undoManager: undoManager)
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Split, merge, or delete this Master Track row")
+        }
+    }
+
+    private var rowStatusBadge: some View {
+        let config: (symbol: String, tone: StatusTone) = switch row.status {
+        case .identical: ("equal.circle.fill", .ready)
+        case .minorDiff: ("exclamationmark.circle", .info)
+        case .majorDiff: ("exclamationmark.triangle.fill", .warning)
+        case .missingInTrack: ("minus.circle.fill", .error)
+        }
+        return StatusBadge(title: row.status.title, symbol: config.symbol, tone: config.tone)
+    }
+
+    // MARK: - Original-Language Reference Sub-Bar
+
+    private var referenceSubBar: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            if showOriginalCC && !row.originalCC.isEmpty {
+                referenceRow(label: "ORIG", text: row.originalCC, tone: Surface.info)
+            }
+            if showRomaji && !row.romaji.isEmpty {
+                referenceRow(label: "ROMAJI", text: row.romaji, tone: Palette.accentText)
+            }
+            if showAITranslation && !row.aiTranslation.isEmpty {
+                referenceRow(label: "AI EN", text: row.aiTranslation, tone: Surface.success)
+            }
+        }
+        .padding(.horizontal, Space.sm)
+        .padding(.vertical, Space.xs)
+        .background(Surface.infoFill.opacity(0.45), in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+    }
+
+    private func referenceRow(label: String, text: String, tone: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(tone)
+                .frame(width: 48, alignment: .leading)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: - Side-by-Side Candidate Track Cards
+
+    private var candidateTracksStrip: some View {
+        HStack(alignment: .top, spacing: Space.sm) {
+            ForEach(tracks) { track in
+                candidateTrackCard(for: track)
+            }
+        }
+    }
+
+    private func candidateTrackCard(for track: SubCompareTrack) -> some View {
+        let cell = row.cells[track.slotIndex]
+        let isPicked = row.selectedTrackSlot == track.slotIndex
+        let ink = Surface.trackInk(for: track.slotIndex)
+        let fill = Surface.trackFill(for: track.slotIndex)
+        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+
+        return Button {
+            if cell != nil {
+                model.selectTrackForSubCompareRow(rowID: row.id, slot: track.slotIndex, undoManager: undoManager)
+                model.seekSubComparePlayer(toRowID: row.id)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(spacing: Space.xs) {
+                    Circle()
+                        .fill(ink)
+                        .frame(width: 6, height: 6) // grid: ok micro track dot
+                    Text("T\(track.slotIndex + 1) · \(track.label)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Text("⌥\(track.slotIndex + 1)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.tertiary)
+                }
+
+                if let cell {
+                    diffHighlightedText(cell: cell)
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if cell.cueIndices.count > 1 {
+                        Text("Merged \(cell.cueIndices.count) split cues")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Missing in Track")
+                        .font(.caption)
+                        .italic()
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(Space.sm)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(isPicked ? fill : Surface.card, in: shape)
+            .overlay(
+                shape.strokeBorder(
+                    isPicked ? ink.opacity(0.75) : Surface.hairline,
+                    lineWidth: isPicked ? 1.5 : 1
+                )
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(cell == nil)
+        .help(
+            cell == nil
+                ? "No aligned cue in \(track.label) for row #\(row.rowIndex)"
+                : "Select Track \(track.slotIndex + 1) (\(track.label)) for Master Track (⌥\(track.slotIndex + 1))"
+        )
+    }
+
+    private func diffHighlightedText(cell: SubCompareTrackCell) -> Text {
+        guard !cell.diffSpans.isEmpty else {
+            return Text(cell.text)
+        }
+        var attributed = AttributedString()
+        for span in cell.diffSpans {
+            switch span.kind {
+            case .equal:
+                attributed.append(AttributedString(span.text))
+            case .added:
+                var piece = AttributedString(span.text)
+                piece.foregroundColor = Surface.warning
+                piece.backgroundColor = Surface.warningFill
+                piece.inlinePresentationIntent = .stronglyEmphasized
+                attributed.append(piece)
+            case .removed:
+                continue
+            }
+        }
+        return Text(attributed)
+    }
+
+    // MARK: - Master Track Live Editor & AI Naturalness Polish
+
+    private var masterEditorStrip: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.sm) {
+                Text("Master")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Palette.accentText)
+
+                Text("\(masterCharCount) chars · \(String(format: "%.1f", masterCPS)) CPS")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(masterCPS > 25 ? Surface.warning : .secondary)
+
+                if !row.aiPolishNote.isEmpty {
+                    Text("· \(row.aiPolishNote)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: Space.sm)
+
+                Button {
+                    model.toggleSubCompareMasterItalic(rowID: row.id, undoManager: undoManager)
+                } label: {
+                    Image(systemName: "italic")
+                        .font(.caption2)
+                }
+                .buttonStyle(.bordered)
+                .tint(row.masterIsItalic ? Palette.accent : nil)
+                .controlSize(.mini)
+                .help("Toggle italics on this Master Track line")
+
+                Button {
+                    model.toggleSubCompareMasterTopZone(rowID: row.id, undoManager: undoManager)
+                } label: {
+                    Text("\\an8")
+                        .font(.caption2.monospaced())
+                }
+                .buttonStyle(.bordered)
+                .tint(row.masterIsTopZone ? Palette.accent : nil)
+                .controlSize(.mini)
+                .help("Toggle top-screen alignment (\\an8) on this Master Track line")
+
+                AdaptiveOptionPicker(
+                    "Tone",
+                    options: SubComparePolishToneHint.allCases,
+                    selection: Bindable(model).subComparePolishToneHint,
+                    help: "Tone hint sent when asking AI to polish a line"
+                ) { $0.title }
+                .labelsHidden()
+                .frame(width: 132)
+
+                Button {
+                    model.subCompareSelectedRowID = row.id
+                    model.askAIToPolishSubCompareRow(rowID: row.id)
+                } label: {
+                    Label(
+                        isPolishing ? "Polishing…" : "Ask AI to Polish",
+                        systemImage: "sparkles"
+                    )
+                    .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isPolishing)
+                .help("Generate 2–3 natural English subtitle rewrites in English + Romanization only (⇧⌘P)")
+            }
+
+            TextField(
+                "Final Master subtitle line…",
+                text: Binding(
+                    get: { row.masterText },
+                    set: { model.updateSubCompareMasterText(rowID: row.id, text: $0, undoManager: undoManager) }
+                ),
+                axis: .vertical
+            )
+            .textFieldStyle(.roundedBorder)
+            .font(.body)
+            .lineLimit(1...4)
+            .help("Edit the final Master subtitle text directly — updates live preview in embedded libmpv")
+
+            if !suggestions.isEmpty {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    ForEach(suggestions) { suggestion in
+                        Button {
+                            model.applySubComparePolishSuggestion(
+                                rowID: row.id,
+                                suggestion: suggestion,
+                                undoManager: undoManager
+                            )
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                                StatusBadge(title: suggestion.tone, symbol: "sparkles", tone: .info)
+                                VStack(alignment: .leading, spacing: 2) { // grid: ok micro text pairing
+                                    Text(suggestion.text)
+                                        .font(.callout.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .multilineTextAlignment(.leading)
+                                    Text(suggestion.note)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                Spacer(minLength: Space.xs)
+                                Text("Apply")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Palette.accentText)
+                            }
+                            .padding(.horizontal, Space.sm)
+                            .padding(.vertical, Space.xs)
+                            .background(Palette.accentSoft.opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                                    .strokeBorder(Palette.accent.opacity(0.35), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Apply this AI polish suggestion to the Master Track (reversible with ⌘Z)")
+                    }
+                }
+                .padding(.top, Space.xs)
+            }
+        }
+    }
+}
+
+// MARK: - Per-Row Timing Override Popover (S-033)
+
+private struct SubCompareTimingOverridePopover: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    let row: SubCompareRow
+    let tracks: [SubCompareTrack]
+    let undoManager: UndoManager?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            HStack {
+                Text("Row #\(row.rowIndex) Timing Override")
+                    .font(.headline)
+                Spacer()
+                StatusBadge(title: row.timingSource.shortLabel, symbol: "timer", tone: .info)
+            }
+
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Use Track or Auto Timing")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: Space.xs) {
+                    ForEach(tracks) { track in
+                        let hasCell = row.cells[track.slotIndex] != nil
+                        let active = row.timingSource == .track(track.slotIndex)
+                        Button("T\(track.slotIndex + 1)") {
+                            model.applySubCompareRowTimingOverride(
+                                rowID: row.id,
+                                source: .track(track.slotIndex),
+                                undoManager: undoManager
+                            )
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(active ? Palette.accent : nil)
+                        .controlSize(.small)
+                        .disabled(!hasCell)
+                        .help("Copy start and end timestamps from Track \(track.slotIndex + 1) (\(track.label))")
+                    }
+
+                    Button("Auto") {
+                        model.applySubCompareRowTimingOverride(
+                            rowID: row.id,
+                            source: .autoTimed,
+                            undoManager: undoManager
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(row.timingSource == .autoTimed ? Palette.accent : nil)
+                    .controlSize(.small)
+                    .help("Refine this row using speech bounds (-80ms/+200ms) and ±150ms scene-cut snapping")
+                }
+            }
+
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack {
+                    Text("Start: \(SubtitleCue.formatMs(row.masterStartMs))")
+                        .font(.caption.monospacedDigit())
+                    Spacer()
+                    Button("-50ms") {
+                        model.nudgeSubCompareRowTiming(rowID: row.id, deltaStartMs: -50, deltaEndMs: 0, undoManager: undoManager)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Nudge start 50 ms earlier")
+                    Button("+50ms") {
+                        model.nudgeSubCompareRowTiming(rowID: row.id, deltaStartMs: 50, deltaEndMs: 0, undoManager: undoManager)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Nudge start 50 ms later")
+                }
+
+                HStack {
+                    Text("End: \(SubtitleCue.formatMs(row.masterEndMs))")
+                        .font(.caption.monospacedDigit())
+                    Spacer()
+                    Button("-50ms") {
+                        model.nudgeSubCompareRowTiming(rowID: row.id, deltaStartMs: 0, deltaEndMs: -50, undoManager: undoManager)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Nudge end 50 ms earlier")
+                    Button("+50ms") {
+                        model.nudgeSubCompareRowTiming(rowID: row.id, deltaStartMs: 0, deltaEndMs: 50, undoManager: undoManager)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Nudge end 50 ms later")
+                }
+            }
+
+            if model.subCompareVideoURL != nil {
+                Divider()
+                HStack(spacing: Space.sm) {
+                    Button("Set Start from Playhead") {
+                        model.subCompareSelectedRowID = row.id
+                        model.setSubCompareRowStartFromPlayhead(model.subComparePlayer.currentTimeMs, undoManager: undoManager)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Set start time to current embedded libmpv playhead")
+
+                    Button("Set End from Playhead") {
+                        model.subCompareSelectedRowID = row.id
+                        model.setSubCompareRowEndFromPlayhead(model.subComparePlayer.currentTimeMs, undoManager: undoManager)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Set end time to current embedded libmpv playhead")
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .help("Close timing override popover")
+            }
+        }
+        .padding(Space.lg)
+        .frame(width: 320)
+    }
+}

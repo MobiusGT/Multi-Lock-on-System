@@ -80,7 +80,7 @@ struct AppCommandSet: Commands {
                 model.exportTriggerCount += 1
             }
             .keyboardShortcut("e", modifiers: [.command])
-            .disabled(!menuState.hasAnyCues)
+            .disabled(!menuState.hasAnyCues && !menuState.hasSubCompareRows)
         }
 
         CommandGroup(after: .textEditing) {
@@ -166,6 +166,16 @@ struct AppCommandSet: Commands {
             }
             .keyboardShortcut(.delete, modifiers: [.command])
             .disabled(!menuState.hasSelectedCue)
+
+            Divider()
+
+            Button("Ask AI to Polish Line") {
+                if let rowID = model.subCompareSelectedRowID ?? model.visibleSubCompareRows.first?.id {
+                    model.askAIToPolishSubCompareRow(rowID: rowID)
+                }
+            }
+            .keyboardShortcut("p", modifiers: [.command, .shift])
+            .disabled(!menuState.isSubCompareActive || !menuState.hasSubCompareRows)
         }
 
         CommandMenu("Pipeline") {
@@ -272,6 +282,11 @@ struct AppViewHelpCommandSet: Commands {
                 model.sidebar = .presetsGlossary
             }
             .keyboardShortcut("5", modifiers: [.command])
+
+            Button("Sub Compare") {
+                model.sidebar = .subCompare
+            }
+            .keyboardShortcut("6", modifiers: [.command])
         }
 
         CommandGroup(after: .toolbar) {

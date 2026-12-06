@@ -62,6 +62,10 @@ struct ContentView: View {
             }
         }
         .onChange(of: model.exportTriggerCount) { _, _ in
+            if model.sidebar == .subCompare && !model.subCompareRows.isEmpty {
+                showExportSheet = true
+                return
+            }
             guard model.activeExportJob() != nil else { return }
             showExportSheet = true
         }
@@ -107,6 +111,8 @@ struct ContentView: View {
             STTComparePage()
         case .presetsGlossary:
             PresetsGlossaryPage()
+        case .subCompare:
+            SubComparePage()
         }
     }
 }

@@ -14,14 +14,53 @@ final class AppModel {
     let engines = EngineManager()
     let frameScrubber = FrameScrubberController()
     let audioClipPlayer = AudioClipPlayerService()
+    let subComparePlayer = MPVPlayerController()
 
-    var sidebar: SidebarItem? = .captureQueue
+    var sidebar: SidebarItem? = .captureQueue { didSet { syncMenuState() } }
     var showKitGallery: Bool = ProcessInfo.processInfo.environment["APP_KIT_GALLERY"] == "1"
     var reviewFilter: ReviewFilter = .flaggedOnly
     var sttCompareLayout: STTCompareLayoutMode = .cards
     var showSTTOriginal: Bool = true
     var showSTTRomanized: Bool = true
     var showSTTEnglish: Bool = true
+
+    // MARK: - Sub Compare State (S-035 / S-036)
+    var subCompareSessionID: UUID = UUID()
+    var subCompareSessionTitle: String = "Untitled Comparison"
+    var subCompareTracks: [SubCompareTrack] = []
+    var subCompareAnchorSlot: Int = 0
+    var subCompareAlignmentMode: SubCompareAlignmentMode = .autoHybrid
+    var subCompareTimingMode: SubCompareMasterTimingMode = .recommendedTrack
+    var subComparePinnedTimingSlot: Int? = nil
+    var subCompareFilter: SubCompareFilterMode = .all
+    var subCompareRows: [SubCompareRow] = [] { didSet { syncMenuState() } }
+    var subCompareSelectedRowID: UUID? = nil
+    var subCompareTrackScores: [TrackTimingScore] = []
+    var subCompareRecommendedSlot: Int = 0
+    var subCompareVideoURL: URL? = nil
+    var subCompareVideoWidth: Int = 1920
+    var subCompareVideoHeight: Int = 1080
+    var subCompareOriginalCCSourceLabel: String? = nil
+    var subCompareOriginalCCCues: [SubCompareCue] = []
+    var subCompareSceneCutMs: [Int] = []
+    var subCompareShowOriginalCC: Bool = true
+    var subCompareShowRomaji: Bool = true
+    var subCompareShowAITranslation: Bool = true
+    var subCompareShowVideoPane: Bool = true
+    var subCompareAutoPlayOnSelect: Bool = false
+    var subComparePolishSuggestions: [UUID: [LinePolishSuggestion]] = [:]
+    var subComparePolishingRowID: UUID? = nil
+    var subComparePolishToneHint: SubComparePolishToneHint = .naturalSpoken
+    var subCompareStatusMessage: String? = nil
+    var subCompareErrorMessage: String? = nil
+    var isSubCompareBusy: Bool = false
+
+    @ObservationIgnored
+    var subComparePolishProcessBox = WorkerProcessBox()
+
+    @ObservationIgnored
+    var subCompareOnSessionMutated: (() -> Void)? = nil
+
     var exportTriggerCount: Int = 0
     var selectedJobUID: UUID? { didSet { syncMenuState() } }
     var selectedCueUID: UUID? { didSet { syncMenuState() } }
@@ -289,6 +328,8 @@ final class AppModel {
             hasSelectedJob: selectedJobUID != nil,
             hasSelectedCue: selectedCueUID != nil,
             hasAnyCues: !cues.isEmpty,
+            hasSubCompareRows: !subCompareRows.isEmpty,
+            isSubCompareActive: sidebar == .subCompare,
             isExtracting: isExtracting,
             textScale: textScale,
             activePreset: engines.activePreset

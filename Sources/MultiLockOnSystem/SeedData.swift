@@ -489,5 +489,108 @@ enum SeedData {
             }
             model.workerSync.refreshStatus()
         }
+
+        // Seed a realistic 3-track Sub Compare session (Blu-ray, Fansub A, Streaming) for S-035 snapshots.
+        let track1 = SubCompareTrack(
+            slotIndex: 0,
+            label: "Blu-ray",
+            sourcePath: "/Volumes/Media/SampleAnime/Episode_01_BD.ass",
+            cues: [
+                SubCompareCue(index: 1, startMs: 72_400, endMs: 75_300, text: "Lockon Stratos, sniping the targets!"),
+                SubCompareCue(index: 2, startMs: 76_100, endMs: 79_200, text: "Ptolemaios is entering the combat zone."),
+                SubCompareCue(index: 3, startMs: 80_000, endMs: 83_100, text: "All GN Drives are operating at full output."),
+                SubCompareCue(index: 4, startMs: 84_000, endMs: 86_900, text: "Haro, switch to evasive pattern Delta."),
+            ]
+        )
+        let track2 = SubCompareTrack(
+            slotIndex: 1,
+            label: "Fansub A",
+            sourcePath: "/Volumes/Media/SampleAnime/Episode_01_FansubA.ass",
+            cues: [
+                SubCompareCue(index: 1, startMs: 72_420, endMs: 75_320, text: "Lockon Stratos, sniping the targets!"),
+                SubCompareCue(index: 2, startMs: 76_180, endMs: 79_150, text: "The Ptolemaios is moving into the battle zone."),
+                SubCompareCue(index: 3, startMs: 80_050, endMs: 83_050, text: "Every GN Drive is pushing maximum output!"),
+                SubCompareCue(index: 4, startMs: 84_020, endMs: 86_880, text: "Haro, engage evasive maneuver Delta."),
+            ]
+        )
+        let track3 = SubCompareTrack(
+            slotIndex: 2,
+            label: "Streaming",
+            sourcePath: "/Volumes/Media/SampleAnime/Episode_01_Web.srt",
+            cues: [
+                SubCompareCue(index: 1, startMs: 72_600, endMs: 75_050, text: "Lockon Stratos, sniping the targets!"),
+                SubCompareCue(index: 2, startMs: 76_250, endMs: 79_000, text: "Ptolemaios entering combat sector."),
+                // Intentionally omits Cue 3 to showcase Missing in Track status cleanly
+                SubCompareCue(index: 3, startMs: 84_150, endMs: 86_700, text: "Haro, switch to evasive pattern Delta."),
+            ]
+        )
+        let jpCC = [
+            SubCompareCue(index: 1, startMs: 72_400, endMs: 75_250, text: "ロックオン・ストラトス、目標を狙い撃つ！"),
+            SubCompareCue(index: 2, startMs: 76_100, endMs: 79_150, text: "プトレマイオス、戦闘宙域に突入します。"),
+            SubCompareCue(index: 3, startMs: 80_000, endMs: 83_050, text: "全GNドライヴ、最大出力で稼働中。"),
+            SubCompareCue(index: 4, startMs: 84_000, endMs: 86_850, text: "ハロ、回避パターン・デルタへ移行しろ。"),
+        ]
+        let enrichedJP = [
+            CachedEnrichedSTTSegment(
+                startMs: 72_400, endMs: 75_250, language: "jpn",
+                text: "ロックオン・ストラトス、目標を狙い撃つ！",
+                romanized: "Rokkuon Sutoratosu, mokuhyou wo neraiutsu!",
+                englishTranslation: "Lockon Stratos, taking aim and firing on the targets!"
+            ),
+            CachedEnrichedSTTSegment(
+                startMs: 76_100, endMs: 79_150, language: "jpn",
+                text: "プトレマイオス、戦闘宙域に突入します。",
+                romanized: "Putoremaiosu, sentou chuuiki ni totsunyuu shimasu.",
+                englishTranslation: "Ptolemaios is entering the combat sector."
+            ),
+            CachedEnrichedSTTSegment(
+                startMs: 80_000, endMs: 83_050, language: "jpn",
+                text: "全GNドライヴ、最大出力で稼働中。",
+                romanized: "Zen GN Doraivu, saidai shutsuryoku de kadouchuu.",
+                englishTranslation: "All GN Drives are running at maximum output."
+            ),
+            CachedEnrichedSTTSegment(
+                startMs: 84_000, endMs: 86_850, language: "jpn",
+                text: "ハロ、回避パターン・デルタへ移行しろ。",
+                romanized: "Haro, kaihi pataan Deruta e ikou shiro.",
+                englishTranslation: "Haro, switch over to evasive pattern Delta."
+            ),
+        ]
+
+        model.subCompareSessionTitle = "Episode_01_1080p_HEVC"
+        model.subCompareTracks = [track1, track2, track3]
+        model.subCompareAnchorSlot = 0
+        model.subCompareOriginalCCCues = jpCC
+        model.subCompareOriginalCCSourceLabel = "Embedded ASS (jpn) (4 lines)"
+        model.subCompareSceneCutMs = [72_400, 76_100, 80_000, 84_000]
+        model.subCompareVideoURL = URL(fileURLWithPath: "/Volumes/Media/SampleAnime/Episode_01_1080p_HEVC.mkv")
+        model.realignSubCompareTracks(autoEstimateOffsets: false, preserveMasterEdits: false)
+        model.subCompareRows = OriginalCCReferenceHelper.alignReferenceLayers(
+            rows: model.subCompareRows,
+            enrichedSegments: enrichedJP
+        )
+        if model.subCompareRows.indices.contains(1) {
+            let row2ID = model.subCompareRows[1].id
+            model.subCompareSelectedRowID = row2ID
+            model.subComparePolishSuggestions[row2ID] = [
+                LinePolishSuggestion(
+                    text: "The Ptolemaios is entering the combat zone.",
+                    tone: "Natural",
+                    note: "Smooth military bridge phrasing matching 'sentou chuuiki ni totsunyuu shimasu'."
+                ),
+                LinePolishSuggestion(
+                    text: "Ptolemaios entering combat sector!",
+                    tone: "Concise",
+                    note: "Tighter 34-char readout for rapid bridge pacing."
+                ),
+            ]
+        }
+        model.subComparePlayer.setPreviewState(
+            probe: MPVLibraryResolver.resolve(preference: .auto),
+            videoTitle: "Episode_01_1080p_HEVC.mkv",
+            currentMs: 76_100,
+            durationMs: 1_440_000,
+            isPlaying: false
+        )
     }
 }

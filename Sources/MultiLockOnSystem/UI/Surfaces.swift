@@ -126,4 +126,47 @@ enum Surface {
         highContrastLightAlpha: 0.22,
         highContrastDarkAlpha: 0.28
     )
+
+    // Sub Compare Track 1..4 identity inks & soft fills (four-appearance adaptive).
+    static let track1Ink = info
+    static let track2Ink = success
+    static let track3Ink = warning
+    static let track4Ink = Color(
+        light: 0x6D28D9,
+        dark: 0xC084FC,
+        highContrastLight: 0x4C1D95,
+        highContrastDark: 0xE9D5FF
+    )
+
+    static let track1Fill = infoFill
+    static let track2Fill = successFill
+    static let track3Fill = warningFill
+    static let track4Fill = Color(
+        light: 0x7C3AED,
+        dark: 0xA855F7,
+        highContrastLight: 0x6D28D9,
+        highContrastDark: 0xC084FC,
+        lightAlpha: 0.12,
+        darkAlpha: 0.18,
+        highContrastLightAlpha: 0.22,
+        highContrastDarkAlpha: 0.28
+    )
+
+    static func trackInk(for slotIndex: Int) -> Color {
+        switch slotIndex {
+        case 0: track1Ink
+        case 1: track2Ink
+        case 2: track3Ink
+        default: track4Ink
+        }
+    }
+
+    static func trackFill(for slotIndex: Int) -> Color {
+        switch slotIndex {
+        case 0: track1Fill
+        case 1: track2Fill
+        case 2: track3Fill
+        default: track4Fill
+        }
+    }
 }

@@ -154,8 +154,16 @@ struct ExportSheetView: View {
     @State private var lastResult: SubtitleExportResult? = nil
     @State private var errorMessage: String? = nil
 
+    private var isSubCompareExport: Bool {
+        model.sidebar == .subCompare && !model.subCompareRows.isEmpty
+    }
+
     private var targetJob: ExtractionJob? {
-        model.activeExportJob()
+        isSubCompareExport ? nil : model.activeExportJob()
+    }
+
+    private var hasExportTarget: Bool {
+        isSubCompareExport || targetJob != nil
     }
 
     private var jobCues: [SubtitleCue] {
@@ -164,19 +172,37 @@ struct ExportSheetView: View {
     }
 
     private var exportableCueCount: Int {
-        jobCues.filter { !$0.isNoise && !$0.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+        if isSubCompareExport {
+            return model.makeSubCompareExportableCues().count
+        }
+        return jobCues.filter { !$0.isNoise && !$0.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
     }
 
     private var skippedNoiseCount: Int {
-        jobCues.filter(\.isNoise).count
+        isSubCompareExport ? 0 : jobCues.filter(\.isNoise).count
     }
 
     private var typesetCount: Int {
-        jobCues.filter { $0.isTypeset && !$0.isNoise }.count
+        isSubCompareExport ? 0 : jobCues.filter { $0.isTypeset && !$0.isNoise }.count
     }
 
     private var revisionCount: Int {
-        targetJob?.translationRevisions.count ?? 0
+        if isSubCompareExport {
+            return model.makeSubCompareReleaseNoteEntries().count
+        }
+        return targetJob?.translationRevisions.count ?? 0
+    }
+
+    private var exportWidth: Int {
+        isSubCompareExport ? model.subCompareVideoWidth : (targetJob?.videoWidth ?? 1920)
+    }
+
+    private var exportHeight: Int {
+        isSubCompareExport ? model.subCompareVideoHeight : (targetJob?.videoHeight ?? 1080)
+    }
+
+    private var exportTitle: String {
+        isSubCompareExport ? model.subCompareSessionTitle : (targetJob?.title ?? "Subtitles")
     }
 
     private var isDestinationWritable: Bool {
@@ -187,6 +213,12 @@ struct ExportSheetView: View {
     }
 
     private var filenameStem: String {
+        if isSubCompareExport {
+            return SubtitleExporter.baseFilenameStem(
+                forVideoPath: model.subCompareVideoURL?.path ?? model.subCompareTracks.compactMap(\.sourcePath).first ?? "",
+                fallbackTitle: model.subCompareSessionTitle.isEmpty ? "master_subtitles" : "\(model.subCompareSessionTitle)_master"
+            )
+        }
         guard let job = targetJob else { return "subtitles" }
         return SubtitleExporter.baseFilenameStem(forVideoPath: job.sourcePath, fallbackTitle: job.title)
     }
@@ -198,10 +230,10 @@ struct ExportSheetView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
-                    if let job = targetJob {
-                        formatsSection(job: job)
-                        styleOverrideSection(job: job)
-                        destinationSection(job: job)
+                    if hasExportTarget {
+                        formatsSection
+                        styleOverrideSection
+                        destinationSection
 
                         if let errorMessage {
                             errorBanner(message: errorMessage)
@@ -214,7 +246,7 @@ struct ExportSheetView: View {
                         ContentUnavailableView(
                             "No Job Selected",
                             systemImage: "square.and.arrow.up",
-                            description: Text("Add and extract a video before exporting subtitles.")
+                            description: Text("Add and extract a video or load tracks in Sub Compare before exporting subtitles.")
                         )
                     }
                 }
@@ -226,7 +258,11 @@ struct ExportSheetView: View {
         }
         .frame(width: 600, height: 544) // grid: ok modal sheet proportion
         .onAppear {
-            if let job = targetJob {
+            if isSubCompareExport {
+                destinationURL = model.defaultSubCompareExportDirectory()
+                includeReleaseNotes = !model.makeSubCompareReleaseNoteEntries().isEmpty
+                styleDraft = model.resolvedSubComparePreset()?.assStyleOptions ?? .default
+            } else if let job = targetJob {
                 destinationURL = model.defaultExportDirectory(for: job)
                 includeReleaseNotes = !job.translationRevisions.isEmpty
                 styleDraft = model.resolvedPreset(for: job)?.assStyleOptions ?? .default
@@ -240,7 +276,7 @@ struct ExportSheetView: View {
         HStack(alignment: .top, spacing: Space.md) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 HStack(spacing: Space.xs) {
-                    Text("Export Subtitles")
+                    Text(isSubCompareExport ? "Export Master Subtitles" : "Export Subtitles")
                         .font(.title3.weight(.semibold))
                     InfoPopoverButton(
                         title: "SRT & Styled ASS Export",
@@ -248,8 +284,8 @@ struct ExportSheetView: View {
                     )
                 }
 
-                if let job = targetJob {
-                    Text("\(job.title) • \(job.videoWidth)×\(job.videoHeight) • \(exportableCueCount) cues (\(skippedNoiseCount) noise excluded\(typesetCount > 0 ? ", \(typesetCount) typeset" : ""))")
+                if hasExportTarget {
+                    Text("\(exportTitle) • \(exportWidth)×\(exportHeight) • \(exportableCueCount) cues" + (isSubCompareExport ? " (Master Track)" : " (\(skippedNoiseCount) noise excluded\(typesetCount > 0 ? ", \(typesetCount) typeset" : ""))"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -264,7 +300,7 @@ struct ExportSheetView: View {
 
     // MARK: - Formats
 
-    private func formatsSection(job: ExtractionJob) -> some View {
+    private var formatsSection: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             Text("Output Formats")
                 .font(.headline)
@@ -284,7 +320,7 @@ struct ExportSheetView: View {
                     isOn: $includeASS,
                     title: "Advanced SubStation Alpha (.ass)",
                     filename: "\(filenameStem).ass",
-                    detail: "Aegisub v4+ script matching \(job.videoWidth)×\(job.videoHeight) with Default, Top (\\an8), Secondary, and Typeset (\\pos + BGR color) styles.",
+                    detail: "Aegisub v4+ script matching \(exportWidth)×\(exportHeight) with Default, Top (\\an8), Secondary, and Typeset (\\pos + BGR color) styles.",
                     help: "Export a styled Aegisub-compatible .ass file preserving positioning, italics, dual speakers, and colored signs"
                 )
 
@@ -292,12 +328,12 @@ struct ExportSheetView: View {
 
                 formatToggleRow(
                     isOn: $includeReleaseNotes,
-                    title: "Translation Release Notes (_release_notes.md)",
+                    title: isSubCompareExport ? "Comparison & Polish Notes (_release_notes.md)" : "Translation Release Notes (_release_notes.md)",
                     filename: "\(filenameStem)_release_notes.md",
                     detail: revisionCount > 0
-                        ? "Markdown table of \(revisionCount) approved translation revision\(revisionCount == 1 ? "" : "s") with timestamps, original/revised text, and audio context."
-                        : "Optional Markdown summary (0 translation revisions logged — verbatim OCR output).",
-                    help: "Write a companion Markdown table documenting accepted translation edits"
+                        ? "Markdown summary of \(revisionCount) \(isSubCompareExport ? "track selection / AI polish note" : "approved translation revision")\(revisionCount == 1 ? "" : "s") with timestamps."
+                        : "Optional Markdown summary (0 notes logged).",
+                    help: "Write a companion Markdown table documenting track picks, timing overrides, or accepted translation edits"
                 )
             }
             .padding(Space.md)
@@ -340,8 +376,14 @@ struct ExportSheetView: View {
 
     // MARK: - Destination
 
-    private func styleOverrideSection(job: ExtractionJob) -> some View {
-        let presetStyle = model.resolvedPreset(for: job)?.assStyleOptions ?? .default
+    private var styleOverrideSection: some View {
+        let presetStyle: ASSStyleOptions = if isSubCompareExport {
+            model.resolvedSubComparePreset()?.assStyleOptions ?? .default
+        } else if let job = targetJob {
+            model.resolvedPreset(for: job)?.assStyleOptions ?? .default
+        } else {
+            .default
+        }
         let offsetText = styleDraft.globalTimingOffsetMs == 0
             ? "0 ms"
             : "\(styleDraft.globalTimingOffsetMs > 0 ? "+" : "")\(styleDraft.globalTimingOffsetMs) ms"
@@ -436,8 +478,16 @@ struct ExportSheetView: View {
         }
     }
 
-    private func destinationSection(job: ExtractionJob) -> some View {
-        VStack(alignment: .leading, spacing: Space.sm) {
+    private var destinationSection: some View {
+        let sourceParent: URL? = if isSubCompareExport {
+            model.subCompareVideoURL?.deletingLastPathComponent()
+        } else if let job = targetJob {
+            model.sourceVideoParentDirectoryIfPresent(for: job)
+        } else {
+            nil
+        }
+
+        return VStack(alignment: .leading, spacing: Space.sm) {
             Text("Destination Folder")
                 .font(.headline)
 
@@ -454,7 +504,7 @@ struct ExportSheetView: View {
                 }
 
                 HStack(spacing: Space.sm) {
-                    if let sourceParent = model.sourceVideoParentDirectoryIfPresent(for: job) {
+                    if let sourceParent, FileManager.default.isWritableFile(atPath: sourceParent.path) {
                         Button("Beside Source Video", systemImage: "film") {
                             destinationURL = sourceParent
                             errorMessage = nil
@@ -634,7 +684,7 @@ struct ExportSheetView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .disabled(targetJob == nil || (!includeSRT && !includeASS && !includeReleaseNotes))
+            .disabled(!hasExportTarget || (!includeSRT && !includeASS && !includeReleaseNotes))
             .help("Write selected subtitle files to the destination folder")
         }
         .padding(.horizontal, Space.xl)
@@ -658,16 +708,28 @@ struct ExportSheetView: View {
     }
 
     private func performExport() {
-        guard let job = targetJob else { return }
         do {
-            let result = try model.exportJobSubtitles(
-                for: job.uid,
-                to: destinationURL,
-                includeSRT: includeSRT,
-                includeASS: includeASS,
-                includeReleaseNotes: includeReleaseNotes,
-                styleOverride: styleDraft
-            )
+            let result: SubtitleExportResult
+            if isSubCompareExport {
+                result = try model.exportSubCompareMaster(
+                    to: destinationURL,
+                    includeSRT: includeSRT,
+                    includeASS: includeASS,
+                    includeReleaseNotes: includeReleaseNotes,
+                    styleOverride: styleDraft
+                )
+            } else if let job = targetJob {
+                result = try model.exportJobSubtitles(
+                    for: job.uid,
+                    to: destinationURL,
+                    includeSRT: includeSRT,
+                    includeASS: includeASS,
+                    includeReleaseNotes: includeReleaseNotes,
+                    styleOverride: styleDraft
+                )
+            } else {
+                return
+            }
             lastResult = result
             errorMessage = nil
         } catch {
