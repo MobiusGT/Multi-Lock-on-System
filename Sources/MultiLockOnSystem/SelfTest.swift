@@ -1316,7 +1316,10 @@ enum SelfTest {
             // 20. Milestone 6B: Part A Token Telemetry, S-027 Batch Queue & Folder Batching, and S-028 VobSub + VOB+IFO Bitmap Ingestion
             await runMilestone6BChecks(model: model)
 
-            // 21. Settings tab switch
+            // 21. Milestone 7 (v1.0.0): Bitmap Subs (⌘2), Blu-ray PGS (.sup), ASS Styling/Timing, Sleep Guard, Cache Manager, Softsubs, Find & Replace (⌥⌘F), Glossary Apply-All & Batch Recovery
+            await runMilestone7Checks(model: model)
+
+            // 22. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)
@@ -1763,6 +1766,370 @@ enum SelfTest {
         )
 
         model.deleteJob(uid: vobSubJob.uid)
+    }
+
+    private static func runMilestone7Checks(model: AppModel) async {
+        // 1. Five sidebar workspaces with Bitmap Subs as ⌘2 & Edit > Find and Replace… (⌥⌘F)
+        check(
+            "M7 SidebarItem exposes all 5 workspaces with Bitmap Subs at index 1 (⌘2)",
+            SidebarItem.allCases == [.captureQueue, .bitmapSubs, .flaggedReview, .sttCompare, .presetsGlossary]
+        )
+        let viewMenu = NSApp.mainMenu?.items.first(where: { $0.title == "View" })?.submenu
+        let hasBitmapMenuItem = viewMenu?.items.contains(where: { $0.title == "Bitmap Subs" }) == true
+        check("M7 View menu exposes Bitmap Subs (⌘2)", hasBitmapMenuItem)
+        let editMenu = NSApp.mainMenu?.items.first(where: { $0.title == "Edit" })?.submenu
+        let hasFindReplaceMenuItem = editMenu?.items.contains(where: { $0.title == "Find and Replace…" }) == true
+        check("M7 Edit menu exposes Find and Replace… (⌥⌘F)", hasFindReplaceMenuItem)
+
+        // 2. Sleep Prevention Assertion toggles cleanly with active extraction state
+        let origExtracting = model.isExtracting
+        model.isExtracting = false
+        let idleSleepOK = !model.isSleepPrevented
+        model.isExtracting = true
+        let activeSleepOK = model.isSleepPrevented
+        model.isExtracting = origExtracting
+        check(
+            "M7 Sleep prevention assertion activates during extraction and releases on idle",
+            idleSleepOK && activeSleepOK && !model.isSleepPrevented
+        )
+
+        // 3. Job Cache Storage Manager: purgeHeavyCache reclaims heavy media while keeping manifest/JSON
+        let cacheJobUID = UUID()
+        let jobDir = model.stageCache.jobDirectory(for: cacheJobUID)
+        let stage1Crops = model.stageCache.stage1CropsDirectory(for: cacheJobUID)
+        let wavURL = model.stageCache.stage15AudioURL(for: cacheJobUID)
+        let manifestURL = model.stageCache.manifestURL(for: cacheJobUID)
+        try? FileManager.default.createDirectory(at: stage1Crops, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: wavURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data(repeating: 0xAA, count: 65_536).write(to: wavURL)
+        try? Data(repeating: 0xBB, count: 16_384).write(to: stage1Crops.appending(path: "cue_0001.png"))
+        try? Data("{\"ok\":true}".utf8).write(to: manifestURL)
+        let sizeBefore = model.stageCache.jobCacheSizeBytes(for: cacheJobUID)
+        let freedBytes = model.stageCache.purgeHeavyCache(for: cacheJobUID)
+        check(
+            "M7 Job Cache Storage Manager purges heavy media/crops while preserving manifest.json",
+            sizeBefore >= 80_000
+                && freedBytes >= 80_000
+                && !FileManager.default.fileExists(atPath: wavURL.path)
+                && !FileManager.default.fileExists(atPath: stage1Crops.path)
+                && FileManager.default.fileExists(atPath: manifestURL.path)
+        )
+        try? FileManager.default.removeItem(at: jobDir)
+
+        // 4. Blu-ray PGS (.sup) decode + Forced-Only filter + Custom ASSStyleOptions & +250ms Timing Shift Export
+        let m7TmpDir = FileManager.default.temporaryDirectory
+            .appending(path: "mlos-m7-selftest-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: m7TmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: m7TmpDir) }
+
+        let repoVenvPythonPath = "/Users/mobius/Desktop/Multi-Lock-on-System/worker/.venv/bin/python"
+        model.workerSync.syncSourcesOnLaunch()
+        let runtimeWorkerSrc = model.workerSync.runtimeDirectory.appending(path: "src", directoryHint: .isDirectory)
+
+        if FileManager.default.isExecutableFile(atPath: repoVenvPythonPath) {
+            let repoVenvPython = URL(fileURLWithPath: repoVenvPythonPath)
+            let supURL = m7TmpDir.appending(path: "Movie_BD.sup")
+            let genPGSScript = """
+            import sys
+            from pathlib import Path
+            from PIL import Image, ImageDraw, ImageFont
+            from multi_lock_on_system_worker.pgs_bitmap import build_synthetic_pgs_display_set
+
+            def make_bitmap(text: str, w: int = 520, h: int = 64):
+                img = Image.new("L", (w, h), 0)
+                draw = ImageDraw.Draw(img)
+                try:
+                    font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 36)
+                except Exception:
+                    font = ImageFont.load_default()
+                draw.text((20, 12), text, fill=255, font=font, stroke_width=2, stroke_fill=128)
+                pixels = []
+                for y in range(h):
+                    for x in range(w):
+                        v = img.getpixel((x, y))
+                        pixels.append(1 if v >= 190 else (2 if v >= 64 else 0))
+                return pixels
+
+            sup = (
+                build_synthetic_pgs_display_set(
+                    pts_ms=1000,
+                    composition_number=0,
+                    objects=[{"object_id": 0, "x": 700, "y": 920, "width": 520, "height": 64, "is_forced": False, "indices": make_bitmap("STAND BY FOR LAUNCH")}],
+                )
+                + build_synthetic_pgs_display_set(pts_ms=3000, composition_number=1, objects=[])
+                + build_synthetic_pgs_display_set(
+                    pts_ms=4000,
+                    composition_number=2,
+                    objects=[{"object_id": 1, "x": 700, "y": 80, "width": 520, "height": 64, "is_forced": True, "indices": make_bitmap("FORCED SIGN")}],
+                )
+                + build_synthetic_pgs_display_set(pts_ms=6200, composition_number=3, objects=[])
+            )
+            Path(sys.argv[1]).write_bytes(sup)
+            """
+            let genOK = await Task.detached(priority: .utility) { () -> Bool in
+                let proc = Process()
+                proc.executableURL = repoVenvPython
+                proc.arguments = ["-c", genPGSScript, supURL.path]
+                var env = ProcessInfo.processInfo.environment
+                env["PYTHONPATH"] = runtimeWorkerSrc.path
+                proc.environment = env
+                proc.standardInput = FileHandle.nullDevice
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    return proc.terminationStatus == 0
+                } catch {
+                    return false
+                }
+            }.value
+
+            check("M7 Generated synthetic Blu-ray PGS (.sup) fixture", genOK && FileManager.default.fileExists(atPath: supURL.path))
+            if genOK, FileManager.default.fileExists(atPath: supURL.path) {
+                let pgsJob = ExtractionJob(
+                    title: "Movie_BD.sup",
+                    sourcePath: supURL.path,
+                    status: .queued,
+                    presetUID: model.fetchPresets().first?.uid,
+                    presetName: model.fetchPresets().first?.name ?? "Default"
+                )
+                pgsJob.inputSourceKind = .pgsSup
+                pgsJob.videoWidth = 1920
+                pgsJob.videoHeight = 1080
+                pgsJob.videoResolution = "1920×1080"
+                model.container.mainContext.insert(pgsJob)
+                try? model.container.mainContext.save()
+
+                let workerLaunch = WorkerLaunchConfiguration(
+                    executablePath: repoVenvPython.path,
+                    arguments: ["-m", "multi_lock_on_system_worker.main", "--stdio"],
+                    workingDirectory: model.workerSync.runtimeDirectory,
+                    environmentOverrides: ["PYTHONPATH": runtimeWorkerSrc.path]
+                )
+                let allReq = Stage1BitmapRunRequest(
+                    jobUID: pgsJob.uid,
+                    sourceKind: .pgsSup,
+                    sourcePath: supURL.path,
+                    companionSubPath: nil,
+                    companionIFOPath: nil,
+                    subtitleStreamID: 0x20,
+                    subtitleTrackIndex: 0,
+                    subtitleCodec: "hdmv_pgs_subtitle",
+                    titleNumber: 1,
+                    forcedOnly: false,
+                    ffmpegPath: model.dependencies.probes[.ffmpeg]?.executablePath,
+                    launchConfiguration: workerLaunch,
+                    cacheRootDirectory: model.presetAssetsRootDirectory,
+                    stage1Fingerprint: "m7-pgs-all"
+                )
+                let forcedReq = Stage1BitmapRunRequest(
+                    jobUID: pgsJob.uid,
+                    sourceKind: .pgsSup,
+                    sourcePath: supURL.path,
+                    companionSubPath: nil,
+                    companionIFOPath: nil,
+                    subtitleStreamID: 0x20,
+                    subtitleTrackIndex: 0,
+                    subtitleCodec: "hdmv_pgs_subtitle",
+                    titleNumber: 1,
+                    forcedOnly: true,
+                    ffmpegPath: model.dependencies.probes[.ffmpeg]?.executablePath,
+                    launchConfiguration: workerLaunch,
+                    cacheRootDirectory: model.presetAssetsRootDirectory,
+                    stage1Fingerprint: "m7-pgs-forced"
+                )
+                let allOut = try? await Stage1BitmapRunner.run(request: allReq, processBox: WorkerProcessBox()) { _ in }
+                let forcedOut = try? await Stage1BitmapRunner.run(request: forcedReq, processBox: WorkerProcessBox()) { _ in }
+                check(
+                    "M7 Pure-Python Blu-ray PGS (.sup) decodes cues and Forced-Only filter isolates forced signs",
+                    (allOut?.cues.count ?? 0) == 2 && (forcedOut?.cues.count ?? 0) == 1,
+                    "all=\(allOut?.cues.count ?? -1), forced=\(forcedOut?.cues.count ?? -1)"
+                )
+
+                // Export with custom ASSStyleOptions + +250 ms timing offset
+                if let decoded = allOut?.cues, decoded.count == 2 {
+                    for cue in decoded {
+                        let modelCue = SubtitleCue(
+                            jobUID: pgsJob.uid,
+                            index: cue.index,
+                            startMs: cue.startMs,
+                            endMs: cue.endMs,
+                            zoneRaw: cue.zone.rawValue,
+                            engineAText: cue.rawText,
+                            engineBText: cue.rawText,
+                            editedText: cue.rawText.isEmpty ? "Stand by for launch" : cue.rawText,
+                            cropFilename: cue.cropFilename ?? ""
+                        )
+                        model.container.mainContext.insert(modelCue)
+                    }
+                    try? model.container.mainContext.save()
+
+                    let customStyle = ASSStyleOptions(
+                        assFontName: "Helvetica Neue",
+                        assFontSize: 52,
+                        assOutlineWidth: 3.0, // grid: ok ASS border thickness
+                        assShadowDepth: 1.5,
+                        assMarginV: 44,
+                        globalTimingOffsetMs: 250
+                    )
+                    let exportDir = m7TmpDir.appending(path: "pgs-export", directoryHint: .isDirectory)
+                    try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+                    if let res = try? model.exportJobSubtitles(
+                        for: pgsJob.uid,
+                        to: exportDir,
+                        includeSRT: true,
+                        includeASS: true,
+                        includeReleaseNotes: false,
+                        styleOverride: customStyle
+                    ) {
+                        let ass = res.assURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                        let srt = res.srtURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                        check(
+                            "M7 Custom ASS styling & +250ms timing offset export cleanly to .ass and .srt",
+                            ass.contains("Style: Default,Helvetica Neue,52,")
+                                && ass.contains(",3.0,1.5,2,64,64,44,1")
+                                && srt.contains("00:00:01,250 --> 00:00:03,250")
+                        )
+                    } else {
+                        check("M7 Custom ASS styling export succeeded", false)
+                    }
+                }
+                model.deleteJob(uid: pgsJob.uid)
+            }
+        }
+
+        // 5. Embedded Softsub Detection & 1-Click Extraction via ffmpeg
+        if let ffmpegPath = model.dependencies.probes[.ffmpeg]?.executablePath,
+           let ffprobePath = model.dependencies.probes[.ffprobe]?.executablePath
+        {
+            let sampleSRT = m7TmpDir.appending(path: "embedded_src.srt")
+            let softMKV = m7TmpDir.appending(path: "with_softsub.mkv")
+            try? "1\n00:00:00,100 --> 00:00:00,900\nTarget locked.\n".write(to: sampleSRT, atomically: true, encoding: .utf8)
+            let muxOK = await Task.detached(priority: .utility) { () -> Bool in
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: ffmpegPath)
+                p.arguments = [
+                    "-nostdin", "-y", "-v", "error",
+                    "-f", "lavfi", "-i", "color=c=black:s=320x180:d=1",
+                    "-i", sampleSRT.path,
+                    "-map", "0:v:0", "-map", "1:s:0",
+                    "-c:v", "libx264", "-c:s", "srt",
+                    "-metadata:s:s:0", "language=eng",
+                    softMKV.path,
+                ]
+                p.standardInput = FileHandle.nullDevice
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                do {
+                    try p.run()
+                    p.waitUntilExit()
+                    return p.terminationStatus == 0
+                } catch {
+                    return false
+                }
+            }.value
+
+            if muxOK, let probed = try? await MediaProbeService.probe(videoURL: softMKV, ffprobePath: ffprobePath),
+               let track = probed.textSubtitleTracks.first
+            {
+                let outSub = m7TmpDir.appending(path: "extracted_softsub.srt")
+                let extracted = try? SoftsubExtractor.extract(
+                    ffmpegPath: ffmpegPath,
+                    inputPath: softMKV.path,
+                    track: track,
+                    outputURL: outSub
+                )
+                let content = extracted.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                check(
+                    "M7 SoftsubExtractor detects and extracts embedded text subtitle track cleanly",
+                    probed.textSubtitleTracks.count == 1 && content.contains("Target locked.")
+                )
+            } else {
+                check("M7 Embedded softsub MKV probe and extraction", false)
+            }
+        }
+
+        // 6. Find & Replace (⌥⌘F) + Glossary Apply-All Banner with Atomic ⌘Z Undo
+        let frPreset = ShowPreset(name: "M7 Review Preset", sourceLanguage: "jpn")
+        model.container.mainContext.insert(frPreset)
+        let frJob = ExtractionJob(title: "M7_Review_Ep01.mkv", sourcePath: "/tmp/m7_ep01.mkv", status: .completed, presetUID: frPreset.uid, presetName: frPreset.name)
+        model.container.mainContext.insert(frJob)
+        let frCue1 = SubtitleCue(jobUID: frJob.uid, index: 1, startMs: 1000, endMs: 3000, engineAText: "CeIestial unit alpha online.", engineBText: "CeIestial unit alpha online.", editedText: "CeIestial unit alpha online.")
+        let frCue2 = SubtitleCue(jobUID: frJob.uid, index: 2, startMs: 4000, endMs: 6000, engineAText: "celestial unit beta ready.", engineBText: "celestial unit beta ready.", editedText: "celestial unit beta ready.")
+        model.container.mainContext.insert(frCue1)
+        model.container.mainContext.insert(frCue2)
+        try? model.container.mainContext.save()
+
+        let frUndo = UndoManager()
+        let repOutcome = model.replaceAllInJob(
+            jobUID: frJob.uid,
+            query: "unit",
+            replacement: "squad",
+            options: FindReplaceOptions(caseSensitive: false, wholeWord: true),
+            undoManager: frUndo
+        )
+        let afterReplaceAllOK = repOutcome.cuesModified == 2
+            && frCue1.editedText.contains("squad alpha")
+            && frCue2.editedText.contains("squad beta")
+        frUndo.undo()
+        let afterUndoReplaceAllOK = frCue1.editedText.contains("unit alpha")
+            && frCue2.editedText.contains("unit beta")
+        check(
+            "M7 Find & Replace All updates all matching cues and reverts atomically on ⌘Z",
+            afterReplaceAllOK && afterUndoReplaceAllOK
+        )
+
+        let glossUndo = UndoManager()
+        model.addTermToActiveJobGlossary("Celestial", for: frJob.uid, undoManager: glossUndo)
+        let bannerQueuedOK = model.pendingGlossaryApplyTerm == "Celestial" && model.pendingGlossaryApplyCount == 2
+        let appliedCount = model.applyPendingGlossaryTermToEpisode(undoManager: glossUndo)
+        let appliedOK = appliedCount == 2
+            && frCue1.editedText.hasPrefix("Celestial ")
+            && frCue2.editedText.hasPrefix("Celestial ")
+        glossUndo.undo()
+        let glossUndoOK = frCue1.editedText.hasPrefix("CeIestial ") && frCue2.editedText.hasPrefix("celestial ")
+        check(
+            "M7 Add to Show Glossary offers Apply-All banner across matching cues with atomic ⌘Z undo",
+            bannerQueuedOK && appliedOK && glossUndoOK
+        )
+        model.dismissPendingGlossaryApply()
+        model.deleteJob(uid: frJob.uid)
+        model.deletePreset(uid: frPreset.uid)
+
+        // 7. Relaunch-Safe Batch Queue Recovery (paused cleanly, never auto-spends API credits)
+        let recJob1 = ExtractionJob(title: "M7_Batch_Ep01.mkv", sourcePath: "/tmp/m7_b1.mkv", status: .extracting)
+        let recJob2 = ExtractionJob(title: "M7_Batch_Ep02.mkv", sourcePath: "/tmp/m7_b2.mkv", status: .queued)
+        model.container.mainContext.insert(recJob1)
+        model.container.mainContext.insert(recJob2)
+        try? model.container.mainContext.save()
+
+        try? model.stageCache.saveBatchQueueState(
+            StageCacheManager.PersistedBatchQueueState(
+                orderedJobUIDs: [recJob1.uid, recJob2.uid],
+                currentIndex: 1,
+                totalCount: 2,
+                completedCount: 0,
+                failedCount: 0,
+                wasRunningOrPaused: true,
+                pauseReason: "App quit during batch"
+            )
+        )
+        model.restoreInterruptedBatchStateIfNeeded()
+        check(
+            "M7 Relaunch batch recovery resets stuck extracting job to queued, shows banner, and stays paused",
+            recJob1.status == .queued
+                && (model.interruptedBatchBannerMessage?.contains("Resume Interrupted Batch (Job 1 of 2)") == true)
+                && model.interruptedBatchJobUIDs == [recJob1.uid, recJob2.uid]
+                && !model.isBatchRunning
+        )
+        model.dismissInterruptedBatchBanner()
+        check(
+            "M7 Dismissing interrupted batch banner clears persisted batch_queue_state.json",
+            model.interruptedBatchBannerMessage == nil && model.stageCache.loadBatchQueueState() == nil
+        )
+        model.deleteJob(uid: recJob1.uid)
+        model.deleteJob(uid: recJob2.uid)
     }
 
     private static func check(_ name: String, _ ok: Bool, _ detail: String = "") {

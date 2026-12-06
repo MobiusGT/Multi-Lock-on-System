@@ -10,14 +10,15 @@
 
 ## 2. Information Architecture
 
-Four top-level sidebar pages (single level, no deep nesting):
+Five top-level sidebar pages (single level, no deep nesting):
 
-| Sidebar Page | SF Symbol | Purpose |
-| --- | --- | --- |
-| **Capture & Queue** | `film.stack` | Drop/add videos, pick `ffprobe` Audio Track, scrub frames via `ffmpeg`, draw Bottom/Top Zones & Exclusion Masks, capture Style Samples, run single or batch extraction, monitor stage cache & progress. |
-| **Flagged Review** | `checklist.checked` | Minimal-effort fast triage of flagged cues only (`Flagged Only`, `Missing Probes`, `Translation QA`, `All Cues`, `Noise`). Shows cropped frame, editable OCR text, inline Engine A/B diff strip, reason badges, and `Return` to Verify. |
-| **STT Compare** | `captions.bubble` | Dedicated 4-layer aligned comparison and inline editor for non-English audio/subs: cropped frame + `⌥Space` clip playback, always-editable OCR field, and individually toggleable Original / Romanized / English STT sub-rows (card or compact split-table view). |
-| **Presets & Glossary** | `slider.horizontal.3` | Manage reusable Show Presets (zones, exclusion masks, style samples, source language, timing/cleanup defaults) and Show Glossary terms. |
+| Sidebar Page | Shortcut | SF Symbol | Purpose |
+| --- | --- | --- | --- |
+| **Capture & Queue** | `⌘1` | `film.stack` | Drop/add videos or folders, extract embedded text softsubs, pick `ffprobe` Audio Track, scrub frames via `ffmpeg`, draw Bottom/Top Zones & Exclusion Masks, capture Style Samples, run single or relaunch-safe batch extraction, monitor stage cache & progress. |
+| **Bitmap Subs** | `⌘2` | `sparkles.tv` | Dedicated workspace for Blu-ray PGS (`.sup`), MKV-embedded PGS/VobSub tracks, DVD `VOB+IFO`/`VIDEO_TS`, and `.idx`/`.sub` pairs with source/track selection, `Forced Subtitles Only` toggle, live cue bitmap preview strip, proportional 16:9/4:3 Spatial Placement Minimap, and companion audio/pipeline routing. |
+| **Flagged Review** | `⌘3` | `checklist.checked` | Minimal-effort fast triage of flagged cues only (`Flagged Only`, `Missing Probes`, `Typeset`, `Translation QA`, `All Cues`, `Noise`). Shows cropped frame, editable OCR text, inline Engine A/B diff strip, reason badges, inline Find & Replace (`⌥⌘F`), Glossary Apply-All banner, and `Return` to Verify. |
+| **STT Compare** | `⌘4` | `captions.bubble` | Dedicated 4-layer aligned comparison and inline editor for non-English audio/subs: cropped frame + `⌥Space` clip playback, always-editable OCR field, inline Find & Replace (`⌥⌘F`), and individually toggleable Original / Romanized / English STT sub-rows (card or compact split-table view). |
+| **Presets & Glossary** | `⌘5` | `slider.horizontal.3` | Manage reusable Show Presets (zones, exclusion masks, style samples, source language, timing/cleanup defaults, customizable ASS styling & global `±ms` timing offset) and Show Glossary terms. |
 
 Every sidebar page sets `.navigationTitle` to the page/job name (never the app name) and always supplies a `.navigationSubtitle` (so toolbar height never jumps).
 
@@ -39,10 +40,10 @@ Menu bar order: **Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window,
 | --- | --- | --- | --- |
 | **App** | About Multi Lock-on System | — | Shows version + clickable GitHub link (`https://github.com/MobiusGT/Multi-Lock-on-System`). |
 | **App** | Settings… | `⌘,` | Opens Settings scene on last-used tab. |
-| **File** | Add Video… | `⌘O` | Adds one or more video files to Queue. |
-| **File** | Export… | `⌘E` | Exports `.srt`, `.ass`, and optional `_release_notes.md`. |
-| **Edit** | Undo / Redo (named) | `⌘Z` / `⇧⌘Z` | Every text edit, flag change, split/merge, cue delete, preset edit, and Settings change registers a named undo action. |
-| **Edit** | Find | `⌘F` | Focuses toolbar search across OCR + all 3 STT tracks. |
+| **File** | Add Video… / Add Folder… | `⌘O` / `⇧⌘O` | Adds media/bitmap files or scans an entire folder recursively into the Batch Queue. |
+| **File** | Export… | `⌘E` | Exports `.srt`, customizable styled `.ass`, and optional `_release_notes.md`. |
+| **Edit** | Undo / Redo (named) | `⌘Z` / `⇧⌘Z` | Every text edit, flag change, split/merge, cue delete, Replace All, Glossary Apply-All, preset edit, and Settings change registers a named undo action. |
+| **Edit** | Find / Find and Replace… | `⌘F` / `⌥⌘F` | `⌘F` focuses toolbar search across OCR + all 3 STT tracks; `⌥⌘F` toggles the inline Find & Replace bar in Review / STT Compare. |
 | **Cue** | Verify Cue | `Return` / `⌘Return` | `Return` in Flagged Review; `⌘Return` inside STT Compare text editor to Verify & advance. |
 | **Cue** | Next / Previous Cue Editor | `⌘↓` / `⌘↑` | Moves text focus directly into next/previous cue's editable field. |
 | **Cue** | Play / Pause Cue Audio | `Space` / `⌥Space` | `Space` outside text field; `⌥Space` works even while typing inside a cue field. |
@@ -55,6 +56,7 @@ Menu bar order: **Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window,
 | **Pipeline** | Re-run from Stage… | `⇧⌘R` | Invalidates chosen stage + downstream stages only. |
 | **Pipeline** | Stop Extraction | `⌘.` | Cleanly terminates active subprocesses. |
 | **Pipeline** | Previous / Next Frame | `←` / `→` | Frame-accurate scrubbing on Capture canvas. |
+| **View** | Capture / Bitmap Subs / Review / STT / Presets | `⌘1`–`⌘5` | Switches directly between all 5 sidebar workspaces. |
 | **View** | Show/Hide Sidebar | `⌃⌘S` | `SidebarCommands()`. |
 | **View** | Show/Hide Toolbar / Customize | `⌥⌘T` | `ToolbarCommands()`. |
 | **View** | Show/Hide Inspector | `⌃⌘I` | `InspectorCommands()`. |

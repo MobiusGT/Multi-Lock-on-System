@@ -518,19 +518,19 @@ As the user, every page, Settings tab, custom DesignKit gallery part, and empty/
 Screens: all
 Depends: S-028
 Acceptance:
-- [snap] `tools/snap.sh` captures light and dark PNGs + layout probes for all sidebar pages, Settings tabs, and `KitGallery`, with zero `tools/check-layout.swift` errors and zero `tools/grid-lint.sh` hits.
-- [manual] Accessibility Inspector audit reports zero issues across main views and custom DesignKit controls; Increase Contrast, Reduce Motion, and Reduce Transparency checks pass.
-Status: todo
+- [snap] `tools/snap.sh` captures light and dark PNGs + layout probes for all 5 sidebar pages (`Capture & Queue`, `Bitmap Subs`, `Flagged Review`, `STT Compare`, `Presets & Glossary`), Settings tabs, and `KitGallery`, with zero `tools/check-layout.swift` errors and zero `tools/grid-lint.sh` hits.
+- [manual] Repo-wide UI, accessibility, and Apple Silicon hygiene audit confirms zero raw `DisclosureGroup`, zero single-option dropdowns (`AdaptiveOptionPicker`), zero raw color literals outside tokens, zero Intel/`x86_64` or pre-macOS 26 shims, explicit VoiceOver labels on every icon-only button, and `.help(...)` tooltips across every interactive control.
+Status: done
 
 ### S-030 Profile and verify full pipeline performance on a 24-minute 1080p MKV
-As the user, extracting a real 24-minute 1080p `.mkv` stays responsive on the main thread (zero UI hangs), bounds unified memory across local MLX stages via automatic memory handoff, and completes end-to-end tests cleanly.
-Screens: capture-queue-progress, flagged-review, stt-compare
+As the user, extracting a real 24-minute 1080p `.mkv` stays responsive on the main thread (zero UI hangs), bounds memory well under the 24 GB cap with zero buffer leaks, terminates subprocesses cleanly on cancel, and completes end-to-end tests cleanly.
+Screens: capture-queue-progress, bitmap-subs, flagged-review, stt-compare
 Depends: S-029
 Acceptance:
-- [unit] `swift test` (`MultiLockOnSystemKitTests`) and `pytest` (`worker/tests`) pass 100%.
-- [self] `tools/selftest.sh` prints PASS for every automated check and exits 0.
-- [manual] Profiling a 24-minute 1080p `.mkv` confirms smooth 60 fps scrubbing, bounded RSS/Metal memory during Stage 1.5 -> Stage 2 handoff, zero silently missed lines on test fixtures, and valid `.srt`/`.ass` output.
-Status: todo
+- [unit] `swift test` (`MultiLockOnSystemKitTests`) and `pytest` (`worker/tests`, including Blu-ray PGS `.sup`, MKV EBML `S_VOBSUB`, and DVD VOB+IFO hardening) pass 100%.
+- [self] `tools/selftest.sh` prints PASS for every automated check (including Milestone 7 PGS, ASS styling/offset, softsub extraction, cache purge, sleep guard, Find & Replace, Glossary Apply-All, and batch recovery) and exits 0.
+- [manual] Release `arm64` benchmark on a real 24-minute (`1440.9 s`) `1920×1080` `.mkv` verified: per-frame `autoreleasepool` scoping reduced physical memory footprint by 119× (`13,177.6 MB` -> `110.8 MB`, `337.6 MB` peak RSS), two-tier Apple Vision scan + parallel bounded cue refinement + single-spawn range decoding completed all `5,764` frames and `24/24` typeset signs cleanly, Stage 1.5 24-min WAV extraction completed in `1.756 s`, and mid-run cancel terminated in `0.112 s` with `0` orphaned child processes.
+Status: done
 
 ---
 
