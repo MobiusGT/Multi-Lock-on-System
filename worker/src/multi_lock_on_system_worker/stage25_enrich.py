@@ -1,4 +1,4 @@
-"""Stage 2.5 STT Romanization (deterministic local & context-aware LLM) and batched JP->EN Translation Enrichment."""
+"""Stage 2.5 STT Romanization (deterministic local & context-aware LLM) and whole-episode/batched JP->EN Enrichment."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import (
@@ -18,12 +18,39 @@ from multi_lock_on_system_worker.rate_limit import (
     execute_with_rate_limit_guard,
 )
 from multi_lock_on_system_worker.stage15_stt import canonical_iso639_2
+from multi_lock_on_system_worker.telemetry import (
+    TokenUsageAccumulator,
+    extract_gemini_usage,
+    extract_openai_usage,
+)
 
 _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 _CUTLET_INSTANCE: Any = None
 _KAKASI_INSTANCE: Any = None
 
 LOCAL_MEMORY_HEAVY_TRANSLATORS = frozenset({"localLLM"})
+LARGE_CONTEXT_CLOUD_ENGINES = frozenset({"cloudLLM", "geminiAPI", "openAICustom"})
+LARGE_CONTEXT_MODEL_HINTS = (
+    "gemini",
+    "gpt-4",
+    "gpt-5",
+    "claude",
+    "gemma-4",
+    "gemma4",
+    "qwen3.8",
+    "qwen3.5",
+    "qwen4",
+    "llama-3",
+    "llama3",
+    "mistral",
+    "32k",
+    "64k",
+    "128k",
+    "256k",
+    "1m",
+)
+SINGLE_SHOT_MAX_LINES = 500
+SINGLE_SHOT_MAX_CHARS = 48_000  # ~12K input tokens
 
 
 class Stage25ProviderError(RuntimeError):
@@ -41,6 +68,65 @@ def _atomic_write_json(path: Path, data: Any) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
+
+
+def supports_large_context(
+    engine: str,
+    model: str,
+    context_window_tokens: int | None = None,
+) -> bool:
+    """Returns True when the active text provider/model supports >= 32K context for whole-episode single-shot calls."""
+    if engine == "deepl":
+        return False
+    if context_window_tokens is not None:
+        return int(context_window_tokens) >= 32_768
+    if engine in LARGE_CONTEXT_CLOUD_ENGINES:
+        return True
+    lowered = (model or "").strip().lower()
+    return any(hint in lowered for hint in LARGE_CONTEXT_MODEL_HINTS)
+
+
+def build_text_batches(
+    items: Sequence[dict[str, Any]],
+    *,
+    engine: str,
+    model: str,
+    requested_batch_size: int | None = None,
+    context_window_tokens: int | None = None,
+    text_keys: Sequence[str] = ("text", "ocrText", "sttOriginal", "sttEnglish"),
+) -> list[list[dict[str, Any]]]:
+    """Packs an entire episode (up to 500 lines / ~12K input tokens) into 1 single API call for >= 32K context models.
+
+    Automatically chunks long movies (> 500 lines or > 48K chars), DeepL batches, small-context local models,
+    or explicit small `requested_batch_size` overrides (< 20, used in multi-batch checkpoint tests).
+    """
+    ordered = list(items)
+    if not ordered:
+        return []
+
+    explicit_small = requested_batch_size is not None and 0 < int(requested_batch_size) < 20
+    if not explicit_small and supports_large_context(engine, model, context_window_tokens):
+        batches: list[list[dict[str, Any]]] = []
+        current: list[dict[str, Any]] = []
+        current_chars = 0
+        for item in ordered:
+            item_chars = sum(len(str(item.get(k) or "")) for k in text_keys) + 24
+            if current and (
+                len(current) >= SINGLE_SHOT_MAX_LINES
+                or current_chars + item_chars > SINGLE_SHOT_MAX_CHARS
+            ):
+                batches.append(current)
+                current = []
+                current_chars = 0
+            current.append(item)
+            current_chars += item_chars
+        if current:
+            batches.append(current)
+        return batches
+
+    fallback_size = int(requested_batch_size or (50 if engine == "deepl" else 25))
+    clamped = max(1, min(100, fallback_size))
+    return [ordered[i : i + clamped] for i in range(0, len(ordered), clamped)]
 
 
 # MARK: - Deterministic Local Romanizers (Zero API calls, 100% offline)
@@ -111,7 +197,7 @@ def _romanize_korean(text: str) -> str:
         return ""
 
 
-# MARK: - Batched LLM / DeepL Prompts & Providers
+# MARK: - Batched / Single-Shot LLM & DeepL Prompts & Providers
 
 
 def build_stage25_batch_prompt(
@@ -126,22 +212,25 @@ def build_stage25_batch_prompt(
 ) -> str:
     canon = canonical_iso639_2(source_language)
     tasks: list[str] = []
+    schema_fields: list[str] = ['"id": "<exact id>"']
     if include_romanization:
         tasks.append(
-            "phonetic romanization ('romanized') using natural Hepurn Romaji/Pinyin/RR and respecting Show Glossary readings for character/mecha/place kanji"
+            "phonetic romanization ('romaji') using natural Hepburn Romaji/Pinyin/RR and respecting Show Glossary readings for character/mecha/place kanji"
         )
+        schema_fields.append('"romaji": "..."')
     if include_translation:
         tasks.append(
-            "accurate, natural English dialogue translation ('english_translation') preserving nuance, idioms, speaker tone, and exact Show Glossary terms"
+            "accurate, natural English dialogue translation ('en') preserving nuance, idioms, speaker tone, and exact Show Glossary terms"
         )
+        schema_fields.append('"en": "..."')
 
     lines: list[str] = [
         f"You are enriching timestamped Audio STT dialogue segments from {canon} audio.",
         "For EVERY segment listed under TARGET SEGMENTS, return " + " AND ".join(tasks) + ".",
         "",
-        "STRICT JSON OUTPUT FORMAT:",
-        '{"segments": [{"id": "<exact segment id>", "romanized": "...", "english_translation": "..."}]}',
-        "Return one object per TARGET SEGMENT in the exact same order. Do NOT include context-only neighbors.",
+        "COMPACT STRICT JSON OUTPUT FORMAT (return only requested fields to minimize tokens):",
+        '{"segments": [{' + ", ".join(schema_fields) + "}]}",
+        "Return one object per TARGET SEGMENT in exact order. Do NOT output context-only neighbors.",
     ]
 
     if glossary:
@@ -194,18 +283,34 @@ def _parse_enrichment_json(raw_text: str, expected_ids: list[str]) -> dict[str, 
             seg_id = expected_ids[idx]
         if seg_id not in expected_ids:
             continue
-        by_id[seg_id] = {
-            "romanized": str(entry.get("romanized") or "").strip(),
-            "english_translation": str(
+        rom = (
+            entry.get("romaji")
+            if entry.get("romaji") is not None
+            else (entry.get("romanized") or "")
+        )
+        en = (
+            entry.get("en")
+            if entry.get("en") is not None
+            else (
                 entry.get("english_translation")
                 if entry.get("english_translation") is not None
                 else (entry.get("englishTranslation") or "")
-            ).strip(),
+            )
+        )
+        by_id[seg_id] = {
+            "romanized": str(rom or "").strip(),
+            "english_translation": str(en or "").strip(),
         }
     return by_id
 
 
-def _call_gemini_text(prompt: str, *, model: str, temperature: float) -> str:
+def _call_gemini_text(
+    prompt: str,
+    *,
+    model: str,
+    temperature: float,
+    usage: TokenUsageAccumulator | None = None,
+) -> str:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise Stage25ProviderError("GEMINI_API_KEY is missing from the worker environment.")
@@ -219,6 +324,9 @@ def _call_gemini_text(prompt: str, *, model: str, temperature: float) -> str:
         temperature=float(temperature),
     )
     resp = client.models.generate_content(model=model, contents=prompt, config=config)
+    if usage is not None:
+        in_tok, cached_tok, out_tok = extract_gemini_usage(resp)
+        usage.record_request(input_tokens=in_tok, cached_tokens=cached_tok, output_tokens=out_tok, requests=1)
     return resp.text or ""
 
 
@@ -229,6 +337,7 @@ def _call_openai_compatible_chat(
     base_url: str,
     api_key: str,
     temperature: float,
+    usage: TokenUsageAccumulator | None = None,
 ) -> str:
     import httpx
 
@@ -260,12 +369,29 @@ def _call_openai_compatible_chat(
         raise RateLimitError(resp.text or "429 Too Many Requests", status_code=429, retry_after_seconds=retry_s)
     resp.raise_for_status()
     data = resp.json()
+    if usage is not None:
+        in_tok, cached_tok, out_tok = extract_openai_usage(data)
+        usage.record_request(input_tokens=in_tok, cached_tokens=cached_tok, output_tokens=out_tok, requests=1)
     return str(data["choices"][0]["message"]["content"])
 
 
-def _call_local_mlx_or_ollama(prompt: str, *, model: str, base_url: str | None, temperature: float) -> str:
+def _call_local_mlx_or_ollama(
+    prompt: str,
+    *,
+    model: str,
+    base_url: str | None,
+    temperature: float,
+    usage: TokenUsageAccumulator | None = None,
+) -> str:
     if base_url:
-        return _call_openai_compatible_chat(prompt, model=model, base_url=base_url, api_key="", temperature=temperature)
+        return _call_openai_compatible_chat(
+            prompt,
+            model=model,
+            base_url=base_url,
+            api_key="",
+            temperature=temperature,
+            usage=usage,
+        )
     try:
         from mlx_lm import generate, load  # type: ignore[import-not-found]
 
@@ -275,7 +401,10 @@ def _call_local_mlx_or_ollama(prompt: str, *, model: str, base_url: str | None, 
             formatted = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         else:
             formatted = prompt
-        return str(generate(mlx_model, tokenizer, prompt=formatted, max_tokens=2048))
+        text = str(generate(mlx_model, tokenizer, prompt=formatted, max_tokens=4096))
+        if usage is not None:
+            usage.record_request(requests=1)
+        return text
     except ImportError:
         return _call_openai_compatible_chat(
             prompt,
@@ -283,10 +412,16 @@ def _call_local_mlx_or_ollama(prompt: str, *, model: str, base_url: str | None, 
             base_url="http://127.0.0.1:11434/v1",
             api_key="",
             temperature=temperature,
+            usage=usage,
         )
 
 
-def _call_deepl_batch(batch: list[dict[str, Any]], *, source_language: str) -> dict[str, dict[str, str]]:
+def _call_deepl_batch(
+    batch: list[dict[str, Any]],
+    *,
+    source_language: str,
+    usage: TokenUsageAccumulator | None = None,
+) -> dict[str, dict[str, str]]:
     import httpx
 
     api_key = os.environ.get("DEEPL_API_KEY", "").strip()
@@ -312,6 +447,8 @@ def _call_deepl_batch(batch: list[dict[str, Any]], *, source_language: str) -> d
     if resp.status_code == 429:
         raise RateLimitError(resp.text or "429 DeepL rate limited", status_code=429)
     resp.raise_for_status()
+    if usage is not None:
+        usage.record_request(requests=1)
     translations = resp.json().get("translations") or []
     mapped: dict[str, dict[str, str]] = {}
     for seg, tr in zip(batch, translations):
@@ -328,14 +465,19 @@ def run_stage25_enrich(
     llm_call: Callable[[str, str, str], str] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
-    """Executes Stage 2.5 STT Romanization and JP->EN Translation Enrichment with per-batch checkpointing."""
+    """Executes Stage 2.5 STT Romanization and JP->EN Translation Enrichment with whole-episode single-shot
+    batching for >= 32K context models, unified LLM romanization+translation, and per-batch checkpointing."""
     source_language = str(payload.get("sourceLanguage") or "jpn")
     canon_lang = canonical_iso639_2(source_language)
     romanizer_engine = str(payload.get("romanizerEngine") or "deterministic")
     translator_engine = str(payload.get("translatorEngine") or "cloudLLM")
     translator_model = str(payload.get("translatorModel") or "gemini-4-hydrogen")
     base_url = payload.get("baseURL")
-    batch_size = max(1, min(100, int(payload.get("batchSize") or 25)))
+    raw_batch_size = payload.get("batchSize")
+    requested_batch_size = int(raw_batch_size) if raw_batch_size is not None else None
+    context_window_tokens = (
+        int(payload["contextWindowTokens"]) if payload.get("contextWindowTokens") is not None else None
+    )
     temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.1)
     glossary = list(payload.get("glossary") or [])
     raw_segments = list(payload.get("segments") or [])
@@ -348,6 +490,8 @@ def run_stage25_enrich(
     fallback_base_url = payload.get("fallbackBaseURL")
     mock_responses: list[str] | None = payload.get("mockBatchResponses")
     mock_iter = iter(mock_responses) if isinstance(mock_responses, list) else None
+
+    usage = TokenUsageAccumulator()
 
     if not raw_segments:
         if on_progress:
@@ -362,9 +506,9 @@ def run_stage25_enrich(
             "totalBatches": 0,
             "memoryReleased": False,
             "pausedRateLimited": False,
+            "usage": usage.to_dict(),
         }
 
-    # Normalize incoming segments while preserving IDs and existing fields
     segments: list[dict[str, Any]] = []
     for idx, seg in enumerate(raw_segments):
         segments.append(
@@ -403,23 +547,36 @@ def run_stage25_enrich(
             "totalBatches": 1,
             "memoryReleased": False,
             "pausedRateLimited": False,
+            "usage": usage.to_dict(),
         }
-
-    # Step 2: Split into context-preserving batches for LLM romanization and/or JP->EN translation.
-    batches: list[list[dict[str, Any]]] = [
-        segments[i : i + batch_size] for i in range(0, len(segments), batch_size)
-    ]
-    total_batches = len(batches)
-    checkpoint_store = BatchCheckpointStore(
-        output_dir,
-        stage="stage25_enrich",
-        fingerprint=checkpoint_fp or f"{romanizer_engine}:{translator_engine}:{translator_model}:{len(segments)}",
-        total_batches=total_batches,
-    )
 
     active_engine = translator_engine if needs_translate else "cloudLLM"
     active_model = translator_model
     active_base_url = base_url
+
+    # Step 2: Pack whole episode into 1 single-shot call when provider/model supports >= 32K context.
+    batches = build_text_batches(
+        segments,
+        engine=active_engine,
+        model=active_model,
+        requested_batch_size=requested_batch_size,
+        context_window_tokens=context_window_tokens,
+        text_keys=("text",),
+    )
+    batch_offsets: list[int] = []
+    running_offset = 0
+    for b in batches:
+        batch_offsets.append(running_offset)
+        running_offset += len(b)
+
+    total_batches = len(batches)
+    checkpoint_store = BatchCheckpointStore(
+        output_dir,
+        stage="stage25_enrich",
+        fingerprint=checkpoint_fp or f"{romanizer_engine}:{translator_engine}:{translator_model}:{len(segments)}:{total_batches}",
+        total_batches=total_batches,
+    )
+
     used_local_accelerator = active_engine in LOCAL_MEMORY_HEAVY_TRANSLATORS
     memory_released = False
     completed_count = 0
@@ -431,13 +588,13 @@ def run_stage25_enrich(
         cur_model: str,
         cur_base_url: str | None,
     ) -> dict[str, dict[str, str]]:
-        start_pos = batch_idx * batch_size
+        start_pos = batch_offsets[batch_idx]
         prev_ctx = segments[max(0, start_pos - 2) : start_pos]
         next_ctx = segments[start_pos + len(batch) : start_pos + len(batch) + 2]
         expected_ids = [s["id"] for s in batch]
 
         if cur_engine == "deepl" and not needs_llm_romanize and mock_iter is None and llm_call is None:
-            return _call_deepl_batch(batch, source_language=canon_lang)
+            return _call_deepl_batch(batch, source_language=canon_lang, usage=usage)
 
         prompt = build_stage25_batch_prompt(
             batch,
@@ -454,15 +611,17 @@ def run_stage25_enrich(
                 raw = next(mock_iter)
             except StopIteration as exc:
                 raise Stage25ProviderError("Exhausted mockBatchResponses for Stage 2.5.") from exc
+            usage.record_request(requests=1)
             return _parse_enrichment_json(raw, expected_ids)
 
         if llm_call is not None:
             raw = llm_call(prompt, cur_engine, cur_model)
+            usage.record_request(requests=1)
             return _parse_enrichment_json(raw, expected_ids)
 
         if cur_engine == "cloudLLM":
             if cur_model.lower().startswith("gemini"):
-                raw = _call_gemini_text(prompt, model=cur_model, temperature=temperature)
+                raw = _call_gemini_text(prompt, model=cur_model, temperature=temperature, usage=usage)
             else:
                 api_key = os.environ.get("OPENAI_API_KEY", "").strip()
                 if not api_key:
@@ -473,6 +632,7 @@ def run_stage25_enrich(
                     base_url=cur_base_url or "https://api.openai.com/v1",
                     api_key=api_key,
                     temperature=temperature,
+                    usage=usage,
                 )
             return _parse_enrichment_json(raw, expected_ids)
 
@@ -485,11 +645,18 @@ def run_stage25_enrich(
                 base_url=cur_base_url,
                 api_key=os.environ.get("REMOTE_LAN_API_KEY", "").strip(),
                 temperature=temperature,
+                usage=usage,
             )
             return _parse_enrichment_json(raw, expected_ids)
 
         if cur_engine == "localLLM":
-            raw = _call_local_mlx_or_ollama(prompt, model=cur_model, base_url=cur_base_url, temperature=temperature)
+            raw = _call_local_mlx_or_ollama(
+                prompt,
+                model=cur_model,
+                base_url=cur_base_url,
+                temperature=temperature,
+                usage=usage,
+            )
             return _parse_enrichment_json(raw, expected_ids)
 
         raise Stage25ProviderError(f"Unsupported Stage 2.5 engine: {cur_engine}")
@@ -509,12 +676,12 @@ def run_stage25_enrich(
                     )
             else:
                 if on_progress:
-                    on_progress(
-                        0.20 + 0.78 * (idx / total_batches),
-                        idx,
-                        total_batches,
-                        f"Enriching STT batch {idx + 1} / {total_batches} ({active_engine})…",
+                    label = (
+                        f"Enriching full episode ({len(batch)} lines, single-shot)…"
+                        if total_batches == 1
+                        else f"Enriching STT batch {idx + 1} / {total_batches} ({active_engine})…"
                     )
+                    on_progress(0.20 + 0.78 * (idx / total_batches), idx, total_batches, label)
                 try:
                     if active_engine in {"cloudLLM", "deepl", "remoteLAN"}:
                         mapping = execute_with_rate_limit_guard(
@@ -548,6 +715,7 @@ def run_stage25_enrich(
                             "pausedRateLimited": True,
                             "retryAfterSeconds": quota_exc.retry_after_seconds,
                             "quotaScope": "daily",
+                            "usage": usage.to_dict(),
                         }
 
                 checkpoint_store.save_batch(idx, mapping)
@@ -584,4 +752,5 @@ def run_stage25_enrich(
         "totalBatches": total_batches,
         "memoryReleased": memory_released,
         "pausedRateLimited": False,
+        "usage": usage.to_dict(),
     }

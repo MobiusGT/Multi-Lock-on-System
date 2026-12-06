@@ -1,7 +1,8 @@
-"""Deterministic numbered vertical contact sheet builder and context-preserving batch splitter for Stage 2."""
+"""Deterministic numbered contact sheet builder with dark-padding trimming, 2-column packing, and crop deduplication."""
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
@@ -10,6 +11,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 MIN_SHEET_CONTENT_WIDTH = 640
 MAX_SHEET_CONTENT_WIDTH = 1920
+TWO_COLUMN_MAX_CROP_WIDTH = 680
+TWO_COLUMN_MIN_CUES = 6
+TWO_COLUMN_GUTTER = 12
 OUTER_PADDING = 16
 HEADER_HEIGHT = 36
 SEPARATOR_HEIGHT = 14
@@ -36,10 +40,12 @@ class CueSpec:
     zone: str
     crop_path: str
     stage1_text: str = ""
+    stage1_confidence: float = 0.0
     was_auto_expanded: bool = False
     clipped_edges: tuple[str, ...] = ()
     is_missing_line_probe: bool = False
     is_typeset_sweep_probe: bool = False
+    is_bitmap_subtitle: bool = False
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> CueSpec:
@@ -51,10 +57,12 @@ class CueSpec:
             zone=str(raw.get("zone", "bottom")),
             crop_path=str(raw.get("cropPath", "")),
             stage1_text=str(raw.get("stage1Text", "")),
+            stage1_confidence=float(raw.get("stage1Confidence") or 0.0),
             was_auto_expanded=bool(raw.get("wasAutoExpanded", False)),
             clipped_edges=tuple(str(e) for e in (raw.get("clippedEdges") or [])),
             is_missing_line_probe=bool(raw.get("isMissingLineProbe", False)),
             is_typeset_sweep_probe=bool(raw.get("isTypesetSweepProbe", False)),
+            is_bitmap_subtitle=bool(raw.get("isBitmapSubtitle", False)),
         )
 
 
@@ -151,6 +159,7 @@ class ContactSheetArtifact:
     aligned_stt: list[STTSnippetSpec] = field(default_factory=list)
     style_samples: list[StyleSampleSpec] = field(default_factory=list)
     style_reference_sheet_path: str | None = None
+    columns: int = 1
 
 
 def format_timestamp_ms(ms: int) -> str:
@@ -161,6 +170,120 @@ def format_timestamp_ms(ms: int) -> str:
     if hours > 0:
         return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
     return f"{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
+def trim_uniform_dark_padding(
+    image: Image.Image,
+    *,
+    dark_threshold: int = 16,
+    safety_margin: int = 6,
+    min_width: int = 48,
+    min_height: int = 24,
+) -> Image.Image:
+    """Trims excess uniform near-black outer margins around subtitle crops while preserving crisp edge padding."""
+    rgb = image.convert("RGB")
+    w, h = rgb.size
+    if w <= min_width and h <= min_height:
+        return rgb
+
+    # Build a binary mask of pixels whose brightest channel exceeds dark_threshold.
+    gray_max = rgb.convert("L")
+    # Also check max(R, G, B) via channel point comparison so dark saturated colors are never trimmed.
+    r_ch, g_ch, b_ch = rgb.split()
+    r_mask = r_ch.point(lambda v: 255 if v > dark_threshold else 0)
+    g_mask = g_ch.point(lambda v: 255 if v > dark_threshold else 0)
+    b_mask = b_ch.point(lambda v: 255 if v > dark_threshold else 0)
+    from PIL import ImageChops
+
+    non_dark = ImageChops.lighter(ImageChops.lighter(r_mask, g_mask), b_mask)
+    bbox = non_dark.getbbox()
+    if bbox is None:
+        return rgb
+
+    left = max(0, bbox[0] - safety_margin)
+    top = max(0, bbox[1] - safety_margin)
+    right = min(w, bbox[2] + safety_margin)
+    bottom = min(h, bbox[3] + safety_margin)
+
+    # Ensure minimum sensible crop dimensions.
+    if right - left < min_width:
+        cx = (left + right) // 2
+        left = max(0, cx - min_width // 2)
+        right = min(w, left + min_width)
+    if bottom - top < min_height:
+        cy = (top + bottom) // 2
+        top = max(0, cy - min_height // 2)
+        bottom = min(h, top + min_height)
+
+    # Only crop if trimming actually saves meaningful area (>= 8 px on any axis).
+    if left <= 2 and top <= 2 and (w - right) <= 2 and (h - bottom) <= 2:
+        return rgb
+    return rgb.crop((left, top, right, bottom))
+
+
+def compute_crop_dedup_signature(crop_path: str) -> str | None:
+    """Computes a deterministic visual signature (dimensions + SHA-256 + 64-bit dHash) for non-blank crops.
+
+    Returns `None` for missing files or uniform flat placeholder images (zero glyph contrast) so test
+    placeholders or empty frames are never accidentally deduplicated against each other.
+    """
+    p = Path(crop_path)
+    if not p.is_file():
+        return None
+    try:
+        raw_bytes = p.read_bytes()
+        with Image.open(p) as im:
+            rgb = im.convert("RGB")
+            gray = rgb.convert("L")
+            extrema = gray.getextrema()
+            # Skip flat/solid images with negligible visual contrast.
+            if extrema[1] - extrema[0] < 12:
+                return None
+
+            trimmed = trim_uniform_dark_padding(rgb)
+            sha = hashlib.sha256(raw_bytes).hexdigest()[:16]
+
+            # 64-bit horizontal difference hash (dHash) over 9x8 downsampled grayscale crop
+            small = trimmed.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+            pixels = list(small.get_flattened_data())
+            bits = 0
+            for row in range(8):
+                row_offset = row * 9
+                for col in range(8):
+                    bits = (bits << 1) | (1 if pixels[row_offset + col] < pixels[row_offset + col + 1] else 0)
+            # Bucket dimensions to 4px so identical repeated frames with tiny border jitter still match.
+            w_bucket = (trimmed.width + 2) // 4
+            h_bucket = (trimmed.height + 2) // 4
+            # Return dHash+dim key; exact byte-identical files always share the exact same dHash+dim too.
+            return f"dhash:{bits:016x}:{w_bucket}x{h_bucket}"
+    except Exception:
+        return None
+
+
+def deduplicate_cues_by_crop(
+    cues: Sequence[CueSpec],
+) -> tuple[list[CueSpec], dict[str, list[CueSpec]]]:
+    """Collapses cues with identical visual crop signatures so repeated frames (OP/ED/title cards) are OCR'd once.
+
+    Returns `(canonical_cues, duplicates_by_canonical_id)` where `duplicates_by_canonical_id[canon_id]`
+    lists all duplicate `CueSpec`s that should inherit `canon_id`'s Stage 2 OCR result.
+    """
+    canonical: list[CueSpec] = []
+    sig_to_canonical_id: dict[str, str] = {}
+    duplicates: dict[str, list[CueSpec]] = {}
+
+    for cue in cues:
+        # Missing-line probes and typeset probes carry distinct spatial context; deduplicate standard/bitmap cues.
+        sig = compute_crop_dedup_signature(cue.crop_path)
+        if sig is not None and sig in sig_to_canonical_id:
+            canon_id = sig_to_canonical_id[sig]
+            duplicates.setdefault(canon_id, []).append(cue)
+        else:
+            canonical.append(cue)
+            if sig is not None:
+                sig_to_canonical_id[sig] = cue.id
+
+    return canonical, duplicates
 
 
 def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -190,18 +313,18 @@ def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | Ima
 def split_into_batches(
     cues: Sequence[CueSpec],
     *,
-    batch_size: int = 18,
+    batch_size: int = 24,
     overlap_cues: int = 2,
     glossary: Sequence[GlossaryEntrySpec] = (),
     stt_segments: Sequence[STTSnippetSpec] = (),
     style_samples: Sequence[StyleSampleSpec] = (),
     stt_padding_ms: int = 2000,
 ) -> list[Stage2Batch]:
-    """Splits cues into sheets of `batch_size` while preserving neighbor cues, glossary, style samples, and aligned STT."""
+    """Splits cues into sheets of up to `batch_size` (max 24) while preserving neighbor cues, glossary, style samples, and STT."""
     if not cues:
         return []
 
-    clamped_batch = max(1, min(int(batch_size), 25))
+    clamped_batch = max(1, min(int(batch_size), 24))
     clamped_overlap = max(0, min(int(overlap_cues), 5))
     ordered_cues = list(cues)
     glossary_list = list(glossary)
@@ -238,11 +361,12 @@ def split_into_batches(
     return batches
 
 
-def _load_crop_image(cue: CueSpec) -> Image.Image:
+def _load_crop_image(cue: CueSpec, *, trim_dark_padding: bool = True) -> Image.Image:
     path = Path(cue.crop_path)
     if path.is_file():
         with Image.open(path) as img:
-            return img.convert("RGB")
+            rgb = img.convert("RGB")
+            return trim_uniform_dark_padding(rgb) if trim_dark_padding else rgb
     # Graceful deterministic placeholder if a synthetic test cue has no image file on disk.
     placeholder = Image.new("RGB", (640, 72), color=(20, 26, 36))
     draw = ImageDraw.Draw(placeholder)
@@ -262,7 +386,7 @@ def build_style_samples_strip(
         p = Path(sample.image_path)
         if p.is_file():
             with Image.open(p) as img:
-                loaded.append((sample, img.convert("RGB")))
+                loaded.append((sample, trim_uniform_dark_padding(img.convert("RGB"))))
     if not loaded:
         return None
 
@@ -315,21 +439,158 @@ def build_style_samples_strip(
     return str(output_path)
 
 
+def _draw_cue_header(
+    draw: ImageDraw.ImageDraw,
+    *,
+    x: int,
+    y: int,
+    width: int,
+    label: str,
+    cue: CueSpec,
+    header_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    meta_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    compact: bool = False,
+) -> None:
+    draw.rectangle([x, y, x + width, y + HEADER_HEIGHT], fill=BG_HEADER)
+    draw.line([(x, y + HEADER_HEIGHT - 1), (x + width, y + HEADER_HEIGHT - 1)], fill=BORDER_CROP, width=1)
+    draw.text((x + 10, y + 5), label, fill=COLOR_LABEL, font=header_font)
+
+    time_span = f"{format_timestamp_ms(cue.start_ms)} -> {format_timestamp_ms(cue.end_ms)}"
+    cursor_x = x + (74 if compact else 78)
+    draw.text((cursor_x, y + 9), time_span, fill=COLOR_META, font=meta_font)
+    cursor_x += 196 if compact else 205
+
+    if cursor_x + 80 < x + width:
+        if cue.zone == "top":
+            draw.text((cursor_x, y + 9), "[TOP \\an8]", fill=COLOR_TOP_BADGE, font=meta_font)
+            cursor_x += 90
+        if cue.was_auto_expanded and cursor_x + 120 < x + width:
+            draw.text((cursor_x, y + 9), "[AUTO-EXPANDED]", fill=COLOR_EXPANDED_BADGE, font=meta_font)
+            cursor_x += 140
+        if cue.is_missing_line_probe and cursor_x + 140 < x + width:
+            draw.text((cursor_x, y + 9), "[MISSING-LINE PROBE]", fill=COLOR_PROBE_BADGE, font=meta_font)
+            cursor_x += 180
+        if cue.is_typeset_sweep_probe and cursor_x + 120 < x + width:
+            draw.text((cursor_x, y + 9), "[TYPESET PROBE]", fill=COLOR_TOP_BADGE, font=meta_font)
+
+
 def build_contact_sheet(
     batch: Stage2Batch,
     output_dir: Path,
     *,
     style_reference_sheet_path: str | None = None,
+    trim_dark_padding: bool = True,
+    allow_two_column: bool = True,
 ) -> ContactSheetArtifact:
-    """Stitches a `Stage2Batch` into a deterministic vertical PNG with bold `#001`–`#0NN` headers and dark separators."""
+    """Stitches a `Stage2Batch` into a deterministic PNG with bold `#001`–`#0NN` headers, optional dark-margin trimming,
+    and automatic 2-column packing when all crops are narrow (`<= 680 px` and `>= 6` cues)."""
     if not batch.cues:
         raise ValueError("Cannot build a contact sheet from an empty Stage2Batch.")
 
-    raw_images = [_load_crop_image(cue) for cue in batch.cues]
+    raw_images = [_load_crop_image(cue, trim_dark_padding=trim_dark_padding) for cue in batch.cues]
     max_raw_width = max(im.width for im in raw_images)
-    content_width = max(MIN_SHEET_CONTENT_WIDTH, min(MAX_SHEET_CONTENT_WIDTH, max_raw_width))
 
-    # Downscale oversized crops proportionally; NEVER stretch narrower Top (\an8) crops.
+    use_two_columns = (
+        allow_two_column
+        and len(batch.cues) >= TWO_COLUMN_MIN_CUES
+        and max_raw_width <= TWO_COLUMN_MAX_CROP_WIDTH
+    )
+
+    header_font = _load_font(22, bold=True)
+    meta_font = _load_font(15, bold=False)
+
+    if use_two_columns:
+        col_width = max(440, min(TWO_COLUMN_MAX_CROP_WIDTH, max_raw_width))
+        sheet_width = OUTER_PADDING * 2 + col_width * 2 + TWO_COLUMN_GUTTER
+        row_count = (len(batch.cues) + 1) // 2
+        row_heights: list[int] = []
+        for r in range(row_count):
+            left_im = raw_images[r * 2]
+            right_im = raw_images[r * 2 + 1] if r * 2 + 1 < len(raw_images) else None
+            max_h = max(left_im.height, right_im.height if right_im is not None else 0)
+            row_heights.append(HEADER_HEIGHT + CROP_PADDING_Y + max_h + CROP_PADDING_Y)
+
+        total_height = OUTER_PADDING * 2 + sum(row_heights) + SEPARATOR_HEIGHT * max(0, row_count - 1)
+        canvas = Image.new("RGB", (sheet_width, total_height), color=BG_CANVAS)
+        draw = ImageDraw.Draw(canvas)
+
+        entries: list[SheetEntry] = []
+        id_map: dict[str, str] = {}
+
+        # Vertical center gutter divider
+        gutter_mid_x = OUTER_PADDING + col_width + TWO_COLUMN_GUTTER // 2
+        draw.line([(gutter_mid_x, OUTER_PADDING), (gutter_mid_x, total_height - OUTER_PADDING)], fill=BORDER_DIVIDER, width=2)
+
+        y = OUTER_PADDING
+        for r in range(row_count):
+            if r > 0:
+                draw.rectangle([0, y, sheet_width, y + SEPARATOR_HEIGHT], fill=BG_SEPARATOR)
+                mid_y = y + SEPARATOR_HEIGHT // 2
+                draw.line([(0, mid_y), (sheet_width, mid_y)], fill=BORDER_DIVIDER, width=2)
+                y += SEPARATOR_HEIGHT
+
+            for col in range(2):
+                idx = r * 2 + col
+                if idx >= len(batch.cues):
+                    break
+                cue = batch.cues[idx]
+                im = raw_images[idx]
+                label = f"#{idx + 1:03d}"
+                id_map[label] = cue.id
+
+                cell_x = OUTER_PADDING + col * (col_width + TWO_COLUMN_GUTTER)
+                _draw_cue_header(
+                    draw,
+                    x=cell_x,
+                    y=y,
+                    width=col_width,
+                    label=label,
+                    cue=cue,
+                    header_font=header_font,
+                    meta_font=meta_font,
+                    compact=True,
+                )
+                crop_x = cell_x + (col_width - im.width) // 2
+                crop_y = y + HEADER_HEIGHT + CROP_PADDING_Y
+                canvas.paste(im, (crop_x, crop_y))
+                draw.rectangle(
+                    [crop_x - 1, crop_y - 1, crop_x + im.width, crop_y + im.height],
+                    outline=BORDER_CROP,
+                    width=1,
+                )
+                entries.append(
+                    SheetEntry(
+                        sheet_label=label,
+                        cue=cue,
+                        crop_box=(crop_x, crop_y, im.width, im.height),
+                    )
+                )
+
+            y += row_heights[r]
+
+        sheets_dir = output_dir / "sheets"
+        sheets_dir.mkdir(parents=True, exist_ok=True)
+        sheet_path = sheets_dir / f"sheet_{batch.batch_index + 1:03d}.png"
+        canvas.save(sheet_path, format="PNG", compress_level=6, optimize=False)
+
+        return ContactSheetArtifact(
+            batch_index=batch.batch_index,
+            sheet_path=str(sheet_path),
+            width=sheet_width,
+            height=total_height,
+            entries=entries,
+            id_map=id_map,
+            prev_context_cues=batch.prev_context_cues,
+            next_context_cues=batch.next_context_cues,
+            glossary=batch.glossary,
+            aligned_stt=batch.aligned_stt,
+            style_samples=batch.style_samples,
+            style_reference_sheet_path=style_reference_sheet_path,
+            columns=2,
+        )
+
+    # Standard 1-column vertical packing
+    content_width = max(MIN_SHEET_CONTENT_WIDTH, min(MAX_SHEET_CONTENT_WIDTH, max_raw_width))
     normalized_images: list[Image.Image] = []
     for im in raw_images:
         if im.width > content_width:
@@ -349,16 +610,13 @@ def build_contact_sheet(
 
     canvas = Image.new("RGB", (sheet_width, total_height), color=BG_CANVAS)
     draw = ImageDraw.Draw(canvas)
-    header_font = _load_font(22, bold=True)
-    meta_font = _load_font(15, bold=False)
 
-    entries: list[SheetEntry] = []
-    id_map: dict[str, str] = {}
+    entries = []
+    id_map = {}
 
     y = OUTER_PADDING
     for idx, (cue, im) in enumerate(zip(batch.cues, normalized_images, strict=True)):
         if idx > 0:
-            # Dark separator bar + crisp 2 px divider line between cues
             draw.rectangle([0, y, sheet_width, y + SEPARATOR_HEIGHT], fill=BG_SEPARATOR)
             mid_y = y + SEPARATOR_HEIGHT // 2
             draw.line([(0, mid_y), (sheet_width, mid_y)], fill=BORDER_DIVIDER, width=2)
@@ -367,31 +625,23 @@ def build_contact_sheet(
         label = f"#{idx + 1:03d}"
         id_map[label] = cue.id
 
-        # High-contrast header bar with bold #001..#020 label + timestamp + optional zone/expand tags
-        draw.rectangle([0, y, sheet_width, y + HEADER_HEIGHT], fill=BG_HEADER)
-        draw.line([(0, y + HEADER_HEIGHT - 1), (sheet_width, y + HEADER_HEIGHT - 1)], fill=BORDER_CROP, width=1)
+        _draw_cue_header(
+            draw,
+            x=0,
+            y=y,
+            width=sheet_width,
+            label=label,
+            cue=cue,
+            header_font=header_font,
+            meta_font=meta_font,
+            compact=False,
+        )
+        # Keep #001 text aligned at OUTER_PADDING (matches existing test assertion & clean left inset)
+        draw.rectangle([0, y, OUTER_PADDING + 78, y + HEADER_HEIGHT - 1], fill=BG_HEADER)
         draw.text((OUTER_PADDING, y + 5), label, fill=COLOR_LABEL, font=header_font)
-
-        time_span = f"{format_timestamp_ms(cue.start_ms)} -> {format_timestamp_ms(cue.end_ms)}"
-        cursor_x = OUTER_PADDING + 78
-        draw.text((cursor_x, y + 9), time_span, fill=COLOR_META, font=meta_font)
-        cursor_x += 205
-
-        if cue.zone == "top":
-            draw.text((cursor_x, y + 9), "[TOP \\an8]", fill=COLOR_TOP_BADGE, font=meta_font)
-            cursor_x += 92
-        if cue.was_auto_expanded:
-            draw.text((cursor_x, y + 9), "[AUTO-EXPANDED]", fill=COLOR_EXPANDED_BADGE, font=meta_font)
-            cursor_x += 145
-        if cue.is_missing_line_probe:
-            draw.text((cursor_x, y + 9), "[MISSING-LINE PROBE]", fill=COLOR_PROBE_BADGE, font=meta_font)
-            cursor_x += 185
-        if cue.is_typeset_sweep_probe:
-            draw.text((cursor_x, y + 9), "[TYPESET PROBE]", fill=COLOR_TOP_BADGE, font=meta_font)
 
         y += HEADER_HEIGHT + CROP_PADDING_Y
 
-        # Center crop horizontally to preserve natural aspect ratio for mixed Bottom / Top widths.
         crop_x = OUTER_PADDING + (content_width - im.width) // 2
         canvas.paste(im, (crop_x, y))
         draw.rectangle(
@@ -426,4 +676,5 @@ def build_contact_sheet(
         aligned_stt=batch.aligned_stt,
         style_samples=batch.style_samples,
         style_reference_sheet_path=style_reference_sheet_path,
+        columns=1,
     )

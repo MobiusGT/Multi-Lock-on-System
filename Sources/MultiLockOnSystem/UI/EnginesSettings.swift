@@ -562,7 +562,7 @@ private struct Stage2Card: View {
                             }
                         }
                     ),
-                    in: 5...30,
+                    in: 5...24,
                     step: 1
                 ) {
                     LabeledContent("Contact sheet batch size") {
@@ -571,7 +571,27 @@ private struct Stage2Card: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .help("Number of cropped cues stitched vertically into each Stage 2 contact sheet")
+                .help("Number of cropped cues packed into each Stage 2 contact sheet (up to 24 with automatic dark-margin trimming and 2-column packing)")
+
+                HStack(spacing: Space.xs) {
+                    Toggle(
+                        "Skip VLM on high-confidence clean bitmap lines",
+                        isOn: Binding(
+                            get: { engines.configuration.stage2SkipVLMOnHighConfidenceBitmap },
+                            set: { value in
+                                engines.update(actionName: "Toggle Bitmap Fast-Path", undoManager: undoManager) {
+                                    $0.stage2SkipVLMOnHighConfidenceBitmap = value
+                                }
+                            }
+                        )
+                    )
+                    .help("Skip sending clean VobSub/VOB bitmap lines with >= 94% Apple Vision confidence to the Stage 2 VLM to save API credits")
+
+                    InfoPopoverButton(
+                        title: "Bitmap Fast-Path vs. Max Accuracy",
+                        message: "When enabled for VobSub (.idx/.sub) or DVD VOB+IFO inputs, crisp bitmap lines where Apple Vision already scores >= 94% with zero ambiguous glyphs bypass Stage 2 Vision LLM to cut API credit usage.\n\nKeep OFF for Max Accuracy (every line still goes through Vision LLM for italics, dual-speaker separation, and typesetting classification)."
+                    )
+                }
 
                 LabeledContent("Temperature") {
                     Text(String(format: "%.2f", engines.configuration.stage2Temperature))

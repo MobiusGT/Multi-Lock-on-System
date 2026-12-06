@@ -226,7 +226,8 @@ enum Stage35Runner {
             try cacheManager.saveStage35QA(
                 suggestions,
                 fingerprint: request.stage35Fingerprint,
-                jobUID: request.jobUID
+                jobUID: request.jobUID,
+                tokenUsage: result.usage
             )
             onProgress(
                 Stage35ProgressUpdate(

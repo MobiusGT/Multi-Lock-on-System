@@ -216,7 +216,8 @@ enum Stage25Runner {
             try cacheManager.saveStage25Enrichment(
                 enriched,
                 fingerprint: request.stage25Fingerprint,
-                jobUID: request.jobUID
+                jobUID: request.jobUID,
+                tokenUsage: result.usage
             )
             onProgress(Stage25ProgressUpdate(fraction: 1.0, message: "Stage 2.5 complete (\(enriched.count) segments)"))
         }

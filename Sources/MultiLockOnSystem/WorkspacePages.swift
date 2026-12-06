@@ -89,6 +89,14 @@ struct InspectorPanel: View {
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                         .monospacedDigit()
+                                    if let usage = record.tokenUsage, !usage.isEmpty {
+                                        Text(usage.compactSummary)
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                            .monospacedDigit()
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
                                 }
                             }
                             Spacer(minLength: Space.xs)
@@ -126,6 +134,45 @@ struct InspectorPanel: View {
                             title: "Resumable Per-Stage Cache",
                             message: "Each job saves stage artifacts under jobs/<jobID>/ with SHA-256 dependency fingerprints. Changing your Stage 2 VLM or Show Glossary marks Stage 2, 2.5, and 3.5 stale while keeping Stage 1 cues and Stage 1.5 audio STT cached so you never wait for redundant ffmpeg work."
                         )
+                    }
+                }
+
+                let totalUsage = manifest.totalTokenUsage
+                if !totalUsage.isEmpty {
+                    Section {
+                        LabeledContent("Input Tokens") {
+                            let cachedNote = totalUsage.cachedTokens > 0
+                                ? " (\(StageTokenUsage.formatCompactCount(totalUsage.cachedTokens)) cached)"
+                                : ""
+                            Text("\(StageTokenUsage.formatCompactCount(totalUsage.inputTokens))\(cachedNote)")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        LabeledContent("Output Tokens") {
+                            Text(StageTokenUsage.formatCompactCount(totalUsage.outputTokens))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        LabeledContent("API Requests") {
+                            Text("\(totalUsage.requestCount)")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        if totalUsage.savedCuesCount > 0 {
+                            LabeledContent("Cues Saved") {
+                                Text("\(totalUsage.savedCuesCount) (dedup / fast-path)")
+                                    .monospacedDigit()
+                                    .foregroundStyle(Surface.success)
+                            }
+                        }
+                    } header: {
+                        HStack(spacing: Space.xs) {
+                            Text("API Usage")
+                            InfoPopoverButton(
+                                title: "Per-Episode Token & Request Telemetry",
+                                message: "Actual input, prefix-cached, output tokens, and request count reported by your LLM provider for this episode. Prefix-cache ordering, sparse JSON output, whole-episode single-shot text stages, and crop deduplication minimize credit usage automatically."
+                            )
+                        }
                     }
                 }
             }

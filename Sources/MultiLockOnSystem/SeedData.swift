@@ -332,20 +332,34 @@ enum SeedData {
         }
         try? model.stageCache.saveStage1Cues(cachedStage1Cues, fingerprint: ep1FP.stage1, jobUID: completedJob.uid)
         try? model.stageCache.saveStage15STT(cachedSTT, fingerprint: ep1FP.stage15, jobUID: completedJob.uid)
-        // Seed Stage 2 with a superseded fingerprint so Inspector visibly demonstrates a Stale badge too.
+        // Seed Stage 2 with a superseded fingerprint and realistic API usage telemetry so the Job Inspector
+        // visibly demonstrates both Stale cache badges and compact per-episode token/request telemetry.
         try? model.stageCache.saveJSONArtifact(
             ["model": "previous-vlm"],
             for: .stage2VisionOCR,
             itemCount: cues.count,
             fingerprint: "superseded-vlm-fingerprint",
-            jobUID: completedJob.uid
+            jobUID: completedJob.uid,
+            tokenUsage: StageTokenUsage(
+                inputTokens: 18_400,
+                cachedTokens: 11_200,
+                outputTokens: 1_450,
+                requestCount: 2,
+                deduplicatedCues: 3
+            )
         )
         try? model.stageCache.saveJSONArtifact(
             ["segments": cachedSTT.count],
             for: .stage25Enrichment,
             itemCount: cachedSTT.count,
             fingerprint: ep1FP.stage25,
-            jobUID: completedJob.uid
+            jobUID: completedJob.uid,
+            tokenUsage: StageTokenUsage(
+                inputTokens: 4_200,
+                cachedTokens: 0,
+                outputTokens: 1_120,
+                requestCount: 1
+            )
         )
         model.cacheRevision &+= 1
 

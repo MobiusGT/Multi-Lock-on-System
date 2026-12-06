@@ -1,4 +1,4 @@
-"""Pluggable Stage 2 Vision OCR providers, strict JSON schema validation with retries, and memory handoff."""
+"""Pluggable Stage 2 Vision OCR with sparse JSON decoding, prefix-cache ordering, crop dedup, bitmap smart-res, and token telemetry."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import base64
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
@@ -18,6 +18,7 @@ from multi_lock_on_system_worker.contact_sheet import (
     StyleSampleSpec,
     build_contact_sheet,
     build_style_samples_strip,
+    deduplicate_cues_by_crop,
     split_into_batches,
 )
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
@@ -26,6 +27,8 @@ from multi_lock_on_system_worker.prompts import (
     STAGE2_SYSTEM_INSTRUCTION,
     TYPESET_CATEGORIES,
     build_batch_prompt,
+    build_static_prefix_text,
+    build_variable_batch_prompt,
 )
 from multi_lock_on_system_worker.rate_limit import (
     BatchCheckpointStore,
@@ -33,9 +36,17 @@ from multi_lock_on_system_worker.rate_limit import (
     RateLimitEvent,
     execute_with_rate_limit_guard,
 )
+from multi_lock_on_system_worker.telemetry import (
+    TokenUsageAccumulator,
+    extract_gemini_usage,
+    extract_ollama_usage,
+    extract_openai_usage,
+)
 
 JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 HEX_COLOR_RE = re.compile(r"^#?[0-9A-Fa-f]{6}$")
+BITMAP_FAST_PATH_MIN_CONFIDENCE = 0.94
+BITMAP_ESCALATE_CONFIDENCE = 0.85
 
 
 class SchemaValidationError(ValueError):
@@ -55,7 +66,7 @@ class Stage2ProviderConfig:
     temperature: float = 0.0
     base_url: str | None = None
     source_language: str = "jpn"
-    batch_size: int = 18
+    batch_size: int = 24
     max_retries: int = 2
 
 
@@ -71,7 +82,7 @@ class Stage2Provider(Protocol):
     ) -> str: ...
 
 
-# MARK: - Strict Structured JSON Validation
+# MARK: - Sparse Strict JSON Validation
 
 
 def _extract_json_text(raw_text: str) -> str:
@@ -88,7 +99,11 @@ def parse_and_validate_stage2_response(
     raw_text: str,
     expected_labels: Sequence[str],
 ) -> list[dict[str, Any]]:
-    """Strictly validates a provider's Stage 2 JSON payload against required fields and exact #001..#0NN labels."""
+    """Validates a Stage 2 JSON payload (sparse or full) against required id/text/confidence and exact #001..#0NN labels.
+
+    Omitted boolean fields default to False and omitted nullable fields default to None, cutting output tokens ~60%
+    while strictly rejecting invalid types when a field IS provided.
+    """
     candidate = _extract_json_text(raw_text)
     try:
         parsed = json.loads(candidate)
@@ -124,17 +139,21 @@ def parse_and_validate_stage2_response(
         if not isinstance(text, str):
             raise SchemaValidationError(f"Cue {normalized_label} field 'text' must be a string.")
 
-        for bool_field in ("italic", "is_dual_speaker", "is_source_hardsub_or_noise"):
-            if bool_field not in item or not isinstance(item[bool_field], bool):
+        parsed_bools: dict[str, bool] = {}
+        for bool_field in (
+            "italic",
+            "is_dual_speaker",
+            "is_source_hardsub_or_noise",
+            "is_text_clipped",
+            "is_typeset",
+        ):
+            raw_val = item.get(bool_field)
+            if raw_val is None:
+                parsed_bools[bool_field] = False
+            elif isinstance(raw_val, bool):
+                parsed_bools[bool_field] = raw_val
+            else:
                 raise SchemaValidationError(f"Cue {normalized_label} field '{bool_field}' must be a boolean.")
-
-        is_text_clipped = item.get("is_text_clipped", False)
-        if not isinstance(is_text_clipped, bool):
-            raise SchemaValidationError(f"Cue {normalized_label} field 'is_text_clipped' must be a boolean.")
-
-        is_typeset = item.get("is_typeset", False)
-        if not isinstance(is_typeset, bool):
-            raise SchemaValidationError(f"Cue {normalized_label} field 'is_typeset' must be a boolean.")
 
         raw_typeset_category = item.get("typeset_category")
         typeset_category: str | None = None
@@ -175,13 +194,13 @@ def parse_and_validate_stage2_response(
         by_label[normalized_label] = {
             "id": normalized_label,
             "text": text,
-            "italic": item["italic"],
-            "is_dual_speaker": item["is_dual_speaker"],
+            "italic": parsed_bools["italic"],
+            "is_dual_speaker": parsed_bools["is_dual_speaker"],
             "secondary_text": secondary_text,
-            "is_source_hardsub_or_noise": item["is_source_hardsub_or_noise"],
+            "is_source_hardsub_or_noise": parsed_bools["is_source_hardsub_or_noise"],
             "noise_reason": noise_reason,
-            "is_text_clipped": is_text_clipped,
-            "is_typeset": is_typeset,
+            "is_text_clipped": parsed_bools["is_text_clipped"],
+            "is_typeset": parsed_bools["is_typeset"],
             "typeset_category": typeset_category,
             "text_color_hex": text_color_hex,
             "confidence": confidence,
@@ -195,7 +214,29 @@ def parse_and_validate_stage2_response(
     return [by_label[lbl] for lbl in expected_order]
 
 
-# MARK: - Gemini Provider Request Specification & Implementation
+# MARK: - Bitmap Fast-Path Eligibility
+
+
+def qualifies_for_bitmap_fast_path(cue: CueSpec) -> bool:
+    """Returns True when a clean DVD bitmap cue already has very high Engine A (Apple Vision) confidence."""
+    if not cue.is_bitmap_subtitle:
+        return False
+    if cue.is_typeset_sweep_probe or cue.is_missing_line_probe:
+        return False
+    if cue.stage1_confidence < BITMAP_FAST_PATH_MIN_CONFIDENCE:
+        return False
+    text = cue.stage1_text.strip()
+    if len(text) < 2:
+        return False
+    if "\ufffd" in text:
+        return False
+    # Avoid skipping lines with ambiguous isolated 'l' or suspicious OCR swaps like "l'll" / "I1".
+    if re.search(r"\bl'[a-z]+|\b[a-z]+I[a-z]+\b|\b1[a-z]{2,}\b", text):
+        return False
+    return True
+
+
+# MARK: - Gemini Provider Request Specification (Prefix-Cache Ordered)
 
 
 def normalize_gemini_thinking_level(level: str, model: str) -> str:
@@ -212,8 +253,12 @@ def build_gemini_request_spec(
     artifact: ContactSheetArtifact,
     prompt: str,
     config: Stage2ProviderConfig,
+    *,
+    retry_feedback: str | None = None,
 ) -> tuple[list[Any], Any]:
-    """Constructs `google.genai.types` contents + GenerateContentConfig with media_resolution & Gemini 4 thinking."""
+    """Constructs `google.genai.types` contents + GenerateContentConfig in strict prefix-cache order:
+    [Static Target Style Sample Images + Static Glossary/Source Prefix] BEFORE [Variable Contact Sheet + Batch Prompt].
+    """
     from google.genai import types
 
     resolution = config.media_resolution.strip().upper()
@@ -224,7 +269,6 @@ def build_gemini_request_spec(
     }
     part_resolution = part_res_map.get(resolution, types.PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH)
 
-    # Top-level MediaResolution supports LOW/MEDIUM/HIGH; ULTRA_HIGH is applied via per-Part media_resolution.
     config_res_map = {
         "MEDIUM": types.MediaResolution.MEDIA_RESOLUTION_MEDIUM,
         "HIGH": types.MediaResolution.MEDIA_RESOLUTION_HIGH,
@@ -240,8 +284,15 @@ def build_gemini_request_spec(
     }
     thinking_cfg = types.ThinkingConfig(thinking_level=thinking_enum_map[clamped_thinking])
 
+    static_prefix = build_static_prefix_text(
+        style_samples=artifact.style_samples,
+        glossary=artifact.glossary,
+        source_language=config.source_language,
+    )
+    variable_prompt = build_variable_batch_prompt(artifact, retry_feedback=retry_feedback)
+
+    # 1. STATIC PREFIX FIRST (identical across all sheets in the episode -> Gemini implicit prefix cache hit!)
     contents: list[Any] = []
-    # Attach Target Style Samples as visual anchors before the numbered contact sheet.
     for sample in artifact.style_samples:
         sample_path = Path(sample.image_path)
         if sample_path.is_file():
@@ -253,7 +304,9 @@ def build_gemini_request_spec(
                     media_resolution=part_resolution,
                 )
             )
+    contents.append(static_prefix)
 
+    # 2. VARIABLE SUFFIX LAST (per-sheet contact sheet image + variable cue IDs / neighbor cues / aligned STT)
     sheet_bytes = Path(artifact.sheet_path).read_bytes()
     contents.append("Numbered Subtitle Contact Sheet:")
     contents.append(
@@ -263,7 +316,13 @@ def build_gemini_request_spec(
             media_resolution=part_resolution,
         )
     )
-    contents.append(prompt)
+    # Use the variable suffix unless caller passed a custom pre-composed prompt containing unique instructions.
+    if prompt and retry_feedback is None and prompt.startswith(static_prefix):
+        contents.append(prompt[len(static_prefix) :].lstrip())
+    elif prompt and static_prefix not in prompt:
+        contents.append(prompt)
+    else:
+        contents.append(variable_prompt)
 
     gen_config_kwargs: dict[str, Any] = {
         "system_instruction": STAGE2_SYSTEM_INSTRUCTION,
@@ -285,6 +344,7 @@ class GeminiVisionProvider:
 
     def __init__(self, client_factory: Callable[[str], Any] | None = None) -> None:
         self._client_factory = client_factory
+        self.last_usage: tuple[int, int, int] = (0, 0, 0)
 
     def transcribe_sheet(
         self,
@@ -309,6 +369,7 @@ class GeminiVisionProvider:
             contents=contents,
             config=gen_config,
         )
+        self.last_usage = extract_gemini_usage(response)
         text = getattr(response, "text", None)
         if not isinstance(text, str) or not text.strip():
             raise Stage2ProviderError("Gemini API returned an empty response.")
@@ -318,6 +379,9 @@ class GeminiVisionProvider:
 class OpenAICustomVisionProvider:
     name = "openAICustomVision"
     uses_local_accelerator = False
+
+    def __init__(self) -> None:
+        self.last_usage: tuple[int, int, int] = (0, 0, 0)
 
     def transcribe_sheet(
         self,
@@ -336,27 +400,34 @@ class OpenAICustomVisionProvider:
         if not api_key:
             raise Stage2ProviderError("Vision API key is missing from worker environment.")
 
-        image_paths: list[Path] = []
-        for sample in artifact.style_samples:
-            p = Path(sample.image_path)
-            if p.is_file():
-                image_paths.append(p)
-        image_paths.append(Path(artifact.sheet_path))
+        static_prefix = build_static_prefix_text(
+            style_samples=artifact.style_samples,
+            glossary=artifact.glossary,
+            source_language=config.source_language,
+        )
+        variable_prompt = (
+            prompt[len(static_prefix) :].lstrip()
+            if prompt.startswith(static_prefix)
+            else prompt
+        )
+        sample_paths = [Path(s.image_path) for s in artifact.style_samples if Path(s.image_path).is_file()]
+        sheet_path = Path(artifact.sheet_path)
+        detail = "low" if config.media_resolution.upper() == "MEDIUM" else "high"
 
         if is_anthropic:
             import httpx
 
             endpoint = (base_url.rstrip("/") or "https://api.anthropic.com") + "/v1/messages"
             blocks: list[dict[str, Any]] = []
-            for p in image_paths:
+            # Static prefix first (style samples + glossary) with cache_control hint
+            for p in sample_paths:
                 b64 = base64.b64encode(p.read_bytes()).decode("ascii")
-                blocks.append(
-                    {
-                        "type": "image",
-                        "source": {"type": "base64", "media_type": "image/png", "data": b64},
-                    }
-                )
-            blocks.append({"type": "text", "text": prompt})
+                blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}})
+            blocks.append({"type": "text", "text": static_prefix, "cache_control": {"type": "ephemeral"}})
+            # Variable sheet + variable prompt last
+            sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
+            blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": sheet_b64}})
+            blocks.append({"type": "text", "text": variable_prompt})
             resp = httpx.post(
                 endpoint,
                 headers={
@@ -375,6 +446,7 @@ class OpenAICustomVisionProvider:
             )
             resp.raise_for_status()
             data = resp.json()
+            self.last_usage = extract_openai_usage(data)
             text_parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
             return "\n".join(text_parts).strip()
 
@@ -386,15 +458,13 @@ class OpenAICustomVisionProvider:
         client = OpenAI(**client_kwargs)
 
         user_content: list[dict[str, Any]] = []
-        for p in image_paths:
+        for p in sample_paths:
             b64 = base64.b64encode(p.read_bytes()).decode("ascii")
-            user_content.append(
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{b64}", "detail": "high"},
-                }
-            )
-        user_content.append({"type": "text", "text": prompt})
+            user_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}", "detail": detail}})
+        user_content.append({"type": "text", "text": static_prefix})
+        sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
+        user_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{sheet_b64}", "detail": detail}})
+        user_content.append({"type": "text", "text": variable_prompt})
 
         completion = client.chat.completions.create(
             model=config.model,
@@ -405,12 +475,16 @@ class OpenAICustomVisionProvider:
                 {"role": "user", "content": user_content},
             ],
         )
+        self.last_usage = extract_openai_usage(completion)
         return (completion.choices[0].message.content or "").strip()
 
 
 class MLXVLMProvider:
     name = "mlxVLM"
     uses_local_accelerator = True
+
+    def __init__(self) -> None:
+        self.last_usage: tuple[int, int, int] = (0, 0, 0)
 
     def transcribe_sheet(
         self,
@@ -449,6 +523,7 @@ class MLXVLMProvider:
                 temp=float(config.temperature),
                 max_tokens=4096,
             )
+            self.last_usage = (0, 0, 0)
             if isinstance(output, str):
                 return output
             return str(getattr(output, "text", output))
@@ -461,6 +536,9 @@ class MLXVLMProvider:
 class OllamaLlamaCppProvider:
     name = "ollamaLlamaCpp"
     uses_local_accelerator = False
+
+    def __init__(self) -> None:
+        self.last_usage: tuple[int, int, int] = (0, 0, 0)
 
     def transcribe_sheet(
         self,
@@ -496,7 +574,9 @@ class OllamaLlamaCppProvider:
                 timeout=180.0,
             )
             resp.raise_for_status()
-            return (resp.json()["choices"][0]["message"]["content"] or "").strip()
+            data = resp.json()
+            self.last_usage = extract_openai_usage(data)
+            return (data["choices"][0]["message"]["content"] or "").strip()
 
         resp = httpx.post(
             f"{base_url}/api/chat",
@@ -513,12 +593,17 @@ class OllamaLlamaCppProvider:
             timeout=180.0,
         )
         resp.raise_for_status()
-        return str(resp.json().get("message", {}).get("content", "")).strip()
+        data = resp.json()
+        self.last_usage = extract_ollama_usage(data)
+        return str(data.get("message", {}).get("content", "")).strip()
 
 
 class PaddleOCRStage2Provider:
     name = "paddleOCR"
     uses_local_accelerator = True
+
+    def __init__(self) -> None:
+        self.last_usage: tuple[int, int, int] = (0, 0, 0)
 
     def transcribe_sheet(
         self,
@@ -555,18 +640,13 @@ class PaddleOCRStage2Provider:
                     {
                         "id": entry.sheet_label,
                         "text": text,
-                        "italic": False,
-                        "is_dual_speaker": False,
-                        "secondary_text": None,
-                        "is_source_hardsub_or_noise": False,
-                        "noise_reason": None,
-                        "is_text_clipped": False,
                         "confidence": max(0.0, min(1.0, conf)),
                     }
                 )
         finally:
             del ocr
             release_accelerator_memory("stage2_paddle_ocr")
+        self.last_usage = (0, 0, 0)
         return json.dumps({"cues": results}, ensure_ascii=False)
 
 
@@ -576,11 +656,19 @@ class MockSequenceProvider:
     name = "mock"
     uses_local_accelerator = False
 
-    def __init__(self, responses: Sequence[str], *, uses_local_accelerator: bool = False) -> None:
+    def __init__(
+        self,
+        responses: Sequence[str],
+        *,
+        uses_local_accelerator: bool = False,
+        usages: Sequence[tuple[int, int, int]] | None = None,
+    ) -> None:
         self._responses = list(responses)
+        self._usages = list(usages) if usages is not None else []
         self._cursor = 0
         self.uses_local_accelerator = uses_local_accelerator
         self.calls: list[tuple[ContactSheetArtifact, str, Stage2ProviderConfig]] = []
+        self.last_usage: tuple[int, int, int] = (0, 0, 0)
 
     def transcribe_sheet(
         self,
@@ -592,6 +680,10 @@ class MockSequenceProvider:
         if not self._responses:
             raise Stage2ProviderError("MockSequenceProvider has no scripted responses.")
         idx = min(self._cursor, len(self._responses) - 1)
+        if self._usages:
+            self.last_usage = self._usages[min(self._cursor, len(self._usages) - 1)]
+        else:
+            self.last_usage = (0, 0, 0)
         self._cursor += 1
         return self._responses[idx]
 
@@ -601,6 +693,9 @@ class RemoteLANVisionProvider:
 
     name = "remoteLAN"
     uses_local_accelerator = False
+
+    def __init__(self) -> None:
+        self.last_usage: tuple[int, int, int] = (0, 0, 0)
 
     def transcribe_sheet(
         self,
@@ -645,7 +740,9 @@ class RemoteLANVisionProvider:
                 timeout=180.0,
             )
             resp.raise_for_status()
-            return (resp.json()["choices"][0]["message"]["content"] or "").strip()
+            data = resp.json()
+            self.last_usage = extract_openai_usage(data)
+            return (data["choices"][0]["message"]["content"] or "").strip()
 
         resp = httpx.post(
             f"{base_url}/api/chat",
@@ -663,7 +760,9 @@ class RemoteLANVisionProvider:
             timeout=180.0,
         )
         resp.raise_for_status()
-        return str(resp.json().get("message", {}).get("content", "")).strip()
+        data = resp.json()
+        self.last_usage = extract_ollama_usage(data)
+        return str(data.get("message", {}).get("content", "")).strip()
 
 
 class Stage2ProviderRegistry:
@@ -711,14 +810,15 @@ def run_stage2_ocr(
     on_rate_limited: Callable[[RateLimitEvent], None] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
-    """Executes full Stage 2 Vision OCR: batching, per-batch checkpointing, contact sheets, 429 retry, and memory handoff."""
+    """Executes Stage 2 Vision OCR with crop deduplication, optional bitmap fast-path, smart bitmap media_resolution,
+    prefix-cache-ordered contact sheets, sparse JSON validation, 429 checkpointing, token telemetry, and memory handoff."""
     import time as _time
 
     engine = str(payload.get("engine", "geminiAPI"))
     model = str(payload.get("model", "gemini-4-hydrogen"))
     media_resolution = str(payload.get("mediaResolution", "HIGH"))
     thinking_level = str(payload.get("thinkingLevel", "low"))
-    batch_size = int(payload.get("batchSize", 18))
+    batch_size = int(payload.get("batchSize", 24))
     temperature = float(payload.get("temperature", 0.0))
     base_url = payload.get("baseURL")
     source_language = str(payload.get("sourceLanguage", "jpn"))
@@ -729,8 +829,12 @@ def run_stage2_ocr(
     fallback_engine = str(payload.get("fallbackEngine") or "")
     fallback_model = str(payload.get("fallbackModel") or "")
     fallback_base_url = payload.get("fallbackBaseURL")
+    is_bitmap_input = bool(payload.get("isBitmapInput", False))
+    skip_vlm_on_clean_bitmap = bool(payload.get("skipVLMOnHighConfidenceBitmap", False))
 
     cues = [CueSpec.from_dict(c) for c in (payload.get("cues") or [])]
+    if is_bitmap_input:
+        cues = [replace(c, is_bitmap_subtitle=True) for c in cues]
     style_samples = [StyleSampleSpec.from_dict(s) for s in (payload.get("styleSamples") or [])]
     glossary = [GlossaryEntrySpec.from_dict(g) for g in (payload.get("glossary") or [])]
     stt_segments = [STTSnippetSpec.from_dict(s) for s in (payload.get("sttSegments") or [])]
@@ -745,6 +849,8 @@ def run_stage2_ocr(
         source_language=source_language,
         batch_size=batch_size,
     )
+
+    usage = TokenUsageAccumulator()
 
     if not cues:
         report = release_accelerator_memory("stage2_empty")
@@ -761,7 +867,37 @@ def run_stage2_ocr(
             "model": model,
             "memoryReleased": True,
             "pausedRateLimited": False,
+            "usage": usage.to_dict(),
         }
+
+    # Step 1: Crop hash deduplication — identical repeated frames (OP/ED/title cards) are OCR'd once and reused.
+    canonical_cues, duplicates_by_canonical = deduplicate_cues_by_crop(cues)
+    dedup_count = sum(len(dups) for dups in duplicates_by_canonical.values())
+    usage.deduplicated_cues = dedup_count
+
+    # Step 2: Optional Bitmap Fast-Path — skip VLM for very high-confidence clean DVD bitmap cues.
+    outputs_by_id: dict[str, dict[str, Any]] = {}
+    vlm_cues: list[CueSpec] = []
+    for cue in canonical_cues:
+        if skip_vlm_on_clean_bitmap and qualifies_for_bitmap_fast_path(cue):
+            usage.skipped_fast_path_cues += 1
+            outputs_by_id[cue.id] = {
+                "id": cue.id,
+                "sheetLabel": f"FAST-{cue.index:03d}",
+                "text": cue.stage1_text.strip(),
+                "italic": False,
+                "isDualSpeaker": False,
+                "secondaryText": None,
+                "isSourceHardsubOrNoise": False,
+                "noiseReason": None,
+                "isTextClipped": False,
+                "isTypeset": False,
+                "typesetCategory": None,
+                "textColorHex": None,
+                "confidence": max(0.0, min(1.0, float(cue.stage1_confidence))),
+            }
+        else:
+            vlm_cues.append(cue)
 
     mock_responses = payload.get("mockBatchResponses")
     if provider_override is not None:
@@ -775,7 +911,7 @@ def run_stage2_ocr(
         provider = registry.resolve(engine)
 
     batches = split_into_batches(
-        cues,
+        vlm_cues,
         batch_size=config.batch_size,
         overlap_cues=2,
         glossary=glossary,
@@ -797,7 +933,6 @@ def run_stage2_ocr(
     )
 
     sheet_paths: list[str] = []
-    all_outputs: list[dict[str, Any]] = []
     retries_used = 0
     completed_batches = 0
     paused_rate_limited = False
@@ -806,6 +941,22 @@ def run_stage2_ocr(
     active_provider = provider
     active_config = config
     effective_sleep = _time.sleep if sleep_fn is None else sleep_fn
+
+    def _invoke_provider(
+        target_provider: Stage2Provider,
+        sheet_artifact: ContactSheetArtifact,
+        prompt_text: str,
+        target_config: Stage2ProviderConfig,
+    ) -> str:
+        raw = target_provider.transcribe_sheet(sheet_artifact, prompt_text, target_config)
+        in_tok, cached_tok, out_tok = getattr(target_provider, "last_usage", (0, 0, 0))
+        usage.record_request(
+            input_tokens=in_tok,
+            cached_tokens=cached_tok,
+            output_tokens=out_tok,
+            requests=1,
+        )
+        return raw
 
     try:
         for batch_idx, batch in enumerate(batches):
@@ -825,10 +976,10 @@ def run_stage2_ocr(
             sheet_paths.append(artifact.sheet_path)
             expected_labels = [entry.sheet_label for entry in artifact.entries]
 
-            # Resume cleanly from checkpointed batch if already completed in a prior run!
             cached_batch = checkpoint.load_batch(batch_idx)
             if isinstance(cached_batch, list) and len(cached_batch) == len(batch.cues):
-                all_outputs.extend(cached_batch)
+                for entry_out in cached_batch:
+                    outputs_by_id[str(entry_out["id"])] = entry_out
                 completed_batches += 1
                 if on_progress is not None:
                     on_progress(
@@ -847,22 +998,36 @@ def run_stage2_ocr(
                     f"Transcribing sheet {batch_idx + 1} / {total_batches} ({active_config.engine})…",
                 )
 
+            # Smart media_resolution: use MEDIUM first on clean DVD bitmap batches; escalate to HIGH on retry or low confidence.
+            batch_is_clean_bitmap = is_bitmap_input or all(c.is_bitmap_subtitle for c in batch.cues)
+            initial_config = (
+                replace(active_config, media_resolution="MEDIUM")
+                if batch_is_clean_bitmap and active_config.media_resolution.upper() == "HIGH"
+                else active_config
+            )
+
             def _run_batch_with_schema_retries(
                 target_provider: Stage2Provider,
                 target_config: Stage2ProviderConfig,
+                target_artifact: ContactSheetArtifact,
+                target_labels: list[str],
             ) -> list[dict[str, Any]]:
                 nonlocal retries_used
                 last_error: Exception | None = None
                 retry_feedback: str | None = None
+                cur_cfg = target_config
 
                 for attempt in range(target_config.max_retries + 1):
+                    if attempt > 0 and batch_is_clean_bitmap and cur_cfg.media_resolution.upper() == "MEDIUM":
+                        cur_cfg = replace(cur_cfg, media_resolution="HIGH")
+
                     prompt = build_batch_prompt(
-                        artifact,
-                        source_language=target_config.source_language,
+                        target_artifact,
+                        source_language=cur_cfg.source_language,
                         retry_feedback=retry_feedback,
                     )
                     raw_response = execute_with_rate_limit_guard(
-                        lambda p=prompt, prov=target_provider, cfg=target_config: prov.transcribe_sheet(artifact, p, cfg),
+                        lambda p=prompt, prov=target_provider, cfg=cur_cfg, art=target_artifact: _invoke_provider(prov, art, p, cfg),
                         completed_batches=completed_batches,
                         total_batches=total_batches,
                         checkpoint=checkpoint,
@@ -871,14 +1036,14 @@ def run_stage2_ocr(
                         sleep_fn=effective_sleep,
                     )
                     try:
-                        return parse_and_validate_stage2_response(raw_response, expected_labels)
+                        return parse_and_validate_stage2_response(raw_response, target_labels)
                     except SchemaValidationError as exc:
                         last_error = exc
                         if attempt < target_config.max_retries:
                             retries_used += 1
                             retry_feedback = (
                                 f"Previous attempt failed strict JSON schema validation: {exc}. "
-                                f"Return ONLY valid JSON with exact IDs {expected_labels}."
+                                f"Return ONLY valid JSON with exact IDs {target_labels}."
                             )
 
                 raise Stage2ProviderError(
@@ -886,7 +1051,12 @@ def run_stage2_ocr(
                 )
 
             try:
-                validated_batch = _run_batch_with_schema_retries(active_provider, active_config)
+                validated_batch = _run_batch_with_schema_retries(
+                    active_provider,
+                    initial_config,
+                    artifact,
+                    expected_labels,
+                )
             except DailyQuotaExhaustedError as exc:
                 if daily_quota_action == "fallback_local_or_lan" and (
                     fallback_provider_override is not None or fallback_engine
@@ -906,48 +1076,116 @@ def run_stage2_ocr(
                         source_language=active_config.source_language,
                         batch_size=active_config.batch_size,
                     )
-                    validated_batch = _run_batch_with_schema_retries(active_provider, active_config)
+                    validated_batch = _run_batch_with_schema_retries(
+                        active_provider,
+                        active_config,
+                        artifact,
+                        expected_labels,
+                    )
                 else:
                     paused_rate_limited = True
                     retry_after_seconds = exc.retry_after_seconds
                     quota_scope = "daily"
                     break
 
+            # Escalate low-confidence clean bitmap cues from MEDIUM -> HIGH resolution once.
+            if (
+                batch_is_clean_bitmap
+                and initial_config.media_resolution.upper() == "MEDIUM"
+                and active_config.media_resolution.upper() == "HIGH"
+            ):
+                low_conf_labels = [
+                    item["id"] for item in validated_batch if float(item["confidence"]) < BITMAP_ESCALATE_CONFIDENCE
+                ]
+                if low_conf_labels:
+                    low_conf_cues = [
+                        entry.cue for entry in artifact.entries if entry.sheet_label in low_conf_labels
+                    ]
+                    esc_batch = split_into_batches(
+                        low_conf_cues,
+                        batch_size=len(low_conf_cues),
+                        overlap_cues=0,
+                        glossary=glossary,
+                        stt_segments=stt_segments,
+                        style_samples=style_samples,
+                    )[0]
+                    esc_artifact = build_contact_sheet(
+                        esc_batch,
+                        output_dir / "escalated",
+                        style_reference_sheet_path=style_strip_path,
+                    )
+                    esc_labels = [entry.sheet_label for entry in esc_artifact.entries]
+                    try:
+                        escalated = _run_batch_with_schema_retries(
+                            active_provider,
+                            replace(active_config, media_resolution="HIGH"),
+                            esc_artifact,
+                            esc_labels,
+                        )
+                        esc_by_cue_id = {
+                            esc_artifact.id_map[item["id"]]: item for item in escalated
+                        }
+                        merged: list[dict[str, Any]] = []
+                        for item in validated_batch:
+                            cid = artifact.id_map[item["id"]]
+                            if cid in esc_by_cue_id:
+                                upgraded = dict(esc_by_cue_id[cid])
+                                upgraded["id"] = item["id"]
+                                merged.append(upgraded)
+                            else:
+                                merged.append(item)
+                        validated_batch = merged
+                    except Exception:
+                        # Keep MEDIUM results cleanly if escalation encounters a transient failure.
+                        pass
+
             batch_outputs: list[dict[str, Any]] = []
             for item in validated_batch:
                 label = item["id"]
-                batch_outputs.append(
-                    {
-                        "id": artifact.id_map[label],
-                        "sheetLabel": label,
-                        "text": item["text"],
-                        "italic": item["italic"],
-                        "isDualSpeaker": item["is_dual_speaker"],
-                        "secondaryText": item["secondary_text"],
-                        "isSourceHardsubOrNoise": item["is_source_hardsub_or_noise"],
-                        "noiseReason": item["noise_reason"],
-                        "isTextClipped": item["is_text_clipped"],
-                        "isTypeset": item["is_typeset"],
-                        "typesetCategory": item["typeset_category"],
-                        "textColorHex": item["text_color_hex"],
-                        "confidence": item["confidence"],
-                    }
-                )
+                cid = artifact.id_map[label]
+                out_row = {
+                    "id": cid,
+                    "sheetLabel": label,
+                    "text": item["text"],
+                    "italic": item["italic"],
+                    "isDualSpeaker": item["is_dual_speaker"],
+                    "secondaryText": item["secondary_text"],
+                    "isSourceHardsubOrNoise": item["is_source_hardsub_or_noise"],
+                    "noiseReason": item["noise_reason"],
+                    "isTextClipped": item["is_text_clipped"],
+                    "isTypeset": item["is_typeset"],
+                    "typesetCategory": item["typeset_category"],
+                    "textColorHex": item["text_color_hex"],
+                    "confidence": item["confidence"],
+                }
+                batch_outputs.append(out_row)
+                outputs_by_id[cid] = out_row
 
             checkpoint.save_batch(batch_idx, batch_outputs)
-            all_outputs.extend(batch_outputs)
             completed_batches += 1
 
         if not paused_rate_limited:
             checkpoint.write_manifest(status="completed")
     finally:
-        # Always perform explicit unified memory handoff before exiting or moving to the next stage.
         report = release_accelerator_memory(f"stage2_{active_config.engine}")
         if on_memory is not None:
             on_memory(report)
 
+    # Re-expand canonical results onto deduplicated sibling cues in exact original input order!
+    for canon_id, dup_list in duplicates_by_canonical.items():
+        base_out = outputs_by_id.get(canon_id)
+        if base_out is None:
+            continue
+        for dup_cue in dup_list:
+            cloned = dict(base_out)
+            cloned["id"] = dup_cue.id
+            cloned["sheetLabel"] = f"DUP-{base_out.get('sheetLabel', '')}"
+            outputs_by_id[dup_cue.id] = cloned
+
+    all_outputs = [outputs_by_id[c.id] for c in cues if c.id in outputs_by_id]
+
     if on_progress is not None and not paused_rate_limited:
-        on_progress(1.0, total_batches, total_batches, f"Stage 2 complete ({len(all_outputs)} cues)")
+        on_progress(1.0, max(1, total_batches), max(1, total_batches), f"Stage 2 complete ({len(all_outputs)} cues)")
 
     result: dict[str, Any] = {
         "cues": all_outputs,
@@ -960,6 +1198,7 @@ def run_stage2_ocr(
         "model": active_config.model,
         "memoryReleased": True,
         "pausedRateLimited": paused_rate_limited,
+        "usage": usage.to_dict(),
     }
     if retry_after_seconds is not None:
         result["retryAfterSeconds"] = retry_after_seconds

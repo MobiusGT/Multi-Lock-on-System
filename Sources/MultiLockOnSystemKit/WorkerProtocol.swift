@@ -44,10 +44,12 @@ public struct WorkerCueInput: Equatable, Codable, Sendable {
     public var zone: String
     public var cropPath: String
     public var stage1Text: String
+    public var stage1Confidence: Double?
     public var wasAutoExpanded: Bool
     public var clippedEdges: [String]
     public var isMissingLineProbe: Bool
     public var isTypesetSweepProbe: Bool
+    public var isBitmapSubtitle: Bool?
 
     public init(
         id: String,
@@ -57,10 +59,12 @@ public struct WorkerCueInput: Equatable, Codable, Sendable {
         zone: String = "bottom",
         cropPath: String,
         stage1Text: String = "",
+        stage1Confidence: Double? = nil,
         wasAutoExpanded: Bool = false,
         clippedEdges: [String] = [],
         isMissingLineProbe: Bool = false,
-        isTypesetSweepProbe: Bool = false
+        isTypesetSweepProbe: Bool = false,
+        isBitmapSubtitle: Bool? = nil
     ) {
         self.id = id
         self.index = index
@@ -69,10 +73,12 @@ public struct WorkerCueInput: Equatable, Codable, Sendable {
         self.zone = zone
         self.cropPath = cropPath
         self.stage1Text = stage1Text
+        self.stage1Confidence = stage1Confidence
         self.wasAutoExpanded = wasAutoExpanded
         self.clippedEdges = clippedEdges
         self.isMissingLineProbe = isMissingLineProbe
         self.isTypesetSweepProbe = isTypesetSweepProbe
+        self.isBitmapSubtitle = isBitmapSubtitle
     }
 }
 
@@ -279,6 +285,8 @@ public struct WorkerStage2OCRPayload: Equatable, Codable, Sendable {
     public var fallbackEngine: String?
     public var fallbackModel: String?
     public var fallbackBaseURL: String?
+    public var isBitmapInput: Bool?
+    public var skipVLMOnHighConfidenceBitmap: Bool?
     /// Optional local mock payload map used strictly in offline automated unit/self tests.
     public var mockBatchResponses: [String]?
 
@@ -288,7 +296,7 @@ public struct WorkerStage2OCRPayload: Equatable, Codable, Sendable {
         model: String,
         mediaResolution: String = "HIGH",
         thinkingLevel: String = "low",
-        batchSize: Int = 18,
+        batchSize: Int = 24,
         temperature: Double = 0.0,
         baseURL: String? = nil,
         sourceLanguage: String = "jpn",
@@ -303,6 +311,8 @@ public struct WorkerStage2OCRPayload: Equatable, Codable, Sendable {
         fallbackEngine: String? = nil,
         fallbackModel: String? = nil,
         fallbackBaseURL: String? = nil,
+        isBitmapInput: Bool? = nil,
+        skipVLMOnHighConfidenceBitmap: Bool? = nil,
         mockBatchResponses: [String]? = nil
     ) {
         self.jobID = jobID
@@ -325,6 +335,8 @@ public struct WorkerStage2OCRPayload: Equatable, Codable, Sendable {
         self.fallbackEngine = fallbackEngine
         self.fallbackModel = fallbackModel
         self.fallbackBaseURL = fallbackBaseURL
+        self.isBitmapInput = isBitmapInput
+        self.skipVLMOnHighConfidenceBitmap = skipVLMOnHighConfidenceBitmap
         self.mockBatchResponses = mockBatchResponses
     }
 }
@@ -694,6 +706,7 @@ public struct WorkerStage2OCRResult: Equatable, Codable, Sendable {
     public var pausedRateLimited: Bool?
     public var retryAfterSeconds: Double?
     public var quotaScope: String?
+    public var usage: StageTokenUsage?
 
     public init(
         cues: [WorkerStage2CueOutput],
@@ -707,7 +720,8 @@ public struct WorkerStage2OCRResult: Equatable, Codable, Sendable {
         memoryReleased: Bool = false,
         pausedRateLimited: Bool? = nil,
         retryAfterSeconds: Double? = nil,
-        quotaScope: String? = nil
+        quotaScope: String? = nil,
+        usage: StageTokenUsage? = nil
     ) {
         self.cues = cues
         self.sheetPaths = sheetPaths
@@ -721,6 +735,7 @@ public struct WorkerStage2OCRResult: Equatable, Codable, Sendable {
         self.pausedRateLimited = pausedRateLimited
         self.retryAfterSeconds = retryAfterSeconds
         self.quotaScope = quotaScope
+        self.usage = usage
     }
 }
 
@@ -765,6 +780,7 @@ public struct WorkerStage25EnrichResult: Equatable, Codable, Sendable {
     public var pausedRateLimited: Bool?
     public var retryAfterSeconds: Double?
     public var quotaScope: String?
+    public var usage: StageTokenUsage?
 
     public init(
         segments: [WorkerStage25SegmentOutput],
@@ -777,7 +793,8 @@ public struct WorkerStage25EnrichResult: Equatable, Codable, Sendable {
         memoryReleased: Bool = false,
         pausedRateLimited: Bool? = nil,
         retryAfterSeconds: Double? = nil,
-        quotaScope: String? = nil
+        quotaScope: String? = nil,
+        usage: StageTokenUsage? = nil
     ) {
         self.segments = segments
         self.romanizerProvider = romanizerProvider
@@ -790,6 +807,7 @@ public struct WorkerStage25EnrichResult: Equatable, Codable, Sendable {
         self.pausedRateLimited = pausedRateLimited
         self.retryAfterSeconds = retryAfterSeconds
         self.quotaScope = quotaScope
+        self.usage = usage
     }
 }
 
@@ -827,6 +845,7 @@ public struct WorkerStage35QAResult: Equatable, Codable, Sendable {
     public var pausedRateLimited: Bool?
     public var retryAfterSeconds: Double?
     public var quotaScope: String?
+    public var usage: StageTokenUsage?
 
     public init(
         suggestions: [WorkerStage35QASuggestionOutput],
@@ -838,7 +857,8 @@ public struct WorkerStage35QAResult: Equatable, Codable, Sendable {
         memoryReleased: Bool = false,
         pausedRateLimited: Bool? = nil,
         retryAfterSeconds: Double? = nil,
-        quotaScope: String? = nil
+        quotaScope: String? = nil,
+        usage: StageTokenUsage? = nil
     ) {
         self.suggestions = suggestions
         self.provider = provider
@@ -850,6 +870,7 @@ public struct WorkerStage35QAResult: Equatable, Codable, Sendable {
         self.pausedRateLimited = pausedRateLimited
         self.retryAfterSeconds = retryAfterSeconds
         self.quotaScope = quotaScope
+        self.usage = usage
     }
 }
 

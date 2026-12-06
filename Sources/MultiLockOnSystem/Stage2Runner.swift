@@ -45,10 +45,59 @@ struct Stage2RunRequest: Sendable {
     let launchConfiguration: WorkerLaunchConfiguration
     let cacheRootDirectory: URL
     let stage2Fingerprint: String
+    let isBitmapInput: Bool
     /// Optional scripted provider responses used strictly in offline automated verification.
     let mockBatchResponses: [String]?
     /// Optional scripted response for a single-cue Stage 2 clipped-text re-crop safety-net re-check.
     let mockRecropResponses: [String]?
+
+    nonisolated init(
+        jobUID: UUID,
+        presetUID: UUID?,
+        videoPath: String,
+        codedWidth: Int,
+        codedHeight: Int,
+        sampleAspectRatio: String,
+        durationSeconds: Double,
+        ffmpegPath: String?,
+        stage1Cues: [CachedStage1Cue],
+        sttSegments: [CachedSTTSegment],
+        preset: ShowPresetSnapshot,
+        engines: EngineConfiguration,
+        resolvedBaseURL: String?,
+        fallbackEngine: String?,
+        fallbackModel: String?,
+        fallbackBaseURL: String?,
+        launchConfiguration: WorkerLaunchConfiguration,
+        cacheRootDirectory: URL,
+        stage2Fingerprint: String,
+        isBitmapInput: Bool = false,
+        mockBatchResponses: [String]? = nil,
+        mockRecropResponses: [String]? = nil
+    ) {
+        self.jobUID = jobUID
+        self.presetUID = presetUID
+        self.videoPath = videoPath
+        self.codedWidth = codedWidth
+        self.codedHeight = codedHeight
+        self.sampleAspectRatio = sampleAspectRatio
+        self.durationSeconds = durationSeconds
+        self.ffmpegPath = ffmpegPath
+        self.stage1Cues = stage1Cues
+        self.sttSegments = sttSegments
+        self.preset = preset
+        self.engines = engines
+        self.resolvedBaseURL = resolvedBaseURL
+        self.fallbackEngine = fallbackEngine
+        self.fallbackModel = fallbackModel
+        self.fallbackBaseURL = fallbackBaseURL
+        self.launchConfiguration = launchConfiguration
+        self.cacheRootDirectory = cacheRootDirectory
+        self.stage2Fingerprint = stage2Fingerprint
+        self.isBitmapInput = isBitmapInput
+        self.mockBatchResponses = mockBatchResponses
+        self.mockRecropResponses = mockRecropResponses
+    }
 }
 
 /// Completed or rate-limit-paused Stage 2 output returned back to the main actor.
@@ -239,10 +288,12 @@ enum Stage2Runner {
                 zone: cue.zone.rawValue,
                 cropPath: cropPath,
                 stage1Text: cue.rawText,
+                stage1Confidence: cue.confidence,
                 wasAutoExpanded: cue.wasAutoExpanded,
                 clippedEdges: cue.clippedEdges,
                 isMissingLineProbe: cue.isMissingLineProbe,
-                isTypesetSweepProbe: cue.isTypesetSweepProbe
+                isTypesetSweepProbe: cue.isTypesetSweepProbe,
+                isBitmapSubtitle: request.isBitmapInput
             )
         }
 
@@ -310,6 +361,8 @@ enum Stage2Runner {
             fallbackEngine: request.fallbackEngine,
             fallbackModel: request.fallbackModel,
             fallbackBaseURL: request.fallbackBaseURL,
+            isBitmapInput: request.isBitmapInput,
+            skipVLMOnHighConfidenceBitmap: request.engines.stage2SkipVLMOnHighConfidenceBitmap,
             mockBatchResponses: request.mockBatchResponses
         )
 
@@ -388,6 +441,7 @@ enum Stage2Runner {
             var updatedStage1 = workingStage1Cues
             var recropCount = 0
 
+            var totalStage2Usage = result.usage ?? StageTokenUsage()
             if let ffmpegPath = request.ffmpegPath,
                !request.videoPath.isEmpty,
                FileManager.default.fileExists(atPath: request.videoPath)
@@ -471,6 +525,9 @@ enum Stage2Runner {
                     ),
                        let refined = singleResp.terminalEvent.stage2Result?.cues.first
                     {
+                        if let recropUsage = singleResp.terminalEvent.stage2Result?.usage {
+                            totalStage2Usage = totalStage2Usage + recropUsage
+                        }
                         finalCues[idx] = refined
                         updatedStage1[s1Idx].cropFilename = recrop.cropFilename
                         updatedStage1[s1Idx].effectiveCropRect = recrop.effectiveRect
@@ -492,7 +549,8 @@ enum Stage2Runner {
             try cacheManager.saveStage2OCR(
                 finalCues,
                 fingerprint: request.stage2Fingerprint,
-                jobUID: request.jobUID
+                jobUID: request.jobUID,
+                tokenUsage: totalStage2Usage.isEmpty ? nil : totalStage2Usage
             )
 
             return Stage2RunOutcome(

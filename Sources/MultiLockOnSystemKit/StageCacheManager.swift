@@ -204,6 +204,86 @@ public struct StageFingerprintSet: Equatable, Codable, Sendable {
     }
 }
 
+/// Actual SDK-reported API token, prefix-cache, request, and deduplication telemetry persisted per stage.
+public struct StageTokenUsage: Equatable, Codable, Sendable {
+    public var inputTokens: Int
+    public var cachedTokens: Int
+    public var outputTokens: Int
+    public var requestCount: Int
+    public var deduplicatedCues: Int
+    public var skippedFastPathCues: Int
+
+    public init(
+        inputTokens: Int = 0,
+        cachedTokens: Int = 0,
+        outputTokens: Int = 0,
+        requestCount: Int = 0,
+        deduplicatedCues: Int = 0,
+        skippedFastPathCues: Int = 0
+    ) {
+        self.inputTokens = max(0, inputTokens)
+        self.cachedTokens = max(0, cachedTokens)
+        self.outputTokens = max(0, outputTokens)
+        self.requestCount = max(0, requestCount)
+        self.deduplicatedCues = max(0, deduplicatedCues)
+        self.skippedFastPathCues = max(0, skippedFastPathCues)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        inputTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .inputTokens) ?? 0)
+        cachedTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .cachedTokens) ?? 0)
+        outputTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0)
+        requestCount = max(0, try c.decodeIfPresent(Int.self, forKey: .requestCount) ?? 0)
+        deduplicatedCues = max(0, try c.decodeIfPresent(Int.self, forKey: .deduplicatedCues) ?? 0)
+        skippedFastPathCues = max(0, try c.decodeIfPresent(Int.self, forKey: .skippedFastPathCues) ?? 0)
+    }
+
+    public var totalTokens: Int { inputTokens + outputTokens }
+    public var savedCuesCount: Int { deduplicatedCues + skippedFastPathCues }
+    public var isEmpty: Bool {
+        inputTokens == 0 && cachedTokens == 0 && outputTokens == 0 && requestCount == 0 && savedCuesCount == 0
+    }
+
+    public static func + (lhs: StageTokenUsage, rhs: StageTokenUsage) -> StageTokenUsage {
+        StageTokenUsage(
+            inputTokens: lhs.inputTokens + rhs.inputTokens,
+            cachedTokens: lhs.cachedTokens + rhs.cachedTokens,
+            outputTokens: lhs.outputTokens + rhs.outputTokens,
+            requestCount: lhs.requestCount + rhs.requestCount,
+            deduplicatedCues: lhs.deduplicatedCues + rhs.deduplicatedCues,
+            skippedFastPathCues: lhs.skippedFastPathCues + rhs.skippedFastPathCues
+        )
+    }
+
+    public static func formatCompactCount(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.2fM", Double(count) / 1_000_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.1fK", Double(count) / 1_000.0)
+        }
+        return "\(count)"
+    }
+
+    public var compactSummary: String {
+        var parts: [String] = []
+        if inputTokens > 0 || outputTokens > 0 {
+            let inStr = Self.formatCompactCount(inputTokens)
+            let cachedPart = cachedTokens > 0 ? " (\(Self.formatCompactCount(cachedTokens)) cached)" : ""
+            let outStr = Self.formatCompactCount(outputTokens)
+            parts.append("\(inStr) in\(cachedPart) · \(outStr) out")
+        }
+        if requestCount > 0 {
+            parts.append("\(requestCount) req")
+        }
+        if savedCuesCount > 0 {
+            parts.append("\(savedCuesCount) saved")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
 /// Metadata stored per stage inside `jobs/<jobID>/manifest.json`.
 public struct StageCacheRecord: Equatable, Codable, Sendable {
     public var stage: PipelineStage
@@ -211,19 +291,22 @@ public struct StageCacheRecord: Equatable, Codable, Sendable {
     public var completedAt: Date
     public var itemCount: Int
     public var relativeArtifactPath: String
+    public var tokenUsage: StageTokenUsage?
 
     public init(
         stage: PipelineStage,
         fingerprint: String,
         completedAt: Date = Date.now,
         itemCount: Int,
-        relativeArtifactPath: String
+        relativeArtifactPath: String,
+        tokenUsage: StageTokenUsage? = nil
     ) {
         self.stage = stage
         self.fingerprint = fingerprint
         self.completedAt = completedAt
         self.itemCount = itemCount
         self.relativeArtifactPath = relativeArtifactPath
+        self.tokenUsage = tokenUsage
     }
 }
 
@@ -247,6 +330,14 @@ public struct StageCacheManifest: Equatable, Codable, Sendable {
 
     public mutating func removeRecord(for stage: PipelineStage) {
         records.removeValue(forKey: stage.rawValue)
+    }
+
+    /// Aggregates actual API token/request telemetry across all cached stages of this job.
+    public var totalTokenUsage: StageTokenUsage {
+        records.values.reduce(StageTokenUsage()) { acc, rec in
+            guard let u = rec.tokenUsage else { return acc }
+            return acc + u
+        }
     }
 }
 
@@ -390,6 +481,7 @@ public struct StageCacheManager: Sendable {
             "think=\(e.stage2GeminiThinkingLevel.rawValue)",
             "batch=\(e.stage2BatchSize)",
             "temp=\(String(format: "%.2f", locale: locale, e.stage2Temperature))",
+            "skipBmp=\(e.stage2SkipVLMOnHighConfidenceBitmap ? 1 : 0)",
         ].joined(separator: "\n"))
 
         let fp25 = sha256Hex([
@@ -574,14 +666,16 @@ public struct StageCacheManager: Sendable {
     public func saveStage2OCR(
         _ cues: [CachedStage2Cue],
         fingerprint: String,
-        jobUID: UUID
+        jobUID: UUID,
+        tokenUsage: StageTokenUsage? = nil
     ) throws {
         try saveJSONArtifact(
             cues,
             for: .stage2VisionOCR,
             itemCount: cues.count,
             fingerprint: fingerprint,
-            jobUID: jobUID
+            jobUID: jobUID,
+            tokenUsage: tokenUsage
         )
     }
 
@@ -594,14 +688,16 @@ public struct StageCacheManager: Sendable {
     public func saveStage25Enrichment(
         _ segments: [CachedEnrichedSTTSegment],
         fingerprint: String,
-        jobUID: UUID
+        jobUID: UUID,
+        tokenUsage: StageTokenUsage? = nil
     ) throws {
         try saveJSONArtifact(
             segments,
             for: .stage25Enrichment,
             itemCount: segments.count,
             fingerprint: fingerprint,
-            jobUID: jobUID
+            jobUID: jobUID,
+            tokenUsage: tokenUsage
         )
     }
 
@@ -614,14 +710,16 @@ public struct StageCacheManager: Sendable {
     public func saveStage35QA(
         _ suggestions: [CachedStage35QASuggestion],
         fingerprint: String,
-        jobUID: UUID
+        jobUID: UUID,
+        tokenUsage: StageTokenUsage? = nil
     ) throws {
         try saveJSONArtifact(
             suggestions,
             for: .stage35TranslationQA,
             itemCount: suggestions.count,
             fingerprint: fingerprint,
-            jobUID: jobUID
+            jobUID: jobUID,
+            tokenUsage: tokenUsage
         )
     }
 
@@ -655,13 +753,14 @@ public struct StageCacheManager: Sendable {
         return decoded
     }
 
-    /// Writes a generic JSON artifact for Stage 2, Stage 2.5, or Stage 3.5 and records its fingerprint.
+    /// Writes a generic JSON artifact for Stage 2, Stage 2.5, or Stage 3.5 and records its fingerprint and optional token usage.
     public func saveJSONArtifact<T: Encodable>(
         _ value: T,
         for stage: PipelineStage,
         itemCount: Int,
         fingerprint: String,
-        jobUID: UUID
+        jobUID: UUID,
+        tokenUsage: StageTokenUsage? = nil
     ) throws {
         let relPath = Self.relativeArtifactPath(for: stage)
         let url = jobDirectory(for: jobUID).appending(path: relPath, directoryHint: .notDirectory)
@@ -675,7 +774,8 @@ public struct StageCacheManager: Sendable {
                 stage: stage,
                 fingerprint: fingerprint,
                 itemCount: itemCount,
-                relativeArtifactPath: relPath
+                relativeArtifactPath: relPath,
+                tokenUsage: tokenUsage?.isEmpty == true ? nil : tokenUsage
             )
         )
         try saveManifest(manifest)

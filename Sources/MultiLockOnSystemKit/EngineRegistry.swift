@@ -330,8 +330,9 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage2Model: String = GeminiModelCatalog.defaultVisionModelID
     public var stage2MediaResolution: GeminiMediaResolution = .high
     public var stage2GeminiThinkingLevel: GeminiThinkingLevel = .low
-    public var stage2BatchSize: Int = 18
+    public var stage2BatchSize: Int = 24
     public var stage2Temperature: Double = 0.0
+    public var stage2SkipVLMOnHighConfidenceBitmap: Bool = false
     public var stage2CustomBaseURL: String = ""
     public var stage2RemoteServerID: UUID? = nil
     public var geminiDailyQuotaAction: GeminiDailyQuotaAction = .pauseAndResume
@@ -376,8 +377,9 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage2MediaResolution = try c.decodeIfPresent(GeminiMediaResolution.self, forKey: .stage2MediaResolution) ?? .high
         let rawStage2Thinking = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .stage2GeminiThinkingLevel) ?? .low
         stage2GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(rawStage2Thinking, for: stage2Model)
-        stage2BatchSize = try c.decodeIfPresent(Int.self, forKey: .stage2BatchSize) ?? 18
+        stage2BatchSize = try c.decodeIfPresent(Int.self, forKey: .stage2BatchSize) ?? 24
         stage2Temperature = try c.decodeIfPresent(Double.self, forKey: .stage2Temperature) ?? 0.0
+        stage2SkipVLMOnHighConfidenceBitmap = try c.decodeIfPresent(Bool.self, forKey: .stage2SkipVLMOnHighConfidenceBitmap) ?? false
         stage2CustomBaseURL = try c.decodeIfPresent(String.self, forKey: .stage2CustomBaseURL) ?? ""
         stage2RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage2RemoteServerID)
         geminiDailyQuotaAction = try c.decodeIfPresent(GeminiDailyQuotaAction.self, forKey: .geminiDailyQuotaAction) ?? .pauseAndResume

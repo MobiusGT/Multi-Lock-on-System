@@ -1,4 +1,4 @@
-"""Optional Stage 3.5 Advisory Translation / Idiom QA pass (never mutates user subtitles)."""
+"""Optional Stage 3.5 Advisory Translation / Idiom QA pass (whole-episode single-shot, sparse output, never mutates subtitles)."""
 
 from __future__ import annotations
 
@@ -13,12 +13,16 @@ from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_acce
 from multi_lock_on_system_worker.rate_limit import (
     BatchCheckpointStore,
     DailyQuotaExhaustedError,
-    RateLimitError,
     RateLimitEvent,
     execute_with_rate_limit_guard,
 )
 from multi_lock_on_system_worker.stage15_stt import canonical_iso639_2
-from multi_lock_on_system_worker.stage25_enrich import _call_local_mlx_or_ollama, _call_openai_compatible_chat
+from multi_lock_on_system_worker.stage25_enrich import (
+    _call_local_mlx_or_ollama,
+    _call_openai_compatible_chat,
+    build_text_batches,
+)
+from multi_lock_on_system_worker.telemetry import TokenUsageAccumulator, extract_gemini_usage
 
 _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 LOCAL_MEMORY_HEAVY_QA_ENGINES = frozenset({"localLLM"})
@@ -59,14 +63,14 @@ def build_stage35_qa_prompt(
 ) -> str:
     canon = canonical_iso639_2(source_language)
     lines: list[str] = [
-        f"You are an advisory Translation & Idiom QA reviewer comparing verified English burned-in subtitles against aligned {canon} spoken audio STT.",
+        f"You are an advisory Translation & Idiom QA reviewer comparing verified English subtitles against aligned {canon} spoken audio STT.",
         "",
         "CRITICAL RULES (STRICT):",
         "1. ADVISORY ONLY — DO NOT rewrite accurate verbatim subtitles for stylistic preference.",
-        "2. ONLY flag a cue if there is a genuine mistranslation, inverted meaning, mangled idiom, broken grammar caused by bad fan/machine translation, or Show Glossary naming error.",
-        "3. If every cue in the batch is accurate, return {\"suggestions\": []}.",
-        "4. Return STRICT JSON ONLY matching:",
-        '   {"suggestions": [{"cue_id": "...", "original_english": "...", "aligned_source_stt": "...", "suggested_revision": "...", "rationale": "..."}]}',
+        "2. SPARSE OUTPUT ONLY — Return ONLY cues with actual mistranslations, inverted meaning, mangled idioms, broken grammar caused by bad translation, or Show Glossary naming errors. OMIT ALL CLEAN/ACCURATE LINES from the JSON array.",
+        "3. If every cue is accurate, return {\"suggestions\": []}.",
+        "4. Return COMPACT STRICT JSON ONLY (no need to repeat original_english or aligned_source_stt):",
+        '   {"suggestions": [{"cue_id": "...", "suggested_revision": "...", "rationale": "..."}]}',
     ]
 
     if glossary:
@@ -141,7 +145,14 @@ def parse_stage35_qa_response(raw_text: str, cues_by_id: dict[str, dict[str, Any
     return validated
 
 
-def _call_gemini_qa(prompt: str, *, model: str, thinking_level: str, temperature: float) -> str:
+def _call_gemini_qa(
+    prompt: str,
+    *,
+    model: str,
+    thinking_level: str,
+    temperature: float,
+    usage: TokenUsageAccumulator | None = None,
+) -> str:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise Stage35ProviderError("GEMINI_API_KEY is missing from the worker environment.")
@@ -159,6 +170,9 @@ def _call_gemini_qa(prompt: str, *, model: str, thinking_level: str, temperature
         thinking_config=types.ThinkingConfig(thinking_level=thinking_enum),
     )
     resp = client.models.generate_content(model=model, contents=prompt, config=config)
+    if usage is not None:
+        in_tok, cached_tok, out_tok = extract_gemini_usage(resp)
+        usage.record_request(input_tokens=in_tok, cached_tokens=cached_tok, output_tokens=out_tok, requests=1)
     return resp.text or ""
 
 
@@ -171,14 +185,19 @@ def run_stage35_qa(
     llm_call: Callable[[str, str, str, str], str] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
-    """Executes optional advisory-only Stage 3.5 Translation / Idiom QA with per-batch checkpointing."""
+    """Executes optional advisory-only Stage 3.5 Translation / Idiom QA with whole-episode single-shot
+    for >= 32K context models, sparse issue-only output, and per-batch checkpointing."""
     engine = str(payload.get("engine") or "disabled")
     model = str(payload.get("model") or "gemini-4-neon")
     source_language = str(payload.get("sourceLanguage") or "jpn")
     thinking_level = clamped_gemini_thinking_level(str(payload.get("thinkingLevel") or "medium"), model)
     temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.1)
     base_url = payload.get("baseURL")
-    batch_size = max(1, min(60, int(payload.get("batchSize") or 20)))
+    raw_batch_size = payload.get("batchSize")
+    requested_batch_size = int(raw_batch_size) if raw_batch_size is not None else None
+    context_window_tokens = (
+        int(payload["contextWindowTokens"]) if payload.get("contextWindowTokens") is not None else None
+    )
     glossary = list(payload.get("glossary") or [])
     cues = list(payload.get("cues") or [])
     output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-stage35"))
@@ -190,6 +209,8 @@ def run_stage35_qa(
     fallback_base_url = payload.get("fallbackBaseURL")
     mock_responses: list[str] | None = payload.get("mockBatchResponses")
     mock_iter = iter(mock_responses) if isinstance(mock_responses, list) else None
+
+    usage = TokenUsageAccumulator()
 
     if engine == "disabled" or not cues:
         if on_progress:
@@ -203,14 +224,22 @@ def run_stage35_qa(
             "totalBatches": 0,
             "memoryReleased": False,
             "pausedRateLimited": False,
+            "usage": usage.to_dict(),
         }
 
-    batches = [cues[i : i + batch_size] for i in range(0, len(cues), batch_size)]
+    batches = build_text_batches(
+        cues,
+        engine=engine,
+        model=model,
+        requested_batch_size=requested_batch_size,
+        context_window_tokens=context_window_tokens,
+        text_keys=("ocrText", "sttOriginal", "sttRomanized", "sttEnglish"),
+    )
     total_batches = len(batches)
     checkpoint_store = BatchCheckpointStore(
         output_dir,
         stage="stage35_qa",
-        fingerprint=checkpoint_fp or f"{engine}:{model}:{thinking_level}:{len(cues)}",
+        fingerprint=checkpoint_fp or f"{engine}:{model}:{thinking_level}:{len(cues)}:{total_batches}",
         total_batches=total_batches,
     )
 
@@ -236,14 +265,22 @@ def run_stage35_qa(
                 raw = next(mock_iter)
             except StopIteration as exc:
                 raise Stage35ProviderError("Exhausted mockBatchResponses for Stage 3.5 QA.") from exc
+            usage.record_request(requests=1)
             return parse_stage35_qa_response(raw, cues_by_id)
 
         if llm_call is not None:
             raw = llm_call(prompt, cur_engine, cur_model, thinking_level)
+            usage.record_request(requests=1)
             return parse_stage35_qa_response(raw, cues_by_id)
 
         if cur_engine == "geminiAPI":
-            raw = _call_gemini_qa(prompt, model=cur_model, thinking_level=thinking_level, temperature=temperature)
+            raw = _call_gemini_qa(
+                prompt,
+                model=cur_model,
+                thinking_level=thinking_level,
+                temperature=temperature,
+                usage=usage,
+            )
             return parse_stage35_qa_response(raw, cues_by_id)
 
         if cur_engine == "openAICustom":
@@ -256,6 +293,7 @@ def run_stage35_qa(
                 base_url=cur_base_url or "https://api.openai.com/v1",
                 api_key=api_key,
                 temperature=temperature,
+                usage=usage,
             )
             return parse_stage35_qa_response(raw, cues_by_id)
 
@@ -268,11 +306,18 @@ def run_stage35_qa(
                 base_url=cur_base_url,
                 api_key=os.environ.get("REMOTE_LAN_API_KEY", "").strip(),
                 temperature=temperature,
+                usage=usage,
             )
             return parse_stage35_qa_response(raw, cues_by_id)
 
         if cur_engine == "localLLM":
-            raw = _call_local_mlx_or_ollama(prompt, model=cur_model, base_url=cur_base_url, temperature=temperature)
+            raw = _call_local_mlx_or_ollama(
+                prompt,
+                model=cur_model,
+                base_url=cur_base_url,
+                temperature=temperature,
+                usage=usage,
+            )
             return parse_stage35_qa_response(raw, cues_by_id)
 
         raise Stage35ProviderError(f"Unsupported Stage 3.5 QA engine: {cur_engine}")
@@ -293,12 +338,12 @@ def run_stage35_qa(
                 continue
 
             if on_progress:
-                on_progress(
-                    idx / total_batches,
-                    idx,
-                    total_batches,
-                    f"Auditing translations batch {idx + 1} / {total_batches} ({active_model})…",
+                label = (
+                    f"Auditing full episode ({len(batch)} cues, single-shot)…"
+                    if total_batches == 1
+                    else f"Auditing translations batch {idx + 1} / {total_batches} ({active_model})…"
                 )
+                on_progress(idx / total_batches, idx, total_batches, label)
 
             try:
                 if active_engine in {"geminiAPI", "openAICustom", "remoteLAN"}:
@@ -332,6 +377,7 @@ def run_stage35_qa(
                         "pausedRateLimited": True,
                         "retryAfterSeconds": quota_exc.retry_after_seconds,
                         "quotaScope": "daily",
+                        "usage": usage.to_dict(),
                     }
 
             checkpoint_store.save_batch(idx, batch_suggestions)
@@ -359,4 +405,5 @@ def run_stage35_qa(
         "totalBatches": total_batches,
         "memoryReleased": memory_released,
         "pausedRateLimited": False,
+        "usage": usage.to_dict(),
     }
