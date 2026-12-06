@@ -1327,4 +1327,211 @@ extension AppModel {
             glossaryEntries: []
         )
     }
+
+    // MARK: - S-036 Persistent Sessions, Consensus Auto-Fill & Conflict Stepping
+
+    var subCompareUnreviewedConflictCount: Int {
+        subCompareRows.filter { $0.status != .identical && !$0.isReviewed }.count
+    }
+
+    var subCompareConsensusEligibleCount: Int {
+        let slots = subCompareTracks.map(\.slotIndex)
+        guard slots.count >= 2 else { return 0 }
+        return subCompareRows.filter { !$0.isReviewed && SubCompareConsensusEngine.isConsensusRow($0, loadedSlots: slots) }.count
+    }
+
+    func makeCurrentSubCompareSessionSnapshot() -> SubCompareSession {
+        SubCompareSession(
+            id: subCompareSessionID,
+            title: subCompareSessionTitle,
+            tracks: subCompareTracks,
+            anchorSlotIndex: subCompareAnchorSlot,
+            alignmentMode: subCompareAlignmentMode,
+            timingMode: subCompareTimingMode,
+            pinnedTimingSlot: subComparePinnedTimingSlot,
+            rows: subCompareRows,
+            selectedRowID: subCompareSelectedRowID,
+            attachedVideoPath: subCompareVideoURL?.path,
+            videoWidth: subCompareVideoWidth,
+            videoHeight: subCompareVideoHeight,
+            originalCCSourceLabel: subCompareOriginalCCSourceLabel,
+            originalCCCues: subCompareOriginalCCCues,
+            sceneCutMs: subCompareSceneCutMs,
+            trackScores: subCompareTrackScores,
+            recommendedTimingSlot: subCompareRecommendedSlot
+        )
+    }
+
+    func persistCurrentSubCompareSession() {
+        guard !subCompareTracks.isEmpty || !subCompareRows.isEmpty else { return }
+        let snapshot = makeCurrentSubCompareSessionSnapshot()
+        try? subCompareSessionStore.save(snapshot, markAsLastActive: true)
+        subCompareSavedSessions = subCompareSessionStore.listSummaries()
+    }
+
+    func refreshSubCompareSessionList() {
+        subCompareSavedSessions = subCompareSessionStore.listSummaries()
+    }
+
+    func restoreLastSubCompareSessionIfNeeded() {
+        refreshSubCompareSessionList()
+        guard !Store.isOverridden, subCompareTracks.isEmpty else { return }
+        guard let restored = subCompareSessionStore.loadLastActive() else { return }
+        applySubCompareSession(restored)
+    }
+
+    func applySubCompareSession(_ session: SubCompareSession) {
+        subCompareSessionID = session.id
+        subCompareSessionTitle = session.title
+        subCompareTracks = session.tracks
+        subCompareAnchorSlot = session.anchorSlotIndex
+        subCompareAlignmentMode = session.alignmentMode
+        subCompareTimingMode = session.timingMode
+        subComparePinnedTimingSlot = session.pinnedTimingSlot
+        subCompareRows = session.rows
+        subCompareSelectedRowID = session.selectedRowID ?? session.rows.first?.id
+        subCompareVideoWidth = session.videoWidth
+        subCompareVideoHeight = session.videoHeight
+        subCompareOriginalCCSourceLabel = session.originalCCSourceLabel
+        subCompareOriginalCCCues = session.originalCCCues
+        subCompareSceneCutMs = session.sceneCutMs
+        subCompareTrackScores = session.trackScores
+        subCompareRecommendedSlot = session.recommendedTimingSlot
+        subComparePolishSuggestions = [:]
+        subCompareErrorMessage = nil
+
+        if let path = session.attachedVideoPath, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
+            let url = URL(fileURLWithPath: path)
+            subCompareVideoURL = url
+            if !Store.isOverridden {
+                ensureSubComparePlayerReady()
+                subComparePlayer.openVideo(url: url, initialSeekMs: subCompareSelectedRow?.masterStartMs)
+                refreshSubCompareLiveSubtitles()
+            }
+        } else {
+            subCompareVideoURL = nil
+        }
+        refreshSubCompareSessionList()
+    }
+
+    func newSubCompareSession() {
+        persistCurrentSubCompareSession()
+        subCompareSessionID = UUID()
+        subCompareSessionTitle = "Untitled Comparison"
+        subCompareTracks = []
+        subCompareAnchorSlot = 0
+        subCompareAlignmentMode = .autoHybrid
+        subCompareTimingMode = .recommendedTrack
+        subComparePinnedTimingSlot = nil
+        subCompareFilter = .all
+        subCompareRows = []
+        subCompareSelectedRowID = nil
+        subCompareTrackScores = []
+        subCompareRecommendedSlot = 0
+        subCompareVideoURL = nil
+        subCompareVideoWidth = 1920
+        subCompareVideoHeight = 1080
+        subCompareOriginalCCSourceLabel = nil
+        subCompareOriginalCCCues = []
+        subCompareSceneCutMs = []
+        subComparePolishSuggestions = [:]
+        subCompareErrorMessage = nil
+        subCompareStatusMessage = "Started a new Sub Compare session."
+        subComparePlayer.pause()
+        refreshSubCompareSessionList()
+    }
+
+    func openSubCompareSession(id: UUID) {
+        if id == subCompareSessionID { return }
+        persistCurrentSubCompareSession()
+        do {
+            let loaded = try subCompareSessionStore.load(id: id)
+            applySubCompareSession(loaded)
+            try? subCompareSessionStore.save(loaded, markAsLastActive: true)
+            subCompareStatusMessage = "Restored session '\(loaded.title)'."
+        } catch {
+            subCompareErrorMessage = "Could not open session: \(error.localizedDescription)"
+        }
+    }
+
+    func deleteSubCompareSession(id: UUID) {
+        do {
+            try subCompareSessionStore.delete(id: id)
+            refreshSubCompareSessionList()
+            if id == subCompareSessionID {
+                if let next = subCompareSessionStore.loadLastActive() {
+                    applySubCompareSession(next)
+                } else {
+                    subCompareSessionID = UUID()
+                    subCompareSessionTitle = "Untitled Comparison"
+                    subCompareTracks = []
+                    subCompareRows = []
+                    subCompareSelectedRowID = nil
+                    subCompareTrackScores = []
+                    subCompareOriginalCCSourceLabel = nil
+                    subCompareOriginalCCCues = []
+                    subCompareSceneCutMs = []
+                    subCompareVideoURL = nil
+                }
+            }
+            subCompareStatusMessage = "Deleted Sub Compare session."
+        } catch {
+            subCompareErrorMessage = "Could not delete session: \(error.localizedDescription)"
+        }
+    }
+
+    /// 1-click "Auto-Fill Consensus Rows" (S-036) with single atomic ⌘Z undo.
+    @discardableResult
+    func autoFillSubCompareConsensusRows(undoManager: UndoManager? = nil) -> Int {
+        let loadedSlots = subCompareTracks.map(\.slotIndex)
+        guard loadedSlots.count >= 2 else {
+            subCompareStatusMessage = "Load at least 2 tracks to auto-fill consensus rows."
+            return 0
+        }
+        let preferredSlot = subCompareTrackScores.first?.slotIndex ?? subCompareAnchorSlot
+        let before = subCompareRows
+        let (updated, filledCount) = SubCompareConsensusEngine.autoFillConsensusRows(
+            in: before,
+            loadedSlots: loadedSlots,
+            preferredSlot: preferredSlot
+        )
+        guard filledCount > 0 else {
+            subCompareStatusMessage = "No remaining unreviewed consensus rows to auto-fill."
+            return 0
+        }
+
+        subCompareRows = updated
+        refreshSubCompareLiveSubtitles()
+        persistCurrentSubCompareSession()
+        subCompareStatusMessage = "Auto-filled \(filledCount) consensus row\(filledCount == 1 ? "" : "s") (⌘Z to undo)."
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.subCompareRows = before
+            model.refreshSubCompareLiveSubtitles()
+            model.persistCurrentSubCompareSession()
+            model.subCompareStatusMessage = "Undid Consensus Auto-Fill."
+        }
+        undoManager?.setActionName("Auto-Fill Consensus Rows")
+        return filledCount
+    }
+
+    /// Jumps strictly to the next (`direction >= 0`) or previous (`direction < 0`) conflict row and seeks embedded mpv.
+    @discardableResult
+    func jumpToSubCompareConflict(direction: Int) -> UUID? {
+        guard let nextID = SubCompareConsensusEngine.stepConflictRowID(
+            in: subCompareRows,
+            currentRowID: subCompareSelectedRowID,
+            direction: direction
+        ) else {
+            subCompareStatusMessage = "All rows match with zero remaining conflicts."
+            return nil
+        }
+
+        // Ensure target conflict row is visible if the active filter would hide it
+        if !visibleSubCompareRows.contains(where: { $0.id == nextID }) {
+            subCompareFilter = .all
+        }
+        seekSubComparePlayer(toRowID: nextID)
+        return nextID
+    }
 }

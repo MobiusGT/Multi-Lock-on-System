@@ -84,6 +84,35 @@ struct SubComparePage: View {
             }
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
+                Menu {
+                    Button("New Session", systemImage: "plus") {
+                        model.newSubCompareSession()
+                    }
+                    if !model.subCompareSavedSessions.isEmpty {
+                        Divider()
+                        ForEach(model.subCompareSavedSessions) { session in
+                            Button {
+                                model.openSubCompareSession(id: session.id)
+                            } label: {
+                                if session.id == model.subCompareSessionID {
+                                    Label("\(session.title) (\(session.reviewedCount)/\(session.rowCount))", systemImage: "checkmark")
+                                } else {
+                                    Text("\(session.title) (\(session.trackCount) tracks · \(session.reviewedCount)/\(session.rowCount))")
+                                }
+                            }
+                        }
+                    }
+                    if model.subCompareSavedSessions.contains(where: { $0.id == model.subCompareSessionID }) {
+                        Divider()
+                        Button("Delete Current Session", systemImage: "trash", role: .destructive) {
+                            model.deleteSubCompareSession(id: model.subCompareSessionID)
+                        }
+                    }
+                } label: {
+                    Label("Sessions", systemImage: "clock.arrow.circlepath")
+                }
+                .help("Switch between saved Sub Compare sessions, start a new session, or delete the current session")
+
                 Button("Add Track…", systemImage: "plus.rectangle.on.rectangle") {
                     pickSubtitleTrackFiles()
                 }
@@ -221,6 +250,63 @@ struct SubComparePage: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help("Show or hide the embedded libmpv video player pane")
+            }
+
+            // Row 3: Productivity Strip — Auto-Fill Consensus + Next/Previous Conflict Stepping
+            if !model.subCompareRows.isEmpty {
+                HStack(spacing: Space.sm) {
+                    Button {
+                        _ = model.autoFillSubCompareConsensusRows(undoManager: undoManager)
+                    } label: {
+                        Label(
+                            model.subCompareConsensusEligibleCount > 0
+                                ? "Auto-Fill Consensus (\(model.subCompareConsensusEligibleCount))"
+                                : "Auto-Fill Consensus",
+                            systemImage: "checkmark.seal"
+                        )
+                        .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(model.subCompareConsensusEligibleCount == 0)
+                    .help("Auto-fill every row where all loaded tracks agree (modulo punctuation/whitespace) in one atomic undoable step (⌘Z)")
+
+                    InfoPopoverButton(
+                        title: "Consensus Auto-Fill & Conflict Stepping",
+                        message: "Auto-Fill Consensus marks every row where all loaded tracks agree (ignoring minor whitespace or punctuation differences) as Reviewed using the highest-scoring track's punctuation, reversible in one ⌘Z undo.\n\nUse Previous Conflict (⌥⌘↑) and Next Conflict (⌥⌘↓) to jump strictly between disagreeing or missing lines while seeking the embedded video player."
+                    )
+
+                    Divider()
+                        .frame(height: 16)
+
+                    Button {
+                        _ = model.jumpToSubCompareConflict(direction: -1)
+                    } label: {
+                        Label("Prev Conflict", systemImage: "chevron.up")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(model.subCompareDiffCount == 0)
+                    .help("Jump to the previous disagreeing or missing line and seek embedded video (⌥⌘↑)")
+
+                    Button {
+                        _ = model.jumpToSubCompareConflict(direction: 1)
+                    } label: {
+                        Label("Next Conflict", systemImage: "chevron.down")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(model.subCompareDiffCount == 0)
+                    .help("Jump to the next disagreeing or missing line and seek embedded video (⌥⌘↓)")
+
+                    Text("\(model.subCompareUnreviewedConflictCount) conflict\(model.subCompareUnreviewedConflictCount == 1 ? "" : "s") remaining")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    Spacer(minLength: 0)
+                }
             }
         }
         .padding(.horizontal, Space.margin)
@@ -667,6 +753,13 @@ struct SubComparePage: View {
                     }
                     return nil
                 }
+            }
+
+            // ⌥⌘↓ / ⌥⌘↑ -> Jump directly to Next / Previous Conflict row
+            if flags == [.command, .option] && (event.keyCode == 125 || event.keyCode == 126) {
+                let delta = event.keyCode == 125 ? 1 : -1
+                _ = model.jumpToSubCompareConflict(direction: delta)
+                return nil
             }
 
             // ⌘↓ / ⌘↑ -> Step between visible comparison rows

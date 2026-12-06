@@ -54,6 +54,11 @@ final class AppModel {
     var subCompareStatusMessage: String? = nil
     var subCompareErrorMessage: String? = nil
     var isSubCompareBusy: Bool = false
+    var subCompareSavedSessions: [SubCompareSessionSummary] = []
+
+    var subCompareSessionStore: SubCompareSessionStore {
+        SubCompareSessionStore(rootDirectory: presetAssetsRootDirectory)
+    }
 
     @ObservationIgnored
     var subComparePolishProcessBox = WorkerProcessBox()
@@ -198,6 +203,9 @@ final class AppModel {
         self.modelCache.onBudgetChanged = { [weak self] in
             guard let self else { return }
             self.engines.syncLocalOfflineDefaultForBudget(self.modelCache.effectiveBudgetGB)
+        }
+        self.subCompareOnSessionMutated = { [weak self] in
+            self?.persistCurrentSubCompareSession()
         }
         syncMenuState()
     }

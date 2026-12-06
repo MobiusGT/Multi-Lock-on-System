@@ -76,6 +76,7 @@ struct ContentView: View {
         .task {
             SeedData.insertIfRequested(into: model)
             model.restoreInterruptedBatchStateIfNeeded()
+            model.restoreLastSubCompareSessionIfNeeded()
             model.workerSync.syncSourcesOnLaunch()
             await model.dependencies.probeAll()
             await model.modelCache.refreshAsync()

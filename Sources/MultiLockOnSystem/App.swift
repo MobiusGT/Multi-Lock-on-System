@@ -176,6 +176,23 @@ struct AppCommandSet: Commands {
             }
             .keyboardShortcut("p", modifiers: [.command, .shift])
             .disabled(!menuState.isSubCompareActive || !menuState.hasSubCompareRows)
+
+            Button("Auto-Fill Consensus Rows") {
+                _ = model.autoFillSubCompareConsensusRows(undoManager: NSApp.keyWindow?.undoManager)
+            }
+            .disabled(!menuState.isSubCompareActive || !menuState.hasSubCompareRows)
+
+            Button("Next Conflict") {
+                _ = model.jumpToSubCompareConflict(direction: 1)
+            }
+            .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+            .disabled(!menuState.isSubCompareActive || !menuState.hasSubCompareRows)
+
+            Button("Previous Conflict") {
+                _ = model.jumpToSubCompareConflict(direction: -1)
+            }
+            .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+            .disabled(!menuState.isSubCompareActive || !menuState.hasSubCompareRows)
         }
 
         CommandMenu("Pipeline") {
