@@ -48,7 +48,11 @@ final class AppModel {
     var subCompareShowRomaji: Bool = true
     var subCompareShowAITranslation: Bool = true
     var subCompareShowVideoPane: Bool = true
+    var subCompareShowWaveformStrip: Bool = true
     var subCompareAutoPlayOnSelect: Bool = false
+    var subCompareWaveformWindow: AudioWaveformWindow? = nil
+    var isLoadingSubCompareWaveform: Bool = false
+    var subCompareWaveformError: String? = nil
     var subComparePolishSuggestions: [UUID: [LinePolishSuggestion]] = [:]
     var subComparePolishingRowID: UUID? = nil
     var subComparePolishToneHint: SubComparePolishToneHint = .naturalSpoken
@@ -60,6 +64,12 @@ final class AppModel {
     var subCompareSessionStore: SubCompareSessionStore {
         SubCompareSessionStore(rootDirectory: presetAssetsRootDirectory)
     }
+
+    @ObservationIgnored
+    var subCompareWaveformCache = AudioWaveformWindowCache(capacity: 24)
+
+    @ObservationIgnored
+    var subCompareWaveformTask: Task<Void, Never>? = nil
 
     @ObservationIgnored
     var subComparePolishProcessBox = WorkerProcessBox()

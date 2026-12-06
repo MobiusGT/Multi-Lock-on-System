@@ -624,6 +624,15 @@ Acceptance:
 - [unit] `SubtitleQCLinter` unit tests (added in M10) verify CPS warning/error thresholds with ASS tags stripped, 2-row / 42-char limits skipping typeset cues, `< 500 ms` flash and `<= 0 ms` error detection, post-offset same-zone overlap checks, and unclosed `<i>`/`{\i1}` + punctuation hygiene rules.
 Status: in-review (pending M10 verification)
 
+### S-041 Interactive mini audio waveform strip with shot-cut markers
+As the user, in `Sub Compare` (`⌘6`) I can inspect an interactive ~64 pt audio waveform strip beneath the embedded `libmpv` player showing an 8–10 s audio envelope centered on the active cue (reading directly from cached `stage15/audio.wav` with zero subprocess or streaming an 8 kHz FFmpeg slice with a 24-window LRU cache & immediate cancellation on rapid row stepping), dimmed neighbor bounds, dashed FFmpeg shot-cut markers, and the live playhead; I can click to seek `libmpv` or drag Start/End handles with `±120 ms` magnetic shot-cut snapping (holding `Option` to bypass) to commit an atomic `⌘Z`-undoable manual timing override.
+Screens: sub-compare, kit-gallery
+Depends: S-040
+Acceptance:
+- [unit] `AudioWaveformExtractor` unit tests (added in M10) verify 8–10 s window clamping, zero-subprocess WAV header/PCM byte-offset extraction, Int16 peak downsampling, and 24-window LRU eviction.
+- [snap] `KitGallery` Control #5 (`AudioWaveformStripView`) and `Sub Compare` waveform strip render cleanly in light and dark mode.
+Status: in-review (pending M10 verification)
+
 ---
 
 ## Seed Data

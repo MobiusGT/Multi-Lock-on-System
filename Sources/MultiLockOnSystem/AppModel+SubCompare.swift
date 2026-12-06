@@ -1390,6 +1390,112 @@ extension AppModel {
         )
     }
 
+    // MARK: - S-041 Interactive Mini Audio Waveform Strip
+
+    var subCompareCachedAudioWavURL: URL? {
+        let sessionWav = stageCache.stage15AudioURL(for: subCompareSessionID)
+        if AudioTrackExtractor.isValidWaveFile(at: sessionWav) {
+            return sessionWav
+        }
+        for track in subCompareTracks {
+            if let jobUID = track.sourceJobUID {
+                let jobWav = stageCache.stage15AudioURL(for: jobUID)
+                if AudioTrackExtractor.isValidWaveFile(at: jobWav) {
+                    return jobWav
+                }
+            }
+        }
+        return nil
+    }
+
+    var subCompareHasWaveformMedia: Bool {
+        subCompareCachedAudioWavURL != nil || subCompareVideoURL != nil
+    }
+
+    func subCompareNeighborSpans(for rowID: UUID) -> [WaveformNeighborSpan] {
+        guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return [] }
+        var spans: [WaveformNeighborSpan] = []
+        if idx > 0 {
+            let prev = subCompareRows[idx - 1]
+            spans.append(WaveformNeighborSpan(id: prev.id, startMs: prev.masterStartMs, endMs: prev.masterEndMs, label: "#\(prev.rowIndex)"))
+        }
+        if idx + 1 < subCompareRows.count {
+            let next = subCompareRows[idx + 1]
+            spans.append(WaveformNeighborSpan(id: next.id, startMs: next.masterStartMs, endMs: next.masterEndMs, label: "#\(next.rowIndex)"))
+        }
+        return spans
+    }
+
+    func loadSubCompareWaveformForSelectedRow() {
+        subCompareWaveformTask?.cancel()
+        subCompareWaveformTask = nil
+
+        guard subCompareShowWaveformStrip,
+              let row = subCompareSelectedRow,
+              subCompareHasWaveformMedia
+        else {
+            isLoadingSubCompareWaveform = false
+            subCompareWaveformError = nil
+            if !subCompareHasWaveformMedia {
+                subCompareWaveformWindow = nil
+            }
+            return
+        }
+
+        let mediaDurationMs: Int? = subComparePlayer.durationMs > 0 ? subComparePlayer.durationMs : nil
+        let range = AudioWaveformExtractor.computeWindowRange(
+            cueStartMs: row.masterStartMs,
+            cueEndMs: row.masterEndMs,
+            mediaDurationMs: mediaDurationMs
+        )
+
+        // Deterministic offline preview in snapshot / selftest environments (zero subprocess)
+        if Store.isOverridden {
+            subCompareWaveformWindow = AudioWaveformWindow.syntheticPreview(
+                windowStartMs: range.startMs,
+                windowEndMs: range.endMs
+            )
+            isLoadingSubCompareWaveform = false
+            subCompareWaveformError = nil
+            return
+        }
+
+        let cachedWav = subCompareCachedAudioWavURL
+        let videoURL = subCompareVideoURL
+        let audioTrackIdx = max(0, subComparePlayer.selectedAudioTrackID - 1)
+        let ffmpegPath = dependencies.probes[.ffmpeg]?.executablePath
+        let cache = subCompareWaveformCache
+        let cueStart = row.masterStartMs
+        let cueEnd = row.masterEndMs
+
+        isLoadingSubCompareWaveform = true
+        subCompareWaveformError = nil
+
+        subCompareWaveformTask = Task { @MainActor [weak self] in
+            do {
+                let extracted = try await cache.loadWindow(
+                    cachedWavURL: cachedWav,
+                    videoURL: videoURL,
+                    audioTrackIndex: audioTrackIdx,
+                    ffmpegPath: ffmpegPath,
+                    cueStartMs: cueStart,
+                    cueEndMs: cueEnd,
+                    mediaDurationMs: mediaDurationMs
+                )
+                guard !Task.isCancelled, let self else { return }
+                self.subCompareWaveformWindow = extracted
+                self.isLoadingSubCompareWaveform = false
+                self.subCompareWaveformError = nil
+            } catch is CancellationError {
+                // Superseded by rapid row stepping — leave the newer task in charge.
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.isLoadingSubCompareWaveform = false
+                self.subCompareWaveformError = error.localizedDescription
+            }
+        }
+    }
+
     // MARK: - S-036 Persistent Sessions, Consensus Auto-Fill & Conflict Stepping
 
     var subCompareUnreviewedConflictCount: Int {
@@ -1485,6 +1591,13 @@ extension AppModel {
         subCompareTracks = []
         subCompareAnchorSlot = 0
         subCompareMergeNonDialogueSlot = nil
+        subCompareWaveformTask?.cancel()
+        subCompareWaveformTask = nil
+        subCompareWaveformWindow = nil
+        subCompareWaveformError = nil
+        isLoadingSubCompareWaveform = false
+        let cacheToClear = subCompareWaveformCache
+        Task { await cacheToClear.clear() }
         subCompareAlignmentMode = .autoHybrid
         subCompareTimingMode = .recommendedTrack
         subComparePinnedTimingSlot = nil

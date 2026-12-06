@@ -155,10 +155,21 @@ struct SubComparePage: View {
                 )
             }
             installKeyboardMonitor()
+            model.loadSubCompareWaveformForSelectedRow()
         }
         .onDisappear {
             removeKeyboardMonitor()
+            model.subCompareWaveformTask?.cancel()
             model.subComparePlayer.pause()
+        }
+        .onChange(of: model.subCompareSelectedRowID) { _, _ in
+            model.loadSubCompareWaveformForSelectedRow()
+        }
+        .onChange(of: model.subCompareVideoURL) { _, _ in
+            model.loadSubCompareWaveformForSelectedRow()
+        }
+        .onChange(of: model.subCompareShowWaveformStrip) { _, _ in
+            model.loadSubCompareWaveformForSelectedRow()
         }
         .onChange(of: model.dependencies.mpvReloadRevision) { _, _ in
             if !Store.isOverridden {
@@ -667,6 +678,28 @@ struct SubComparePage: View {
                     )
                     .help("Cached FFmpeg scene-change boundaries used for timing quality scoring and Auto-Timing ±150 ms snapping")
                 }
+
+                if model.subCompareHasWaveformMedia {
+                    HStack(spacing: Space.xs) {
+                        Button {
+                            model.subCompareShowWaveformStrip.toggle()
+                        } label: {
+                            Label(
+                                model.subCompareShowWaveformStrip ? "Hide Waveform" : "Waveform",
+                                systemImage: "waveform"
+                            )
+                            .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help("Show or hide the interactive 8–10 s audio waveform timing strip")
+
+                        InfoPopoverButton(
+                            title: "Interactive Audio Waveform & Shot-Cut Snapping",
+                            message: "Displays an 8–10 second audio envelope centered on the active cue with dimmed neighbor spans, red dashed FFmpeg shot-cut lines, and the live libmpv playhead.\n\n• Drag the left/right handles to re-time the cue (commits as a single ⌘Z-undoable manual override).\n• Handles magnetically snap to shot-cut markers within ±120 ms — hold Option while dragging to bypass snapping.\n• Click anywhere on the waveform to seek embedded video."
+                        )
+                    }
+                }
             }
 
             MPVPlayerView(
@@ -692,6 +725,34 @@ struct SubComparePage: View {
                     pickVideoFile()
                 }
             )
+
+            if model.subCompareShowWaveformStrip,
+               model.subCompareHasWaveformMedia,
+               let row = selectedRow
+            {
+                AudioWaveformStripView(
+                    window: model.subCompareWaveformWindow,
+                    activeStartMs: row.masterStartMs,
+                    activeEndMs: row.masterEndMs,
+                    playheadMs: model.subComparePlayer.currentTimeMs,
+                    sceneCutMs: model.subCompareSceneCutMs,
+                    neighborSpans: model.subCompareNeighborSpans(for: row.id),
+                    isLoading: model.isLoadingSubCompareWaveform,
+                    errorMessage: model.subCompareWaveformError,
+                    onSeek: { ms in
+                        model.subComparePlayer.seek(toMs: ms, exact: true)
+                    },
+                    onCommitTiming: { newStartMs, newEndMs in
+                        model.applySubCompareRowTimingOverride(
+                            rowID: row.id,
+                            source: .manual,
+                            customStartMs: newStartMs,
+                            customEndMs: newEndMs,
+                            undoManager: undoManager
+                        )
+                    }
+                )
+            }
         }
         .gridProbe("sub-compare-player", area: "page")
         .padding(.horizontal, Space.margin)

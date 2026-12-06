@@ -231,6 +231,36 @@ struct KitGalleryView: View {
                     }
                 }
                 .gridProbe("gallery-mpv-player", area: "gallery")
+
+                SectionCard {
+                    VStack(alignment: .leading, spacing: Space.md) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Label("5. AudioWaveformStripView", systemImage: "waveform")
+                                .font(.headline)
+                            Spacer()
+                            Text("8–10 s Envelope • Shot-Cut Snapping (±120 ms) • Draggable Handles")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        AudioWaveformStripView(
+                            window: AudioWaveformWindow.syntheticPreview(windowStartMs: 69_400, windowEndMs: 78_100),
+                            activeStartMs: 72_400,
+                            activeEndMs: 75_100,
+                            playheadMs: 73_650,
+                            sceneCutMs: [71_200, 72_400, 75_900],
+                            neighborSpans: [
+                                WaveformNeighborSpan(id: UUID(), startMs: 69_600, endMs: 71_800, label: "#11"),
+                                WaveformNeighborSpan(id: UUID(), startMs: 76_100, endMs: 77_900, label: "#13"),
+                            ],
+                            isLoading: false,
+                            errorMessage: nil,
+                            onSeek: { _ in },
+                            onCommitTiming: { _, _ in }
+                        )
+                    }
+                }
+                .gridProbe("gallery-waveform-strip", area: "gallery")
             }
             .padding(Space.margin)
             .frame(maxWidth: .infinity, alignment: .topLeading)
