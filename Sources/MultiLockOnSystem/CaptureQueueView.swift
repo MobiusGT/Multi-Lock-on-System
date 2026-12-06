@@ -12,7 +12,7 @@ struct CaptureQueuePage: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.undoManager) private var undoManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Query(sort: \ExtractionJob.createdAt, order: .reverse) private var jobs: [ExtractionJob]
+    @Query(sort: [SortDescriptor(\ExtractionJob.queueOrder, order: .forward), SortDescriptor(\ExtractionJob.createdAt, order: .forward)]) private var jobs: [ExtractionJob]
     @Query(sort: \ShowPreset.createdAt, order: .reverse) private var presets: [ShowPreset]
     @State private var isDropTargeted = false
 
@@ -116,7 +116,7 @@ struct CaptureQueuePage: View {
 
     @ViewBuilder
     private var extractionProgressCard: some View {
-        if model.isExtracting {
+        if model.isExtracting && !model.isBatchRunning {
             SectionCard {
                 VStack(alignment: .leading, spacing: Space.sm) {
                     HStack(spacing: Space.sm) {
@@ -153,13 +153,21 @@ struct CaptureQueuePage: View {
                     ContentUnavailableView {
                         Label("No Videos Queued", systemImage: SidebarItem.captureQueue.symbol)
                     } description: {
-                        Text("Drop .mkv, .mp4, or .mov files here to inspect frames, configure zones, and extract subtitles.")
+                        Text("Drop videos, folders, VobSub (.idx/.sub), VOB+IFO, or DVD VIDEO_TS here to configure zones and extract subtitles.")
                     } actions: {
-                        Button("Add Video…") {
-                            presentAddVideoPanel()
+                        HStack(spacing: Space.sm) {
+                            Button("Add Video…") {
+                                presentAddVideoPanel()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .help("Choose one or more video or subtitle files to add to the Queue (Command-O)")
+
+                            Button("Add Folder…") {
+                                presentAddFolderPanel()
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Recursively scan a folder to batch-import videos, VobSub pairs, and DVD titles (Shift-Command-O)")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .help("Choose one or more video files to add to the Queue (Command-O)")
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .gridProbe("empty", area: "page")
@@ -264,20 +272,11 @@ struct CaptureQueuePage: View {
                             .gridProbe("metadata", area: "page")
                         }
 
-                        VStack(alignment: .leading, spacing: Space.sm) {
-                            ForEach(filteredJobs, id: \.uid) { job in
-                                JobSummaryCard(
-                                    job: job,
-                                    isSelected: selectedJob?.uid == job.uid
-                                ) {
-                                    model.selectedJobUID = job.uid
-                                }
-                                .contextMenu {
-                                    Button("Delete", role: .destructive) {
-                                        model.deleteJob(uid: job.uid)
-                                    }
-                                }
-                            }
+                        BatchQueueSectionView(
+                            jobs: filteredJobs,
+                            selectedJob: selectedJob
+                        ) { job in
+                            model.selectedJobUID = job.uid
                         }
                         .gridProbe("jobs", area: "page")
                     }
@@ -301,6 +300,28 @@ struct CaptureQueuePage: View {
         .onChange(of: model.addVideoTriggerCount) { _, _ in
             presentAddVideoPanel()
         }
+        .onChange(of: model.addFolderTriggerCount) { _, _ in
+            presentAddFolderPanel()
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.pendingFolderImportURL != nil },
+                set: { shown in
+                    if !shown {
+                        model.pendingFolderImportURL = nil
+                        model.pendingFolderInitialScan = nil
+                    }
+                }
+            )
+        ) {
+            if let folderURL = model.pendingFolderImportURL {
+                BatchFolderImportSheet(
+                    folderURL: folderURL,
+                    initialScan: model.pendingFolderInitialScan
+                )
+                .environment(model)
+            }
+        }
         .task(id: selectedJob?.uid) {
             if let job = selectedJob {
                 model.ensureFrameLoaded(for: job)
@@ -322,23 +343,30 @@ struct CaptureQueuePage: View {
                 Button("Add Video…", systemImage: "plus") {
                     presentAddVideoPanel()
                 }
-                .help("Add one or more video files to the Queue (Command-O)")
+                .help("Add video, VobSub (.idx/.sub), or VOB files to the Queue (Command-O)")
+
+                Button("Add Folder…", systemImage: "folder.badge.plus") {
+                    presentAddFolderPanel()
+                }
+                .help("Scan an entire folder to batch-import videos, VobSub pairs, and VIDEO_TS discs (Shift-Command-O)")
 
                 Button(
-                    model.isExtracting ? "Stop" : "Extract",
-                    systemImage: model.isExtracting ? "stop.fill" : "play.fill"
+                    (model.isExtracting || model.isBatchRunning) ? "Stop" : "Extract",
+                    systemImage: (model.isExtracting || model.isBatchRunning) ? "stop.fill" : "play.fill"
                 ) {
-                    if model.isExtracting {
+                    if model.isBatchRunning {
+                        model.stopBatchQueue()
+                    } else if model.isExtracting {
                         model.stopExtraction()
                     } else {
                         model.startExtractionForSelectedJob()
                     }
                 }
-                .disabled(jobs.isEmpty && !model.isExtracting)
+                .disabled(jobs.isEmpty && !model.isExtracting && !model.isBatchRunning)
                 .help(
-                    model.isExtracting
-                        ? "Stop the active extraction stage (Command-Period)"
-                        : "Run the extraction pipeline for the selected job (Command-R)"
+                    (model.isExtracting || model.isBatchRunning)
+                        ? "Stop the active extraction or batch queue (Command-Period)"
+                        : "Run extraction for the selected job (Command-R)"
                 )
             }
         }
@@ -346,9 +374,9 @@ struct CaptureQueuePage: View {
 
     private func presentAddVideoPanel() {
         let panel = NSOpenPanel()
-        panel.title = "Add Video"
-        panel.message = "Choose one or more video files (.mkv, .mp4, .mov) to add to the Queue."
-        panel.prompt = "Add Video"
+        panel.title = "Add Video or Subtitle Files"
+        panel.message = "Choose video files (.mkv, .mp4, .mov, .m4v, .ts, .m2ts, .avi), VobSub (.idx/.sub), or DVD (.vob/.ifo) files."
+        panel.prompt = "Add to Queue"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
@@ -356,13 +384,40 @@ struct CaptureQueuePage: View {
             .movie,
             .mpeg4Movie,
             .quickTimeMovie,
-            UTType(filenameExtension: "mkv") ?? .movie,
+            UTType(filenameExtension: "mkv") ?? .data,
+            UTType(filenameExtension: "m2ts") ?? .data,
+            UTType(filenameExtension: "ts") ?? .data,
+            UTType(filenameExtension: "avi") ?? .data,
+            UTType(filenameExtension: "idx") ?? .data,
+            UTType(filenameExtension: "sub") ?? .data,
+            UTType(filenameExtension: "vob") ?? .data,
+            UTType(filenameExtension: "ifo") ?? .data,
         ]
         if panel.runModal() == .OK, !panel.urls.isEmpty {
             let urls = panel.urls
             Task {
-                await model.importVideos(urls: urls, undoManager: undoManager)
+                let items = BatchFolderScanner.resolveIndividualURLs(urls, existingQueuedPaths: model.existingQueuedPaths())
+                let newItems = items.filter { !$0.isAlreadyQueued }
+                if !newItems.isEmpty {
+                    _ = await model.enqueueBatchItems(newItems, undoManager: undoManager)
+                } else {
+                    _ = await model.importVideos(urls: urls, undoManager: undoManager)
+                }
             }
+        }
+    }
+
+    private func presentAddFolderPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Batch Import Folder"
+        panel.message = "Choose a folder containing episodes, VobSub (.idx/.sub) pairs, VOB+IFO files, or a DVD VIDEO_TS folder."
+        panel.prompt = "Scan Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let folder = panel.url {
+            model.pendingFolderInitialScan = nil
+            model.pendingFolderImportURL = folder
         }
     }
 
@@ -377,8 +432,24 @@ struct CaptureQueuePage: View {
                     urls.append(url)
                 }
             }
-            if !urls.isEmpty {
-                await model.importVideos(urls: urls, undoManager: undoManager)
+            guard !urls.isEmpty else { return }
+
+            // Dropping a folder opens the Batch Folder Import Sheet directly.
+            if urls.count == 1 {
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: urls[0].path, isDirectory: &isDir), isDir.boolValue {
+                    model.pendingFolderInitialScan = nil
+                    model.pendingFolderImportURL = urls[0]
+                    return
+                }
+            }
+
+            let items = BatchFolderScanner.resolveIndividualURLs(urls, existingQueuedPaths: model.existingQueuedPaths())
+            let newItems = items.filter { !$0.isAlreadyQueued }
+            if !newItems.isEmpty {
+                _ = await model.enqueueBatchItems(newItems, undoManager: undoManager)
+            } else {
+                _ = await model.importVideos(urls: urls, undoManager: undoManager)
             }
         }
         return true
@@ -898,67 +969,5 @@ private struct VideoFrameScrubberSection: View {
                 }
             }
         }
-    }
-}
-
-private struct JobSummaryCard: View {
-    @Environment(\.appearsActive) private var appearsActive
-    let job: ExtractionJob
-    let isSelected: Bool
-    let onSelect: () -> Void
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
-        let border: Color = isSelected
-            ? (appearsActive ? Palette.accent : Surface.hairline)
-            : Surface.hairline
-
-        Button(action: onSelect) {
-            HStack(alignment: .center, spacing: Space.md) {
-                Image(systemName: "film")
-                    .font(.title3)
-                    .foregroundStyle(isSelected ? Palette.accentText : .secondary)
-                    .frame(width: Space.xxl)
-
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-                        Text(job.title)
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer()
-                        StatusBadge(
-                            title: job.status.title,
-                            symbol: job.status.symbol,
-                            tone: job.status == .completed ? .ready : (job.status == .failed ? .error : .neutral)
-                        )
-                    }
-                    HStack(spacing: Space.md) {
-                        Text(job.selectedAudioTrackLabel)
-                        Text("•")
-                        Text(job.presetName)
-                        if job.cueCount > 0 {
-                            Text("•")
-                            Text("\(job.cueCount) cues (\(job.flaggedCount) flagged)")
-                                .monospacedDigit()
-                        }
-                        if let stale = job.staleStagesSummary {
-                            Text("•")
-                            Text(stale)
-                                .foregroundStyle(Surface.warning)
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                }
-            }
-            .padding(Space.lg)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Surface.card, in: shape)
-            .overlay(shape.strokeBorder(border, lineWidth: isSelected ? 2 : 1))
-        }
-        .buttonStyle(.plain)
-        .help("Select \(job.title) to inspect streams and configure extraction")
     }
 }

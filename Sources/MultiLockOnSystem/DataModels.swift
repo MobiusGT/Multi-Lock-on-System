@@ -58,7 +58,50 @@ final class ExtractionJob {
     /// Opt-in per job (disabled by default for verbatim rips); runs advisory Stage 3.5 Translation QA.
     var enableTranslationQA: Bool = false
     var translationRevisionsJSON: String = ""
+    /// Explicit batch queue ordering (ascending; lower runs earlier).
+    var queueOrder: Int = 0
+    /// Automatically writes `.srt` and styled `.ass` beside the source file when batch extraction completes.
+    var autoExportOnCompletion: Bool = false
+    /// Inline failure message surfaced on failed batch jobs so sequential batch execution continues cleanly.
+    var lastErrorMessage: String = ""
+    /// Source media or DVD bitmap subtitle input type (S-027 / S-028).
+    var inputSourceKindRaw: String = InputSourceKind.burnedInVideo.rawValue
+    /// Optional sibling video/audio path paired with a VobSub (`.idx`/`.sub`) job.
+    var companionVideoPath: String = ""
+    /// Optional paired `.ifo` palette file for single `.vob` inputs.
+    var companionIFOPath: String = ""
+    /// Paired `.sub` binary path for VobSub jobs.
+    var companionSubPath: String = ""
+    /// Selected DVD PGC / Title number for `VIDEO_TS` inputs (1-based).
+    var dvdTitleNumber: Int = 1
+    /// Selected DVD SPU stream ID (`0x20`–`0x3F`) for VOB+IFO / `VIDEO_TS` / VobSub inputs.
+    var dvdSubtitleStreamID: Int = 0x20
+    /// Human-readable label for the selected DVD subtitle stream.
+    var dvdSubtitleTrackLabel: String = ""
+    /// Per-job Stage 2 Vision LLM verification toggle (defaults ON).
+    var enableStage2VLM: Bool = true
+    /// Per-job Audio STT + Stage 2.5 cross-check toggle (automatically skipped for standalone VobSub with no companion media).
+    var enableAudioCrossCheck: Bool = true
     var createdAt: Date = Date.now
+
+    var inputSourceKind: InputSourceKind {
+        get { InputSourceKind(rawValue: inputSourceKindRaw) ?? .burnedInVideo }
+        set { inputSourceKindRaw = newValue.rawValue }
+    }
+
+    /// Resolves the actual audio/video media path to probe or extract audio from (sourcePath for video/VOB, companionVideoPath for VobSub).
+    var effectiveMediaPath: String {
+        switch inputSourceKind {
+        case .burnedInVideo, .vobIfoSingle, .dvdVideoTS:
+            return sourcePath
+        case .vobSubPair:
+            return companionVideoPath
+        }
+    }
+
+    var hasAudioMedia: Bool {
+        !effectiveMediaPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var translationRevisions: [TranslationRevisionEntry] {
         get {

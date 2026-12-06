@@ -474,14 +474,22 @@ UX:
 - Access: Every checkbox, destination control, and draggable file badge includes `.help(...)` tooltips and full keyboard support (`Return` to export, `Esc` to dismiss); color warnings pair icons and text.
 Status: done
 
-### S-027 Run multi-episode Batch Queue sequentially with per-job progress and memory safety
-As the user, I drag multiple episodes into the Queue, assign a Show Preset to all or individual jobs, and extract the batch sequentially with per-job stage progress, resumable cache reuse, and automatic memory handoff between jobs.
+### S-027 Run multi-episode Batch Queue sequentially with per-job progress, folder batching, and memory safety
+As the user, I add an entire folder (`File > Add Folder…`, toolbar button, or folder drag-and-drop) or multiple episodes into the Queue, assign a Show Preset and optional Auto-Export `.srt`/`.ass`, and extract the batch sequentially with natural alphanumeric sorting, `.idx`/`.sub` sibling pairing, deduplication, live overall `Job X of Y` progress, resumable cache reuse, rate-limit pause/resume, and automatic memory handoff between jobs.
 Screens: capture-queue-batch
 Depends: S-013, S-018, S-019, S-026
 Acceptance:
-- [self] Dropping 3 video files creates 3 queued jobs with auto-matched audio tracks; running the batch processes them sequentially, continues on single-job failure with inline error badge, and persists completed outputs per job.
-- [snap] Batch Queue panel displays job list, per-job status/progress, active stage label, and Stop/Retry controls cleanly in light and dark mode.
-Status: todo
+- [unit] `BatchFolderScanner` recursively scans subfolders with natural alphanumeric sorting (`Ep 2` before `Ep 10`), deduplicates already-queued paths, auto-pairs `.idx`/`.sub` with sibling videos into one job, pairs `.vob`+`.ifo`, and recognizes `VIDEO_TS` folders.
+- [self] Dropping 3 video files creates 3 queued jobs with auto-matched audio tracks; running the batch processes them sequentially, continues on single-job failure with inline error badge, supports queue reordering, `Pause After Current`, `Stop Batch (⌘.)`, and persists completed outputs per job.
+- [snap] Batch Folder Import sheet and Batch Queue panel render job list, per-job status/progress, active stage label, and Stop/Retry controls cleanly in light and dark mode.
+UX:
+- Name: Batch Folder Import Sheet & Sequential Batch Queue (`Capture & Queue`).
+- Flow: Clicking `Add Folder…` (`⇧⌘O`) or dropping a folder opens the compact `Batch Folder Import` sheet showing discovered videos, auto-paired VobSub sets, VOB+IFO pairs, and `VIDEO_TS` folders sorted naturally (`Ep 2` before `Ep 10`), with `Include Subfolders`, Show Preset picker, `Auto-Export .srt & .ass on completion`, quick `Skip Extras` filter, and checkboxes; clicking `Run Batch` executes queued jobs sequentially showing `Job X of Y` + active stage progress, `Pause After Current`, `Stop Batch (⌘.)`, and one-click `Resume Batch` if daily API quota pauses mid-batch.
+- Where: `Capture & Queue` workspace (inline `Batch Queue` section + modal `Batch Folder Import` sheet).
+- States: Empty | Queued (`Run Batch (N)`) | Running (`Job X of Y` + `Pause After Current` + `Stop Batch`) | Paused (Rate Limited) (`Resume Batch`) | Single-Job Failure (inline error + Retry while batch continues).
+- Words: "Add Folder…", "Batch Import Folder", "Include Subfolders", "Auto-Export .srt & .ass on completion", "Skip Extras", "Run Batch", "Pause After Current", "Stop Batch", "Resume Batch".
+- Access: Every queue control, reorder button, retry action, and sheet checkbox carries `.help(...)` tooltips and full keyboard support (`⇧⌘O`, `⇧⌘R`, `⌘.`).
+Status: done
 
 ---
 

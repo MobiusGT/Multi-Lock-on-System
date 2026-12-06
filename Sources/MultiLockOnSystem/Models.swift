@@ -33,6 +33,17 @@ final class AppModel {
     var isProbingVideo: Bool = false
     var probeErrorMessage: String? = nil
     var addVideoTriggerCount: Int = 0
+    var addFolderTriggerCount: Int = 0
+    var pendingFolderImportURL: URL? = nil
+    var pendingFolderInitialScan: BatchFolderScanResult? = nil
+    var isBatchRunning: Bool = false { didSet { syncMenuState() } }
+    var isBatchPausedAfterCurrent: Bool = false
+    var isBatchPausedRateLimited: Bool = false
+    var batchCurrentIndex: Int = 0
+    var batchTotalCount: Int = 0
+    var batchCompletedCount: Int = 0
+    var batchFailedCount: Int = 0
+    var batchJobUIDs: [UUID] = []
     var activeRunningStage: PipelineStage? = nil
     var extractionProgressText: String = ""
     var extractionProgressFraction: Double = 0
@@ -55,6 +66,9 @@ final class AppModel {
 
     @ObservationIgnored
     var extractionTask: Task<Void, Never>? = nil
+
+    @ObservationIgnored
+    var batchTask: Task<Void, Never>? = nil
 
     @ObservationIgnored
     let extractionProcessBox = ActiveProcessBox()

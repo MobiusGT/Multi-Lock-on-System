@@ -62,6 +62,11 @@ struct AppCommandSet: Commands {
             }
             .keyboardShortcut("o", modifiers: [.command])
 
+            Button("Add Folder…") {
+                model.requestAddFolderPanel()
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+
             Divider()
 
             Button("Export…") {
@@ -176,6 +181,17 @@ struct AppCommandSet: Commands {
             .keyboardShortcut("r", modifiers: [.command])
             .disabled(!menuState.hasSelectedJob || menuState.isExtracting)
 
+            Button("Run Batch Queue") {
+                model.startBatchQueue()
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(!menuState.hasSelectedJob || menuState.isExtracting)
+
+            Button("Pause Batch After Current Job") {
+                model.pauseBatchAfterCurrentJob()
+            }
+            .disabled(!model.isBatchRunning || model.isBatchPausedAfterCurrent)
+
             Menu("Re-run from Stage…") {
                 ForEach(PipelineStage.allCases) { stage in
                     Button(stage.title) {
@@ -187,11 +203,15 @@ struct AppCommandSet: Commands {
             }
             .disabled(!menuState.hasSelectedJob || menuState.isExtracting)
 
-            Button("Stop Extraction") {
-                model.stopExtraction()
+            Button(model.isBatchRunning ? "Stop Batch" : "Stop Extraction") {
+                if model.isBatchRunning {
+                    model.stopBatchQueue()
+                } else {
+                    model.stopExtraction()
+                }
             }
             .keyboardShortcut(".", modifiers: [.command])
-            .disabled(!menuState.isExtracting)
+            .disabled(!menuState.isExtracting && !model.isBatchRunning)
         }
 
         SidebarCommands()

@@ -73,8 +73,10 @@ extension AppModel {
     /// and auto-matches the Audio Track to the active Show Preset's `sourceLanguage`.
     @discardableResult
     func importVideos(urls: [URL], undoManager: UndoManager? = nil) async -> [UUID] {
-        let supportedExts: Set<String> = ["mkv", "mp4", "mov", "m4v", "ts", "webm", "avi"]
-        let validURLs = urls.filter { supportedExts.contains($0.pathExtension.lowercased()) }
+        let supportedExts = BatchFolderScanner.videoExtensions
+        let validURLs = urls
+            .filter { supportedExts.contains($0.pathExtension.lowercased()) }
+            .sorted { BatchFolderScanner.naturalCompare($0.lastPathComponent, $1.lastPathComponent) }
         guard !validURLs.isEmpty else { return [] }
 
         probeErrorMessage = nil
@@ -84,6 +86,7 @@ extension AppModel {
         let presets = fetchPresets()
         let activePreset = presets.first(where: { $0.uid == selectedPresetUID }) ?? presets.first
         let ffprobePath = dependencies.probes[.ffprobe]?.executablePath
+        var nextOrder = (fetchJobs().map(\.queueOrder).max() ?? 0) + 1
 
         var created: [ExtractionJob] = []
         for url in validURLs {
@@ -94,6 +97,8 @@ extension AppModel {
                 presetUID: activePreset?.uid,
                 presetName: activePreset?.name ?? "Default"
             )
+            job.queueOrder = nextOrder
+            nextOrder += 1
 
             if let ffprobePath {
                 do {

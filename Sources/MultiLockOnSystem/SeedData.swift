@@ -135,6 +135,8 @@ enum SeedData {
             displayAspectRatio: "16:9",
             frameRate: 23.976
         )
+        completedJob.queueOrder = 1
+        queuedJob.queueOrder = 2
         context.insert(completedJob)
         context.insert(queuedJob)
 
