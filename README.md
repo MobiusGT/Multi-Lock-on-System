@@ -80,20 +80,6 @@ cd Multi-Lock-on-System
 
 `./build.sh` builds the `arm64` release binary with SwiftPM, bundles `worker/` with a SHA-256 `worker-manifest.json`, installs `~/Applications/Multi Lock-on System.app`, and opens it (pass `--debug` for a debug build).
 
-### Packaging & Releases
-
-Build a local `arm64`-only `.dmg` and `.sha256` checksum into `dist/`:
-
-```zsh
-./tools/make_dmg.sh
-```
-
-To publish an automated GitHub Release via [`.github/workflows/release.yml`](.github/workflows/release.yml) (runs `swift test`, `pytest`, `grid-lint.sh`, builds and verifies the `arm64` `.dmg` + `.sha256`, optionally signs/notarizes when Apple Developer ID secrets are configured, and uploads the release assets):
-
-```zsh
-git tag v1.0.0 && git push origin v1.0.0
-```
-
 ---
 
 ## Tech Stack
