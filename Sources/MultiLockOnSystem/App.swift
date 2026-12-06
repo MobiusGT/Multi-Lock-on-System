@@ -82,6 +82,18 @@ struct AppCommandSet: Commands {
             .disabled(!menuState.hasAnyCues)
         }
 
+        CommandGroup(after: .textEditing) {
+            Divider()
+            Button("Find and Replace…") {
+                if model.sidebar != .flaggedReview && model.sidebar != .sttCompare {
+                    model.sidebar = .flaggedReview
+                }
+                model.showFindReplaceBar.toggle()
+            }
+            .keyboardShortcut("f", modifiers: [.command, .option])
+            .disabled(!menuState.hasAnyCues)
+        }
+
         CommandMenu("Cue") {
             Button("Verify Cue") {
                 model.verifySelectedCue()

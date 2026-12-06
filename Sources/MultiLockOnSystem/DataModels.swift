@@ -493,6 +493,12 @@ final class ShowPreset {
     var timingRulesJSON: String = ""
     var glossaryEntriesJSON: String = ""
     var glossaryTermsRaw: String = ""
+    var assFontName: String = "Arial"
+    var assFontSize: Int = 48
+    var assOutlineWidth: Double = 2.0
+    var assShadowDepth: Double = 1.0
+    var assMarginV: Int = 36
+    var globalTimingOffsetMs: Int = 0
     var createdAt: Date = Date.now
 
     var bottomZone: NormalizedRect {
@@ -609,6 +615,27 @@ final class ShowPreset {
         glossaryTermsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
     }
 
+    var assStyleOptions: ASSStyleOptions {
+        get {
+            ASSStyleOptions(
+                assFontName: assFontName,
+                assFontSize: assFontSize,
+                assOutlineWidth: assOutlineWidth,
+                assShadowDepth: assShadowDepth,
+                assMarginV: assMarginV,
+                globalTimingOffsetMs: globalTimingOffsetMs
+            )
+        }
+        set {
+            assFontName = newValue.assFontName
+            assFontSize = newValue.assFontSize
+            assOutlineWidth = newValue.assOutlineWidth
+            assShadowDepth = newValue.assShadowDepth
+            assMarginV = newValue.assMarginV
+            globalTimingOffsetMs = newValue.globalTimingOffsetMs
+        }
+    }
+
     var snapshot: ShowPresetSnapshot {
         ShowPresetSnapshot(
             sourceLanguage: sourceLanguage,
@@ -642,6 +669,7 @@ final class ShowPreset {
         styleSamples: [StyleSampleReference] = [],
         styleSampleCount: Int? = nil,
         timingRules: TimingCleanupRules = .default,
+        assStyleOptions: ASSStyleOptions = .default,
         glossaryEntries: [ShowGlossaryEntry]? = nil,
         glossaryTerms: [String] = []
     ) {
@@ -684,6 +712,12 @@ final class ShowPreset {
         }
         self.exclusionMaskCount = exclusionMaskCount ?? exclusionMasks.count
         self.styleSampleCount = styleSampleCount ?? styleSamples.count
+        self.assFontName = assStyleOptions.assFontName
+        self.assFontSize = assStyleOptions.assFontSize
+        self.assOutlineWidth = assStyleOptions.assOutlineWidth
+        self.assShadowDepth = assStyleOptions.assShadowDepth
+        self.assMarginV = assStyleOptions.assMarginV
+        self.globalTimingOffsetMs = assStyleOptions.globalTimingOffsetMs
         self.glossaryTermsRaw = resolvedEntries
             .map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }

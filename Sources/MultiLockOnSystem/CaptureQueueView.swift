@@ -115,6 +115,30 @@ struct CaptureQueuePage: View {
     }
 
     @ViewBuilder
+    private var interruptedBatchBanner: some View {
+        if let message = model.interruptedBatchBannerMessage,
+           !model.interruptedBatchJobUIDs.isEmpty
+        {
+            InlineBanner(
+                symbol: "arrow.clockwise.circle.fill",
+                title: "Interrupted Batch Ready to Resume",
+                detail: message,
+                tone: .info,
+                actionTitle: "Resume Batch",
+                actionHelp: "Resume the interrupted batch queue from the last saved stage checkpoint",
+                secondaryActionTitle: "Dismiss",
+                secondaryActionHelp: "Discard saved batch recovery state without removing jobs",
+                secondaryAction: {
+                    model.dismissInterruptedBatchBanner()
+                }
+            ) {
+                model.resumeInterruptedBatch()
+            }
+            .gridProbe("interrupted-batch-banner", area: "page")
+        }
+    }
+
+    @ViewBuilder
     private var extractionProgressCard: some View {
         if model.isExtracting && !model.isBatchRunning {
             SectionCard {
@@ -183,6 +207,7 @@ struct CaptureQueuePage: View {
                         probeErrorBanner
                         extractionErrorBanner
                         rateLimitPausedBanner
+                        interruptedBatchBanner
                         extractionProgressCard
 
                         if let job = selectedJob,

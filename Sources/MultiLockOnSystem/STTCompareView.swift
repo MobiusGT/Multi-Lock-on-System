@@ -82,6 +82,14 @@ struct STTComparePage: View {
             controlsHeaderBar
                 .overlay(alignment: .bottom) { Divider() }
 
+            if model.showFindReplaceBar {
+                FindReplaceBarView(
+                    jobUID: model.selectedJobUID ?? activeJobCues.first?.jobUID,
+                    cues: activeJobCues
+                )
+                .overlay(alignment: .bottom) { Divider() }
+            }
+
             if alignedCues.isEmpty {
                 emptyStateView
             } else if model.sttCompareLayout == .cards {
@@ -100,6 +108,14 @@ struct STTComparePage: View {
             }
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
+                Button {
+                    model.showFindReplaceBar.toggle()
+                } label: {
+                    Label("Find & Replace", systemImage: "text.magnifyingglass")
+                }
+                .disabled(alignedCues.isEmpty)
+                .help("Toggle inline Find & Replace bar across this episode (⌥⌘F)")
+
                 Button("Export…", systemImage: "square.and.arrow.up") {
                     model.exportTriggerCount += 1
                 }

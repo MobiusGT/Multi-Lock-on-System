@@ -125,6 +125,7 @@ extension AppModel {
         if let first = created.first {
             selectedJobUID = first.uid
         }
+        persistBatchQueueStateIfNeeded()
         cacheRevision &+= 1
         syncMenuState()
 
@@ -153,6 +154,7 @@ extension AppModel {
             job.queueOrder = i + 1
         }
         try? container.mainContext.save()
+        persistBatchQueueStateIfNeeded()
         cacheRevision &+= 1
     }
 
@@ -213,7 +215,10 @@ extension AppModel {
         isBatchPausedAfterCurrent = false
         isBatchPausedRateLimited = false
         isBatchRunning = true
+        interruptedBatchBannerMessage = nil
+        interruptedBatchJobUIDs = []
         extractionErrorMessage = nil
+        persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "")
 
         batchTask = Task { [weak self] in
             guard let self else { return }
@@ -235,6 +240,7 @@ extension AppModel {
     func pauseBatchAfterCurrentJob() {
         guard isBatchRunning else { return }
         isBatchPausedAfterCurrent = true
+        persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "Paused after current job")
     }
 
     /// Immediately cancels the active extraction + worker subprocess tree and stops the batch queue cleanly.
@@ -245,7 +251,100 @@ extension AppModel {
         batchTask = nil
         stopExtraction()
         isBatchRunning = false
+        interruptedBatchBannerMessage = nil
+        interruptedBatchJobUIDs = []
+        stageCache.clearBatchQueueState()
         syncMenuState()
+    }
+
+    // MARK: - M7 Part B.6 Relaunch-Safe Batch Queue Recovery
+
+    func persistBatchQueueState(wasRunningOrPaused: Bool, pauseReason: String = "") {
+        let uids = batchJobUIDs.isEmpty
+            ? orderedQueueJobs().filter { $0.status != .completed }.map(\.uid)
+            : batchJobUIDs
+        guard !uids.isEmpty else {
+            stageCache.clearBatchQueueState()
+            return
+        }
+        let state = StageCacheManager.PersistedBatchQueueState(
+            orderedJobUIDs: uids,
+            currentIndex: max(1, batchCurrentIndex),
+            totalCount: max(uids.count, batchTotalCount),
+            completedCount: batchCompletedCount,
+            failedCount: batchFailedCount,
+            wasRunningOrPaused: wasRunningOrPaused,
+            pauseReason: pauseReason
+        )
+        try? stageCache.saveBatchQueueState(state)
+    }
+
+    private func persistBatchQueueStateIfNeeded() {
+        if isBatchRunning || isBatchPausedRateLimited || isBatchPausedAfterCurrent {
+            persistBatchQueueState(
+                wasRunningOrPaused: true,
+                pauseReason: isBatchPausedRateLimited ? "Paused on rate limit" : (isBatchPausedAfterCurrent ? "Paused after current job" : "")
+            )
+        }
+    }
+
+    /// Restores any interrupted or paused batch state from `jobs/batch_queue_state.json` on relaunch,
+    /// resetting stuck `.extracting` jobs safely back to `.queued` and surfacing a non-blocking
+    /// recovery banner without automatically spending API credits.
+    func restoreInterruptedBatchStateIfNeeded() {
+        var resetAnyStuckJob = false
+        for job in fetchJobs() where job.status == .extracting {
+            job.status = .queued
+            job.activeStageSummary = "Interrupted — ready to resume"
+            resetAnyStuckJob = true
+        }
+        if resetAnyStuckJob {
+            try? container.mainContext.save()
+        }
+
+        guard let saved = stageCache.loadBatchQueueState(),
+              saved.wasRunningOrPaused
+        else {
+            interruptedBatchBannerMessage = nil
+            interruptedBatchJobUIDs = []
+            return
+        }
+
+        let jobsByUID = Dictionary(uniqueKeysWithValues: fetchJobs().map { ($0.uid, $0) })
+        let remainingUIDs = saved.orderedJobUIDs.filter { uid in
+            guard let job = jobsByUID[uid] else { return false }
+            return job.status != .completed
+        }
+
+        guard !remainingUIDs.isEmpty else {
+            stageCache.clearBatchQueueState()
+            interruptedBatchBannerMessage = nil
+            interruptedBatchJobUIDs = []
+            return
+        }
+
+        let total = max(saved.totalCount, remainingUIDs.count)
+        let resumePos = min(total, max(1, total - remainingUIDs.count + 1))
+        let reasonSuffix = saved.pauseReason.isEmpty ? "" : " (\(saved.pauseReason))"
+        interruptedBatchJobUIDs = remainingUIDs
+        interruptedBatchBannerMessage = "Resume Interrupted Batch (Job \(resumePos) of \(total))\(reasonSuffix) — paused cleanly so no API credits are spent automatically."
+    }
+
+    func resumeInterruptedBatch() {
+        let uids = interruptedBatchJobUIDs
+        interruptedBatchBannerMessage = nil
+        interruptedBatchJobUIDs = []
+        guard !uids.isEmpty else {
+            stageCache.clearBatchQueueState()
+            return
+        }
+        startBatchQueue(jobUIDs: uids)
+    }
+
+    func dismissInterruptedBatchBanner() {
+        interruptedBatchBannerMessage = nil
+        interruptedBatchJobUIDs = []
+        stageCache.clearBatchQueueState()
     }
 
     func waitForBatchCompletion() async {
@@ -272,6 +371,7 @@ extension AppModel {
             selectedJobUID = job.uid
             job.lastErrorMessage = ""
             try? container.mainContext.save()
+            persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "")
 
             let outcome = await runSingleJobInBatch(jobUID: jobUID)
             if Task.isCancelled { break }
@@ -279,8 +379,10 @@ extension AppModel {
             switch outcome {
             case .completed:
                 batchCompletedCount += 1
+                persistBatchQueueState(wasRunningOrPaused: true, pauseReason: isBatchPausedAfterCurrent ? "Paused after current job" : "")
             case .rateLimitedPaused:
                 isBatchPausedRateLimited = true
+                persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "Rate limited")
                 NotificationService.shared.notifyRateLimitPaused(
                     jobTitle: job.title,
                     detail: rateLimitStatusMessage ?? "Daily quota reached. Checkpoints saved on disk."
@@ -294,13 +396,19 @@ extension AppModel {
                     failedJob.activeStageSummary = "Failed"
                     try? container.mainContext.save()
                 }
+                persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "")
             case .cancelled:
                 return
             }
 
             if isBatchPausedAfterCurrent {
+                persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "Paused after current job")
                 break
             }
+        }
+
+        if !Task.isCancelled && !isBatchPausedRateLimited && !isBatchPausedAfterCurrent {
+            stageCache.clearBatchQueueState()
         }
 
         if !Task.isCancelled && !isBatchPausedRateLimited && (batchCompletedCount > 0 || batchFailedCount > 0) {

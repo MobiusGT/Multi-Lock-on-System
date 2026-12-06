@@ -78,7 +78,8 @@ extension AppModel {
         to directory: URL,
         includeSRT: Bool = true,
         includeASS: Bool = true,
-        includeReleaseNotes: Bool = false
+        includeReleaseNotes: Bool = false,
+        styleOverride: ASSStyleOptions? = nil
     ) throws -> SubtitleExportResult {
         guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
             throw SubtitleExportError.noExportableCues
@@ -116,7 +117,8 @@ extension AppModel {
             videoHeight: job.videoHeight,
             title: job.title,
             presetName: job.presetName,
-            sourceLanguage: preset?.sourceLanguage ?? "jpn"
+            sourceLanguage: preset?.sourceLanguage ?? "jpn",
+            assStyle: styleOverride ?? preset?.assStyleOptions ?? .default
         )
 
         let result = try SubtitleExporter.export(
@@ -147,6 +149,8 @@ struct ExportSheetView: View {
     @State private var includeASS: Bool = true
     @State private var includeReleaseNotes: Bool = false
     @State private var destinationURL: URL = FileManager.default.temporaryDirectory
+    @State private var styleDraft: ASSStyleOptions = .default
+    @State private var showStyleOverride: Bool = false
     @State private var lastResult: SubtitleExportResult? = nil
     @State private var errorMessage: String? = nil
 
@@ -196,6 +200,7 @@ struct ExportSheetView: View {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     if let job = targetJob {
                         formatsSection(job: job)
+                        styleOverrideSection(job: job)
                         destinationSection(job: job)
 
                         if let errorMessage {
@@ -219,11 +224,12 @@ struct ExportSheetView: View {
             Divider()
             footerBar
         }
-        .frame(width: 600, height: 500) // grid: ok modal sheet proportion
+        .frame(width: 600, height: 544) // grid: ok modal sheet proportion
         .onAppear {
             if let job = targetJob {
                 destinationURL = model.defaultExportDirectory(for: job)
                 includeReleaseNotes = !job.translationRevisions.isEmpty
+                styleDraft = model.resolvedPreset(for: job)?.assStyleOptions ?? .default
             }
         }
     }
@@ -333,6 +339,102 @@ struct ExportSheetView: View {
     }
 
     // MARK: - Destination
+
+    private func styleOverrideSection(job: ExtractionJob) -> some View {
+        let presetStyle = model.resolvedPreset(for: job)?.assStyleOptions ?? .default
+        let offsetText = styleDraft.globalTimingOffsetMs == 0
+            ? "0 ms"
+            : "\(styleDraft.globalTimingOffsetMs > 0 ? "+" : "")\(styleDraft.globalTimingOffsetMs) ms"
+
+        return VStack(alignment: .leading, spacing: Space.sm) {
+            FullRowDisclosure(
+                "ASS Styling & Timing Override",
+                collapsedTitle: "ASS Styling & Timing (\(styleDraft.assFontName) \(styleDraft.assFontSize) pt • \(offsetText))",
+                help: "Override ASS v4+ font, outline, shadow, vertical margin, or global ±ms timing shift for this export only",
+                isExpanded: $showStyleOverride
+            ) {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+                        GridRow {
+                            Text("Font Name")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            TextField("Arial", text: $styleDraft.assFontName)
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("Export ASS Font Name")
+                                .help("Font family name written to the exported ASS v4+ script")
+                        }
+
+                        GridRow {
+                            Text("Font Size & Margin")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: Space.md) {
+                                Stepper(value: $styleDraft.assFontSize, in: 12...144, step: 2) {
+                                    Text("\(styleDraft.assFontSize) pt")
+                                        .font(.callout.monospacedDigit())
+                                }
+                                .help("ASS font size override")
+
+                                Stepper(value: $styleDraft.assMarginV, in: 0...300, step: 4) {
+                                    Text("MarginV \(styleDraft.assMarginV)")
+                                        .font(.callout.monospacedDigit())
+                                }
+                                .help("ASS vertical margin override")
+                            }
+                        }
+
+                        GridRow {
+                            Text("Outline & Shadow")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: Space.md) {
+                                Stepper(value: $styleDraft.assOutlineWidth, in: 0.0...12.0, step: 0.5) {
+                                    Text("Outline \(String(format: "%.1f", styleDraft.assOutlineWidth))")
+                                        .font(.callout.monospacedDigit())
+                                }
+                                .help("ASS border outline thickness override")
+
+                                Stepper(value: $styleDraft.assShadowDepth, in: 0.0...12.0, step: 0.5) {
+                                    Text("Shadow \(String(format: "%.1f", styleDraft.assShadowDepth))")
+                                        .font(.callout.monospacedDigit())
+                                }
+                                .help("ASS drop shadow depth override")
+                            }
+                        }
+
+                        GridRow {
+                            Text("Timing Shift")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: Space.sm) {
+                                Stepper(value: $styleDraft.globalTimingOffsetMs, in: -10000...10000, step: 50) {
+                                    Text("\(styleDraft.globalTimingOffsetMs > 0 ? "+" : "")\(styleDraft.globalTimingOffsetMs) ms")
+                                        .font(.callout.monospacedDigit())
+                                }
+                                .help("Shift all exported .srt and .ass timestamps by ±ms (clamped ≥ 0 ms)")
+
+                                if styleDraft != presetStyle {
+                                    Button("Reset to Preset") {
+                                        styleDraft = presetStyle
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .help("Restore ASS styling and timing shift from the Show Preset")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(Space.md)
+            .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                    .strokeBorder(Surface.hairline, lineWidth: 1)
+            )
+        }
+    }
 
     private func destinationSection(job: ExtractionJob) -> some View {
         VStack(alignment: .leading, spacing: Space.sm) {
@@ -563,7 +665,8 @@ struct ExportSheetView: View {
                 to: destinationURL,
                 includeSRT: includeSRT,
                 includeASS: includeASS,
-                includeReleaseNotes: includeReleaseNotes
+                includeReleaseNotes: includeReleaseNotes,
+                styleOverride: styleDraft
             )
             lastResult = result
             errorMessage = nil

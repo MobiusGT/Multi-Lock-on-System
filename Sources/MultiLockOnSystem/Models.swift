@@ -29,6 +29,17 @@ final class AppModel {
     var selectedOverlayRegion: OverlayRegionSelection = .bottomZone
     var scrubTimestampByJob: [UUID: Double] = [:]
     var searchText: String = ""
+    var showFindReplaceBar: Bool = false
+    var findQuery: String = ""
+    var replaceQuery: String = ""
+    var findCaseSensitive: Bool = false
+    var findWholeWord: Bool = false
+    var pendingGlossaryApplyTerm: String? = nil
+    var pendingGlossaryApplySourceTerm: String? = nil
+    var pendingGlossaryApplyJobUID: UUID? = nil
+    var pendingGlossaryApplyCount: Int = 0
+    var interruptedBatchBannerMessage: String? = nil
+    var interruptedBatchJobUIDs: [UUID] = []
     var showInspector: Bool = false
     var isProbingVideo: Bool = false
     var probeErrorMessage: String? = nil

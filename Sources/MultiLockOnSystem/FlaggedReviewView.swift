@@ -95,6 +95,39 @@ struct FlaggedReviewPage: View {
             filterHeaderBar
                 .overlay(alignment: .bottom) { Divider() }
 
+            if model.showFindReplaceBar {
+                FindReplaceBarView(
+                    jobUID: selectedCue?.jobUID ?? model.selectedJobUID ?? activeJobCues.first?.jobUID,
+                    cues: activeJobCues
+                )
+                .overlay(alignment: .bottom) { Divider() }
+            }
+
+            if let term = model.pendingGlossaryApplyTerm,
+               model.pendingGlossaryApplyCount > 0,
+               model.pendingGlossaryApplyJobUID == (selectedCue?.jobUID ?? model.selectedJobUID ?? activeJobCues.first?.jobUID)
+            {
+                let count = model.pendingGlossaryApplyCount
+                InlineBanner(
+                    symbol: "book.closed.fill",
+                    title: "Saved “\(term)” to Show Glossary",
+                    detail: "\(count) matching \(count == 1 ? "cue" : "cues") in this episode can be normalized to “\(term)” (atomic ⌘Z undo).",
+                    tone: .info,
+                    actionTitle: "Apply to \(count) Matching \(count == 1 ? "Cue" : "Cues")",
+                    actionHelp: "Apply canonical spelling “\(term)” across all \(count) matching cues in this episode (⌘Z to undo)",
+                    secondaryActionTitle: "Dismiss",
+                    secondaryActionHelp: "Keep existing cue text unchanged",
+                    secondaryAction: {
+                        model.dismissPendingGlossaryApply()
+                    }
+                ) {
+                    _ = model.applyPendingGlossaryTermToEpisode(undoManager: undoManager)
+                }
+                .padding(.horizontal, Space.margin)
+                .padding(.vertical, Space.sm)
+                .overlay(alignment: .bottom) { Divider() }
+            }
+
             if activeJobCues.isEmpty {
                 emptyNoCuesView
             } else if filteredCues.isEmpty {
@@ -122,6 +155,14 @@ struct FlaggedReviewPage: View {
             }
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
+                Button {
+                    model.showFindReplaceBar.toggle()
+                } label: {
+                    Label("Find & Replace", systemImage: "text.magnifyingglass")
+                }
+                .disabled(activeJobCues.isEmpty)
+                .help("Toggle inline Find & Replace bar across this episode (⌥⌘F)")
+
                 if let jobUID = selectedCue?.jobUID ?? model.selectedJobUID {
                     Button {
                         model.runStage3Cleanup(for: jobUID)

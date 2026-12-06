@@ -54,7 +54,34 @@ struct InlineBanner: View {
     let tone: StatusTone
     let actionTitle: String
     let actionHelp: String
+    let secondaryActionTitle: String?
+    let secondaryActionHelp: String
+    let secondaryAction: (() -> Void)?
     let action: () -> Void
+
+    init(
+        symbol: String,
+        title: String,
+        detail: String?,
+        tone: StatusTone,
+        actionTitle: String,
+        actionHelp: String,
+        secondaryActionTitle: String? = nil,
+        secondaryActionHelp: String = "",
+        secondaryAction: (() -> Void)? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.symbol = symbol
+        self.title = title
+        self.detail = detail
+        self.tone = tone
+        self.actionTitle = actionTitle
+        self.actionHelp = actionHelp
+        self.secondaryActionTitle = secondaryActionTitle
+        self.secondaryActionHelp = secondaryActionHelp
+        self.secondaryAction = secondaryAction
+        self.action = action
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
@@ -77,6 +104,13 @@ struct InlineBanner: View {
             }
 
             Spacer(minLength: Space.sm)
+
+            if let secondaryTitle = secondaryActionTitle, let secondaryAction {
+                Button(secondaryTitle, action: secondaryAction)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(secondaryActionHelp)
+            }
 
             Button(actionTitle, action: action)
                 .buttonStyle(.borderedProminent)

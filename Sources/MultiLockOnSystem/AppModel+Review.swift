@@ -391,10 +391,12 @@ extension AppModel {
         undoManager?.setActionName("Delete Cue")
     }
 
-    /// Adds a flagged unknown term to the active job's Show Preset glossary and clears `Unknown Term`
-    /// flags where no unknown words remain.
+    /// Adds a flagged unknown term to the active job's Show Preset glossary, clears `Unknown Term`
+    /// flags where exact spelling already matches, and queues an optional non-modal banner when
+    /// other cues in the episode have confusable/case/variant occurrences ready to update in one click.
     func addTermToActiveJobGlossary(
         _ term: String,
+        sourceVariant: String? = nil,
         for jobUID: UUID,
         undoManager: UndoManager? = nil
     ) {
@@ -405,7 +407,253 @@ extension AppModel {
         else { return }
 
         _ = addGlossaryEntry(term: cleaned, readingOrAlias: "", category: "Name", to: preset.uid, undoManager: undoManager)
-        runStage3Cleanup(for: jobUID)
+
+        // Clear Unknown Term flag on cues whose text already contains the exact canonical term
+        let jobCues = fetchCues().filter { $0.jobUID == jobUID }
+        let updatedGlossary = preset.glossaryEntries
+        let checker = NSSpellChecker.shared
+        for cue in jobCues where cue.flagReasons.contains(CueFlagReason.unknownTerm.rawValue) {
+            let remaining = SubtitleCleanupEngine.detectUnknownTerms(
+                in: cue.editedText,
+                glossary: updatedGlossary
+            ) { word in
+                checker.checkSpelling(of: word, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+            }
+            if remaining.isEmpty {
+                cue.flagReasonsRaw = cue.flagReasons
+                    .filter { $0 != CueFlagReason.unknownTerm.rawValue }
+                    .joined(separator: "|")
+            }
+        }
+        updateFlaggedCount(for: jobUID)
+        try? container.mainContext.save()
+
+        let matchingCount = glossaryMatchingCueUpdates(
+            term: cleaned,
+            sourceVariant: sourceVariant,
+            in: jobUID
+        ).count
+
+        if matchingCount > 0 {
+            pendingGlossaryApplyTerm = cleaned
+            pendingGlossaryApplySourceTerm = sourceVariant
+            pendingGlossaryApplyJobUID = jobUID
+            pendingGlossaryApplyCount = matchingCount
+        } else {
+            dismissPendingGlossaryApply()
+        }
+    }
+
+    // MARK: - M7 Part B.5 Find & Replace + Glossary Apply-All (Atomic ⌘Z Undo)
+
+    @discardableResult
+    func replaceInCue(
+        uid: UUID,
+        query: String,
+        replacement: String,
+        options: FindReplaceOptions = FindReplaceOptions(),
+        undoManager: UndoManager? = nil
+    ) -> Int {
+        guard !query.isEmpty,
+              let cue = fetchCues().first(where: { $0.uid == uid })
+        else { return 0 }
+        let previous = cue.editedText
+        let outcome = FindReplaceEngine.replaceAll(
+            in: previous,
+            query: query,
+            replacement: replacement,
+            options: options
+        )
+        guard outcome.replacements > 0, outcome.text != previous else { return 0 }
+
+        cue.editedText = outcome.text
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.updateCueText(uid: uid, newText: previous, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Replace in Cue")
+        return outcome.replacements
+    }
+
+    /// Replaces all occurrences of `query` with `replacement` across all cues of `jobUID`
+    /// in a single atomic `UndoManager` action.
+    @discardableResult
+    func replaceAllInJob(
+        jobUID: UUID,
+        query: String,
+        replacement: String,
+        options: FindReplaceOptions = FindReplaceOptions(),
+        undoManager: UndoManager? = nil
+    ) -> (cuesModified: Int, totalReplacements: Int) {
+        guard !query.isEmpty else { return (0, 0) }
+        let jobCues = fetchCues().filter { $0.jobUID == jobUID }
+        var originalTexts: [(UUID, String)] = []
+        var totalReplacements = 0
+
+        for cue in jobCues {
+            let outcome = FindReplaceEngine.replaceAll(
+                in: cue.editedText,
+                query: query,
+                replacement: replacement,
+                options: options
+            )
+            if outcome.replacements > 0 && outcome.text != cue.editedText {
+                originalTexts.append((cue.uid, cue.editedText))
+                cue.editedText = outcome.text
+                totalReplacements += outcome.replacements
+            }
+        }
+
+        guard !originalTexts.isEmpty else { return (0, 0) }
+        try? container.mainContext.save()
+
+        let snapshots = originalTexts
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.restoreBatchCueTexts(snapshots, actionName: "Replace All", undoManager: undoManager)
+        }
+        undoManager?.setActionName("Replace All (\(totalReplacements))")
+        return (originalTexts.count, totalReplacements)
+    }
+
+    private func restoreBatchCueTexts(
+        _ snapshots: [(UUID, String)],
+        actionName: String,
+        undoManager: UndoManager?
+    ) {
+        let cues = fetchCues()
+        var redoSnapshots: [(UUID, String)] = []
+        for (uid, priorText) in snapshots {
+            if let cue = cues.first(where: { $0.uid == uid }) {
+                redoSnapshots.append((uid, cue.editedText))
+                cue.editedText = priorText
+            }
+        }
+        try? container.mainContext.save()
+        let capturedRedo = redoSnapshots
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.restoreBatchCueTexts(capturedRedo, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
+    }
+
+    /// Computes cues in `jobUID` whose text has a case-variant, I/l/1-confusable, or explicit
+    /// `sourceVariant` mismatch that normalizes to canonical `term`.
+    func glossaryMatchingCueUpdates(
+        term: String,
+        sourceVariant: String? = nil,
+        in jobUID: UUID
+    ) -> [(uid: UUID, originalText: String, updatedText: String)] {
+        let cleaned = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return [] }
+        let singleEntry = [ShowGlossaryEntry(term: cleaned, readingOrAlias: "", category: "Name")]
+        let jobCues = fetchCues().filter { $0.jobUID == jobUID && !$0.isNoise }
+        var updates: [(UUID, String, String)] = []
+
+        for cue in jobCues {
+            var candidate = cue.editedText
+
+            // 1. Explicit source variant replacement (when user edited an alias/misspelling)
+            if let variant = sourceVariant?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !variant.isEmpty,
+               variant != cleaned
+            {
+                let res = FindReplaceEngine.replaceAll(
+                    in: candidate,
+                    query: variant,
+                    replacement: cleaned,
+                    options: FindReplaceOptions(caseSensitive: false, wholeWord: true)
+                )
+                candidate = res.text
+            }
+
+            // 2. Confusable / I-l-1 glossary normalization via SubtitleCleanupEngine
+            let cleanedLines = candidate.components(separatedBy: "\n").map { line in
+                SubtitleCleanupEngine.cleanText(
+                    line,
+                    rules: TimingCleanupRules(
+                        minDisplayDurationMs: 600,
+                        mergeGapThresholdMs: 0,
+                        fixDroppedSpaces: false,
+                        fixILLSwaps: true,
+                        resolveOverlaps: false
+                    ),
+                    glossary: singleEntry
+                )
+            }
+            candidate = cleanedLines.joined(separator: "\n")
+
+            // 3. Case-insensitive whole-word match normalized to canonical casing
+            let caseFix = FindReplaceEngine.replaceAll(
+                in: candidate,
+                query: cleaned,
+                replacement: cleaned,
+                options: FindReplaceOptions(caseSensitive: false, wholeWord: true)
+            )
+            candidate = caseFix.text
+
+            if candidate != cue.editedText {
+                updates.append((cue.uid, cue.editedText, candidate))
+            }
+        }
+        return updates
+    }
+
+    /// Applies canonical glossary `term` across every matching cue in `jobUID` in a single atomic `⌘Z` undo group.
+    @discardableResult
+    func applyGlossaryTermToMatchingCues(
+        term: String,
+        sourceVariant: String? = nil,
+        in jobUID: UUID,
+        undoManager: UndoManager? = nil
+    ) -> Int {
+        let updates = glossaryMatchingCueUpdates(term: term, sourceVariant: sourceVariant, in: jobUID)
+        guard !updates.isEmpty else {
+            dismissPendingGlossaryApply()
+            return 0
+        }
+
+        let cues = fetchCues()
+        var originals: [(UUID, String)] = []
+        for item in updates {
+            if let cue = cues.first(where: { $0.uid == item.uid }) {
+                originals.append((cue.uid, cue.editedText))
+                cue.editedText = item.updatedText
+                cue.flagReasonsRaw = cue.flagReasons
+                    .filter { $0 != CueFlagReason.unknownTerm.rawValue }
+                    .joined(separator: "|")
+            }
+        }
+        updateFlaggedCount(for: jobUID)
+        try? container.mainContext.save()
+        dismissPendingGlossaryApply()
+
+        let snapshots = originals
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.restoreBatchCueTexts(snapshots, actionName: "Apply Glossary Term “\(term)”", undoManager: undoManager)
+        }
+        undoManager?.setActionName("Apply Glossary Term “\(term)”")
+        return originals.count
+    }
+
+    @discardableResult
+    func applyPendingGlossaryTermToEpisode(undoManager: UndoManager? = nil) -> Int {
+        guard let term = pendingGlossaryApplyTerm,
+              let jobUID = pendingGlossaryApplyJobUID
+        else { return 0 }
+        return applyGlossaryTermToMatchingCues(
+            term: term,
+            sourceVariant: pendingGlossaryApplySourceTerm,
+            in: jobUID,
+            undoManager: undoManager
+        )
+    }
+
+    func dismissPendingGlossaryApply() {
+        pendingGlossaryApplyTerm = nil
+        pendingGlossaryApplySourceTerm = nil
+        pendingGlossaryApplyJobUID = nil
+        pendingGlossaryApplyCount = 0
     }
 
     func unknownTermsForCue(_ cue: SubtitleCue) -> [String] {

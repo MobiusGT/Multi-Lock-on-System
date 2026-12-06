@@ -59,6 +59,7 @@ extension AppModel {
         let snapshotMasks = preset.exclusionMasks
         let snapshotSamples = preset.styleSamples
         let snapshotTiming = preset.timingRules
+        let snapshotASSStyle = preset.assStyleOptions
         let snapshotGlossaryEntries = preset.glossaryEntries
 
         container.mainContext.delete(preset)
@@ -76,6 +77,7 @@ extension AppModel {
                 exclusionMasks: snapshotMasks,
                 styleSamples: snapshotSamples,
                 timingRules: snapshotTiming,
+                assStyleOptions: snapshotASSStyle,
                 glossaryEntries: snapshotGlossaryEntries
             )
             model.container.mainContext.insert(restored)
@@ -124,6 +126,7 @@ extension AppModel {
             },
             styleSamples: copiedSamples,
             timingRules: source.timingRules,
+            assStyleOptions: source.assStyleOptions,
             glossaryEntries: source.glossaryEntries.map {
                 ShowGlossaryEntry(id: UUID(), term: $0.term, readingOrAlias: $0.readingOrAlias, category: $0.category)
             }
@@ -173,6 +176,23 @@ extension AppModel {
             model.updatePresetTimingRules(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Update Timing & Cleanup Defaults")
+    }
+
+    func updatePresetASSStyle(
+        _ newStyle: ASSStyleOptions,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.assStyleOptions
+        guard previous != newStyle else { return }
+        preset.assStyleOptions = newStyle
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.updatePresetASSStyle(previous, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Update ASS Styling & Timing")
     }
 
     // MARK: - Show Glossary

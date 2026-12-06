@@ -808,6 +808,61 @@ public struct StageCacheManager: Sendable {
         try? FileManager.default.removeItem(at: jobDirectory(for: jobUID))
     }
 
+    // MARK: - M7 Part B.6 Relaunch-Safe Batch Queue Recovery
+
+    /// Persisted ordered batch queue snapshot written to `jobs/batch_queue_state.json`.
+    public struct PersistedBatchQueueState: Equatable, Codable, Sendable {
+        public var orderedJobUIDs: [UUID]
+        public var currentIndex: Int
+        public var totalCount: Int
+        public var completedCount: Int
+        public var failedCount: Int
+        public var wasRunningOrPaused: Bool
+        public var pauseReason: String
+        public var savedAt: Date
+
+        public init(
+            orderedJobUIDs: [UUID],
+            currentIndex: Int,
+            totalCount: Int,
+            completedCount: Int,
+            failedCount: Int,
+            wasRunningOrPaused: Bool,
+            pauseReason: String = "",
+            savedAt: Date = .now
+        ) {
+            self.orderedJobUIDs = orderedJobUIDs
+            self.currentIndex = currentIndex
+            self.totalCount = totalCount
+            self.completedCount = completedCount
+            self.failedCount = failedCount
+            self.wasRunningOrPaused = wasRunningOrPaused
+            self.pauseReason = pauseReason
+            self.savedAt = savedAt
+        }
+    }
+
+    public var batchQueueStateURL: URL {
+        jobsDirectory.appending(path: "batch_queue_state.json", directoryHint: .notDirectory)
+    }
+
+    public func saveBatchQueueState(_ state: PersistedBatchQueueState) throws {
+        try FileManager.default.createDirectory(at: jobsDirectory, withIntermediateDirectories: true)
+        let data = try makeEncoder().encode(state)
+        try data.write(to: batchQueueStateURL, options: .atomic)
+    }
+
+    public func loadBatchQueueState() -> PersistedBatchQueueState? {
+        guard let data = try? Data(contentsOf: batchQueueStateURL),
+              let state = try? makeDecoder().decode(PersistedBatchQueueState.self, from: data)
+        else { return nil }
+        return state
+    }
+
+    public func clearBatchQueueState() {
+        try? FileManager.default.removeItem(at: batchQueueStateURL)
+    }
+
     // MARK: - M7 Part B.2 Job Cache Storage Manager
 
     /// Total bytes occupied on disk inside `jobs/<jobID>/`.

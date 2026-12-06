@@ -760,3 +760,59 @@ public enum SubtitleCleanupEngine: Sendable {
         return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
     }
 }
+
+// MARK: - M7 Part B.5 Find & Replace Engine
+
+public struct FindReplaceOptions: Equatable, Sendable {
+    public var caseSensitive: Bool
+    public var wholeWord: Bool
+
+    public init(caseSensitive: Bool = false, wholeWord: Bool = false) {
+        self.caseSensitive = caseSensitive
+        self.wholeWord = wholeWord
+    }
+}
+
+public enum FindReplaceEngine: Sendable {
+    private static func makeRegex(query: String, options: FindReplaceOptions) -> NSRegularExpression? {
+        guard !query.isEmpty else { return nil }
+        let escaped = NSRegularExpression.escapedPattern(for: query)
+        let pattern = options.wholeWord ? "\\b\(escaped)\\b" : escaped
+        var regexOpts: NSRegularExpression.Options = []
+        if !options.caseSensitive {
+            regexOpts.insert(.caseInsensitive)
+        }
+        return try? NSRegularExpression(pattern: pattern, options: regexOpts)
+    }
+
+    /// Counts total occurrences of `query` across all provided cue strings.
+    public static func countMatches(
+        in texts: [String],
+        query: String,
+        options: FindReplaceOptions = FindReplaceOptions()
+    ) -> Int {
+        guard let regex = makeRegex(query: query, options: options) else { return 0 }
+        return texts.reduce(0) { sum, text in
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            return sum + regex.numberOfMatches(in: text, options: [], range: range)
+        }
+    }
+
+    /// Replaces all occurrences of `query` in `text` with literal `replacement` (safely escaping regex template syntax).
+    public static func replaceAll(
+        in text: String,
+        query: String,
+        replacement: String,
+        options: FindReplaceOptions = FindReplaceOptions()
+    ) -> (text: String, replacements: Int) {
+        guard let regex = makeRegex(query: query, options: options) else {
+            return (text, 0)
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        let count = regex.numberOfMatches(in: text, options: [], range: range)
+        guard count > 0 else { return (text, 0) }
+        let literalTemplate = NSRegularExpression.escapedTemplate(for: replacement)
+        let replaced = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: literalTemplate)
+        return (replaced, count)
+    }
+}

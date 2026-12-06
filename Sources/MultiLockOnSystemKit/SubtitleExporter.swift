@@ -47,6 +47,35 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
     }
 }
 
+/// Customizable ASS v4+ styling & global timing offset options saved on `ShowPreset`
+/// and overrideable in `ExportSheetView`.
+public struct ASSStyleOptions: Equatable, Codable, Sendable {
+    public var assFontName: String
+    public var assFontSize: Int
+    public var assOutlineWidth: Double
+    public var assShadowDepth: Double
+    public var assMarginV: Int
+    public var globalTimingOffsetMs: Int
+
+    public static let `default` = ASSStyleOptions()
+
+    public init(
+        assFontName: String = "Arial",
+        assFontSize: Int = 48,
+        assOutlineWidth: Double = 2.0,
+        assShadowDepth: Double = 1.0,
+        assMarginV: Int = 36,
+        globalTimingOffsetMs: Int = 0
+    ) {
+        self.assFontName = assFontName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Arial" : assFontName
+        self.assFontSize = min(max(12, assFontSize), 144)
+        self.assOutlineWidth = min(max(0.0, assOutlineWidth), 12.0)
+        self.assShadowDepth = min(max(0.0, assShadowDepth), 12.0)
+        self.assMarginV = min(max(0, assMarginV), 300)
+        self.globalTimingOffsetMs = globalTimingOffsetMs
+    }
+}
+
 /// Configuration for writing `.srt`, styled `.ass`, and optional `<stem>_release_notes.md`.
 public struct SubtitleExportOptions: Equatable, Sendable {
     public var exportSRT: Bool
@@ -57,6 +86,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     public var title: String
     public var presetName: String
     public var sourceLanguage: String
+    public var assStyle: ASSStyleOptions
 
     public init(
         exportSRT: Bool = true,
@@ -66,7 +96,8 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         videoHeight: Int = 1080,
         title: String = "Untitled",
         presetName: String = "",
-        sourceLanguage: String = "jpn"
+        sourceLanguage: String = "jpn",
+        assStyle: ASSStyleOptions = .default
     ) {
         self.exportSRT = exportSRT
         self.exportASS = exportASS
@@ -76,6 +107,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         self.title = title
         self.presetName = presetName
         self.sourceLanguage = sourceLanguage
+        self.assStyle = assStyle
     }
 }
 
@@ -144,15 +176,17 @@ public enum SRTExporter: Sendable {
         return String(format: "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
     }
 
-    public static func render(_ cues: [ExportableSubtitleCue]) -> String {
+    public static func render(_ cues: [ExportableSubtitleCue], timingOffsetMs: Int = 0) -> String {
         let valid = filterAndSort(cues)
         var blocks: [String] = []
         blocks.reserveCapacity(valid.count)
 
         for (offset, cue) in valid.enumerated() {
             let number = offset + 1
-            let start = formatTimestamp(cue.startMs)
-            let end = formatTimestamp(max(cue.startMs + 1, cue.endMs))
+            let shiftedStart = max(0, cue.startMs + timingOffsetMs)
+            let shiftedEnd = max(shiftedStart + 1, cue.endMs + timingOffsetMs)
+            let start = formatTimestamp(shiftedStart)
+            let end = formatTimestamp(shiftedEnd)
 
             var body = normalizeLineEndings(cue.text)
             let secondary = normalizeLineEndings(cue.secondaryText)
@@ -215,15 +249,17 @@ public enum ASSExporter: Sendable {
         let playResX = max(320, options.videoWidth)
         let playResY = max(240, options.videoHeight)
         let scale = Double(playResY) / 1080.0
+        let styleCfg = options.assStyle
+        let safeFontName = sanitizeHeaderField(styleCfg.assFontName).replacingOccurrences(of: ",", with: " ")
 
-        let defaultFontSize = max(16, Int((54.0 * scale).rounded()))
-        let topFontSize = max(15, Int((48.0 * scale).rounded()))
-        let typesetFontSize = max(15, Int((46.0 * scale).rounded()))
-        let outline = String(format: "%.1f", max(1.0, 2.4 * scale))
-        let shadow = String(format: "%.1f", max(0.5, 1.2 * scale))
+        let defaultFontSize = max(14, Int((Double(styleCfg.assFontSize) * scale).rounded()))
+        let topFontSize = max(13, Int((Double(styleCfg.assFontSize) * 0.90 * scale).rounded()))
+        let typesetFontSize = max(13, Int((Double(styleCfg.assFontSize) * 0.86 * scale).rounded()))
+        let outline = String(format: "%.1f", max(0.0, styleCfg.assOutlineWidth * scale))
+        let shadow = String(format: "%.1f", max(0.0, styleCfg.assShadowDepth * scale))
         let marginLR = max(16, Int((64.0 * scale).rounded()))
-        let marginV = max(14, Int((46.0 * scale).rounded()))
-        let secondaryMarginV = max(marginV + defaultFontSize + 10, Int((116.0 * scale).rounded()))
+        let marginV = max(0, Int((Double(styleCfg.assMarginV) * scale).rounded()))
+        let secondaryMarginV = max(marginV + defaultFontSize + 10, Int((Double(styleCfg.assMarginV + styleCfg.assFontSize + 16) * scale).rounded()))
 
         let safeTitle = sanitizeHeaderField(options.title.isEmpty ? "Untitled" : options.title)
 
@@ -240,19 +276,22 @@ public enum ASSExporter: Sendable {
             "",
             "[V4+ Styles]",
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-            "Style: Default,Helvetica Neue,\(defaultFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(marginV),1",
-            "Style: Top,Helvetica Neue,\(topFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),8,\(marginLR),\(marginLR),\(marginV),1",
-            "Style: Typeset,Helvetica Neue,\(typesetFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,\(outline),0,5,\(marginLR),\(marginLR),\(marginV),1",
-            "Style: Secondary,Helvetica Neue,\(defaultFontSize),&H00E8F4FF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(secondaryMarginV),1",
+            "Style: Default,\(safeFontName),\(defaultFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(marginV),1",
+            "Style: Top,\(safeFontName),\(topFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),8,\(marginLR),\(marginLR),\(marginV),1",
+            "Style: Typeset,\(safeFontName),\(typesetFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,\(outline),0,5,\(marginLR),\(marginLR),\(marginV),1",
+            "Style: Secondary,\(safeFontName),\(defaultFontSize),&H00E8F4FF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(secondaryMarginV),1",
             "",
             "[Events]",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
         ]
 
+        let timingOffset = styleCfg.globalTimingOffsetMs
         let valid = filterAndSort(cues)
         for cue in valid {
-            let start = formatTimestamp(cue.startMs)
-            let end = formatTimestamp(max(cue.startMs + 10, cue.endMs))
+            let shiftedStart = max(0, cue.startMs + timingOffset)
+            let shiftedEnd = max(shiftedStart + 10, cue.endMs + timingOffset)
+            let start = formatTimestamp(shiftedStart)
+            let end = formatTimestamp(shiftedEnd)
 
             if cue.isTypeset {
                 let categoryName = sanitizeEventName(
@@ -412,7 +451,7 @@ public enum SubtitleExporter: Sendable {
 
         if options.exportSRT {
             let target = directory.appending(path: "\(finalStem).srt", directoryHint: .notDirectory)
-            let content = SRTExporter.render(exportable)
+            let content = SRTExporter.render(exportable, timingOffsetMs: options.assStyle.globalTimingOffsetMs)
             try writeUTF8(content, to: target, directoryPath: directory.path)
             srtURL = target
         }

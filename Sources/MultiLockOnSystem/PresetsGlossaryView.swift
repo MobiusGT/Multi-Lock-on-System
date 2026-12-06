@@ -213,6 +213,8 @@ private struct PresetDetailEditor: View {
 
     @State private var nameDraft: String = ""
     @State private var showTimingRules: Bool = true
+    @State private var showASSStyling: Bool = false
+    @State private var assFontDraft: String = "Arial"
     @State private var newTerm: String = ""
     @State private var newReading: String = ""
     @State private var newCategory: String = "Name"
@@ -229,15 +231,23 @@ private struct PresetDetailEditor: View {
                 .gridProbe("samples", area: "page", edge: "editor")
             timingRulesCard
                 .gridProbe("timing", area: "page", edge: "editor")
+            assStylingCard
+                .gridProbe("ass-styling", area: "page", edge: "editor")
             glossaryCard
                 .gridProbe("glossary", area: "page", edge: "editor")
         }
         .onAppear {
             nameDraft = preset.name
+            assFontDraft = preset.assStyleOptions.assFontName
         }
         .onChange(of: preset.name) { _, updated in
             if nameDraft != updated {
                 nameDraft = updated
+            }
+        }
+        .onChange(of: preset.assFontName) { _, updated in
+            if assFontDraft != updated {
+                assFontDraft = updated
             }
         }
     }
@@ -465,6 +475,184 @@ private struct PresetDetailEditor: View {
                         .help("Trim overlapping end timestamps automatically before export")
                     }
                     .font(.callout)
+                }
+            }
+        }
+    }
+
+    private var assStylingCard: some View {
+        let style = preset.assStyleOptions
+        let offsetSummary = style.globalTimingOffsetMs == 0
+            ? "0 ms offset"
+            : "\(style.globalTimingOffsetMs > 0 ? "+" : "")\(style.globalTimingOffsetMs) ms offset"
+
+        return SectionCard {
+            FullRowDisclosure(
+                "ASS Styling & Timing",
+                collapsedTitle: "ASS Styling & Timing (\(style.assFontName) \(style.assFontSize) pt • \(offsetSummary))",
+                help: "Expand or collapse default ASS v4+ typography, margins, and global ±ms timing offset for this Show Preset",
+                isExpanded: $showASSStyling
+            ) {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    HStack(spacing: Space.xs) {
+                        Text("Applied to exported .ass styles and global SRT/ASS timing shifts (clamped at 0 ms).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        InfoPopoverButton(
+                            title: "ASS Styling & Global Timing Offset",
+                            message: "Customize the default ASS v4+ Fontname, Fontsize, Outline, Shadow, and MarginV saved with this Show Preset, plus a global ±ms timing shift applied to both .srt and .ass exports (timestamps never go below 0 ms). You can also override any of these values per export in the Export sheet (⌘E)."
+                        )
+                    }
+
+                    Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+                        GridRow {
+                            Text("Font Name")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: Space.sm) {
+                                TextField("Arial", text: $assFontDraft)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(maxWidth: 224)
+                                    .onSubmit {
+                                        var updated = preset.assStyleOptions
+                                        updated.assFontName = assFontDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Arial" : assFontDraft
+                                        model.updatePresetASSStyle(updated, for: preset.uid, undoManager: undoManager)
+                                    }
+                                    .accessibilityLabel("ASS Font Name")
+                                    .help("Font family written to ASS v4+ Style definitions (press Return to save)")
+
+                                Button("Apply") {
+                                    var updated = preset.assStyleOptions
+                                    updated.assFontName = assFontDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Arial" : assFontDraft
+                                    model.updatePresetASSStyle(updated, for: preset.uid, undoManager: undoManager)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(assFontDraft.trimmingCharacters(in: .whitespacesAndNewlines) == style.assFontName)
+                                .help("Save ASS font name to this Show Preset")
+                            }
+                        }
+
+                        GridRow {
+                            Text("Font Size")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Stepper(
+                                value: Binding(
+                                    get: { preset.assStyleOptions.assFontSize },
+                                    set: { val in
+                                        var updated = preset.assStyleOptions
+                                        updated.assFontSize = val
+                                        model.updatePresetASSStyle(updated, for: preset.uid, undoManager: undoManager)
+                                    }
+                                ),
+                                in: 12...144,
+                                step: 2
+                            ) {
+                                Text("\(style.assFontSize) pt")
+                                    .font(.callout.monospacedDigit())
+                            }
+                            .help("Default ASS v4+ font size at 1080p script resolution")
+                        }
+
+                        GridRow {
+                            Text("Outline / Shadow")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: Space.lg) {
+                                Stepper(
+                                    value: Binding(
+                                        get: { preset.assStyleOptions.assOutlineWidth },
+                                        set: { val in
+                                            var updated = preset.assStyleOptions
+                                            updated.assOutlineWidth = (val * 10).rounded() / 10
+                                            model.updatePresetASSStyle(updated, for: preset.uid, undoManager: undoManager)
+                                        }
+                                    ),
+                                    in: 0.0...12.0,
+                                    step: 0.5
+                                ) {
+                                    Text("Outline \(String(format: "%.1f", style.assOutlineWidth))")
+                                        .font(.callout.monospacedDigit())
+                                }
+                                .help("ASS border outline thickness")
+
+                                Stepper(
+                                    value: Binding(
+                                        get: { preset.assStyleOptions.assShadowDepth },
+                                        set: { val in
+                                            var updated = preset.assStyleOptions
+                                            updated.assShadowDepth = (val * 10).rounded() / 10
+                                            model.updatePresetASSStyle(updated, for: preset.uid, undoManager: undoManager)
+                                        }
+                                    ),
+                                    in: 0.0...12.0,
+                                    step: 0.5
+                                ) {
+                                    Text("Shadow \(String(format: "%.1f", style.assShadowDepth))")
+                                        .font(.callout.monospacedDigit())
+                                }
+                                .help("ASS drop shadow depth")
+                            }
+                        }
+
+                        GridRow {
+                            Text("Vertical Margin")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Stepper(
+                                value: Binding(
+                                    get: { preset.assStyleOptions.assMarginV },
+                                    set: { val in
+                                        var updated = preset.assStyleOptions
+                                        updated.assMarginV = val
+                                        model.updatePresetASSStyle(updated, for: preset.uid, undoManager: undoManager)
+                                    }
+                                ),
+                                in: 0...300,
+                                step: 4
+                            ) {
+                                Text("\(style.assMarginV) px")
+                                    .font(.callout.monospacedDigit())
+                            }
+                            .help("Vertical safe margin (MarginV) from bottom/top frame edges")
+                        }
+
+                        GridRow {
+                            Text("Global Timing Offset")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: Space.sm) {
+                                Stepper(
+                                    value: Binding(
+                                        get: { preset.assStyleOptions.globalTimingOffsetMs },
+                                        set: { val in
+                                            var updated = preset.assStyleOptions
+                                            updated.globalTimingOffsetMs = val
+                                            model.updatePresetASSStyle(updated, for: preset.uid, undoManager: undoManager)
+                                        }
+                                    ),
+                                    in: -10000...10000,
+                                    step: 50
+                                ) {
+                                    Text("\(style.globalTimingOffsetMs > 0 ? "+" : "")\(style.globalTimingOffsetMs) ms")
+                                        .font(.callout.monospacedDigit())
+                                }
+                                .help("Shift all exported SRT and ASS cue timestamps by ±ms (clamped ≥ 0 ms)")
+
+                                if style.globalTimingOffsetMs != 0 {
+                                    Button("Reset") {
+                                        var updated = preset.assStyleOptions
+                                        updated.globalTimingOffsetMs = 0
+                                        model.updatePresetASSStyle(updated, for: preset.uid, undoManager: undoManager)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .help("Reset global timing offset back to 0 ms")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
