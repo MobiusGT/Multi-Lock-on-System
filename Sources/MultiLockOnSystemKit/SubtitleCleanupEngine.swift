@@ -30,8 +30,8 @@ public enum CueFlagReason: String, CaseIterable, Identifiable, Codable, Sendable
 }
 
 /// One inline diff token rendered inside `OCRDiffStrip`.
-public struct OCRDiffSpan: Identifiable, Equatable, Sendable {
-    public enum Kind: String, Equatable, Sendable {
+public struct OCRDiffSpan: Identifiable, Equatable, Codable, Sendable {
+    public enum Kind: String, Equatable, Codable, Sendable {
         case equal
         case removed
         case added

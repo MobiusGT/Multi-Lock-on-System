@@ -1,0 +1,1353 @@
+import Foundation
+
+// MARK: - Sub Compare Data Models
+
+/// A single parsed subtitle cue belonging to one track inside `Sub Compare`.
+public struct SubCompareCue: Identifiable, Equatable, Codable, Sendable {
+    public var id: UUID
+    public var index: Int
+    public var startMs: Int
+    public var endMs: Int
+    public var text: String
+    public var rawText: String
+    public var isItalic: Bool
+    public var isTopZone: Bool
+    public var styleName: String
+
+    public init(
+        id: UUID = UUID(),
+        index: Int,
+        startMs: Int,
+        endMs: Int,
+        text: String,
+        rawText: String? = nil,
+        isItalic: Bool = false,
+        isTopZone: Bool = false,
+        styleName: String = "Default"
+    ) {
+        self.id = id
+        self.index = index
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.text = text
+        self.rawText = rawText ?? text
+        self.isItalic = isItalic
+        self.isTopZone = isTopZone
+        self.styleName = styleName
+    }
+}
+
+/// One loaded comparison track (Slots 0..3 -> Track 1..4) in `Sub Compare`.
+public struct SubCompareTrack: Identifiable, Equatable, Codable, Sendable {
+    public var id: UUID
+    public var slotIndex: Int
+    public var label: String
+    public var sourcePath: String?
+    public var sourceJobUID: UUID?
+    public var cues: [SubCompareCue]
+    public var estimatedOffsetMs: Int
+    public var manualOffsetMs: Int
+    public var fpsScaleFactor: Double
+
+    public var effectiveOffsetMs: Int {
+        estimatedOffsetMs + manualOffsetMs
+    }
+
+    public init(
+        id: UUID = UUID(),
+        slotIndex: Int,
+        label: String,
+        sourcePath: String? = nil,
+        sourceJobUID: UUID? = nil,
+        cues: [SubCompareCue],
+        estimatedOffsetMs: Int = 0,
+        manualOffsetMs: Int = 0,
+        fpsScaleFactor: Double = 1.0
+    ) {
+        self.id = id
+        self.slotIndex = min(max(0, slotIndex), 3)
+        self.label = label
+        self.sourcePath = sourcePath
+        self.sourceJobUID = sourceJobUID
+        self.cues = cues
+        self.estimatedOffsetMs = estimatedOffsetMs
+        self.manualOffsetMs = manualOffsetMs
+        self.fpsScaleFactor = fpsScaleFactor > 0 ? fpsScaleFactor : 1.0
+    }
+
+    public func adjustedTimestamp(_ ms: Int) -> Int {
+        let scaled = Int((Double(ms) * fpsScaleFactor).rounded()) + effectiveOffsetMs
+        return max(0, scaled)
+    }
+
+    public func adjustedRange(for cue: SubCompareCue) -> (startMs: Int, endMs: Int) {
+        let s = adjustedTimestamp(cue.startMs)
+        let e = max(s + 10, adjustedTimestamp(cue.endMs))
+        return (s, e)
+    }
+}
+
+/// Instant alignment strategy for multi-track comparison.
+public enum SubCompareAlignmentMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case autoHybrid = "auto_hybrid"
+    case strictTime = "strict_time"
+    case dialogueOnly = "dialogue_only"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .autoHybrid: "Auto (Time + Dialogue)"
+        case .strictTime: "Strict Time"
+        case .dialogueOnly: "Dialogue Only"
+        }
+    }
+}
+
+/// Row-level discrepancy classification across loaded tracks.
+public enum SubCompareRowStatus: String, CaseIterable, Identifiable, Codable, Sendable {
+    case identical = "identical"
+    case minorDiff = "minor_diff"
+    case majorDiff = "major_diff"
+    case missingInTrack = "missing_in_track"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .identical: "Identical"
+        case .minorDiff: "Minor Diff"
+        case .majorDiff: "Major Diff"
+        case .missingInTrack: "Missing in Track"
+        }
+    }
+}
+
+/// Explicit provenance for a row's Master Track start/end timing.
+public enum SubCompareRowTimingSource: Equatable, Hashable, Codable, Sendable {
+    case track(Int)
+    case autoTimed
+    case manual
+
+    public var shortLabel: String {
+        switch self {
+        case .track(let slot): "T\(slot + 1)"
+        case .autoTimed: "Auto"
+        case .manual: "Custom"
+        }
+    }
+}
+
+/// One track's contribution on a single aligned comparison row (may represent 1 or 2 merged split cues).
+public struct SubCompareTrackCell: Equatable, Codable, Sendable {
+    public var trackID: UUID
+    public var slotIndex: Int
+    public var cueIndices: [Int]
+    public var startMs: Int
+    public var endMs: Int
+    public var text: String
+    public var isItalic: Bool
+    public var isTopZone: Bool
+    public var diffSpans: [OCRDiffSpan]
+
+    public init(
+        trackID: UUID,
+        slotIndex: Int,
+        cueIndices: [Int],
+        startMs: Int,
+        endMs: Int,
+        text: String,
+        isItalic: Bool = false,
+        isTopZone: Bool = false,
+        diffSpans: [OCRDiffSpan] = []
+    ) {
+        self.trackID = trackID
+        self.slotIndex = slotIndex
+        self.cueIndices = cueIndices
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.text = text
+        self.isItalic = isItalic
+        self.isTopZone = isTopZone
+        self.diffSpans = diffSpans
+    }
+}
+
+/// One aligned row across up to 4 subtitle tracks, carrying Master Track edits, timing override,
+/// and aligned Original-Language reference layers.
+public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
+    public var id: UUID
+    public var rowIndex: Int
+    public var cells: [Int: SubCompareTrackCell]
+    public var status: SubCompareRowStatus
+    public var selectedTrackSlot: Int?
+    public var masterText: String
+    public var masterStartMs: Int
+    public var masterEndMs: Int
+    public var masterIsItalic: Bool
+    public var masterIsTopZone: Bool
+    public var timingSource: SubCompareRowTimingSource
+    public var isReviewed: Bool
+    public var originalCC: String
+    public var romaji: String
+    public var aiTranslation: String
+    public var aiPolishNote: String
+
+    public init(
+        id: UUID = UUID(),
+        rowIndex: Int,
+        cells: [Int: SubCompareTrackCell],
+        status: SubCompareRowStatus,
+        selectedTrackSlot: Int? = nil,
+        masterText: String = "",
+        masterStartMs: Int = 0,
+        masterEndMs: Int = 0,
+        masterIsItalic: Bool = false,
+        masterIsTopZone: Bool = false,
+        timingSource: SubCompareRowTimingSource = .track(0),
+        isReviewed: Bool = false,
+        originalCC: String = "",
+        romaji: String = "",
+        aiTranslation: String = "",
+        aiPolishNote: String = ""
+    ) {
+        self.id = id
+        self.rowIndex = rowIndex
+        self.cells = cells
+        self.status = status
+        self.selectedTrackSlot = selectedTrackSlot
+        self.masterText = masterText
+        self.masterStartMs = max(0, masterStartMs)
+        self.masterEndMs = max(self.masterStartMs, masterEndMs)
+        self.masterIsItalic = masterIsItalic
+        self.masterIsTopZone = masterIsTopZone
+        self.timingSource = timingSource
+        self.isReviewed = isReviewed
+        self.originalCC = originalCC
+        self.romaji = romaji
+        self.aiTranslation = aiTranslation
+        self.aiPolishNote = aiPolishNote
+    }
+}
+
+/// Output of `SubCompareOffsetEstimator`.
+public struct TrackOffsetEstimate: Equatable, Sendable {
+    public var offsetMs: Int
+    public var fpsScaleFactor: Double
+    public var matchedPairs: Int
+    public var confidence: Double
+
+    public init(offsetMs: Int, fpsScaleFactor: Double = 1.0, matchedPairs: Int = 0, confidence: Double = 0) {
+        self.offsetMs = offsetMs
+        self.fpsScaleFactor = fpsScaleFactor
+        self.matchedPairs = matchedPairs
+        self.confidence = confidence
+    }
+}
+
+// MARK: - Universal Subtitle Parser (.srt, .ass/.ssa, .vtt, ExtractionJob)
+
+public enum SubtitleFileParser: Sendable {
+    public static let supportedExtensions: Set<String> = ["srt", "ass", "ssa", "vtt"]
+
+    public static func parse(url: URL) throws -> [SubCompareCue] {
+        let data = try Data(contentsOf: url)
+        let text: String
+        if let utf8 = String(data: data, encoding: .utf8) {
+            text = utf8
+        } else if let utf16 = String(data: data, encoding: .utf16) {
+            text = utf16
+        } else if let latin1 = String(data: data, encoding: .isoLatin1) {
+            text = latin1
+        } else {
+            text = String(decoding: data, as: UTF8.self)
+        }
+        return parse(content: text, formatHint: url.pathExtension.lowercased())
+    }
+
+    public static func parse(content: String, formatHint: String? = nil) -> [SubCompareCue] {
+        let cleaned = stripBOM(content)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let hint = (formatHint ?? "").lowercased()
+        if hint == "ass" || hint == "ssa" || trimmed.contains("[Events]") || trimmed.contains("[Script Info]") {
+            return parseASS(cleaned)
+        }
+        if hint == "vtt" || trimmed.hasPrefix("WEBVTT") {
+            return parseVTT(cleaned)
+        }
+        return parseSRT(cleaned)
+    }
+
+    /// Converts cues from the app's active extraction job directly into `SubCompareCue` entries.
+    public static func fromExportableCues(_ cues: [ExportableSubtitleCue]) -> [SubCompareCue] {
+        cues
+            .filter { !$0.isNoise && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted { lhs, rhs in
+                if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
+                return lhs.index < rhs.index
+            }
+            .enumerated()
+            .map { offset, cue in
+                SubCompareCue(
+                    index: offset + 1,
+                    startMs: cue.startMs,
+                    endMs: cue.endMs,
+                    text: cue.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                    rawText: cue.text,
+                    isItalic: cue.isItalic,
+                    isTopZone: cue.zone == .top,
+                    styleName: cue.isTypeset ? "Typeset" : (cue.zone == .top ? "Top" : "Default")
+                )
+            }
+    }
+
+    // MARK: - SRT
+
+    private static func parseSRT(_ content: String) -> [SubCompareCue] {
+        let lines = content.components(separatedBy: "\n")
+        var cues: [SubCompareCue] = []
+        var i = 0
+
+        while i < lines.count {
+            let line = lines[i].trimmingCharacters(in: .whitespaces)
+            if line.isEmpty {
+                i += 1
+                continue
+            }
+
+            // Optional numeric index line before timestamp
+            var timeLineIndex = i
+            if !line.contains("-->"), i + 1 < lines.count, lines[i + 1].contains("-->") {
+                timeLineIndex = i + 1
+            }
+
+            guard timeLineIndex < lines.count,
+                  let (startMs, endMs) = parseTimestampRangeLine(lines[timeLineIndex])
+            else {
+                i += 1
+                continue
+            }
+
+            var bodyLines: [String] = []
+            var j = timeLineIndex + 1
+            while j < lines.count {
+                let raw = lines[j]
+                if raw.trimmingCharacters(in: .whitespaces).isEmpty {
+                    break
+                }
+                bodyLines.append(raw)
+                j += 1
+            }
+
+            let rawText = bodyLines.joined(separator: "\n")
+            let (cleanText, isItalic, isTop) = cleanSRTOrVTTText(rawText)
+            if !cleanText.isEmpty {
+                cues.append(
+                    SubCompareCue(
+                        index: cues.count + 1,
+                        startMs: startMs,
+                        endMs: endMs,
+                        text: cleanText,
+                        rawText: rawText,
+                        isItalic: isItalic,
+                        isTopZone: isTop
+                    )
+                )
+            }
+            i = j + 1
+        }
+        return cues
+    }
+
+    // MARK: - WebVTT
+
+    private static func parseVTT(_ content: String) -> [SubCompareCue] {
+        let lines = content.components(separatedBy: "\n")
+        var cues: [SubCompareCue] = []
+        var i = 0
+
+        while i < lines.count {
+            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("WEBVTT") {
+                i += 1
+                continue
+            }
+            if trimmed.hasPrefix("NOTE") || trimmed.hasPrefix("STYLE") || trimmed.hasPrefix("REGION") {
+                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
+                    i += 1
+                }
+                continue
+            }
+
+            var timeLineIndex = i
+            if !trimmed.contains("-->"), i + 1 < lines.count, lines[i + 1].contains("-->") {
+                timeLineIndex = i + 1
+            }
+
+            guard timeLineIndex < lines.count,
+                  let (startMs, endMs) = parseTimestampRangeLine(lines[timeLineIndex])
+            else {
+                i += 1
+                continue
+            }
+
+            let settingsPart = lines[timeLineIndex]
+            let isTopSetting = settingsPart.contains("line:0") || settingsPart.contains("line:1") || settingsPart.contains("line:5%") || settingsPart.contains("line:10%")
+
+            var bodyLines: [String] = []
+            var j = timeLineIndex + 1
+            while j < lines.count {
+                if lines[j].trimmingCharacters(in: .whitespaces).isEmpty { break }
+                bodyLines.append(lines[j])
+                j += 1
+            }
+
+            let rawText = bodyLines.joined(separator: "\n")
+            let (cleanText, isItalic, isTopTag) = cleanSRTOrVTTText(rawText)
+            if !cleanText.isEmpty {
+                cues.append(
+                    SubCompareCue(
+                        index: cues.count + 1,
+                        startMs: startMs,
+                        endMs: endMs,
+                        text: cleanText,
+                        rawText: rawText,
+                        isItalic: isItalic,
+                        isTopZone: isTopSetting || isTopTag
+                    )
+                )
+            }
+            i = j + 1
+        }
+        return cues
+    }
+
+    // MARK: - ASS / SSA
+
+    private static func parseASS(_ content: String) -> [SubCompareCue] {
+        let lines = content.components(separatedBy: "\n")
+        var section = ""
+        var styleFormat: [String] = []
+        var eventFormat: [String] = []
+        var topStyles: Set<String> = []
+        var italicStyles: Set<String> = []
+        var cues: [SubCompareCue] = []
+
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix(";") { continue }
+            if line.hasPrefix("[") && line.hasSuffix("]") {
+                section = line.lowercased()
+                continue
+            }
+
+            if section == "[v4+ styles]" || section == "[v4 styles]" {
+                if line.lowercased().hasPrefix("format:") {
+                    styleFormat = splitCommaFields(String(line.dropFirst(7))).map { $0.lowercased() }
+                } else if line.lowercased().hasPrefix("style:") {
+                    let fields = splitCommaFields(String(line.dropFirst(6)))
+                    let map = fieldMap(keys: styleFormat, values: fields)
+                    let name = map["name"] ?? ""
+                    if !name.isEmpty {
+                        if let align = Int(map["alignment"] ?? ""), align >= 7 {
+                            topStyles.insert(name.lowercased())
+                        }
+                        if (map["italic"] ?? "0") == "-1" || (map["italic"] ?? "0") == "1" {
+                            italicStyles.insert(name.lowercased())
+                        }
+                    }
+                }
+            } else if section == "[events]" {
+                if line.lowercased().hasPrefix("format:") {
+                    eventFormat = splitCommaFields(String(line.dropFirst(7))).map { $0.lowercased() }
+                } else if line.lowercased().hasPrefix("dialogue:") {
+                    let payload = String(line.dropFirst(9)).trimmingCharacters(in: .whitespaces)
+                    let maxFields = max(10, eventFormat.count)
+                    let fields = splitCommaFields(payload, maxSplit: maxFields - 1)
+                    let keys = eventFormat.isEmpty
+                        ? ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
+                        : eventFormat
+                    let map = fieldMap(keys: keys, values: fields)
+                    guard let startStr = map["start"],
+                          let endStr = map["end"],
+                          let startMs = parseTimestampMs(startStr),
+                          let endMs = parseTimestampMs(endStr),
+                          let rawText = map["text"]
+                    else { continue }
+
+                    // Skip pure vector drawing events ({\p1}... or {\p2}...)
+                    if rawText.range(of: #"\{\\[^}]*p[1-9]"#, options: .regularExpression) != nil {
+                        continue
+                    }
+
+                    let styleName = map["style"] ?? "Default"
+                    let (cleanText, tagItalic, tagTop) = cleanASSText(rawText)
+                    guard !cleanText.isEmpty else { continue }
+
+                    let isItalic = tagItalic || italicStyles.contains(styleName.lowercased())
+                    let isTop = tagTop || topStyles.contains(styleName.lowercased()) || styleName.lowercased().contains("top")
+
+                    cues.append(
+                        SubCompareCue(
+                            index: cues.count + 1,
+                            startMs: startMs,
+                            endMs: endMs,
+                            text: cleanText,
+                            rawText: rawText,
+                            isItalic: isItalic,
+                            isTopZone: isTop,
+                            styleName: styleName
+                        )
+                    )
+                }
+            }
+        }
+
+        cues.sort { lhs, rhs in
+            if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
+            return lhs.index < rhs.index
+        }
+        for i in cues.indices {
+            cues[i].index = i + 1
+        }
+        return cues
+    }
+
+    // MARK: - Tag & Timestamp Utilities
+
+    private static func cleanASSText(_ raw: String) -> (text: String, isItalic: Bool, isTop: Bool) {
+        let isItalic = raw.contains("\\i1")
+        let isTop = raw.contains("\\an8") || raw.contains("\\an7") || raw.contains("\\an9")
+        var working = raw
+            .replacingOccurrences(of: "\\N", with: "\n")
+            .replacingOccurrences(of: "\\n", with: "\n")
+            .replacingOccurrences(of: "\\h", with: " ")
+        working = working.replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
+        let lines = working
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return (lines.joined(separator: "\n"), isItalic, isTop)
+    }
+
+    private static func cleanSRTOrVTTText(_ raw: String) -> (text: String, isItalic: Bool, isTop: Bool) {
+        let lower = raw.lowercased()
+        let isItalic = lower.contains("<i>") || lower.contains("\\i1")
+        let isTop = lower.contains("\\an8") || lower.contains("\\an7") || lower.contains("\\an9")
+        var working = raw
+            .replacingOccurrences(of: #"\{\\[^}]*\}"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"</?[a-zA-Z][^>]*>"#, with: "", options: .regularExpression)
+        working = working
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+        let lines = working
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return (lines.joined(separator: "\n"), isItalic, isTop)
+    }
+
+    private static func parseTimestampRangeLine(_ line: String) -> (Int, Int)? {
+        guard let arrowRange = line.range(of: "-->") else { return nil }
+        let left = String(line[..<arrowRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+        let rightRaw = String(line[arrowRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+        let right = rightRaw.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? rightRaw
+        guard let start = parseTimestampMs(left), let end = parseTimestampMs(right) else { return nil }
+        return (start, max(start, end))
+    }
+
+    /// Parses `HH:MM:SS,mmm`, `H:MM:SS.cc` (ASS centiseconds), `HH:MM:SS.mmm`, or `MM:SS.mmm` (VTT).
+    public static func parseTimestampMs(_ raw: String) -> Int? {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = cleaned.split(separator: ":").map(String.init)
+        guard parts.count == 2 || parts.count == 3 else { return nil }
+
+        let hours: Int
+        let minutes: Int
+        let secPart: String
+        if parts.count == 3 {
+            guard let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
+            hours = h
+            minutes = m
+            secPart = parts[2]
+        } else {
+            guard let m = Int(parts[0]) else { return nil }
+            hours = 0
+            minutes = m
+            secPart = parts[1]
+        }
+
+        let secTokens = secPart.split(whereSeparator: { $0 == "," || $0 == "." }).map(String.init)
+        guard let sec = Int(secTokens.first ?? "") else { return nil }
+        let ms: Int
+        if secTokens.count >= 2 {
+            let frac = secTokens[1]
+            if frac.count == 1 {
+                ms = (Int(frac) ?? 0) * 100
+            } else if frac.count == 2 {
+                ms = (Int(frac) ?? 0) * 10 // ASS centiseconds
+            } else {
+                ms = Int(frac.prefix(3)) ?? 0
+            }
+        } else {
+            ms = 0
+        }
+        return max(0, ((hours * 3600) + (minutes * 60) + sec) * 1000 + ms)
+    }
+
+    private static func splitCommaFields(_ text: String, maxSplit: Int? = nil) -> [String] {
+        guard let maxSplit else {
+            return text.split(separator: ",", omittingEmptySubsequences: false)
+                .map { String($0).trimmingCharacters(in: .whitespaces) }
+        }
+        var fields: [String] = []
+        var currentStart = text.startIndex
+        var splits = 0
+        var idx = text.startIndex
+        while idx < text.endIndex && splits < maxSplit {
+            if text[idx] == "," {
+                fields.append(String(text[currentStart..<idx]).trimmingCharacters(in: .whitespaces))
+                currentStart = text.index(after: idx)
+                splits += 1
+            }
+            idx = text.index(after: idx)
+        }
+        fields.append(String(text[currentStart..<text.endIndex]).trimmingCharacters(in: .whitespaces))
+        return fields
+    }
+
+    private static func fieldMap(keys: [String], values: [String]) -> [String: String] {
+        var map: [String: String] = [:]
+        for i in 0..<min(keys.count, values.count) {
+            map[keys[i]] = values[i]
+        }
+        return map
+    }
+
+    private static func stripBOM(_ text: String) -> String {
+        text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+    }
+}
+
+// MARK: - Auto-Offset & FPS Ratio Estimator
+
+public enum SubCompareOffsetEstimator: Sendable {
+    /// Standard PAL/NTSC cinema FPS conversion ratios checked automatically.
+    public static let candidateFPSRatios: [Double] = [
+        1.0,
+        25.0 / (24000.0 / 1001.0), // 1.042709 (23.976 -> 25 PAL speedup)
+        (24000.0 / 1001.0) / 25.0, // 0.959041 (25 PAL -> 23.976 film)
+    ]
+
+    /// Estimates constant start-time offset (`±ms`) and optional PAL/NTSC FPS ratio between `anchor` and `target`.
+    public static func estimate(anchor: [SubCompareCue], target: [SubCompareCue]) -> TrackOffsetEstimate {
+        guard !anchor.isEmpty, !target.isEmpty else {
+            return TrackOffsetEstimate(offsetMs: 0, fpsScaleFactor: 1.0, matchedPairs: 0, confidence: 0)
+        }
+
+        // Sample up to 80 evenly spaced anchor cues for fast estimation on feature-length movies.
+        let sampleStep = max(1, anchor.count / 80)
+        let sampledAnchor: [(cue: SubCompareCue, norm: String, tokens: Set<String>)] = stride(from: 0, to: anchor.count, by: sampleStep).map { i in
+            let c = anchor[i]
+            let n = SubCompareAligner.normalizeDialogue(c.text)
+            return (c, n, SubCompareAligner.wordTokens(n))
+        }
+        let preparedTarget: [(cue: SubCompareCue, norm: String, tokens: Set<String>)] = target.map { c in
+            let n = SubCompareAligner.normalizeDialogue(c.text)
+            return (c, n, SubCompareAligner.wordTokens(n))
+        }
+
+        // Find strong dialogue correspondences across the timeline
+        var textMatchedPairs: [(anchorStart: Int, targetStart: Int, sim: Double)] = []
+        for a in sampledAnchor where a.norm.count >= 6 {
+            var bestIdx = -1
+            var bestSim = 0.0
+            for (j, b) in preparedTarget.enumerated() where b.norm.count >= 6 {
+                let sim = SubCompareAligner.dialogueSimilarity(aNorm: a.norm, aTokens: a.tokens, bNorm: b.norm, bTokens: b.tokens)
+                if sim > bestSim {
+                    bestSim = sim
+                    bestIdx = j
+                }
+            }
+            if bestIdx >= 0 && bestSim >= 0.62 {
+                textMatchedPairs.append((a.cue.startMs, preparedTarget[bestIdx].cue.startMs, bestSim))
+            }
+        }
+
+        // Evaluate each FPS ratio via consensus offset voting (±350 ms bucket)
+        func evaluateRatio(_ ratio: Double) -> TrackOffsetEstimate {
+            var deltas: [Int] = []
+            if textMatchedPairs.count >= 3 {
+                deltas = textMatchedPairs.map { pair in
+                    pair.anchorStart - Int((Double(pair.targetStart) * ratio).rounded())
+                }
+            } else {
+                // Heavily paraphrased translations fallback: vote on nearest cue start deltas within ±15 s
+                for a in sampledAnchor {
+                    for b in preparedTarget {
+                        let d = a.cue.startMs - Int((Double(b.cue.startMs) * ratio).rounded())
+                        if abs(d) <= 15_000 {
+                            deltas.append(d)
+                        }
+                    }
+                }
+            }
+            guard !deltas.isEmpty else {
+                return TrackOffsetEstimate(offsetMs: 0, fpsScaleFactor: ratio, matchedPairs: 0, confidence: 0)
+            }
+
+            let sorted = deltas.sorted()
+            var bestCount = 0
+            var bestWindowStart = 0
+            var bestWindowEnd = 0
+            var left = 0
+            for right in 0..<sorted.count {
+                while sorted[right] - sorted[left] > 700 {
+                    left += 1
+                }
+                let count = right - left + 1
+                if count > bestCount {
+                    bestCount = count
+                    bestWindowStart = left
+                    bestWindowEnd = right
+                }
+            }
+            let inliers = Array(sorted[bestWindowStart...bestWindowEnd])
+            let medianOffset = inliers[inliers.count / 2]
+            let snappedOffset = abs(medianOffset) <= 80 ? 0 : medianOffset
+            let conf = min(1.0, Double(bestCount) / Double(max(1, min(sampledAnchor.count, preparedTarget.count))))
+            return TrackOffsetEstimate(
+                offsetMs: snappedOffset,
+                fpsScaleFactor: ratio,
+                matchedPairs: bestCount,
+                confidence: conf
+            )
+        }
+
+        let unitEstimate = evaluateRatio(1.0)
+        var best = unitEstimate
+
+        // Only adopt a non-1.0 FPS scale when it substantially beats 1.0 in consensus matches
+        for ratio in candidateFPSRatios where abs(ratio - 1.0) > 0.001 {
+            let candidate = evaluateRatio(ratio)
+            if candidate.matchedPairs >= unitEstimate.matchedPairs + 3
+                && Double(candidate.matchedPairs) >= Double(max(1, unitEstimate.matchedPairs)) * 1.25
+            {
+                if candidate.matchedPairs > best.matchedPairs {
+                    best = candidate
+                }
+            }
+        }
+        return best
+    }
+}
+
+// MARK: - 4-Track Hybrid Banded Needleman-Wunsch Aligner
+
+public enum SubCompareAligner: Sendable {
+    /// Aligns up to 4 loaded tracks against `anchorSlotIndex` using the chosen `mode`, supporting
+    /// 1-to-2 and 2-to-1 split-line grouping, inline word-level diffs against the Anchor track,
+    /// and status classification (`Identical`, `Minor Diff`, `Major Diff`, `Missing in Track`).
+    public static func align(
+        tracks: [SubCompareTrack],
+        anchorSlotIndex: Int? = nil,
+        mode: SubCompareAlignmentMode = .autoHybrid,
+        autoEstimateOffsets: Bool = true
+    ) -> (normalizedTracks: [SubCompareTrack], rows: [SubCompareRow]) {
+        let sortedTracks = tracks.sorted { $0.slotIndex < $1.slotIndex }
+        guard !sortedTracks.isEmpty else { return ([], []) }
+
+        let anchorTrack = sortedTracks.first(where: { $0.slotIndex == anchorSlotIndex }) ?? sortedTracks[0]
+        let resolvedAnchorSlot = anchorTrack.slotIndex
+
+        // Step 1: Optionally auto-estimate offsets & FPS scale for secondary tracks against Anchor
+        var normalizedTracks: [SubCompareTrack] = []
+        for var track in sortedTracks {
+            if track.slotIndex == resolvedAnchorSlot {
+                track.estimatedOffsetMs = 0
+                track.fpsScaleFactor = 1.0
+            } else if autoEstimateOffsets {
+                let est = SubCompareOffsetEstimator.estimate(anchor: anchorTrack.cues, target: track.cues)
+                track.estimatedOffsetMs = est.offsetMs
+                track.fpsScaleFactor = est.fpsScaleFactor
+            }
+            normalizedTracks.append(track)
+        }
+
+        guard let updatedAnchor = normalizedTracks.first(where: { $0.slotIndex == resolvedAnchorSlot }) else {
+            return (normalizedTracks, [])
+        }
+
+        // Fast single-track path
+        if normalizedTracks.count == 1 {
+            let rows: [SubCompareRow] = updatedAnchor.cues.enumerated().map { idx, cue in
+                let range = updatedAnchor.adjustedRange(for: cue)
+                let cell = SubCompareTrackCell(
+                    trackID: updatedAnchor.id,
+                    slotIndex: updatedAnchor.slotIndex,
+                    cueIndices: [cue.index],
+                    startMs: range.startMs,
+                    endMs: range.endMs,
+                    text: cue.text,
+                    isItalic: cue.isItalic,
+                    isTopZone: cue.isTopZone,
+                    diffSpans: [OCRDiffSpan(id: 0, kind: .equal, text: cue.text)]
+                )
+                return SubCompareRow(
+                    rowIndex: idx + 1,
+                    cells: [updatedAnchor.slotIndex: cell],
+                    status: .identical,
+                    selectedTrackSlot: updatedAnchor.slotIndex,
+                    masterText: cue.text,
+                    masterStartMs: range.startMs,
+                    masterEndMs: range.endMs,
+                    masterIsItalic: cue.isItalic,
+                    masterIsTopZone: cue.isTopZone,
+                    timingSource: .track(updatedAnchor.slotIndex)
+                )
+            }
+            return (normalizedTracks, rows)
+        }
+
+        // Step 2: Pairwise banded Needleman-Wunsch alignment of every secondary track against Anchor
+        let anchorCues = updatedAnchor.cues
+        var anchorGroupsBySecondary: [Int: [PairwiseGroup]] = [:]
+        for track in normalizedTracks where track.slotIndex != resolvedAnchorSlot {
+            anchorGroupsBySecondary[track.slotIndex] = alignPair(
+                anchor: updatedAnchor,
+                secondary: track,
+                mode: mode
+            )
+        }
+
+        // Step 3: Build unified row timeline.
+        // Anchor cues define primary timeline slots; 2-to-1 anchor merges collapse adjacent anchor indices,
+        // and secondary-only extra cues are inserted at their chronological positions between anchor slots!
+        var mergedAnchorStarts = Set<Int>()
+        for groups in anchorGroupsBySecondary.values {
+            for g in groups where g.anchorIndices.count == 2 {
+                mergedAnchorStarts.insert(g.anchorIndices[0])
+            }
+        }
+
+        // Partition anchor cues into canonical row units (1 or 2 merged anchor indices)
+        var anchorUnits: [[Int]] = []
+        var aIdx = 0
+        while aIdx < anchorCues.count {
+            if mergedAnchorStarts.contains(aIdx), aIdx + 1 < anchorCues.count {
+                anchorUnits.append([aIdx, aIdx + 1])
+                aIdx += 2
+            } else {
+                anchorUnits.append([aIdx])
+                aIdx += 1
+            }
+        }
+
+        // Map each anchor cue index -> unit index
+        var anchorToUnit: [Int: Int] = [:]
+        for (uIdx, unit) in anchorUnits.enumerated() {
+            for ai in unit { anchorToUnit[ai] = uIdx }
+        }
+
+        // Populate secondary track cells mapped to anchor units, and collect secondary-only orphan rows
+        var secondaryCellsByUnit: [Int: [Int: [Int]]] = [:] // unitIdx -> [slotIndex: [secondaryCueIndices]]
+        var extraSecondaryRows: [(anchorUnitBefore: Int, sortStartMs: Int, slotIndex: Int, cueIndices: [Int])] = []
+
+        for track in normalizedTracks where track.slotIndex != resolvedAnchorSlot {
+            let groups = anchorGroupsBySecondary[track.slotIndex] ?? []
+            var lastSeenUnit = -1
+            for group in groups {
+                if !group.anchorIndices.isEmpty {
+                    let targetUnit = anchorToUnit[group.anchorIndices[0]] ?? lastSeenUnit
+                    lastSeenUnit = max(lastSeenUnit, targetUnit)
+                    if !group.secondaryIndices.isEmpty, targetUnit >= 0 {
+                        var existing = secondaryCellsByUnit[targetUnit, default: [:]][track.slotIndex, default: []]
+                        for sIdx in group.secondaryIndices where !existing.contains(sIdx) {
+                            existing.append(sIdx)
+                        }
+                        secondaryCellsByUnit[targetUnit, default: [:]][track.slotIndex] = existing.sorted()
+                    }
+                } else if !group.secondaryIndices.isEmpty {
+                    let firstCue = track.cues[group.secondaryIndices[0]]
+                    let adjStart = track.adjustedTimestamp(firstCue.startMs)
+                    extraSecondaryRows.append((lastSeenUnit, adjStart, track.slotIndex, group.secondaryIndices))
+                }
+            }
+        }
+
+        // Coalesce secondary-only extra rows that occur at nearly the same timestamp across multiple secondary tracks
+        extraSecondaryRows.sort { lhs, rhs in
+            if lhs.anchorUnitBefore != rhs.anchorUnitBefore { return lhs.anchorUnitBefore < rhs.anchorUnitBefore }
+            return lhs.sortStartMs < rhs.sortStartMs
+        }
+
+        struct RawUnifiedRow {
+            var cellsBySlot: [Int: [Int]] // slotIndex -> cue array indices (0-based into track.cues)
+            var sortStartMs: Int
+        }
+
+        var unified: [RawUnifiedRow] = []
+        let tracksBySlot = Dictionary(uniqueKeysWithValues: normalizedTracks.map { ($0.slotIndex, $0) })
+
+        func emitExtras(afterUnit unitPos: Int) {
+            let bucket = extraSecondaryRows.filter { $0.anchorUnitBefore == unitPos }
+            var coalesced: [(sortStartMs: Int, cells: [Int: [Int]])] = []
+            for item in bucket {
+                if let lastIdx = coalesced.indices.last,
+                   coalesced[lastIdx].cells[item.slotIndex] == nil,
+                   abs(coalesced[lastIdx].sortStartMs - item.sortStartMs) <= 1200
+                {
+                    coalesced[lastIdx].cells[item.slotIndex] = item.cueIndices
+                } else {
+                    coalesced.append((item.sortStartMs, [item.slotIndex: item.cueIndices]))
+                }
+            }
+            for entry in coalesced {
+                unified.append(RawUnifiedRow(cellsBySlot: entry.cells, sortStartMs: entry.sortStartMs))
+            }
+        }
+
+        emitExtras(afterUnit: -1)
+        for (uIdx, aUnit) in anchorUnits.enumerated() {
+            var slotMap: [Int: [Int]] = [resolvedAnchorSlot: aUnit]
+            if let mapped = secondaryCellsByUnit[uIdx] {
+                for (slot, sIndices) in mapped {
+                    slotMap[slot] = sIndices
+                }
+            }
+            let anchorStart = updatedAnchor.adjustedTimestamp(anchorCues[aUnit[0]].startMs)
+            unified.append(RawUnifiedRow(cellsBySlot: slotMap, sortStartMs: anchorStart))
+            emitExtras(afterUnit: uIdx)
+        }
+
+        // Step 4: Materialize `SubCompareRow` records with inline diffs & status badges
+        let loadedSlots = normalizedTracks.map(\.slotIndex)
+        var finalRows: [SubCompareRow] = []
+        finalRows.reserveCapacity(unified.count)
+
+        for (rowOffset, raw) in unified.enumerated() {
+            var builtCells: [Int: SubCompareTrackCell] = [:]
+
+            // Build anchor cell first so secondary cells diff cleanly against it
+            let anchorTextForDiff: String
+            if let aIndices = raw.cellsBySlot[resolvedAnchorSlot], !aIndices.isEmpty {
+                let cell = makeCell(track: updatedAnchor, cueArrayIndices: aIndices, diffReferenceText: nil)
+                builtCells[resolvedAnchorSlot] = cell
+                anchorTextForDiff = cell.text
+            } else {
+                // Anchor missing on this row — pick earliest present track as reference
+                let firstPresentSlot = loadedSlots.first(where: { raw.cellsBySlot[$0] != nil })
+                if let s = firstPresentSlot, let tr = tracksBySlot[s], let indices = raw.cellsBySlot[s] {
+                    anchorTextForDiff = indices.map { tr.cues[$0].text }.joined(separator: "\n")
+                } else {
+                    anchorTextForDiff = ""
+                }
+            }
+
+            for slot in loadedSlots where slot != resolvedAnchorSlot {
+                guard let tr = tracksBySlot[slot],
+                      let indices = raw.cellsBySlot[slot],
+                      !indices.isEmpty
+                else { continue }
+                builtCells[slot] = makeCell(track: tr, cueArrayIndices: indices, diffReferenceText: anchorTextForDiff)
+            }
+
+            let status = classifyRowStatus(cells: builtCells, loadedTrackCount: loadedSlots.count)
+            let defaultSlot = builtCells[resolvedAnchorSlot] != nil
+                ? resolvedAnchorSlot
+                : loadedSlots.first(where: { builtCells[$0] != nil })
+            let defaultCell = defaultSlot.flatMap { builtCells[$0] }
+
+            finalRows.append(
+                SubCompareRow(
+                    rowIndex: rowOffset + 1,
+                    cells: builtCells,
+                    status: status,
+                    selectedTrackSlot: defaultSlot,
+                    masterText: defaultCell?.text ?? "",
+                    masterStartMs: defaultCell?.startMs ?? raw.sortStartMs,
+                    masterEndMs: defaultCell?.endMs ?? (raw.sortStartMs + 1500),
+                    masterIsItalic: defaultCell?.isItalic ?? false,
+                    masterIsTopZone: defaultCell?.isTopZone ?? false,
+                    timingSource: .track(defaultSlot ?? resolvedAnchorSlot),
+                    isReviewed: false
+                )
+            )
+        }
+
+        return (normalizedTracks, finalRows)
+    }
+
+    // MARK: - Banded Needleman-Wunsch Pairwise Sequence Alignment (with 1:2 & 2:1 split-line grouping)
+
+    private struct PairwiseGroup {
+        var anchorIndices: [Int]
+        var secondaryIndices: [Int]
+    }
+
+    private struct PreparedCue {
+        let startMs: Int
+        let endMs: Int
+        let text: String
+        let norm: String
+        let tokens: Set<String>
+    }
+
+    private enum Move: UInt8 {
+        case none = 0
+        case match1to1 = 1
+        case gapAnchor = 2     // anchor cue unmatched (missing in secondary)
+        case gapSecondary = 3  // secondary cue unmatched (extra in secondary)
+        case split1to2 = 4     // 1 anchor cue <-> 2 consecutive secondary cues
+        case merge2to1 = 5     // 2 consecutive anchor cues <-> 1 secondary cue
+    }
+
+    private static func alignPair(
+        anchor: SubCompareTrack,
+        secondary: SubCompareTrack,
+        mode: SubCompareAlignmentMode
+    ) -> [PairwiseGroup] {
+        let n = anchor.cues.count
+        let m = secondary.cues.count
+        if n == 0 {
+            return (0..<m).map { PairwiseGroup(anchorIndices: [], secondaryIndices: [$0]) }
+        }
+        if m == 0 {
+            return (0..<n).map { PairwiseGroup(anchorIndices: [$0], secondaryIndices: []) }
+        }
+
+        let prepA: [PreparedCue] = anchor.cues.map { cue in
+            let r = anchor.adjustedRange(for: cue)
+            let norm = normalizeDialogue(cue.text)
+            return PreparedCue(startMs: r.startMs, endMs: r.endMs, text: cue.text, norm: norm, tokens: wordTokens(norm))
+        }
+        let prepB: [PreparedCue] = secondary.cues.map { cue in
+            let r = secondary.adjustedRange(for: cue)
+            let norm = normalizeDialogue(cue.text)
+            return PreparedCue(startMs: r.startMs, endMs: r.endMs, text: cue.text, norm: norm, tokens: wordTokens(norm))
+        }
+
+        let band = max(64, abs(n - m) + 48)
+        let width = m + 1
+        let negInf = -1e9
+        var dp = [Double](repeating: negInf, count: (n + 1) * width)
+        var bt = [Move](repeating: .none, count: (n + 1) * width)
+
+        let gapPenalty = -0.34
+        let splitBonusPenalty = -0.06 // Slight preference for 1:1 unless 1:2 / 2:1 genuinely improves fit
+
+        @inline(__always)
+        func idx(_ i: Int, _ j: Int) -> Int { i * width + j }
+
+        dp[idx(0, 0)] = 0.0
+        for i in 1...min(n, band) {
+            dp[idx(i, 0)] = Double(i) * gapPenalty
+            bt[idx(i, 0)] = .gapAnchor
+        }
+        for j in 1...min(m, band) {
+            dp[idx(0, j)] = Double(j) * gapPenalty
+            bt[idx(0, j)] = .gapSecondary
+        }
+
+        for i in 1...n {
+            let center = Int((Double(i) * Double(m) / Double(max(1, n))).rounded())
+            let jMin = max(1, center - band)
+            let jMax = min(m, center + band)
+            guard jMin <= jMax else { continue }
+
+            for j in jMin...jMax {
+                var bestScore = negInf
+                var bestMove: Move = .none
+
+                // 1. Gap in secondary (anchor unmatched)
+                let sGapA = dp[idx(i - 1, j)] + gapPenalty
+                if sGapA > bestScore {
+                    bestScore = sGapA
+                    bestMove = .gapAnchor
+                }
+
+                // 2. Gap in anchor (secondary extra)
+                let sGapB = dp[idx(i, j - 1)] + gapPenalty
+                if sGapB > bestScore {
+                    bestScore = sGapB
+                    bestMove = .gapSecondary
+                }
+
+                // 3. 1-to-1 match
+                let prev11 = dp[idx(i - 1, j - 1)]
+                if prev11 > negInf * 0.5 {
+                    let sim11 = pairScore(a: prepA[i - 1], b: prepB[j - 1], mode: mode)
+                    let cand = prev11 + sim11
+                    if cand > bestScore {
+                        bestScore = cand
+                        bestMove = .match1to1
+                    }
+                }
+
+                // 4. 1-to-2 split (1 anchor cue matched to 2 consecutive secondary cues)
+                if j >= 2 {
+                    let prev12 = dp[idx(i - 1, j - 2)]
+                    if prev12 > negInf * 0.5 {
+                        let b1 = prepB[j - 2]
+                        let b2 = prepB[j - 1]
+                        if b2.startMs - b1.endMs <= 2500 {
+                            let mergedB = mergePrepared(b1, b2)
+                            let sim12 = pairScore(a: prepA[i - 1], b: mergedB, mode: mode)
+                            // Reward covering 2 cues together so a true split beats 1:1 + gap!
+                            let cand = prev12 + (sim12 * 1.45) + splitBonusPenalty
+                            if sim12 > 0.20 && cand > bestScore {
+                                bestScore = cand
+                                bestMove = .split1to2
+                            }
+                        }
+                    }
+                }
+
+                // 5. 2-to-1 merge (2 consecutive anchor cues matched to 1 secondary cue)
+                if i >= 2 {
+                    let prev21 = dp[idx(i - 2, j - 1)]
+                    if prev21 > negInf * 0.5 {
+                        let a1 = prepA[i - 2]
+                        let a2 = prepA[i - 1]
+                        if a2.startMs - a1.endMs <= 2500 {
+                            let mergedA = mergePrepared(a1, a2)
+                            let sim21 = pairScore(a: mergedA, b: prepB[j - 1], mode: mode)
+                            let cand = prev21 + (sim21 * 1.45) + splitBonusPenalty
+                            if sim21 > 0.20 && cand > bestScore {
+                                bestScore = cand
+                                bestMove = .merge2to1
+                            }
+                        }
+                    }
+                }
+
+                dp[idx(i, j)] = bestScore
+                bt[idx(i, j)] = bestMove
+            }
+        }
+
+        // Backtrack from (n, m)
+        var groups: [PairwiseGroup] = []
+        var i = n
+        var j = m
+        while i > 0 || j > 0 {
+            let move = bt[idx(i, j)]
+            switch move {
+            case .match1to1:
+                groups.append(PairwiseGroup(anchorIndices: [i - 1], secondaryIndices: [j - 1]))
+                i -= 1
+                j -= 1
+            case .split1to2:
+                groups.append(PairwiseGroup(anchorIndices: [i - 1], secondaryIndices: [j - 2, j - 1]))
+                i -= 1
+                j -= 2
+            case .merge2to1:
+                groups.append(PairwiseGroup(anchorIndices: [i - 2, i - 1], secondaryIndices: [j - 1]))
+                i -= 2
+                j -= 1
+            case .gapAnchor:
+                groups.append(PairwiseGroup(anchorIndices: [i - 1], secondaryIndices: []))
+                i -= 1
+            case .gapSecondary:
+                groups.append(PairwiseGroup(anchorIndices: [], secondaryIndices: [j - 1]))
+                j -= 1
+            case .none:
+                if i > 0 {
+                    groups.append(PairwiseGroup(anchorIndices: [i - 1], secondaryIndices: []))
+                    i -= 1
+                } else {
+                    groups.append(PairwiseGroup(anchorIndices: [], secondaryIndices: [j - 1]))
+                    j -= 1
+                }
+            }
+        }
+        groups.reverse()
+        return groups
+    }
+
+    private static func mergePrepared(_ first: PreparedCue, _ second: PreparedCue) -> PreparedCue {
+        let joinedText = first.text + "\n" + second.text
+        let norm = normalizeDialogue(joinedText)
+        return PreparedCue(
+            startMs: min(first.startMs, second.startMs),
+            endMs: max(first.endMs, second.endMs),
+            text: joinedText,
+            norm: norm,
+            tokens: first.tokens.union(second.tokens)
+        )
+    }
+
+    /// Pairwise alignment reward in `[-1.0, +1.0]` combining timestamp overlap and dialogue similarity.
+    private static func pairScore(a: PreparedCue, b: PreparedCue, mode: SubCompareAlignmentMode) -> Double {
+        let timeSim = temporalSimilarity(aStart: a.startMs, aEnd: a.endMs, bStart: b.startMs, bEnd: b.endMs)
+        let textSim = dialogueSimilarity(aNorm: a.norm, aTokens: a.tokens, bNorm: b.norm, bTokens: b.tokens)
+
+        switch mode {
+        case .strictTime:
+            // Rely strictly on temporal overlap/proximity
+            guard timeSim > 0.05 else { return -1.2 }
+            return (timeSim * 1.4) - 0.35
+
+        case .dialogueOnly:
+            // Pure dialogue similarity regardless of timestamp drift/cuts
+            guard textSim >= 0.22 else { return -0.9 }
+            return (textSim * 1.45) - 0.35
+
+        case .autoHybrid:
+            // Combined score that gracefully adapts when timing drifts OR when translations paraphrase
+            let midDiffMs = abs(((a.startMs + a.endMs) / 2) - ((b.startMs + b.endMs) / 2))
+            let driftGate = midDiffMs <= 20_000 ? 1.0 : (midDiffMs <= 90_000 ? 0.80 : 0.45)
+            let blended = (0.52 * timeSim) + (0.48 * textSim)
+            let textDominant = textSim >= 0.55 ? (textSim * 0.92 * driftGate) : 0.0
+            let timeDominant = timeSim >= 0.45 ? (timeSim * 0.85) : 0.0
+            let combined = max(blended, textDominant, timeDominant)
+
+            if combined < 0.14 {
+                return -1.0
+            }
+            return (combined * 1.45) - 0.35
+        }
+    }
+
+    public static func temporalSimilarity(aStart: Int, aEnd: Int, bStart: Int, bEnd: Int) -> Double {
+        let overlap = max(0, min(aEnd, bEnd) - max(aStart, bStart))
+        let union = max(1, max(aEnd, bEnd) - min(aStart, bStart))
+        let iou = Double(overlap) / Double(union)
+        if iou > 0 {
+            return min(1.0, 0.35 + (0.65 * iou))
+        }
+        let gap = max(0, max(aStart - bEnd, bStart - aEnd))
+        if gap > 2500 { return 0.0 }
+        return max(0.0, 0.35 * (1.0 - (Double(gap) / 2500.0)))
+    }
+
+    public static func normalizeDialogue(_ text: String) -> String {
+        let lowered = text.lowercased()
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "’", with: "'")
+            .replacingOccurrences(of: "‘", with: "'")
+            .replacingOccurrences(of: "“", with: "\"")
+            .replacingOccurrences(of: "”", with: "\"")
+            .replacingOccurrences(of: "—", with: " ")
+            .replacingOccurrences(of: "–", with: " ")
+        let filtered = lowered.unicodeScalars.map { scalar -> Character in
+            if CharacterSet.alphanumerics.contains(scalar) || scalar == "'" || scalar == " " {
+                return Character(scalar)
+            }
+            return " "
+        }
+        return String(filtered)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+    }
+
+    public static func wordTokens(_ normalized: String) -> Set<String> {
+        Set(normalized.split(separator: " ").map(String.init))
+    }
+
+    public static func dialogueSimilarity(
+        aNorm: String,
+        aTokens: Set<String>,
+        bNorm: String,
+        bTokens: Set<String>
+    ) -> Double {
+        if aNorm.isEmpty && bNorm.isEmpty { return 1.0 }
+        if aNorm.isEmpty || bNorm.isEmpty { return 0.0 }
+        if aNorm == bNorm { return 1.0 }
+
+        let unionCount = aTokens.union(bTokens).count
+        let jaccard = unionCount > 0 ? Double(aTokens.intersection(bTokens).count) / Double(unionCount) : 0.0
+
+        // Fast Levenshtein character similarity for short/medium lines (catches punctuation/spelling diffs)
+        let charSim: Double
+        if max(aNorm.count, bNorm.count) <= 180 {
+            charSim = normalizedLevenshteinSimilarity(aNorm, bNorm)
+        } else {
+            charSim = jaccard
+        }
+        return max(jaccard, (0.45 * jaccard) + (0.55 * charSim))
+    }
+
+    private static func normalizedLevenshteinSimilarity(_ a: String, _ b: String) -> Double {
+        let s = Array(a)
+        let t = Array(b)
+        let n = s.count
+        let m = t.count
+        if n == 0 && m == 0 { return 1.0 }
+        let maxLen = max(n, m)
+        if abs(n - m) > Int(Double(maxLen) * 0.75) + 4 {
+            return 0.0
+        }
+        var prev = Array(0...m)
+        var curr = [Int](repeating: 0, count: m + 1)
+        for i in 1...n {
+            curr[0] = i
+            for j in 1...m {
+                let cost = s[i - 1] == t[j - 1] ? 0 : 1
+                curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            }
+            swap(&prev, &curr)
+        }
+        return max(0.0, 1.0 - (Double(prev[m]) / Double(maxLen)))
+    }
+
+    private static func makeCell(
+        track: SubCompareTrack,
+        cueArrayIndices: [Int],
+        diffReferenceText: String?
+    ) -> SubCompareTrackCell {
+        let cues = cueArrayIndices.map { track.cues[$0] }
+        let firstRange = track.adjustedRange(for: cues[0])
+        let lastRange = track.adjustedRange(for: cues[cues.count - 1])
+        let joinedText = cues.map(\.text).joined(separator: "\n")
+        let spans: [OCRDiffSpan]
+        if let ref = diffReferenceText {
+            spans = SubtitleCleanupEngine.computeInlineDiff(engineA: ref, engineB: joinedText)
+        } else {
+            spans = [OCRDiffSpan(id: 0, kind: .equal, text: joinedText)]
+        }
+        return SubCompareTrackCell(
+            trackID: track.id,
+            slotIndex: track.slotIndex,
+            cueIndices: cues.map(\.index),
+            startMs: firstRange.startMs,
+            endMs: max(firstRange.endMs, lastRange.endMs),
+            text: joinedText,
+            isItalic: cues.contains(where: \.isItalic),
+            isTopZone: cues.contains(where: \.isTopZone),
+            diffSpans: spans
+        )
+    }
+
+    private static func classifyRowStatus(
+        cells: [Int: SubCompareTrackCell],
+        loadedTrackCount: Int
+    ) -> SubCompareRowStatus {
+        if cells.count < loadedTrackCount {
+            return .missingInTrack
+        }
+        let ordered = cells.values.sorted { $0.slotIndex < $1.slotIndex }
+        guard ordered.count >= 2 else { return .identical }
+
+        let norms = ordered.map { normalizeDialogue($0.text) }
+        if Set(norms).count == 1 {
+            return .identical
+        }
+        let tokens = norms.map(wordTokens)
+        var minSim = 1.0
+        for i in 0..<ordered.count {
+            for j in (i + 1)..<ordered.count {
+                let sim = dialogueSimilarity(aNorm: norms[i], aTokens: tokens[i], bNorm: norms[j], bTokens: tokens[j])
+                minSim = min(minSim, sim)
+            }
+        }
+        return minSim >= 0.80 ? .minorDiff : .majorDiff
+    }
+}
