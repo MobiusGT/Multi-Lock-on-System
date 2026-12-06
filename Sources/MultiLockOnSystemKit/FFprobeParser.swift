@@ -66,7 +66,117 @@ public struct AudioTrackInfo: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-/// Probed video and audio metadata for one source video file.
+/// Classification of an embedded container subtitle stream probed by `ffprobe`.
+public enum SubtitleTrackKind: String, CaseIterable, Codable, Sendable {
+    case textSoftsub = "text_softsub"
+    case bitmapPGS = "bitmap_pgs"
+    case bitmapVobSub = "bitmap_vobsub"
+    case other = "other"
+
+    public static func classify(codecName: String) -> SubtitleTrackKind {
+        switch codecName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "hdmv_pgs_subtitle", "pgssub":
+            .bitmapPGS
+        case "dvd_subtitle", "dvdsub", "vobsub":
+            .bitmapVobSub
+        case "ass", "ssa", "subrip", "srt", "webvtt", "mov_text", "tx3g", "text":
+            .textSoftsub
+        default:
+            .other
+        }
+    }
+
+    public var isBitmap: Bool {
+        self == .bitmapPGS || self == .bitmapVobSub
+    }
+
+    public var isTextSoftsub: Bool {
+        self == .textSoftsub
+    }
+}
+
+/// Parsed embedded subtitle stream metadata from `ffprobe -print_format json -show_streams`.
+public struct SubtitleTrackInfo: Identifiable, Hashable, Codable, Sendable {
+    /// Absolute container stream index (`stream.index`).
+    public var streamIndex: Int
+    /// Zero-based subtitle stream ordinal used by `ffmpeg -map 0:s:<subtitleIndex>`.
+    public var subtitleIndex: Int
+    public var codecName: String
+    public var languageCode: String?
+    public var title: String?
+    public var isDefault: Bool
+    public var isForced: Bool
+
+    public var id: Int { subtitleIndex }
+
+    public var kind: SubtitleTrackKind {
+        SubtitleTrackKind.classify(codecName: codecName)
+    }
+
+    public var isBitmap: Bool { kind.isBitmap }
+    public var isTextSoftsub: Bool { kind.isTextSoftsub }
+
+    public var shortCodecLabel: String {
+        switch codecName.lowercased() {
+        case "hdmv_pgs_subtitle", "pgssub": "PGS"
+        case "dvd_subtitle", "dvdsub", "vobsub": "VobSub"
+        case "subrip", "srt": "SRT"
+        case "ass": "ASS"
+        case "ssa": "SSA"
+        case "webvtt": "WebVTT"
+        case "mov_text", "tx3g": "MOV Text"
+        default: codecName.uppercased()
+        }
+    }
+
+    public var preferredTextExtension: String {
+        switch codecName.lowercased() {
+        case "ass", "ssa": "ass"
+        default: "srt"
+        }
+    }
+
+    public var displayLabel: String {
+        let langPart: String
+        if let code = languageCode, !code.isEmpty {
+            let readable = ISO639Language.displayName(for: code)
+            langPart = readable == code.uppercased() ? code : "\(readable) (\(code))"
+        } else {
+            langPart = "Undetermined"
+        }
+        var details: [String] = []
+        if let title, !title.isEmpty {
+            details.append(title)
+        }
+        details.append(shortCodecLabel)
+        if isForced {
+            details.append("Forced")
+        } else if isDefault {
+            details.append("Default")
+        }
+        return "Sub \(subtitleIndex + 1) — \(langPart), \(details.joined(separator: ", "))"
+    }
+
+    public init(
+        streamIndex: Int,
+        subtitleIndex: Int,
+        codecName: String,
+        languageCode: String? = nil,
+        title: String? = nil,
+        isDefault: Bool = false,
+        isForced: Bool = false
+    ) {
+        self.streamIndex = streamIndex
+        self.subtitleIndex = subtitleIndex
+        self.codecName = codecName
+        self.languageCode = languageCode
+        self.title = title
+        self.isDefault = isDefault
+        self.isForced = isForced
+    }
+}
+
+/// Probed video, audio, and embedded subtitle metadata for one source video file.
 public struct ProbedMediaInfo: Equatable, Codable, Sendable {
     public var videoCodec: String
     public var width: Int
@@ -76,6 +186,15 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
     public var frameRate: Double
     public var durationSeconds: Double
     public var audioTracks: [AudioTrackInfo]
+    public var subtitleTracks: [SubtitleTrackInfo]
+
+    public var bitmapSubtitleTracks: [SubtitleTrackInfo] {
+        subtitleTracks.filter(\.isBitmap)
+    }
+
+    public var textSubtitleTracks: [SubtitleTrackInfo] {
+        subtitleTracks.filter(\.isTextSoftsub)
+    }
 
     public var resolutionSummary: String {
         "\(width)×\(height)"
@@ -113,7 +232,8 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         displayAspectRatio: String = "16:9",
         frameRate: Double = 23.976,
         durationSeconds: Double = 0,
-        audioTracks: [AudioTrackInfo] = []
+        audioTracks: [AudioTrackInfo] = [],
+        subtitleTracks: [SubtitleTrackInfo] = []
     ) {
         self.videoCodec = videoCodec
         self.width = width
@@ -123,6 +243,20 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         self.frameRate = frameRate
         self.durationSeconds = durationSeconds
         self.audioTracks = audioTracks
+        self.subtitleTracks = subtitleTracks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.videoCodec = try c.decode(String.self, forKey: .videoCodec)
+        self.width = try c.decode(Int.self, forKey: .width)
+        self.height = try c.decode(Int.self, forKey: .height)
+        self.sampleAspectRatio = try c.decode(String.self, forKey: .sampleAspectRatio)
+        self.displayAspectRatio = try c.decode(String.self, forKey: .displayAspectRatio)
+        self.frameRate = try c.decode(Double.self, forKey: .frameRate)
+        self.durationSeconds = try c.decode(Double.self, forKey: .durationSeconds)
+        self.audioTracks = try c.decodeIfPresent([AudioTrackInfo].self, forKey: .audioTracks) ?? []
+        self.subtitleTracks = try c.decodeIfPresent([SubtitleTrackInfo].self, forKey: .subtitleTracks) ?? []
     }
 }
 
@@ -216,6 +350,7 @@ public enum FFprobeParser: Sendable {
             struct Stream: Decodable {
                 struct Disposition: Decodable {
                     var `default`: Int?
+                    var forced: Int?
                     var comment: Int?
                     var commentary: Int?
                 }
@@ -309,6 +444,34 @@ public enum FFprobeParser: Sendable {
             audioOrdinal += 1
         }
 
+        var subtitleTracks: [SubtitleTrackInfo] = []
+        var subtitleOrdinal = 0
+        for stream in streams where stream.codecType == "subtitle" {
+            let lowerTags = Dictionary(
+                uniqueKeysWithValues: (stream.tags ?? [:]).map { ($0.key.lowercased(), $0.value) }
+            )
+            let language = lowerTags["language"]
+            let title = lowerTags["title"]
+            let isDefault = (stream.disposition?.default ?? 0) == 1
+            let titleLower = (title ?? "").lowercased()
+            let isForced = (stream.disposition?.forced ?? 0) == 1
+                || titleLower.contains("forced")
+                || titleLower.contains("signs")
+
+            subtitleTracks.append(
+                SubtitleTrackInfo(
+                    streamIndex: stream.index ?? subtitleOrdinal,
+                    subtitleIndex: subtitleOrdinal,
+                    codecName: stream.codecName ?? "unknown",
+                    languageCode: language,
+                    title: title,
+                    isDefault: isDefault,
+                    isForced: isForced
+                )
+            )
+            subtitleOrdinal += 1
+        }
+
         return ProbedMediaInfo(
             videoCodec: video.codecName ?? "unknown",
             width: width,
@@ -317,8 +480,35 @@ public enum FFprobeParser: Sendable {
             displayAspectRatio: dar,
             frameRate: fps,
             durationSeconds: duration,
-            audioTracks: audioTracks
+            audioTracks: audioTracks,
+            subtitleTracks: subtitleTracks
         )
+    }
+
+    /// Auto-selects the preferred subtitle stream (defaulting to full non-forced English) from probed container tracks.
+    public static func recommendedSubtitleTrackIndex(
+        in tracks: [SubtitleTrackInfo],
+        preferredLanguage: String? = "eng"
+    ) -> Int {
+        guard !tracks.isEmpty else { return 0 }
+        if let preferred = ISO639Language.canonical(preferredLanguage) {
+            let fullMatches = tracks.filter {
+                !$0.isForced && ISO639Language.matches($0.languageCode, preferred)
+            }
+            if let defFull = fullMatches.first(where: \.isDefault) {
+                return defFull.subtitleIndex
+            }
+            if let firstFull = fullMatches.first {
+                return firstFull.subtitleIndex
+            }
+            if let anyMatch = tracks.first(where: { ISO639Language.matches($0.languageCode, preferred) }) {
+                return anyMatch.subtitleIndex
+            }
+        }
+        if let defTrack = tracks.first(where: { $0.isDefault && !$0.isForced }) {
+            return defTrack.subtitleIndex
+        }
+        return tracks[0].subtitleIndex
     }
 
     /// Auto-selects the best audio track index for a Show Preset's `sourceLanguage`:

@@ -96,7 +96,7 @@ struct InspectorPanel: View {
                         .help("Inspect IFO tables and choose DVD PGC title(s), subtitle stream, and audio stream")
                     }
                     LabeledContent("Audio Track", value: job.selectedAudioTrackLabel)
-                    if job.inputSourceKind == .vobSubPair {
+                    if job.inputSourceKind == .vobSubPair || job.inputSourceKind == .pgsSup {
                         VStack(alignment: .leading, spacing: Space.xs) {
                             let companionName = job.companionVideoPath.isEmpty
                                 ? "Standalone (No Companion Media)"

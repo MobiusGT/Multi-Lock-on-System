@@ -57,7 +57,11 @@ extension AppModel {
                 companionSubPath: job.companionSubPath.isEmpty ? nil : job.companionSubPath,
                 companionIFOPath: job.companionIFOPath.isEmpty ? nil : job.companionIFOPath,
                 subtitleStreamID: job.dvdSubtitleStreamID,
+                subtitleTrackIndex: job.selectedSubtitleTrackIndex,
+                subtitleCodec: job.selectedSubtitleCodec,
                 titleNumber: job.dvdTitleNumber,
+                forcedOnly: job.forcedSubtitlesOnly,
+                ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath,
                 launchConfiguration: launch,
                 cacheRootDirectory: presetAssetsRootDirectory,
                 stage1Fingerprint: fingerprints.stage1
@@ -270,6 +274,7 @@ extension AppModel {
             )
             cue.isTypesetSweepProbe = item.isTypesetSweepProbe
             cue.typesetBounds = item.typesetBounds
+            cue.isForced = item.isForced
             if item.isTypeset || item.isTypesetSweepProbe {
                 cue.isTypeset = true
             }

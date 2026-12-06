@@ -29,10 +29,10 @@ extension AppModel {
     /// Returns `nil` for standalone VobSub jobs with no companion media attached.
     func resolvedAudioMediaPath(for job: ExtractionJob) -> String? {
         switch job.inputSourceKind {
-        case .burnedInVideo, .vobIfoSingle:
+        case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle:
             let path = job.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
             return path.isEmpty ? nil : path
-        case .vobSubPair:
+        case .pgsSup, .vobSubPair:
             let path = job.companionVideoPath.trimmingCharacters(in: .whitespacesAndNewlines)
             return path.isEmpty ? nil : path
         case .dvdVideoTS:
@@ -135,7 +135,9 @@ extension AppModel {
         job.companionVideoPath = ""
         job.probedAudioTracks = []
         job.selectedAudioTrackIndex = 0
-        job.selectedAudioTrackLabel = "Standalone VobSub (No Companion Audio)"
+        job.selectedAudioTrackLabel = job.inputSourceKind == .pgsSup
+            ? "Standalone Blu-ray PGS (No Companion Audio)"
+            : "Standalone VobSub (No Companion Audio)"
         job.isAudioTrackManuallyPinned = false
         job.enableAudioCrossCheck = false
         try? container.mainContext.save()

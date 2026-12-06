@@ -3,6 +3,8 @@ import Foundation
 /// Input media / subtitle source kind for an extraction job.
 public enum InputSourceKind: String, CaseIterable, Codable, Sendable {
     case burnedInVideo = "burned_in_video"
+    case pgsSup = "pgs_sup"
+    case mkvEmbeddedBitmap = "mkv_embedded_bitmap"
     case vobSubPair = "vobsub_pair"
     case vobIfoSingle = "vob_ifo_single"
     case dvdVideoTS = "dvd_video_ts"
@@ -14,6 +16,8 @@ public enum InputSourceKind: String, CaseIterable, Codable, Sendable {
     public var badgeTitle: String {
         switch self {
         case .burnedInVideo: "Video"
+        case .pgsSup: "Blu-ray PGS"
+        case .mkvEmbeddedBitmap: "MKV Embedded"
         case .vobSubPair: "VobSub"
         case .vobIfoSingle: "VOB+IFO"
         case .dvdVideoTS: "VIDEO_TS"
@@ -23,6 +27,8 @@ public enum InputSourceKind: String, CaseIterable, Codable, Sendable {
     public var symbol: String {
         switch self {
         case .burnedInVideo: "film"
+        case .pgsSup: "sparkles.tv"
+        case .mkvEmbeddedBitmap: "film.stack"
         case .vobSubPair: "captions.bubble"
         case .vobIfoSingle: "opticaldisc"
         case .dvdVideoTS: "opticaldisc.fill"
@@ -69,9 +75,9 @@ public struct DiscoveredBatchItem: Identifiable, Equatable, Codable, Sendable {
 
     public var hasCompanionAudioOrVideo: Bool {
         switch sourceKind {
-        case .burnedInVideo, .vobIfoSingle, .dvdVideoTS:
+        case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle, .dvdVideoTS:
             return true
-        case .vobSubPair:
+        case .pgsSup, .vobSubPair:
             return !(companionVideoPath ?? "").isEmpty
         }
     }
@@ -80,6 +86,13 @@ public struct DiscoveredBatchItem: Identifiable, Equatable, Codable, Sendable {
         switch sourceKind {
         case .burnedInVideo:
             return "Burned-in video"
+        case .pgsSup:
+            if let video = companionVideoPath, !video.isEmpty {
+                return "Blu-ray PGS paired with \(URL(fileURLWithPath: video).lastPathComponent)"
+            }
+            return "Standalone Blu-ray PGS (.sup)"
+        case .mkvEmbeddedBitmap:
+            return "MKV / M2TS embedded bitmap track"
         case .vobSubPair:
             if let video = companionVideoPath, !video.isEmpty {
                 return "VobSub paired with \(URL(fileURLWithPath: video).lastPathComponent)"
@@ -103,6 +116,7 @@ public struct BatchFolderScanResult: Equatable, Sendable {
     public var items: [DiscoveredBatchItem]
 
     public var videoCount: Int { items.filter { $0.sourceKind == .burnedInVideo }.count }
+    public var pgsSupCount: Int { items.filter { $0.sourceKind == .pgsSup }.count }
     public var vobSubPairCount: Int { items.filter { $0.sourceKind == .vobSubPair }.count }
     public var vobIfoCount: Int { items.filter { $0.sourceKind == .vobIfoSingle }.count }
     public var dvdVideoTSCount: Int { items.filter { $0.sourceKind == .dvdVideoTS }.count }
@@ -125,7 +139,7 @@ public enum BatchFolderScanner: Sendable {
         "mka", "flac", "wav", "m4a", "ac3", "dts", "ogg", "opus",
     ]
     public static let supportedSingleFileExtensions: Set<String> =
-        videoExtensions.union(["idx", "sub", "vob", "ifo"])
+        videoExtensions.union(["sup", "idx", "sub", "vob", "ifo"])
 
     private static let extraFolderKeywords: [String] = [
         "extras", "extra", "specials", "special", "bonus", "bonuses", "sps", "ncop", "nced", "pv", "trailers", "menus",
@@ -296,10 +310,14 @@ public enum BatchFolderScanner: Sendable {
         return results
     }
 
-    /// Finds a matching sibling video or audio file in the same directory as an `.idx` file.
+    /// Finds a matching sibling video or audio file in the same directory as an `.idx` or `.sup` file.
     public static func findCompanionMedia(forIdxURL idxURL: URL) -> URL? {
-        let dir = idxURL.deletingLastPathComponent()
-        let stem = idxURL.deletingPathExtension().lastPathComponent.lowercased()
+        findCompanionMedia(forBitmapURL: idxURL)
+    }
+
+    public static func findCompanionMedia(forBitmapURL bitmapURL: URL) -> URL? {
+        let dir = bitmapURL.deletingLastPathComponent()
+        let stem = bitmapURL.deletingPathExtension().lastPathComponent.lowercased()
         let siblings = listDirectoryChildren(dir)
 
         // Prefer video files over audio-only files when both share the same stem.
@@ -398,7 +416,31 @@ public enum BatchFolderScanner: Sendable {
             return map
         }()
 
-        // 1. Pair VobSub (.idx + .sub) and auto-attach matching sibling video/audio so they enqueue as ONE job.
+        // 1a. Discover Blu-ray PGS (.sup) and auto-attach matching sibling video/audio into ONE job.
+        for file in sortedFiles where file.pathExtension.lowercased() == "sup" {
+            let stdSup = file.standardizedFileURL
+            let stem = stdSup.deletingPathExtension().lastPathComponent
+            let lowerStem = stem.lowercased()
+            let companionMedia = videosByLowerStem[lowerStem] ?? audioByLowerStem[lowerStem]
+            if let video = videosByLowerStem[lowerStem] {
+                consumedVideoPaths.insert(video.path)
+            }
+            let alreadyQueued = normalizedExisting.contains(stdSup.path)
+                || (companionMedia.map { normalizedExisting.contains($0.path) } ?? false)
+            items.append(
+                DiscoveredBatchItem(
+                    displayName: companionMedia?.lastPathComponent ?? stdSup.lastPathComponent,
+                    sourceKind: .pgsSup,
+                    primaryPath: stdSup.path,
+                    companionVideoPath: companionMedia?.path,
+                    relativeFolderPath: relativeFolder,
+                    isAlreadyQueued: alreadyQueued,
+                    isLikelyExtra: looksLikeExtra(name: stem, relativeFolder: relativeFolder)
+                )
+            )
+        }
+
+        // 1b. Pair VobSub (.idx + .sub) and auto-attach matching sibling video/audio so they enqueue as ONE job.
         for file in sortedFiles where file.pathExtension.lowercased() == "idx" {
             let stdIdx = file.standardizedFileURL
             let stem = stdIdx.deletingPathExtension().lastPathComponent

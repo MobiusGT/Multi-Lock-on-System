@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import struct
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -419,9 +420,10 @@ def parse_spu_packet(spu_bytes: bytes, *, base_pts_ms: int, fallback_duration_ms
 
     pixels = [0] * (width * height)
     top_end = bottom_offset if bottom_offset > top_offset else ctrl_offset
+    bottom_end = top_offset if (4 <= bottom_offset < top_offset) else ctrl_offset
     decode_rle_field(spu_bytes, top_offset, top_end, width, height, 0, pixels)
-    if 4 <= bottom_offset < ctrl_offset:
-        decode_rle_field(spu_bytes, bottom_offset, ctrl_offset, width, height, 1, pixels)
+    if 4 <= bottom_offset < ctrl_offset and height > 1:
+        decode_rle_field(spu_bytes, bottom_offset, bottom_end, width, height, 1, pixels)
 
     start_ms = max(0, base_pts_ms + start_delay_ms)
     if stop_delay_ms is not None and stop_delay_ms > start_delay_ms:
@@ -613,6 +615,239 @@ def parse_vobsub_idx(idx_path: str | Path) -> dict[str, Any]:
         "frameHeight": frame_h,
         "paletteRGB": palette,
         "tracks": tracks,
+    }
+
+
+# MARK: - Matroska EBML Embedded VobSub (S_VOBSUB) Parser
+
+
+def _read_ebml_id(data: bytes | memoryview, pos: int, end: int) -> tuple[int, int] | None:
+    if pos >= end:
+        return None
+    first = data[pos]
+    if first == 0:
+        return None
+    length = 1
+    mask = 0x80
+    while length <= 4 and (first & mask) == 0:
+        mask >>= 1
+        length += 1
+    if length > 4 or pos + length > end:
+        return None
+    val = 0
+    for i in range(length):
+        val = (val << 8) | data[pos + i]
+    return val, pos + length
+
+
+def _read_ebml_vint(data: bytes | memoryview, pos: int, end: int) -> tuple[int, int, bool] | None:
+    """Returns `(value, next_pos, is_unknown_size)` for an EBML VINT data size or track number."""
+    if pos >= end:
+        return None
+    first = data[pos]
+    if first == 0:
+        return None
+    length = 1
+    mask = 0x80
+    while length <= 8 and (first & mask) == 0:
+        mask >>= 1
+        length += 1
+    if length > 8 or pos + length > end:
+        return None
+    val = first & (mask - 1)
+    all_ones = (1 << (7 * length)) - 1
+    for i in range(1, length):
+        val = (val << 8) | data[pos + i]
+    return val, pos + length, (val == all_ones)
+
+
+def _read_uint_be(data: bytes | memoryview, start: int, end: int) -> int:
+    val = 0
+    for b in data[start:end]:
+        val = (val << 8) | b
+    return val
+
+
+def _iter_ebml_children(data: bytes | memoryview, start: int, end: int):
+    pos = start
+    while pos < end:
+        id_res = _read_ebml_id(data, pos, end)
+        if id_res is None:
+            break
+        elem_id, pos = id_res
+        size_res = _read_ebml_vint(data, pos, end)
+        if size_res is None:
+            break
+        size, pos, is_unknown = size_res
+        child_end = end if is_unknown else min(end, pos + size)
+        yield elem_id, pos, child_end
+        if is_unknown:
+            break
+        pos = child_end
+
+
+def _parse_vobsub_codec_private_text(text: str) -> tuple[int, int, list[tuple[int, int, int]]]:
+    frame_w, frame_h = 720, 480
+    palette = list(DEFAULT_HIGH_CONTRAST_PALETTE)
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m_size = _IDX_SIZE_RE.match(line)
+        if m_size:
+            frame_w = max(160, int(m_size.group(1)))
+            frame_h = max(120, int(m_size.group(2)))
+            continue
+        m_pal = _IDX_PALETTE_RE.match(line)
+        if m_pal:
+            parsed: list[tuple[int, int, int]] = []
+            for tok in m_pal.group(1).split(","):
+                hx = tok.strip().lstrip("#")
+                if len(hx) == 6:
+                    try:
+                        parsed.append((int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)))
+                    except ValueError:
+                        parsed.append((255, 255, 255))
+            if len(parsed) == 16:
+                palette = parsed
+    return frame_w, frame_h, palette
+
+
+def parse_mkv_vobsub(mkv_path: str | Path) -> dict[str, Any]:
+    """Pure-Python Matroska EBML parser for subtitle-only `.mkv` files carrying `S_VOBSUB` (`dvd_subtitle`).
+    Extracts `CodecPrivate` (`.idx` size + 16-color palette) and every `Cluster`/`SimpleBlock`/`BlockGroup`
+    timestamp + zlib-compressed or raw SPU packet directly into `DecodedSPU` objects."""
+    raw = Path(mkv_path).read_bytes()
+    mv = memoryview(raw)
+    n = len(raw)
+
+    timestamp_scale_ns = 1_000_000  # Matroska default: 1 tick = 1 ms
+    codec_private_text = ""
+    comp_algo: int | None = None
+    header_strip_prefix = b""
+    target_track_num: int | None = None
+
+    raw_blocks: list[tuple[int, int | None, bytes]] = []  # (pts_ms, duration_ms, spu_bytes)
+
+    def _decode_block_payload(block_start: int, block_end: int, cluster_ts: int, duration_ticks: int | None) -> None:
+        tr_res = _read_ebml_vint(mv, block_start, block_end)
+        if tr_res is None:
+            return
+        track_num, p, _ = tr_res
+        if target_track_num is not None and track_num != target_track_num:
+            return
+        if p + 3 > block_end:
+            return
+        rel_ts = struct.unpack_from(">h", mv, p)[0]
+        flags = mv[p + 2]
+        lacing = (flags >> 1) & 0x03
+        payload_bytes = bytes(mv[p + 3 : block_end])
+        if lacing != 0 or not payload_bytes:
+            return
+
+        # Decompress Matroska ContentEncoding (zlib algo=0 or header-stripping algo=3)
+        if comp_algo == 0:
+            try:
+                payload_bytes = zlib.decompress(payload_bytes)
+            except zlib.error:
+                pass
+        elif comp_algo == 3 and header_strip_prefix:
+            payload_bytes = header_strip_prefix + payload_bytes
+        elif len(payload_bytes) >= 2 and payload_bytes[0] == 0x78 and payload_bytes[1] in (0x01, 0x5E, 0x9C, 0xDA):
+            # Auto-detect zlib header even if ContentEncodings omitted
+            try:
+                payload_bytes = zlib.decompress(payload_bytes)
+            except zlib.error:
+                pass
+
+        abs_ticks = max(0, cluster_ts + rel_ts)
+        pts_ms = int(round((abs_ticks * timestamp_scale_ns) / 1_000_000.0))
+        dur_ms = (
+            int(round((duration_ticks * timestamp_scale_ns) / 1_000_000.0))
+            if duration_ticks is not None and duration_ticks > 0
+            else None
+        )
+        raw_blocks.append((pts_ms, dur_ms, payload_bytes))
+
+    for top_id, top_start, top_end in _iter_ebml_children(mv, 0, n):
+        if top_id != 0x18538067:  # Segment
+            continue
+        for seg_id, seg_start, seg_end in _iter_ebml_children(mv, top_start, top_end):
+            if seg_id == 0x1549A966:  # Info
+                for info_id, i_start, i_end in _iter_ebml_children(mv, seg_start, seg_end):
+                    if info_id == 0x2AD7B1:  # TimestampScale
+                        val = _read_uint_be(mv, i_start, i_end)
+                        if val > 0:
+                            timestamp_scale_ns = val
+            elif seg_id == 0x1654AE6B:  # Tracks
+                for tr_id, tr_start, tr_end in _iter_ebml_children(mv, seg_start, seg_end):
+                    if tr_id != 0xAE:  # TrackEntry
+                        continue
+                    t_num: int | None = None
+                    t_codec = ""
+                    t_priv = ""
+                    t_algo: int | None = None
+                    t_strip = b""
+                    for field_id, f_start, f_end in _iter_ebml_children(mv, tr_start, tr_end):
+                        if field_id == 0xD7:  # TrackNumber
+                            t_num = _read_uint_be(mv, f_start, f_end)
+                        elif field_id == 0x86:  # CodecID
+                            t_codec = bytes(mv[f_start:f_end]).decode("ascii", errors="ignore").strip("\x00")
+                        elif field_id == 0x63A2:  # CodecPrivate
+                            t_priv = bytes(mv[f_start:f_end]).decode("utf-8", errors="replace")
+                        elif field_id == 0x6D80:  # ContentEncodings
+                            for enc_id, e_start, e_end in _iter_ebml_children(mv, f_start, f_end):
+                                if enc_id != 0x6240:  # ContentEncoding
+                                    continue
+                                for ce_id, c_start, c_end in _iter_ebml_children(mv, e_start, e_end):
+                                    if ce_id == 0x5034:  # ContentCompression
+                                        t_algo = 0  # Matroska spec default algo = 0 (zlib)
+                                        for cc_id, cc_start, cc_end in _iter_ebml_children(mv, c_start, c_end):
+                                            if cc_id == 0x4254:  # ContentCompAlgo
+                                                t_algo = _read_uint_be(mv, cc_start, cc_end)
+                                            elif cc_id == 0x4255:  # ContentCompSettings
+                                                t_strip = bytes(mv[cc_start:cc_end])
+                    if t_codec == "S_VOBSUB" or target_track_num is None:
+                        target_track_num = t_num
+                        codec_private_text = t_priv
+                        comp_algo = t_algo
+                        header_strip_prefix = t_strip
+            elif seg_id == 0x1F43B675:  # Cluster
+                cluster_ts = 0
+                for cl_id, c_start, c_end in _iter_ebml_children(mv, seg_start, seg_end):
+                    if cl_id == 0xE7:  # Timestamp
+                        cluster_ts = _read_uint_be(mv, c_start, c_end)
+                    elif cl_id == 0xA3:  # SimpleBlock
+                        _decode_block_payload(c_start, c_end, cluster_ts, None)
+                    elif cl_id == 0xA0:  # BlockGroup
+                        blk_span: tuple[int, int] | None = None
+                        blk_dur: int | None = None
+                        for bg_id, bg_start, bg_end in _iter_ebml_children(mv, c_start, c_end):
+                            if bg_id == 0xA1:  # Block
+                                blk_span = (bg_start, bg_end)
+                            elif bg_id == 0x9B:  # BlockDuration
+                                blk_dur = _read_uint_be(mv, bg_start, bg_end)
+                        if blk_span is not None:
+                            _decode_block_payload(blk_span[0], blk_span[1], cluster_ts, blk_dur)
+
+    frame_w, frame_h, palette_rgb = _parse_vobsub_codec_private_text(codec_private_text)
+    decoded_spus: list[DecodedSPU] = []
+    for idx, (pts_ms, dur_ms, spu_bytes) in enumerate(raw_blocks):
+        if dur_ms is not None and dur_ms > 0:
+            fallback_dur = dur_ms
+        elif idx + 1 < len(raw_blocks):
+            fallback_dur = max(600, min(5000, raw_blocks[idx + 1][0] - pts_ms))
+        else:
+            fallback_dur = 3000
+        spu = parse_spu_packet(spu_bytes, base_pts_ms=pts_ms, fallback_duration_ms=fallback_dur)
+        if spu is not None:
+            decoded_spus.append(spu)
+
+    return {
+        "frameWidth": frame_w,
+        "frameHeight": frame_h,
+        "paletteRGB": palette_rgb,
+        "spus": decoded_spus,
     }
 
 
@@ -871,6 +1106,7 @@ def decode_bitmap_subtitles(
     companion_ifo_raw = str(payload.get("companionIFOPath") or "").strip()
     stream_id = int(payload.get("subtitleStreamID") if payload.get("subtitleStreamID") is not None else 0x20)
     title_number = int(payload.get("titleNumber") or 1)
+    forced_only = bool(payload.get("forcedOnly") or False)
     output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-bitmap-crops"))
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -881,7 +1117,16 @@ def decode_bitmap_subtitles(
     palette_rgb: list[tuple[int, int, int]] = list(DEFAULT_HIGH_CONTRAST_PALETTE)
     decoded_spus: list[DecodedSPU] = []
 
-    if source_kind == "vobsub_pair" or source_path.suffix.lower() == ".idx":
+    if source_kind == "mkv_embedded_vobsub" or source_path.suffix.lower() in (".mkv", ".mks"):
+        if on_progress:
+            on_progress(0.15, 0, 1, f"Parsing Matroska EBML VobSub packets in {source_path.name}…")
+        parsed_mkv = parse_mkv_vobsub(source_path)
+        frame_w = parsed_mkv["frameWidth"]
+        frame_h = parsed_mkv["frameHeight"]
+        palette_rgb = parsed_mkv["paletteRGB"]
+        decoded_spus = parsed_mkv["spus"]
+
+    elif source_kind == "vobsub_pair" or source_path.suffix.lower() == ".idx":
         idx_meta = parse_vobsub_idx(source_path)
         frame_w = idx_meta["frameWidth"]
         frame_h = idx_meta["frameHeight"]
@@ -978,6 +1223,9 @@ def decode_bitmap_subtitles(
                 spu = parse_spu_packet(spu_bytes, base_pts_ms=rel_pts, fallback_duration_ms=fallback_dur)
                 if spu is not None:
                     decoded_spus.append(spu)
+
+    if forced_only:
+        decoded_spus = [spu for spu in decoded_spus if spu.is_forced]
 
     # Render every decoded SPU bitmap to lossless PNG inside jobs/<jobID>/stage1/crops/
     cues_out: list[dict[str, Any]] = []
@@ -1191,3 +1439,98 @@ def build_synthetic_vts_ifo(
         pgc_cursor += 0x100
 
     return bytes(sector0) + bytes(pgcit[:pgc_cursor])
+
+
+def wrap_spu_in_multipack_mpeg2_ps(
+    spu_bytes: bytes,
+    *,
+    pts_ms: int,
+    stream_id: int = 0x20,
+    max_chunk_bytes: int = 128,
+) -> bytes:
+    """Splits one SPU packet across multiple MPEG-2 PS Private Stream 1 (0xBD) packs to test multi-pack reassembly."""
+    chunks = [spu_bytes[i : i + max_chunk_bytes] for i in range(0, len(spu_bytes), max_chunk_bytes)] or [spu_bytes]
+    out = bytearray()
+    for idx, chunk in enumerate(chunks):
+        pack = b"\x00\x00\x01\xba\x44\x00\x04\x00\x04\x01\x01\x89\xc3\xf8"
+        payload = bytes([stream_id]) + chunk
+        if idx == 0:
+            pts = int(round(max(0, pts_ms) * 90.0))
+            pts_bytes = bytes(
+                [
+                    0x21 | (((pts >> 30) & 0x07) << 1),
+                    (pts >> 22) & 0xFF,
+                    0x01 | (((pts >> 15) & 0x7F) << 1),
+                    (pts >> 7) & 0xFF,
+                    0x01 | ((pts & 0x7F) << 1),
+                ]
+            )
+            pes_header = bytes([0x80, 0x80, 5]) + pts_bytes
+        else:
+            pes_header = bytes([0x80, 0x00, 0])
+        pes_len = len(pes_header) + len(payload)
+        out.extend(pack + b"\x00\x00\x01\xbd" + struct.pack(">H", pes_len) + pes_header + payload)
+    return bytes(out)
+
+
+def _ebml_vint_size(size: int) -> bytes:
+    if size < 0x7F:
+        return bytes([0x80 | size])
+    if size < 0x3FFF:
+        return struct.pack(">H", 0x4000 | size)
+    if size < 0x1FFFFF:
+        val = 0x200000 | size
+        return bytes([(val >> 16) & 0xFF, (val >> 8) & 0xFF, val & 0xFF])
+    return struct.pack(">I", 0x10000000 | size)
+
+
+def _ebml_elem(elem_id: bytes, body: bytes) -> bytes:
+    return elem_id + _ebml_vint_size(len(body)) + body
+
+
+def build_synthetic_mkv_vobsub(
+    *,
+    cues: Sequence[tuple[int, int | None, bytes]],
+    frame_width: int = 720,
+    frame_height: int = 480,
+    palette_hex: Sequence[str] = (
+        "000000", "ffffff", "101010", "808080", "000000", "000000", "000000", "000000",
+        "000000", "000000", "000000", "000000", "000000", "000000", "000000", "000000",
+    ),
+    zlib_compress: bool = True,
+) -> bytes:
+    """Builds a minimal valid Matroska EBML `.mkv` carrying an `S_VOBSUB` track (`CodecPrivate` + zlib/raw clusters)."""
+    ebml_header = _ebml_elem(b"\x1a\x45\xdf\xa3", _ebml_elem(b"\x42\x82", b"matroska"))
+    info = _ebml_elem(b"\x15\x49\xa9\x66", _ebml_elem(b"\x2a\xd7\xb1", struct.pack(">I", 1_000_000)))
+
+    codec_private = (
+        f"size: {frame_width}x{frame_height}\n"
+        f"palette: {', '.join(palette_hex)}\n"
+    ).encode("utf-8")
+
+    track_children = bytearray()
+    track_children.extend(_ebml_elem(b"\xd7", b"\x01"))  # TrackNumber = 1
+    track_children.extend(_ebml_elem(b"\x83", b"\x11"))  # TrackType = subtitle (17)
+    track_children.extend(_ebml_elem(b"\x86", b"S_VOBSUB"))
+    track_children.extend(_ebml_elem(b"\x63\xa2", codec_private))
+    if zlib_compress:
+        comp = _ebml_elem(b"\x50\x34", _ebml_elem(b"\x42\x54", b"\x00"))
+        enc = _ebml_elem(b"\x62\x40", comp)
+        track_children.extend(_ebml_elem(b"\x6d\x80", enc))
+
+    tracks = _ebml_elem(b"\x16\x54\xae\x6b", _ebml_elem(b"\xae", bytes(track_children)))
+
+    cluster_body = bytearray()
+    cluster_body.extend(_ebml_elem(b"\xe7", struct.pack(">I", 0)))  # Cluster Timestamp = 0 ms
+    for pts_ms, dur_ms, spu_bytes in cues:
+        payload = zlib.compress(spu_bytes) if zlib_compress else spu_bytes
+        block_bytes = bytes([0x81]) + struct.pack(">hB", int(pts_ms), 0x00) + payload
+        if dur_ms is not None:
+            bg = _ebml_elem(b"\xa1", block_bytes) + _ebml_elem(b"\x9b", struct.pack(">H", int(dur_ms)))
+            cluster_body.extend(_ebml_elem(b"\xa0", bg))
+        else:
+            cluster_body.extend(_ebml_elem(b"\xa3", block_bytes))
+
+    cluster = _ebml_elem(b"\x1f\x43\xb6\x75", bytes(cluster_body))
+    segment = _ebml_elem(b"\x18\x53\x80\x67", info + tracks + cluster)
+    return ebml_header + segment

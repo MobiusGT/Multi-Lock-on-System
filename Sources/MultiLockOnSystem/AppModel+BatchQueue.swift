@@ -81,9 +81,9 @@ extension AppModel {
 
             // Probe companion video/audio or primary video/VOB streams off the main actor
             let probePath: String? = switch item.sourceKind {
-            case .burnedInVideo, .vobIfoSingle:
+            case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle:
                 item.primaryPath
-            case .vobSubPair:
+            case .pgsSup, .vobSubPair:
                 item.companionVideoPath
             case .dvdVideoTS:
                 firstTitleVOB(inVideoTS: URL(fileURLWithPath: item.primaryPath))?.path
@@ -103,6 +103,12 @@ extension AppModel {
                         }
                     }
                 }
+            } else if item.sourceKind == .pgsSup {
+                job.selectedAudioTrackLabel = "Standalone Blu-ray PGS (No Companion Audio)"
+                job.videoWidth = 1920
+                job.videoHeight = 1080
+                job.videoResolution = "1920×1080"
+                job.enableAudioCrossCheck = false
             } else if item.sourceKind == .vobSubPair {
                 job.selectedAudioTrackLabel = "Standalone VobSub (No Companion Audio)"
                 job.videoWidth = 720

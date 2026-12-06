@@ -41,6 +41,13 @@ final class ExtractionJob {
     var selectedAudioTrackLabel: String = "Track 1 — Japanese (jpn), AAC 2.0"
     var isAudioTrackManuallyPinned: Bool = false
     var probedAudioTracksJSON: String = "[]"
+    var probedSubtitleTracksJSON: String = "[]"
+    /// Zero-based subtitle stream ordinal (`ffmpeg -map 0:s:<idx>`) for MKV/M2TS embedded bitmap/softsub tracks.
+    var selectedSubtitleTrackIndex: Int = 0
+    /// Codec name of the selected embedded subtitle stream (e.g. `hdmv_pgs_subtitle` or `dvd_subtitle`).
+    var selectedSubtitleCodec: String = ""
+    /// Filter bitmap subtitle decoding to only forced cues (`PGS 0x40` / `DVD FSTA_DSP`).
+    var forcedSubtitlesOnly: Bool = false
     var presetUID: UUID? = nil
     var presetName: String = "Default"
     var cueCount: Int = 0
@@ -89,12 +96,12 @@ final class ExtractionJob {
         set { inputSourceKindRaw = newValue.rawValue }
     }
 
-    /// Resolves the actual audio/video media path to probe or extract audio from (sourcePath for video/VOB, companionVideoPath for VobSub).
+    /// Resolves the actual audio/video media path to probe or extract audio from (sourcePath for video/MKV/VOB, companionVideoPath for PGS/VobSub).
     var effectiveMediaPath: String {
         switch inputSourceKind {
-        case .burnedInVideo, .vobIfoSingle, .dvdVideoTS:
+        case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle, .dvdVideoTS:
             return sourcePath
-        case .vobSubPair:
+        case .pgsSup, .vobSubPair:
             return companionVideoPath
         }
     }
@@ -178,6 +185,30 @@ final class ExtractionJob {
         }
     }
 
+    var probedSubtitleTracks: [SubtitleTrackInfo] {
+        get {
+            guard let data = probedSubtitleTracksJSON.data(using: .utf8),
+                  let tracks = try? JSONDecoder().decode([SubtitleTrackInfo].self, from: data)
+            else { return [] }
+            return tracks
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                probedSubtitleTracksJSON = json
+            }
+        }
+    }
+
+    var bitmapSubtitleTracks: [SubtitleTrackInfo] {
+        probedSubtitleTracks.filter(\.isBitmap)
+    }
+
+    var textSubtitleTracks: [SubtitleTrackInfo] {
+        probedSubtitleTracks.filter(\.isTextSoftsub)
+    }
+
     var probedMediaInfo: ProbedMediaInfo {
         ProbedMediaInfo(
             videoCodec: videoCodec,
@@ -187,7 +218,8 @@ final class ExtractionJob {
             displayAspectRatio: displayAspectRatio,
             frameRate: frameRate,
             durationSeconds: durationSeconds,
-            audioTracks: probedAudioTracks
+            audioTracks: probedAudioTracks,
+            subtitleTracks: probedSubtitleTracks
         )
     }
 
@@ -201,6 +233,19 @@ final class ExtractionJob {
         frameRate = info.frameRate
         durationSeconds = info.durationSeconds
         probedAudioTracks = info.audioTracks
+        probedSubtitleTracks = info.subtitleTracks
+
+        let bitmapSubs = info.bitmapSubtitleTracks
+        if !bitmapSubs.isEmpty {
+            let bestSubIdx = FFprobeParser.recommendedSubtitleTrackIndex(in: bitmapSubs, preferredLanguage: "eng")
+            if let match = bitmapSubs.first(where: { $0.subtitleIndex == bestSubIdx }) ?? bitmapSubs.first {
+                selectedSubtitleTrackIndex = match.subtitleIndex
+                selectedSubtitleCodec = match.codecName
+                if dvdSubtitleTrackLabel.isEmpty {
+                    dvdSubtitleTrackLabel = match.displayLabel
+                }
+            }
+        }
 
         if !isAudioTrackManuallyPinned {
             let bestIndex = FFprobeParser.recommendedAudioTrackIndex(
@@ -301,6 +346,7 @@ final class SubtitleCue {
     /// Reserved for Stage 2's VLM safety net if text remains clipped after Stage 1 auto-expansion.
     var isTextClipped: Bool = false
     var isTypeset: Bool = false
+    var isForced: Bool = false
     var typesetCategory: String = ""
     var textColorHex: String = ""
     var isTypesetSweepProbe: Bool = false

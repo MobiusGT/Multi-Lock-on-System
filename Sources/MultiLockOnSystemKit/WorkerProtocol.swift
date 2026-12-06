@@ -489,6 +489,7 @@ public struct WorkerDecodeBitmapPayload: Equatable, Codable, Sendable {
     public var companionIFOPath: String?
     public var subtitleStreamID: Int
     public var titleNumber: Int
+    public var forcedOnly: Bool?
     public var outputDir: String
 
     public init(
@@ -499,6 +500,7 @@ public struct WorkerDecodeBitmapPayload: Equatable, Codable, Sendable {
         companionIFOPath: String? = nil,
         subtitleStreamID: Int = 0x20,
         titleNumber: Int = 1,
+        forcedOnly: Bool? = nil,
         outputDir: String
     ) {
         self.jobID = jobID
@@ -508,6 +510,7 @@ public struct WorkerDecodeBitmapPayload: Equatable, Codable, Sendable {
         self.companionIFOPath = companionIFOPath
         self.subtitleStreamID = subtitleStreamID
         self.titleNumber = titleNumber
+        self.forcedOnly = forcedOnly
         self.outputDir = outputDir
     }
 }

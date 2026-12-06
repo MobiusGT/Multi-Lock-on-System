@@ -81,7 +81,7 @@ struct BatchFolderImportSheet: View {
                         .font(.title3.weight(.semibold))
                     InfoPopoverButton(
                         title: "Smart Folder Batching",
-                        message: "Recursively discovers supported videos, auto-pairs matching .idx/.sub VobSub files with sibling videos so they enqueue as one job, pairs .vob + .ifo DVD files, detects VIDEO_TS folders, sorts naturally (Ep 2 before Ep 10), and automatically skips files already in the Queue."
+                        message: "Recursively discovers supported videos, auto-pairs matching .sup Blu-ray PGS and .idx/.sub VobSub files with sibling videos so they enqueue as one job, pairs .vob + .ifo DVD files, detects VIDEO_TS folders, sorts naturally (Ep 2 before Ep 10), and automatically skips files already in the Queue."
                     )
                 }
 
@@ -94,6 +94,9 @@ struct BatchFolderImportSheet: View {
                 if let scanResult {
                     HStack(spacing: Space.sm) {
                         summaryPill("\(scanResult.videoCount) videos", symbol: "film")
+                        if scanResult.pgsSupCount > 0 {
+                            summaryPill("\(scanResult.pgsSupCount) PGS", symbol: "sparkles.tv")
+                        }
                         if scanResult.vobSubPairCount > 0 {
                             summaryPill("\(scanResult.vobSubPairCount) VobSub", symbol: "captions.bubble")
                         }

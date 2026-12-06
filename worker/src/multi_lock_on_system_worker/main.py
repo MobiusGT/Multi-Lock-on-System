@@ -16,6 +16,10 @@ from multi_lock_on_system_worker.dvd_bitmap import (
     decode_bitmap_subtitles,
     inspect_dvd_source,
 )
+from multi_lock_on_system_worker.pgs_bitmap import (
+    PGSBitmapError,
+    decode_pgs_subtitles,
+)
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, parse_request_line
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
@@ -558,8 +562,13 @@ def _handle_decode_bitmap_subtitles(
         )
 
     try:
-        result = decode_bitmap_subtitles(payload, on_progress=_on_progress)
-    except DVDBitmapError as exc:
+        source_kind = str(payload.get("sourceKind") or "")
+        source_path = str(payload.get("sourcePath") or "")
+        if source_kind == "pgs_sup" or source_path.lower().endswith(".sup"):
+            result = decode_pgs_subtitles(payload, on_progress=_on_progress)
+        else:
+            result = decode_bitmap_subtitles(payload, on_progress=_on_progress)
+    except (DVDBitmapError, PGSBitmapError) as exc:
         return emit_event(
             request_id=request_id,
             command="decode_bitmap_subtitles",
