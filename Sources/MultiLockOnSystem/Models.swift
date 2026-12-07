@@ -44,6 +44,7 @@ final class AppModel {
     var subCompareOriginalCCSourceLabel: String? = nil
     var subCompareOriginalCCCues: [SubCompareCue] = []
     var subCompareSceneCutMs: [Int] = []
+    var subCompareChapters: [MediaChapter] = []
     var subCompareShowOriginalCC: Bool = true
     var subCompareShowRomaji: Bool = true
     var subCompareShowAITranslation: Bool = true

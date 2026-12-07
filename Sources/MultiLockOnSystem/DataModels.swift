@@ -42,6 +42,7 @@ final class ExtractionJob {
     var isAudioTrackManuallyPinned: Bool = false
     var probedAudioTracksJSON: String = "[]"
     var probedSubtitleTracksJSON: String = "[]"
+    var probedChaptersJSON: String = "[]"
     /// Zero-based subtitle stream ordinal (`ffmpeg -map 0:s:<idx>`) for MKV/M2TS embedded bitmap/softsub tracks.
     var selectedSubtitleTrackIndex: Int = 0
     /// Codec name of the selected embedded subtitle stream (e.g. `hdmv_pgs_subtitle` or `dvd_subtitle`).
@@ -201,6 +202,22 @@ final class ExtractionJob {
         }
     }
 
+    var probedChapters: [MediaChapter] {
+        get {
+            guard let data = probedChaptersJSON.data(using: .utf8),
+                  let chapters = try? JSONDecoder().decode([MediaChapter].self, from: data)
+            else { return [] }
+            return chapters
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                probedChaptersJSON = json
+            }
+        }
+    }
+
     var bitmapSubtitleTracks: [SubtitleTrackInfo] {
         probedSubtitleTracks.filter(\.isBitmap)
     }
@@ -219,7 +236,8 @@ final class ExtractionJob {
             frameRate: frameRate,
             durationSeconds: durationSeconds,
             audioTracks: probedAudioTracks,
-            subtitleTracks: probedSubtitleTracks
+            subtitleTracks: probedSubtitleTracks,
+            chapters: probedChapters
         )
     }
 
@@ -234,6 +252,7 @@ final class ExtractionJob {
         durationSeconds = info.durationSeconds
         probedAudioTracks = info.audioTracks
         probedSubtitleTracks = info.subtitleTracks
+        probedChapters = info.chapters
 
         let bitmapSubs = info.bitmapSubtitleTracks
         if !bitmapSubs.isEmpty {
@@ -509,6 +528,9 @@ final class ShowPreset {
     var glossaryEntriesJSON: String = ""
     var glossaryTermsRaw: String = ""
     var honorificsPolicyRaw: String = HonorificsPolicy.flagMismatches.rawValue
+    var skipOPEDChaptersInOCR: Bool = false
+    var openingTemplateASSPath: String? = nil
+    var endingTemplateASSPath: String? = nil
     var assFontName: String = "Arial"
     var assFontSize: Int = 48
     var assOutlineWidth: Double = 2.0
@@ -666,7 +688,8 @@ final class ShowPreset {
             exclusionMasks: exclusionMasks,
             styleSampleFilenames: styleSamples.map(\.filename),
             timingRules: timingRules,
-            glossaryEntries: glossaryEntries
+            glossaryEntries: glossaryEntries,
+            skipOPEDChaptersInOCR: skipOPEDChaptersInOCR
         )
     }
 

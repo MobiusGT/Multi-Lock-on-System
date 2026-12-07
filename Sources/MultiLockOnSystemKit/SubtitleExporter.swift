@@ -91,6 +91,8 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     public var sourceLanguage: String
     public var assStyle: ASSStyleOptions
     public var assStyleMerge: ASSMergeInput?
+    /// Additional shifted non-dialogue `.ass` bundles (e.g. Show Preset OP/ED templates) to merge into `.ass` export.
+    public var extraASSBundles: [ASSNonDialogueBundle]
 
     public init(
         exportSRT: Bool = true,
@@ -102,7 +104,8 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         presetName: String = "",
         sourceLanguage: String = "jpn",
         assStyle: ASSStyleOptions = .default,
-        assStyleMerge: ASSMergeInput? = nil
+        assStyleMerge: ASSMergeInput? = nil,
+        extraASSBundles: [ASSNonDialogueBundle] = []
     ) {
         self.exportSRT = exportSRT
         self.exportASS = exportASS
@@ -114,6 +117,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         self.sourceLanguage = sourceLanguage
         self.assStyle = assStyle
         self.assStyleMerge = assStyleMerge
+        self.extraASSBundles = extraASSBundles
     }
 }
 
@@ -356,11 +360,18 @@ public enum ASSExporter: Sendable {
             }
         }
 
-        let rendered = lines.joined(separator: "\n") + "\n"
+        var rendered = lines.joined(separator: "\n") + "\n"
         if let mergeInput = options.assStyleMerge, !mergeInput.package.isEmpty {
-            return ASSStyleMerger.merge(
+            rendered = ASSStyleMerger.merge(
                 renderedMasterASS: rendered,
                 input: mergeInput,
+                globalTimingOffsetMs: timingOffset
+            )
+        }
+        for bundle in options.extraASSBundles where !bundle.isEmpty {
+            rendered = ASSStyleMerger.merge(
+                renderedMasterASS: rendered,
+                input: ASSMergeInput(package: bundle, trackOffsetMs: 0, fpsScaleFactor: 1.0),
                 globalTimingOffsetMs: timingOffset
             )
         }

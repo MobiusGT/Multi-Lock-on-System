@@ -79,7 +79,8 @@ extension AppModel {
         includeSRT: Bool = true,
         includeASS: Bool = true,
         includeReleaseNotes: Bool = false,
-        styleOverride: ASSStyleOptions? = nil
+        styleOverride: ASSStyleOptions? = nil,
+        extraASSBundles: [ASSNonDialogueBundle] = []
     ) throws -> SubtitleExportResult {
         guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
             throw SubtitleExportError.noExportableCues
@@ -119,7 +120,8 @@ extension AppModel {
             title: job.title,
             presetName: job.presetName,
             sourceLanguage: preset?.sourceLanguage ?? "jpn",
-            assStyle: styleOverride ?? preset?.assStyleOptions ?? .default
+            assStyle: styleOverride ?? preset?.assStyleOptions ?? .default,
+            extraASSBundles: extraASSBundles
         )
 
         let result = try SubtitleExporter.export(
@@ -149,6 +151,7 @@ struct ExportSheetView: View {
     @State private var includeSRT: Bool = true
     @State private var includeASS: Bool = true
     @State private var includeReleaseNotes: Bool = false
+    @State private var injectOPEDTemplates: Bool = true
     @State private var destinationURL: URL = FileManager.default.temporaryDirectory
     @State private var styleDraft: ASSStyleOptions = .default
     @State private var showStyleOverride: Bool = false
@@ -259,6 +262,39 @@ struct ExportSheetView: View {
 
     private var resolvedFFmpegPath: String? {
         model.dependencies.probes[.ffmpeg]?.executablePath
+    }
+
+    private var activeExportPreset: ShowPreset? {
+        if isSubCompareExport {
+            return model.resolvedSubComparePreset()
+        }
+        if let job = targetJob {
+            return model.resolvedPreset(for: job)
+        }
+        return nil
+    }
+
+    private var activeExportChapters: [MediaChapter] {
+        isSubCompareExport ? model.subCompareChapters : (targetJob?.probedChapters ?? [])
+    }
+
+    private var matchedOPEDTemplates: [MatchedChapterTemplate] {
+        guard let preset = activeExportPreset else { return [] }
+        return ChapterHelper.matchedTemplates(
+            chapters: activeExportChapters,
+            openingTemplatePath: preset.openingTemplateASSPath,
+            endingTemplatePath: preset.endingTemplateASSPath
+        )
+    }
+
+    private var opedTemplatesPopoverMessage: String {
+        let items = matchedOPEDTemplates.map { match in
+            "• \(match.chapter.kind.displayTitle) (\(match.chapter.formattedRange)) ← \(match.filename)"
+        }
+        let offsetNote = styleDraft.globalTimingOffsetMs == 0
+            ? "Templates are shifted to each chapter's exact start timestamp."
+            : "Templates are shifted to each chapter's start timestamp plus your \(styleDraft.globalTimingOffsetMs > 0 ? "+" : "")\(styleDraft.globalTimingOffsetMs) ms global offset."
+        return "Detected MKV chapters matched to your Show Preset templates:\n\n" + items.joined(separator: "\n") + "\n\n\(offsetNote) Styles are deduplicated and merged chronologically without altering dialogue."
     }
 
     var body: some View {
@@ -416,6 +452,21 @@ struct ExportSheetView: View {
                             title: "Merge Non-Dialogue Styles (.ass)",
                             message: "Appends deduplicated [V4+ Styles] and merges Sign, Typeset, OP, ED, and positioned events chronologically (applying both the track's aligned offset and your global export offset) without altering Master dialogue."
                         )
+                    }
+                    .padding(.leading, Space.xl)
+                }
+
+                if includeASS && !matchedOPEDTemplates.isEmpty {
+                    HStack(spacing: Space.xs) {
+                        Toggle("Inject Show Preset OP/ED .ass Templates (\(matchedOPEDTemplates.count))", isOn: $injectOPEDTemplates)
+                            .toggleStyle(.checkbox)
+                            .help("Shift attached Show Preset Opening/Ending .ass templates to detected MKV chapter timestamps and merge into exported .ass")
+
+                        InfoPopoverButton(
+                            title: "Auto-Shifted OP/ED .ass Templates",
+                            message: opedTemplatesPopoverMessage
+                        )
+                        Spacer()
                     }
                     .padding(.leading, Space.xl)
                 }
@@ -1213,6 +1264,14 @@ struct ExportSheetView: View {
 
     private func performExport() {
         do {
+            let extraBundles: [ASSNonDialogueBundle] = (includeASS && injectOPEDTemplates && !matchedOPEDTemplates.isEmpty)
+                ? ChapterHelper.loadMatchedTemplateBundles(
+                    chapters: activeExportChapters,
+                    openingTemplatePath: activeExportPreset?.openingTemplateASSPath,
+                    endingTemplatePath: activeExportPreset?.endingTemplateASSPath
+                )
+                : []
+
             let result: SubtitleExportResult
             if isSubCompareExport {
                 result = try model.exportSubCompareMaster(
@@ -1220,7 +1279,8 @@ struct ExportSheetView: View {
                     includeSRT: includeSRT,
                     includeASS: includeASS,
                     includeReleaseNotes: includeReleaseNotes,
-                    styleOverride: styleDraft
+                    styleOverride: styleDraft,
+                    extraASSBundles: extraBundles
                 )
             } else if let job = targetJob {
                 result = try model.exportJobSubtitles(
@@ -1229,7 +1289,8 @@ struct ExportSheetView: View {
                     includeSRT: includeSRT,
                     includeASS: includeASS,
                     includeReleaseNotes: includeReleaseNotes,
-                    styleOverride: styleDraft
+                    styleOverride: styleDraft,
+                    extraASSBundles: extraBundles
                 )
             } else {
                 return

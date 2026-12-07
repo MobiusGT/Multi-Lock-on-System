@@ -65,6 +65,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
     public var styleSampleFilenames: [String]
     public var timingRules: TimingCleanupRules
     public var glossaryEntries: [ShowGlossaryEntry]
+    public var skipOPEDChaptersInOCR: Bool
 
     public init(
         sourceLanguage: String,
@@ -74,7 +75,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         exclusionMasks: [ExclusionMask],
         styleSampleFilenames: [String],
         timingRules: TimingCleanupRules,
-        glossaryEntries: [ShowGlossaryEntry]
+        glossaryEntries: [ShowGlossaryEntry],
+        skipOPEDChaptersInOCR: Bool = false
     ) {
         self.sourceLanguage = sourceLanguage
         self.bottomZone = bottomZone
@@ -84,6 +86,20 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         self.styleSampleFilenames = styleSampleFilenames
         self.timingRules = timingRules
         self.glossaryEntries = glossaryEntries
+        self.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sourceLanguage = try c.decode(String.self, forKey: .sourceLanguage)
+        bottomZone = try c.decode(NormalizedRect.self, forKey: .bottomZone)
+        hasTopZone = try c.decode(Bool.self, forKey: .hasTopZone)
+        topZone = try c.decode(NormalizedRect.self, forKey: .topZone)
+        exclusionMasks = try c.decode([ExclusionMask].self, forKey: .exclusionMasks)
+        styleSampleFilenames = try c.decode([String].self, forKey: .styleSampleFilenames)
+        timingRules = try c.decode(TimingCleanupRules.self, forKey: .timingRules)
+        glossaryEntries = try c.decode([ShowGlossaryEntry].self, forKey: .glossaryEntries)
+        skipOPEDChaptersInOCR = try c.decodeIfPresent(Bool.self, forKey: .skipOPEDChaptersInOCR) ?? false
     }
 }
 

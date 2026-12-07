@@ -187,6 +187,7 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
     public var durationSeconds: Double
     public var audioTracks: [AudioTrackInfo]
     public var subtitleTracks: [SubtitleTrackInfo]
+    public var chapters: [MediaChapter]
 
     public var bitmapSubtitleTracks: [SubtitleTrackInfo] {
         subtitleTracks.filter(\.isBitmap)
@@ -233,7 +234,8 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         frameRate: Double = 23.976,
         durationSeconds: Double = 0,
         audioTracks: [AudioTrackInfo] = [],
-        subtitleTracks: [SubtitleTrackInfo] = []
+        subtitleTracks: [SubtitleTrackInfo] = [],
+        chapters: [MediaChapter] = []
     ) {
         self.videoCodec = videoCodec
         self.width = width
@@ -244,6 +246,7 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         self.durationSeconds = durationSeconds
         self.audioTracks = audioTracks
         self.subtitleTracks = subtitleTracks
+        self.chapters = chapters
     }
 
     public init(from decoder: Decoder) throws {
@@ -257,6 +260,7 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         self.durationSeconds = try c.decode(Double.self, forKey: .durationSeconds)
         self.audioTracks = try c.decodeIfPresent([AudioTrackInfo].self, forKey: .audioTracks) ?? []
         self.subtitleTracks = try c.decodeIfPresent([SubtitleTrackInfo].self, forKey: .subtitleTracks) ?? []
+        self.chapters = try c.decodeIfPresent([MediaChapter].self, forKey: .chapters) ?? []
     }
 }
 
@@ -330,7 +334,7 @@ public enum FFprobeError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
-/// Pure parser for `ffprobe -v quiet -print_format json -show_format -show_streams` output.
+/// Pure parser for `ffprobe -v quiet -print_format json -show_format -show_streams -show_chapters` output.
 public enum FFprobeParser: Sendable {
     public static func arguments(for videoPath: String) -> [String] {
         [
@@ -338,7 +342,9 @@ public enum FFprobeParser: Sendable {
             "-print_format", "json",
             "-show_format",
             "-show_streams",
-            videoPath,
+            "-show_chapters",
+            "-protocol_whitelist", "file",
+            "-i", videoPath,
         ]
     }
 
@@ -386,8 +392,22 @@ public enum FFprobeParser: Sendable {
                     case tags
                 }
             }
+            struct Chapter: Decodable {
+                var id: Int?
+                var startTime: String?
+                var endTime: String?
+                var tags: [String: String]?
+
+                enum CodingKeys: String, CodingKey {
+                    case id
+                    case startTime = "start_time"
+                    case endTime = "end_time"
+                    case tags
+                }
+            }
             var format: Format?
             var streams: [Stream]?
+            var chapters: [Chapter]?
         }
 
         let root: Root
@@ -472,6 +492,30 @@ public enum FFprobeParser: Sendable {
             subtitleOrdinal += 1
         }
 
+        var parsedChapters: [MediaChapter] = []
+        for (idx, ch) in (root.chapters ?? []).enumerated() {
+            let startSec = ch.startTime.flatMap(Double.init) ?? 0.0
+            let endSec = ch.endTime.flatMap(Double.init) ?? startSec
+            let startMs = max(0, Int((startSec * 1000.0).rounded()))
+            let endMs = max(startMs, Int((endSec * 1000.0).rounded()))
+            let lowerTags = Dictionary(
+                uniqueKeysWithValues: (ch.tags ?? [:]).map { ($0.key.lowercased(), $0.value) }
+            )
+            let title = (lowerTags["title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            parsedChapters.append(
+                MediaChapter(
+                    id: ch.id ?? idx,
+                    title: title,
+                    startMs: startMs,
+                    endMs: endMs
+                )
+            )
+        }
+        parsedChapters.sort { lhs, rhs in
+            if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
+            return lhs.endMs < rhs.endMs
+        }
+
         return ProbedMediaInfo(
             videoCodec: video.codecName ?? "unknown",
             width: width,
@@ -481,7 +525,8 @@ public enum FFprobeParser: Sendable {
             frameRate: fps,
             durationSeconds: duration,
             audioTracks: audioTracks,
-            subtitleTracks: subtitleTracks
+            subtitleTracks: subtitleTracks,
+            chapters: parsedChapters
         )
     }
 

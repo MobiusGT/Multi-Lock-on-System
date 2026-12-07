@@ -760,6 +760,7 @@ extension AppModel {
                 if let probed {
                     self.subCompareVideoWidth = max(320, probed.width)
                     self.subCompareVideoHeight = max(240, probed.height)
+                    self.subCompareChapters = probed.chapters
                     self.refreshSubCompareLiveSubtitles()
 
                     // S-034: Auto-check embedded original-language text softsub (skipping Whisper!)
@@ -1268,7 +1269,8 @@ extension AppModel {
         includeSRT: Bool = true,
         includeASS: Bool = true,
         includeReleaseNotes: Bool = false,
-        styleOverride: ASSStyleOptions? = nil
+        styleOverride: ASSStyleOptions? = nil,
+        extraASSBundles: [ASSNonDialogueBundle] = []
     ) throws -> SubtitleExportResult {
         let cues = makeSubCompareExportableCues()
         guard !cues.isEmpty else {
@@ -1289,7 +1291,8 @@ extension AppModel {
             presetName: preset?.name ?? "Master Comparison",
             sourceLanguage: preset?.sourceLanguage ?? "jpn",
             assStyle: styleOverride ?? preset?.assStyleOptions ?? .default,
-            assStyleMerge: resolvedSubCompareASSStyleMerge()
+            assStyleMerge: resolvedSubCompareASSStyleMerge(),
+            extraASSBundles: extraASSBundles
         )
         return try SubtitleExporter.export(
             cues: cues,
@@ -1591,6 +1594,7 @@ extension AppModel {
         subCompareTracks = []
         subCompareAnchorSlot = 0
         subCompareMergeNonDialogueSlot = nil
+        subCompareChapters = []
         subCompareWaveformTask?.cancel()
         subCompareWaveformTask = nil
         subCompareWaveformWindow = nil

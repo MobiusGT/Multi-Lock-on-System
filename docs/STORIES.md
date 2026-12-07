@@ -641,6 +641,14 @@ Acceptance:
 - [unit] `MKVMuxer` unit tests (added in M10) verify `buildMkvmergeArguments`, `buildFFmpegFallbackArguments`, font MIME types (`font/ttf`, `font/otf`, `font/collection`), hard in-place overwrite refusal, and `DependencyResolver` / `DependencyCommandBuilder` support for optional `.mkvmerge` (`mkvtoolnix`).
 Status: in-review (pending M10 verification)
 
+### S-043 MKV chapter-aware OP/ED OCR skipping & reusable Show Preset `.ass` templates
+As the user, `FFprobeParser` automatically probes MKV chapters (`-show_chapters`, `-protocol_whitelist file`) and classifies Opening/Ending (45–150 s) and Preview (5–45 s) chapters via `ChapterHelper`; I can toggle **"Skip OP / ED chapters during OCR"** and attach reusable 0:00-anchored Opening/Ending `.ass` templates under `Presets & Glossary > OP / ED Chapter Automation`, skip OCR inside detected OP/ED intervals during Stage 1 to save time and Vision API credits, and automatically shift & inject those `.ass` templates to each episode's chapter timestamps (plus global timing offset) during `.ass` export.
+Screens: presets-glossary, capture-queue, export-sheet
+Depends: S-042
+Acceptance:
+- [unit] `FFprobeParser` & `ChapterHelper` unit tests (added in M10) verify `-show_chapters`/`-protocol_whitelist file` args, backward-compatible `ProbedMediaInfo` decoding, OP/ED/Preview regex + duration sanity bounds (45–150 s / 5–45 s), `skipIntervalsMs`, `shiftASSTemplateEvents`, and chronological style-deduplicated `.ass` merging in `ASSExporter.render`.
+Status: in-review (pending M10 verification)
+
 ---
 
 ## Seed Data

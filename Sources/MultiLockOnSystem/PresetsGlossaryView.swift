@@ -1,6 +1,8 @@
+import AppKit
 import MultiLockOnSystemKit
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Presets & Glossary workspace: manage reusable Show Presets (identity, source language,
 /// Crop Zones & Exclusion Masks summary, Target Style Samples, timing/cleanup defaults,
@@ -214,6 +216,7 @@ private struct PresetDetailEditor: View {
     @State private var nameDraft: String = ""
     @State private var showTimingRules: Bool = true
     @State private var showASSStyling: Bool = false
+    @State private var showOPEDAutomation: Bool = false
     @State private var assFontDraft: String = "Arial"
     @State private var newTerm: String = ""
     @State private var newReading: String = ""
@@ -233,6 +236,8 @@ private struct PresetDetailEditor: View {
                 .gridProbe("timing", area: "page", edge: "editor")
             assStylingCard
                 .gridProbe("ass-styling", area: "page", edge: "editor")
+            opedAutomationCard
+                .gridProbe("oped-automation", area: "page", edge: "editor")
             glossaryCard
                 .gridProbe("glossary", area: "page", edge: "editor")
         }
@@ -656,6 +661,166 @@ private struct PresetDetailEditor: View {
                 }
             }
         }
+    }
+
+    private var opedAutomationCard: some View {
+        let hasOP = !(preset.openingTemplateASSPath ?? "").isEmpty
+        let hasED = !(preset.endingTemplateASSPath ?? "").isEmpty
+        let activeBits: [String] = [
+            preset.skipOPEDChaptersInOCR ? "Skip OP/ED OCR" : nil,
+            hasOP ? "OP Template" : nil,
+            hasED ? "ED Template" : nil,
+        ].compactMap { $0 }
+        let collapsedLabel = activeBits.isEmpty
+            ? "OP / ED Chapter Automation (Off)"
+            : "OP / ED Chapter Automation (\(activeBits.joined(separator: " • ")))"
+
+        return SectionCard {
+            FullRowDisclosure(
+                "OP / ED Chapter Automation",
+                collapsedTitle: collapsedLabel,
+                help: "Click anywhere on this row to configure MKV OP/ED chapter OCR skipping and reusable 0:00-anchored .ass templates",
+                isExpanded: $showOPEDAutomation
+            ) {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    HStack(spacing: Space.xs) {
+                        Toggle(
+                            "Skip OP / ED chapters during OCR",
+                            isOn: Binding(
+                                get: { preset.skipOPEDChaptersInOCR },
+                                set: { enabled in
+                                    model.updatePresetOPEDAutomation(
+                                        skipOPEDChaptersInOCR: enabled,
+                                        openingTemplateASSPath: preset.openingTemplateASSPath,
+                                        endingTemplateASSPath: preset.endingTemplateASSPath,
+                                        for: preset.uid,
+                                        undoManager: undoManager
+                                    )
+                                }
+                            )
+                        )
+                        .help("Skip Stage 1 & Stage 2 OCR across detected MKV Opening and Ending chapters (45–150 s)")
+
+                        InfoPopoverButton(
+                            title: "MKV Chapter-Aware OP/ED OCR Skipping",
+                            message: "When an MKV contains labeled Opening or Ending chapters (sanity-checked between 45 s and 150 s so misnamed episode acts are never skipped), Stage 1 & Stage 2 skip OCR inside those intervals to save scan time and Vision API credits.\n\nPair with reusable 0:00-anchored OP/ED .ass templates below to inject styled theme lyrics automatically at each episode's exact chapter timestamps on export."
+                        )
+                        Spacer()
+                    }
+
+                    Divider()
+
+                    templateFileRow(
+                        label: "Opening Template (.ass, 0:00-anchored)",
+                        currentPath: preset.openingTemplateASSPath,
+                        chooseHelp: "Choose a 0:00-anchored Opening .ass template to shift to each episode's OP chapter on export",
+                        onChoose: {
+                            if let chosen = pickASSTemplateFile(title: "Choose Opening .ass Template") {
+                                model.updatePresetOPEDAutomation(
+                                    skipOPEDChaptersInOCR: preset.skipOPEDChaptersInOCR,
+                                    openingTemplateASSPath: chosen,
+                                    endingTemplateASSPath: preset.endingTemplateASSPath,
+                                    for: preset.uid,
+                                    undoManager: undoManager
+                                )
+                            }
+                        },
+                        onClear: {
+                            model.updatePresetOPEDAutomation(
+                                skipOPEDChaptersInOCR: preset.skipOPEDChaptersInOCR,
+                                openingTemplateASSPath: nil,
+                                endingTemplateASSPath: preset.endingTemplateASSPath,
+                                for: preset.uid,
+                                undoManager: undoManager
+                            )
+                        }
+                    )
+
+                    templateFileRow(
+                        label: "Ending Template (.ass, 0:00-anchored)",
+                        currentPath: preset.endingTemplateASSPath,
+                        chooseHelp: "Choose a 0:00-anchored Ending .ass template to shift to each episode's ED chapter on export",
+                        onChoose: {
+                            if let chosen = pickASSTemplateFile(title: "Choose Ending .ass Template") {
+                                model.updatePresetOPEDAutomation(
+                                    skipOPEDChaptersInOCR: preset.skipOPEDChaptersInOCR,
+                                    openingTemplateASSPath: preset.openingTemplateASSPath,
+                                    endingTemplateASSPath: chosen,
+                                    for: preset.uid,
+                                    undoManager: undoManager
+                                )
+                            }
+                        },
+                        onClear: {
+                            model.updatePresetOPEDAutomation(
+                                skipOPEDChaptersInOCR: preset.skipOPEDChaptersInOCR,
+                                openingTemplateASSPath: preset.openingTemplateASSPath,
+                                endingTemplateASSPath: nil,
+                                for: preset.uid,
+                                undoManager: undoManager
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private func templateFileRow(
+        label: String,
+        currentPath: String?,
+        chooseHelp: String,
+        onChoose: @escaping () -> Void,
+        onClear: @escaping () -> Void
+    ) -> some View {
+        let trimmed = currentPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let filename = trimmed.isEmpty ? "None selected" : URL(fileURLWithPath: trimmed).lastPathComponent
+        let exists = !trimmed.isEmpty && FileManager.default.fileExists(atPath: trimmed)
+
+        return HStack(spacing: Space.sm) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.callout.weight(.medium))
+                HStack(spacing: Space.xs) {
+                    Text(filename)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(trimmed.isEmpty ? .secondary : (exists ? .primary : Surface.warning))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(trimmed.isEmpty ? label : trimmed)
+                    if !trimmed.isEmpty && !exists {
+                        Text("(missing)")
+                            .font(.caption2)
+                            .foregroundStyle(Surface.warning)
+                    }
+                }
+            }
+
+            Spacer(minLength: Space.sm)
+
+            Button("Choose .ass…", action: onChoose)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(chooseHelp)
+
+            if !trimmed.isEmpty {
+                Button("Clear", action: onClear)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .foregroundStyle(.secondary)
+                    .help("Remove this .ass template from the Show Preset")
+            }
+        }
+    }
+
+    private func pickASSTemplateFile(title: String) -> String? {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = ["ass"].compactMap { UTType(filenameExtension: $0) }
+        return panel.runModal() == .OK ? panel.url?.path : nil
     }
 
     private var glossaryCard: some View {

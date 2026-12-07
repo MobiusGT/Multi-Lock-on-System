@@ -485,6 +485,7 @@ public struct StageCacheManager: Sendable {
             "tsSweep=\(e.stage1TypesetSweepEnabled ? 1 : 0)",
             "tsFPS=\(String(format: "%.2f", locale: locale, e.stage1TypesetSweepFPS))",
             "tsFilter=\(e.stage1TypesetScriptFilter.rawValue)",
+            "skipOPED=\(inputs.preset.skipOPEDChaptersInOCR ? 1 : 0)",
         ].joined(separator: "\n"))
 
         let fp15 = sha256Hex([

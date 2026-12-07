@@ -133,7 +133,8 @@ extension AppModel {
             engines: inputs.engines,
             ffmpegPath: ffmpegPath,
             cacheRootDirectory: presetAssetsRootDirectory,
-            stage1Fingerprint: fingerprints.stage1
+            stage1Fingerprint: fingerprints.stage1,
+            probedChapters: job.probedChapters
         )
 
         isExtracting = true

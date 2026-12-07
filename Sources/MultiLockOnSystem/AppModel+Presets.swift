@@ -212,6 +212,45 @@ extension AppModel {
         undoManager?.setActionName("Change Honorifics Policy")
     }
 
+    func updatePresetOPEDAutomation(
+        skipOPEDChaptersInOCR: Bool,
+        openingTemplateASSPath: String?,
+        endingTemplateASSPath: String?,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let prevSkip = preset.skipOPEDChaptersInOCR
+        let prevOP = preset.openingTemplateASSPath
+        let prevED = preset.endingTemplateASSPath
+        let nextOP = openingTemplateASSPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextED = endingTemplateASSPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedOP = (nextOP?.isEmpty == false) ? nextOP : nil
+        let cleanedED = (nextED?.isEmpty == false) ? nextED : nil
+
+        guard prevSkip != skipOPEDChaptersInOCR || prevOP != cleanedOP || prevED != cleanedED else { return }
+
+        preset.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
+        preset.openingTemplateASSPath = cleanedOP
+        preset.endingTemplateASSPath = cleanedED
+        try? container.mainContext.save()
+
+        if prevSkip != skipOPEDChaptersInOCR {
+            markDownstreamCachesStale(for: presetUID, stages: [.stage1CueDetection, .stage2VisionOCR])
+        }
+
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.updatePresetOPEDAutomation(
+                skipOPEDChaptersInOCR: prevSkip,
+                openingTemplateASSPath: prevOP,
+                endingTemplateASSPath: prevED,
+                for: presetUID,
+                undoManager: undoManager
+            )
+        }
+        undoManager?.setActionName("Update OP/ED Chapter Automation")
+    }
+
     // MARK: - Show Glossary
 
     func replaceGlossaryEntries(

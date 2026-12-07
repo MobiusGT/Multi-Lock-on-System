@@ -47,6 +47,37 @@ struct Stage1RunRequest: Sendable {
     let ffmpegPath: String
     let cacheRootDirectory: URL
     let stage1Fingerprint: String
+    let probedChapters: [MediaChapter]
+
+    nonisolated init(
+        jobUID: UUID,
+        videoPath: String,
+        codedWidth: Int,
+        codedHeight: Int,
+        sampleAspectRatio: String,
+        frameRate: Double,
+        durationSeconds: Double,
+        preset: ShowPresetSnapshot,
+        engines: EngineConfiguration,
+        ffmpegPath: String,
+        cacheRootDirectory: URL,
+        stage1Fingerprint: String,
+        probedChapters: [MediaChapter] = []
+    ) {
+        self.jobUID = jobUID
+        self.videoPath = videoPath
+        self.codedWidth = codedWidth
+        self.codedHeight = codedHeight
+        self.sampleAspectRatio = sampleAspectRatio
+        self.frameRate = frameRate
+        self.durationSeconds = durationSeconds
+        self.preset = preset
+        self.engines = engines
+        self.ffmpegPath = ffmpegPath
+        self.cacheRootDirectory = cacheRootDirectory
+        self.stage1Fingerprint = stage1Fingerprint
+        self.probedChapters = probedChapters
+    }
 }
 
 /// Completed Stage 1 output returned back to the main actor.
@@ -139,6 +170,19 @@ enum Stage1Runner {
         var totalScanned = 0
         var useVideoToolboxForRun = true
         let scanStart = ContinuousClock.now
+
+        if request.preset.skipOPEDChaptersInOCR,
+           let skipSummary = ChapterHelper.formatSkipSummary(from: request.probedChapters)
+        {
+            onProgress(
+                Stage1ProgressUpdate(
+                    scannedFrames: 0,
+                    totalFrames: totalEstimatedFrames,
+                    fraction: 0.01,
+                    message: skipSummary
+                )
+            )
+        }
 
         for (zoneIndex, (zoneKind, zoneRect)) in zones.enumerated() {
             if Task.isCancelled {
@@ -1319,6 +1363,9 @@ enum Stage1Runner {
         var observations: [TypesetBoxObservation] = []
         var frameIdx = 0
 
+        let skipIntervals: [ClosedRange<Int>] = request.preset.skipOPEDChaptersInOCR
+            ? ChapterHelper.skipIntervalsMs(from: request.probedChapters)
+            : []
         let batchSize = 8
         var pendingBatch: [(timestampMs: Int, data: Data)] = []
         pendingBatch.reserveCapacity(batchSize)
@@ -1377,6 +1424,9 @@ enum Stage1Runner {
                 readOffset += bytesPerFrame
                 let timestampMs = Int((Double(frameIdx) * 1000.0 / sweepFPS).rounded())
                 frameIdx += 1
+                if !skipIntervals.isEmpty && ChapterHelper.shouldSkip(timestampMs: timestampMs, skipIntervals: skipIntervals) {
+                    continue
+                }
                 pendingBatch.append((timestampMs, frameBytes))
                 if pendingBatch.count >= batchSize {
                     flushBatch()
@@ -1682,6 +1732,10 @@ enum Stage1Runner {
             }
         }
 
+        let skipIntervals: [ClosedRange<Int>] = request.preset.skipOPEDChaptersInOCR
+            ? ChapterHelper.skipIntervalsMs(from: request.probedChapters)
+            : []
+
         while true {
             if Task.isCancelled {
                 return samples
@@ -1703,6 +1757,11 @@ enum Stage1Runner {
                 readOffset += bytesPerFrame
 
                 let timestampMs = Int((Double(frameIdx) * 1000.0 / scanFPS).rounded())
+                if !skipIntervals.isEmpty && ChapterHelper.shouldSkip(timestampMs: timestampMs, skipIntervals: skipIntervals) {
+                    lastFrameBytes = nil
+                    frameIdx += 1
+                    continue
+                }
                 let skipSame: Bool
                 if !isFrameDelta, let prev = lastFrameBytes, areFramesNearlyIdentical(prev, frameBytes) {
                     skipSame = true
