@@ -94,6 +94,38 @@ extension AppModel {
             }
         }
 
+        // S-044: Resolve optional Stage 2 low-confidence escalation target URL and secret env vars.
+        var escalationBaseURL: String? = nil
+        if inputs.engines.enableStage2Escalation {
+            let escProvider = inputs.engines.stage2EscalationProvider
+            let escRemoteServer: RemoteServerProfile? = (escProvider == .remoteLAN)
+                ? (engines.remoteServer(id: inputs.engines.stage2EscalationRemoteServerID)
+                    ?? engines.remoteServersForVisionLLM.first)
+                : nil
+            if let escRemoteServer {
+                escalationBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: escRemoteServer)
+            } else if escProvider == .openAICustomVision || escProvider == .ollamaLlamaCpp {
+                let trimmed = inputs.engines.stage2CustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                escalationBaseURL = trimmed.isEmpty ? nil : trimmed
+            }
+            if mockBatchResponses == nil,
+               let escSecrets = try? Stage2Runner.secretEnvironment(
+                   for: escProvider,
+                   remoteServer: escRemoteServer,
+                   readSecret: { [weak self] account in
+                       (try? self?.engines.secretStore.read(account: account)) ?? nil
+                   },
+                   readRemoteToken: { [weak self] server in
+                       self?.engines.readRemoteServerToken(for: server)
+                   }
+               )
+            {
+                for (k, v) in escSecrets where launch.environmentOverrides[k] == nil {
+                    launch.environmentOverrides[k] = v
+                }
+            }
+        }
+
         let sttSegments = stageCache.loadStage15STT(jobUID: jobUID) ?? []
         let request = Stage2RunRequest(
             jobUID: job.uid,
@@ -112,6 +144,7 @@ extension AppModel {
             fallbackEngine: fallbackEngine,
             fallbackModel: fallbackModel,
             fallbackBaseURL: fallbackBaseURL,
+            escalationBaseURL: escalationBaseURL,
             launchConfiguration: launch,
             cacheRootDirectory: presetAssetsRootDirectory,
             stage2Fingerprint: fingerprints.stage2,
@@ -237,10 +270,12 @@ extension AppModel {
                 job.status = .completed
                 let noiseCount = outcome.cues.filter(\.isSourceHardsubOrNoise).count
                 let typesetCount = outcome.cues.filter(\.isTypeset).count
+                let escalatedCount = outcome.cues.filter(\.wasEscalated).count
                 var details = ["\(outcome.cues.count) cues"]
                 if typesetCount > 0 { details.append("\(typesetCount) typeset") }
                 if noiseCount > 0 { details.append("\(noiseCount) noise") }
                 if outcome.recroppedCueCount > 0 { details.append("\(outcome.recroppedCueCount) re-cropped") }
+                if escalatedCount > 0 { details.append("\(escalatedCount) escalated") }
                 if outcome.confirmedProbeCount > 0 { details.append("\(outcome.confirmedProbeCount) missed recovered") }
                 job.activeStageSummary = "Stage 2 complete (\(details.joined(separator: ", ")))"
             }
@@ -305,6 +340,8 @@ extension AppModel {
             cue.typesetCategory = output.typesetCategory ?? ""
             cue.textColorHex = output.textColorHex ?? ""
             cue.stage2Confidence = output.confidence
+            cue.wasEscalated = output.wasEscalated
+            cue.escalatedByModel = output.escalatedByModel
         }
 
         // S-023: Run deterministic Subtitle Edit-style cleanup, timing polish, and multi-signal cross-check.

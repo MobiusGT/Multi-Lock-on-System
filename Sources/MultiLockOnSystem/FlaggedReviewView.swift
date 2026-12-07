@@ -327,6 +327,13 @@ struct FlaggedReviewPage: View {
                     if cue.zoneRaw == "top" {
                         StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)
                     }
+                    if cue.wasEscalated {
+                        let modelLabel = (cue.escalatedByModel?.isEmpty == false)
+                            ? cue.escalatedByModel!
+                            : "fallback model"
+                        StatusBadge(title: "Escalated", symbol: "arrow.up.forward.circle.fill", tone: .info)
+                            .help("Re-verified by \(modelLabel) via Stage 2 low-confidence escalation")
+                    }
                     if cue.isVerified {
                         StatusBadge(title: "Verified", symbol: "checkmark.circle.fill", tone: .ready)
                     }

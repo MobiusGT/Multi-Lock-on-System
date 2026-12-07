@@ -376,6 +376,8 @@ final class SubtitleCue {
     var isTypesetSweepProbe: Bool = false
     var typesetBoundsJSON: String = ""
     var stage2Confidence: Double = 1.0
+    var wasEscalated: Bool = false
+    var escalatedByModel: String? = nil
 
     var sttReconciliationTooltip: String {
         AlignedSTTContext.formatReconciliationTooltip(

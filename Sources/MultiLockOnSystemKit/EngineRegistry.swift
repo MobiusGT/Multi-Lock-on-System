@@ -379,6 +379,11 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage2RemoteServerID: UUID? = nil
     public var geminiDailyQuotaAction: GeminiDailyQuotaAction = .pauseAndResume
     public var geminiMaxRateLimitWaitSeconds: Int = 120
+    public var enableStage2Escalation: Bool = false
+    public var stage2EscalationProvider: Stage2VisionEngine = .geminiAPI
+    public var stage2EscalationModel: String = GeminiModelCatalog.defaultQAModelID
+    public var stage2EscalationRemoteServerID: UUID? = nil
+    public var stage2EscalationMaxCues: Int = 40
 
     // Stage 2.5
     public var romanizerEngine: RomanizerEngine = .deterministic
@@ -431,6 +436,11 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage2RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage2RemoteServerID)
         geminiDailyQuotaAction = try c.decodeIfPresent(GeminiDailyQuotaAction.self, forKey: .geminiDailyQuotaAction) ?? .pauseAndResume
         geminiMaxRateLimitWaitSeconds = try c.decodeIfPresent(Int.self, forKey: .geminiMaxRateLimitWaitSeconds) ?? 120
+        enableStage2Escalation = try c.decodeIfPresent(Bool.self, forKey: .enableStage2Escalation) ?? false
+        stage2EscalationProvider = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2EscalationProvider) ?? .geminiAPI
+        stage2EscalationModel = try c.decodeIfPresent(String.self, forKey: .stage2EscalationModel) ?? GeminiModelCatalog.defaultQAModelID
+        stage2EscalationRemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage2EscalationRemoteServerID)
+        stage2EscalationMaxCues = min(max(1, try c.decodeIfPresent(Int.self, forKey: .stage2EscalationMaxCues) ?? 40), 200)
 
         romanizerEngine = try c.decodeIfPresent(RomanizerEngine.self, forKey: .romanizerEngine) ?? .deterministic
         translatorEngine = try c.decodeIfPresent(TranslatorEngine.self, forKey: .translatorEngine) ?? .cloudLLM

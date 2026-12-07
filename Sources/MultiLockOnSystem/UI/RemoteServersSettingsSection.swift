@@ -1,3 +1,4 @@
+import AppKit
 import MultiLockOnSystemKit
 import SwiftUI
 
@@ -9,23 +10,16 @@ struct RemoteServersSettingsSection: View {
 
     @State private var showAddSheet = false
     @State private var editingServer: RemoteServerProfile? = nil
+    @State private var copiedLlamaCommand = false
 
     var body: some View {
         let engines = model.engines
 
         Section {
             if engines.remoteServers.isEmpty {
-                HStack(spacing: Space.sm) {
-                    Text("No LAN or NAS servers configured yet.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Add Server…") {
-                        showAddSheet = true
-                    }
-                    .controlSize(.small)
-                    .help("Define a reusable LAN, NAS, Ollama, llama.cpp, oMLX, or remote Whisper server")
-                }
+                Text("No LAN or NAS servers configured yet.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             } else {
                 ForEach(engines.remoteServers) { server in
                     RemoteServerRow(
@@ -42,16 +36,62 @@ struct RemoteServersSettingsSection: View {
                         }
                     )
                 }
+            }
 
-                HStack {
-                    Spacer()
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(spacing: Space.sm) {
+                    Button("Add Local llama.cpp (Qwen 4 · 32 GB Mac)") {
+                        quickConnectLocalLlamaCppQwen4()
+                    }
+                    .controlSize(.small)
+                    .help("Add http://127.0.0.1:9931/v1 as a local llama.cpp server profile and discover models via /v1/models")
+
+                    InfoPopoverButton(
+                        title: "Local llama.cpp (Qwen 4 · 32 GB Mac)",
+                        message: "Runs Unsloth's Qwen 4 35B-A3B locally via llama-server on Apple Silicon Macs with 32 GB+ unified memory as an OpenAI-compatible server.\n\n• Balanced quality (default): UD-IQ4_XS\n• Extra RAM headroom (tight memory or parallel apps): switch quantization to UD-IQ3_XXS\n\nStart llama-server in Terminal using the command below, then click Add Local llama.cpp (or Test & Discover Models) to verify /v1/models."
+                    )
+
+                    Spacer(minLength: Space.sm)
+
                     Button("Add Server…") {
                         showAddSheet = true
                     }
                     .controlSize(.small)
-                    .help("Add another LAN or remote inference server profile")
+                    .help("Define a reusable LAN, NAS, Ollama, llama.cpp, oMLX, or remote Whisper server")
+                }
+
+                HStack(alignment: .center, spacing: Space.sm) {
+                    Text(RemoteServerProfile.localLlamaCppQwen4LaunchCommand)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+
+                    Spacer(minLength: Space.xs)
+
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(
+                            RemoteServerProfile.localLlamaCppQwen4LaunchCommand,
+                            forType: .string
+                        )
+                        copiedLlamaCommand = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            copiedLlamaCommand = false
+                        }
+                    } label: {
+                        Label(
+                            copiedLlamaCommand ? "Copied" : "Copy",
+                            systemImage: copiedLlamaCommand ? "checkmark" : "doc.on.doc"
+                        )
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Copy the llama-server launch command to your clipboard")
                 }
             }
+            .padding(.vertical, Space.xs)
         } header: {
             HStack(spacing: Space.xs) {
                 Text("LAN / Remote Servers")
@@ -73,6 +113,22 @@ struct RemoteServersSettingsSection: View {
                 .environment(model)
                 .themed()
         }
+    }
+
+    private func quickConnectLocalLlamaCppQwen4() {
+        let preset = RemoteServerProfile.localLlamaCppQwen4Preset()
+        let target: RemoteServerProfile
+        if let existing = model.engines.remoteServers.first(where: { $0.baseURL == preset.baseURL }) {
+            target = existing
+        } else {
+            target = model.engines.addRemoteServer(
+                name: preset.name,
+                baseURL: preset.baseURL,
+                kind: preset.kind,
+                undoManager: undoManager
+            )
+        }
+        Task { await model.engines.discoverModels(for: target.id) }
     }
 }
 

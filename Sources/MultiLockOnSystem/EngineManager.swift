@@ -170,6 +170,7 @@ final class EngineManager {
 
         if configuration.stage15RemoteServerID == id { configuration.stage15RemoteServerID = nil }
         if configuration.stage2RemoteServerID == id { configuration.stage2RemoteServerID = nil }
+        if configuration.stage2EscalationRemoteServerID == id { configuration.stage2EscalationRemoteServerID = nil }
         if configuration.stage25RemoteServerID == id { configuration.stage25RemoteServerID = nil }
         if configuration.stage35RemoteServerID == id { configuration.stage35RemoteServerID = nil }
 
@@ -347,7 +348,19 @@ final class EngineManager {
     }
 
     func modelsForStage2(modelCache: ModelCacheManager) -> [String] {
-        switch configuration.stage2Engine {
+        modelsForStage2Engine(
+            configuration.stage2Engine,
+            remoteServerID: configuration.stage2RemoteServerID,
+            modelCache: modelCache
+        )
+    }
+
+    func modelsForStage2Engine(
+        _ engine: Stage2VisionEngine,
+        remoteServerID: UUID?,
+        modelCache: ModelCacheManager
+    ) -> [String] {
+        switch engine {
         case .geminiAPI:
             return cachedGeminiModels
         case .mlxVLM:
@@ -357,12 +370,12 @@ final class EngineManager {
             }
             return list
         case .remoteLAN:
-            if let server = remoteServer(id: configuration.stage2RemoteServerID), !server.discoveredModels.isEmpty {
+            if let server = remoteServer(id: remoteServerID), !server.discoveredModels.isEmpty {
                 return server.discoveredModels
             }
             return Stage2VisionEngine.remoteLAN.recommendedModels
         default:
-            return configuration.stage2Engine.recommendedModels
+            return engine.recommendedModels
         }
     }
 

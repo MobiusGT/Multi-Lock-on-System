@@ -42,6 +42,7 @@ struct Stage2RunRequest: Sendable {
     let fallbackEngine: String?
     let fallbackModel: String?
     let fallbackBaseURL: String?
+    let escalationBaseURL: String?
     let launchConfiguration: WorkerLaunchConfiguration
     let cacheRootDirectory: URL
     let stage2Fingerprint: String
@@ -50,6 +51,8 @@ struct Stage2RunRequest: Sendable {
     let mockBatchResponses: [String]?
     /// Optional scripted response for a single-cue Stage 2 clipped-text re-crop safety-net re-check.
     let mockRecropResponses: [String]?
+    /// Optional scripted provider responses for Stage 2 low-confidence escalation verification.
+    let mockEscalationResponses: [String]?
 
     nonisolated init(
         jobUID: UUID,
@@ -68,12 +71,14 @@ struct Stage2RunRequest: Sendable {
         fallbackEngine: String?,
         fallbackModel: String?,
         fallbackBaseURL: String?,
+        escalationBaseURL: String? = nil,
         launchConfiguration: WorkerLaunchConfiguration,
         cacheRootDirectory: URL,
         stage2Fingerprint: String,
         isBitmapInput: Bool = false,
         mockBatchResponses: [String]? = nil,
-        mockRecropResponses: [String]? = nil
+        mockRecropResponses: [String]? = nil,
+        mockEscalationResponses: [String]? = nil
     ) {
         self.jobUID = jobUID
         self.presetUID = presetUID
@@ -91,12 +96,14 @@ struct Stage2RunRequest: Sendable {
         self.fallbackEngine = fallbackEngine
         self.fallbackModel = fallbackModel
         self.fallbackBaseURL = fallbackBaseURL
+        self.escalationBaseURL = escalationBaseURL
         self.launchConfiguration = launchConfiguration
         self.cacheRootDirectory = cacheRootDirectory
         self.stage2Fingerprint = stage2Fingerprint
         self.isBitmapInput = isBitmapInput
         self.mockBatchResponses = mockBatchResponses
         self.mockRecropResponses = mockRecropResponses
+        self.mockEscalationResponses = mockEscalationResponses
     }
 }
 
@@ -546,6 +553,115 @@ enum Stage2Runner {
             )
             finalCues = filteredProbes.confirmedStage2
             updatedStage1 = filteredProbes.confirmedStage1
+
+            // S-044: Optional Stage 2 low-confidence escalation pass — re-verify ONLY weak,
+            // post-retry clipped, or severely disagreeing cues using a stronger fallback model.
+            if request.engines.enableStage2Escalation && !Task.isCancelled {
+                let stage1ByID = Dictionary(uniqueKeysWithValues: updatedStage1.map { ($0.id.uuidString, $0) })
+                let candidates = finalCues.map { cue in
+                    Stage2EscalationCandidate(
+                        id: cue.id,
+                        confidenceScore: cue.confidence,
+                        isTextClipped: cue.isTextClipped,
+                        isNoise: cue.isSourceHardsubOrNoise,
+                        stage1Text: stage1ByID[cue.id]?.rawText ?? "",
+                        stage2Text: cue.text
+                    )
+                }
+                let escConfig = Stage2EscalationConfig(
+                    enabled: true,
+                    providerID: request.engines.stage2EscalationProvider.rawValue,
+                    modelID: request.engines.stage2EscalationModel,
+                    maxCuesPerEpisode: request.engines.stage2EscalationMaxCues
+                )
+                let escalatedIDs = Stage2EscalationHelper.selectEscalationCueIDs(
+                    from: candidates,
+                    primaryProviderID: request.engines.stage2Engine.rawValue,
+                    primaryModelID: request.engines.stage2Model,
+                    config: escConfig
+                )
+                if !escalatedIDs.isEmpty {
+                    let escalatedCueInputs: [WorkerCueInput] = escalatedIDs.compactMap { id in
+                        guard let s1 = stage1ByID[id] else { return nil }
+                        let cropPath = s1.cropFilename.map { cropsDir.appending(path: $0).path } ?? ""
+                        return WorkerCueInput(
+                            id: s1.id.uuidString,
+                            index: s1.index,
+                            startMs: s1.startMs,
+                            endMs: s1.endMs,
+                            zone: s1.zone.rawValue,
+                            cropPath: cropPath,
+                            stage1Text: s1.rawText,
+                            stage1Confidence: s1.confidence,
+                            wasAutoExpanded: s1.wasAutoExpanded,
+                            clippedEdges: s1.clippedEdges,
+                            isMissingLineProbe: s1.isMissingLineProbe,
+                            isTypesetSweepProbe: s1.isTypesetSweepProbe,
+                            isBitmapSubtitle: request.isBitmapInput
+                        )
+                    }
+                    if !escalatedCueInputs.isEmpty {
+                        let escModel = request.engines.stage2EscalationModel
+                        onProgress(
+                            Stage2ProgressUpdate(
+                                fraction: 0.96,
+                                message: "Escalating \(escalatedCueInputs.count) low-confidence \(escalatedCueInputs.count == 1 ? "cue" : "cues") to \(escModel)…"
+                            )
+                        )
+                        let escThinking = GeminiModelCatalog.clampedThinkingLevel(
+                            request.engines.stage2GeminiThinkingLevel,
+                            for: escModel
+                        )
+                        let escalationDir = stage2Dir.appending(path: "escalation", directoryHint: .isDirectory)
+                        let escPayload = WorkerStage2OCRPayload(
+                            jobID: request.jobUID.uuidString,
+                            engine: request.engines.stage2EscalationProvider.rawValue,
+                            model: escModel,
+                            mediaResolution: request.engines.stage2MediaResolution.rawValue,
+                            thinkingLevel: escThinking.rawValue,
+                            batchSize: min(request.engines.stage2BatchSize, max(1, escalatedCueInputs.count)),
+                            temperature: request.engines.stage2Temperature,
+                            baseURL: request.escalationBaseURL,
+                            sourceLanguage: request.preset.sourceLanguage,
+                            cues: escalatedCueInputs,
+                            styleSamples: styleSampleInputs,
+                            glossary: glossaryInputs,
+                            sttSegments: sttInputs,
+                            outputDir: escalationDir.path,
+                            checkpointFingerprint: "\(request.stage2Fingerprint)-escalation",
+                            maxRateLimitWaitSeconds: request.engines.geminiMaxRateLimitWaitSeconds,
+                            dailyQuotaAction: request.engines.geminiDailyQuotaAction.rawValue,
+                            mockBatchResponses: request.mockEscalationResponses
+                        )
+                        if let escResp = try? await WorkerProcessClient.execute(
+                            request: .stage2OCR(escPayload),
+                            launch: request.launchConfiguration,
+                            processBox: processBox
+                        ),
+                           let escResult = escResp.terminalEvent.stage2Result
+                        {
+                            if let escUsage = escResult.usage {
+                                totalStage2Usage = totalStage2Usage + escUsage
+                            }
+                            let escalatedByID = Dictionary(
+                                uniqueKeysWithValues: escResult.cues.map { ($0.id, $0) }
+                            )
+                            for idx in finalCues.indices {
+                                guard var replacement = escalatedByID[finalCues[idx].id] else { continue }
+                                let original = finalCues[idx]
+                                let trimmedReplacement = replacement.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let trimmedOriginal = original.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if trimmedReplacement.isEmpty && !trimmedOriginal.isEmpty && !replacement.isSourceHardsubOrNoise {
+                                    continue
+                                }
+                                replacement.wasEscalated = true
+                                replacement.escalatedByModel = escModel
+                                finalCues[idx] = replacement
+                            }
+                        }
+                    }
+                }
+            }
 
             try cacheManager.saveStage2OCR(
                 finalCues,

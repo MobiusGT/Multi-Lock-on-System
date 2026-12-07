@@ -504,7 +504,7 @@ public struct StageCacheManager: Sendable {
             "mossRec=\(e.stage15MossReconciliationMode.rawValue)",
         ].joined(separator: "\n"))
 
-        let fp2 = sha256Hex([
+        var fp2Parts = [
             "v1",
             "s1=\(fp1)",
             "s15=\(e.stage15Engine == .disabled ? "disabled" : fp15)",
@@ -518,7 +518,14 @@ public struct StageCacheManager: Sendable {
             "batch=\(e.stage2BatchSize)",
             "temp=\(String(format: "%.2f", locale: locale, e.stage2Temperature))",
             "skipBmp=\(e.stage2SkipVLMOnHighConfidenceBitmap ? 1 : 0)",
-        ].joined(separator: "\n"))
+        ]
+        if e.enableStage2Escalation {
+            fp2Parts.append("escEng=\(e.stage2EscalationProvider.rawValue)")
+            fp2Parts.append("escSrv=\(e.stage2EscalationRemoteServerID?.uuidString ?? "")")
+            fp2Parts.append("escModel=\(e.stage2EscalationModel)")
+            fp2Parts.append("escMax=\(e.stage2EscalationMaxCues)")
+        }
+        let fp2 = sha256Hex(fp2Parts.joined(separator: "\n"))
 
         let fp25 = sha256Hex([
             "v1",

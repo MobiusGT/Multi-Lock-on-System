@@ -512,6 +512,7 @@ private struct Stage15Card: View {
 private struct Stage2Card: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
+    @State private var showEscalation = false
     @State private var showAdvanced = false
 
     var body: some View {
@@ -640,6 +641,141 @@ private struct Stage2Card: View {
 
             if let account = activeEngine.apiKeyAccount {
                 KeychainKeyRow(account: account)
+            }
+
+            FullRowDisclosure(
+                "Smart Low-Confidence Escalation",
+                help: "Click anywhere on this row to configure optional fallback re-verification for weak Stage 2 OCR cues",
+                isExpanded: $showEscalation
+            ) {
+                HStack(spacing: Space.xs) {
+                    Toggle(
+                        "Escalate low-confidence cues automatically",
+                        isOn: Binding(
+                            get: { engines.configuration.enableStage2Escalation },
+                            set: { value in
+                                engines.update(actionName: "Toggle Stage 2 Escalation", undoManager: undoManager) {
+                                    $0.enableStage2Escalation = value
+                                }
+                            }
+                        )
+                    )
+                    .help("Re-verify only low-confidence (< 72%), post-retry clipped, or severely disagreeing cues using a stronger fallback model")
+
+                    InfoPopoverButton(
+                        title: "Smart Stage 2 Low-Confidence Escalation",
+                        message: "Runs your fast primary Vision OCR model (such as local MLX or Gemini Flash) on the full episode, then automatically re-checks only low-confidence (< 72%), post-retry clipped, or severely disagreeing cues with a stronger fallback model.\n\nClean high- and medium-confidence cues are never sent twice, and the Max Cues cap prevents runaway API spend."
+                    )
+                }
+
+                if engines.configuration.enableStage2Escalation {
+                    let escProvider = engines.configuration.stage2EscalationProvider
+                    let escModels = engines.modelsForStage2Engine(
+                        escProvider,
+                        remoteServerID: engines.configuration.stage2EscalationRemoteServerID,
+                        modelCache: model.modelCache
+                    )
+
+                    AdaptiveOptionPicker(
+                        "Escalation provider",
+                        options: Stage2VisionEngine.allCases,
+                        selection: Binding(
+                            get: { escProvider },
+                            set: { value in
+                                engines.update(actionName: "Change Escalation Provider", undoManager: undoManager) {
+                                    $0.stage2EscalationProvider = value
+                                    if value == .mlxVLM {
+                                        $0.stage2EscalationModel = model.modelCache.recommendedVisionModelID
+                                    } else if value == .geminiAPI {
+                                        $0.stage2EscalationModel = engines.cachedGeminiModels.first ?? GeminiModelCatalog.defaultQAModelID
+                                    } else if value == .remoteLAN {
+                                        let server = engines.remoteServer(id: $0.stage2EscalationRemoteServerID)
+                                            ?? engines.remoteServersForVisionLLM.first
+                                        $0.stage2EscalationRemoteServerID = server?.id
+                                        if let firstModel = server?.discoveredModels.first ?? value.recommendedModels.first {
+                                            $0.stage2EscalationModel = firstModel
+                                        }
+                                    } else if let first = value.recommendedModels.first {
+                                        $0.stage2EscalationModel = first
+                                    }
+                                }
+                            }
+                        ),
+                        help: "Choose the stronger fallback Vision OCR provider for escalated low-confidence cues"
+                    ) { $0.title }
+
+                    if escProvider == .remoteLAN {
+                        RemoteServerSelectionRow(
+                            compatibleServers: engines.remoteServersForVisionLLM,
+                            selectedServerID: Binding(
+                                get: { engines.configuration.stage2EscalationRemoteServerID },
+                                set: { newID in
+                                    engines.update(actionName: "Select Escalation LAN Server", undoManager: undoManager) {
+                                        $0.stage2EscalationRemoteServerID = newID
+                                    }
+                                }
+                            )
+                        ) { server in
+                            if let first = server.discoveredModels.first {
+                                engines.update(actionName: "Select Escalation Model", undoManager: undoManager) {
+                                    $0.stage2EscalationModel = first
+                                }
+                            }
+                        }
+                    }
+
+                    ModelSelectorRow(
+                        title: "Escalation model",
+                        recommended: escModels,
+                        allowCustomInput: escProvider != .paddleOCR,
+                        helpText: "Select the stronger fallback model used to re-verify weak cues",
+                        optionLabel: escProvider == .mlxVLM ? { model.modelCache.pickerLabel(forRepoID: $0) } : nil,
+                        selection: Binding(
+                            get: { engines.configuration.stage2EscalationModel },
+                            set: { value in
+                                engines.update(actionName: "Change Escalation Model", undoManager: undoManager) {
+                                    $0.stage2EscalationModel = value
+                                }
+                            }
+                        )
+                    )
+
+                    if let escAccount = escProvider.apiKeyAccount, escAccount != activeEngine.apiKeyAccount {
+                        KeychainKeyRow(account: escAccount)
+                    }
+
+                    Stepper(
+                        value: Binding(
+                            get: { engines.configuration.stage2EscalationMaxCues },
+                            set: { value in
+                                engines.update(actionName: "Change Max Escalated Cues", undoManager: undoManager) {
+                                    $0.stage2EscalationMaxCues = value
+                                }
+                            }
+                        ),
+                        in: 10...100,
+                        step: 5
+                    ) {
+                        LabeledContent("Max cues per episode") {
+                            Text("\(engines.configuration.stage2EscalationMaxCues) cues")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .help("Maximum number of weak cues escalated per episode to cap API spend (default 40)")
+
+                    if escProvider == activeEngine,
+                       engines.configuration.stage2EscalationModel.caseInsensitiveCompare(engines.configuration.stage2Model) == .orderedSame
+                    {
+                        HStack(spacing: Space.xs) {
+                            Image(systemName: "info.circle")
+                                .foregroundStyle(Surface.warning)
+                            Text("Escalation is skipped while provider and model match primary Stage 2.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
 
             FullRowDisclosure(

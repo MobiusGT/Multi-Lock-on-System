@@ -861,6 +861,8 @@ public struct WorkerStage2CueOutput: Equatable, Codable, Sendable {
     public var typesetCategory: String?
     public var textColorHex: String?
     public var confidence: Double
+    public var wasEscalated: Bool
+    public var escalatedByModel: String?
 
     public init(
         id: String,
@@ -875,7 +877,9 @@ public struct WorkerStage2CueOutput: Equatable, Codable, Sendable {
         isTypeset: Bool = false,
         typesetCategory: String? = nil,
         textColorHex: String? = nil,
-        confidence: Double = 1.0
+        confidence: Double = 1.0,
+        wasEscalated: Bool = false,
+        escalatedByModel: String? = nil
     ) {
         self.id = id
         self.sheetLabel = sheetLabel
@@ -890,6 +894,8 @@ public struct WorkerStage2CueOutput: Equatable, Codable, Sendable {
         self.typesetCategory = typesetCategory
         self.textColorHex = textColorHex
         self.confidence = confidence
+        self.wasEscalated = wasEscalated
+        self.escalatedByModel = escalatedByModel
     }
 
     public init(from decoder: Decoder) throws {
@@ -907,6 +913,8 @@ public struct WorkerStage2CueOutput: Equatable, Codable, Sendable {
         typesetCategory = try c.decodeIfPresent(String.self, forKey: .typesetCategory)
         textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex)
         confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 1.0
+        wasEscalated = try c.decodeIfPresent(Bool.self, forKey: .wasEscalated) ?? false
+        escalatedByModel = try c.decodeIfPresent(String.self, forKey: .escalatedByModel)
     }
 }
 

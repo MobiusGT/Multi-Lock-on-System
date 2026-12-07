@@ -649,6 +649,14 @@ Acceptance:
 - [unit] `FFprobeParser` & `ChapterHelper` unit tests (added in M10) verify `-show_chapters`/`-protocol_whitelist file` args, backward-compatible `ProbedMediaInfo` decoding, OP/ED/Preview regex + duration sanity bounds (45–150 s / 5–45 s), `skipIntervalsMs`, `shiftASSTemplateEvents`, and chronological style-deduplicated `.ass` merging in `ASSExporter.render`.
 Status: in-review (pending M10 verification)
 
+### S-044 Smart Stage 2 low-confidence escalation & local `llama.cpp` Qwen 4 quick-connect helper
+As the user, I can run a fast primary Stage 2 Vision OCR model (such as local MLX or Gemini Flash) on an entire episode and optionally enable **Smart Low-Confidence Escalation** under `Settings > Engines & Pipeline > Stage 2` so `Stage2EscalationHelper` automatically re-verifies *only* low-confidence (`< 72%`), post-retry clipped, or severely disagreeing cues using a stronger fallback model (capped by `Max cues per episode`, default `40`, and skipping if provider+model match primary), surfacing an **Escalated** provenance badge in `Flagged Review`; and under `LAN / Remote Servers`, I get a 1-click **Add Local `llama.cpp` (Qwen 4 · 32 GB Mac)** preset (`http://127.0.0.1:9931/v1`) with a copyable `llama-server` command and `UD-IQ3_XXS` RAM-headroom tip that reuses existing `/v1/models` HTTP discovery.
+Screens: settings-engines, flagged-review
+Depends: S-043
+Acceptance:
+- [unit] `Stage2EscalationHelper` & `RemoteServerProfile` unit tests (added in M10) verify clean high/medium cue skipping, low-confidence / post-retry clipped / Stage 1–Stage 2 severe disagreement selection, same-provider+model guard, `maxCuesPerEpisode` cap, backward-compatible `EngineConfiguration` / `WorkerStage2CueOutput` decoding, and `localLlamaCppQwen4Preset()` defaults.
+Status: in-review (pending M10 verification)
+
 ---
 
 ## Seed Data

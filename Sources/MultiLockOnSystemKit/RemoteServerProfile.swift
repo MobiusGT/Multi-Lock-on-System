@@ -82,6 +82,19 @@ public struct RemoteServerProfile: Identifiable, Equatable, Hashable, Codable, S
         self.discoveredModels = discoveredModels
         self.lastCheckedSummary = lastCheckedSummary
     }
+
+    /// Suggested single-line launch command for running Qwen 4 35B-A3B locally via `llama-server` on 32 GB Apple Silicon Macs.
+    public static let localLlamaCppQwen4LaunchCommand =
+        "llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS --port 9931 --ctx-size 32768"
+
+    /// 1-click preset profile targeting a local OpenAI-compatible `llama.cpp` server (`http://127.0.0.1:9931/v1`).
+    public static func localLlamaCppQwen4Preset() -> RemoteServerProfile {
+        RemoteServerProfile(
+            name: "Local llama.cpp (Qwen 4)",
+            baseURL: "http://127.0.0.1:9931/v1",
+            kind: .llamaCpp
+        )
+    }
 }
 
 public enum RemoteServerDiscoveryError: Error, LocalizedError, Sendable {
