@@ -166,6 +166,22 @@ extension AppModel {
         return true
     }
 
+    func toggleCueBookmark(uid: UUID, undoManager: UndoManager? = nil) {
+        guard let cue = fetchCue(uid: uid), flushPendingCueEdits() else { return }
+        cue.isBookmarked.toggle()
+        do {
+            try container.mainContext.save()
+        } catch {
+            cue.isBookmarked.toggle()
+            extractionErrorMessage = error.localizedDescription
+            return
+        }
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            self?.toggleCueBookmark(uid: uid, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Bookmark Line")
+    }
+
     func toggleCueTextApproval(uid: UUID, undoManager: UndoManager? = nil) {
         guard let cue = fetchCue(uid: uid), flushPendingCueEdits() else { return }
         cue.userApprovedText.toggle()

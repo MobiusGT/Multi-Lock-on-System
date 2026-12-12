@@ -10,6 +10,9 @@ The local uv-managed Python package `multi_lock_on_system_worker` lives under `w
 - Keep dialogue word diffs, ASS metadata and timestamps separate on Sub Compare cards. Show Style for ASS, Actor only when populated and `Effects: Yes` only when effects exist. Omit Layer and all margins. Describe effects in plain English on hover, falling back to raw tags when too verbose.
 - Compare Start and End independently against the baseline or peer cue with a 50 ms match tolerance.
 - The Timing Fixer tab (S-054) audits `.ass` and `.srt` against scene cuts and local waveform RMS speech envelopes without Cloud AI. Detect global offset and FPS drift (23.976, 24.000, 25.000) and offer a one-click shift or rescale.
+- Timing Fixer works with one video and its own audio and cuts only. Leave two-audio comparison and cross-release Blu-ray ↔ WebDL batch sync to Sushi.GS. Permanently exclude Aegisub Round-Trip Sync and Finder “Open With” associations. Smart drops onto the app icon or window are allowed.
+- Give long or high-CPS dialogue extra reading time and relaxed audit tolerance only within free space. Never extend through dialogue or a major visual change. Similar keyframes and low-delta cuts may be crossed. Wrap at syntactic breaks in two balanced, preferably bottom-heavy lines.
+- Scope review keys to the active tab in the key window with no text editor focused. J/K move forward/back, Space previews with 1.5 s pre-roll, T/M approve text/timing, B bookmarks a line, 1–4 pick a Sub Compare track and Enter focuses the editor.
 - Exclude translated signs and typesetting from dialogue timing warnings. Collapse motion-tracked runs under **Ignored Signs**. Preview Original vs. Suggested in `MPVPlayerView` with 1–2 s of pre-roll and a ghost bar in `AudioWaveformStripView`.
 - **Accept All High-Confidence Suggestions** applies only safe snaps and gap closures with no overlap risk. Support ⌘Z undo. Reuse the timing helpers in Sub Compare, Flagged Review, STT Compare and S-053 AI Drafts where applicable.
 - Before export, outline scored editable cue cards with semantic DesignKit confidence colors (green high, amber medium, red low) and warn separately about low timing confidence. AI Draft (S-053) is `.ass`-only with a dismissible draft warning.
@@ -23,7 +26,7 @@ The local uv-managed Python package `multi_lock_on_system_worker` lives under `w
 
 - Use swift-testing-expert for unit tests in `Tests/` and test-mac-app for `SelfTest.swift` and live app verification. Use a temporary store, never the user's real Application Support store.
 - Follow the session verification gate. Fast syntax and type checks are appropriate at major boundaries. Defer heavy .app builds, .dmg packaging and snapshot runs to milestone boundaries. Use `./build.sh`, `tools/selftest.sh`, `tools/snap.sh` and the grid and layout checks when scheduled.
-- README screenshots must use Dark mode and deterministic seeded mock data only. Exclude private information and copyrighted filenames. Disclose AI usage and models in README.md.
+- Capture and update README screenshots only at release end after tests and audits pass, at most once per major version. README screenshots must use Dark mode and deterministic seeded mock data only. Exclude private information and copyrighted filenames. Disclose AI usage and models in README.md.
 - Distribute the unsigned FOSS macOS app with ad-hoc signing only. Preserve the existing Gatekeeper installation note in `README.md`.
 - Package Multi Lock-on System.app inside a .dmg using dmgbuild and a drag-to-Applications background. The GitHub release workflow runs manually via workflow_dispatch only and reads CFBundleShortVersionString from Info.plist.in.
 

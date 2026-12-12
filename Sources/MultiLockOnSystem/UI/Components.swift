@@ -42,6 +42,7 @@ struct StatusBadge: View {
             .padding(.horizontal, Space.sm)
             .padding(.vertical, 2)
             .background(tone.fill, in: Capsule())
+            .kitMotion(.snappy, value: title)
             .lineLimit(1)
     }
 }
@@ -145,7 +146,6 @@ struct SectionCard<Content: View>: View {
 /// Full-row clickable disclosure control so clicking anywhere on the chevron,
 /// label, or trailing empty row area toggles expansion cleanly.
 struct FullRowDisclosure<Content: View>: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let title: String
     let collapsedTitle: String?
     let helpText: String
@@ -174,9 +174,7 @@ struct FullRowDisclosure<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             Button {
-                withAnimation(Motion.quick(reduceMotion: reduceMotion)) {
-                    isExpanded.toggle()
-                }
+                isExpanded.toggle()
             } label: {
                 HStack(spacing: Space.sm) {
                     Image(systemName: "chevron.right")
@@ -206,6 +204,7 @@ struct FullRowDisclosure<Content: View>: View {
                 .transition(.opacity)
             }
         }
+        .kitMotion(.smooth, value: isExpanded)
     }
 }
 

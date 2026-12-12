@@ -37,6 +37,43 @@ enum SubComparePolishToneHint: String, CaseIterable, Identifiable, Sendable {
 /// overrides, local Original-Language CC, optional JP Audio STT and enrichment,
 /// embedded `libmpv` playback with live Master `.ass` reload, AI English+Romaji-only polish, and Master export.
 extension AppModel {
+    /// ASS annotations belong to source cues. Only rebuild the lookup after
+    /// changing tracks, never on an edit to the master text or on playback.
+    func reviewSourceInfo(for row: SubCompareRow) -> CompareSourceInfo {
+        if compareSourceRevision != subCompareTrackRevision {
+            compareSourceInfo.removeAll(keepingCapacity: true)
+            compareSourceRevision = subCompareTrackRevision
+        }
+        var result = CompareSourceInfo()
+        for cell in row.cells.values {
+            guard let track = subCompareTracks.first(where: { $0.id == cell.trackID }) else { continue }
+            for index in cell.cueIndices where index > 0 {
+                let key = CompareSourceKey(trackID: track.id, index: index)
+                let info: CompareSourceInfo
+                if let cached = compareSourceInfo[key] {
+                    info = cached
+                } else {
+                    let offset = index - 1
+                    let source = track.cues.indices.contains(offset) && track.cues[offset].index == index
+                        ? track.cues[offset] : track.cues.first { $0.index == index }
+                    guard let source else { continue }
+                    if source.styleName == nil && source.actorName == nil && source.effectField == nil &&
+                        source.inlineEffectTags.isEmpty && !source.rawText.contains("{") { continue }
+                    info = CompareSourceInfo(
+                        sign: SubtitleTimingAuditEngine.signReason(for: TimingAuditCueInput(source)),
+                        effects: ASSEffectDescriptor.describe(
+                            effectField: source.effectField, inlineTags: source.inlineEffectTags
+                        ).hasEffects
+                    )
+                    compareSourceInfo[key] = info
+                }
+                result.sign = result.sign ?? info.sign
+                result.effects = result.effects || info.effects
+            }
+        }
+        return result
+    }
+
     // MARK: - Computed Views & Metrics
 
     var visibleSubCompareRows: [SubCompareRow] {
@@ -219,8 +256,10 @@ extension AppModel {
         var parsed = SubtitleFileParser.fromExportableCues(exportables)
         // Match the parser's stable sort, noise filtering and cue limit. Stage 1 alone has no score.
         let dialogue = jobCues.lazy.filter { !$0.isNoise && !$0.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        for (i, cue) in zip(parsed.indices, dialogue) where !cue.engineBText.isEmpty {
-            parsed[i].confidence = cue.stage2Confidence
+        for (i, cue) in zip(parsed.indices, dialogue) {
+            if !cue.engineBText.isEmpty { parsed[i].confidence = cue.stage2Confidence }
+            if cue.isTypeset || cue.isTypesetSweepProbe { parsed[i].styleName = "Typeset" }
+            else if !cue.typesetCategory.isEmpty { parsed[i].styleName = cue.typesetCategory }
         }
         guard !parsed.isEmpty else {
             subCompareErrorMessage = "Selected job '\(job.title)' has zero non-noise cues to import."
@@ -374,6 +413,7 @@ extension AppModel {
                        prev.cells.mapValues(\.cueIndices) == mergedRows[i].cells.mapValues(\.cueIndices) {
                         mergedRows[i].userApprovedText = prev.userApprovedText
                         mergedRows[i].userApprovedTiming = prev.userApprovedTiming
+                        mergedRows[i].isBookmarked = prev.isBookmarked
                     }
                     if prev.isReviewed || prev.userModifiedText {
                         mergedRows[i].userModifiedText = prev.userModifiedText
@@ -652,6 +692,18 @@ extension AppModel {
         undoManager?.setActionName("Toggle Master Top Zone")
     }
 
+    func toggleSubCompareBookmark(rowID: UUID, undoManager: UndoManager? = nil) {
+        guard let i = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
+        subCompareRows[i].isBookmarked.toggle()
+        let epoch = subCompareUndoEpoch
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let self, self.subCompareUndoEpoch == epoch else { return }
+            self.toggleSubCompareBookmark(rowID: rowID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Bookmark Line")
+        notifySubCompareMutated()
+    }
+
     func toggleSubCompareTextApproval(rowID: UUID, undoManager: UndoManager? = nil) {
         guard let i = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
         subCompareRows[i].userApprovedText.toggle()
@@ -836,10 +888,15 @@ extension AppModel {
         }
     }
 
-    func refreshSubCompareLiveSubtitles() {
+    func refreshSubCompareLiveSubtitles(preview: (rowID: UUID, range: ClosedRange<Int>)? = nil) {
         guard subComparePlayer.probe.isAvailable, subComparePlayer.loadedVideoURL != nil else { return }
-        let exportables = makeSubCompareExportableCues()
+        var exportables = makeSubCompareExportableCues()
         guard !exportables.isEmpty else { return }
+        if let preview, let offset = subCompareRows.firstIndex(where: { $0.id == preview.rowID }),
+           let index = exportables.firstIndex(where: { $0.index == offset + 1 }) {
+            exportables[index].startMs = preview.range.lowerBound
+            exportables[index].endMs = preview.range.upperBound
+        }
         let presetStyle = resolvedSubComparePreset()?.assStyleOptions ?? .default
         subComparePlayer.updateLiveMasterSubtitles(
             cues: exportables,
@@ -913,9 +970,9 @@ extension AppModel {
             }
 
             let directory = cacheRoot.appending(path: "cache/scene_cuts", directoryHint: .isDirectory)
-            let cuts: [Int]
+            let cuts: [SceneCutBoundary]
             let cachedCuts = await BackgroundIO.run {
-                SceneCutDetector.loadCachedSceneCuts(in: directory, videoURL: url)
+                SceneCutDetector.loadCachedSceneBoundaries(in: directory, videoURL: url)
             }
             guard !Task.isCancelled, self.subCompareSessionID == sessionID else { return }
             if let cached = cachedCuts {
@@ -925,27 +982,28 @@ extension AppModel {
                       self.subCompareSessionID == sessionID, !Task.isCancelled else { return }
                 cuts = detected
                 await BackgroundIO.run {
-                    SceneCutDetector.saveCachedSceneCuts(detected, in: directory, videoURL: url)
+                    SceneCutDetector.saveCachedSceneBoundaries(detected, in: directory, videoURL: url)
                 }
                 guard !Task.isCancelled, self.subCompareSessionID == sessionID else { return }
             } else {
                 return
             }
-            self.subCompareSceneCutMs = cuts
+            self.subCompareSceneCutMs = cuts.map(\.timestampMs)
+            self.subCompareBoundaries = cuts
             self.recomputeSubCompareTimingScores(reapplyMode: false)
             self.notifySubCompareMutated()
         }
     }
 
     @concurrent
-    private nonisolated static func detectSceneCuts(video: URL, ffmpeg: String, box: LocalProcessBox) async throws -> [Int] {
+    private nonisolated static func detectSceneCuts(video: URL, ffmpeg: String, box: LocalProcessBox) async throws -> [SceneCutBoundary] {
         let output = try await box.run(
             executable: ffmpeg, arguments: SceneCutDetector.ffmpegArguments(videoURL: video),
             timeout: 600, stdoutLimit: 0, stderrLimit: 32 * 1024 * 1024
         )
         guard output.status == 0, !output.stderrTruncated else { throw CocoaError(.fileReadCorruptFile) }
         try Task.checkCancellation()
-        return SceneCutDetector.parseShowinfoOutput(String(decoding: output.stderr, as: UTF8.self))
+        return SceneCutDetector.parseSceneBoundaries(String(decoding: output.stderr, as: UTF8.self))
     }
 
     // MARK: - Local CC and independently requested STT / Stage 2.5 reference layers
@@ -1582,7 +1640,7 @@ extension AppModel {
             guard !trimmed.isEmpty else { return nil }
             let verdict = subCompareVerdicts[row.id]
             let lowText = row.textConfidence(verdict: verdict) == .low
-            let timingWarning = row.timingWarning
+            let timingWarning = row.timingWarning.flatMap { reviewSourceInfo(for: row).sign == nil ? $0 : nil }
             return ExportableSubtitleCue(
                 index: offset + 1,
                 startMs: row.masterStartMs,
@@ -1678,23 +1736,36 @@ extension AppModel {
         }
     }
 
+    /// Non-view callers can still request a synchronous snapshot.
     var subCompareConsistencyIssues: [MasterConsistencyIssue] {
-        guard !subCompareRows.isEmpty else { return [] }
         let preset = resolvedSubComparePreset()
-        let lines = subCompareRows.map { row in
-            MasterConsistencyLine(
-                id: row.id,
-                index: row.rowIndex,
-                startMs: row.masterStartMs,
-                text: row.masterText,
-                candidateTexts: row.cells.values.map(\.text)
-            )
-        }
-        return MasterConsistencyLinter.lint(
-            lines: lines,
-            glossary: preset?.glossaryEntries ?? [],
+        return Self.lintComparison(
+            subCompareRows, glossary: preset?.glossaryEntries ?? [],
             policy: preset?.honorificsPolicy ?? .flagMismatches
         )
+    }
+
+    func reviewConsistencyIssues() async -> [MasterConsistencyIssue] {
+        guard !subCompareRows.isEmpty else { return [] }
+        let preset = resolvedSubComparePreset()
+        let glossary = preset?.glossaryEntries ?? []
+        let policy = preset?.honorificsPolicy ?? .flagMismatches
+        let rows = subCompareRows
+        return await BackgroundIO.run { Self.lintComparison(rows, glossary: glossary, policy: policy) }
+    }
+
+    private nonisolated static func lintComparison(
+        _ rows: [SubCompareRow], glossary: [ShowGlossaryEntry], policy: HonorificsPolicy
+    ) -> [MasterConsistencyIssue] {
+        var lines: [MasterConsistencyLine] = []
+        for row in rows {
+            guard !Task.isCancelled else { return [] }
+            lines.append(MasterConsistencyLine(
+                id: row.id, index: row.rowIndex, startMs: row.masterStartMs,
+                text: row.masterText, candidateTexts: row.cells.values.map(\.text)
+            ))
+        }
+        return MasterConsistencyLinter.lint(lines: lines, glossary: glossary, policy: policy)
     }
 
     func applySubCompareConsistencyFix(
@@ -1808,6 +1879,7 @@ extension AppModel {
         let cueStart = row.masterStartMs
         let cueEnd = row.masterEndMs
 
+        subCompareWaveformWindow = nil
         isLoadingSubCompareWaveform = true
         subCompareWaveformError = nil
 
@@ -2141,4 +2213,14 @@ extension AppModel {
         seekSubComparePlayer(toRowID: nextID)
         return nextID
     }
+}
+
+struct CompareSourceKey: Hashable {
+    let trackID: UUID
+    let index: Int
+}
+
+struct CompareSourceInfo {
+    var sign: String?
+    var effects = false
 }

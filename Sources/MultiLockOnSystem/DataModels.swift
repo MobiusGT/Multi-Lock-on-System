@@ -386,6 +386,7 @@ nonisolated final class SubtitleCue {
     var userModifiedTiming: Bool = false
     var userApprovedText: Bool = false
     var userApprovedTiming: Bool = false
+    var isBookmarked: Bool = false
 
     var shouldSuppressLowTextConfidenceComment: Bool { userModifiedText || userApprovedText }
     var shouldSuppressLowTimingConfidenceComment: Bool { userModifiedTiming || userApprovedTiming }

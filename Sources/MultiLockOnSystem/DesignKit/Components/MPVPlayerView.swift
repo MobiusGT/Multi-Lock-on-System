@@ -47,6 +47,9 @@ struct MPVPlayerView: View {
             )
 
             transportBar
+                .padding(.horizontal, Space.md)
+                .padding(.vertical, Space.xs)
+                .kitGlassPill()
         }
         .padding(Space.md)
         .background(Surface.card, in: shape)
@@ -204,10 +207,7 @@ struct MPVPlayerView: View {
                 .frame(maxWidth: 184)
             }
 
-            Text("\(SubtitleCue.formatMs(controller.currentTimeMs)) / \(SubtitleCue.formatMs(controller.durationMs))")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            PlaybackClock(controller: controller)
 
             if let onSetStartFromPlayhead {
                 Button("Set Start") {
@@ -242,6 +242,17 @@ struct MPVPlayerView: View {
                     : "Install Homebrew mpv or IINA in Settings > Dependencies"
             )
         }
+    }
+}
+
+private struct PlaybackClock: View {
+    let controller: MPVPlayerController
+
+    var body: some View {
+        Text("\(SubtitleCue.formatMs(controller.currentTimeMs)) / \(SubtitleCue.formatMs(controller.durationMs))")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
     }
 }
 

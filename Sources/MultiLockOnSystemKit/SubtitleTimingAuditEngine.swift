@@ -46,15 +46,18 @@ public struct TimingAuditOptions: Sendable {
     public let excludedSignStyles: Set<String>
     public let autoTiming: FansubAutoTimingEngine
     public let speechToleranceMs: Int
+    public let majorSceneCutScoreThreshold: Double
 
     public init(
         excludedSignStyles: Set<String> = [],
         autoTiming: FansubAutoTimingEngine = FansubAutoTimingEngine(),
-        speechToleranceMs: Int = 350
+        speechToleranceMs: Int = 350, majorSceneCutScoreThreshold: Double? = nil
     ) {
         self.excludedSignStyles = excludedSignStyles
         self.autoTiming = autoTiming
         self.speechToleranceMs = max(0, speechToleranceMs)
+        let score = majorSceneCutScoreThreshold ?? autoTiming.majorSceneCutScoreThreshold
+        self.majorSceneCutScoreThreshold = score.isFinite ? min(1, max(0, score)) : 0.40
     }
 }
 
@@ -85,17 +88,19 @@ public struct TimingAuditResult: Identifiable, Equatable, Sendable {
         max(abs(start - cue.startMs), abs(end - cue.endMs)) >= 40
     }
 
+    fileprivate let safeRange: Bool
+
     public var isSafeForBatchAccept: Bool {
-        status != .ignoredSign && hasTimingSuggestion && suggestionConfidence == .high
+        safeRange && status != .ignoredSign && hasTimingSuggestion && suggestionConfidence == .high
     }
 
     public func previewWindow(
         preRollMs: Int = 1500, postRollMs: Int = 1000, videoDurationMs: Int? = nil
     ) -> (startMs: Int, endMs: Int) {
-        let limit = max(0, videoDurationMs ?? SubtitleTime.limit)
-        let start = min(cue.startMs, suggestedStartMs) - min(2000, max(1000, preRollMs))
-        let end = max(cue.endMs, suggestedEndMs) + max(0, SubtitleTime.clamp(postRollMs))
-        return (min(limit, max(0, start)), min(limit, end))
+        SubtitleTimingAuditEngine.previewWindow(
+            rangeMs: min(cue.startMs, suggestedStartMs)...max(cue.endMs, suggestedEndMs),
+            preRollMs: preRollMs, postRollMs: postRollMs, videoDurationMs: videoDurationMs
+        )
     }
 }
 
@@ -110,6 +115,20 @@ public struct GlobalTimingDriftRecommendation: Equatable, Sendable {
 
 public enum SubtitleTimingAuditEngine: Sendable {
     public typealias SpeechInterval = (startMs: Int, endMs: Int)
+
+    public static func signReason(for cue: TimingAuditCueInput, excludedSignStyles: Set<String> = []) -> String? {
+        SignDetector(excludedSignStyles).inspect(cue).reason
+    }
+
+    public static func previewWindow(
+        rangeMs: ClosedRange<Int>, preRollMs: Int = 1500, postRollMs: Int = 1000,
+        videoDurationMs: Int? = nil
+    ) -> (startMs: Int, endMs: Int) {
+        let limit = max(0, videoDurationMs ?? SubtitleTime.limit)
+        let start = SubtitleTime.clamp(rangeMs.lowerBound) - min(2000, max(1000, preRollMs))
+        let end = max(0, SubtitleTime.clamp(rangeMs.upperBound)) + max(0, SubtitleTime.clamp(postRollMs))
+        return (min(limit, max(0, start)), min(limit, end))
+    }
 
     /// Peak or RMS buckets evenly cover the supplied duration. For a waveform window,
     /// pass its timeline origin so the result can be used directly against track times.
@@ -399,7 +418,21 @@ extension SubtitleTimingAuditEngine {
         options: TimingAuditOptions = TimingAuditOptions()
     ) async throws -> [TimingAuditResult] {
         try Task.checkCancellation()
-        let cuts = Timeline(sceneCutMs)
+        return try await audit(
+            cues: cues, sceneBoundaries: sceneCutMs.map { SceneCutBoundary(timestampMs: $0) },
+            speechIntervalsMs: speechIntervalsMs, options: options
+        )
+    }
+
+    @concurrent
+    public static func audit(
+        cues: [TimingAuditCueInput], sceneBoundaries: [SceneCutBoundary],
+        speechIntervalsMs: [SpeechInterval] = [], options: TimingAuditOptions = TimingAuditOptions()
+    ) async throws -> [TimingAuditResult] {
+        try Task.checkCancellation()
+        let cuts = Timeline(sceneBoundaries.compactMap {
+            $0.isMajor(threshold: options.majorSceneCutScoreThreshold) ? $0.timestampMs : nil
+        })
         let speech = Timeline(speech: speechIntervalsMs)
         let detector = SignDetector(options.excludedSignStyles)
         let order = cues.indices.sorted { cues[$0].startMs < cues[$1].startMs }
@@ -460,10 +493,26 @@ extension SubtitleTimingAuditEngine {
             let cue = cues[line.index]
             let snap = snapByIndex[line.index] ?? line
             let hasSnap = TimingAuditResult.isSignificant(cue, start: snap.startMs, end: snap.endMs)
-            let proposal = hasSnap ? snap : (padByIndex[line.index] ?? line)
+            var proposal = hasSnap ? snap : (padByIndex[line.index] ?? line)
+            let originalOverlap = line.startMs < neighbors.previousEnd[i] || line.endMs > neighbors.nextStart[i]
+            let extra = FansubAutoTimingEngine.readingLeewayMs(text: cue.text, durationMs: line.endMs - line.startMs)
+            proposal.startMs = max(proposal.startMs, priorEnd)
+            let firstCut = cuts.lowerBound(proposal.startMs + 1)
+            let limit = min(neighbors.nextStart[i], firstCut < cuts.times.count ? cuts.times[firstCut] : SubtitleTime.limit)
+            let beforeReading = proposal.endMs
+            if extra > 0, !originalOverlap, !cuts.crosses(line.startMs, line.endMs) {
+                proposal.endMs = max(proposal.endMs, line.endMs + extra)
+            }
+            // Reserve space against every preceding suggestion as well as the
+            // unedited neighbors. Never move an edge through a shot boundary.
+            proposal.endMs = min(proposal.endMs, limit)
+            if proposal.endMs <= proposal.startMs || proposal.startMs >= line.endMs || proposal.endMs <= line.startMs {
+                proposal = line
+            }
+            let extendedForReading = proposal.endMs > beforeReading
             let assessment = Assessment(
                 cue: cue, start: line.startMs, end: line.endMs, cuts: cuts, speech: speech,
-                tolerance: options.speechToleranceMs, overlap: neighbors.overlaps.contains(i),
+                tolerance: options.speechToleranceMs, overlap: originalOverlap,
                 flicker: neighbors.flickers.contains(i)
             )
 
@@ -477,19 +526,20 @@ extension SubtitleTimingAuditEngine {
                 tolerance: options.speechToleranceMs, overlap: overlapRisk, flicker: flickerRisk
             )
             let confidence: TimingSuggestionConfidence
-            if overlapRisk || review.status == .poor {
+            let safe = !overlapRisk && !cuts.crosses(proposal.startMs, proposal.endMs)
+            if !safe || review.status == .poor {
                 confidence = .low
-            } else if hasSnap && review.status == .good {
+            } else if hasSnap && !extendedForReading && proposal.startMs == snap.startMs &&
+                        proposal.endMs == snap.endMs && review.status == .good {
                 confidence = .high
             } else {
                 confidence = .medium
             }
-            priorEnd = max(priorEnd, line.endMs)
-            if confidence == .high { priorEnd = max(priorEnd, proposal.endMs) }
+            priorEnd = max(priorEnd, line.endMs, proposal.endMs)
             results[line.index] = TimingAuditResult(
                 cue: cue, status: assessment.status, issues: assessment.issues,
                 signReason: nil, signGroupID: nil, suggestedStartMs: proposal.startMs,
-                suggestedEndMs: proposal.endMs, suggestionConfidence: confidence
+                suggestedEndMs: proposal.endMs, suggestionConfidence: confidence, safeRange: safe
             )
         }
 
@@ -501,7 +551,7 @@ extension SubtitleTimingAuditEngine {
                 cue: cue, status: .ignoredSign, issues: [],
                 signReason: groups[index] == nil ? reasons[index] : "Motion-tracked sign",
                 signGroupID: groups[index], suggestedStartMs: cue.startMs,
-                suggestedEndMs: cue.endMs, suggestionConfidence: .low
+                suggestedEndMs: cue.endMs, suggestionConfidence: .low, safeRange: false
             )
         }
     }
@@ -510,12 +560,10 @@ extension SubtitleTimingAuditEngine {
 private struct Neighborhood {
     var previousEnd: [Int] = []
     var nextStart: [Int] = []
-    var overlaps = Set<Int>()
     var flickers = Set<Int>()
 
     init(_ lines: [ExportableSubtitleCue]) throws {
-        // A long dialogue line can enclose many short lines. Look past flashes
-        // when deciding whether either side shares more than 300 ms of dialogue.
+        // A long dialogue line can enclose many short lines.
         var longest: Int?
         for i in lines.indices {
             try Task.checkCancellation()
@@ -529,14 +577,8 @@ private struct Neighborhood {
                     flickers.insert(previous)
                     flickers.insert(i)
                 }
-                if min(end, line.endMs) - line.startMs > 300 { overlaps.insert(i) }
             }
             if line.endMs > end { longest = i }
-        }
-        var nextLongStart = SubtitleTime.limit
-        for i in lines.indices.reversed() where lines[i].endMs - lines[i].startMs > 300 {
-            if lines[i].endMs - nextLongStart > 300 { overlaps.insert(i) }
-            nextLongStart = lines[i].startMs
         }
     }
 }
@@ -551,15 +593,19 @@ private struct Assessment {
     ) {
         let duration = end - start
         if duration < 500 { issues.append("Flash under 500 ms.") }
-        let cps = Double(cue.text.lazy.filter { !$0.isNewline }.count) * 1000 / Double(duration)
+        let bleed = cuts.crosses(start, end)
+        let allowance = overlap || bleed ? 0 : FansubAutoTimingEngine.readingLeewayMs(
+            text: cue.text, durationMs: duration
+        )
+        let cps = Double(cue.text.lazy.filter { !$0.isNewline }.count) * 1000 / Double(duration + allowance)
         if cps > 25 { issues.append("Reading speed above 25 CPS.") }
-        if overlap { issues.append("Dialogue overlaps by more than 300 ms.") }
-        if cuts.crosses(start, end) { issues.append("Dialogue crosses a scene cut.") }
+        if overlap { issues.append("Dialogue overlaps another cue.") }
+        if bleed { issues.append("Dialogue crosses a scene cut.") }
         if !issues.isEmpty { status = .poor }
 
         if cps > 22 && cps <= 25 { issues.append("Reading speed above 22 CPS.") }
         if flicker { issues.append("Flicker gap under 200 ms.") }
-        if let onset = speech.nearest(start), abs(onset - start) > tolerance {
+        if let onset = speech.nearest(start), abs(onset - start) > tolerance && abs(onset - start) - tolerance > allowance {
             issues.append("Speech starts \(abs(onset - start)) ms \(onset < start ? "earlier" : "later").")
         }
         if status == .good && !issues.isEmpty { status = .questionable }

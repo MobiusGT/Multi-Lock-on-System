@@ -15,18 +15,42 @@ struct SubComparePage: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var keyMonitor: Any? = nil
+    @State private var chip: ReviewChip?
+    @State private var counts: [ReviewChip: Int] = [:]
+    @State private var visibleRows: [SubCompareRow] = []
+    @State private var positions: [UUID: Int] = [:]
+    @State private var consistencyIssues: [MasterConsistencyIssue] = []
+    @State private var previewEnd: Int?
+    @State private var showingSuggested = false
+    @FocusState private var focusedRowID: UUID?
     @State private var isDropTargeted: Bool = false
     @State private var editingTrackSlot: Int? = nil
     @State private var showConsistencyPopover: Bool = false
     @State private var showAIAssist = false
 
-    private var visibleRows: [SubCompareRow] {
-        model.visibleSubCompareRows
+    private func refreshRows() {
+        var totals: [ReviewChip: Int] = [:]
+        visibleRows = model.visibleSubCompareRows.filter { row in
+            let info = model.reviewSourceInfo(for: row)
+            let tags = ReviewChip.matches(
+                text: row.masterText, duration: row.masterEndMs - row.masterStartMs,
+                approved: row.userApprovedText && row.userApprovedTiming, lowTiming: row.hasLowTimingConfidence,
+                modified: row.userModifiedText || row.userModifiedTiming, bookmarked: row.isBookmarked,
+                sign: info.sign != nil, effects: info.effects
+            )
+            for tag in tags { totals[tag, default: 0] += 1 }
+            return chip.map { tags.contains($0) } ?? true
+        }
+        counts = totals
+        positions = Dictionary(visibleRows.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        if model.subCompareSelectedRowID.flatMap({ positions[$0] }) == nil && model.subCompareSelectedRowID != visibleRows.first?.id {
+            model.subCompareSelectedRowID = visibleRows.first?.id
+        }
     }
 
     private var selectedRow: SubCompareRow? {
-        model.subCompareSelectedRow
+        guard let id = model.subCompareSelectedRowID, let i = positions[id] else { return visibleRows.first }
+        return visibleRows[i]
     }
 
     private var subtitleText: String {
@@ -155,22 +179,51 @@ struct SubComparePage: View {
                     isPlaying: false
                 )
             }
-            installKeyboardMonitor()
-            model.loadSubCompareWaveformForSelectedRow()
         }
         .onDisappear {
-            removeKeyboardMonitor()
+            previewEnd = nil
+            restoreLiveTiming()
             model.subCompareWaveformTask?.cancel()
             model.subComparePlayer.pause()
         }
-        .onChange(of: model.subCompareSessionID) { showAIAssist = false }
-        .onChange(of: model.subCompareSelectedRowID) { _, _ in
-            model.loadSubCompareWaveformForSelectedRow()
+        .background {
+            ReviewKeyMonitor(tab: .subCompare, handle: triage)
+            PreviewStopObserver(player: model.subComparePlayer, end: $previewEnd)
         }
-        .onChange(of: model.subCompareVideoURL) { _, _ in
-            model.loadSubCompareWaveformForSelectedRow()
+        .kitMotion(.smooth, value: model.subCompareShowVideoPane)
+        .kitMotion(.smooth, value: model.subCompareShowWaveformStrip)
+        .onChange(of: previewEnd) { _, end in
+            if end == nil { restoreLiveTiming() }
         }
-        .onChange(of: model.subCompareShowWaveformStrip) { _, _ in
+        .onChange(of: model.subComparePlayer.isPlaying) { _, playing in
+            if !playing { previewEnd = nil }
+        }
+        .onChange(of: model.subCompareSessionID) {
+            showAIAssist = false
+            chip = nil
+            previewEnd = nil
+            consistencyIssues = []
+        }
+        .onChange(of: model.exportRevision, initial: true) { refreshRows() }
+        .onChange(of: model.subCompareTrackRevision) { refreshRows() }
+        .onChange(of: model.subCompareFilter) { refreshRows() }
+        .onChange(of: model.searchText) { refreshRows() }
+        .onChange(of: chip) { refreshRows() }
+        .onChange(of: model.subCompareSelectedRowID) { _, id in
+            if let id, positions[id] == nil, chip != nil { chip = nil }
+        }
+        .onChange(of: focusedRowID) { _, id in
+            if let id { model.subCompareSelectedRowID = id }
+        }
+        .task(id: model.exportRevision) {
+            consistencyIssues = []
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            let issues = await model.reviewConsistencyIssues()
+            if !Task.isCancelled { consistencyIssues = issues }
+        }
+        .task(id: WaveformRequest(model: model)) {
+            guard !Task.isCancelled else { return }
+            previewEnd = nil
             model.loadSubCompareWaveformForSelectedRow()
         }
         .onChange(of: model.dependencies.mpvReloadRevision) { _, _ in
@@ -254,7 +307,6 @@ struct SubComparePage: View {
                     }
                 }
 
-                let consistencyIssues = model.subCompareConsistencyIssues
                 if !consistencyIssues.isEmpty {
                     Button {
                         showConsistencyPopover.toggle()
@@ -395,6 +447,12 @@ struct SubComparePage: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .disabled(model.subCompareDiffCount == 0)
                     .help("Jump to the next disagreeing or missing line and seek embedded video (⌥⌘↓)")
+                }
+                HStack(spacing: Space.sm) {
+                    QuickFilterChips(counts: counts, selection: $chip, includeEffects: true)
+                    InfoPopoverButton(title: "Review Shortcuts", message: ReviewKey.legend + " Use 1–4 to pick a track.")
+                        .padding(Space.xs)
+                        .kitGlassPill()
                 }
             }
         }
@@ -604,6 +662,7 @@ struct SubComparePage: View {
                 )
         }
         .buttonStyle(.plain)
+        .kitMotion(.snappy, value: active)
         .help("Filter comparison rows to \(filter.title.lowercased())")
     }
 
@@ -708,6 +767,7 @@ struct SubComparePage: View {
                 )
         }
         .buttonStyle(.plain)
+        .kitMotion(.snappy, value: isOn.wrappedValue)
         .help(help)
     }
 
@@ -802,28 +862,8 @@ struct SubComparePage: View {
                model.subCompareHasWaveformMedia,
                let row = selectedRow
             {
-                AudioWaveformStripView(
-                    window: model.subCompareWaveformWindow,
-                    activeStartMs: row.masterStartMs,
-                    activeEndMs: row.masterEndMs,
-                    playheadMs: model.subComparePlayer.currentTimeMs,
-                    sceneCutMs: model.subCompareSceneCutMs,
-                    neighborSpans: model.subCompareNeighborSpans(for: row.id),
-                    isLoading: model.isLoadingSubCompareWaveform,
-                    errorMessage: model.subCompareWaveformError,
-                    onSeek: { ms in
-                        model.subComparePlayer.seek(toMs: ms, exact: true)
-                    },
-                    onCommitTiming: { newStartMs, newEndMs in
-                        model.applySubCompareRowTimingOverride(
-                            rowID: row.id,
-                            source: .manual,
-                            customStartMs: newStartMs,
-                            customEndMs: newEndMs,
-                            undoManager: undoManager
-                        )
-                    }
-                )
+                WaveformStripHost(row: row, preview: preview)
+                    .id(model.subCompareSessionID)
             }
         }
         .gridProbe("sub-compare-player", area: "page")
@@ -840,6 +880,8 @@ struct SubComparePage: View {
                     ForEach(visibleRows) { row in
                         SubCompareRowCard(
                             row: row,
+                            focusedRowID: $focusedRowID,
+                            signReason: model.reviewSourceInfo(for: row).sign,
                             tracks: model.subCompareTracks,
                             verdict: model.subCompareVerdicts[row.id],
                             showAIAssist: showAIAssist,
@@ -860,7 +902,7 @@ struct SubComparePage: View {
             }
             .onChange(of: model.subCompareSelectedRowID, initial: false) { _, newID in
                 guard let newID else { return }
-                withAnimation(Motion.ui(reduceMotion: reduceMotion)) {
+                withAnimation(KitMotion.smooth.animation(reduceMotion: reduceMotion)) {
                     proxy.scrollTo(newID, anchor: .center)
                 }
             }
@@ -1007,77 +1049,152 @@ struct SubComparePage: View {
         return accepted
     }
 
-    // MARK: - Keyboard Navigation (`⌥1`–`⌥4`, `⌘↓`/`⌘↑`, `⌥Space`)
-
-    private func installKeyboardMonitor() {
-        removeKeyboardMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model, undoManager] event in
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            let keyCode = event.keyCode
-            let characters = event.charactersIgnoringModifiers
-            let handled = MainActor.assumeIsolated {
-                guard model.sidebar == .subCompare else { return false }
-
-                // ⌥1 .. ⌥4 -> Pick Track 1..4 for active row
-                if flags == [.option], let chars = characters {
-                    if let digit = Int(chars), (1...4).contains(digit) {
-                        if let rowID = model.subCompareSelectedRowID ?? model.visibleSubCompareRows.first?.id {
-                            model.selectTrackForSubCompareRow(rowID: rowID, slot: digit - 1, undoManager: undoManager)
-                            return true
-                        }
-                    }
-                }
-
-                // ⌥Space -> Play / Pause active cue in embedded libmpv
-                if flags == [.option] && keyCode == 49 {
-                    if let rowID = model.subCompareSelectedRowID ?? model.visibleSubCompareRows.first?.id {
-                        if model.subComparePlayer.isPlaying {
-                            model.subComparePlayer.pause()
-                        } else {
-                            model.seekSubComparePlayer(toRowID: rowID, autoPlay: true)
-                        }
-                        return true
-                    }
-                }
-
-                // ⌥⌘↓ / ⌥⌘↑ -> Jump directly to Next / Previous Conflict row
-                if flags == [.command, .option] && (keyCode == 125 || keyCode == 126) {
-                    let delta = keyCode == 125 ? 1 : -1
-                    _ = model.jumpToSubCompareConflict(direction: delta)
-                    return true
-                }
-
-                // ⌘↓ / ⌘↑ -> Step between visible comparison rows
-                if flags == [.command] && (keyCode == 125 || keyCode == 126) {
-                    let list = model.visibleSubCompareRows
-                    guard !list.isEmpty else { return false }
-                    let delta = keyCode == 125 ? 1 : -1
-                    if let currentID = model.subCompareSelectedRowID,
-                       let idx = list.firstIndex(where: { $0.id == currentID })
-                    {
-                        let nextIdx = min(max(0, idx + delta), list.count - 1)
-                        model.seekSubComparePlayer(toRowID: list[nextIdx].id)
-                    } else if let first = list.first {
-                        model.seekSubComparePlayer(toRowID: first.id)
-                    }
-                    return true
-                }
-
-                return false
-            }
-            return handled ? nil : event
-        }
+    private func restoreLiveTiming() {
+        guard showingSuggested else { return }
+        showingSuggested = false
+        model.refreshSubCompareLiveSubtitles()
     }
 
-    private func removeKeyboardMonitor() {
-        if let monitor = keyMonitor {
-            NSEvent.removeMonitor(monitor)
-            keyMonitor = nil
+    private func preview(_ window: ClosedRange<Int>, suggestion: ClosedRange<Int>?) {
+        let player = model.subComparePlayer
+        guard player.loadedVideoURL != nil else { return }
+        if let suggestion, let row = selectedRow {
+            model.refreshSubCompareLiveSubtitles(preview: (row.id, suggestion))
+            showingSuggested = true
+        } else {
+            restoreLiveTiming()
         }
+        if player.abLoopEnabled { player.clearABLoop() }
+        player.seek(toMs: window.lowerBound, exact: true)
+        previewEnd = window.upperBound
+        player.play()
+    }
+
+    private func triage(_ key: ReviewKey) -> Bool {
+        guard let id = model.subCompareSelectedRowID, let i = positions[id] else { return false }
+        let row = visibleRows[i]
+        switch key {
+        case .step(let delta):
+            let next = min(max(0, i + delta), visibleRows.count - 1)
+            model.seekSubComparePlayer(toRowID: visibleRows[next].id)
+        case .conflict(let delta):
+            _ = model.jumpToSubCompareConflict(direction: delta)
+        case .play:
+            if model.subComparePlayer.isPlaying {
+                model.subComparePlayer.pause()
+                previewEnd = nil
+            } else {
+                let window = SubtitleTimingAuditEngine.previewWindow(
+                    rangeMs: row.masterStartMs...max(row.masterStartMs, row.masterEndMs)
+                )
+                preview(window.startMs...window.endMs, suggestion: nil)
+            }
+        case .text:
+            if !row.userApprovedText { model.toggleSubCompareTextApproval(rowID: row.id, undoManager: undoManager) }
+        case .timing:
+            if !row.userApprovedTiming { model.toggleSubCompareTimingApproval(rowID: row.id, undoManager: undoManager) }
+        case .bookmark: model.toggleSubCompareBookmark(rowID: row.id, undoManager: undoManager)
+        case .track(let digit):
+            guard row.cells[digit - 1] != nil else { return false }
+            model.selectTrackForSubCompareRow(rowID: row.id, slot: digit - 1, undoManager: undoManager)
+        case .edit: focusedRowID = row.id
+        case .verify: return false
+        }
+        return true
     }
 
     private func formatSignedMs(_ ms: Int) -> String {
         ms >= 0 ? "+\(ms)ms" : "\(ms)ms"
+    }
+}
+
+private struct WaveformRequest: Equatable {
+    let session: UUID
+    let row: UUID?
+    let start: Int?
+    let end: Int?
+    let video: URL?
+    let enabled: Bool
+    let audio: Int
+
+    init(model: AppModel) {
+        let selected = model.subCompareSelectedRow
+        session = model.subCompareSessionID
+        row = selected?.id
+        start = selected?.masterStartMs
+        end = selected?.masterEndMs
+        video = model.subCompareVideoURL
+        enabled = model.subCompareShowWaveformStrip
+        audio = model.subComparePlayer.selectedAudioTrackID
+    }
+}
+
+private struct PreviewStopObserver: View {
+    let player: MPVPlayerController
+    @Binding var end: Int?
+
+    var body: some View {
+        Rectangle().hidden()
+            .onChange(of: end == nil ? nil : player.currentTimeMs) { _, time in
+                guard let time, let end, time >= end else { return }
+                player.pause()
+                self.end = nil
+            }
+    }
+}
+
+private struct WaveformStripHost: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let row: SubCompareRow
+    let preview: (ClosedRange<Int>, ClosedRange<Int>?) -> Void
+    @State private var suggestions: [UUID: ClosedRange<Int>] = [:]
+
+    var body: some View {
+        AudioWaveformStripView(
+            window: model.subCompareWaveformWindow,
+            activeStartMs: row.masterStartMs, activeEndMs: row.masterEndMs,
+            playheadMs: -1,
+            sceneCutMs: model.subCompareSceneCutMs,
+            neighborSpans: model.subCompareNeighborSpans(for: row.id),
+            isLoading: model.isLoadingSubCompareWaveform, errorMessage: model.subCompareWaveformError,
+            onSeek: { model.subComparePlayer.seek(toMs: $0, exact: true) },
+            onCommitTiming: { start, end in
+                model.applySubCompareRowTimingOverride(
+                    rowID: row.id, source: .manual, customStartMs: start, customEndMs: end, undoManager: undoManager
+                )
+            },
+            playbackController: model.subComparePlayer,
+            suggestedRangeMs: suggestions[row.id],
+            onPreviewWindow: { window, suggested in preview(window, suggested ? suggestions[row.id] : nil) }
+        )
+        .id(row.id)
+        .task(id: AuditRequest(revision: model.exportRevision, cuts: model.subCompareBoundaries)) {
+            suggestions = [:]
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            let candidates = model.subCompareRows.filter { model.reviewSourceInfo(for: $0).sign == nil }
+            let inputs = await BackgroundIO.run {
+                candidates.map { item in
+                    TimingAuditCueInput(SubCompareCue(
+                        id: item.id, index: item.rowIndex, startMs: item.masterStartMs, endMs: item.masterEndMs,
+                        text: item.masterText
+                    ))
+                }
+            }
+            guard !Task.isCancelled, let results = try? await SubtitleTimingAuditEngine.audit(
+                cues: inputs, sceneBoundaries: model.subCompareBoundaries
+            ), !Task.isCancelled else { return }
+            var ranges: [UUID: ClosedRange<Int>] = [:]
+            for result in results where result.hasTimingSuggestion && result.suggestionConfidence != .low {
+                ranges[result.id] = result.suggestedStartMs...result.suggestedEndMs
+            }
+            suggestions = ranges
+        }
+    }
+
+    private struct AuditRequest: Equatable {
+        let revision: UInt64
+        let cuts: [SceneCutBoundary]
     }
 }
 
@@ -1356,6 +1473,8 @@ private struct SubCompareRowCard: View {
     @Environment(AppModel.self) private var model
 
     let row: SubCompareRow
+    let focusedRowID: FocusState<UUID?>.Binding
+    let signReason: String?
     let tracks: [SubCompareTrack]
     let verdict: WorkerConflictVerdict?
     let showAIAssist: Bool
@@ -1425,6 +1544,10 @@ private struct SubCompareRowCard: View {
                 .foregroundStyle(.secondary)
 
             rowStatusBadge
+            ReviewBookmarkButton(marked: row.isBookmarked) {
+                model.toggleSubCompareBookmark(rowID: row.id, undoManager: undoManager)
+            }
+            if let signReason { ReviewSignTag(reason: signReason) }
 
             Button {
                 showTimingPopover = true
@@ -1686,7 +1809,7 @@ private struct SubCompareRowCard: View {
 
                 Text("\(masterCharCount) chars · \(String(format: "%.1f", masterCPS)) CPS")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(masterCPS > 25 ? Surface.warning : .secondary)
+                    .foregroundStyle(signReason == nil && masterCPS > 25 ? Surface.warning : .secondary)
 
                 if !row.aiPolishNote.isEmpty {
                     Text("· \(row.aiPolishNote)")
@@ -1758,12 +1881,13 @@ private struct SubCompareRowCard: View {
             .textFieldStyle(.roundedBorder)
             .font(.body)
             .lineLimit(1...4)
+            .focused(focusedRowID, equals: row.id)
             .help("Edit the final Master subtitle text directly — updates live preview in embedded libmpv")
 
             KitCueReviewControls(
                 confidence: confidence,
                 confidenceHelp: verdict?.rationale,
-                timingWarning: row.timingWarning,
+                timingWarning: signReason == nil ? row.timingWarning : nil,
                 textApproved: row.userApprovedText,
                 timingApproved: row.userApprovedTiming,
                 toggleText: { model.toggleSubCompareTextApproval(rowID: row.id, undoManager: undoManager) },

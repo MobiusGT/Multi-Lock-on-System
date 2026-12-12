@@ -10,6 +10,7 @@ struct FindReplaceBarView: View {
 
     let jobUID: UUID?
     let cues: [SubtitleCue]
+    let textsByJob: [UUID: [String]]
 
     @State private var lastSummary: String? = nil
 
@@ -20,24 +21,29 @@ struct FindReplaceBarView: View {
         )
     }
 
-    private var matchCount: Int {
-        FindReplaceEngine.countMatches(
-            in: cues.map(\.editedText),
-            query: model.findQuery,
-            options: options
-        )
+    @State private var matchCount = 0
+
+    private nonisolated struct MatchRequest: Equatable, Sendable {
+        let query: String
+        let caseSensitive: Bool
+        let wholeWord: Bool
+        let texts: [String]
     }
 
     private var selectedCueMatches: Bool {
         guard !model.findQuery.isEmpty,
               let uid = model.selectedCueUID,
-              let cue = cues.first(where: { $0.uid == uid })
+              let cue = cues.first(where: { $0.uid == uid && $0.jobUID == jobUID })
         else { return false }
         return FindReplaceEngine.countMatches(in: [cue.editedText], query: model.findQuery, options: options) > 0
     }
 
     var body: some View {
         @Bindable var model = model
+        let request = MatchRequest(
+            query: model.findQuery, caseSensitive: model.findCaseSensitive, wholeWord: model.findWholeWord,
+            texts: model.findQuery.isEmpty ? [] : (jobUID.flatMap { textsByJob[$0] } ?? [])
+        )
 
         HStack(spacing: Space.sm) {
             TextField("Find in episode cues…", text: $model.findQuery)
@@ -116,6 +122,18 @@ struct FindReplaceBarView: View {
         .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.sm)
         .background(Surface.card)
+        .task(id: request) {
+            matchCount = 0
+            guard !request.query.isEmpty else { return }
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            let count = await BackgroundIO.run {
+                FindReplaceEngine.countMatches(
+                    in: request.texts, query: request.query,
+                    options: FindReplaceOptions(caseSensitive: request.caseSensitive, wholeWord: request.wholeWord)
+                )
+            }
+            if !Task.isCancelled { matchCount = count }
+        }
         .onChange(of: model.findQuery) { _, _ in
             lastSummary = nil
         }
@@ -145,6 +163,7 @@ struct FindReplaceBarView: View {
                 )
         }
         .buttonStyle(.plain)
+        .kitMotion(.snappy, value: isOn.wrappedValue)
         .accessibilityLabel(accessibilityLabel)
         .help(help)
     }
@@ -169,7 +188,7 @@ struct FindReplaceBarView: View {
 
         // Advance to next cue with a remaining match
         let matching = cues.filter {
-            FindReplaceEngine.countMatches(in: [$0.editedText], query: query, options: options) > 0
+            $0.jobUID == jobUID && FindReplaceEngine.countMatches(in: [$0.editedText], query: query, options: options) > 0
         }
         if let currentUID = model.selectedCueUID,
            let idx = matching.firstIndex(where: { $0.uid == currentUID }),

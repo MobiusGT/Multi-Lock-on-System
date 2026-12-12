@@ -29,37 +29,43 @@ enum STTCompareLayoutMode: String, CaseIterable, Identifiable, Sendable {
 /// - Toggleable 4-Layer Aligned Cards or Compact Split Table
 /// - Individual toolbar pills for Original STT, Romanized STT, and English STT layers
 /// - Multi-track search (`⌘F`) across OCR + all 3 STT tracks simultaneously
-/// - Live keyboard navigation: `⌘↓` / `⌘↑` move cursor directly between cue text editors,
-///   `⌘Return` verifies & advances, and `⌥Space` plays/pauses the active cue's audio clip
-///   *even while typing inside the text field* without losing cursor position.
 struct STTComparePage: View {
     @Environment(AppModel.self) private var model
+
+    var body: some View {
+        STTCompareWorkspace(jobID: model.selectedJobUID)
+            .id(model.selectedJobUID)
+    }
+}
+
+private struct STTCompareWorkspace: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
-    @Query(sort: \SubtitleCue.index, order: .forward) private var allCues: [SubtitleCue]
+    @Query private var activeJobCues: [SubtitleCue]
+    @State private var index = CueReviewIndex()
+    @State private var chip: ReviewChip?
+    @State private var showWaveform = false
+    @State private var search = ""
+
+    init(jobID: UUID?) {
+        if let jobID {
+            _activeJobCues = Query(filter: #Predicate<SubtitleCue> { $0.jobUID == jobID }, sort: \.index)
+        } else {
+            _activeJobCues = Query(sort: \SubtitleCue.index)
+        }
+    }
 
     @FocusState private var focusedCueUID: UUID?
-    @State private var keyMonitor: Any? = nil
     @State private var inspectingCue: SubtitleCue? = nil
     @State private var inspectedFrame: CGImage? = nil
 
-    private var activeJobCues: [SubtitleCue] {
-        guard let jobUID = model.selectedJobUID else { return allCues }
-        return allCues.filter { $0.jobUID == jobUID }
-    }
+    private var alignedCues: [SubtitleCue] { index.visible }
+    private var selectedCue: SubtitleCue? { index.selected(model.selectedCueUID) }
 
-    private var alignedCues: [SubtitleCue] {
-        let nonNoise = activeJobCues.filter { !$0.isNoise }
-        let withSTT = nonNoise.filter { !$0.sttOriginal.isEmpty || !$0.sttRomanized.isEmpty || !$0.sttEnglish.isEmpty }
-        let base = withSTT.isEmpty ? nonNoise : withSTT
-        guard !model.searchText.isEmpty else { return base }
-        return base.filter {
-            $0.editedText.localizedStandardContains(model.searchText)
-                || $0.engineAText.localizedStandardContains(model.searchText)
-                || $0.engineBText.localizedStandardContains(model.searchText)
-                || $0.sttOriginal.localizedStandardContains(model.searchText)
-                || $0.sttRomanized.localizedStandardContains(model.searchText)
-                || $0.sttEnglish.localizedStandardContains(model.searchText)
-        }
+    private func refresh(rebuild: Bool = false) {
+        if rebuild { index.rebuild(activeJobCues) }
+        index.refresh(filter: nil, search: search, chip: chip)
+        if model.selectedCueUID != selectedCue?.uid { model.selectedCueUID = selectedCue?.uid }
     }
 
     private var layerVisibility: STTLayerVisibility {
@@ -72,7 +78,7 @@ struct STTComparePage: View {
 
     private var subtitleText: String {
         if alignedCues.isEmpty { return "No transcript loaded" }
-        let verified = alignedCues.filter(\.isVerified).count
+        let verified = index.verified
         return "\(alignedCues.count) aligned cues • \(verified) verified"
     }
 
@@ -81,10 +87,20 @@ struct STTComparePage: View {
             controlsHeaderBar
                 .overlay(alignment: .bottom) { Divider() }
 
+            if !activeJobCues.isEmpty {
+                CueReviewToolbar(counts: index.counts, selection: $chip, showWaveform: $showWaveform)
+                if showWaveform, let cue = selectedCue {
+                    CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [])
+                        .padding(.horizontal, Space.margin)
+                        .padding(.vertical, Space.sm)
+                }
+            }
+
             if model.showFindReplaceBar {
                 FindReplaceBarView(
                     jobUID: model.selectedJobUID ?? activeJobCues.first?.jobUID,
-                    cues: activeJobCues
+                    cues: activeJobCues,
+                    textsByJob: index.textsByJob
                 )
                 .overlay(alignment: .bottom) { Divider() }
             }
@@ -94,11 +110,31 @@ struct STTComparePage: View {
             } else if model.sttCompareLayout == .cards {
                 cardsScrollView
             } else {
-                compactSplitTableView
+                ScrollViewReader { proxy in
+                    compactSplitTableView
+                        .onChange(of: model.selectedCueUID) { _, id in
+                            if let id { proxy.scrollTo(id, anchor: .center) }
+                        }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .gridArea("page")
+        .kitMotion(.smooth, value: model.showFindReplaceBar)
+        .kitMotion(.smooth, value: showWaveform)
+        .background { ReviewKeyMonitor(tab: .sttCompare, handle: triage) }
+        .onChange(of: activeJobCues, initial: true) { refresh(rebuild: true) }
+        .onChange(of: index.revision) { refresh(rebuild: true) }
+        .onChange(of: chip) { refresh() }
+        .task(id: model.searchText) {
+            let query = model.searchText
+            if !query.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            }
+            guard search != query else { return }
+            search = query
+            refresh()
+        }
         .navigationTitle(SidebarItem.sttCompare.title)
         .navigationSubtitle(subtitleText)
         .toolbar {
@@ -122,26 +158,24 @@ struct STTComparePage: View {
                 .help("Export .srt, styled .ass, and optional release notes (Command-E)")
             }
         }
-        .onAppear {
-            if model.selectedCueUID == nil {
-                model.selectedCueUID = alignedCues.first?.uid
-            }
-            installKeyboardMonitor()
-        }
         .onDisappear {
-            removeKeyboardMonitor()
+            model.flushPendingCueEdits()
             model.audioClipPlayer.stop()
         }
         .onChange(of: focusedCueUID) { _, newValue in
-            if let newValue {
-                model.selectedCueUID = newValue
-            }
+            if let newValue { model.selectedCueUID = newValue }
+            else { model.flushPendingCueEdits() }
         }
         .sheet(item: $inspectingCue) { cue in
             fullFrameInspectionSheet(for: cue)
-                .task(id: cue.uid) {
+                .task(id: ReviewFrameRequest(cue)) {
                     let uid = cue.uid
+                    let job = cue.jobUID
+                    let start = cue.startMs
+                    let end = cue.endMs
+                    inspectedFrame = nil
                     guard let image = await model.loadFullFrame(for: cue), !Task.isCancelled,
+                          job == cue.jobUID, start == cue.startMs, end == cue.endMs,
                           inspectingCue?.uid == uid else { return }
                     inspectedFrame = image
                 }
@@ -152,15 +186,14 @@ struct STTComparePage: View {
 
     private var controlsHeaderBar: some View {
         HStack(spacing: Space.md) {
-            Picker("Layout", selection: Bindable(model).sttCompareLayout) {
-                ForEach(STTCompareLayoutMode.allCases) { mode in
-                    Label(mode.title, systemImage: mode.symbol).tag(mode)
-                }
-            }
+            AdaptiveOptionPicker(
+                "Layout", options: STTCompareLayoutMode.allCases,
+                selection: Bindable(model).sttCompareLayout,
+                help: "Switch between 4-Layer Cards and Compact Split Table"
+            ) { $0.title }
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(maxWidth: 264)
-            .help("Switch between 4-Layer Cards and Compact Split Table")
 
             Divider()
                 .frame(height: 20)
@@ -172,11 +205,6 @@ struct STTComparePage: View {
             }
 
             Spacer(minLength: Space.sm)
-
-            InfoPopoverButton(
-                title: "STT Compare Keyboard Shortcuts",
-                message: "Press ⌥Space anytime — even while typing inside a cue's text field — to play or pause that cue's audio clip without losing cursor focus. Use ⌘↓ / ⌘↑ to jump directly between cue text editors, ⌘Return to verify and advance, ⌘I for italics, and ⌘F to search OCR + all 3 STT tracks simultaneously."
-            )
         }
         .gridProbe("stt-controls", area: "page")
         .padding(.horizontal, Space.margin)
@@ -196,6 +224,7 @@ struct STTComparePage: View {
                 .overlay(Capsule().strokeBorder(isOn.wrappedValue ? Palette.accent : Surface.hairline, lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .kitMotion(.snappy, value: isOn.wrappedValue)
         .help(help)
     }
 
@@ -210,7 +239,9 @@ struct STTComparePage: View {
                             index: cue.index,
                             startMs: cue.startMs,
                             endMs: cue.endMs,
-                            cropImage: model.cueCropImage(for: cue),
+                            cropImage: nil,
+                            sourceCue: cue,
+                            onBookmark: { model.toggleCueBookmark(uid: cue.uid, undoManager: undoManager) },
                             editedText: Binding(
                                 get: { cue.editedText },
                                 set: { newValue in
@@ -313,7 +344,7 @@ struct STTComparePage: View {
                 .padding(Space.margin)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .onChange(of: focusedCueUID) { _, target in
+            .onChange(of: model.selectedCueUID) { _, target in
                 if let target {
                     proxy.scrollTo(target, anchor: .center)
                 }
@@ -322,11 +353,7 @@ struct STTComparePage: View {
     }
 
     private func reviewControls(for cue: SubtitleCue) -> KitCueReviewControls {
-        KitCueReviewControls(
-            cue: cue,
-            toggleText: { model.toggleCueTextApproval(uid: cue.uid, undoManager: undoManager) },
-            toggleTiming: { model.toggleCueTimingApproval(uid: cue.uid, undoManager: undoManager) }
-        )
+        KitCueReviewControls(reviewing: cue, model: model, undoManager: undoManager)
     }
 
     // MARK: - Compact Split-Table View
@@ -352,7 +379,7 @@ struct STTComparePage: View {
 
                 LazyVStack(alignment: .leading, spacing: Space.xs) {
                     ForEach(alignedCues, id: \.uid) { cue in
-                        compactSplitRow(for: cue)
+                        compactSplitRow(for: cue).id(cue.uid)
                     }
                 }
             }
@@ -374,6 +401,9 @@ struct STTComparePage: View {
                     Text("#\(String(format: "%03d", cue.index))")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
+                    ReviewBookmarkButton(marked: cue.isBookmarked) {
+                        model.toggleCueBookmark(uid: cue.uid, undoManager: undoManager)
+                    }
                     if cue.isVerified {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption)
@@ -540,75 +570,23 @@ struct STTComparePage: View {
         .padding(Space.lg)
     }
 
-    // MARK: - Keyboard-While-Typing Monitor (`⌥Space`, `⌘↓`, `⌘↑`, `⌘Return`)
-
-    private func installKeyboardMonitor() {
-        removeKeyboardMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            let keyCode = event.keyCode
-            let handled = MainActor.assumeIsolated {
-                // ⌥Space (keyCode 49): Play/Pause active cue audio clip WITHOUT leaving the text editor or inserting NBSP!
-                if keyCode == 49 && flags == [.option] {
-                    if let cue = activeFocusedOrSelectedCue() {
-                        model.toggleAudioClip(for: cue)
-                        return true
-                    }
-                }
-
-                // ⌘↓ (keyCode 125): Jump cursor directly into next cue's text editor
-                if keyCode == 125 && flags == [.command] {
-                    jumpFocus(by: 1)
-                    return true
-                }
-
-                // ⌘↑ (keyCode 126): Jump cursor directly into previous cue's text editor
-                if keyCode == 126 && flags == [.command] {
-                    jumpFocus(by: -1)
-                    return true
-                }
-
-                // ⌘Return (keyCode 36): Verify active cue and advance cursor to next cue
-                if keyCode == 36 && flags == [.command] {
-                    if let cue = activeFocusedOrSelectedCue() {
-                        verifyAndJumpNext(cue: cue)
-                        return true
-                    }
-                }
-
-                return false
-            }
-            return handled ? nil : event
+    private func triage(_ key: ReviewKey) -> Bool {
+        guard let cue = selectedCue else { return false }
+        switch key {
+        case .step(let delta): model.selectedCueUID = index.step(from: cue.uid, by: delta)
+        case .play:
+            let window = SubtitleTimingAuditEngine.previewWindow(rangeMs: cue.startMs...max(cue.startMs, cue.endMs))
+            model.toggleAudioClip(for: cue, window: window.startMs...window.endMs)
+        case .text:
+            if !cue.userApprovedText { model.toggleCueTextApproval(uid: cue.uid, undoManager: undoManager) }
+        case .timing:
+            if !cue.userApprovedTiming { model.toggleCueTimingApproval(uid: cue.uid, undoManager: undoManager) }
+        case .bookmark: model.toggleCueBookmark(uid: cue.uid, undoManager: undoManager)
+        case .edit: focusedCueUID = cue.uid
+        case .verify: verifyAndJumpNext(cue: cue)
+        default: return false
         }
-    }
-
-    private func removeKeyboardMonitor() {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
-        }
-    }
-
-    private func activeFocusedOrSelectedCue() -> SubtitleCue? {
-        let targetUID = focusedCueUID ?? model.selectedCueUID
-        if let targetUID, let match = alignedCues.first(where: { $0.uid == targetUID }) {
-            return match
-        }
-        return alignedCues.first
-    }
-
-    private func jumpFocus(by delta: Int) {
-        guard !alignedCues.isEmpty else { return }
-        let currentUID = focusedCueUID ?? model.selectedCueUID
-        if let currentUID, let idx = alignedCues.firstIndex(where: { $0.uid == currentUID }) {
-            let nextIdx = min(max(0, idx + delta), alignedCues.count - 1)
-            let target = alignedCues[nextIdx].uid
-            model.selectedCueUID = target
-            focusedCueUID = target
-        } else if let first = alignedCues.first?.uid {
-            model.selectedCueUID = first
-            focusedCueUID = first
-        }
+        return true
     }
 
     private func verifyAndJumpNext(cue: SubtitleCue) {

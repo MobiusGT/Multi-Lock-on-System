@@ -92,6 +92,16 @@ struct RemoteServersSettingsSection: View {
                 }
             }
             .padding(.vertical, Space.xs)
+            .sheet(isPresented: $showAddSheet) {
+                RemoteServerEditorSheet(existing: nil)
+                    .environment(model)
+                    .themed()
+            }
+            .sheet(item: $editingServer) { server in
+                RemoteServerEditorSheet(existing: server)
+                    .environment(model)
+                    .themed()
+            }
         } header: {
             HStack(spacing: Space.xs) {
                 Text("LAN / Remote Servers")
@@ -102,16 +112,6 @@ struct RemoteServersSettingsSection: View {
             }
         } footer: {
             Text("Shared across Stage 1.5 STT, Stage 2 Vision OCR, Stage 2.5 Translation, and Stage 3.5 QA without repeating URLs.")
-        }
-        .sheet(isPresented: $showAddSheet) {
-            RemoteServerEditorSheet(existing: nil)
-                .environment(model)
-                .themed()
-        }
-        .sheet(item: $editingServer) { server in
-            RemoteServerEditorSheet(existing: server)
-                .environment(model)
-                .themed()
         }
     }
 

@@ -48,6 +48,7 @@ struct ContentView: View {
                             }
                         }
                 }
+                .kitMotion(.smooth, value: model.showInspector)
                 .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search OCR and STT tracks")
             }
         }

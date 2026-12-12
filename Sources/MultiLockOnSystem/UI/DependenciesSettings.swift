@@ -272,6 +272,18 @@ struct DependenciesSettings: View {
                 .disabled(deps.isBusy)
                 .help("Delete the local Python virtual environment and rebuild it from scratch")
             }
+            .confirmationDialog(
+                "Reset Python Environment?",
+                isPresented: $showResetWorkerConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Reset", role: .destructive) {
+                    Task { await worker.resetEnvironment(dependencies: deps) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This deletes the local .venv folder and rebuilds the worker environment using uv sync.")
+            }
         } header: {
             HStack(spacing: Space.xs) {
                 Text("Python Worker Environment")
@@ -282,18 +294,6 @@ struct DependenciesSettings: View {
             }
         } footer: {
             Text("Python source updates sync automatically on launch. uv sync runs only when dependencies or selected extras change.")
-        }
-        .confirmationDialog(
-            "Reset Python Environment?",
-            isPresented: $showResetWorkerConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Reset", role: .destructive) {
-                Task { await worker.resetEnvironment(dependencies: deps) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This deletes the local .venv folder and rebuilds the worker environment using uv sync.")
         }
 
         Section {
@@ -432,6 +432,35 @@ struct DependenciesSettings: View {
                 .controlSize(.small)
                 .help("Add a Hugging Face repository ID or link an existing local model directory")
             }
+            .sheet(isPresented: $showAddCustomModelSheet) {
+                AddCustomModelSheet { _ in }
+            }
+            .confirmationDialog(
+                modelPendingDeletion.map {
+                    $0.linkedLocalPath != nil ? "Unlink \($0.displayName)?" : "Delete \($0.displayName)?"
+                } ?? "Delete Model Cache?",
+                isPresented: Binding(
+                    get: { modelPendingDeletion != nil },
+                    set: { if !$0 { modelPendingDeletion = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button(modelPendingDeletion?.linkedLocalPath != nil ? "Unlink" : "Delete", role: .destructive) {
+                    if let spec = modelPendingDeletion {
+                        updateCache(spec, delete: true)
+                    }
+                    modelPendingDeletion = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    modelPendingDeletion = nil
+                }
+            } message: {
+                Text(
+                    modelPendingDeletion?.linkedLocalPath != nil
+                        ? "This removes the link from Multi Lock-on System without deleting your files on disk."
+                        : "You can download it again later."
+                )
+            }
 
             ForEach(modelCache.statuses) { item in
                 LocalModelCacheRow(
@@ -439,7 +468,6 @@ struct DependenciesSettings: View {
                     fitRating: modelCache.fitRating(for: item.spec),
                     message: cacheErrors[item.spec.id] ?? modelCache.modelMessages[item.spec.id],
                     isDownloadingThis: modelCache.downloadingModelID == item.spec.id,
-                    downloadProgress: modelCache.downloadProgress,
                     isAnyCommandRunning: deps.isBusy || cacheTask != nil,
                     onDownload: {
                         Task {
@@ -468,35 +496,6 @@ struct DependenciesSettings: View {
             }
         } footer: {
             Text("Newest model families only (Kotoba Whisper v2.2, Anime Whisper, Qwen3-ASR, Haas-ja MLX, MOSS Diarize, PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4). Linked folders are verified in place without copying.")
-        }
-        .sheet(isPresented: $showAddCustomModelSheet) {
-            AddCustomModelSheet { _ in }
-        }
-        .confirmationDialog(
-            modelPendingDeletion.map {
-                $0.linkedLocalPath != nil ? "Unlink \($0.displayName)?" : "Delete \($0.displayName)?"
-            } ?? "Delete Model Cache?",
-            isPresented: Binding(
-                get: { modelPendingDeletion != nil },
-                set: { if !$0 { modelPendingDeletion = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button(modelPendingDeletion?.linkedLocalPath != nil ? "Unlink" : "Delete", role: .destructive) {
-                if let spec = modelPendingDeletion {
-                    updateCache(spec, delete: true)
-                }
-                modelPendingDeletion = nil
-            }
-            Button("Cancel", role: .cancel) {
-                modelPendingDeletion = nil
-            }
-        } message: {
-            Text(
-                modelPendingDeletion?.linkedLocalPath != nil
-                    ? "This removes the link from Multi Lock-on System without deleting your files on disk."
-                    : "You can download it again later."
-            )
         }
 
         Section {
@@ -560,38 +559,7 @@ struct DependenciesSettings: View {
                 help: "Click anywhere on this row to show or hide live command output",
                 isExpanded: $deps.isCommandLogExpanded
             ) {
-                ScrollView {
-                    Text(deps.commandLog.isEmpty ? "No commands run yet." : deps.commandLog.joined(separator: "\n"))
-                        .font(.caption.monospaced())
-                        .foregroundStyle(deps.commandLog.isEmpty ? .secondary : .primary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(Space.sm)
-                }
-                .frame(height: LayoutMetric.logViewerHeight)
-                .background(Surface.logBackground, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                        .strokeBorder(Surface.hairline, lineWidth: 1)
-                )
-
-                HStack {
-                    Button("Re-check Tools") {
-                        Task { await deps.probeAll() }
-                    }
-                    .controlSize(.small)
-                    .disabled(deps.isBusy)
-                    .help("Re-probe uv, ffmpeg, and ffprobe versions now")
-
-                    Spacer()
-
-                    Button("Clear Log") {
-                        deps.clearLog()
-                    }
-                    .controlSize(.small)
-                    .disabled(deps.commandLog.isEmpty)
-                    .help("Clear all lines from the command log")
-                }
+                WorkerCommandLog()
             }
         } header: {
             Text("Command Log")
@@ -950,7 +918,7 @@ private struct LocalModelCacheRow: View {
     let fitRating: ModelFitRating
     let message: String?
     let isDownloadingThis: Bool
-    let downloadProgress: Double
+    @Environment(AppModel.self) private var model
     let isAnyCommandRunning: Bool
     let onDownload: () -> Void
     let onStop: () -> Void
@@ -1035,6 +1003,7 @@ private struct LocalModelCacheRow: View {
                 Spacer(minLength: Space.sm)
 
                 if isDownloadingThis {
+                    let downloadProgress = model.modelCache.downloadProgress
                     ProgressView(value: downloadProgress)
                         .frame(width: Space.section * 2)
                     Text("\(Int(downloadProgress * 100))%")
@@ -1099,5 +1068,53 @@ private struct LocalModelCacheRow: View {
             }
         }
         .padding(.vertical, Space.xs)
+    }
+}
+
+private struct WorkerCommandLog: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let deps = model.dependencies
+        let lines = deps.commandLog.suffix(1000)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Space.xs) {
+                if lines.isEmpty {
+                    Text("No commands run yet.").foregroundStyle(.secondary)
+                } else {
+                    ForEach(lines.indices, id: \.self) { i in
+                        Text(verbatim: lines[i])
+                    }
+                }
+            }
+            .font(.caption.monospaced())
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Space.sm)
+        }
+        .frame(height: LayoutMetric.logViewerHeight)
+        .background(Surface.logBackground, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                .strokeBorder(Surface.hairline, lineWidth: 1)
+        )
+
+        HStack {
+            Button("Re-check Tools") {
+                Task { await deps.probeAll() }
+            }
+            .controlSize(.small)
+            .disabled(deps.isBusy)
+            .help("Re-probe uv, ffmpeg, and ffprobe versions now")
+
+            Spacer()
+
+            Button("Clear Log") {
+                deps.clearLog()
+            }
+            .controlSize(.small)
+            .disabled(deps.commandLog.isEmpty)
+            .help("Clear all lines from the command log")
+        }
     }
 }

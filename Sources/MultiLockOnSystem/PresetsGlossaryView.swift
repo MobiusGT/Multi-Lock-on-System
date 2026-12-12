@@ -43,7 +43,8 @@ struct PresetsGlossaryPage: View {
     }
 
     var body: some View {
-        Group {
+        let activeID = selectedPreset?.uid
+        return Group {
             if presets.isEmpty {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     ContentUnavailableView {
@@ -71,7 +72,7 @@ struct PresetsGlossaryPage: View {
                             ForEach(filteredPresets, id: \.uid) { preset in
                                 PresetListRowCard(
                                     preset: preset,
-                                    isSelected: selectedPreset?.uid == preset.uid,
+                                    isSelected: activeID == preset.uid,
                                     onSelect: { model.selectedPresetUID = preset.uid }
                                 )
                                 .contextMenu {
@@ -90,6 +91,17 @@ struct PresetsGlossaryPage: View {
                                 }
                             }
                         }
+                    }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        Button("New Show Preset", systemImage: "plus") {
+                            model.addPreset(undoManager: undoManager)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, Space.md)
+                        .padding(.vertical, Space.sm)
+                        .kitGlassPill()
+                        .help("Create a reusable Show Preset")
+                        .padding(.vertical, Space.sm)
                     }
                     .frame(width: LayoutMetric.presetListWidth)
                     .gridProbe("presets", area: "page", edge: "list")
@@ -126,6 +138,7 @@ struct PresetsGlossaryPage: View {
                 .gridArea("page")
             }
         }
+        .kitMotion(.smooth, value: activeID)
         .navigationTitle(SidebarItem.presetsGlossary.title)
         .navigationSubtitle(subtitleText)
         .toolbar {
@@ -774,26 +787,11 @@ private struct PresetDetailEditor: View {
         onClear: @escaping () -> Void
     ) -> some View {
         let trimmed = currentPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let filename = trimmed.isEmpty ? "None selected" : URL(fileURLWithPath: trimmed).lastPathComponent
-        let exists = !trimmed.isEmpty && FileManager.default.fileExists(atPath: trimmed)
-
         return HStack(spacing: Space.sm) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label)
                     .font(.callout.weight(.medium))
-                HStack(spacing: Space.xs) {
-                    Text(filename)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(trimmed.isEmpty ? .secondary : (exists ? .primary : Surface.warning))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(trimmed.isEmpty ? label : trimmed)
-                    if !trimmed.isEmpty && !exists {
-                        Text("(missing)")
-                            .font(.caption2)
-                            .foregroundStyle(Surface.warning)
-                    }
-                }
+                TemplateFileStatus(trimmed: trimmed, label: label)
             }
 
             Spacer(minLength: Space.sm)
@@ -1031,5 +1029,35 @@ private struct GlossaryEntryRow: View {
         updated.term = trimmedTerm
         updated.readingOrAlias = trimmedReading
         onCommit(updated)
+    }
+}
+
+private struct TemplateFileStatus: View {
+    let trimmed: String
+    let label: String
+    @State private var exists = true
+
+    var body: some View {
+        let filename = trimmed.isEmpty ? "None selected" : URL(fileURLWithPath: trimmed).lastPathComponent
+        HStack(spacing: Space.xs) {
+            Text(filename)
+                .font(.caption.monospaced())
+                .foregroundStyle(trimmed.isEmpty ? .secondary : (exists ? .primary : Surface.warning))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(trimmed.isEmpty ? label : trimmed)
+            if !trimmed.isEmpty && !exists {
+                Text("(missing)")
+                    .font(.caption2)
+                    .foregroundStyle(Surface.warning)
+            }
+        }
+        .task(id: trimmed) {
+            exists = true
+            guard !trimmed.isEmpty else { return }
+            let path = trimmed
+            let found = await BackgroundIO.run { FileManager.default.fileExists(atPath: path) }
+            if !Task.isCancelled { exists = found }
+        }
     }
 }

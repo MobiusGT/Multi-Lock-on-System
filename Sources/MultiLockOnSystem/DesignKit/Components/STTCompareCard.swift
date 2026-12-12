@@ -21,6 +21,8 @@ struct STTCompareCard: View {
     let startMs: Int
     let endMs: Int
     let cropImage: CGImage?
+    var sourceCue: SubtitleCue? = nil
+    var onBookmark: (() -> Void)? = nil
     @Binding var editedText: String
     let isItalic: Bool
     let isTopZone: Bool
@@ -92,7 +94,9 @@ struct STTCompareCard: View {
                 Button(action: onInspectFrame) {
                     ZStack {
                         Surface.videoCanvas
-                        if let cropImage {
+                        if let sourceCue {
+                            STTCueCrop(cue: sourceCue)
+                        } else if let cropImage {
                             Image(decorative: cropImage, scale: 1.0)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
@@ -164,6 +168,9 @@ struct STTCompareCard: View {
                 Spacer(minLength: Space.sm)
 
                 HStack(spacing: Space.sm) {
+                    if let sourceCue, let onBookmark {
+                        ReviewBookmarkButton(marked: sourceCue.isBookmarked, toggle: onBookmark)
+                    }
                     Button(action: onToggleAudio) {
                         Label(
                             isPlayingAudio ? "Stop" : "Play",
@@ -174,7 +181,7 @@ struct STTCompareCard: View {
                     .buttonStyle(.bordered)
                     .tint(isPlayingAudio ? Palette.accent : nil)
                     .controlSize(.small)
-                    .help("Play or pause this cue's audio clip (⌥Space works even while typing)")
+                    .help("Play or pause this cue’s audio clip. Space previews with 1.5 seconds of pre-roll outside the editor.")
 
                     Button(action: onVerify) {
                         Label(isVerified ? "Verified" : "Verify", systemImage: "checkmark.circle.fill")
@@ -389,5 +396,16 @@ struct STTCompareCard: View {
         .overlay(
             rowShape.strokeBorder(highlighted ? Surface.warning.opacity(0.45) : Color.clear, lineWidth: 1)
         )
+    }
+}
+
+private struct STTCueCrop: View {
+    @Environment(AppModel.self) private var model
+    let cue: SubtitleCue
+
+    var body: some View {
+        CachedCropImage(request: model.cropRequest(for: cue), fallbackCue: cue) {
+            Image(systemName: "photo").foregroundStyle(.secondary)
+        }
     }
 }

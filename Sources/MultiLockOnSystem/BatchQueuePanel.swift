@@ -23,7 +23,7 @@ struct BatchQueueSectionView: View {
             batchHeaderBar
 
             if model.isBatchRunning {
-                batchLiveProgressCard
+                BatchLiveProgressCard()
             } else if model.isBatchPausedRateLimited {
                 batchRateLimitedBanner
             }
@@ -46,6 +46,7 @@ struct BatchQueueSectionView: View {
                 }
             }
         }
+        .kitMotion(.gentle, value: model.isBatchRunning)
     }
 
     // MARK: - Batch Header Bar
@@ -120,46 +121,6 @@ struct BatchQueueSectionView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .help("Remove completed or pending jobs from the Queue")
-            }
-        }
-    }
-
-    // MARK: - Live Batch Progress Strip
-
-    private var batchLiveProgressCard: some View {
-        let total = max(1, model.batchTotalCount)
-        let current = min(total, max(1, model.batchCurrentIndex))
-        let overallFraction = min(
-            1.0,
-            (Double(max(0, current - 1)) + model.extractionProgressFraction) / Double(total)
-        )
-
-        return SectionCard {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                HStack(spacing: Space.sm) {
-                    Label("Job \(current) of \(total)", systemImage: "rectangle.stack.fill")
-                        .font(.callout.weight(.semibold))
-                        .monospacedDigit()
-
-                    if let stage = model.activeRunningStage {
-                        StatusBadge(title: stage.title, symbol: "arrow.trianglehead.2.clockwise", tone: .info)
-                    }
-
-                    if model.isBatchPausedAfterCurrent {
-                        StatusBadge(title: "Pausing After Current", symbol: "pause.circle", tone: .warning)
-                    }
-
-                    Spacer()
-
-                    Text(model.extractionProgressText.isEmpty ? "Running…" : model.extractionProgressText)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
-                ProgressView(value: overallFraction, total: 1.0)
-                    .progressViewStyle(.linear)
             }
         }
     }
@@ -356,6 +317,50 @@ private struct BatchJobRowCard: View {
             Divider()
             Button("Delete", role: .destructive) {
                 onDelete()
+            }
+        }
+    }
+}
+
+private struct BatchLiveProgressCard: View {
+    @Environment(AppModel.self) private var model
+
+    // MARK: - Live Batch Progress Strip
+
+    var body: some View {
+        let total = max(1, model.batchTotalCount)
+        let current = min(total, max(1, model.batchCurrentIndex))
+        let overallFraction = min(
+            1.0,
+            (Double(max(0, current - 1)) + model.extractionProgressFraction) / Double(total)
+        )
+
+        return SectionCard {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                HStack(spacing: Space.sm) {
+                    Label("Job \(current) of \(total)", systemImage: "rectangle.stack.fill")
+                        .font(.callout.weight(.semibold))
+                        .monospacedDigit()
+
+                    if let stage = model.activeRunningStage {
+                        StatusBadge(title: stage.title, symbol: "arrow.trianglehead.2.clockwise", tone: .info)
+                    }
+
+                    if model.isBatchPausedAfterCurrent {
+                        StatusBadge(title: "Pausing After Current", symbol: "pause.circle", tone: .warning)
+                    }
+
+                    Spacer()
+
+                    Text(model.extractionProgressText.isEmpty ? "Running…" : model.extractionProgressText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                ProgressView(value: overallFraction, total: 1.0)
+                    .progressViewStyle(.linear)
             }
         }
     }

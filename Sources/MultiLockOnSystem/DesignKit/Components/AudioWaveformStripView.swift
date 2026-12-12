@@ -30,6 +30,11 @@ struct AudioWaveformStripView: View {
     let onSeek: (Int) -> Void
     let onCommitTiming: (Int, Int) -> Void
 
+    var playbackController: MPVPlayerController? = nil
+    var suggestedRangeMs: ClosedRange<Int>? = nil
+    var onPreviewWindow: ((ClosedRange<Int>, Bool) -> Void)? = nil
+
+    @GestureState private var dragging = false
     private enum DragMode: Equatable {
         case start
         case end
@@ -80,9 +85,17 @@ struct AudioWaveformStripView: View {
                     GeometryReader { geo in
                         let size = geo.size
                         waveformCanvas(window: window, size: size)
+                            .overlay {
+                                WaveformPlayhead(
+                                    controller: playbackController, fallback: playheadMs,
+                                    start: window.windowStartMs, end: window.windowEndMs
+                                )
+                                .allowsHitTesting(false)
+                            }
                             .contentShape(Rectangle())
                             .gesture(
                                 DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                                    .updating($dragging) { _, state, _ in state = true }
                                     .onChanged { value in
                                         handleDragChanged(value: value, width: size.width, window: window)
                                     }
@@ -147,7 +160,42 @@ struct AudioWaveformStripView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Audio waveform timing strip")
             .accessibilityValue(accessibilitySummary)
+
+            if let onPreviewWindow {
+                HStack(spacing: Space.sm) {
+                    previewButton("Original", range: activeStartMs...max(activeStartMs, activeEndMs),
+                                  suggested: false, action: onPreviewWindow)
+                    if let suggestedRangeMs {
+                        previewButton("Suggested", range: suggestedRangeMs, suggested: true, action: onPreviewWindow)
+                            .tint(Surface.success)
+                    }
+                }
+                .controlSize(.small)
+            }
         }
+        .onChange(of: dragging) { _, active in if !active { resetDrag() } }
+        .onChange(of: activeStartMs) { resetDrag() }
+        .onChange(of: activeEndMs) { resetDrag() }
+        .onChange(of: window?.windowStartMs) { resetDrag() }
+        .onDisappear { resetDrag() }
+    }
+
+    private func previewButton(
+        _ title: String, range: ClosedRange<Int>, suggested: Bool,
+        action: @escaping (ClosedRange<Int>, Bool) -> Void
+    ) -> some View {
+        Button(title, systemImage: "play.fill") {
+            let preview = SubtitleTimingAuditEngine.previewWindow(rangeMs: range)
+            action(preview.startMs...preview.endMs, suggested)
+        }
+        .help("Preview \(title.lowercased()) timing with 1.5 seconds of pre-roll")
+    }
+
+    private func resetDrag() {
+        dragMode = nil
+        draftStartMs = nil
+        draftEndMs = nil
+        snappedCutMs = nil
     }
 
     // MARK: - Live Drag Readout Pill
@@ -192,7 +240,6 @@ struct AudioWaveformStripView: View {
         let handleColor = snappedCutMs != nil ? KitInk.exclusionMask : Palette.accent
         let neighborFill = Surface.hairline.opacity(0.35)
         let cutColor = KitInk.exclusionMask.opacity(0.8)
-        let playheadColor = Surface.warning
 
         return Canvas { context, canvasSize in
             let w = max(1, canvasSize.width)
@@ -271,13 +318,13 @@ struct AudioWaveformStripView: View {
             drawHandle(in: &context, x: selX0, height: h, color: dragMode == .start ? handleColor : Palette.accent, isLeading: true)
             drawHandle(in: &context, x: selX1, height: h, color: dragMode == .end ? handleColor : Palette.accent, isLeading: false)
 
-            // 7. Live playhead hairline
-            if playheadMs >= winStart && playheadMs <= window.windowEndMs {
-                let px = xFor(ms: playheadMs)
-                var playhead = Path()
-                playhead.move(to: CGPoint(x: px, y: 0))
-                playhead.addLine(to: CGPoint(x: px, y: h))
-                context.stroke(playhead, with: .color(playheadColor), lineWidth: 1.5)
+            if let suggestedRangeMs {
+                let left = xFor(ms: suggestedRangeMs.lowerBound).rounded()
+                let right = xFor(ms: suggestedRangeMs.upperBound).rounded()
+                if right > left {
+                    let ghost = CGRect(x: left, y: h - Space.sm, width: right - left, height: Space.xs)
+                    context.fill(Path(ghost), with: .color(Surface.success))
+                }
             }
         }
     }
@@ -335,7 +382,8 @@ struct AudioWaveformStripView: View {
             let (candidate, snapped) = applyShotCutSnap(rawMs, bypass: bypassSnap, window: window)
             let maxStart = (draftEndMs ?? activeEndMs) - Self.minCueDurationMs
             let minStart = max(window.windowStartMs, previousNeighborEndMs ?? 0)
-            let clamped = min(max(minStart, candidate), max(minStart, maxStart))
+            guard minStart <= maxStart else { return }
+            let clamped = min(max(minStart, candidate), maxStart)
             draftStartMs = clamped
             snappedCutMs = (snapped == clamped) ? snapped : nil
 
@@ -343,7 +391,8 @@ struct AudioWaveformStripView: View {
             let (candidate, snapped) = applyShotCutSnap(rawMs, bypass: bypassSnap, window: window)
             let minEnd = (draftStartMs ?? activeStartMs) + Self.minCueDurationMs
             let maxEnd = min(window.windowEndMs, nextNeighborStartMs ?? window.windowEndMs)
-            let clamped = max(minEnd, min(candidate, max(minEnd, maxEnd)))
+            guard minEnd <= maxEnd else { return }
+            let clamped = max(minEnd, min(candidate, maxEnd))
             draftEndMs = clamped
             snappedCutMs = (snapped == clamped) ? snapped : nil
 
@@ -356,12 +405,7 @@ struct AudioWaveformStripView: View {
     }
 
     private func handleDragEnded(value: DragGesture.Value, width: CGFloat, window: AudioWaveformWindow) {
-        defer {
-            dragMode = nil
-            draftStartMs = nil
-            draftEndMs = nil
-            snappedCutMs = nil
-        }
+        defer { resetDrag() }
         guard forcedState != .disabled, width > 1 else { return }
 
         switch dragMode {
@@ -411,5 +455,91 @@ struct AudioWaveformStripView: View {
     private func msPosition(forX x: CGFloat, width: CGFloat, window: AudioWaveformWindow) -> Int {
         let frac = min(max(0.0, Double(x / max(1, width))), 1.0)
         return window.windowStartMs + Int((frac * Double(window.durationMs)).rounded())
+    }
+}
+
+/// Keep the expensive envelope and gesture state independent of playback ticks.
+private struct WaveformPlayhead: View {
+    let controller: MPVPlayerController?
+    let fallback: Int
+    let start: Int
+    let end: Int
+
+    var body: some View {
+        let position = controller?.currentTimeMs ?? fallback
+        Canvas { context, size in
+            guard position >= start, position <= end, end > start else { return }
+            let x = size.width * CGFloat(position - start) / CGFloat(end - start)
+            var rail = Path()
+            rail.move(to: CGPoint(x: x, y: 0))
+            rail.addLine(to: CGPoint(x: x, y: size.height))
+            context.stroke(rail, with: .color(Surface.warning), lineWidth: 1.5)
+        }
+    }
+}
+
+/// Only the selected cue requests audio, and only when the reviewer opens the strip.
+struct CueWaveformPanel: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let cue: SubtitleCue
+    let neighbors: [WaveformNeighborSpan]
+    @State private var window: AudioWaveformWindow?
+    @State private var failure: String?
+    @State private var cache = AudioWaveformWindowCache(capacity: 8)
+
+    var body: some View {
+        let start = cue.startMs
+        let end = max(start + 1, cue.endMs)
+        AudioWaveformStripView(
+            window: window, activeStartMs: start, activeEndMs: end, playheadMs: -1,
+            sceneCutMs: [], neighborSpans: neighbors, isLoading: window == nil && failure == nil,
+            errorMessage: failure,
+            onSeek: { ms in
+                model.toggleAudioClip(for: cue, window: ms...max(ms + 1000, end))
+            },
+            onCommitTiming: { newStart, newEnd in
+                guard start == cue.startMs, end == cue.endMs else { return }
+                model.nudgeCueTiming(
+                    uid: cue.uid, deltaStartMs: newStart - start, deltaEndMs: newEnd - end, undoManager: undoManager
+                )
+            },
+            onPreviewWindow: { range, _ in model.toggleAudioClip(for: cue, window: range) }
+        )
+        .id(cue.uid)
+        .task(id: Request(id: cue.uid, start: start, end: end, revision: model.cacheRevision)) {
+            window = nil
+            failure = nil
+            if Store.isOverridden {
+                let range = AudioWaveformExtractor.computeWindowRange(
+                    cueStartMs: start, cueEndMs: end, mediaDurationMs: nil
+                )
+                window = AudioWaveformWindow.syntheticPreview(windowStartMs: range.startMs, windowEndMs: range.endMs)
+                return
+            }
+            do {
+                let job = model.fetchJob(uid: cue.jobUID)
+                let wav = model.stageCache.stage15AudioURL(for: cue.jobUID)
+                let cached = await BackgroundIO.run { AudioTrackExtractor.isValidWaveFile(at: wav) }
+                try Task.checkCancellation()
+                let video: URL? = job.flatMap { $0.sourcePath.isEmpty ? nil : URL(fileURLWithPath: $0.sourcePath) }
+                let loaded = try await cache.loadWindow(
+                    cachedWavURL: cached ? wav : nil, videoURL: video,
+                    audioTrackIndex: job?.selectedAudioTrackIndex ?? 0,
+                    ffmpegPath: model.dependencies.probes[.ffmpeg]?.executablePath,
+                    cueStartMs: start, cueEndMs: end, mediaDurationMs: nil
+                )
+                if !Task.isCancelled { window = loaded }
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
+        }
+    }
+
+    private struct Request: Equatable {
+        let id: UUID
+        let start: Int
+        let end: Int
+        let revision: Int
     }
 }

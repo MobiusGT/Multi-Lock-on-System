@@ -48,45 +48,47 @@ enum ReviewFilter: String, CaseIterable, Identifiable, Sendable {
 /// and Show Glossary quick-add.
 struct FlaggedReviewPage: View {
     @Environment(AppModel.self) private var model
+
+    var body: some View {
+        FlaggedReviewWorkspace(jobID: model.selectedJobUID)
+            .id(model.selectedJobUID)
+    }
+}
+
+private struct FlaggedReviewWorkspace: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
-    @Query(sort: \SubtitleCue.index, order: .forward) private var allCues: [SubtitleCue]
+    @Query private var activeJobCues: [SubtitleCue]
+    @State private var index = CueReviewIndex()
+    @State private var chip: ReviewChip?
+    @State private var showWaveform = false
+    @State private var search = ""
+
+    init(jobID: UUID?) {
+        if let jobID {
+            _activeJobCues = Query(filter: #Predicate<SubtitleCue> { $0.jobUID == jobID }, sort: \.index)
+        } else {
+            _activeJobCues = Query(sort: \SubtitleCue.index)
+        }
+    }
 
     @State private var fullFrameImage: CGImage? = nil
     @State private var fullFrameCue: SubtitleCue?
     @FocusState private var isEditorFocused: Bool
 
-    private var activeJobCues: [SubtitleCue] {
-        guard let jobUID = model.selectedJobUID else { return allCues }
-        let scoped = allCues.filter { $0.jobUID == jobUID }
-        return scoped.isEmpty ? allCues : scoped
-    }
+    private var filteredCues: [SubtitleCue] { index.visible }
+    private var selectedCue: SubtitleCue? { index.selected(model.selectedCueUID) }
 
-    private var filteredCues: [SubtitleCue] {
-        activeJobCues.filter { cue in
-            guard model.reviewFilter.matches(cue) else { return false }
-            guard !model.searchText.isEmpty else { return true }
-            return cue.editedText.localizedStandardContains(model.searchText)
-                || cue.engineAText.localizedStandardContains(model.searchText)
-                || cue.engineBText.localizedStandardContains(model.searchText)
-                || cue.sttOriginal.localizedStandardContains(model.searchText)
-                || cue.sttRomanized.localizedStandardContains(model.searchText)
-                || cue.sttEnglish.localizedStandardContains(model.searchText)
-        }
-    }
-
-    private var selectedCue: SubtitleCue? {
-        if let uid = model.selectedCueUID,
-           let match = filteredCues.first(where: { $0.uid == uid })
-        {
-            return match
-        }
-        return filteredCues.first
+    private func refresh(rebuild: Bool = false) {
+        if rebuild { index.rebuild(activeJobCues) }
+        index.refresh(filter: model.reviewFilter, search: search, chip: chip)
+        if model.selectedCueUID != selectedCue?.uid { model.selectedCueUID = selectedCue?.uid }
     }
 
     private var subtitleText: String {
         if activeJobCues.isEmpty { return "No cues loaded" }
-        let flaggedCount = activeJobCues.filter(\.isFlagged).count
-        let verifiedCount = activeJobCues.filter { $0.isVerified && !$0.isNoise }.count
+        let flaggedCount = index.buckets[.flaggedOnly, default: 0]
+        let verifiedCount = index.verified
         return "\(flaggedCount) flagged • \(verifiedCount) verified of \(activeJobCues.count) cues"
     }
 
@@ -95,10 +97,20 @@ struct FlaggedReviewPage: View {
             filterHeaderBar
                 .overlay(alignment: .bottom) { Divider() }
 
+            if !activeJobCues.isEmpty {
+                CueReviewToolbar(counts: index.counts, selection: $chip, showWaveform: $showWaveform)
+                if showWaveform, let cue = selectedCue {
+                    CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [])
+                        .padding(.horizontal, Space.margin)
+                        .padding(.vertical, Space.sm)
+                }
+            }
+
             if model.showFindReplaceBar {
                 FindReplaceBarView(
                     jobUID: selectedCue?.jobUID ?? model.selectedJobUID ?? activeJobCues.first?.jobUID,
-                    cues: activeJobCues
+                    cues: activeJobCues,
+                    textsByJob: index.textsByJob
                 )
                 .overlay(alignment: .bottom) { Divider() }
             }
@@ -147,6 +159,21 @@ struct FlaggedReviewPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .gridArea("page")
+        .kitMotion(.smooth, value: model.showFindReplaceBar)
+        .kitMotion(.smooth, value: showWaveform)
+        .background { ReviewKeyMonitor(tab: .flaggedReview, handle: triage) }
+        .onChange(of: activeJobCues, initial: true) { refresh(rebuild: true) }
+        .onChange(of: index.revision) { refresh(rebuild: true) }
+        .onChange(of: chip) { refresh() }
+        .task(id: model.searchText) {
+            let query = model.searchText
+            if !query.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            }
+            guard search != query else { return }
+            search = query
+            refresh()
+        }
         .navigationTitle(SidebarItem.flaggedReview.title)
         .navigationSubtitle(subtitleText)
         .toolbar {
@@ -180,45 +207,32 @@ struct FlaggedReviewPage: View {
                 .help("Export .srt, styled .ass, and optional release notes (Command-E)")
             }
         }
-        .onAppear {
-            ensureValidSelection()
+        .onDisappear {
+            model.flushPendingCueEdits()
+            model.audioClipPlayer.stop()
         }
-        .onDisappear { model.flushPendingCueEdits() }
         .onChange(of: isEditorFocused) { _, focused in
             if !focused { model.flushPendingCueEdits() }
         }
-        .onChange(of: model.reviewFilter) { _, _ in
-            ensureValidSelection()
-        }
+        .onChange(of: model.reviewFilter) { refresh() }
         .onKeyPress(.upArrow) {
             guard !isEditorFocused else { return .ignored }
-            navigateCue(by: -1)
-            return .handled
+            return triage(.step(-1)) ? .handled : .ignored
         }
         .onKeyPress(.downArrow) {
             guard !isEditorFocused else { return .ignored }
-            navigateCue(by: 1)
-            return .handled
-        }
-        .onKeyPress(.return) {
-            guard !isEditorFocused, let cue = selectedCue else { return .ignored }
-            model.verifyCueAndAdvance(
-                uid: cue.uid,
-                visibleCueUIDs: filteredCues.map(\.uid),
-                undoManager: undoManager
-            )
-            return .handled
-        }
-        .onKeyPress(.space) {
-            guard !isEditorFocused, let cue = selectedCue else { return .ignored }
-            openFullFramePreview(for: cue)
-            return .handled
+            return triage(.step(1)) ? .handled : .ignored
         }
         .sheet(item: $fullFrameCue) { cue in
             fullFrameSheetContent
-                .task(id: cue.uid) {
+                .task(id: ReviewFrameRequest(cue)) {
                     let uid = cue.uid
+                    let job = cue.jobUID
+                    let start = cue.startMs
+                    let end = cue.endMs
+                    fullFrameImage = nil
                     guard let image = await model.loadFullFrame(for: cue), !Task.isCancelled,
+                          job == cue.jobUID, start == cue.startMs, end == cue.endMs,
                           fullFrameCue?.uid == uid else { return }
                     fullFrameImage = image
                 }
@@ -232,7 +246,7 @@ struct FlaggedReviewPage: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Space.xs) {
                     ForEach(ReviewFilter.allCases) { filter in
-                        let count = activeJobCues.filter { filter.matches($0) }.count
+                        let count = index.buckets[filter, default: 0]
                         let isSelected = model.reviewFilter == filter
                         Button {
                             model.reviewFilter = filter
@@ -259,17 +273,13 @@ struct FlaggedReviewPage: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .kitMotion(.snappy, value: isSelected)
                         .help("Show \(filter.title.lowercased()) cues (\(count))")
                     }
                 }
             }
 
             Spacer(minLength: Space.sm)
-
-            InfoPopoverButton(
-                title: "Keyboard-First Triage",
-                message: "Return verifies the selected cue and advances to the next flagged item. Use ↑ / ↓ to move between cues, ⌘I for italics, ⌘⌫ to delete (⌘Z undoes), and Space to inspect the full frame at that timestamp."
-            )
         }
         .gridProbe("review-filter", area: "page")
         .padding(.horizontal, Space.margin)
@@ -279,43 +289,50 @@ struct FlaggedReviewPage: View {
     // MARK: - Left Cue List
 
     private var cueListPane: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: Space.xs) {
-                ForEach(filteredCues, id: \.uid) { cue in
-                    ReviewCueRow(
-                        cue: cue,
-                        isSelected: selectedCue?.uid == cue.uid,
-                        onSelect: {
-                            model.selectedCueUID = cue.uid
-                        }
-                    )
-                    .contextMenu {
-                        Button("Verify") {
-                            model.verifyCueAndAdvance(
-                                uid: cue.uid,
-                                visibleCueUIDs: filteredCues.map(\.uid),
-                                undoManager: undoManager
-                            )
-                        }
-                        Button(cue.isNoise ? "Unmark Noise" : "Mark as Noise") {
-                            model.selectedCueUID = cue.uid
-                            model.markSelectedCueAsNoise(undoManager: undoManager)
-                        }
-                        Divider()
-                        Button("Split Cue") {
-                            model.splitCue(uid: cue.uid, undoManager: undoManager)
-                        }
-                        Button("Merge with Next") {
-                            model.mergeCueWithNext(uid: cue.uid, undoManager: undoManager)
-                        }
-                        Divider()
-                        Button("Delete", role: .destructive) {
-                            model.deleteCue(uid: cue.uid, undoManager: undoManager)
+        let selectedID = selectedCue?.uid
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.xs) {
+                    ForEach(filteredCues, id: \.uid) { cue in
+                        ReviewCueRow(
+                            cue: cue,
+                            isSelected: selectedID == cue.uid,
+                            onSelect: {
+                                model.selectedCueUID = cue.uid
+                            }
+                        )
+                        .id(cue.uid)
+                        .contextMenu {
+                            Button("Verify") {
+                                model.verifyCueAndAdvance(
+                                    uid: cue.uid,
+                                    visibleCueUIDs: filteredCues.map(\.uid),
+                                    undoManager: undoManager
+                                )
+                            }
+                            Button(cue.isNoise ? "Unmark Noise" : "Mark as Noise") {
+                                model.selectedCueUID = cue.uid
+                                model.markSelectedCueAsNoise(undoManager: undoManager)
+                            }
+                            Divider()
+                            Button("Split Cue") {
+                                model.splitCue(uid: cue.uid, undoManager: undoManager)
+                            }
+                            Button("Merge with Next") {
+                                model.mergeCueWithNext(uid: cue.uid, undoManager: undoManager)
+                            }
+                            Divider()
+                            Button("Delete", role: .destructive) {
+                                model.deleteCue(uid: cue.uid, undoManager: undoManager)
+                            }
                         }
                     }
                 }
+                .padding(Space.md)
             }
-            .padding(Space.md)
+            .onChange(of: selectedID) { _, id in
+                if let id { proxy.scrollTo(id, anchor: .center) }
+            }
         }
     }
 
@@ -333,6 +350,11 @@ struct FlaggedReviewPage: View {
                         .font(.callout)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+
+                    ReviewBookmarkButton(marked: cue.isBookmarked) {
+                        model.toggleCueBookmark(uid: cue.uid, undoManager: undoManager)
+                    }
+                    if let reason = cue.reviewSignReason { ReviewSignTag(reason: reason) }
 
                     if cue.zoneRaw == "top" {
                         StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)
@@ -375,7 +397,7 @@ struct FlaggedReviewPage: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .keyboardShortcut(.return, modifiers: [.command])
-                    .help("Accept this subtitle and advance to the next flagged cue (Return or ⌘Return)")
+                    .help("Accept this subtitle and advance to the next flagged cue (⌘Return)")
                 }
 
                 // Reason badges + Quick Add to Show Glossary for Unknown Terms
@@ -420,7 +442,7 @@ struct FlaggedReviewPage: View {
                     }
                 }
 
-                // 1. Full-Color Cropped Cue Frame (Click or Space for Full Frame)
+                // 1. Full-Color Cropped Cue Frame (Click for Full Frame)
                 SectionCard {
                     VStack(alignment: .leading, spacing: Space.sm) {
                         HStack {
@@ -431,26 +453,19 @@ struct FlaggedReviewPage: View {
                             Button {
                                 openFullFramePreview(for: cue)
                             } label: {
-                                Label("Full Frame (Space)", systemImage: "arrow.up.left.and.arrow.down.right")
+                                Label("Full Frame", systemImage: "arrow.up.left.and.arrow.down.right")
                                     .font(.caption)
                             }
                             .buttonStyle(.borderless)
-                            .help("Inspect the full video frame at this cue's timestamp (Space)")
+                            .help("Inspect the full video frame at this cue's timestamp")
                         }
 
                         ZStack {
                             Surface.videoCanvas
-                            if let cropImage = model.cueCropImage(for: cue) {
-                                Image(decorative: cropImage, scale: 1.0)
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(maxWidth: .infinity, maxHeight: 112)
-                            } else {
-                                Text("Preview unavailable")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .padding(Space.lg)
+                            CachedCropImage(request: model.cropRequest(for: cue), fallbackCue: cue) {
+                                Text("Preview unavailable").font(.caption).foregroundStyle(.secondary)
                             }
+                            .frame(maxWidth: .infinity, maxHeight: 112)
                         }
                         .frame(maxWidth: .infinity, minHeight: 72, maxHeight: 120)
                         .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
@@ -462,16 +477,12 @@ struct FlaggedReviewPage: View {
                         .onTapGesture {
                             openFullFramePreview(for: cue)
                         }
-                        .help("Click or press Space to inspect the full frame at \(SubtitleCue.formatMs(cue.startMs))")
+                        .help("Click to inspect the full frame at \(SubtitleCue.formatMs(cue.startMs))")
                     }
                 }
 
                 // 2. Always-Editable Final Text Field + Live CPS + Quick Toggles
-                let review = KitCueReviewControls(
-                    cue: cue,
-                    toggleText: { model.toggleCueTextApproval(uid: cue.uid, undoManager: undoManager) },
-                    toggleTiming: { model.toggleCueTimingApproval(uid: cue.uid, undoManager: undoManager) }
-                )
+                let review = KitCueReviewControls(reviewing: cue, model: model, undoManager: undoManager)
                 SectionCard {
                     VStack(alignment: .leading, spacing: Space.md) {
                         HStack(alignment: .firstTextBaseline) {
@@ -483,7 +494,7 @@ struct FlaggedReviewPage: View {
                             Text("\(cue.editedText.count) chars • \(String(format: "%.1f", cps)) CPS")
                                 .font(.caption)
                                 .monospacedDigit()
-                                .foregroundStyle(cps > 22 ? Surface.warning : .secondary)
+                                .foregroundStyle(cue.reviewSignReason == nil && cps > 22 ? Surface.warning : .secondary)
                         }
 
                         TextField(
@@ -674,12 +685,12 @@ struct FlaggedReviewPage: View {
     private var emptyFilterStateView: some View {
         ContentUnavailableView {
             Label(
-                model.reviewFilter == .flaggedOnly ? "All Flagged Cues Verified" : "No Matching Cues",
-                systemImage: model.reviewFilter == .flaggedOnly ? "checkmark.seal" : "line.3.horizontal.decrease.circle"
+                chip == nil && search.isEmpty && model.reviewFilter == .flaggedOnly ? "All Flagged Cues Verified" : "No Matching Cues",
+                systemImage: chip == nil && search.isEmpty && model.reviewFilter == .flaggedOnly ? "checkmark.seal" : "line.3.horizontal.decrease.circle"
             )
         } description: {
             Text(
-                model.reviewFilter == .flaggedOnly
+                chip == nil && search.isEmpty && model.reviewFilter == .flaggedOnly
                     ? "Every flagged cue has been reviewed. Switch to All Cues or export your subtitles."
                     : "No cues match the current filter or search query."
             )
@@ -777,23 +788,23 @@ struct FlaggedReviewPage: View {
         return Double(visibleChars) / sec
     }
 
-    private func ensureValidSelection() {
-        if let uid = model.selectedCueUID, filteredCues.contains(where: { $0.uid == uid }) {
-            return
+    private func triage(_ key: ReviewKey) -> Bool {
+        guard let cue = selectedCue else { return false }
+        switch key {
+        case .step(let delta): model.selectedCueUID = index.step(from: cue.uid, by: delta)
+        case .play:
+            let window = SubtitleTimingAuditEngine.previewWindow(rangeMs: cue.startMs...max(cue.startMs, cue.endMs))
+            model.toggleAudioClip(for: cue, window: window.startMs...window.endMs)
+        case .text:
+            if !cue.userApprovedText { model.toggleCueTextApproval(uid: cue.uid, undoManager: undoManager) }
+        case .timing:
+            if !cue.userApprovedTiming { model.toggleCueTimingApproval(uid: cue.uid, undoManager: undoManager) }
+        case .bookmark: model.toggleCueBookmark(uid: cue.uid, undoManager: undoManager)
+        case .edit: isEditorFocused = true
+        case .verify: return false
+        default: return false
         }
-        model.selectedCueUID = filteredCues.first?.uid
-    }
-
-    private func navigateCue(by delta: Int) {
-        guard !filteredCues.isEmpty else { return }
-        if let current = selectedCue,
-           let idx = filteredCues.firstIndex(where: { $0.uid == current.uid })
-        {
-            let nextIdx = min(max(0, idx + delta), filteredCues.count - 1)
-            model.selectedCueUID = filteredCues[nextIdx].uid
-        } else {
-            model.selectedCueUID = filteredCues.first?.uid
-        }
+        return true
     }
 
     private func openFullFramePreview(for cue: SubtitleCue) {
@@ -813,47 +824,51 @@ private struct ReviewCueRow: View {
         let fill: Color = isSelected ? (appearsActive ? Palette.accentSoft : Surface.card) : Color.clear
         let stroke: Color = isSelected ? (appearsActive ? Palette.accent : Surface.hairline) : Surface.hairline.opacity(0.6)
 
-        VStack(alignment: .leading, spacing: Space.xs) {
-            HStack(spacing: Space.xs) {
-                Text("#\(String(format: "%03d", cue.index))")
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                Text(SubtitleCue.formatMs(cue.startMs))
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if cue.isVerified {
-                    Image(systemName: "checkmark.circle.fill")
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(spacing: Space.xs) {
+                    Text("#\(String(format: "%03d", cue.index))")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Text(SubtitleCue.formatMs(cue.startMs))
                         .font(.caption)
-                        .foregroundStyle(Surface.success)
-                } else if let firstReason = cue.flagReasons.first {
-                    let parsed = CueFlagReason(rawValue: firstReason)
-                    Image(systemName: parsed?.symbol ?? "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(Surface.warning)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if cue.isBookmarked { Image(systemName: "bookmark.fill").foregroundStyle(Palette.accentText) }
+                    if cue.isVerified {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Surface.success)
+                    } else if let firstReason = cue.flagReasons.first {
+                        let parsed = CueFlagReason(rawValue: firstReason)
+                        Image(systemName: parsed?.symbol ?? "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Surface.warning)
+                    }
+                }
+
+                Text(cue.editedText.isEmpty ? "(empty)" : cue.editedText)
+                    .font(.callout)
+                    .foregroundStyle(cue.isNoise ? .secondary : .primary)
+                    .lineLimit(2)
+
+                if let primaryReason = cue.flagReasons.first {
+                    Text(cue.flagReasons.count > 1 ? "\(primaryReason) +\(cue.flagReasons.count - 1)" : primaryReason)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
-
-            Text(cue.editedText.isEmpty ? "(empty)" : cue.editedText)
-                .font(.callout)
-                .foregroundStyle(cue.isNoise ? .secondary : .primary)
-                .lineLimit(2)
-
-            if let primaryReason = cue.flagReasons.first {
-                Text(cue.flagReasons.count > 1 ? "\(primaryReason) +\(cue.flagReasons.count - 1)" : primaryReason)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+            .padding(.horizontal, Space.md)
+            .padding(.vertical, Space.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(stroke, lineWidth: isSelected ? 1.5 : 1))
+            .contentShape(shape)
         }
-        .padding(.horizontal, Space.md)
-        .padding(.vertical, Space.sm)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(fill, in: shape)
-        .overlay(shape.strokeBorder(stroke, lineWidth: isSelected ? 1.5 : 1))
-        .contentShape(shape)
-        .onTapGesture(perform: onSelect)
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

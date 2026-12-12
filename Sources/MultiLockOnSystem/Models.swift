@@ -68,8 +68,12 @@ final class AppModel {
     // MARK: - Sub Compare State (S-035 / S-036)
     var subCompareSessionID: UUID = UUID()
     var subCompareSessionTitle: String = "Untitled Comparison" { didSet { exportRevision &+= 1 } }
+    @ObservationIgnored var compareSourceInfo: [CompareSourceKey: CompareSourceInfo] = [:]
+    @ObservationIgnored var compareSourceRevision: UInt64 = 0
+    var subCompareTrackRevision: UInt64 = 0
     var subCompareTracks: [SubCompareTrack] = [] {
         didSet {
+            subCompareTrackRevision &+= 1
             if subCompareTracks.compactMap(\.sourceJobUID) != oldValue.compactMap(\.sourceJobUID) {
                 refreshSubCompareAudioCache()
             }
@@ -97,7 +101,10 @@ final class AppModel {
     var subCompareVideoHeight: Int = 1080 { didSet { exportRevision &+= 1 } }
     var subCompareOriginalCCSourceLabel: String? = nil
     var subCompareOriginalCCCues: [SubCompareCue] = []
-    var subCompareSceneCutMs: [Int] = []
+    var subCompareSceneCutMs: [Int] = [] {
+        didSet { subCompareBoundaries = subCompareSceneCutMs.map { SceneCutBoundary(timestampMs: $0) } }
+    }
+    var subCompareBoundaries: [SceneCutBoundary] = []
     var subCompareChapters: [MediaChapter] = [] { didSet { exportRevision &+= 1 } }
     var subCompareShowOriginalCC: Bool = true
     var subCompareShowRomaji: Bool = true

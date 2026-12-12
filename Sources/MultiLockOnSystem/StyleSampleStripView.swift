@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import MultiLockOnSystemKit
 import SwiftUI
 
@@ -9,8 +10,15 @@ struct StyleSampleStripView: View {
 
     let preset: ShowPreset
     let canCapture: Bool
+    var captureJobID: UUID? = nil
     let onCapture: (() -> Void)?
     let onRemove: (UUID) -> Void
+
+    private var frameAvailable: Bool {
+        guard let captureJobID else { return true }
+        let scrubber = model.frameScrubber
+        return scrubber.currentJobUID == captureJobID && scrubber.currentFrame != nil && !scrubber.isDecoding
+    }
 
     private var samples: [StyleSampleReference] {
         preset.styleSamples
@@ -45,7 +53,7 @@ struct StyleSampleStripView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(!canCapture)
+                    .disabled(!canCapture || !frameAvailable)
                     .help("Crop the active Include Zone from the current frame as a lossless PNG Target Style Sample (⌘Z to undo)")
                 }
             }
@@ -60,7 +68,7 @@ struct StyleSampleStripView: View {
                         ForEach(samples) { sample in
                             StyleSampleThumbnailCard(
                                 sample: sample,
-                                imageData: model.styleSampleData(filename: sample.filename, presetUID: preset.uid),
+                                presetUID: preset.uid,
                                 onRemove: { onRemove(sample.id) }
                             )
                         }
@@ -73,16 +81,14 @@ struct StyleSampleStripView: View {
 
 private struct StyleSampleThumbnailCard: View {
     let sample: StyleSampleReference
-    let imageData: Data?
+    let presetUID: UUID
+    @Environment(AppModel.self) private var model
     let onRemove: () -> Void
 
     @State private var isHovering = false
     @State private var showPreviewPopover = false
 
-    private var nsImage: NSImage? {
-        guard let imageData else { return nil }
-        return NSImage(data: imageData)
-    }
+    @State private var decoded: CGImage?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
@@ -91,8 +97,8 @@ private struct StyleSampleThumbnailCard: View {
             ZStack(alignment: .topTrailing) {
                 ZStack {
                     Surface.videoCanvas
-                    if let nsImage {
-                        Image(nsImage: nsImage)
+                    if let decoded {
+                        Image(decorative: decoded, scale: 1)
                             .resizable()
                             .interpolation(.high)
                             .aspectRatio(contentMode: .fit)
@@ -143,6 +149,19 @@ private struct StyleSampleThumbnailCard: View {
         .padding(Space.xs)
         .background(Surface.card, in: shape)
         .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
+        .task(id: sample.filename) {
+            decoded = nil
+            let root = model.presetAssetsRootDirectory
+            let name = sample.filename
+            let uid = presetUID
+            let image: CGImage? = await BackgroundIO.run {
+                guard !Task.isCancelled,
+                      let data = StyleSampleStorage.readPNGData(filename: name, rootDirectory: root, presetUID: uid),
+                      let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+            }
+            if !Task.isCancelled { decoded = image }
+        }
         .popover(isPresented: $showPreviewPopover, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: Space.sm) {
                 HStack {
@@ -153,8 +172,8 @@ private struct StyleSampleThumbnailCard: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                if let nsImage {
-                    Image(nsImage: nsImage)
+                if let decoded {
+                    Image(decorative: decoded, scale: 1)
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)

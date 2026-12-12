@@ -10,29 +10,32 @@ import SwiftData
 extension AppModel {
     // MARK: - Cue Crop Image & Full-Frame Loader
 
-    /// Loads the saved lossless Stage 1 crop PNG for `cue`, falling back cleanly to a synthetic
-    /// preview crop when inspecting seeded jobs without source media on disk.
-    func cueCropImage(for cue: SubtitleCue) -> CGImage? {
-        if !cue.cropFilename.isEmpty {
-            let cropsDir = stageCache.stage1CropsDirectory(for: cue.jobUID)
-            if let url = CropPathResolver.resolve(cropsDir: cropsDir, filename: cue.cropFilename),
-               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-               let img = CGImageSourceCreateImageAtIndex(source, 0, nil)
-            {
-                return img
-            }
-        }
+    func cropRequest(for cue: SubtitleCue) -> ReviewCropRequest {
+        ReviewCropRequest(
+            directory: stageCache.stage1CropsDirectory(for: cue.jobUID), filename: cue.cropFilename,
+            revision: cacheRevision, cueID: cue.uid, timestamp: cue.startMs, zone: cue.zoneRaw,
+            rect: cue.effectiveCropRectJSON
+        )
+    }
 
+    func fallbackCrop(for cue: SubtitleCue) async -> CGImage? {
         // Seed / fallback preview: render crisp synthetic subtitle frame cropped to the cue's active zone
         let job = fetchJob(uid: cue.jobUID)
-        let full = SyntheticFrameRenderer.render(
-            displayAspectRatio: job?.probedMediaInfo.displayAspectRatioValue ?? (16.0 / 9.0),
-            timestamp: Double(cue.startMs) / 1000.0,
-            jobTitle: job?.title ?? "Subtitle Preview"
-        )
-        guard let full else { return nil }
         let zoneRect = cue.effectiveCropRect
             ?? (cue.zoneRaw == "top" ? NormalizedRect.defaultTopZone : NormalizedRect.defaultBottomZone)
+        return await Self.renderCrop(
+            aspect: job?.probedMediaInfo.displayAspectRatioValue ?? (16.0 / 9.0),
+            timestamp: Double(cue.startMs) / 1000.0, title: job?.title ?? "Subtitle Preview", zoneRect: zoneRect
+        )
+    }
+
+    @concurrent
+    private nonisolated static func renderCrop(
+        aspect: Double, timestamp: Double, title: String, zoneRect: NormalizedRect
+    ) async -> CGImage? {
+        guard !Task.isCancelled, let full = SyntheticFrameRenderer.render(
+            displayAspectRatio: aspect, timestamp: timestamp, jobTitle: title
+        ) else { return nil }
         let pxRect = CGRect(
             x: zoneRect.x * Double(full.width),
             y: zoneRect.y * Double(full.height),
@@ -676,13 +679,13 @@ extension AppModel {
         if let count = try? container.mainContext.fetchCount(flagged) { job.flaggedCount = count }
     }
 
-    func toggleAudioClip(for cue: SubtitleCue) {
+    func toggleAudioClip(for cue: SubtitleCue, window: ClosedRange<Int>? = nil) {
         let job = fetchJob(uid: cue.jobUID)
         let wavURL = stageCache.stage15AudioURL(for: cue.jobUID)
         audioClipPlayer.togglePlay(
             cueUID: cue.uid,
-            startMs: cue.startMs,
-            endMs: cue.endMs,
+            startMs: window?.lowerBound ?? cue.startMs,
+            endMs: window?.upperBound ?? cue.endMs,
             stage15AudioWavURL: wavURL,
             videoPath: job?.sourcePath,
             audioTrackIndex: job?.selectedAudioTrackIndex ?? 0,
@@ -763,6 +766,7 @@ private struct CueUndoSnapshot: Sendable {
     let userModifiedTiming: Bool
     let userApprovedText: Bool
     let userApprovedTiming: Bool
+    let isBookmarked: Bool
 
     @MainActor
     init(from cue: SubtitleCue) {
@@ -805,6 +809,7 @@ private struct CueUndoSnapshot: Sendable {
         userModifiedTiming = cue.userModifiedTiming
         userApprovedText = cue.userApprovedText
         userApprovedTiming = cue.userApprovedTiming
+        isBookmarked = cue.isBookmarked
     }
 
     @MainActor
@@ -850,6 +855,7 @@ private struct CueUndoSnapshot: Sendable {
         cue.userModifiedTiming = userModifiedTiming
         cue.userApprovedText = userApprovedText
         cue.userApprovedTiming = userApprovedTiming
+        cue.isBookmarked = isBookmarked
         return cue
     }
 }

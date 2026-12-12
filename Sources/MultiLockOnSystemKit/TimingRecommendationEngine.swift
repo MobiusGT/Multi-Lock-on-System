@@ -135,10 +135,35 @@ public enum SceneCutDetector: Sendable {
             "-sn",
             "-nostdin", "-protocol_whitelist", "file",
             "-i", videoURL.path,
-            "-vf", "select='gt(scene,\(formattedThreshold))',showinfo",
+            "-vf", "select='gt(scene,\(formattedThreshold))',showinfo,metadata=mode=print:key=lavfi.scene_score",
             "-f", "null",
             "-",
         ]
+    }
+
+    /// The select filter already computes lavfi.scene_score. Its metadata
+    /// printer emits a frame header followed by the value on a separate line.
+    /// Keep nearby cuts distinct so a minor cut cannot mask a major one.
+    public static func parseSceneBoundaries(_ stderr: String) -> [SceneCutBoundary] {
+        var scores: [Int: Double] = [:]
+        var pending: Int?
+        for line in stderr.split(whereSeparator: \.isNewline) {
+            if line.contains("pts_time:") && (line.contains("metadata") || line.contains("frame:")) {
+                pending = nil
+                if let match = line.firstMatch(of: /pts_time:([0-9]{1,7}(?:\.[0-9]{1,12})?)(?![0-9.eE])/),
+                   let seconds = Double(match.1) {
+                    pending = Int((seconds * 1000).rounded())
+                }
+            } else if let time = pending, line.contains("lavfi.scene_score=") {
+                if let token = line.split(separator: "=").last, let value = Double(token), (0...1).contains(value) {
+                    scores[time] = max(scores[time] ?? 0, value)
+                }
+                pending = nil
+            }
+        }
+        return parseShowinfoOutput(stderr, minSeparationMs: 1).map {
+            SceneCutBoundary(timestampMs: $0, visualChangeScore: scores[$0])
+        }
     }
 
     /// Parses FFmpeg `showinfo` stderr output (`pts_time:12.345`) into deduplicated sorted milliseconds.
@@ -190,18 +215,39 @@ public enum SceneCutDetector: Sendable {
     }
 
     public static func loadCachedSceneCuts(in cacheDirectory: URL, videoURL: URL, threshold: Double = defaultThreshold) -> [Int]? {
+        loadCachedSceneBoundaries(in: cacheDirectory, videoURL: videoURL, threshold: threshold)?.map(\.timestampMs)
+    }
+
+    public static func loadCachedSceneBoundaries(
+        in cacheDirectory: URL, videoURL: URL, threshold: Double = defaultThreshold
+    ) -> [SceneCutBoundary]? {
         let fileURL = cacheFileURL(in: cacheDirectory, videoURL: videoURL, threshold: threshold)
-        guard let data = try? SafeFiles.read(fileURL, limit: 4 * 1024 * 1024),
-              let cuts = try? JSONDecoder().decode([Int].self, from: data), validCuts(cuts)
-        else { return nil }
+        guard let data = try? SafeFiles.read(fileURL, limit: 4 * 1024 * 1024) else { return nil }
+        if let cuts = try? JSONDecoder().decode([Int].self, from: data), validCuts(cuts) {
+            return cuts.map { SceneCutBoundary(timestampMs: $0) }
+        }
+        guard let cuts = try? JSONDecoder().decode([SceneCutBoundary].self, from: data),
+              validCuts(cuts.map(\.timestampMs)),
+              cuts.allSatisfy({ (0...1).contains($0.visualChangeScore ?? 1) }) else { return nil }
         return cuts
+    }
+
+    public static func saveCachedSceneBoundaries(
+        _ cuts: [SceneCutBoundary], in cacheDirectory: URL, videoURL: URL, threshold: Double = defaultThreshold
+    ) {
+        guard validCuts(cuts.map(\.timestampMs)) else { return }
+        writeCache(cuts, in: cacheDirectory, videoURL: videoURL, threshold: threshold)
     }
 
     public static func saveCachedSceneCuts(_ cuts: [Int], in cacheDirectory: URL, videoURL: URL, threshold: Double = defaultThreshold) {
         guard validCuts(cuts) else { return }
+        writeCache(cuts, in: cacheDirectory, videoURL: videoURL, threshold: threshold)
+    }
+
+    private static func writeCache<T: Encodable>(_ cuts: T, in cacheDirectory: URL, videoURL: URL, threshold: Double) {
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
         let fileURL = cacheFileURL(in: cacheDirectory, videoURL: videoURL, threshold: threshold)
-        if let data = try? JSONEncoder().encode(cuts) {
+        if let data = try? JSONEncoder().encode(cuts), data.count <= 4 * 1024 * 1024 {
             try? data.write(to: fileURL, options: .atomic)
         }
     }

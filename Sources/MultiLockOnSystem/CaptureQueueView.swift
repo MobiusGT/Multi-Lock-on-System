@@ -141,36 +141,6 @@ struct CaptureQueuePage: View {
         }
     }
 
-    @ViewBuilder
-    private var extractionProgressCard: some View {
-        if model.isExtracting && !model.isBatchRunning {
-            SectionCard {
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    HStack(spacing: Space.sm) {
-                        Label(
-                            model.activeRunningStage?.title ?? "Extracting…",
-                            systemImage: "arrow.trianglehead.2.clockwise"
-                        )
-                        .font(.callout.weight(.semibold))
-                        Spacer()
-                        Text(model.extractionProgressText)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        Button("Stop", systemImage: "stop.fill") {
-                            model.stopExtraction()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help("Stop the active extraction stage immediately (Command-Period)")
-                    }
-                    ProgressView(value: model.extractionProgressFraction, total: 1.0)
-                        .progressViewStyle(.linear)
-                }
-            }
-            .gridProbe("extract-progress", area: "page")
-        }
-    }
-
     var body: some View {
         Group {
             if jobs.isEmpty {
@@ -202,7 +172,7 @@ struct CaptureQueuePage: View {
                 .padding(Space.margin)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .gridArea("page")
-                .animation(Motion.appear(reduceMotion: reduceMotion), value: readiness.isReady)
+                .kitMotion(.gentle, value: readiness.isReady)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.lg) {
@@ -211,7 +181,8 @@ struct CaptureQueuePage: View {
                         extractionErrorBanner
                         rateLimitPausedBanner
                         interruptedBatchBanner
-                        extractionProgressCard
+                        ExtractionProgressCard()
+                            .kitMotion(.gentle, value: model.isExtracting)
 
                         if let job = selectedJob,
                            !job.inputSourceKind.isBitmapSubtitle,
@@ -271,7 +242,6 @@ struct CaptureQueuePage: View {
                                     get: { model.selectedOverlayRegion },
                                     set: { model.selectedOverlayRegion = $0 }
                                 ),
-                                scrubTimestamp: model.scrubTimestamp(for: job),
                                 scrubber: model.frameScrubber,
                                 onScrub: { seconds, isDragging in
                                     model.scrubJob(job, to: seconds, isDragging: isDragging)
@@ -430,10 +400,10 @@ struct CaptureQueuePage: View {
             }
         }
         .task(id: selectedJob?.uid) {
+            guard !Task.isCancelled else { return }
+            model.frameScrubber.cancelAll()
             if let job = selectedJob {
                 model.ensureFrameLoaded(for: job)
-            } else {
-                model.frameScrubber.cancelAll()
             }
         }
         .onDisappear {
@@ -658,7 +628,6 @@ private struct SelectedJobMetadataCard: View {
     let presets: [ShowPreset]
     let activePreset: ShowPreset?
     @Binding var overlaySelection: OverlayRegionSelection
-    let scrubTimestamp: Double
     let scrubber: FrameScrubberController
     let onScrub: (Double, Bool) -> Void
     let onStepFrame: (Int) -> Void
@@ -736,7 +705,6 @@ private struct SelectedJobMetadataCard: View {
                         job: job,
                         activePreset: activePreset,
                         overlaySelection: $overlaySelection,
-                        timestamp: scrubTimestamp,
                         scrubber: scrubber,
                         onScrub: onScrub,
                         onStepFrame: onStepFrame,
@@ -749,13 +717,15 @@ private struct SelectedJobMetadataCard: View {
                         onRemoveExclusionMask: onRemoveExclusionMask,
                         onResetZones: onResetZones
                     )
+                    .id(job.uid)
 
                     if let activePreset {
                         Divider()
 
                         StyleSampleStripView(
                             preset: activePreset,
-                            canCapture: scrubber.currentFrame != nil && scrubber.currentJobUID == job.uid,
+                            canCapture: true,
+                            captureJobID: job.uid,
                             onCapture: onCaptureStyleSample,
                             onRemove: onRemoveStyleSample
                         )
@@ -976,7 +946,8 @@ private struct VideoFrameScrubberSection: View {
     let job: ExtractionJob
     let activePreset: ShowPreset?
     @Binding var overlaySelection: OverlayRegionSelection
-    let timestamp: Double
+    @Environment(AppModel.self) private var model
+    private var timestamp: Double { model.scrubTimestamp(for: job) }
     let scrubber: FrameScrubberController
     let onScrub: (Double, Bool) -> Void
     let onStepFrame: (Int) -> Void
@@ -1139,7 +1110,7 @@ private struct VideoFrameScrubberSection: View {
             .accessibilityLabel("Video frame canvas at \(currentTimecode), frame \(currentFrameNumber)")
             .help("Drag Crop Zones or Exclusion Masks directly on the frame; press ← or → on the background stage to step frames")
 
-            if let error = scrubber.errorMessage, scrubber.currentFrame != nil {
+            if let error = scrubber.errorMessage, scrubber.currentFrame != nil, scrubber.currentJobUID == job.uid {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(Surface.warning)
@@ -1195,6 +1166,9 @@ private struct VideoFrameScrubberSection: View {
                         .accessibilityLabel("Forward 1 second")
                         .help("Forward 1 second (⇧→)")
                 }
+                .padding(.horizontal, Space.sm)
+                .padding(.vertical, Space.xs)
+                .kitGlassPill()
 
                 HStack(spacing: Space.sm) {
                     Text("\(currentTimecode) / \(totalTimecode)")
@@ -1207,6 +1181,9 @@ private struct VideoFrameScrubberSection: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
+                .padding(.horizontal, Space.sm)
+                .padding(.vertical, Space.xs)
+                .kitGlassPill()
 
                 Spacer()
 
@@ -1223,6 +1200,7 @@ private struct VideoFrameScrubberSection: View {
                     )
                 }
             }
+            .kitGlassContainer(spacing: Space.sm)
 
             HStack(spacing: Space.sm) {
                 Toggle(isOn: Binding(
@@ -1281,6 +1259,39 @@ private struct VideoFrameScrubberSection: View {
                     )
                 }
             }
+        }
+    }
+}
+
+private struct ExtractionProgressCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.isExtracting && !model.isBatchRunning {
+            SectionCard {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    HStack(spacing: Space.sm) {
+                        Label(
+                            model.activeRunningStage?.title ?? "Extracting…",
+                            systemImage: "arrow.trianglehead.2.clockwise"
+                        )
+                        .font(.callout.weight(.semibold))
+                        Spacer()
+                        Text(model.extractionProgressText)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Button("Stop", systemImage: "stop.fill") {
+                            model.stopExtraction()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Stop the active extraction stage immediately (Command-Period)")
+                    }
+                    ProgressView(value: model.extractionProgressFraction, total: 1.0)
+                        .progressViewStyle(.linear)
+                }
+            }
+            .gridProbe("extract-progress", area: "page")
         }
     }
 }

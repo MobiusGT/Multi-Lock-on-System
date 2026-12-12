@@ -406,6 +406,7 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
     public var userModifiedTiming = false
     public var userApprovedText: Bool = false
     public var userApprovedTiming: Bool = false
+    public var isBookmarked: Bool = false
     public var referenceConfidence: Double?
     fileprivate var verdict: WorkerConflictVerdict?
 
@@ -468,7 +469,8 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         speakerLabel: String = "",
         reconciliationTooltip: String = "",
         userApprovedText: Bool = false,
-        userApprovedTiming: Bool = false
+        userApprovedTiming: Bool = false,
+        isBookmarked: Bool = false
     ) {
         self.id = id
         self.rowIndex = rowIndex
@@ -490,6 +492,7 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         self.reconciliationTooltip = reconciliationTooltip
         self.userApprovedText = userApprovedText
         self.userApprovedTiming = userApprovedTiming
+        self.isBookmarked = isBookmarked
     }
 
     public init(from decoder: Decoder) throws {
@@ -515,6 +518,7 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         userModifiedText = try c.decodeIfPresent(Bool.self, forKey: .userModifiedText) ?? false
         userModifiedTiming = try c.decodeIfPresent(Bool.self, forKey: .userModifiedTiming) ?? false
         userApprovedText = try c.decodeIfPresent(Bool.self, forKey: .userApprovedText) ?? false
+        isBookmarked = try c.decodeIfPresent(Bool.self, forKey: .isBookmarked) ?? false
         userApprovedTiming = try c.decodeIfPresent(Bool.self, forKey: .userApprovedTiming) ?? false
         referenceConfidence = try c.decodeIfPresent(Double.self, forKey: .referenceConfidence)
         verdict = try c.decodeIfPresent(WorkerConflictVerdict.self, forKey: .verdict)

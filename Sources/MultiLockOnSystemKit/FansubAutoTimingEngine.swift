@@ -1,5 +1,21 @@
 import Foundation
 
+/// An unscored boundary is a hard cut, including every legacy timestamp.
+public struct SceneCutBoundary: Equatable, Sendable, Codable {
+    public let timestampMs: Int
+    public let visualChangeScore: Double?
+
+    public init(timestampMs: Int, visualChangeScore: Double? = nil) {
+        self.timestampMs = timestampMs
+        self.visualChangeScore = visualChangeScore
+    }
+
+    func isMajor(threshold: Double) -> Bool {
+        guard let score = visualChangeScore, score.isFinite else { return true }
+        return score >= threshold
+    }
+}
+
 /// Opt-in timing pass over one dialogue track. Split cues retain the source index
 /// so callers can associate every piece with its original review record.
 public struct FansubAutoTimingEngine: Sendable {
@@ -7,8 +23,14 @@ public struct FansubAutoTimingEngine: Sendable {
     public let leadOutMs: Int
     public let snapToleranceMs: Int
     public let closeGapBelowMs: Int
+    public let majorSceneCutScoreThreshold: Double
 
-    public init(leadInMs: Int = 100, leadOutMs: Int = 200, snapToleranceMs: Int = 300, closeGapBelowMs: Int = 200) {
+    public init(
+        leadInMs: Int = 100, leadOutMs: Int = 200, snapToleranceMs: Int = 300,
+        closeGapBelowMs: Int = 200, majorSceneCutScoreThreshold: Double = 0.40
+    ) {
+        self.majorSceneCutScoreThreshold = majorSceneCutScoreThreshold.isFinite
+            ? min(1, max(0, majorSceneCutScoreThreshold)) : 0.40
         self.leadInMs = max(0, SubtitleTime.clamp(leadInMs))
         self.leadOutMs = max(0, SubtitleTime.clamp(leadOutMs))
         self.snapToleranceMs = max(0, SubtitleTime.clamp(snapToleranceMs))
@@ -22,9 +44,31 @@ public struct FansubAutoTimingEngine: Sendable {
         _ cues: [ExportableSubtitleCue], sceneCutsMs: [Int] = []
     ) async throws -> [ExportableSubtitleCue] {
         try Task.checkCancellation()
-        let cuts = SceneCuts(sceneCutsMs)
-        var track = cues.filter { !$0.isNoise && !$0.isTypeset }.sorted { $0.startMs < $1.startMs }
+        return try await polish(cues, sceneBoundaries: sceneCutsMs.map { SceneCutBoundary(timestampMs: $0) })
+    }
+
+    @concurrent
+    public func polish(
+        _ cues: [ExportableSubtitleCue], sceneBoundaries: [SceneCutBoundary]
+    ) async throws -> [ExportableSubtitleCue] {
+        try Task.checkCancellation()
+        let cuts = SceneCuts(sceneBoundaries.compactMap {
+            $0.isMajor(threshold: majorSceneCutScoreThreshold) ? $0.timestampMs : nil
+        })
+        var track: [ExportableSubtitleCue] = []
+        var excluded: [ExportableSubtitleCue] = []
+        for cue in cues {
+            try Task.checkCancellation()
+            if cue.isNoise || cue.isTypeset || (!cue.text.isEmpty &&
+                SubtitleTimingAuditEngine.signReason(for: TimingAuditCueInput(cue)) != nil) {
+                excluded.append(cue)
+            } else {
+                track.append(cue)
+            }
+        }
+        track.sort { $0.startMs < $1.startMs }
         var latestEnd = 0
+        var previousLimit = SubtitleTime.limit
         var dashed = Set<Int>()
         for index in track.indices {
             try Task.checkCancellation()
@@ -34,21 +78,32 @@ public struct FansubAutoTimingEngine: Sendable {
             let nextStart = index + 1 < track.count ? SubtitleTime.clamp(track[index + 1].startMs) : SubtitleTime.limit
 
             // Existing overlaps may shrink, but neither edge can extend into a neighbor.
-            let floor = min(start, latestEnd)
-            let ceiling = max(end, nextStart)
+            let before = cuts.lowerBound(start + 1)
+            let after = cuts.lowerBound(end)
+            let floor = max(min(start, latestEnd), before > 0 ? cuts.times[before - 1] : 0)
+            let shotEnd = after < cuts.times.count ? cuts.times[after] : SubtitleTime.limit
+            let canExtend = latestEnd <= start && nextStart >= end && !cuts.crosses(start: start, end: end)
+            let ceiling = canExtend ? min(nextStart, shotEnd) : end
             let latestStart = max(start, min(nextStart, end - 1))
             cue.startMs = cuts.nearest(to: start, within: snapToleranceMs, allowed: floor...latestStart)
                 ?? max(floor, start - leadInMs)
             cue.endMs = cuts.nearest(to: end, within: snapToleranceMs, allowed: (cue.startMs + 1)...ceiling)
                 ?? min(ceiling, end + leadOutMs)
 
+            let visible = cue.text.contains("\\") ? TimingAuditCueInput(cue).text : cue.text
+            let extra = Self.readingLeewayMs(text: visible, durationMs: end - start)
+            let limit = extra > 0 ? min(ceiling, end + 1000) : ceiling
+            if extra > 0, canExtend {
+                cue.endMs = min(limit, max(cue.endMs, end + extra))
+            }
+
             if index > 0 {
                 let previous = index - 1
                 let gap = cue.startMs - track[previous].endMs
-                if gap > 0 && gap < closeGapBelowMs {
-                    if latestEnd == track[previous].endMs && cuts.contains(latestEnd) {
+                if gap > 0 && gap < closeGapBelowMs && !cuts.crosses(start: track[previous].endMs, end: cue.startMs) {
+                    if latestEnd == track[previous].endMs && cuts.contains(latestEnd) && !cuts.contains(cue.startMs) {
                         cue.startMs = track[previous].endMs
-                    } else {
+                    } else if cue.startMs <= previousLimit && !cuts.contains(track[previous].endMs) {
                         track[previous].endMs = cue.startMs
                     }
                 }
@@ -59,11 +114,12 @@ public struct FansubAutoTimingEngine: Sendable {
                     dashed.insert(index)
                 }
             }
+            previousLimit = limit
             latestEnd = max(latestEnd, cue.endMs)
             track[index] = cue
         }
 
-        var result = cues.filter { $0.isNoise || $0.isTypeset }
+        var result: [ExportableSubtitleCue] = []
         result.reserveCapacity(cues.count)
         for index in track.indices {
             try Task.checkCancellation()
@@ -71,7 +127,9 @@ public struct FansubAutoTimingEngine: Sendable {
         }
         result.sort { $0.startMs < $1.startMs }
         try score(&result, cuts: cuts)
-        return result
+        guard !excluded.isEmpty else { return result }
+        result.append(contentsOf: excluded)
+        return result.sorted { $0.startMs < $1.startMs }
     }
 
     /// Score the final intervals. Track the furthest end so a long cue that
@@ -108,6 +166,15 @@ public struct FansubAutoTimingEngine: Sendable {
         }
     }
 
+    /// Visible dialogue only. Aim for 20 CPS and reserve an extra beat for
+    /// long or multi-line text even when its average speed is already low.
+    public static func readingLeewayMs(text: String, durationMs: Int) -> Int {
+        let visible = text.lazy.filter { !$0.isNewline }.count
+        let long = visible >= 50 || text.contains(where: \.isNewline)
+        let deficit = visible * 50 - max(0, durationMs)
+        return min(1000, max(long ? 400 : 0, deficit))
+    }
+
     private static func exceedsCPS(_ limit: Int, text: String, duration: Int) -> Bool {
         Double(text.lazy.filter { !$0.isNewline }.count) * 1000 > Double(duration) * Double(limit)
     }
@@ -131,13 +198,22 @@ public struct FansubAutoTimingEngine: Sendable {
         guard !original.isEmpty else { return [turn] }
         // Splitting alone cannot lower the average CPS. Preserve the full time
         // budget and score the actual reading speed of each resulting piece.
-        let fast = Self.exceedsCPS(22, text: turn.text, duration: duration)
+        let fast = Self.exceedsCPS(20, text: turn.text, duration: duration)
+        let canReflow = original.count == 2 && !turn.isDualSpeaker && !original.contains { $0.hasPrefix("- ") }
+        if canReflow, let pair = Self.bisect(original.joined(separator: " ")) {
+            turn.text = pair.0 + "\n" + pair.1
+            return [turn]
+        }
         guard fast || original.count > 2 || original.contains(where: { $0.count > 42 }) else { return [turn] }
         var lines = original.flatMap(Self.wrap)
         if lines.count == 1, let pair = Self.bisect(lines[0]) {
             lines = [pair.0, pair.1]
         }
-        let linesPerCue = lines.count == 2 ? 1 : 2
+        if lines.count == 2 {
+            turn.text = lines.joined(separator: "\n")
+            return [turn]
+        }
+        let linesPerCue = 2
         let pages = stride(from: 0, to: lines.count, by: linesPerCue).map { start in
             lines[start..<min(start + linesPerCue, lines.count)].joined(separator: "\n")
         }
@@ -172,7 +248,13 @@ public struct FansubAutoTimingEngine: Sendable {
         line.hasPrefix("- ") ? line : "- " + line
     }
 
-    /// Keep an unbreakable word intact even if it alone exceeds the line budget.
+    /// Consider only word boundaries. Strong punctuation can outweigh a small
+    /// imbalance, but never split an honorific or leave a speaker dash alone.
+    public static func balancedWrap(_ text: String) -> String {
+        guard let pair = bisect(text) else { return text }
+        return pair.0 + "\n" + pair.1
+    }
+
     private static func wrap(_ line: String) -> [String] {
         guard line.count > 42 else { return [line] }
         var lines: [String] = []
@@ -186,32 +268,37 @@ public struct FansubAutoTimingEngine: Sendable {
             current.append(contentsOf: word)
         }
         if !current.isEmpty { lines.append(current) }
-        // Balance the tail to avoid a one-word flash after a full line.
-        if lines.count >= 2 {
-            let last = lines.count - 1
-            let tail = lines[last - 1] + " " + lines[last]
-            if let (left, right) = bisect(tail), left.count <= 42, right.count <= 42 {
-                lines[last - 1] = left
-                lines[last] = right
+        for i in stride(from: 0, to: lines.count - 1, by: 2) {
+            let pair = balancedWrap(lines[i] + " " + lines[i + 1]).components(separatedBy: "\n")
+            if pair.count == 2 {
+                lines[i] = pair[0]
+                lines[i + 1] = pair[1]
             }
         }
         return lines
     }
 
     private static func bisect(_ line: String) -> (String, String)? {
-        let middle = line.count / 2
-        var best: String.Index?
-        var distance = Int.max
-        for (offset, index) in line.indices.enumerated() where line[index].isWhitespace {
-            if line[..<index] == "-" { continue }
-            if abs(offset - middle) < distance {
-                best = index
-                distance = abs(offset - middle)
-            }
+        let words = line.split(whereSeparator: \.isWhitespace)
+        guard words.count > 1 else { return nil }
+        let weakEnds: Set<String> = ["a", "an", "the", "to", "of", "in", "for", "with", "and", "but", "or"]
+        let clauses: Set<String> = ["and", "but", "or", "because", "when", "if", "while", "so"]
+        let width = words.reduce(words.count - 1) { $0 + $1.count }
+        var left = -1
+        var best: (index: Int, cost: Int)?
+        for i in 1..<words.count {
+            let word = words[i - 1]
+            left += 1 + word.count
+            let right = width - left - 1
+            guard left <= 42, right <= 42, word != "-" else { continue }
+            var cost = abs(left - right) + (left > right ? 5 : 0)
+            if weakEnds.contains(word.lowercased()) { cost += 48 }
+            if let last = word.last, ".,!?;:…。！？、".contains(last) { cost -= 12 }
+            if clauses.contains(words[i].lowercased()) { cost -= 6 }
+            if cost < (best?.cost ?? .max) { best = (i, cost) }
         }
         guard let best else { return nil }
-        return (line[..<best].trimmingCharacters(in: .whitespaces),
-                line[best...].trimmingCharacters(in: .whitespaces))
+        return (words[..<best.index].joined(separator: " "), words[best.index...].joined(separator: " "))
     }
 }
 

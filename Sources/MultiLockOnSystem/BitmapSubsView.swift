@@ -91,6 +91,12 @@ struct BitmapSubsPage: View {
                 .gridArea("page")
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if model.isExtracting, selectedJob != nil {
+                BitmapProgressPill().padding(.bottom, Space.sm)
+            }
+        }
+        .kitMotion(.gentle, value: model.isExtracting)
         .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
@@ -352,7 +358,7 @@ struct BitmapSubsPage: View {
                         // Left: Checkerboard / dark bitmap canvas + timestamp & OCR readout
                         VStack(alignment: .leading, spacing: Space.sm) {
                             BitmapImageCanvas(
-                                imageURL: cropURL(for: cue, in: job),
+                                request: model.cropRequest(for: cue),
                                 fallbackText: cue.editedText.isEmpty ? cue.engineAText : cue.editedText
                             )
 
@@ -401,7 +407,7 @@ struct BitmapSubsPage: View {
 
                     // Selectable horizontal cue strip
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: Space.sm) {
+                        LazyHStack(spacing: Space.sm) {
                             ForEach(activeCues, id: \.uid) { cueItem in
                                 let isSelected = cueItem.uid == cue.uid
                                 Button {
@@ -666,11 +672,6 @@ struct BitmapSubsPage: View {
         }
     }
 
-    private func cropURL(for cue: SubtitleCue, in job: ExtractionJob) -> URL? {
-        CropPathResolver.resolve(cropsDir: model.stageCache.stage1CropsDirectory(for: job.uid),
-                                 filename: cue.cropFilename)
-    }
-
     private func resolvedBounds(for cue: SubtitleCue) -> NormalizedRect {
         if let bounds = cue.typesetBounds {
             return bounds.clamped()
@@ -779,7 +780,7 @@ struct BitmapSubsPage: View {
 
 /// High-contrast dark checkerboard backdrop showing a decoded Blu-ray PGS / DVD VobSub bitmap PNG.
 private struct BitmapImageCanvas: View {
-    let imageURL: URL?
+    let request: ReviewCropRequest
     let fallbackText: String
 
     var body: some View {
@@ -804,13 +805,7 @@ private struct BitmapImageCanvas: View {
                 }
             }
 
-            if let imageURL, let nsImage = NSImage(contentsOf: imageURL) {
-                Image(nsImage: nsImage)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .padding(Space.sm)
-            } else {
+            CachedCropImage(request: request) {
                 Text(fallbackText.isEmpty ? "Bitmap Preview" : fallbackText)
                     .font(.title3.weight(.bold))
                     .foregroundStyle(KitInk.scrimText)
@@ -903,5 +898,22 @@ private struct SpatialPlacementMinimap: View {
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+private struct BitmapProgressPill: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: Space.sm) {
+            ProgressView(value: model.extractionProgressFraction)
+                .frame(width: Space.section * 2)
+            Text(model.extractionProgressText)
+                .font(.caption.monospacedDigit())
+                .lineLimit(1)
+        }
+        .padding(.horizontal, Space.md)
+        .padding(.vertical, Space.sm)
+        .kitGlassPill()
     }
 }
