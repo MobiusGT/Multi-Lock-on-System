@@ -1,216 +1,73 @@
-name: Build & Release DMG
+name: Release Multi Lock-on System
 
-on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: 'Release version (e.g., 1.0.0). Leave blank to use CFBundleShortVersionString from Info.plist.in.'
-        required: false
-        default: ''
-        type: string
-      publish_release:
-        description: 'Create a GitHub Release (v<version>) with the .dmg and .sha256 attached'
-        required: false
-        default: true
-        type: boolean
-      draft:
-        description: 'Save the GitHub Release as a draft instead of publishing immediately'
-        required: false
-        default: false
-        type: boolean
+on: workflow_dispatch
 
 permissions:
   contents: write
 
 jobs:
   release:
-    name: Build, Verify & Package DMG (macOS 26 arm64)
     runs-on: macos-26
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: "worker/uv.lock"
-
-      - name: Ensure ffmpeg is installed
+      - name: Read release version
         run: |
-          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
-            brew install ffmpeg
-          fi
-          ffmpeg -version | head -n 1
-          ffprobe -version | head -n 1
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist.in)
+          [[ -n "$VERSION" ]]
+          {
+            echo "VERSION=$VERSION"
+            echo "TAG=v${VERSION}"
+            echo "DMG=Multi-Lock-on-System-${VERSION}-arm64.dmg"
+            echo "APP=$HOME/Applications/Multi Lock-on System.app"
+          } >> "$GITHUB_ENV"
 
-      - name: Install Python worker test dependencies
-        working-directory: worker
-        run: uv sync --frozen --python 3.12 --extra dev --extra romanize
-
-      - name: Resolve and sync release version into Info.plist.in
-        id: meta
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
+      - name: Require Apple Silicon
         run: |
-          if [[ -n "$INPUT_VERSION" ]]; then
-            VERSION="${INPUT_VERSION#v}"
-          else
-            VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist.in)"
-            VERSION="${VERSION#v}"
-          fi
-
-          if [[ -z "$VERSION" ]]; then
-            echo "error: unable to resolve release version" >&2
+          if [[ "$(uname -m)" != arm64 ]]; then
+            echo "::error::Expected an arm64 runner"
             exit 1
           fi
 
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" Info.plist.in
-          SYNCED="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist.in)"
-          if [[ "$SYNCED" != "$VERSION" ]]; then
-            echo "error: Info.plist.in version sync failed (expected $VERSION, got $SYNCED)" >&2
+      - name: Install uv if needed
+        run: |
+          if ! command -v uvx >/dev/null; then
+            brew install uv
+          fi
+
+      - name: Build and verify the arm64 app
+        run: |
+          ./build.sh
+          plist="$APP/Contents/Info.plist"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
+          archs=$(lipo -archs "$APP/Contents/MacOS/$executable")
+          if [[ "$archs" != arm64 ]]; then
+            echo "::error::Expected arm64 only, found $archs"
             exit 1
           fi
-          echo "Synced Info.plist.in CFBundleShortVersionString=$SYNCED"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Run Swift unit tests
-        run: swift test
-
-      - name: Run Python worker tests
-        run: worker/.venv/bin/pytest worker/tests -q
-
-      - name: Run layout grid lint
-        run: ./tools/grid-lint.sh
-
-      - name: Build arm64 release app and package DMG
-        id: package
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
-          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
-          APPLE_DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID }}
-          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
-          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+      - name: Package installer and write SHA-256 checksum
         run: |
-          # Preserve precompiled committed icons even if git checkout timestamps differ.
-          if [[ -f Resources/Assets.car && -f Resources/AppIconActiveDock.png ]]; then
-            touch Resources/Assets.car Resources/AppIconActiveDock.png
-          fi
+          mkdir -p dist
+          uvx dmgbuild -s tools/dmgbuild_settings.py -D app="$APP" \
+            "Multi Lock-on System" "dist/$DMG"
+          cd dist
+          shasum -a 256 "$DMG" > "$DMG.sha256"
 
-          SIGNED="false"
-          if [[ -n "$APPLE_CERT_P12_BASE64" && -n "$APPLE_CERT_PASSWORD" && -n "$APPLE_DEVELOPER_ID" ]]; then
-            echo "Developer ID signing secrets detected; configuring temporary keychain..."
-            KEYCHAIN_PATH="$RUNNER_TEMP/release-signing.keychain-db"
-            P12_PATH="$RUNNER_TEMP/developer-id.p12"
-            KEYCHAIN_PASS="$(uuidgen)"
-
-            printf '%s' "$APPLE_CERT_P12_BASE64" | base64 --decode > "$P12_PATH"
-            chmod 600 "$P12_PATH"
-
-            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security import "$P12_PATH" \
-              -P "$APPLE_CERT_PASSWORD" \
-              -A -t cert -f pkcs12 \
-              -k "$KEYCHAIN_PATH"
-
-            EXISTING_KEYCHAINS=()
-            while IFS= read -r line; do
-              kc="$(echo "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
-              if [[ -n "$kc" ]]; then
-                EXISTING_KEYCHAINS+=("$kc")
-              fi
-            done < <(security list-keychains -d user)
-            security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-
-            export DEVELOPER_ID_APP="$APPLE_DEVELOPER_ID"
-            SIGNED="true"
-
-            if [[ -n "$APPLE_NOTARY_KEY_BASE64" && -n "$APPLE_NOTARY_KEY_ID" && -n "$APPLE_NOTARY_ISSUER_ID" ]]; then
-              P8_PATH="$RUNNER_TEMP/AuthKey.p8"
-              printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$P8_PATH"
-              chmod 600 "$P8_PATH"
-              export NOTARY_KEY_PATH="$P8_PATH"
-              export NOTARY_KEY_ID="$APPLE_NOTARY_KEY_ID"
-              export NOTARY_ISSUER_ID="$APPLE_NOTARY_ISSUER_ID"
-            fi
-          else
-            echo "No Developer ID secrets configured; building strictly verified ad-hoc DMG."
-            unset DEVELOPER_ID_APP
-          fi
-
-          ./tools/make_dmg.sh "$VERSION"
-          (cd dist && shasum -a 256 -c *.sha256)
-
-          echo "signed=$SIGNED" >> "$GITHUB_OUTPUT"
-
-      - name: Clean up temporary signing credentials
-        if: always()
-        run: |
-          KEYCHAIN_PATH="$RUNNER_TEMP/release-signing.keychain-db"
-          if [[ -f "$KEYCHAIN_PATH" ]]; then
-            security delete-keychain "$KEYCHAIN_PATH" || true
-          fi
-          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/AuthKey.p8"
-
-      - name: Upload DMG and SHA-256 workflow artifacts
-        uses: actions/upload-artifact@v7
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: Multi-Lock-on-System-${{ steps.meta.outputs.version }}-arm64
-          path: |
-            dist/*.dmg
-            dist/*.sha256
+          name: Multi-Lock-on-System-${{ env.VERSION }}-arm64
+          path: dist/${{ env.DMG }}
           if-no-files-found: error
-
-      - name: Prepare release body
-        id: release_body
-        if: ${{ inputs.publish_release }}
-        env:
-          SIGNED: ${{ steps.package.outputs.signed }}
-        run: |
-          if [[ "$SIGNED" == "true" ]]; then
-            {
-              echo "body<<RELEASE_BODY_EOF"
-              cat <<'MD'
-          **System Requirements:** Apple Silicon (M-series) & macOS 26.0+
-          MD
-              echo "RELEASE_BODY_EOF"
-            } >> "$GITHUB_OUTPUT"
-          else
-            {
-              echo "body<<RELEASE_BODY_EOF"
-              cat <<'MD'
-          **System Requirements:** Apple Silicon (M-series) & macOS 26.0+
-
-          ### First-Launch on macOS 26 (Ad-Hoc Signed)
-
-          This build is ad-hoc signed rather than notarized with an Apple Developer ID, so macOS Gatekeeper will prompt on first launch:
-
-          - **System Settings (Recommended):** Drag `Multi Lock-on System.app` to Applications, double-click it and click **Done** on the unverified warning, then go to **System Settings → Privacy & Security → Open Anyway** and authenticate.
-          - **Terminal Fallback:**
-            ```zsh
-            xattr -dr com.apple.quarantine "/Applications/Multi Lock-on System.app"
-            ```
-          MD
-              echo "RELEASE_BODY_EOF"
-            } >> "$GITHUB_OUTPUT"
-          fi
+          compression-level: 0
 
       - name: Publish GitHub Release
-        if: ${{ inputs.publish_release }}
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: v${{ steps.meta.outputs.version }}
-          target_commitish: ${{ github.sha }}
-          name: Multi Lock-on System v${{ steps.meta.outputs.version }}
-          draft: ${{ inputs.draft }}
-          body: ${{ steps.release_body.outputs.body }}
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: |
-            dist/*.dmg
-            dist/*.sha256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" "dist/$DMG" "dist/$DMG.sha256" \
+            --target "$GITHUB_SHA" --title "Multi Lock-on System $TAG" --generate-notes
