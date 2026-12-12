@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import MultiLockOnSystemKit
 import SwiftData
+import UniformTypeIdentifiers
 
 /// Filter modes for rows inside the `Sub Compare` workspace.
 enum SubCompareFilterMode: String, CaseIterable, Identifiable, Sendable {
@@ -72,6 +73,44 @@ extension AppModel {
             }
         }
         return result
+    }
+
+    // Re-diff only the immutable source cells. Realignment would replace stable row IDs,
+    // timing choices, approvals, bookmarks, and the user's undo history.
+    func refreshComparisonDiff(ignoreNoise: Bool) async {
+        let revision = exportRevision
+        let rows = subCompareRows
+        let anchor = subCompareAnchorSlot
+        let count = subCompareTracks.count
+        let refreshed = await BackgroundIO.run { () -> [SubCompareRow]? in
+            var result = rows
+            var changed = false
+            for i in rows.indices where rows[i].ignorePunctuationAndCasingNoise != ignoreNoise {
+                if Task.isCancelled { return nil }
+                SubCompareAligner.updateDiff(&result[i], anchorSlot: anchor, trackCount: count,
+                                             ignorePunctuationAndCasingNoise: ignoreNoise)
+                changed = true
+            }
+            return changed ? result : nil
+        }
+        guard let refreshed, !Task.isCancelled, revision == exportRevision else { return }
+        subCompareRows = refreshed
+    }
+
+    func saveComparisonPDF(options: SubComparePDFExportOptions, visibleIDs: Set<UUID>) async throws -> Bool {
+        let presetStyles = resolvedSubComparePreset()?.portableStyles ?? [:]
+        let exporter = SubComparePDFExporter(
+            tracks: subCompareTracks, rows: subCompareRows, anchorSlot: subCompareAnchorSlot,
+            verdicts: subCompareVerdicts, visibleIDs: visibleIDs,
+            excludedSignStyles: Set(presetStyles["ignored"] ?? [])
+        )
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = "Sub Compare.pdf"
+        guard await panel.begin() == .OK, let url = panel.url else { return false }
+        try Task.checkCancellation()
+        try await exporter.export(to: url, options: options)
+        return true
     }
 
     // MARK: - Computed Views & Metrics
@@ -950,6 +989,7 @@ extension AppModel {
                 let probed = try? await MediaProbeService.probe(videoURL: url, ffprobePath: ffprobePath, processBox: box)
                 guard self.subCompareSessionID == sessionID, !Task.isCancelled else { return }
                 if let probed {
+                    self.subComparePlayer.videoInfo = probed
                     self.subCompareAudioTracks = probed.audioTracks
                     self.subCompareVideoWidth = max(320, probed.width)
                     self.subCompareVideoHeight = max(240, probed.height)

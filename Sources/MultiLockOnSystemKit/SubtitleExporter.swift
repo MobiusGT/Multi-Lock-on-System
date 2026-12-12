@@ -127,6 +127,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     public var assStyleMerge: ASSMergeInput?
     /// Additional shifted non-dialogue `.ass` bundles (e.g. Show Preset OP/ED templates) to merge into `.ass` export.
     public var extraASSBundles: [ASSNonDialogueBundle]
+    public var cleanup: SubtitleCleanupOptions
     public var isAIDraft: Bool
 
     public init(
@@ -141,7 +142,8 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         assStyle: ASSStyleOptions = .default,
         assStyleMerge: ASSMergeInput? = nil,
         extraASSBundles: [ASSNonDialogueBundle] = [],
-        isAIDraft: Bool = false
+        isAIDraft: Bool = false,
+        cleanup: SubtitleCleanupOptions = .init()
     ) {
         self.exportSRT = exportSRT
         self.exportASS = exportASS
@@ -154,6 +156,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         self.assStyle = assStyle
         self.assStyleMerge = assStyleMerge
         self.extraASSBundles = extraASSBundles
+        self.cleanup = cleanup
         self.isAIDraft = isAIDraft
     }
 }
@@ -498,6 +501,10 @@ public enum SubtitleExporter: Sendable {
         return sanitized.isEmpty ? "subtitles" : sanitized
     }
 
+    public static func preparedCues(_ cues: [ExportableSubtitleCue], cleanup: SubtitleCleanupOptions) -> [ExportableSubtitleCue] {
+        SubtitleCleanupEngine.clean(filterAndSort(cues), options: cleanup)
+    }
+
     /// Write exactly one English sidecar without release notes or remuxing.
     public static func exportStandalone(
         cues: [ExportableSubtitleCue],
@@ -532,7 +539,8 @@ public enum SubtitleExporter: Sendable {
             throw SubtitleExportError.noFormatsSelected
         }
 
-        let exportable = filterAndSort(cues)
+        let exportable = preparedCues(cues, cleanup: options.cleanup)
+        try Task.checkCancellation()
         let skippedNoiseCount = cues.filter(\.isNoise).count
         if (options.exportSRT || options.exportASS) && exportable.isEmpty {
             throw SubtitleExportError.noExportableCues

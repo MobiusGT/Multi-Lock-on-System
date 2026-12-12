@@ -54,6 +54,10 @@ struct ExportSheetView: View {
     @State private var muxLanguageCode: String = "eng"
     @State private var muxIsDefault: Bool = true
     @State private var muxIsForced: Bool = false
+    @State private var cleanup = SubtitleCleanupOptions()
+    @State private var showCleanup = false
+    @State private var preflight: ExportPreflight?
+    @State private var copiedSummary = false
     @State private var muxFontPaths: [String] = []
     @State private var isMuxing: Bool = false
     @State private var muxedResult: MKVMuxResult? = nil
@@ -70,7 +74,7 @@ struct ExportSheetView: View {
     }
 
     private var hasExportTarget: Bool { context != nil }
-    private var exportableCueCount: Int { context?.table.exportable ?? 0 }
+    private var exportableCueCount: Int { preflight?.cueCount ?? context?.table.exportable ?? 0 }
     private var skippedNoiseCount: Int { context?.table.noise ?? 0 }
     private var typesetCount: Int { context?.table.typeset ?? 0 }
     private var revisionCount: Int { context?.revisions.count ?? 0 }
@@ -109,6 +113,7 @@ struct ExportSheetView: View {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     if hasExportTarget {
                         formatsSection
+                        preflightSection
                         preExportQCSection
                         styleOverrideSection
                         if !format.isStandalone && muxSourceVideoURL != nil {
@@ -152,6 +157,23 @@ struct ExportSheetView: View {
         .frame(width: 600, height: 544) // grid: ok modal sheet proportion
         .onAppear { model.flushPendingCueEdits() }
         .task(id: model.exportRevision) { await loadContext() }
+        .task(id: PreflightKey(revision: loadedRevision, style: styleDraft, cleanup: cleanup,
+                               ass: exportsASS, inject: injectOPEDTemplates)) {
+            preflight = nil
+            copiedSummary = false
+            guard let context else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+                let result = try await context.preflight(style: styleDraft, cleanup: cleanup, includeASS: exportsASS,
+                                                         injectTemplates: injectOPEDTemplates)
+                try Task.checkCancellation()
+                preflight = result
+            } catch is CancellationError {
+                return
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
         .task(id: destinationURL) {
             let writable = await Self.canWrite(to: destinationURL)
             if !Task.isCancelled { isDestinationWritable = writable }
@@ -162,6 +184,97 @@ struct ExportSheetView: View {
         }
         .interactiveDismissDisabled(exportTask != nil)
         .onDisappear { exportTask?.cancel() }
+    }
+
+    private struct PreflightKey: Equatable {
+        let revision: UInt64?
+        let style: ASSStyleOptions
+        let cleanup: SubtitleCleanupOptions
+        let ass: Bool
+        let inject: Bool
+    }
+
+    private var preflightSection: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack {
+                Text("Export Pre-Flight").font(.headline)
+                Spacer()
+                Button(copiedSummary ? "Copied" : "Copy Edit Summary", systemImage: "doc.on.doc") {
+                    guard let summary = preflight?.summary, !summary.isEmpty else { return }
+                    NSPasteboard.general.clearContents()
+                    copiedSummary = NSPasteboard.general.setString(summary, forType: .string)
+                }
+                .disabled(preflight?.summary.isEmpty != false)
+                .help("Copy edited cue text and adjusted cue times as a Markdown list")
+            }
+            if let report = preflight {
+                Text("[CHECK] \(report.check) · [TIMING] \(report.timing) · \(report.templateStatus)")
+                    .monospacedDigit()
+                if exportsASS { fontStatus(report.fonts) }
+            } else {
+                Text("Checking cues and templates…").foregroundStyle(.secondary)
+            }
+            HStack(spacing: Space.sm) {
+                Button(cleanup == .all ? "Reset Cleanup" : "Apply All Cleanup") {
+                    cleanup = cleanup == .all ? .init() : .all
+                }
+                .help("Change only the exported copy. Original cues and approvals stay unchanged.")
+                InfoPopoverButton(title: "Subtitle Cleanup", message: "Check bracketed dialogue before stripping hearing-impaired cues. Duplicate cues merge only when their timings touch or overlap and their styling and review flags match.")
+            }
+            FullRowDisclosure("Subtitle Cleanup", collapsedTitle: cleanup == .init() ? "Subtitle Cleanup · Off" : "Subtitle Cleanup · On",
+                              help: "Choose which changes to make to this export", isExpanded: $showCleanup) {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Toggle("Strip hearing-impaired cues", isOn: $cleanup.stripSDH)
+                        .help("Remove bracketed speakers and sounds, plus common parenthesized sound directions")
+                    Toggle("Use em dashes and smart quotes", isOn: $cleanup.normalizeTypography)
+                        .help("Replace double hyphens and straight quotation marks")
+                    Toggle("Collapse redundant spaces", isOn: $cleanup.collapseSpaces)
+                        .help("Keep line breaks and reduce repeated spaces and tabs")
+                    Toggle("Remove empty and zero-duration cues", isOn: $cleanup.removeEmptyOrZeroDuration)
+                        .help("Skip cues with no text or no playback time")
+                    Toggle("Merge consecutive duplicates", isOn: $cleanup.mergeDuplicates)
+                        .help("Combine identical adjacent cues without bridging silent gaps")
+                }
+                .toggleStyle(.checkbox)
+            }
+        }
+        .controlSize(.small)
+        .font(.caption)
+        .padding(Space.md)
+        .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md))
+    }
+
+    private func fontStatus(_ fonts: [ASSFontInspector.Result]) -> some View {
+        let files = Set(fonts.compactMap { $0.fileURL?.path })
+        let remaining = files.subtracting(muxFontPaths)
+        let warnings = Set(fonts.compactMap(\.warning)).sorted()
+        return VStack(alignment: .leading, spacing: Space.xs) {
+            HStack {
+                Text("\(fonts.count) font faces inspected · \(muxFontPaths.count) files selected")
+                    .help(fonts.map(\.face.label).joined(separator: "\n"))
+                Spacer()
+                Button("Collect & Attach Fonts") {
+                    muxFontPaths.append(contentsOf: remaining.sorted())
+                    if format.isStandalone {
+                        includeASS = true
+                        includeSRT = false
+                        format = .mkv
+                    }
+                    alsoMuxMKV = true
+                    showMuxSection = true
+                }
+                .disabled(remaining.isEmpty || muxSourceVideoURL == nil)
+                .help("Enable a separate MKV copy and attach validated local font files. Check redistribution rights before sharing.")
+            }
+            if format.isStandalone, muxSourceVideoURL != nil, !remaining.isEmpty {
+                Text("Collecting fonts also enables a separate MKV copy.").foregroundStyle(.secondary)
+            }
+            if !warnings.isEmpty {
+                Label(warnings.joined(separator: "\n"), systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(Surface.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private func loadContext() async {
@@ -177,6 +290,7 @@ struct ExportSheetView: View {
             let prepared = try await snapshot.prepare(container: model.container)
             guard !Task.isCancelled, revision == model.exportRevision else { return }
             if context?.id != prepared.id || context?.isComparison != prepared.isComparison {
+                muxFontPaths.removeAll()
                 destinationURL = prepared.directory ?? FileManager.default.temporaryDirectory
                 includeReleaseNotes = !prepared.revisions.isEmpty
                 styleDraft = prepared.options.assStyle
@@ -1113,6 +1227,7 @@ struct ExportSheetView: View {
         request.options.exportSRT = includeSRT
         request.options.exportASS = includeASS
         request.options.exportReleaseNotes = includeReleaseNotes
+        request.options.cleanup = cleanup
         request.options.assStyle = styleDraft
         if request.isComparison { request.options.assStyleMerge = model.resolvedSubCompareASSStyleMerge() }
 

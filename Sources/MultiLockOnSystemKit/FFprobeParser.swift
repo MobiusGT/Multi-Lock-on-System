@@ -181,6 +181,12 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
     public var videoCodec: String
     public var width: Int
     public var height: Int
+    public var codedWidth: Int
+    public var codedHeight: Int
+    public var pixelCropLeft: Int
+    public var pixelCropRight: Int
+    public var pixelCropTop: Int
+    public var pixelCropBottom: Int
     public var sampleAspectRatio: String
     public var displayAspectRatio: String
     public var frameRate: Double
@@ -214,6 +220,19 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         FFprobeParser.parseRatio(sampleAspectRatio) ?? 1.0
     }
 
+    /// mpv aspect-fits the visible image, centering it after applying container cropping.
+    public var visibleAspectRatio: Double {
+        let w = max(1, codedWidth), h = max(1, codedHeight)
+        let left = min(max(0, pixelCropLeft), w - 1)
+        let top = min(max(0, pixelCropTop), h - 1)
+        let visibleW = w - left - min(max(0, pixelCropRight), w - left - 1)
+        let visibleH = h - top - min(max(0, pixelCropBottom), h - top - 1)
+        if visibleW == w && visibleH == h { return displayAspectRatioValue }
+        // Avoid subtracting the crop again when ffprobe already reports display dimensions.
+        if width == visibleW && height == visibleH { return displayAspectRatioValue }
+        return Double(visibleW) * sampleAspectRatioValue / Double(visibleH)
+    }
+
     public var formattedDuration: String {
         let totalSeconds = max(0, Int(exactly: durationSeconds.rounded()) ?? 0)
         let h = totalSeconds / 3600
@@ -235,11 +254,19 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         durationSeconds: Double = 0,
         audioTracks: [AudioTrackInfo] = [],
         subtitleTracks: [SubtitleTrackInfo] = [],
-        chapters: [MediaChapter] = []
+        chapters: [MediaChapter] = [],
+        codedWidth: Int? = nil, codedHeight: Int? = nil,
+        pixelCropLeft: Int = 0, pixelCropRight: Int = 0, pixelCropTop: Int = 0, pixelCropBottom: Int = 0
     ) {
         self.videoCodec = videoCodec
         self.width = width
         self.height = height
+        self.codedWidth = codedWidth ?? width
+        self.codedHeight = codedHeight ?? height
+        self.pixelCropLeft = pixelCropLeft
+        self.pixelCropRight = pixelCropRight
+        self.pixelCropTop = pixelCropTop
+        self.pixelCropBottom = pixelCropBottom
         self.sampleAspectRatio = sampleAspectRatio
         self.displayAspectRatio = displayAspectRatio
         self.frameRate = frameRate
@@ -254,6 +281,12 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         self.videoCodec = try c.decode(String.self, forKey: .videoCodec)
         self.width = try c.decode(Int.self, forKey: .width)
         self.height = try c.decode(Int.self, forKey: .height)
+        self.codedWidth = try c.decodeIfPresent(Int.self, forKey: .codedWidth) ?? width
+        self.codedHeight = try c.decodeIfPresent(Int.self, forKey: .codedHeight) ?? height
+        self.pixelCropLeft = try c.decodeIfPresent(Int.self, forKey: .pixelCropLeft) ?? 0
+        self.pixelCropRight = try c.decodeIfPresent(Int.self, forKey: .pixelCropRight) ?? 0
+        self.pixelCropTop = try c.decodeIfPresent(Int.self, forKey: .pixelCropTop) ?? 0
+        self.pixelCropBottom = try c.decodeIfPresent(Int.self, forKey: .pixelCropBottom) ?? 0
         self.sampleAspectRatio = try c.decode(String.self, forKey: .sampleAspectRatio)
         self.displayAspectRatio = try c.decode(String.self, forKey: .displayAspectRatio)
         self.frameRate = try c.decode(Double.self, forKey: .frameRate)
@@ -355,6 +388,51 @@ public enum FFprobeParser: Sendable {
             struct Format: Decodable {
                 var duration: String?
             }
+            struct StreamRecord: Decodable {
+                let fields: Stream
+                let crop: [String: Int]
+
+                // FFprobe versions expose Matroska PixelCropLeft/Right/Top/Bottom either
+                // as tags or as crop_left/right/top/bottom in stream side data.
+                init(from decoder: Decoder) throws {
+                    var stream = try Stream(from: decoder)
+                    let values = try decoder.container(keyedBy: Key.self)
+                    var result: [String: Int] = [:]
+                    func read(_ container: KeyedDecodingContainer<Key>) {
+                        for key in container.allKeys {
+                            let name = key.stringValue.lowercased().replacingOccurrences(of: "_", with: "")
+                            let field = name.hasPrefix("pixel") ? String(name.dropFirst(5)) : name
+                            guard ["cropleft", "cropright", "croptop", "cropbottom"].contains(field) else { continue }
+                            let number = (try? container.decode(Int.self, forKey: key))
+                                ?? (try? container.decode(String.self, forKey: key)).flatMap { Int($0) }
+                            if let number, number >= 0 { result[field] = number }
+                        }
+                    }
+                    read(values)
+                    for name in ["tags", "side_data", "side_data_list"] {
+                        let key = Key(stringValue: name)
+                        if let object = try? values.nestedContainer(keyedBy: Key.self, forKey: key) { read(object) }
+                        if var list = try? values.nestedUnkeyedContainer(forKey: key) {
+                            while !list.isAtEnd, let item = try? list.nestedContainer(keyedBy: Key.self) { read(item) }
+                        }
+                    }
+                    if let tags = try? values.nestedContainer(keyedBy: Key.self, forKey: Key(stringValue: "tags")) {
+                        stream.tags = Dictionary(uniqueKeysWithValues: tags.allKeys.compactMap { key -> (String, String)? in
+                            guard let value = try? tags.decode(String.self, forKey: key) else { return nil }
+                            return (key.stringValue, value)
+                        })
+                    }
+                    fields = stream
+                    crop = result
+                }
+
+                struct Key: CodingKey {
+                    let stringValue: String
+                    var intValue: Int? { nil }
+                    init(stringValue: String) { self.stringValue = stringValue }
+                    init?(intValue: Int) { return nil }
+                }
+            }
             struct Stream: Decodable {
                 struct Disposition: Decodable {
                     var `default`: Int?
@@ -367,6 +445,8 @@ public enum FFprobeParser: Sendable {
                 var codecName: String?
                 var width: Int?
                 var height: Int?
+                var codedWidth: Int?
+                var codedHeight: Int?
                 var sampleAspectRatio: String?
                 var displayAspectRatio: String?
                 var avgFrameRate: String?
@@ -383,6 +463,8 @@ public enum FFprobeParser: Sendable {
                     case codecName = "codec_name"
                     case width
                     case height
+                    case codedWidth = "coded_width"
+                    case codedHeight = "coded_height"
                     case sampleAspectRatio = "sample_aspect_ratio"
                     case displayAspectRatio = "display_aspect_ratio"
                     case avgFrameRate = "avg_frame_rate"
@@ -391,7 +473,6 @@ public enum FFprobeParser: Sendable {
                     case channels
                     case channelLayout = "channel_layout"
                     case disposition
-                    case tags
                 }
             }
             struct Chapter: Decodable {
@@ -408,7 +489,7 @@ public enum FFprobeParser: Sendable {
                 }
             }
             var format: Format?
-            var streams: [Stream]?
+            var streams: [StreamRecord]?
             var chapters: [Chapter]?
         }
 
@@ -419,13 +500,16 @@ public enum FFprobeParser: Sendable {
             throw FFprobeError.invalidJSON
         }
 
-        let streams = root.streams ?? []
-        guard let video = streams.first(where: { $0.codecType == "video" }) else {
+        let streams = (root.streams ?? []).map(\.fields)
+        guard let record = root.streams?.first(where: { $0.fields.codecType == "video" }) else {
             throw FFprobeError.noVideoStream
         }
 
-        let width = video.width ?? 1920
-        let height = video.height ?? 1080
+        let video = record.fields
+        let width = video.width ?? video.codedWidth ?? 1920
+        let height = video.height ?? video.codedHeight ?? 1080
+        let codedWidth = video.codedWidth.flatMap { $0 > 0 ? $0 : nil } ?? width
+        let codedHeight = video.codedHeight.flatMap { $0 > 0 ? $0 : nil } ?? height
         let sar = sanitizedAspectRatio(video.sampleAspectRatio) ?? "1:1"
         let dar = sanitizedAspectRatio(video.displayAspectRatio) ?? "\(width):\(height)"
         let fps = parseFrameRate(video.avgFrameRate)
@@ -520,7 +604,9 @@ public enum FFprobeParser: Sendable {
             durationSeconds: duration,
             audioTracks: audioTracks,
             subtitleTracks: subtitleTracks,
-            chapters: parsedChapters
+            chapters: parsedChapters, codedWidth: codedWidth, codedHeight: codedHeight,
+            pixelCropLeft: record.crop["cropleft"] ?? 0, pixelCropRight: record.crop["cropright"] ?? 0,
+            pixelCropTop: record.crop["croptop"] ?? 0, pixelCropBottom: record.crop["cropbottom"] ?? 0
         )
     }
 

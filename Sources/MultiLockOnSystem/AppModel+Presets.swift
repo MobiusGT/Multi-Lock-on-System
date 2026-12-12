@@ -53,6 +53,8 @@ extension AppModel {
 
     func deletePreset(uid: UUID, undoManager: UndoManager? = nil) {
         guard let preset = fetchPresets().first(where: { $0.uid == uid }) else { return }
+        let portableStyles = preset.portableStyles
+        preset.portableStyles = [:]
         let snapshotName = preset.name
         let snapshotLang = preset.sourceLanguage
         let snapshotTop = preset.hasTopZone
@@ -87,6 +89,7 @@ extension AppModel {
                 assStyleOptions: snapshotASSStyle,
                 glossaryEntries: snapshotGlossaryEntries
             )
+            restored.portableStyles = portableStyles
             restored.honorificsPolicy = honorificsPolicy
             restored.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
             restored.openingTemplateASSPath = openingTemplateASSPath
@@ -142,6 +145,7 @@ extension AppModel {
                 ShowGlossaryEntry(id: UUID(), term: $0.term, readingOrAlias: $0.readingOrAlias, category: $0.category)
             }
         )
+        duplicate.portableStyles = source.portableStyles
         duplicate.honorificsPolicy = source.honorificsPolicy
         duplicate.skipOPEDChaptersInOCR = source.skipOPEDChaptersInOCR
         duplicate.openingTemplateASSPath = source.openingTemplateASSPath
@@ -683,5 +687,154 @@ extension AppModel {
             model.removeStyleSample(id: reference.id, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Restore Style Sample")
+    }
+}
+
+/// Portable allowlist. No model references, engine settings, asset filenames or template paths.
+nonisolated struct ShowPresetBundle: Codable, Sendable {
+    static let byteLimit = 2 * 1024 * 1024
+    var version = 1
+    var name: String
+    var sourceLanguage: String
+    var hasTopZone: Bool
+    var bottomZone: NormalizedRect
+    var topZone: NormalizedRect
+    var exclusionMasks: [ExclusionMask]
+    var timingRules: TimingCleanupRules
+    var assStyle: ASSStyleOptions
+    var glossaryEntries: [ShowGlossaryEntry]
+    var honorificsPolicy: HonorificsPolicy
+    var skipOPEDChaptersInOCR: Bool
+    var ignoredSignStyles: [String]
+    var openingStyles: [String]
+    var endingStyles: [String]
+
+    nonisolated enum BundleError: LocalizedError {
+        case invalid, oversized, privateData
+
+        var errorDescription: String? {
+            switch self {
+            case .invalid: "Choose a valid version 1 Show Preset JSON file."
+            case .oversized: "Show Preset bundles must be 2 MB or smaller."
+            case .privateData: "Remove local paths and credentials from the Show Preset before sharing."
+            }
+        }
+    }
+
+    private func validate() throws {
+        guard version == 1, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !sourceLanguage.isEmpty, !assStyle.assFontName.isEmpty,
+              (12...144).contains(assStyle.assFontSize), (0...300).contains(assStyle.assMarginV),
+              (0...12).contains(assStyle.assOutlineWidth), (0...12).contains(assStyle.assShadowDepth),
+              (-10_000...10_000).contains(assStyle.globalTimingOffsetMs),
+              (200...5000).contains(timingRules.minDisplayDurationMs),
+              (0...1000).contains(timingRules.mergeGapThresholdMs),
+              Set(exclusionMasks.map(\.id)).count == exclusionMasks.count,
+              Set(glossaryEntries.map(\.id)).count == glossaryEntries.count,
+              glossaryEntries.allSatisfy({ !$0.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+              ([bottomZone, topZone] + exclusionMasks.map(\.rect)).allSatisfy({ $0 == $0.clamped() })
+        else { throw BundleError.invalid }
+
+        var strings = [name, sourceLanguage, assStyle.assFontName] + exclusionMasks.map(\.label)
+        strings += ignoredSignStyles + openingStyles + endingStyles
+        for entry in glossaryEntries { strings += [entry.term, entry.readingOrAlias, entry.category] }
+        for value in strings {
+            try Task.checkCancellation()
+            guard !value.contains("\0"), !value.contains("\n"), !value.contains("\r") else { throw BundleError.invalid }
+            if value.contains(#/(?i)(?:^|\s)(?:/[^/\s]|~/|[a-z]:[\\/]|\\\\)|file://|(?:api[_ -]?key|token|password)\s*[:=]|bearer\s+\S+|sk-[\w-]{12,}|AIza[\w-]{25,}/#) {
+                throw BundleError.privateData
+            }
+        }
+    }
+
+    @concurrent
+    static func read(from url: URL) async throws -> Self {
+        try Task.checkCancellation()
+        guard url.isFileURL else { throw BundleError.invalid }
+        let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard info.isRegularFile == true else { throw BundleError.invalid }
+        guard let size = info.fileSize, size <= byteLimit else { throw BundleError.oversized }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let data = try file.read(upToCount: byteLimit + 1) ?? Data()
+        guard data.count <= byteLimit else { throw BundleError.oversized }
+        try Task.checkCancellation()
+        guard let bundle = try? JSONDecoder().decode(Self.self, from: data) else { throw BundleError.invalid }
+        try bundle.validate()
+        return bundle
+    }
+
+    @concurrent
+    func write(to url: URL, openingPath: String?, endingPath: String?) async throws {
+        guard url.isFileURL, url.pathExtension.lowercased() == "json" else { throw BundleError.invalid }
+        func styles(_ path: String?, fallback: [String]) -> [String] {
+            guard let path, let template = ChapterHelper.loadTemplateBundle(fromPath: path, offsetMs: 0)
+            else { return fallback }
+            return Set(template.events.map(\.style)).sorted()
+        }
+        var bundle = self
+        bundle.openingStyles = styles(openingPath, fallback: openingStyles)
+        bundle.endingStyles = styles(endingPath, fallback: endingStyles)
+        try bundle.validate()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(bundle)
+        guard data.count <= Self.byteLimit else { throw BundleError.oversized }
+        try Task.checkCancellation()
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+extension ShowPreset {
+    // These portable style names have no local file association. Keep them separate
+    // from the two SwiftData fields that authorize reading local template files.
+    var portableStyles: [String: [String]] {
+        get { UserDefaults.standard.dictionary(forKey: "preset.styles.\(uid)") as? [String: [String]] ?? [:] }
+        set { UserDefaults.standard.set(newValue.isEmpty ? nil : newValue, forKey: "preset.styles.\(uid)") }
+    }
+
+    var shareableBundle: ShowPresetBundle {
+        let styles = portableStyles
+        return ShowPresetBundle(
+            name: name, sourceLanguage: sourceLanguage, hasTopZone: hasTopZone, bottomZone: bottomZone,
+            topZone: topZone, exclusionMasks: exclusionMasks, timingRules: timingRules, assStyle: assStyleOptions,
+            glossaryEntries: glossaryEntries, honorificsPolicy: honorificsPolicy, skipOPEDChaptersInOCR: skipOPEDChaptersInOCR,
+            ignoredSignStyles: styles["ignored"] ?? [], openingStyles: styles["opening"] ?? [], endingStyles: styles["ending"] ?? []
+        )
+    }
+}
+
+extension AppModel {
+    func importPresetBundle(from url: URL, undoManager: UndoManager?) async throws {
+        let bundle = try await ShowPresetBundle.read(from: url)
+        try Task.checkCancellation()
+        let existing = Set(fetchPresets().map { $0.name.lowercased() })
+        let base = bundle.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var name = base
+        var suffix = 2
+        while existing.contains(name.lowercased()) {
+            name = "\(base) (\(suffix))"
+            suffix += 1
+        }
+        let preset = ShowPreset(
+            name: name, sourceLanguage: bundle.sourceLanguage, hasTopZone: bundle.hasTopZone,
+            bottomZone: bundle.bottomZone, topZone: bundle.topZone, exclusionMasks: bundle.exclusionMasks,
+            timingRules: bundle.timingRules, assStyleOptions: bundle.assStyle, glossaryEntries: bundle.glossaryEntries
+        )
+        preset.honorificsPolicy = bundle.honorificsPolicy
+        preset.skipOPEDChaptersInOCR = bundle.skipOPEDChaptersInOCR
+        let context = container.mainContext
+        context.insert(preset)
+        do { try context.save() } catch {
+            context.delete(preset)
+            throw error
+        }
+        preset.portableStyles = ["ignored": bundle.ignoredSignStyles, "opening": bundle.openingStyles, "ending": bundle.endingStyles]
+        let uid = preset.uid
+        selectedPresetUID = uid
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.deletePreset(uid: uid, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Import Show Preset")
     }
 }

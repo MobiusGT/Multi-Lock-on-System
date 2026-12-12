@@ -10,6 +10,9 @@ import SwiftUI
 /// Displays a friendly inline setup card when neither IINA nor Homebrew `mpv` is installed.
 struct MPVPlayerView: View {
     let controller: MPVPlayerController
+    var ffprobePath: String? = nil
+    var fallbackAspect: Double = 16.0 / 9.0
+    @State private var showSafeAreaOverlay: Bool = false
     var activeCueStartMs: Int? = nil
     var activeCueEndMs: Int? = nil
     var canInstallHomebrewMPV: Bool = true
@@ -31,6 +34,19 @@ struct MPVPlayerView: View {
                     if controller.loadedVideoURL != nil {
                         MPVOpenGLCanvasRepresentable(controller: controller, generation: controller.renderGeneration)
                             .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                            .overlay {
+                                if showSafeAreaOverlay {
+                                    SafeAreaGuides(aspect: controller.videoInfo?.visibleAspectRatio ?? fallbackAspect)
+                                }
+                            }
+                            .task(id: showSafeAreaOverlay ? controller.loadedVideoURL : nil) {
+                                // Restored sessions have no persisted crop metadata.
+                                guard showSafeAreaOverlay, controller.videoInfo == nil,
+                                      let url = controller.loadedVideoURL, let ffprobePath, !ffprobePath.isEmpty,
+                                      let info = try? await MediaProbeService.probe(videoURL: url, ffprobePath: ffprobePath),
+                                      !Task.isCancelled, controller.loadedVideoURL == url else { return }
+                                controller.videoInfo = info
+                            }
                     } else {
                         noVideoOverlay
                     }
@@ -207,6 +223,15 @@ struct MPVPlayerView: View {
                 .frame(maxWidth: 184)
             }
 
+            Toggle(isOn: $showSafeAreaOverlay) {
+                Label("Safe-Area & Collision Overlay", systemImage: "rectangle.inset.filled")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .disabled(!controller.probe.isAvailable || controller.loadedVideoURL == nil)
+            .help("Check subtitle placement against action-safe (solid, 93%) and title-safe (dashed, 90%) guides")
+
             PlaybackClock(controller: controller)
 
             if let onSetStartFromPlayhead {
@@ -242,6 +267,32 @@ struct MPVPlayerView: View {
                     : "Install Homebrew mpv or IINA in Settings > Dependencies"
             )
         }
+    }
+}
+
+private struct SafeAreaGuides: View {
+    let aspect: Double
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Canvas { context, size in
+            guard aspect.isFinite, aspect > 0, size.width > 0, size.height > 0 else { return }
+            let width = min(size.width, size.height * aspect)
+            let height = width / aspect
+            let rect = CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2,
+                              width: width, height: height)
+            func aligned(_ edge: CGFloat) -> CGFloat { (edge * scale).rounded() / scale }
+            func guide(_ margin: CGFloat) -> Path {
+                let r = rect.insetBy(dx: width * margin, dy: height * margin)
+                let x = aligned(r.minX), y = aligned(r.minY)
+                return Path(CGRect(x: x, y: y, width: aligned(r.maxX) - x, height: aligned(r.maxY) - y))
+            }
+            context.stroke(guide(0.035), with: .color(KitInk.bottomZone), lineWidth: 2 / scale)
+            context.stroke(guide(0.05), with: .color(KitInk.topZone),
+                           style: StrokeStyle(lineWidth: 2 / scale, dash: [Space.sm, Space.xs]))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

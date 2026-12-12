@@ -162,6 +162,64 @@ nonisolated struct ExportContext: Sendable {
     }
 }
 
+nonisolated struct ExportPreflight: Sendable {
+    var check = 0
+    var timing = 0
+    var cueCount = 0
+    var templateStatus = ""
+    var fonts: [ASSFontInspector.Result] = []
+    var summary = ""
+}
+
+extension ExportContext {
+    @concurrent
+    func preflight(style: ASSStyleOptions, cleanup: SubtitleCleanupOptions, includeASS: Bool,
+                   injectTemplates: Bool) async throws -> ExportPreflight {
+        var report = ExportPreflight()
+        try Task.checkCancellation()
+        let prepared = SubtitleExporter.preparedCues(table.cues, cleanup: cleanup)
+        report.cueCount = prepared.count
+        var edits: [String] = []
+        for cue in prepared {
+            try Task.checkCancellation()
+            if cue.hasLowTextConfidence && !(cue.userModifiedText || cue.userApprovedText) { report.check += 1 }
+            if cue.hasLowTimingConfidence && !(cue.userModifiedTiming || cue.userApprovedTiming) { report.timing += 1 }
+            guard cue.userModifiedText || cue.userModifiedTiming else { continue }
+            var parts: [String] = []
+            if cue.userModifiedTiming {
+                parts.append("\(SRTExporter.formatTimestamp(cue.startMs)) → \(SRTExporter.formatTimestamp(cue.endMs))")
+            }
+            if cue.userModifiedText {
+                let text = [cue.text, cue.isDualSpeaker ? cue.secondaryText : ""].filter { !$0.isEmpty }.joined(separator: " / ")
+                parts.append(text.split(whereSeparator: \.isNewline).joined(separator: " "))
+            }
+            edits.append("- #\(cue.index)  \(parts.joined(separator: " · "))")
+        }
+        report.summary = edits.joined(separator: "\n")
+        guard includeASS else {
+            report.templateStatus = "OP/ED requires ASS"
+            return report
+        }
+        var draft = options
+        draft.assStyle = style
+        func load(_ kind: MediaChapterKind, configured: Bool) -> String {
+            guard configured else { return "unset" }
+            guard injectTemplates else { return "off" }
+            guard let match = templates.first(where: { $0.chapter.kind == kind }),
+                  let bundle = ChapterHelper.loadTemplateBundle(fromPath: match.templatePath, offsetMs: match.chapter.startMs)
+            else { return "unmatched or unreadable" }
+            draft.extraASSBundles.append(bundle)
+            return "ready"
+        }
+        let op = load(.opening, configured: opening != nil)
+        let ed = load(.ending, configured: ending != nil)
+        report.templateStatus = "OP \(op) · ED \(ed)"
+        try Task.checkCancellation()
+        report.fonts = try await ASSFontInspector.inspect(ass: ASSExporter.render(prepared, options: draft))
+        return report
+    }
+}
+
 extension AppModel {
     func makeExportContext(jobUID: UUID? = nil, comparison: Bool = false) throws -> ExportContext {
         guard flushPendingCueEdits() else {

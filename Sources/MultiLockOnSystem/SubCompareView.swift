@@ -27,6 +27,13 @@ struct SubComparePage: View {
     @State private var editingTrackSlot: Int? = nil
     @State private var showConsistencyPopover: Bool = false
     @State private var showAIAssist = false
+    @State private var ignorePunctuationAndCasingNoise = false
+    @State private var showPDFExport = false
+
+    private struct DiffRequest: Equatable {
+        let revision: UInt64
+        let ignoreNoise: Bool
+    }
 
     private func refreshRows() {
         var totals: [ReviewChip: Int] = [:]
@@ -156,12 +163,24 @@ struct SubComparePage: View {
                 }
                 .help("Attach an MKV, MP4, M2TS, or VOB video to the embedded libmpv player")
 
+                Button("Export Diff PDF…", systemImage: "doc.richtext") {
+                    showPDFExport = true
+                }
+                .disabled(model.subCompareRows.isEmpty)
+                .help("Save a searchable PDF of aligned tracks, word differences, and optional reference columns")
+
                 Button("Export Master…", systemImage: "square.and.arrow.up") {
                     model.exportTriggerCount += 1
                 }
                 .disabled(model.subCompareRows.isEmpty)
                 .help("Export Master Track to .srt, styled .ass, and optional release notes (⌘E)")
             }
+        }
+        .sheet(isPresented: $showPDFExport) {
+            DiffPDFSheet(visibleIDs: Set(visibleRows.map(\.id)), ignoreNoise: ignorePunctuationAndCasingNoise)
+        }
+        .task(id: DiffRequest(revision: model.exportRevision, ignoreNoise: ignorePunctuationAndCasingNoise)) {
+            await model.refreshComparisonDiff(ignoreNoise: ignorePunctuationAndCasingNoise)
         }
         .onAppear {
             if !Store.isOverridden, model.subCompareVideoURL != nil {
@@ -449,6 +468,13 @@ struct SubComparePage: View {
                     .help("Jump to the next disagreeing or missing line and seek embedded video (⌥⌘↓)")
                 }
                 HStack(spacing: Space.sm) {
+                    Toggle(isOn: $ignorePunctuationAndCasingNoise) {
+                        Label("Ignore Punctuation and Casing", systemImage: "textformat.abc")
+                            .labelStyle(.iconOnly)
+                    }
+                    .toggleStyle(.button)
+                    .controlSize(.small)
+                    .help("Ignore punctuation, quotation marks, ellipses, and casing when comparing words and filtering differences")
                     QuickFilterChips(counts: counts, selection: $chip, includeEffects: true)
                     InfoPopoverButton(title: "Review Shortcuts", message: ReviewKey.legend + " Use 1–4 to pick a track.")
                         .padding(Space.xs)
@@ -836,6 +862,8 @@ struct SubComparePage: View {
 
             MPVPlayerView(
                 controller: model.subComparePlayer,
+                ffprobePath: model.dependencies.probes[.ffprobe]?.executablePath,
+                fallbackAspect: Double(model.subCompareVideoWidth) / Double(max(1, model.subCompareVideoHeight)),
                 activeCueStartMs: selectedRow?.masterStartMs,
                 activeCueEndMs: selectedRow?.masterEndMs,
                 canInstallHomebrewMPV: model.dependencies.homebrewPath != nil,
@@ -2064,5 +2092,86 @@ private struct SubCompareTimingOverridePopover: View {
         }
         .padding(Space.lg)
         .frame(width: 320)
+    }
+}
+
+private struct DiffPDFSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let visibleIDs: Set<UUID>
+    @State private var options: SubComparePDFExportOptions
+    @State private var saveTask: Task<Void, Never>?
+    @State private var errorMessage: String?
+
+    init(visibleIDs: Set<UUID>, ignoreNoise: Bool) {
+        self.visibleIDs = visibleIDs
+        // Seed the export from the current filter. Changes here are export-only.
+        _options = State(initialValue: SubComparePDFExportOptions(ignorePunctuationAndCasingNoise: ignoreNoise))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            HStack(spacing: Space.sm) {
+                Text("Export Diff PDF").font(.headline)
+                InfoPopoverButton(title: "Searchable PDF", message: "Full includes ASS details, confidence and timing. Condensed marks significant timing differences with an asterisk. Reference columns use only data already in this session.")
+            }
+            Form {
+                AdaptiveOptionPicker("Layout", options: SubComparePDFExportOptions.Mode.allCases, selection: $options.mode,
+                                     help: "Choose detailed cards or compact dialogue columns") { $0.rawValue }
+                AdaptiveOptionPicker("Palette", options: SubComparePDFExportOptions.Palette.allCases, selection: $options.palette,
+                                     help: "Choose Light for printing or Dark for screen reading") { $0.rawValue }
+                AdaptiveOptionPicker("Rows", options: SubComparePDFExportOptions.RowScope.allCases, selection: $options.rowScope,
+                                     help: "Current Filtered View keeps exactly the rows in the list, including searches and quick filters") { $0.rawValue }
+                Toggle("Ignore Punctuation and Casing", isOn: $options.ignorePunctuationAndCasingNoise)
+                    .help("Compare words without punctuation or case changes in this PDF")
+                Toggle("AI Translation", isOn: $options.includeAITranslation)
+                    .disabled(!model.subCompareRows.contains { !$0.aiTranslation.isEmpty })
+                    .help("Include the existing AI Translation beside each matching cue")
+                Toggle("Romaji", isOn: $options.includeRomaji)
+                    .disabled(!model.subCompareRows.contains { !$0.romaji.isEmpty })
+                    .help("Include existing Romaji beside each matching cue")
+                Toggle("AI Judge picks and reasons", isOn: $options.includeAIJudge)
+                    .disabled(options.mode == .condensed || model.subCompareVerdicts.isEmpty)
+                    .help("Include existing AI Conflict Judge recommendations in Full mode")
+            }
+            .formStyle(.grouped)
+            .fitsContent()
+            .disabled(saveTask != nil)
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle").foregroundStyle(Surface.danger)
+            }
+            HStack {
+                if saveTask != nil { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") {
+                    saveTask?.cancel()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                .help("Cancel PDF export")
+                Button("Save…") {
+                    errorMessage = nil
+                    saveTask = Task {
+                        defer { saveTask = nil }
+                        do {
+                            if try await model.saveComparisonPDF(options: options, visibleIDs: visibleIDs) {
+                                dismiss()
+                            }
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
+                    }
+                }
+                .disabled(saveTask != nil || (options.rowScope == .currentFilteredView && visibleIDs.isEmpty))
+                .keyboardShortcut(.defaultAction)
+                .help("Choose where to save the searchable PDF")
+            }
+        }
+        .padding(Space.margin)
+        .frame(width: LayoutMetric.sheetRegular)
+        .noInitialFocus()
+        .onDisappear { saveTask?.cancel() }
     }
 }

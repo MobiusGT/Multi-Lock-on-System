@@ -13,6 +13,39 @@ struct PresetsGlossaryPage: View {
     @Query(sort: \ShowPreset.createdAt, order: .reverse) private var presets: [ShowPreset]
     @Query(sort: \ExtractionJob.createdAt, order: .reverse) private var jobs: [ExtractionJob]
 
+    @State private var bundleError: String?
+    @State private var bundleTask: Task<Void, Never>?
+
+    private func transferBundle(_ preset: ShowPreset? = nil) {
+        guard bundleTask == nil else { return }
+        bundleTask = Task {
+            defer { bundleTask = nil }
+            do {
+                if let preset {
+                    let bundle = preset.shareableBundle
+                    let opening = preset.openingTemplateASSPath
+                    let ending = preset.endingTemplateASSPath
+                    let panel = NSSavePanel()
+                    panel.allowedContentTypes = [.json]
+                    panel.nameFieldStringValue = "Show Preset.json"
+                    guard await panel.begin() == .OK, let url = panel.url else { return }
+                    try Task.checkCancellation()
+                    try await bundle.write(to: url, openingPath: opening, endingPath: ending)
+                } else {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.json]
+                    panel.allowsMultipleSelection = false
+                    guard await panel.begin() == .OK, let url = panel.url else { return }
+                    try await model.importPresetBundle(from: url, undoManager: undoManager)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                bundleError = error.localizedDescription
+            }
+        }
+    }
+
     private var filteredPresets: [ShowPreset] {
         guard !model.searchText.isEmpty else { return presets }
         return presets.filter { preset in
@@ -138,6 +171,14 @@ struct PresetsGlossaryPage: View {
                 .gridArea("page")
             }
         }
+        .onDisappear { bundleTask?.cancel() }
+        .alert("Show Preset Transfer Failed", isPresented: Binding(
+            get: { bundleError != nil }, set: { if !$0 { bundleError = nil } }
+        )) {
+            Button("OK") { bundleError = nil }
+        } message: {
+            Text(bundleError ?? "")
+        }
         .kitMotion(.smooth, value: activeID)
         .navigationTitle(SidebarItem.presetsGlossary.title)
         .navigationSubtitle(subtitleText)
@@ -147,7 +188,13 @@ struct PresetsGlossaryPage: View {
             }
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
+                Button("Import JSON…", systemImage: "square.and.arrow.down") { transferBundle() }
+                    .disabled(bundleTask != nil)
+                    .help("Import a Show Preset and Show Glossary as a new preset. Reconnect local templates after import.")
                 if let preset = selectedPreset {
+                    Button("Export JSON…", systemImage: "square.and.arrow.up") { transferBundle(preset) }
+                        .disabled(bundleTask != nil)
+                        .help("Share settings, styles, and Show Glossary without credentials, local files, or media paths")
                     Button("Duplicate", systemImage: "plus.square.on.square") {
                         model.duplicatePreset(uid: preset.uid, undoManager: undoManager)
                     }

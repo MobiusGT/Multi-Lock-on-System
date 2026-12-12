@@ -7,6 +7,10 @@ The local uv-managed Python package `multi_lock_on_system_worker` lives under `w
 ## App and design
 
 - Sub Compare defaults to a zero-AI, Diffchecker-style word diff across loaded subtitle tracks. AI STT transcription, translation, romanization and AI Conflict Judge are strictly opt-in.
+- All Japanese romanization (S-045, S-051, S-053, S-057 and Sub Compare) uses ASCII Modified Hepburn without macrons. Use shi, chi, tsu, fu, j, particles wa/e/o, long vowels ou/uu/ei, n' before vowels or y, and tch. Set cutlet use_foreign_spelling=False.
+- S-055 exports searchable vector diffs with CoreGraphics and CoreText, never ImageRenderer. Support Full and Condensed, Dark and Light, [Sign] tags with collapsed motion-tracked runs, optional existing AI Translation and Romaji, a timing-divergence footnote and clickable PDF outlines.
+- S-056 Hybrid Spoiler-Free Chapters uses zero-AI structural detection and renaming. Any video can opt into single-shot AI scene chapters with spoiler-free dynamic multi-part names and Unsure flags with a best guess. Preview the first and last 30 seconds or one clip under 30 seconds. Offer Confirm, Edit and Delete before FFMETADATA1 muxing.
+- S-057 Bilingual Karaoke detects TV vs. Full lyrics and uses ASR anchors to extract the TV cut from Full lyrics. Sync optional Japanese and Romaji with \k or \kf. Default to Classic Fansub (Romaji Top / Japanese Bottom). Vertical Left or Right Japanese uses an @ vertical font, \frz-90 and safe \pos.
 - Keep dialogue word diffs, ASS metadata and timestamps separate on Sub Compare cards. Show Style for ASS, Actor only when populated and `Effects: Yes` only when effects exist. Omit Layer and all margins. Describe effects in plain English on hover, falling back to raw tags when too verbose.
 - Compare Start and End independently against the baseline or peer cue with a 50 ms match tolerance.
 - The Timing Fixer tab (S-054) audits `.ass` and `.srt` against scene cuts and local waveform RMS speech envelopes without Cloud AI. Detect global offset and FPS drift (23.976, 24.000, 25.000) and offer a one-click shift or rescale.

@@ -327,7 +327,7 @@ public enum MKVMuxer: Sendable {
         return true
     }
 
-    private static func validatedFont(_ path: String) -> String? {
+    static func validatedFont(_ path: String) -> String? {
         guard path.hasPrefix("/"), !path.utf8.contains(0) else { return nil }
         let url = URL(fileURLWithPath: path)
         guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == false else { return nil }

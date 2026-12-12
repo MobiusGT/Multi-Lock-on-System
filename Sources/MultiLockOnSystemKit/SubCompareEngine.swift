@@ -249,7 +249,45 @@ public enum SubCompareWordDiff {
         return result
     }
 
-    public static func compare(_ texts: [Int: String], anchorSlot: Int) -> [Int: [SubCompareDiffSegment]] {
+    static func noiseKey(_ text: String) -> String {
+        text.lowercased().filter { !$0.isPunctuation }
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Compare normalized words but retain the exact source spelling, punctuation and spacing.
+    private static func ignoringNoise(_ texts: [Int: String], anchor: Int) -> [Int: [SubCompareDiffSegment]] {
+        let keys = texts.mapValues(noiseKey)
+        let normalized = compare(keys, anchorSlot: anchor)
+        var result: [Int: [SubCompareDiffSegment]] = [:]
+        for (slot, text) in texts {
+            let marks = (normalized[slot] ?? []).flatMap { span in
+                Array(repeating: span.kind, count: span.text.count)
+            }
+            var kinds: [SubCompareDiffSegment.Kind] = []
+            var position = 0
+            var pendingSpace = false
+            let words = tokens(text)
+            for word in words {
+                if word.first?.isWhitespace == true {
+                    pendingSpace = position > 0
+                    kinds.append(.unchanged)
+                } else if word.first?.isPunctuation == true {
+                    kinds.append(.unchanged)
+                } else {
+                    if pendingSpace { position += 1; pendingSpace = false }
+                    kinds.append(position < marks.count ? marks[position] : .unchanged)
+                    position += word.lowercased().count
+                }
+            }
+            result[slot] = segments(words, kinds)
+        }
+        return result
+    }
+
+    public static func compare(
+        _ texts: [Int: String], anchorSlot: Int, ignorePunctuationAndCasingNoise: Bool = false
+    ) -> [Int: [SubCompareDiffSegment]] {
+        if ignorePunctuationAndCasingNoise { return ignoringNoise(texts, anchor: anchorSlot) }
         guard let first = texts.keys.min() else { return [:] }
         let anchor = texts[anchorSlot] == nil ? first : anchorSlot
         guard let text = texts[anchor] else { return [:] }
@@ -257,7 +295,7 @@ public enum SubCompareWordDiff {
         var marks = Array(repeating: SubCompareDiffSegment.Kind.unchanged, count: base.count)
         var result: [Int: [SubCompareDiffSegment]] = [:]
         for (slot, candidate) in texts where slot != anchor {
-            if candidate == text {
+            if candidate == text || candidate.split(whereSeparator: \.isWhitespace) == text.split(whereSeparator: \.isWhitespace) {
                 result[slot] = [.init(kind: .unchanged, text: candidate)]
                 continue
             }
@@ -388,6 +426,8 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
     public var rowIndex: Int
     public var cells: [Int: SubCompareTrackCell]
     public var status: SubCompareRowStatus
+    /// nil identifies sessions saved before the noise option existed.
+    public internal(set) var ignorePunctuationAndCasingNoise: Bool?
     public var selectedTrackSlot: Int?
     public var masterText: String
     public var masterStartMs: Int
@@ -501,6 +541,7 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         rowIndex = try c.decode(Int.self, forKey: .rowIndex)
         cells = try c.decodeIfPresent([Int: SubCompareTrackCell].self, forKey: .cells) ?? [:]
         status = try c.decode(SubCompareRowStatus.self, forKey: .status)
+        ignorePunctuationAndCasingNoise = try c.decodeIfPresent(Bool.self, forKey: .ignorePunctuationAndCasingNoise)
         selectedTrackSlot = try c.decodeIfPresent(Int.self, forKey: .selectedTrackSlot)
         masterText = try c.decodeIfPresent(String.self, forKey: .masterText) ?? ""
         masterStartMs = max(0, try c.decodeIfPresent(Int.self, forKey: .masterStartMs) ?? 0)
@@ -1090,7 +1131,8 @@ public enum SubCompareAligner: Sendable {
         tracks: [SubCompareTrack],
         anchorSlotIndex: Int? = nil,
         mode: SubCompareAlignmentMode = .autoHybrid,
-        autoEstimateOffsets: Bool = true
+        autoEstimateOffsets: Bool = true,
+        ignorePunctuationAndCasingNoise: Bool = false
     ) -> (normalizedTracks: [SubCompareTrack], rows: [SubCompareRow]) {
         var slots = Set<Int>()
         let sortedTracks = tracks.filter { (0...3).contains($0.slotIndex) && slots.insert($0.slotIndex).inserted }
@@ -1138,7 +1180,7 @@ public enum SubCompareAligner: Sendable {
                     diffSpans: [OCRDiffSpan(id: 0, kind: .equal, text: cue.text)]
                 )
                 cell.confidence = cue.confidence
-                return SubCompareRow(
+                var row = SubCompareRow(
                     rowIndex: idx + 1,
                     cells: [updatedAnchor.slotIndex: cell],
                     status: .identical,
@@ -1150,6 +1192,8 @@ public enum SubCompareAligner: Sendable {
                     masterIsTopZone: cue.isTopZone,
                     timingSource: .track(updatedAnchor.slotIndex)
                 )
+                row.ignorePunctuationAndCasingNoise = ignorePunctuationAndCasingNoise
+                return row
             }
             return (normalizedTracks, rows)
         }
@@ -1277,10 +1321,7 @@ public enum SubCompareAligner: Sendable {
                 guard let track = tracksBySlot[slot], let indices = raw.cellsBySlot[slot], !indices.isEmpty else { continue }
                 builtCells[slot] = makeCell(track: track, cueArrayIndices: indices)
             }
-            let diffs = SubCompareWordDiff.compare(builtCells.mapValues(\.text), anchorSlot: resolvedAnchorSlot)
-            for (slot, segments) in diffs { builtCells[slot]?.wordDiff = segments }
 
-            let status = classifyRowStatus(cells: builtCells, loadedTrackCount: loadedSlots.count)
             let defaultSlot = builtCells[resolvedAnchorSlot] != nil
                 ? resolvedAnchorSlot
                 : loadedSlots.first(where: { builtCells[$0] != nil })
@@ -1290,7 +1331,7 @@ public enum SubCompareAligner: Sendable {
                 SubCompareRow(
                     rowIndex: rowOffset + 1,
                     cells: builtCells,
-                    status: status,
+                    status: .identical,
                     selectedTrackSlot: defaultSlot,
                     masterText: defaultCell?.text ?? "",
                     masterStartMs: defaultCell?.startMs ?? raw.sortStartMs,
@@ -1301,6 +1342,8 @@ public enum SubCompareAligner: Sendable {
                     isReviewed: false
                 )
             )
+            updateDiff(&finalRows[rowOffset], anchorSlot: resolvedAnchorSlot, trackCount: loadedSlots.count,
+                       ignorePunctuationAndCasingNoise: ignorePunctuationAndCasingNoise)
         }
 
         return (normalizedTracks, finalRows)
@@ -1691,9 +1734,20 @@ public enum SubCompareAligner: Sendable {
         return cell
     }
 
+    public static func updateDiff(
+        _ row: inout SubCompareRow, anchorSlot: Int, trackCount: Int, ignorePunctuationAndCasingNoise: Bool
+    ) {
+        let diffs = SubCompareWordDiff.compare(row.cells.mapValues(\.text), anchorSlot: anchorSlot,
+                                              ignorePunctuationAndCasingNoise: ignorePunctuationAndCasingNoise)
+        for (slot, segments) in diffs { row.cells[slot]?.wordDiff = segments }
+        row.status = classifyRowStatus(cells: row.cells, loadedTrackCount: trackCount,
+                                       ignorePunctuationAndCasingNoise: ignorePunctuationAndCasingNoise)
+        row.ignorePunctuationAndCasingNoise = ignorePunctuationAndCasingNoise
+    }
+
     private static func classifyRowStatus(
         cells: [Int: SubCompareTrackCell],
-        loadedTrackCount: Int
+        loadedTrackCount: Int, ignorePunctuationAndCasingNoise: Bool
     ) -> SubCompareRowStatus {
         if cells.count < loadedTrackCount {
             return .missingInTrack
@@ -1701,10 +1755,14 @@ public enum SubCompareAligner: Sendable {
         let ordered = cells.values.sorted { $0.slotIndex < $1.slotIndex }
         guard ordered.count >= 2 else { return .identical }
 
-        let norms = ordered.map { normalizeDialogue($0.text) }
-        if Set(norms).count == 1 {
-            return .identical
+        // A 1:2 alignment joins split cues with a newline. Wrapping is not a wording change.
+        let keys = ordered.map { cell in
+            ignorePunctuationAndCasingNoise ? SubCompareWordDiff.noiseKey(cell.text)
+                : cell.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         }
+        if Set(keys).count == 1 { return .identical }
+        let norms = ignorePunctuationAndCasingNoise ? keys : ordered.map { normalizeDialogue($0.text) }
+        if Set(norms).count == 1 { return .minorDiff }
         let tokens = norms.map(wordTokens)
         var minSim = 1.0
         for i in 0..<ordered.count {

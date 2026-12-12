@@ -30,7 +30,10 @@ final class MPVPlayerController {
     static let speedOptions: [Double] = [0.75, 1.0, 1.25]
 
     private(set) var probe: MPVLibraryProbeResult = MPVLibraryProbeResult(sourceKind: .missing)
-    private(set) var loadedVideoURL: URL? = nil
+    var videoInfo: ProbedMediaInfo?
+    private(set) var loadedVideoURL: URL? = nil {
+        didSet { if loadedVideoURL != oldValue { videoInfo = nil } }
+    }
     private(set) var isFileLoaded: Bool = false
     private(set) var isPlaying: Bool = false
     private(set) var currentTimeMs: Int = 0

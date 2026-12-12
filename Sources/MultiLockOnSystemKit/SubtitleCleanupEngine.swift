@@ -816,3 +816,88 @@ public enum FindReplaceEngine: Sendable {
         return (replaced, count)
     }
 }
+
+public struct SubtitleCleanupOptions: Equatable, Sendable {
+    public var stripSDH = false
+    public var normalizeTypography = false
+    public var collapseSpaces = false
+    public var removeEmptyOrZeroDuration = false
+    public var mergeDuplicates = false
+
+    public init(stripSDH: Bool = false, normalizeTypography: Bool = false, collapseSpaces: Bool = false,
+                removeEmptyOrZeroDuration: Bool = false, mergeDuplicates: Bool = false) {
+        self.stripSDH = stripSDH
+        self.normalizeTypography = normalizeTypography
+        self.collapseSpaces = collapseSpaces
+        self.removeEmptyOrZeroDuration = removeEmptyOrZeroDuration
+        self.mergeDuplicates = mergeDuplicates
+    }
+
+    public static let all = Self(stripSDH: true, normalizeTypography: true, collapseSpaces: true,
+                                 removeEmptyOrZeroDuration: true, mergeDuplicates: true)
+}
+
+/// Works on export copies in playback order. Never mark a cleanup as a human approval.
+extension SubtitleCleanupEngine {
+    public static func clean(
+        _ cues: [ExportableSubtitleCue], options: SubtitleCleanupOptions
+    ) -> [ExportableSubtitleCue] {
+        guard options != SubtitleCleanupOptions() else { return cues }
+        var output: [ExportableSubtitleCue] = []
+        for var cue in cues {
+            if Task.isCancelled { return cues }
+            if !cue.isTypeset && !cue.isNoise {
+                cue.text = cleanText(cue.text, options)
+                if cue.isDualSpeaker {
+                    cue.secondaryText = cleanText(cue.secondaryText, options)
+                    if cue.text.isEmpty {
+                        cue.text = cue.secondaryText
+                        cue.secondaryText = ""
+                    }
+                    if cue.secondaryText.isEmpty { cue.isDualSpeaker = false }
+                }
+                if options.stripSDH && cue.text.isEmpty { continue }
+            }
+            if options.removeEmptyOrZeroDuration &&
+                (cue.endMs <= cue.startMs || cue.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                continue
+            }
+            if options.mergeDuplicates, let previous = output.last, !cue.isTypeset, !cue.isNoise,
+               cue.startMs >= previous.startMs, cue.startMs <= previous.endMs {
+                // Preserve speaker, styling, review flags and separate occurrences after a gap.
+                var comparable = cue
+                comparable.index = previous.index
+                comparable.startMs = previous.startMs
+                comparable.endMs = previous.endMs
+                if comparable == previous {
+                    output[output.count - 1].endMs = max(previous.endMs, cue.endMs)
+                    continue
+                }
+            }
+            output.append(cue)
+        }
+        return output
+    }
+
+    private static func cleanText(_ text: String, _ options: SubtitleCleanupOptions) -> String {
+        var result = text
+        if options.stripSDH {
+            // Preserve parenthesized spoken dialogue. Strip common sound and performance directions.
+            result = result.replacing(/\[[^\]\r\n]+\][ \t]*/, with: "")
+                .replacing(/\((?i:music|sighs?|laughs?|gasps?|whispers?|applause|crying|sobbing|singing|screams?|footsteps|door|phone|crowd|inaudible)\b[^)\r\n]*\)[ \t]*/, with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if options.normalizeTypography {
+            result = result.replacingOccurrences(of: "--", with: "—")
+                .replacing(/(^|[\s(\[—])"/) { "\($0.1)“" }
+                .replacing(/(^|[\s(\[—])'/) { "\($0.1)‘" }
+                .replacingOccurrences(of: "\"", with: "”")
+                .replacingOccurrences(of: "'", with: "’")
+        }
+        if options.collapseSpaces {
+            result = result.replacing(/[ \t]+/, with: " ")
+                .replacing(/[ ]*\n[ ]*/, with: "\n").trimmingCharacters(in: .whitespaces)
+        }
+        return result
+    }
+}
