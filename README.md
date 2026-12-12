@@ -112,7 +112,7 @@ cd Multi-Lock-on-System
 
 ## AI Disclosure
 
-This app was made using Gemini 4 Neon Extra High
+This app was made using Gemini 4 Neon and ChatGPT 6.3 Astra
 
 ---
 
