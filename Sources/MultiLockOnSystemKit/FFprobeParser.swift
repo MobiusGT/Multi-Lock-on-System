@@ -215,7 +215,7 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
     }
 
     public var formattedDuration: String {
-        let totalSeconds = max(0, Int(durationSeconds.rounded()))
+        let totalSeconds = max(0, Int(exactly: durationSeconds.rounded()) ?? 0)
         let h = totalSeconds / 3600
         let m = (totalSeconds % 3600) / 60
         let s = totalSeconds % 60
@@ -345,7 +345,7 @@ public enum FFprobeParser: Sendable {
             "-show_format",
             "-show_streams",
             "-show_chapters",
-            "-nostdin", "-protocol_whitelist", "file",
+            "-protocol_whitelist", "file",
             "-i", videoPath,
         ]
     }
@@ -431,16 +431,14 @@ public enum FFprobeParser: Sendable {
         let fps = parseFrameRate(video.avgFrameRate)
             ?? parseFrameRate(video.rFrameRate)
             ?? 23.976
-        let duration = root.format?.duration.flatMap(Double.init)
-            ?? video.duration.flatMap(Double.init)
+        let duration = parseSeconds(root.format?.duration)
+            ?? parseSeconds(video.duration)
             ?? 0.0
 
         var audioTracks: [AudioTrackInfo] = []
         var audioOrdinal = 0
         for stream in streams where stream.codecType == "audio" {
-            let lowerTags = Dictionary(
-                uniqueKeysWithValues: (stream.tags ?? [:]).map { ($0.key.lowercased(), $0.value) }
-            )
+            let lowerTags = lowercasedTags(stream.tags)
             let language = lowerTags["language"]
             let title = lowerTags["title"]
             let isDefault = (stream.disposition?.default ?? 0) == 1
@@ -469,9 +467,7 @@ public enum FFprobeParser: Sendable {
         var subtitleTracks: [SubtitleTrackInfo] = []
         var subtitleOrdinal = 0
         for stream in streams where stream.codecType == "subtitle" {
-            let lowerTags = Dictionary(
-                uniqueKeysWithValues: (stream.tags ?? [:]).map { ($0.key.lowercased(), $0.value) }
-            )
+            let lowerTags = lowercasedTags(stream.tags)
             let language = lowerTags["language"]
             let title = lowerTags["title"]
             let isDefault = (stream.disposition?.default ?? 0) == 1
@@ -496,13 +492,9 @@ public enum FFprobeParser: Sendable {
 
         var parsedChapters: [MediaChapter] = []
         for (idx, ch) in (root.chapters ?? []).enumerated() {
-            let startSec = ch.startTime.flatMap(Double.init) ?? 0.0
-            let endSec = ch.endTime.flatMap(Double.init) ?? startSec
-            let startMs = max(0, Int((startSec * 1000.0).rounded()))
-            let endMs = max(startMs, Int((endSec * 1000.0).rounded()))
-            let lowerTags = Dictionary(
-                uniqueKeysWithValues: (ch.tags ?? [:]).map { ($0.key.lowercased(), $0.value) }
-            )
+            let startMs = parseMilliseconds(ch.startTime) ?? 0
+            let endMs = max(startMs, parseMilliseconds(ch.endTime) ?? startMs)
+            let lowerTags = lowercasedTags(ch.tags)
             let title = (lowerTags["title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             parsedChapters.append(
                 MediaChapter(
@@ -593,31 +585,48 @@ public enum FFprobeParser: Sendable {
         return tracks[0].audioIndex
     }
 
+    private static func lowercasedTags(_ tags: [String: String]?) -> [String: String] {
+        Dictionary(
+            (tags ?? [:]).map { ($0.key.lowercased(), $0.value) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    private static func parseSeconds(_ raw: String?) -> Double? {
+        guard let raw, let seconds = Double(raw), seconds.isFinite, seconds >= 0 else { return nil }
+        // Double(Int.max) rounds up on arm64. Stay below it even after scaling to milliseconds.
+        return min(seconds, Double(Int.max).nextDown / 1_000)
+    }
+
+    private static func parseMilliseconds(_ raw: String?) -> Int? {
+        guard let seconds = parseSeconds(raw) else { return nil }
+        return Int(exactly: (seconds * 1_000).rounded())
+    }
+
     public static func parseFrameRate(_ raw: String?) -> Double? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        if raw.contains("/") {
-            let parts = raw.split(separator: "/")
-            guard parts.count == 2,
-                  let num = Double(parts[0]),
-                  let den = Double(parts[1]),
-                  den > 0, num > 0
-            else { return nil }
-            return num / den
-        }
-        guard let value = Double(raw), value > 0 else { return nil }
-        return value
+        if raw.contains("/") { return parseRatio(raw) }
+        guard let value = Double(raw) else { return nil }
+        return validatedRatio(value)
     }
 
     public static func parseRatio(_ raw: String?) -> Double? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         let sep: Character = raw.contains(":") ? ":" : "/"
-        let parts = raw.split(separator: sep)
+        let parts = raw.split(separator: sep, omittingEmptySubsequences: false)
         guard parts.count == 2,
               let num = Double(parts[0]),
               let den = Double(parts[1]),
-              num > 0, den > 0
+              num.isFinite, den.isFinite, num > 0, den > 0
         else { return nil }
-        return num / den
+        return validatedRatio(num / den)
+    }
+
+    private static func validatedRatio(_ value: Double) -> Double? {
+        // FFmpeg represents frame rates and time bases as ratios of signed 32-bit integers.
+        let limit = Double(Int32.max)
+        guard value.isFinite, value >= 1 / limit, value <= limit else { return nil }
+        return value
     }
 
     private static func sanitizedAspectRatio(_ raw: String?) -> String? {
