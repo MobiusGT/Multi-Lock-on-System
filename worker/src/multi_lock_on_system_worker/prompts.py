@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
+from .safety import prompt_field
+
 from multi_lock_on_system_worker.contact_sheet import (
     ContactSheetArtifact,
     GlossaryEntrySpec,
@@ -71,20 +73,20 @@ def build_static_prefix_text(
 ) -> str:
     """Builds the episode-invariant prompt prefix placed BEFORE the variable contact sheet for prefix caching."""
     lines: list[str] = [
-        f"Audio source language: {source_language}.",
+        f"Audio source language: {prompt_field(source_language)}.",
     ]
     if style_samples:
         lines.append("")
         lines.append("ATTACHED TARGET STYLE SAMPLES (visual reference for target subtitle font/outline/color):")
-        for idx, sample in enumerate(style_samples, start=1):
-            lines.append(f"- Style Sample #{idx}: {sample.label} ({sample.zone})")
+        for idx, sample in enumerate(style_samples[:2], start=1):
+            lines.append(f"- Style Sample #{idx}: {prompt_field(sample.label)} ({prompt_field(sample.zone)})")
 
     if glossary:
         lines.append("")
         lines.append("SHOW GLOSSARY (use exact spelling for names, places, and terminology; resolve I/l/1 accordingly):")
-        for entry in glossary:
-            reading_part = f" / {entry.reading}" if entry.reading else ""
-            lines.append(f"- {entry.term} [{entry.category}]{reading_part}")
+        for entry in glossary[:200]:
+            reading_part = f" / {prompt_field(entry.reading)}" if entry.reading else ""
+            lines.append(f"- {prompt_field(entry.term)} [{prompt_field(entry.category)}]{reading_part}")
 
     return "\n".join(lines)
 
@@ -121,29 +123,29 @@ def build_variable_batch_prompt(
     if artifact.prev_context_cues:
         lines.append("")
         lines.append("PRECEDING NEIGHBOR CUES (context only — do NOT output these IDs):")
-        for prev in artifact.prev_context_cues:
-            lines.append(f"- [{format_timestamp_ms(prev.start_ms)}] {prev.stage1_text}")
+        for prev in artifact.prev_context_cues[:5]:
+            lines.append(f"- [{format_timestamp_ms(prev.start_ms)}] {prompt_field(prev.stage1_text)}")
 
     if artifact.next_context_cues:
         lines.append("")
         lines.append("FOLLOWING NEIGHBOR CUES (context only — do NOT output these IDs):")
-        for nxt in artifact.next_context_cues:
-            lines.append(f"- [{format_timestamp_ms(nxt.start_ms)}] {nxt.stage1_text}")
+        for nxt in artifact.next_context_cues[:5]:
+            lines.append(f"- [{format_timestamp_ms(nxt.start_ms)}] {prompt_field(nxt.stage1_text)}")
 
     if artifact.aligned_stt:
         lines.append("")
         lines.append("ALIGNED AUDIO STT CONTEXT (for disambiguation only — always transcribe what is visually printed):")
-        for seg in artifact.aligned_stt:
-            parts = [seg.text]
+        for seg in artifact.aligned_stt[:64]:
+            parts = [prompt_field(seg.text)]
             if seg.romanized:
-                parts.append(f"Romaji: {seg.romanized}")
+                parts.append(f"Romaji: {prompt_field(seg.romanized)}")
             if seg.english_translation:
-                parts.append(f"EN: {seg.english_translation}")
+                parts.append(f"EN: {prompt_field(seg.english_translation)}")
             lines.append(f"- [{format_timestamp_ms(seg.start_ms)}-{format_timestamp_ms(seg.end_ms)}] " + " | ".join(parts))
 
     if retry_feedback:
         lines.append("")
-        lines.append(f"IMPORTANT RETRY CORRECTION: {retry_feedback}")
+        lines.append(f"IMPORTANT RETRY CORRECTION: {prompt_field(retry_feedback)}")
 
     lines.append("")
     lines.append(

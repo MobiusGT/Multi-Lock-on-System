@@ -76,19 +76,30 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Untitled Comparison"
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date.now
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date.now
-        tracks = try c.decodeIfPresent([SubCompareTrack].self, forKey: .tracks) ?? []
+        var slots = Set<Int>()
+        var ids = Set<UUID>()
+        tracks = (try c.decodeIfPresent([SubCompareTrack].self, forKey: .tracks) ?? []).filter {
+            slots.insert($0.slotIndex).inserted && ids.insert($0.id).inserted
+        }
         anchorSlotIndex = try c.decodeIfPresent(Int.self, forKey: .anchorSlotIndex) ?? 0
         alignmentMode = try c.decodeIfPresent(SubCompareAlignmentMode.self, forKey: .alignmentMode) ?? .autoHybrid
         timingMode = try c.decodeIfPresent(SubCompareMasterTimingMode.self, forKey: .timingMode) ?? .recommendedTrack
         pinnedTimingSlot = try c.decodeIfPresent(Int.self, forKey: .pinnedTimingSlot)
         rows = try c.decodeIfPresent([SubCompareRow].self, forKey: .rows) ?? []
         selectedRowID = try c.decodeIfPresent(UUID.self, forKey: .selectedRowID)
-        attachedVideoPath = try c.decodeIfPresent(String.self, forKey: .attachedVideoPath)
-        videoWidth = try c.decodeIfPresent(Int.self, forKey: .videoWidth) ?? 1920
-        videoHeight = try c.decodeIfPresent(Int.self, forKey: .videoHeight) ?? 1080
+        if let path = try c.decodeIfPresent(String.self, forKey: .attachedVideoPath),
+           path.hasPrefix("/"), !path.contains("\0"),
+           SafeFiles.regular(URL(fileURLWithPath: path), limit: Int.max) {
+            attachedVideoPath = path
+        } else {
+            attachedVideoPath = nil
+        }
+        videoWidth = min(16_384, max(1, try c.decodeIfPresent(Int.self, forKey: .videoWidth) ?? 1920))
+        videoHeight = min(16_384, max(1, try c.decodeIfPresent(Int.self, forKey: .videoHeight) ?? 1080))
         originalCCSourceLabel = try c.decodeIfPresent(String.self, forKey: .originalCCSourceLabel)
-        originalCCCues = try c.decodeIfPresent([SubCompareCue].self, forKey: .originalCCCues) ?? []
-        sceneCutMs = try c.decodeIfPresent([Int].self, forKey: .sceneCutMs) ?? []
+        originalCCCues = SubCompareTrack.bounded(try c.decodeIfPresent([SubCompareCue].self, forKey: .originalCCCues) ?? [])
+        let cuts = try c.decodeIfPresent([Int].self, forKey: .sceneCutMs) ?? []
+        sceneCutMs = SceneCutDetector.validCuts(cuts) ? cuts : []
         trackScores = try c.decodeIfPresent([TrackTimingScore].self, forKey: .trackScores) ?? []
         recommendedTimingSlot = try c.decodeIfPresent(Int.self, forKey: .recommendedTimingSlot) ?? 0
         mergeNonDialogueSlot = try c.decodeIfPresent(Int.self, forKey: .mergeNonDialogueSlot)
@@ -165,15 +176,17 @@ public struct SubCompareSessionStore: Sendable {
 
         let data = try encoder.encode(stamped)
         try data.write(to: sessionURL(for: stamped.id), options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sessionURL(for: stamped.id).path)
 
         if markAsLastActive {
             let pointerData = try encoder.encode(LastActivePointer(sessionID: stamped.id))
             try pointerData.write(to: lastActiveFileURL, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: lastActiveFileURL.path)
         }
     }
 
     public func load(id: UUID) throws -> SubCompareSession {
-        let data = try Data(contentsOf: sessionURL(for: id))
+        let data = try SafeFiles.read(sessionURL(for: id), limit: 64 * 1024 * 1024)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(SubCompareSession.self, from: data)
@@ -182,7 +195,7 @@ public struct SubCompareSessionStore: Sendable {
     public func loadLastActive() -> SubCompareSession? {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        if let ptrData = try? Data(contentsOf: lastActiveFileURL),
+        if let ptrData = try? SafeFiles.read(lastActiveFileURL, limit: 64 * 1024 * 1024),
            let ptr = try? decoder.decode(LastActivePointer.self, from: ptrData),
            let session = try? load(id: ptr.sessionID)
         {
@@ -206,7 +219,7 @@ public struct SubCompareSessionStore: Sendable {
 
         var summaries: [SubCompareSessionSummary] = []
         for url in files where url.pathExtension.lowercased() == "json" && url.lastPathComponent != "last_active_session.json" {
-            if let data = try? Data(contentsOf: url),
+            if let data = try? SafeFiles.read(url, limit: 64 * 1024 * 1024),
                let session = try? decoder.decode(SubCompareSession.self, from: data)
             {
                 summaries.append(session.summary)
@@ -221,7 +234,7 @@ public struct SubCompareSessionStore: Sendable {
             try FileManager.default.removeItem(at: target)
         }
         let decoder = JSONDecoder()
-        if let ptrData = try? Data(contentsOf: lastActiveFileURL),
+        if let ptrData = try? SafeFiles.read(lastActiveFileURL, limit: 64 * 1024 * 1024),
            let ptr = try? decoder.decode(LastActivePointer.self, from: ptrData),
            ptr.sessionID == id
         {

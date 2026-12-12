@@ -171,6 +171,7 @@ public enum ShowPresetFingerprint: Sendable {
             "lang=\(lang)",
             "zones=\(zones)",
             "samples=\(samples)",
+            snapshot.skipOPEDChaptersInOCR ? "skipOPED=1" : "skipOPED=0",
             "timing=\(timing)",
             "glossary=\(glossary)",
         ].joined(separator: "\n")

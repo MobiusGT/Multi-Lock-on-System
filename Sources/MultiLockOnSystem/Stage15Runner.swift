@@ -201,7 +201,29 @@ enum Stage15Runner {
             )
         }
 
-        // Step 1: Extract 16 kHz mono WAV from selectedAudioTrackIndex unless already extracted or offline mock.
+        // Resolve model before extracting audio (Japanese defaults to kotoba-tech/kotoba-whisper-v2.2 for local Apple Silicon ASR).
+        let rawModel = request.engines.stage15Model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedModel: String
+        if request.engines.stage15Engine == .mlxWhisper && (rawModel.isEmpty || rawModel.lowercased() == "auto") {
+            resolvedModel = AudioTrackExtractor.recommendedMLXWhisperModel(for: request.preset.sourceLanguage)
+        } else if rawModel.isEmpty {
+            resolvedModel = request.engines.stage15Engine.recommendedModels.first ?? ""
+        } else {
+            resolvedModel = rawModel
+        }
+
+        if let platformBlock = ASRModelCapabilities.localPlatformBlockReason(
+            modelID: resolvedModel,
+            engine: request.engines.stage15Engine
+        ) {
+            throw Stage15RunnerError.unsupportedLocalModel(platformBlock)
+        }
+
+        let capabilities = ASRModelCapabilities.resolve(
+            forModelID: resolvedModel,
+            engine: request.engines.stage15Engine
+        )
+        // Extract 16 kHz mono WAV from selectedAudioTrackIndex unless already extracted or offline mock.
         var wavPath = audioWavURL.path
         if request.mockChunkResponses == nil || FileManager.default.fileExists(atPath: request.videoPath) {
             let sourceMarker = stage15Dir.appending(path: "audio.source")
@@ -249,28 +271,6 @@ enum Stage15Runner {
             )
         }
 
-        // Step 2: Resolve model (Japanese defaults to kotoba-tech/kotoba-whisper-v2.2 for local Apple Silicon ASR).
-        let rawModel = request.engines.stage15Model.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedModel: String
-        if request.engines.stage15Engine == .mlxWhisper && (rawModel.isEmpty || rawModel.lowercased() == "auto") {
-            resolvedModel = AudioTrackExtractor.recommendedMLXWhisperModel(for: request.preset.sourceLanguage)
-        } else if rawModel.isEmpty {
-            resolvedModel = request.engines.stage15Engine.recommendedModels.first ?? ""
-        } else {
-            resolvedModel = rawModel
-        }
-
-        if let platformBlock = ASRModelCapabilities.localPlatformBlockReason(
-            modelID: resolvedModel,
-            engine: request.engines.stage15Engine
-        ) {
-            throw Stage15RunnerError.unsupportedLocalModel(platformBlock)
-        }
-
-        let capabilities = ASRModelCapabilities.resolve(
-            forModelID: resolvedModel,
-            engine: request.engines.stage15Engine
-        )
         let chunkDurationSeconds = capabilities.recommendedChunkSeconds ?? 300
         let silencePaddingSeconds: Double? =
             capabilities.defaultSilencePaddingSeconds > 0 && request.engines.stage15KotobaSilencePadding
@@ -289,6 +289,8 @@ enum Stage15Runner {
             sourceLanguage: request.preset.sourceLanguage,
             engine: request.engines.stage15Engine.rawValue,
             model: resolvedModel,
+            asrFamily: capabilities.modelFamilyID,
+            allowCustomRemoteCode: UserDefaults.standard.bool(forKey: "allowCustomRemoteCode"),
             sttLanguageHintMode: request.engines.sttLanguageHintMode,
             sttExplicitLanguageCodes: request.engines.sttExplicitLanguageCodes,
             sttEnableCustomVocabulary: request.engines.sttEnableCustomVocabulary,
@@ -376,9 +378,11 @@ enum Stage15Runner {
             throw Stage15RunnerError.missingStage15Result
         }
 
-        let cachedSegments: [CachedSTTSegment] = s15.segments.map { seg in
-            CachedSTTSegment(
-                id: UUID(uuidString: seg.id) ?? UUID(),
+        var seen = Set<UUID>()
+        let cachedSegments: [CachedSTTSegment] = s15.segments.compactMap { seg in
+            guard let id = UUID(uuidString: seg.id), seen.insert(id).inserted else { return nil }
+            return CachedSTTSegment(
+                id: id,
                 startMs: seg.startMs,
                 endMs: seg.endMs,
                 language: seg.language,

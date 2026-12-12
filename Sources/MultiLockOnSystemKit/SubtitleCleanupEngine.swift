@@ -438,7 +438,7 @@ public enum SubtitleCleanupEngine: Sendable {
     ) -> [TimingCueWindow] {
         guard !cues.isEmpty else { return [] }
 
-        var byID: [UUID: TimingCueWindow] = Dictionary(uniqueKeysWithValues: cues.map { ($0.id, $0) })
+        var byID: [UUID: TimingCueWindow] = Dictionary(cues.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         for zone in ZoneKind.allCases {
             var group = cues
@@ -777,7 +777,7 @@ public enum FindReplaceEngine: Sendable {
     private static func makeRegex(query: String, options: FindReplaceOptions) -> NSRegularExpression? {
         guard !query.isEmpty else { return nil }
         let escaped = NSRegularExpression.escapedPattern(for: query)
-        let pattern = options.wholeWord ? "\\b\(escaped)\\b" : escaped
+        let pattern = options.wholeWord ? "(?<!\\w)\(escaped)(?!\\w)" : escaped
         var regexOpts: NSRegularExpression.Options = []
         if !options.caseSensitive {
             regexOpts.insert(.caseInsensitive)

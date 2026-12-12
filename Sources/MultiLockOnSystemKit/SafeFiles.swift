@@ -1,0 +1,48 @@
+import Darwin
+import Foundation
+
+enum SafeFiles {
+    static func regular(_ url: URL, limit: Int, allowMissing: Bool = false) -> Bool {
+        var info = stat()
+        guard url.isFileURL, !url.path.contains("\0") else { return false }
+        guard lstat(url.path, &info) == 0 else { return allowMissing && errno == ENOENT }
+        return (info.st_mode & S_IFMT) == S_IFREG && info.st_size <= limit && (!allowMissing || info.st_nlink == 1)
+    }
+
+    static func read(_ url: URL, limit: Int) throws -> Data {
+        guard (0..<Int.max).contains(limit), regular(url, limit: limit) else { throw CocoaError(.fileReadCorruptFile) }
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size <= limit, let data = try file.read(upToCount: limit + 1),
+              data.count <= limit else { throw CocoaError(.fileReadCorruptFile) }
+        return data
+    }
+
+    static func child(_ directory: URL, filename: String, extensions: Set<String>) -> URL? {
+        var info = stat()
+        if lstat(directory.path, &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        } else if errno != ENOENT {
+            return nil
+        }
+        guard !filename.isEmpty, !filename.contains("/"), !filename.contains("\\"),
+              !filename.contains(".."), !filename.contains("\0") else { return nil }
+        let root = directory.resolvingSymlinksInPath().standardizedFileURL
+        let file = root.appending(path: filename, directoryHint: .notDirectory)
+        guard extensions.contains(file.pathExtension.lowercased()),
+              file.resolvingSymlinksInPath().deletingLastPathComponent().path == root.path else { return nil }
+        return file
+    }
+}
+
+public enum CropPathResolver {
+    public static func resolve(cropsDir: URL, filename: String) -> URL? {
+        guard let url = SafeFiles.child(cropsDir, filename: filename, extensions: ["png", "jpg"]),
+              SafeFiles.regular(url, limit: 25 * 1024 * 1024) else { return nil }
+        return url
+    }
+}

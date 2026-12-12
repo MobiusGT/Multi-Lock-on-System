@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .safety import bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for
+
 import json
 import os
 import re
@@ -9,7 +11,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from multi_lock_on_system_worker.credentials import gemini_client, optional_base_url, resolve_api_key
+from .provider_http import gemini_client
+from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import (
     BatchCheckpointStore,
@@ -25,25 +28,11 @@ from multi_lock_on_system_worker.stage25_enrich import (
 )
 from multi_lock_on_system_worker.telemetry import TokenUsageAccumulator, extract_gemini_usage
 
-_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 LOCAL_MEMORY_HEAVY_QA_ENGINES = frozenset({"localLLM"})
 
 
 class Stage35ProviderError(RuntimeError):
     """Raised when a Stage 3.5 Translation QA provider fails."""
-
-
-def _strip_json_fences(raw_text: str) -> str:
-    cleaned = raw_text.strip()
-    m = _JSON_FENCE_RE.match(cleaned)
-    return m.group(1).strip() if m else cleaned
-
-
-def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def clamped_gemini_thinking_level(thinking_level: str, model: str) -> str:
@@ -100,12 +89,12 @@ def build_stage35_qa_prompt(
 
 
 def parse_stage35_qa_response(raw_text: str, cues_by_id: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    cleaned = _strip_json_fences(raw_text)
+    cleaned = strip_json_fences(raw_text)
     if not cleaned:
         return []
     try:
-        parsed = json.loads(cleaned)
-    except json.JSONDecodeError as exc:
+        parsed = bounded_json(cleaned)
+    except ValueError as exc:
         raise Stage35ProviderError(f"Stage 3.5 QA response was not valid JSON: {exc}") from exc
 
     items = parsed.get("suggestions") if isinstance(parsed, dict) else parsed
@@ -165,13 +154,16 @@ def _call_gemini_qa(
     level_name = clamped_gemini_thinking_level(thinking_level, model).upper()
     thinking_enum = getattr(types.ThinkingLevel, level_name, types.ThinkingLevel.MEDIUM)
 
-    client = gemini_client(api_key)
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
         temperature=float(temperature),
         thinking_config=types.ThinkingConfig(thinking_level=thinking_enum),
     )
-    resp = client.models.generate_content(model=model, contents=prompt, config=config)
+    client = gemini_client(api_key)
+    try:
+        resp = client.models.generate_content(model=model, contents=prompt, config=config)
+    finally:
+        client.close()
     if usage is not None:
         in_tok, cached_tok, out_tok = extract_gemini_usage(resp)
         usage.record_request(input_tokens=in_tok, cached_tokens=cached_tok, output_tokens=out_tok, requests=1)
@@ -202,8 +194,8 @@ def run_stage35_qa(
     )
     glossary = list(payload.get("glossary") or [])
     cues = list(payload.get("cues") or [])
-    output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-stage35"))
-    checkpoint_fp = str(payload.get("checkpointFingerprint") or "")
+    output_dir = output_directory(payload.get("outputDir"), "stage35")
+    checkpoint_fp = fingerprint_for(payload)
     max_wait_s = float(payload.get("maxRateLimitWaitSeconds") or 120.0)
     daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()
     fallback_engine = payload.get("fallbackEngine")
@@ -241,7 +233,7 @@ def run_stage35_qa(
     checkpoint_store = BatchCheckpointStore(
         output_dir,
         stage="stage35_qa",
-        fingerprint=checkpoint_fp or f"{engine}:{model}:{thinking_level}:{len(cues)}:{total_batches}",
+        fingerprint=checkpoint_fp,
         total_batches=total_batches,
     )
 
@@ -254,13 +246,14 @@ def run_stage35_qa(
     all_suggestions: list[dict[str, Any]] = []
     completed_count = 0
 
+    local_models: dict[str, Any] = {}
+
     def _run_batch(
         batch: list[dict[str, Any]],
         cur_engine: str,
         cur_model: str,
         cur_base_url: str | None,
-    ) -> list[dict[str, Any]]:
-        cues_by_id = {str(c["id"]): c for c in batch}
+    ) -> str:
         prompt = build_stage35_qa_prompt(batch, source_language=source_language, glossary=glossary)
 
         if mock_iter is not None:
@@ -269,12 +262,12 @@ def run_stage35_qa(
             except StopIteration as exc:
                 raise Stage35ProviderError("Exhausted mockBatchResponses for Stage 3.5 QA.") from exc
             usage.record_request(requests=1)
-            return parse_stage35_qa_response(raw, cues_by_id)
+            return raw
 
         if llm_call is not None:
             raw = llm_call(prompt, cur_engine, cur_model, thinking_level)
             usage.record_request(requests=1)
-            return parse_stage35_qa_response(raw, cues_by_id)
+            return raw
 
         if cur_engine == "geminiAPI":
             raw = _call_gemini_qa(
@@ -285,7 +278,7 @@ def run_stage35_qa(
                 temperature=temperature,
                 usage=usage,
             )
-            return parse_stage35_qa_response(raw, cues_by_id)
+            return raw
 
         if cur_engine == "openAICustom":
             api_key = resolve_api_key("openai", cur_base_url, active_role)
@@ -299,7 +292,7 @@ def run_stage35_qa(
                 temperature=temperature,
                 usage=usage,
             )
-            return parse_stage35_qa_response(raw, cues_by_id)
+            return raw
 
         if cur_engine == "remoteLAN":
             if not cur_base_url:
@@ -312,24 +305,25 @@ def run_stage35_qa(
                 temperature=temperature,
                 usage=usage,
             )
-            return parse_stage35_qa_response(raw, cues_by_id)
+            return raw
 
         if cur_engine == "localLLM":
             raw = _call_local_mlx_or_ollama(
-                prompt,
+                prompt, local_models=local_models,
                 model=cur_model,
                 base_url=cur_base_url,
                 temperature=temperature,
                 usage=usage,
             )
-            return parse_stage35_qa_response(raw, cues_by_id)
+            return raw
 
         raise Stage35ProviderError(f"Unsupported Stage 3.5 QA engine: {cur_engine}")
 
     try:
         for idx, batch in enumerate(batches):
             cached = checkpoint_store.load_batch(idx)
-            if isinstance(cached, list):
+            cues_by_id = {str(c["id"]): c for c in batch}
+            if isinstance(cached, list) and all(row["cueID"] in cues_by_id for row in cached):
                 all_suggestions.extend(cached)
                 completed_count += 1
                 if on_progress:
@@ -385,16 +379,19 @@ def run_stage35_qa(
                         "usage": usage.to_dict(),
                     }
 
+            batch_suggestions = parse_stage35_qa_response(batch_suggestions, cues_by_id)
             checkpoint_store.save_batch(idx, batch_suggestions)
             all_suggestions.extend(batch_suggestions)
             completed_count += 1
 
         checkpoint_store.write_manifest(status="completed", completed_batches=list(range(total_batches)))
-        _atomic_write_json(output_dir / "qa.json", all_suggestions)
+        atomic_write_json(output_dir / "qa.json", all_suggestions)
     finally:
+        local_models.clear()
+        del local_models
         if used_local_accelerator:
             report = release_accelerator_memory(f"stage35_{active_engine}")
-            memory_released = True
+            memory_released = report.released_any
             if on_memory:
                 on_memory(report)
 

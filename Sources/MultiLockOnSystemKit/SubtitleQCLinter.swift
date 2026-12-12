@@ -191,9 +191,10 @@ public enum SubtitleQCLinter: Sendable {
 
         var shiftedDialogueByZone: [ZoneKind: [ShiftedCue]] = [:]
 
+        let offset = SubtitleTime.clamp(globalTimingOffsetMs)
         for cue in activeCues {
-            let shiftedStart = max(0, cue.startMs + globalTimingOffsetMs)
-            let shiftedEnd = cue.endMs + globalTimingOffsetMs
+            let shiftedStart = max(0, SubtitleTime.clamp(cue.startMs) + offset)
+            let shiftedEnd = SubtitleTime.clamp(cue.endMs) + offset
             let durationMs = shiftedEnd - shiftedStart
             let timecode = "\(formatShortTimecode(shiftedStart)) → \(formatShortTimecode(max(0, shiftedEnd)))"
 
@@ -203,7 +204,7 @@ public enum SubtitleQCLinter: Sendable {
                 )
             }
 
-            let rawText = cue.text
+            let rawText = String(decoding: cue.text.utf16.prefix(2000), as: UTF16.self)
             let visibleLines = extractVisibleLines(from: rawText)
             let visibleFlat = visibleLines.joined(separator: " ")
             let visibleCharCount = visibleLines.reduce(0) { $0 + $1.count }
@@ -398,14 +399,14 @@ public enum SubtitleQCLinter: Sendable {
 
     /// Strips `{...}` ASS override blocks and HTML tags, splitting on `\N` and `\n`.
     public static func extractVisibleLines(from rawText: String) -> [String] {
-        var working = rawText
+        var working = String(decoding: rawText.utf16.prefix(2000), as: UTF16.self)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .replacingOccurrences(of: "\\N", with: "\n")
             .replacingOccurrences(of: "\\n", with: "\n")
             .replacingOccurrences(of: "\\h", with: " ")
-        working = working.replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
-        working = working.replacingOccurrences(of: #"</?[a-zA-Z][^>]*>"#, with: "", options: .regularExpression)
+        working = working.replacingOccurrences(of: #"\{[^{}]{0,256}\}"#, with: "", options: .regularExpression)
+        working = working.replacingOccurrences(of: #"</?[a-zA-Z][^<>]{0,256}>"#, with: "", options: .regularExpression)
         return working
             .components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -413,8 +414,9 @@ public enum SubtitleQCLinter: Sendable {
     }
 
     private static func detectUnclosedTags(in rawText: String) -> (summary: String, token: String)? {
+        let rawText = String(decoding: rawText.utf16.prefix(2000), as: UTF16.self)
         // Check mismatched HTML <i>...</i>
-        let openI = countMatches(of: #"<i\b[^>]*>"#, in: rawText, caseInsensitive: true)
+        let openI = countMatches(of: #"<i\b[^<>]{0,256}>"#, in: rawText, caseInsensitive: true)
         let closeI = countMatches(of: #"</i\s*>"#, in: rawText, caseInsensitive: true)
         if openI != closeI {
             return ("Unclosed <i> italic tag", "<i>")
@@ -436,10 +438,10 @@ public enum SubtitleQCLinter: Sendable {
         }
 
         // Check mid-line {\i1} without a closing {\i0} or {\r} (leading whole-cue {\i1} is standard ASS)
-        if let range = rawText.range(of: #"\{\\[^}]*i1[^}]*\}"#, options: .regularExpression) {
+        if let range = rawText.range(of: #"\{\\[^{}]{0,256}i1[^{}]{0,256}\}"#, options: .regularExpression) {
             let prefixVisible = extractVisibleLines(from: String(rawText[..<range.lowerBound])).joined()
             let suffix = String(rawText[range.upperBound...])
-            let hasCloser = suffix.range(of: #"\{\\[^}]*(?:i0|r\b)[^}]*\}"#, options: .regularExpression) != nil
+            let hasCloser = suffix.range(of: #"\{\\[^{}]{0,256}(?:i0|r\b)[^{}]{0,256}\}"#, options: .regularExpression) != nil
             if !prefixVisible.isEmpty && !hasCloser {
                 return ("Unclosed inline {\\i1} italic tag", "{\\i1}")
             }
@@ -448,6 +450,7 @@ public enum SubtitleQCLinter: Sendable {
     }
 
     private static func detectPunctuationGlitch(in visibleFlat: String, rawText: String) -> (summary: String, token: String)? {
+        let visibleFlat = String(decoding: visibleFlat.utf16.prefix(2000), as: UTF16.self)
         // Double period `..` excluding valid ellipses `...`
         if visibleFlat.range(of: #"(?<!\.)\.\.(?!\.)"#, options: .regularExpression) != nil {
             return ("Accidental double period ('..')", "..")

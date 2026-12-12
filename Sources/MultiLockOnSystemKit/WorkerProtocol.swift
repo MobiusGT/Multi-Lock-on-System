@@ -229,6 +229,8 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
     public var sourceLanguage: String
     public var engine: String
     public var model: String
+    public var asrFamily: String?
+    public var allowCustomRemoteCode: Bool
     public var sttLanguageHintMode: STTLanguageHintMode
     public var sttExplicitLanguageCodes: [String]
     public var sttEnableCustomVocabulary: Bool
@@ -274,6 +276,8 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         sourceLanguage: String,
         engine: String,
         model: String,
+        asrFamily: String? = nil,
+        allowCustomRemoteCode: Bool = false,
         sttLanguageHintMode: STTLanguageHintMode = .autoFromMKV,
         sttExplicitLanguageCodes: [String] = [],
         sttEnableCustomVocabulary: Bool = true,
@@ -314,6 +318,8 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         self.sourceLanguage = sourceLanguage
         self.engine = engine
         self.model = model
+        self.asrFamily = asrFamily
+        self.allowCustomRemoteCode = allowCustomRemoteCode
         self.sttLanguageHintMode = sttLanguageHintMode
         self.sttExplicitLanguageCodes = sttExplicitLanguageCodes
         self.sttEnableCustomVocabulary = sttEnableCustomVocabulary
@@ -354,6 +360,8 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         jobID = try c.decode(String.self, forKey: .jobID)
         audioWavPath = try c.decode(String.self, forKey: .audioWavPath)
+        asrFamily = try c.decodeIfPresent(String.self, forKey: .asrFamily)
+        allowCustomRemoteCode = try c.decodeIfPresent(Bool.self, forKey: .allowCustomRemoteCode) ?? false
         sourceLanguage = try c.decode(String.self, forKey: .sourceLanguage)
         engine = try c.decode(String.self, forKey: .engine)
         model = try c.decode(String.self, forKey: .model)

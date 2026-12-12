@@ -3,15 +3,6 @@ import MultiLockOnSystemKit
 import Observation
 import Vision
 
-/// Never forward a Keychain credential or an API-key query to a redirect target.
-private nonisolated final class RejectProviderRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
 /// Manages pluggable 5-stage engine configurations, macOS Keychain API keys,
 /// live Gemini API model discovery, RAM-aware local offline defaults,
 /// Pipeline Presets, and non-blocking `Test Engine` diagnostics.
@@ -75,7 +66,7 @@ final class EngineManager {
            let savedGemini = UserDefaults.standard.stringArray(forKey: Self.cachedGeminiModelsKey),
            !savedGemini.isEmpty
         {
-            let active = savedGemini.filter { !GeminiModelCatalog.isRetiring($0) }
+            let active = Self.validGeminiIDs(savedGemini)
             if !active.isEmpty { self.cachedGeminiModels = active }
         }
 
@@ -256,10 +247,7 @@ final class EngineManager {
 
         let outcome: Result<[String], Error> = await Task.detached(priority: .userInitiated) {
             do {
-                let (data, response) = try await URLSession.shared.data(for: request, delegate: RejectProviderRedirects())
-                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    throw RemoteServerDiscoveryError.httpError(http.statusCode)
-                }
+                let data = try await BoundedHTTP.data(for: request)
                 let parsed = try RemoteServerDiscovery.parseDiscoveredModels(from: data, kind: profile.kind)
                 return .success(parsed)
             } catch {
@@ -334,20 +322,9 @@ final class EngineManager {
 
         isRefreshingGeminiModels = true
         geminiRefreshNote = nil
-        let request = GeminiModelCatalog.makeListModelsRequest(apiKey: apiKey)
-
         let outcome: Result<[GeminiModelDescriptor], Error> = await Task.detached(priority: .userInitiated) {
             do {
-                let (data, response) = try await URLSession.shared.data(for: request, delegate: RejectProviderRedirects())
-                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    throw NSError(
-                        domain: "GeminiModels",
-                        code: http.statusCode,
-                        userInfo: [NSLocalizedDescriptionKey: "Gemini API returned HTTP \(http.statusCode). Verify your API key."]
-                    )
-                }
-                let parsed = try GeminiModelCatalog.parseAndSortModels(from: data)
-                return .success(parsed)
+                return .success(try await GeminiModelCatalog.fetchModels(apiKey: apiKey))
             } catch {
                 return .failure(error)
             }
@@ -371,9 +348,20 @@ final class EngineManager {
         }
     }
 
+    private static func validGeminiIDs(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        var ids: [String] = []
+        for id in values where GeminiModelCatalog.isValidSlug(id) &&
+            !GeminiModelCatalog.isRetiring(id) && seen.insert(id).inserted {
+            ids.append(id)
+            if ids.count == 500 { break }
+        }
+        return ids
+    }
+
     /// Updates cached Gemini models directly from parsed JSON (used in tests or offline sync).
     func applyParsedGeminiModels(_ descriptors: [GeminiModelDescriptor]) {
-        let ids = descriptors.map(\.id).filter { !GeminiModelCatalog.isRetiring($0) }
+        let ids = Self.validGeminiIDs(descriptors.map(\.id))
         guard !ids.isEmpty else { return }
         cachedGeminiModels = ids
         if !Store.isOverridden {

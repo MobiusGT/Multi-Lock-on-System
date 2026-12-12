@@ -44,8 +44,7 @@ struct STTComparePage: View {
 
     private var activeJobCues: [SubtitleCue] {
         guard let jobUID = model.selectedJobUID else { return allCues }
-        let scoped = allCues.filter { $0.jobUID == jobUID }
-        return scoped.isEmpty ? allCues : scoped
+        return allCues.filter { $0.jobUID == jobUID }
     }
 
     private var alignedCues: [SubtitleCue] {

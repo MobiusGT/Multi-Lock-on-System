@@ -7,7 +7,7 @@ public enum Stage2ConfidenceTier: String, CaseIterable, Codable, Equatable, Send
     case high
 
     public init(score: Double) {
-        if score < 0.72 {
+        if !score.isFinite || score < 0.72 {
             self = .low
         } else if score < 0.88 {
             self = .medium
@@ -59,7 +59,8 @@ public struct Stage2EscalationCandidate: Identifiable, Equatable, Sendable {
         self.id = id
         self.confidence = confidence
         if let confidenceScore {
-            self.confidenceScore = min(max(0.0, confidenceScore), 1.0)
+            self.confidenceScore = confidenceScore.isFinite ? min(max(0.0, confidenceScore), 1.0) : 0
+            if !confidenceScore.isFinite { self.confidence = .low }
         } else {
             switch confidence {
             case .low: self.confidenceScore = 0.50
@@ -123,14 +124,18 @@ public enum Stage2EscalationHelper: Sendable {
         struct ScoredCandidate {
             let id: String
             let priorityRank: Int
-            let confidenceScore: Double
-            let similarity: Double
+            let confidenceScore: Int
+            let similarity: Int
             let originalOrder: Int
         }
 
+        func quantize(_ value: Double) -> Int {
+            value.isFinite ? Int((min(1, max(0, value)) * 1000).rounded()) : 0
+        }
+        var seen = Set<String>()
         var eligible: [ScoredCandidate] = []
         for (idx, item) in candidates.enumerated() {
-            guard !item.isNoise else { continue }
+            guard !item.isNoise, !item.id.isEmpty, seen.insert(item.id).inserted else { continue }
 
             let sim = normalizedSimilarity(item.stage1Text, item.stage2Text)
             let isSevereDisagreement = hasSevereDisagreement(
@@ -138,7 +143,7 @@ public enum Stage2EscalationHelper: Sendable {
                 stage2Text: item.stage2Text,
                 similarity: sim
             )
-            let isLow = item.confidence == .low
+            let isLow = !item.confidenceScore.isFinite || item.confidence == .low
             let isClipped = item.isTextClipped
 
             guard isLow || isClipped || isSevereDisagreement else {
@@ -161,8 +166,8 @@ public enum Stage2EscalationHelper: Sendable {
                 ScoredCandidate(
                     id: item.id,
                     priorityRank: rank,
-                    confidenceScore: item.confidenceScore,
-                    similarity: sim,
+                    confidenceScore: quantize(item.confidenceScore),
+                    similarity: quantize(sim),
                     originalOrder: idx
                 )
             )
@@ -170,10 +175,10 @@ public enum Stage2EscalationHelper: Sendable {
 
         eligible.sort { lhs, rhs in
             if lhs.priorityRank != rhs.priorityRank { return lhs.priorityRank < rhs.priorityRank }
-            if abs(lhs.confidenceScore - rhs.confidenceScore) > 0.001 {
+            if lhs.confidenceScore != rhs.confidenceScore {
                 return lhs.confidenceScore < rhs.confidenceScore
             }
-            if abs(lhs.similarity - rhs.similarity) > 0.001 {
+            if lhs.similarity != rhs.similarity {
                 return lhs.similarity < rhs.similarity
             }
             return lhs.originalOrder < rhs.originalOrder

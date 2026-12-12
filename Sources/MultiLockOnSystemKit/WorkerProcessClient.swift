@@ -397,6 +397,9 @@ public enum WorkerProcessClient: Sendable {
         func redact(_ text: String) -> String {
             var clean = text
             for secret in secrets { clean = clean.replacingOccurrences(of: secret, with: "[redacted]") }
+            clean = clean.replacingOccurrences(
+                of: #"(?i)https?://[^\s"']+"#, with: "[redacted URL]", options: .regularExpression
+            )
             return clean.replacingOccurrences(
                 of: #"(?i)(bearer\s+|(?:api[_-]?key|token|secret|key)\s*[:=]\s*)[^\s&"']+"#,
                 with: "$1[redacted]", options: .regularExpression

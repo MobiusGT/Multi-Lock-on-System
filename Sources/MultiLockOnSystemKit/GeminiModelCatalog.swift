@@ -52,6 +52,10 @@ public enum GeminiModelCatalog: Sendable {
         "gemini-2.5-flash-image", "gemini-2.5-flash-native-audio-preview-12-2025",
     ]
 
+    public static func isValidSlug(_ slug: String) -> Bool {
+        slug.utf8.count <= 200 && slug.wholeMatch(of: /gemini-[A-Za-z0-9][A-Za-z0-9._-]*/) != nil
+    }
+
     public static func isRetiring(_ id: String) -> Bool {
         let raw = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let slug = raw.hasPrefix("models/") ? String(raw.dropFirst(7)) : raw
@@ -93,12 +97,36 @@ public enum GeminiModelCatalog: Sendable {
         return supported.last ?? .high
     }
 
-    public static func makeListModelsRequest(apiKey: String) -> URLRequest {
-        var request = URLRequest(url: modelsEndpoint, timeoutInterval: 8.0)
+    public static func makeListModelsRequest(apiKey: String, pageToken: String? = nil) -> URLRequest {
+        var query = [URLQueryItem(name: "pageSize", value: "1000")]
+        if let pageToken { query.append(URLQueryItem(name: "pageToken", value: pageToken)) }
+        var request = URLRequest(url: modelsEndpoint.appending(queryItems: query), timeoutInterval: 8.0)
         request.httpMethod = "GET"
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         return request
+    }
+
+    public static func fetchModels(apiKey: String) async throws -> [GeminiModelDescriptor] {
+        struct Page: Decodable { let nextPageToken: String? }
+        var token: String?
+        var pages = Set<String>()
+        var seen = Set<String>()
+        var models: [GeminiModelDescriptor] = []
+        for _ in 0..<8 {
+            try Task.checkCancellation()
+            let request = makeListModelsRequest(apiKey: apiKey, pageToken: token)
+            let data = try await BoundedHTTP.data(for: request, limit: 2_097_152)
+            for model in try parseAndSortModels(from: data) where seen.insert(model.id).inserted {
+                models.append(model)
+                if models.count == 500 { break }
+            }
+            guard models.count < 500,
+                  let next = try JSONDecoder().decode(Page.self, from: data).nextPageToken,
+                  !next.isEmpty, next.utf8.count <= 2048, pages.insert(next).inserted else { break }
+            token = next
+        }
+        return sortedModels(models)
     }
 
     public static func parseAndSortModels(from data: Data) throws -> [GeminiModelDescriptor] {
@@ -124,7 +152,7 @@ public enum GeminiModelCatalog: Sendable {
                 ? String(item.name.dropFirst("models/".count))
                 : item.name
             let lower = slug.lowercased()
-            guard lower.hasPrefix("gemini-") else { continue }
+            guard isValidSlug(slug) else { continue }
             // Exclude deprecated slugs (e.g. gemini-4-argon) and non-vision utility models.
             if isRetiring(lower)
                 || lower.contains("embedding")
@@ -135,10 +163,15 @@ public enum GeminiModelCatalog: Sendable {
                 continue
             }
             guard seen.insert(slug).inserted else { continue }
-            filtered.append(GeminiModelDescriptor(id: slug, displayName: item.displayName))
+            filtered.append(GeminiModelDescriptor(id: slug, displayName: item.displayName.map { String($0.prefix(200)) }))
+            if filtered.count == 500 { break }
         }
 
-        return filtered.sorted { lhs, rhs in
+        return sortedModels(filtered)
+    }
+
+    private static func sortedModels(_ filtered: [GeminiModelDescriptor]) -> [GeminiModelDescriptor] {
+        filtered.sorted { lhs, rhs in
             let lKey = sortKey(for: lhs.id)
             let rKey = sortKey(for: rhs.id)
             if lKey != rKey { return lKey > rKey }

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-import json
-import os
+from .safety import read_json, atomic_write_json, redact
+
+import math
+import hashlib
+import uuid
 import random
 import re
 import time
@@ -55,9 +58,9 @@ class RateLimitError(RuntimeError):
         retry_after_seconds: float | None = None,
         quota_scope: str | None = None,
     ) -> None:
-        super().__init__(message)
+        super().__init__(redact(message))
         self.status_code = status_code
-        self.retry_after_seconds = retry_after_seconds
+        self.retry_after_seconds = _retry_seconds(retry_after_seconds)
         self.quota_scope = quota_scope
 
 
@@ -73,26 +76,37 @@ class DailyQuotaExhaustedError(RuntimeError):
         checkpoint_path: str,
         detail: str,
     ) -> None:
+        detail = redact(detail)
         super().__init__(detail)
         self.completed_batches = completed_batches
         self.total_batches = total_batches
-        self.retry_after_seconds = retry_after_seconds
+        self.retry_after_seconds = _retry_seconds(retry_after_seconds) or 0.0
         self.checkpoint_path = checkpoint_path
         self.detail = detail
 
 
+def _retry_seconds(value: Any) -> float | None:
+    try:
+        seconds = float(value)
+        return min(86400.0, max(0.0, seconds)) if math.isfinite(seconds) else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def classify_rate_limit_error(exc: Exception) -> RateLimitInfo:
     """Inspects HTTP status, headers, and Google RetryInfo to distinguish short RPM/TPM vs. daily RPD exhaustion."""
+    if isinstance(exc, ValueError):
+        return RateLimitInfo(False, "per_minute", None, redact(exc))
     if isinstance(exc, RateLimitError):
         scope = exc.quota_scope or _infer_quota_scope(str(exc))
         return RateLimitInfo(
             is_rate_limit=True,
             quota_scope=scope,
-            retry_after_seconds=exc.retry_after_seconds,
-            detail=str(exc),
+            retry_after_seconds=_retry_seconds(exc.retry_after_seconds),
+            detail=redact(exc),
         )
 
-    msg = str(exc)
+    msg = redact(exc)
     lower = msg.lower()
     status_code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
     response = getattr(exc, "response", None)
@@ -101,7 +115,7 @@ def classify_rate_limit_error(exc: Exception) -> RateLimitInfo:
 
     is_429 = (
         status_code == 429
-        or "429" in lower
+        or re.search(r"\b(?:http(?: error)?[ :]+)?429\b", lower) is not None and "char 429" not in lower
         or "resource_exhausted" in lower
         or "too many requests" in lower
         or "rate limit" in lower
@@ -116,7 +130,7 @@ def classify_rate_limit_error(exc: Exception) -> RateLimitInfo:
         raw_hdr = headers.get("Retry-After") or headers.get("retry-after")
         if raw_hdr:
             try:
-                retry_after = max(0.0, float(raw_hdr))
+                retry_after = _retry_seconds(raw_hdr)
             except ValueError:
                 retry_after = None
 
@@ -124,7 +138,7 @@ def classify_rate_limit_error(exc: Exception) -> RateLimitInfo:
         match = RETRY_DELAY_RE.search(msg)
         if match:
             try:
-                retry_after = max(0.0, float(match.group(1)))
+                retry_after = _retry_seconds(match.group(1))
             except ValueError:
                 retry_after = None
 
@@ -145,11 +159,9 @@ def _infer_quota_scope(message: str) -> str:
     return "per_minute"
 
 
-def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+def _valid_interval(row: dict[str, Any]) -> bool:
+    return (type(row.get("startMs")) is int and type(row.get("endMs")) is int
+            and 0 <= row["startMs"] <= row["endMs"] <= 604_800_000)
 
 
 class BatchCheckpointStore:
@@ -161,33 +173,47 @@ class BatchCheckpointStore:
         self.batches_dir = stage_dir / "batches"
         self.manifest_path = stage_dir / "checkpoint.json"
         self.stage = stage
-        self.fingerprint = fingerprint
+        if self.batches_dir.is_symlink() or stage_dir.is_symlink() or self.manifest_path.is_symlink():
+            raise ValueError("Unsafe checkpoint directory.")
+        if not fingerprint.strip():
+            raise ValueError("Missing checkpoint fingerprint.")
+        self.fingerprint = hashlib.sha256(fingerprint.encode()).hexdigest()
         self.total_batches = total_batches
 
+        self._completed: set[int] = set()
         self._ensure_compatible_manifest()
 
     def _ensure_compatible_manifest(self) -> None:
         if not self.manifest_path.is_file():
+            self.clear()
             return
         try:
-            existing = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            existing = read_json(self.manifest_path)
+        except (OSError, ValueError):
             self.clear()
             return
 
-        if existing.get("stage") != self.stage:
+        if not isinstance(existing, dict) or existing.get("stage") != self.stage:
             self.clear()
             return
 
         existing_fp = str(existing.get("fingerprint") or "")
-        if self.fingerprint and existing_fp and existing_fp != self.fingerprint:
+        if existing_fp != self.fingerprint:
             self.clear()
             return
 
-        if self.total_batches > 0 and existing.get("total_batches") not in (None, self.total_batches):
+        indices = existing.get("completed_batches")
+        if (type(existing.get("total_batches")) is not int or existing["total_batches"] != self.total_batches
+                or existing.get("status") not in ("completed", "in_progress", "paused_rate_limited")
+                or not isinstance(indices, list)
+                or any(type(i) is not int or not 0 <= i < self.total_batches for i in indices)
+                or len(indices) != len(set(indices))):
             self.clear()
+            return
+        self._completed.update(indices)
 
     def clear(self) -> None:
+        self._completed.clear()
         if self.batches_dir.is_dir():
             for child in self.batches_dir.glob("batch_*.json"):
                 try:
@@ -205,31 +231,68 @@ class BatchCheckpointStore:
 
     def load_batch(self, batch_index: int) -> Any | None:
         p = self.batch_path(batch_index)
-        if not p.is_file():
+        if batch_index not in self._completed or not p.is_file():
             return None
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            data = read_json(p)
+            if self.stage == "stage25_enrich":
+                if not isinstance(data, dict) or not all(
+                    key and isinstance(row, dict) and all(isinstance(row.get(k), str)
+                    for k in ("romanized", "english_translation")) for key, row in data.items()
+                ):
+                    return None
+            else:
+                if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+                    return None
+                id_key = "cueID" if self.stage == "stage35_qa" else "id"
+                ids = [row.get(id_key) for row in data]
+                if not all(isinstance(key, str) and key for key in ids) or len(set(ids)) != len(ids):
+                    return None
+                for row in data:
+                    if self.stage == "stage35_qa":
+                        if not all(isinstance(row.get(k), str) for k in (
+                                "originalEnglish", "alignedSourceSTT", "suggestedRevision", "rationale")):
+                            return None
+                    elif not isinstance(row.get("text"), str):
+                        return None
+                    elif self.stage == "stage15_stt":
+                        uuid.UUID(row["id"])
+                        if not isinstance(row.get("language"), str) or not _valid_interval(row):
+                            return None
+                        words = row.get("words", [])
+                        if not isinstance(words, list) or not all(
+                            isinstance(w, dict) and isinstance(w.get("word"), str) and _valid_interval(w)
+                            and ("confidence" not in w or type(w["confidence"]) in (float, int)
+                                 and 0 <= w["confidence"] <= 1) for w in words
+                        ):
+                            return None
+                        if any(k in row and not isinstance(row[k], str) for k in (
+                                "speakerLabel", "primaryDialogueText", "mossDialogueText",
+                                "reconciliationSource", "reconciliationNote")):
+                            return None
+                    elif self.stage == "stage2_ocr":
+                        if any(row.get(k) is not None and not isinstance(row[k], str) for k in (
+                                "sheetLabel", "secondaryText", "noiseReason", "typesetCategory", "textColorHex")):
+                            return None
+                        if type(row.get("confidence")) not in (int, float) or not 0 <= row["confidence"] <= 1:
+                            return None
+                        if not all(type(row.get(k)) is bool for k in (
+                                "italic", "isDualSpeaker", "isTextClipped", "isTypeset", "isSourceHardsubOrNoise")):
+                            return None
+            return data
+        except (OSError, ValueError):
             return None
 
     def save_batch(self, batch_index: int, payload: Any) -> Path:
         p = self.batch_path(batch_index)
-        _atomic_write_json(p, payload)
+        atomic_write_json(p, payload)
+        self._completed.add(batch_index)
         completed = self.completed_batch_indices()
         self.write_manifest(status="in_progress", completed_batches=completed)
         return p
 
     def completed_batch_indices(self) -> list[int]:
-        if not self.batches_dir.is_dir():
-            return []
-        found: list[int] = []
-        for path in sorted(self.batches_dir.glob("batch_*.json")):
-            stem = path.stem.replace("batch_", "")
-            if stem.isdigit():
-                idx = int(stem) - 1
-                if idx >= 0:
-                    found.append(idx)
-        return found
+        return sorted(self._completed)
 
     def write_manifest(
         self,
@@ -247,10 +310,10 @@ class BatchCheckpointStore:
             "completed_batches": completed,
             "status": status,
             "quota_scope": quota_scope,
-            "retry_after_seconds": float(retry_after_seconds),
+            "retry_after_seconds": _retry_seconds(retry_after_seconds) or 0.0,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
-        _atomic_write_json(self.manifest_path, manifest)
+        atomic_write_json(self.manifest_path, manifest)
         return manifest
 
 
@@ -268,6 +331,7 @@ def execute_with_rate_limit_guard(
     """Executes `fn()` with automatic 429 RPM/TPM Retry-After + jittered exponential backoff and daily-quota pause."""
     attempt = 0
     total_waited = 0.0
+    max_total_wait_seconds = _retry_seconds(max_total_wait_seconds) or 0.0
 
     while True:
         try:

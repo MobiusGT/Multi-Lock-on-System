@@ -36,7 +36,7 @@ final class ExtractionJob {
     var uid: UUID = UUID()
     var title: String = ""
     var sourcePath: String = ""
-    var statusRaw: String = JobStatus.queued.rawValue
+    var statusRaw: String = "queued"
     var selectedAudioTrackIndex: Int = 0
     var sttLanguageOverrideRaw: String? = nil
     var sttExtraVocabularyRaw: String? = nil
@@ -75,7 +75,7 @@ final class ExtractionJob {
     /// Inline failure message surfaced on failed batch jobs so sequential batch execution continues cleanly.
     var lastErrorMessage: String = ""
     /// Source media or DVD bitmap subtitle input type (S-027 / S-028).
-    var inputSourceKindRaw: String = InputSourceKind.burnedInVideo.rawValue
+    var inputSourceKindRaw: String = "burned_in_video"
     /// Optional sibling video/audio path paired with a VobSub (`.idx`/`.sub`) job.
     var companionVideoPath: String = ""
     /// Optional paired `.ifo` palette file for single `.vob` inputs.
@@ -531,7 +531,7 @@ final class ShowPreset {
     var timingRulesJSON: String = ""
     var glossaryEntriesJSON: String = ""
     var glossaryTermsRaw: String = ""
-    var honorificsPolicyRaw: String = HonorificsPolicy.flagMismatches.rawValue
+    var honorificsPolicyRaw: String = "flag_mismatches"
     var skipOPEDChaptersInOCR: Bool = false
     var openingTemplateASSPath: String? = nil
     var endingTemplateASSPath: String? = nil

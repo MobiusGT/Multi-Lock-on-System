@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import mmap
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,10 +10,12 @@ from typing import Any, Callable, Sequence
 
 from PIL import Image
 
+from .safety import output_directory
 from multi_lock_on_system_worker.dvd_bitmap import (
     BG_RENDER_CANVAS,
     PNG_PADDING_PX,
     classify_spatial_placement,
+    save_indexed_png,
 )
 
 PGS_MAGIC = b"PG"
@@ -94,11 +97,17 @@ def pgs_ycbcr_to_rgb(y: int, cr: int, cb: int, *, use_bt709: bool = True) -> tup
 # MARK: - PGS RLE Codec
 
 
+def _check_size(width: int, height: int) -> None:
+    if not (0 < width <= 4096 and 0 < height <= 2160):
+        raise PGSBitmapError("Invalid PGS dimensions (maximum 4096 × 2160).")
+
+
 def decode_pgs_rle(rle_data: bytes, width: int, height: int) -> bytes:
     """Decodes Blu-ray PGS 8-bit RLE bitmap payload into a flat `width * height` palette-index byte array."""
     if width <= 0 or height <= 0:
         return b""
 
+    _check_size(width, height)
     out = bytearray(width * height)
     data = memoryview(rle_data)
     n = len(data)
@@ -269,8 +278,9 @@ def _render_pgs_object_rgba(
         return None
     default_rgba = (0, 0, 0, 0)
     lut = [palette.get(i, default_rgba) for i in range(256)]
-    rgba = Image.new("RGBA", (obj.width, obj.height), default_rgba)
-    rgba.putdata([lut[idx] for idx in obj.indices])
+    indexed = Image.frombytes("P", (obj.width, obj.height), obj.indices)
+    indexed.putpalette(bytes(channel for entry in lut for channel in entry), rawmode="RGBA")
+    rgba = indexed.convert("RGBA")
 
     pos_x = comp.x
     pos_y = comp.y
@@ -321,6 +331,7 @@ def _group_and_composite_objects(
             groups.append([item])
 
     result: list[_ActiveDisplayCue] = []
+    canvas_pixels = 0
     for group in groups:
         min_x = min(g[1] for g in group)
         min_y = min(g[2] for g in group)
@@ -329,6 +340,10 @@ def _group_and_composite_objects(
         is_forced = any(g[3] for g in group)
         comp_w = max(1, max_x - min_x)
         comp_h = max(1, max_y - min_y)
+        _check_size(comp_w, comp_h)
+        canvas_pixels += comp_w * comp_h
+        if canvas_pixels > 2 * 4096 * 2160:
+            raise PGSBitmapError("PGS composite budget exceeded.")
         canvas = Image.new("RGBA", (comp_w, comp_h), (0, 0, 0, 0))
         for img, ox, oy, _ in group:
             canvas.alpha_composite(img, (ox - min_x, oy - min_y))
@@ -350,12 +365,13 @@ def parse_pgs_sup(
     raw_bytes: bytes,
     *,
     forced_only: bool = False,
+    on_cue: Callable[[PGSCue, int, int], None] | None = None,
 ) -> tuple[int, int, list[PGSCue]]:
     """Parses a complete Blu-ray PGS (`.sup`) binary buffer into positioned RGBA `PGSCue` objects."""
     if not raw_bytes:
         return (1920, 1080, [])
 
-    data = memoryview(raw_bytes)
+    data = raw_bytes
     n = len(data)
     pos = 0
 
@@ -378,18 +394,20 @@ def parse_pgs_sup(
         for cue in active_cues:
             resolved_end = end_ms if end_ms > cue.start_ms else cue.start_ms + 2500
             if not forced_only or cue.is_forced:
-                finished_cues.append(
-                    PGSCue(
-                        start_ms=cue.start_ms,
-                        end_ms=resolved_end,
-                        x1=cue.x1,
-                        y1=cue.y1,
-                        x2=cue.x2,
-                        y2=cue.y2,
-                        image=cue.image,
-                        is_forced=cue.is_forced,
-                    )
+                finished = PGSCue(
+                    start_ms=cue.start_ms,
+                    end_ms=resolved_end,
+                    x1=cue.x1,
+                    y1=cue.y1,
+                    x2=cue.x2,
+                    y2=cue.y2,
+                    image=cue.image,
+                    is_forced=cue.is_forced,
                 )
+                if on_cue:
+                    on_cue(finished, frame_width, frame_height)
+                else:
+                    finished_cues.append(finished)
         active_cues = []
 
     def _finalize_display_set() -> None:
@@ -411,10 +429,14 @@ def parse_pgs_sup(
 
         palette = palettes.get(pcs["paletteID"], {})
         rendered: list[tuple[Image.Image, int, int, bool]] = []
+        display_pixels = 0
         for comp in comp_objs:
             obj = objects.get(comp.object_id)
             if obj is None:
                 continue
+            display_pixels += obj.width * obj.height
+            if display_pixels > 2 * 4096 * 2160:
+                raise PGSBitmapError("PGS display set too large.")
             out = _render_pgs_object_rgba(obj, palette, comp)
             if out is not None:
                 img, ox, oy = out
@@ -449,6 +471,7 @@ def parse_pgs_sup(
 
         if seg_type == SEG_PCS:
             pcs = _parse_pcs_payload(payload)
+            _check_size(pcs["videoWidth"], pcs["videoHeight"])
             if pcs["videoWidth"] > 0 and pcs["videoHeight"] > 0:
                 frame_width = pcs["videoWidth"]
                 frame_height = pcs["videoHeight"]
@@ -478,6 +501,7 @@ def parse_pgs_sup(
                     continue
                 # 3-byte object_data_length covers (width(2) + height(2) + rle_data)
                 obj_w, obj_h = struct.unpack_from(">HH", payload, 7)
+                _check_size(obj_w, obj_h)
                 ods_fragments[obj_id] = {
                     "width": obj_w,
                     "height": obj_h,
@@ -488,6 +512,10 @@ def parse_pgs_sup(
                 if frag is not None:
                     frag["chunks"].extend(payload[4:])
 
+            if (len(ods_fragments) > 256 or len(objects) > 256
+                    or sum(len(f["chunks"]) for f in ods_fragments.values()) > 32 * 1024**2
+                    or sum(len(o.indices) for o in objects.values()) > 64 * 1024**2):
+                raise PGSBitmapError("PGS epoch budget exceeded.")
             if is_last and obj_id in ods_fragments:
                 frag = ods_fragments.pop(obj_id)
                 w = int(frag["width"])
@@ -520,16 +548,16 @@ def render_pgs_cue_to_png(cue: PGSCue, output_path: Path) -> tuple[int, int]:
     bbox = rgba.getbbox()
     if bbox is not None:
         rgba = rgba.crop(bbox)
-    if rgba.height < 48:
+    if rgba.height < 48 and rgba.width <= 2048:
         rgba = rgba.resize((rgba.width * 2, rgba.height * 2), Image.Resampling.LANCZOS)
 
-    out_w = rgba.width + PNG_PADDING_PX * 2
-    out_h = rgba.height + PNG_PADDING_PX * 2
+    out_w = min(4096, rgba.width + PNG_PADDING_PX * 2)
+    out_h = min(2160, rgba.height + PNG_PADDING_PX * 2)
     canvas = Image.new("RGBA", (out_w, out_h), (*BG_RENDER_CANVAS, 255))
-    canvas.alpha_composite(rgba, (PNG_PADDING_PX, PNG_PADDING_PX))
+    canvas.alpha_composite(rgba, ((out_w - rgba.width) // 2, (out_h - rgba.height) // 2))
     rgb_out = canvas.convert("RGB")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    rgb_out.save(output_path, format="PNG", compress_level=6, optimize=False)
+    save_indexed_png(rgb_out, output_path)
     return rgb_out.size
 
 
@@ -540,7 +568,7 @@ def decode_pgs_subtitles(
 ) -> dict[str, Any]:
     """Worker entry point decoding a `.sup` Blu-ray PGS file into crisp PNGs with exact timestamps & placement."""
     source_path = Path(str(payload.get("sourcePath") or ""))
-    output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-pgs-crops"))
+    output_dir = output_directory(payload.get("outputDir"), "pgs")
     forced_only = bool(payload.get("forcedOnly") or False)
     stream_id = int(payload.get("subtitleStreamID") if payload.get("subtitleStreamID") is not None else 0)
 
@@ -550,13 +578,10 @@ def decode_pgs_subtitles(
     if on_progress:
         on_progress(0.1, 0, 1, f"Parsing Blu-ray PGS segments in {source_path.name}…")
 
-    raw_bytes = source_path.read_bytes()
-    frame_w, frame_h, cues = parse_pgs_sup(raw_bytes, forced_only=forced_only)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
     cues_out: list[dict[str, Any]] = []
-    total = len(cues)
-    for idx, cue in enumerate(cues, start=1):
+
+    def emit(cue: PGSCue, frame_w: int, frame_h: int) -> None:
+        idx = len(cues_out) + 1
         filename = f"cue_{idx:04d}.png"
         out_path = output_dir / filename
         render_pgs_cue_to_png(cue, out_path)
@@ -576,14 +601,12 @@ def decode_pgs_subtitles(
                 "typesetBounds": norm_bounds,
             }
         )
-        if on_progress and (idx == total or idx % 10 == 0):
-            on_progress(
-                0.35 + 0.65 * (idx / max(1, total)),
-                idx,
-                total,
-                f"Rendered Blu-ray PGS cue {idx} / {total}…",
-            )
+        if on_progress and idx % 50 == 0:
+            on_progress(0.5, idx, idx, f"Rendered {idx} PGS cues…")
 
+    with source_path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        frame_w, frame_h, _ = parse_pgs_sup(data, forced_only=forced_only, on_cue=emit)
+    total = len(cues_out)
     if on_progress:
         on_progress(1.0, total, total, f"Decoded {total} Blu-ray PGS subtitle cues.")
 

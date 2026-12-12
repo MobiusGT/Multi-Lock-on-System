@@ -310,7 +310,7 @@ extension AppModel {
             return
         }
 
-        let jobsByUID = Dictionary(uniqueKeysWithValues: fetchJobs().map { ($0.uid, $0) })
+        let jobsByUID = Dictionary(fetchJobs().map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         let remainingUIDs = saved.orderedJobUIDs.filter { uid in
             guard let job = jobsByUID[uid] else { return false }
             return job.status != .completed

@@ -199,9 +199,11 @@ enum Stage25Runner {
             throw Stage25RunnerError.missingStage25Result
         }
 
-        let enriched: [CachedEnrichedSTTSegment] = result.segments.map { seg in
-            CachedEnrichedSTTSegment(
-                id: UUID(uuidString: seg.id) ?? UUID(),
+        var expected = Set(request.sttSegments.map(\.id))
+        let enriched: [CachedEnrichedSTTSegment] = result.segments.compactMap { seg in
+            guard let id = UUID(uuidString: seg.id), expected.remove(id) != nil else { return nil }
+            return CachedEnrichedSTTSegment(
+                id: id,
                 startMs: seg.startMs,
                 endMs: seg.endMs,
                 language: seg.language,
@@ -218,6 +220,7 @@ enum Stage25Runner {
 
         let paused = result.pausedRateLimited == true
         if !paused {
+            guard expected.isEmpty else { throw Stage25RunnerError.missingStage25Result }
             try cacheManager.saveStage25Enrichment(
                 enriched,
                 fingerprint: request.stage25Fingerprint,

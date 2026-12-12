@@ -100,8 +100,8 @@ public enum ChapterHelper: Sendable {
     public static let previewDurationBoundsMs: ClosedRange<Int> = 5_000...45_000
 
     private static let previewPattern = #"(?i)(?:^|\b)(?:next\s+episode\s+preview|episode\s+preview|next\s+time\s+preview|preview|pv|teaser)(?:\b|$)"#
-    private static let openingPattern = #"(?i)(?:^|\b)(?:opening(?:\s+theme|\s+credits|\s+song)?|op(?:\s*\d+)?|intro)(?:\b|$)"#
-    private static let endingPattern = #"(?i)(?:^|\b)(?:ending(?:\s+theme|\s+credits|\s+song)?|ed(?:\s*\d+)?|outro)(?:\b|$)"#
+    private static let openingPattern = #"(?i)(?:^|\b)(?:opening(?:\s+theme|\s+credits|\s+song)?|^(?:op(?:\s*\d+)?|intro)(?=$|\s*[-:（(]))(?:\b|$)"#
+    private static let endingPattern = #"(?i)(?:^|\b)(?:ending(?:\s+theme|\s+credits|\s+song)?|^(?:ed(?:\s*\d+)?|outro)(?=$|\s*[-:（(]))(?:\b|$)"#
     private static let nonThemeExclusionPattern = #"(?i)\b(?:post[\-\s]?opening|pre[\-\s]?opening|post[\-\s]?ending|part\s+[ab12]|act\s+[123]|episode)\b"#
 
     /// Classifies an MKV chapter title + duration into `.opening`, `.ending`, `.preview`, or `.other`
@@ -131,8 +131,8 @@ public enum ChapterHelper: Sendable {
         return .other
     }
 
-    /// Returns sorted, non-overlapping `[startMs...endMs]` intervals for `.opening` and `.ending` chapters.
-    public static func skipIntervalsMs(from chapters: [MediaChapter]) -> [ClosedRange<Int>] {
+    /// Returns sorted, non-overlapping `[startMs, endMs)` intervals for `.opening` and `.ending` chapters.
+    public static func skipIntervalsMs(from chapters: [MediaChapter]) -> [Range<Int>] {
         let raw = chapters
             .filter { ($0.kind == .opening || $0.kind == .ending) && $0.endMs > $0.startMs }
             .sorted { lhs, rhs in
@@ -141,11 +141,11 @@ public enum ChapterHelper: Sendable {
             }
         guard !raw.isEmpty else { return [] }
 
-        var merged: [ClosedRange<Int>] = []
+        var merged: [Range<Int>] = []
         for ch in raw {
-            let range = ch.startMs...ch.endMs
+            let range = ch.startMs..<ch.endMs
             if let last = merged.last, range.lowerBound <= last.upperBound {
-                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, range.upperBound)
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
             } else {
                 merged.append(range)
             }
@@ -154,7 +154,7 @@ public enum ChapterHelper: Sendable {
     }
 
     /// Returns `true` when `timestampMs` lies inside any OP/ED skip interval.
-    public static func shouldSkip(timestampMs: Int, skipIntervals: [ClosedRange<Int>]) -> Bool {
+    public static func shouldSkip(timestampMs: Int, skipIntervals: [Range<Int>]) -> Bool {
         for range in skipIntervals {
             if timestampMs < range.lowerBound { return false }
             if range.contains(timestampMs) { return true }
@@ -220,17 +220,10 @@ public enum ChapterHelper: Sendable {
     /// Reads an `.ass` template file from disk and shifts all `Dialogue:` events forward by `offsetMs`.
     public static func loadTemplateBundle(fromPath path: String, offsetMs: Int) -> ASSNonDialogueBundle? {
         let url = URL(fileURLWithPath: path)
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        let rawASS: String
-        if let utf8 = String(data: data, encoding: .utf8) {
-            rawASS = utf8
-        } else if let utf16 = String(data: data, encoding: .utf16) {
-            rawASS = utf16
-        } else if let latin1 = String(data: data, encoding: .isoLatin1) {
-            rawASS = latin1
-        } else {
-            rawASS = String(decoding: data, as: UTF8.self)
-        }
+        guard url.pathExtension.lowercased() == "ass",
+              let data = try? SafeFiles.read(url, limit: 2 * 1024 * 1024) else { return nil }
+        let bom = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
+        guard let rawASS = String(data: data, encoding: bom ? .utf16 : .utf8) else { return nil }
         let bundle = shiftASSTemplateEvents(rawASS: rawASS, offsetMs: offsetMs)
         return bundle.isEmpty ? nil : bundle
     }
@@ -284,7 +277,7 @@ public enum ChapterHelper: Sendable {
                         let name = fields[nameIndex].trimmingCharacters(in: .whitespaces)
                         let key = name.lowercased()
                         if !key.isEmpty && styleLineByNameLower[key] == nil {
-                            styleLineByNameLower[key] = line
+                            styleLineByNameLower[key] = ASSStyleMerger.normalizedStyle(fields, format: styleFormat)
                             orderedStyleNames.append(key)
                         }
                     }
@@ -294,24 +287,25 @@ public enum ChapterHelper: Sendable {
                 if lower.hasPrefix("format:") {
                     eventFormat = splitCommaFields(String(line.dropFirst(7))).map { $0.lowercased() }
                 } else if lower.hasPrefix("dialogue:") {
+                    guard events.count < 20_000 else { break }
                     let payload = String(line.dropFirst(9)).trimmingCharacters(in: .whitespaces)
                     let keys = eventFormat.isEmpty
                         ? ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
                         : eventFormat
-                    let fields = splitCommaFields(payload, maxSplit: max(10, keys.count) - 1)
+                    let fields = splitCommaFields(payload, maxSplit: keys.count - 1)
                     var map: [String: String] = [:]
                     for (idx, k) in keys.enumerated() where idx < fields.count {
                         map[k] = fields[idx]
                     }
                     guard let startStr = map["start"],
                           let endStr = map["end"],
-                          let rawStartMs = parseASSTimestampMs(startStr),
-                          let rawEndMs = parseASSTimestampMs(endStr),
+                          let rawStartMs = SubtitleTime.parse(startStr),
+                          let rawEndMs = SubtitleTime.parse(endStr),
                           let rawText = map["text"]
                     else { continue }
 
-                    let shiftedStart = max(0, rawStartMs + offsetMs)
-                    let shiftedEnd = max(shiftedStart + 10, rawEndMs + offsetMs)
+                    let shiftedStart = min(SubtitleTime.limit - 10, max(0, rawStartMs + SubtitleTime.clamp(offsetMs)))
+                    let shiftedEnd = max(shiftedStart + 10, SubtitleTime.clamp(rawEndMs + SubtitleTime.clamp(offsetMs)))
                     let styleName = map["style"] ?? "Default"
                     usedStyleNamesLower.insert(styleName.lowercased())
 
@@ -370,26 +364,5 @@ public enum ChapterHelper: Sendable {
         }
         result.append(current.trimmingCharacters(in: .whitespaces))
         return result
-    }
-
-    private static func parseASSTimestampMs(_ raw: String) -> Int? {
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = cleaned.split(separator: ":")
-        guard parts.count == 3,
-              let hours = Int(parts[0]),
-              let minutes = Int(parts[1])
-        else { return nil }
-        let secParts = parts[2].split(separator: ".")
-        guard let seconds = Int(secParts[0]) else { return nil }
-        let fracStr = secParts.count > 1 ? String(secParts[1]) : "0"
-        let ms: Int
-        if fracStr.count == 2, let cs = Int(fracStr) {
-            ms = cs * 10
-        } else if let rawFrac = Int(fracStr.padding(toLength: 3, withPad: "0", startingAt: 0).prefix(3)) {
-            ms = rawFrac
-        } else {
-            ms = 0
-        }
-        return max(0, ((hours * 3600 + minutes * 60 + seconds) * 1000) + ms)
     }
 }

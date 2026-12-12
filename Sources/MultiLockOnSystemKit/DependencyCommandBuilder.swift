@@ -41,10 +41,33 @@ public struct DependencyCommandPlan: Equatable, Sendable {
 
 /// Pure command builder for installing, updating, or reinstalling uv and ffmpeg/ffprobe.
 public enum DependencyCommandBuilder: Sendable {
-    /// Reliable static arm64 macOS build archive URLs used when Homebrew is not installed.
-    public static let staticFFmpegArm64URL = "https://www.osxexperts.net/ffmpeg7arm.zip"
-    public static let staticFFprobeArm64URL = "https://www.osxexperts.net/ffprobe7arm.zip"
-    public static let uvStandaloneInstallURL = "https://astral.sh/uv/install.sh"
+    public static let staticFFmpegArm64URL = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64"
+    public static let staticFFprobeArm64URL = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-arm64"
+    public static let uvStandaloneInstallURL = "https://github.com/astral-sh/uv/releases/download/0.13.12/uv-aarch64-apple-darwin.tar.gz"
+
+    private static func verifiedInstaller(bin: String, downloads: String) -> String {
+        """
+        set -euo pipefail
+        export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+        bin=\(shellQuote(bin))
+        mkdir -p "$bin"
+        tmp=$(mktemp -d "$bin/.install.XXXXXXXX")
+        trap 'rm -rf "$tmp"' EXIT
+        cd "$tmp"
+        fetch() {
+            curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --max-filesize 150000000 --max-time 180 -fsSL "$1" -o "$2"
+            echo "$3  $2" | shasum -a 256 -c -
+        }
+        deploy() {
+            [[ -f "$1" && ! -L "$1" && ! -d "$bin/$1" && ! -L "$bin/$1" ]]
+            chmod 755 "$1"
+            codesign --force -s - "$1"
+            codesign --verify --strict "$1"
+            mv -f "$1" "$bin/$1"
+        }
+        \(downloads)
+        """
+    }
 
     public static func plan(
         for tool: DependencyTool,
@@ -84,51 +107,21 @@ public enum DependencyCommandBuilder: Sendable {
         homebrewPath: String?,
         managedBinDirectory: String
     ) -> DependencyCommandPlan {
-        // Homebrew-managed uv -> brew upgrade / reinstall
-        if probe.source == .homebrew, let brew = homebrewPath {
-            let subcommand = action == .reinstall ? "reinstall" : "upgrade"
-            return DependencyCommandPlan(
-                summary: "\(action.buttonTitle) uv via Homebrew",
-                executable: brew,
-                arguments: [subcommand, "uv"]
-            )
+        if let brew = homebrewPath, !brew.isEmpty {
+            let command = probe.source != .homebrew || action == .install ? "install"
+                : (action == .reinstall ? "reinstall" : "upgrade")
+            return DependencyCommandPlan(summary: "\(action.buttonTitle) uv via Homebrew",
+                                         executable: brew, arguments: [command, "uv"])
         }
-
-        // Standalone or App-Managed uv -> `uv self update`
-        if (probe.source == .standalone || probe.source == .appManaged || probe.source == .custom),
-           let execPath = probe.executablePath,
-           action == .update
-        {
-            return DependencyCommandPlan(
-                summary: "Update uv via uv self update",
-                executable: execPath,
-                arguments: ["self", "update"]
-            )
-        }
-
-        // Installing or reinstalling when Homebrew is present
-        if let brew = homebrewPath, probe.source == .missing || probe.source == .homebrew {
-            let subcommand = action == .reinstall ? "reinstall" : "install"
-            return DependencyCommandPlan(
-                summary: "\(action.buttonTitle) uv via Homebrew",
-                executable: brew,
-                arguments: [subcommand, "uv"]
-            )
-        }
-
-        // Standalone arm64 install into App-Managed bin directory when Homebrew is absent
-        let quotedBin = shellQuote(managedBinDirectory)
-        let script = """
-        set -euo pipefail
-        mkdir -p \(quotedBin)
-        curl -LsSf \(shellQuote(uvStandaloneInstallURL)) | env UV_INSTALL_DIR=\(quotedBin) UV_NO_MODIFY_PATH=1 sh
-        chmod +x \(quotedBin)/uv
-        xattr -dr com.apple.quarantine \(quotedBin)/uv 2>/dev/null || true
-        """
+        let script = verifiedInstaller(bin: managedBinDirectory, downloads: """
+        fetch \(shellQuote(uvStandaloneInstallURL)) uv.tar.gz d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c
+        tar -xzf uv.tar.gz --strip-components 1 uv-aarch64-apple-darwin/uv
+        deploy uv
+        """)
         return DependencyCommandPlan(
             summary: "\(action.buttonTitle) standalone uv into App-Managed bin",
             executable: "/bin/zsh",
-            arguments: ["-c", script]
+            arguments: ["-f", "-c", script]
         )
     }
 
@@ -140,13 +133,13 @@ public enum DependencyCommandBuilder: Sendable {
         managedBinDirectory: String
     ) -> DependencyCommandPlan {
         // When Homebrew is present, install/upgrade/reinstall the ffmpeg formula (provides both ffmpeg & ffprobe).
-        if let brew = homebrewPath, probe.source != .appManaged {
+        if let brew = homebrewPath, !brew.isEmpty {
             let subcommand: String
             switch action {
             case .install:
                 subcommand = "install"
             case .update:
-                subcommand = probe.isInstalled ? "upgrade" : "install"
+                subcommand = probe.source == .homebrew ? "upgrade" : "install"
             case .reinstall:
                 subcommand = "reinstall"
             }
@@ -157,26 +150,16 @@ public enum DependencyCommandBuilder: Sendable {
             )
         }
 
-        // Without Homebrew: static arm64 download + unzip + chmod +x + remove quarantine into App-Managed bin.
-        let quotedBin = shellQuote(managedBinDirectory)
-        let script = """
-        set -euo pipefail
-        mkdir -p \(quotedBin)
-        tmp_dir=$(mktemp -d)
-        trap 'rm -rf "$tmp_dir"' EXIT
-        curl -fL \(shellQuote(staticFFmpegArm64URL)) -o "$tmp_dir/ffmpeg.zip"
-        curl -fL \(shellQuote(staticFFprobeArm64URL)) -o "$tmp_dir/ffprobe.zip"
-        ditto -xk "$tmp_dir/ffmpeg.zip" "$tmp_dir/ffmpeg_out"
-        ditto -xk "$tmp_dir/ffprobe.zip" "$tmp_dir/ffprobe_out"
-        cp -f "$tmp_dir/ffmpeg_out/ffmpeg" \(quotedBin)/ffmpeg
-        cp -f "$tmp_dir/ffprobe_out/ffprobe" \(quotedBin)/ffprobe
-        chmod +x \(quotedBin)/ffmpeg \(quotedBin)/ffprobe
-        xattr -dr com.apple.quarantine \(quotedBin)/ffmpeg \(quotedBin)/ffprobe 2>/dev/null || true
-        """
+        let script = verifiedInstaller(bin: managedBinDirectory, downloads: """
+        fetch \(shellQuote(staticFFmpegArm64URL)) ffmpeg a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584
+        fetch \(shellQuote(staticFFprobeArm64URL)) ffprobe bb2db6f5d8cef919da12fbf592119a987202a8c060a886f3cab091f9cab90b64
+        deploy ffmpeg
+        deploy ffprobe
+        """)
         return DependencyCommandPlan(
             summary: "\(action.buttonTitle) static arm64 \(tool.displayName) into App-Managed bin",
             executable: "/bin/zsh",
-            arguments: ["-c", script]
+            arguments: ["-f", "-c", script]
         )
     }
 

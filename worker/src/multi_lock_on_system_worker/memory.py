@@ -17,7 +17,7 @@ class MemoryReleaseReport:
 
     @property
     def released_any(self) -> bool:
-        return self.mlx_cache_cleared or self.torch_mps_cleared or self.gc_collected >= 0
+        return self.mlx_cache_cleared or self.torch_mps_cleared or self.gc_collected > 0 or "ModelHolder.model" in self.actions
 
 
 def release_accelerator_memory(stage_label: str = "") -> MemoryReleaseReport:
@@ -27,45 +27,48 @@ def release_accelerator_memory(stage_label: str = "") -> MemoryReleaseReport:
     Stage 1.5 Whisper and Stage 2 MLX Vision weights from stacking simultaneously in unified memory.
     """
     actions: list[str] = []
-    collected = gc.collect()
-    actions.append(f"gc.collect({collected})")
+    try:
+        holder = getattr(sys.modules.get("mlx_whisper.transcribe"), "ModelHolder", None)
+    except Exception:
+        holder = None
+    for field_name in ("model", "model_path"):
+        try:
+            if holder is not None:
+                populated = getattr(holder, field_name, None) is not None
+                setattr(holder, field_name, None)
+                if populated:
+                    actions.append(f"ModelHolder.{field_name}")
+        except Exception:
+            pass
 
-    mlx_cleared = False
+    def collect() -> int:
+        try:
+            count = gc.collect()
+            actions.append(f"gc.collect({count})")
+            return count
+        except Exception:
+            return 0
+
+    collected = collect()
     mx = sys.modules.get("mlx.core")
-    if mx is not None:
-        metal = getattr(mx, "metal", None)
-        metal_clear = getattr(metal, "clear_cache", None) if metal is not None else None
-        if callable(metal_clear):
-            metal_clear()
-            mlx_cleared = True
-            actions.append("mx.metal.clear_cache()")
-        else:
-            top_clear = getattr(mx, "clear_cache", None)
-            if callable(top_clear):
-                top_clear()
-                mlx_cleared = True
-                actions.append("mx.clear_cache()")
-
-    torch_mps_cleared = False
-    torch_mod = sys.modules.get("torch")
-    if torch_mod is not None:
-        mps = getattr(torch_mod, "mps", None)
-        empty_cache = getattr(mps, "empty_cache", None) if mps is not None else None
-        is_available = getattr(mps, "is_available", None) if mps is not None else None
-        if callable(empty_cache):
-            available = True if not callable(is_available) else bool(is_available())
-            if available:
-                empty_cache()
-                torch_mps_cleared = True
-                actions.append("torch.mps.empty_cache()")
-
-    # Second GC pass after releasing Metal/MPS buffers to finalize native wrappers promptly.
-    collected += gc.collect()
-
-    return MemoryReleaseReport(
-        stage_label=stage_label,
-        gc_collected=collected,
-        mlx_cache_cleared=mlx_cleared,
-        torch_mps_cleared=torch_mps_cleared,
-        actions=tuple(actions),
-    )
+    mlx_cleared = False
+    for method, args in (("set_cache_limit", (2 * 1024**3,)), ("clear_cache", ())):
+        for backend in ("mx", "mx.metal"):
+            try:
+                target = mx if backend == "mx" else mx.metal
+                getattr(target, method)(*args)
+                actions.append(f"{backend}.{method}()")
+                mlx_cleared = method == "clear_cache"
+                break
+            except Exception:
+                continue
+    torch_cleared = False
+    try:
+        mps = getattr(sys.modules.get("torch"), "mps", None)
+        if mps is not None and getattr(mps, "is_available", lambda: True)():
+            mps.empty_cache()
+            torch_cleared = True
+            actions.append("torch.mps.empty_cache()")
+    except Exception:
+        pass
+    return MemoryReleaseReport(stage_label, collected + collect(), mlx_cleared, torch_cleared, tuple(actions))

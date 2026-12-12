@@ -120,9 +120,14 @@ public struct TimingRecommendationResult: Equatable, Sendable {
 public enum SceneCutDetector: Sendable {
     public static let defaultThreshold: Double = 0.35
 
+    private static func thresholdArgument(_ threshold: Double) -> String {
+        let value = threshold.isFinite ? min(1, max(0, threshold)) : defaultThreshold
+        return String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), value)
+    }
+
     /// FFmpeg arguments to detect video shot boundaries cleanly without decoding audio.
     public static func ffmpegArguments(videoURL: URL, threshold: Double = defaultThreshold) -> [String] {
-        let formattedThreshold = String(format: "%.2f", threshold)
+        let formattedThreshold = thresholdArgument(threshold)
         return [
             "-hide_banner",
             "-nostats",
@@ -140,7 +145,7 @@ public enum SceneCutDetector: Sendable {
     public static func parseShowinfoOutput(_ stderr: String, minSeparationMs: Int = 150) -> [Int] {
         guard !stderr.isEmpty else { return [] }
         let nsText = stderr as NSString
-        guard let regex = try? NSRegularExpression(pattern: #"pts_time:([0-9]+(?:\.[0-9]+)?)"#) else {
+        guard let regex = try? NSRegularExpression(pattern: #"pts_time:([0-9]{1,7}(?:\.[0-9]{1,12})?)(?![0-9.eE])"#) else {
             return []
         }
         let matches = regex.matches(in: stderr, range: NSRange(location: 0, length: nsText.length))
@@ -148,7 +153,7 @@ public enum SceneCutDetector: Sendable {
         rawMs.reserveCapacity(matches.count)
         for match in matches where match.numberOfRanges >= 2 {
             let token = nsText.substring(with: match.range(at: 1))
-            if let seconds = Double(token), seconds.isFinite, seconds >= 0 {
+            if let seconds = Double(token), seconds.isFinite, seconds >= 0, seconds < 1e7 {
                 rawMs.append(Int((seconds * 1000.0).rounded()))
             }
         }
@@ -164,12 +169,12 @@ public enum SceneCutDetector: Sendable {
         return deduped
     }
 
-    /// Deterministic file cache key combining canonical path, file size, and mtime.
-    public static func cacheFileURL(in cacheDirectory: URL, videoURL: URL) -> URL {
+    /// Deterministic file cache key combining canonical path, file size, mtime and effective threshold.
+    public static func cacheFileURL(in cacheDirectory: URL, videoURL: URL, threshold: Double = defaultThreshold) -> URL {
         let attrs = (try? FileManager.default.attributesOfItem(atPath: videoURL.path)) ?? [:]
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let signature = "\(videoURL.standardizedFileURL.path)|\(size)|\(Int(mtime))"
+        let signature = "\(videoURL.standardizedFileURL.path)|\(size)|\(mtime)|\(thresholdArgument(threshold))"
         var hash: UInt64 = 14695981039346656037
         for byte in signature.utf8 {
             hash ^= UInt64(byte)
@@ -179,17 +184,23 @@ public enum SceneCutDetector: Sendable {
         return cacheDirectory.appendingPathComponent("scene_cuts_\(hex).json")
     }
 
-    public static func loadCachedSceneCuts(in cacheDirectory: URL, videoURL: URL) -> [Int]? {
-        let fileURL = cacheFileURL(in: cacheDirectory, videoURL: videoURL)
-        guard let data = try? Data(contentsOf: fileURL),
-              let cuts = try? JSONDecoder().decode([Int].self, from: data)
+    static func validCuts(_ cuts: [Int]) -> Bool {
+        cuts.count <= 200_000 && cuts.allSatisfy { (0..<10_000_000_000).contains($0) }
+            && zip(cuts, cuts.dropFirst()).allSatisfy { $0.0 < $0.1 }
+    }
+
+    public static func loadCachedSceneCuts(in cacheDirectory: URL, videoURL: URL, threshold: Double = defaultThreshold) -> [Int]? {
+        let fileURL = cacheFileURL(in: cacheDirectory, videoURL: videoURL, threshold: threshold)
+        guard let data = try? SafeFiles.read(fileURL, limit: 4 * 1024 * 1024),
+              let cuts = try? JSONDecoder().decode([Int].self, from: data), validCuts(cuts)
         else { return nil }
         return cuts
     }
 
-    public static func saveCachedSceneCuts(_ cuts: [Int], in cacheDirectory: URL, videoURL: URL) {
+    public static func saveCachedSceneCuts(_ cuts: [Int], in cacheDirectory: URL, videoURL: URL, threshold: Double = defaultThreshold) {
+        guard validCuts(cuts) else { return }
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-        let fileURL = cacheFileURL(in: cacheDirectory, videoURL: videoURL)
+        let fileURL = cacheFileURL(in: cacheDirectory, videoURL: videoURL, threshold: threshold)
         if let data = try? JSONEncoder().encode(cuts) {
             try? data.write(to: fileURL, options: .atomic)
         }
@@ -436,13 +447,15 @@ public enum TimingRecommendationEngine: Sendable {
         let sortedSpeech = speechIntervals.sorted { $0.startMs < $1.startMs }
         let sortedCuts = sceneCutMs.sorted()
 
-        let scoreOrder: [Int]
+        var scoreOrder: [Int]
         if !tracks.isEmpty {
             scoreOrder = scoreTracks(tracks, speechIntervals: sortedSpeech, sceneCutMs: sortedCuts)
                 .scores.map(\.slotIndex)
         } else {
             scoreOrder = [recommendedSlot, 0, 1, 2, 3]
         }
+        var ranked = Set<Int>()
+        scoreOrder = scoreOrder.filter { ranked.insert($0).inserted }
 
         var updated = rows
 
@@ -654,7 +667,7 @@ public enum TimingRecommendationEngine: Sendable {
         guard !cells.isEmpty else { return nil }
         if cells.count == 1 { return cells.first }
 
-        let rankBySlot = Dictionary(uniqueKeysWithValues: tieBreakOrder.enumerated().map { ($1, $0) })
+        let rankBySlot = Dictionary(tieBreakOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
 
         var bestCell: SubCompareTrackCell?
         var bestScore = -Double.infinity

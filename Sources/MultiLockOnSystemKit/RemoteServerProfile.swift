@@ -239,7 +239,12 @@ public enum RemoteServerDiscovery: Sendable {
 
         // Preserve OpenAI/Ollama discovery while deduplicating and sorting deterministically.
         var seen = Set<String>()
-        let unique = found.filter { seen.insert($0).inserted }
+        var unique: [String] = []
+        for name in found where name.utf8.count <= 200 &&
+            name.rangeOfCharacter(from: .controlCharacters) == nil && seen.insert(name).inserted {
+            unique.append(name)
+            if unique.count == 500 { break }
+        }
         if unique.isEmpty && root["data"] == nil && root["models"] == nil {
             throw RemoteServerDiscoveryError.invalidPayload
         }

@@ -667,9 +667,8 @@ struct BitmapSubsPage: View {
     }
 
     private func cropURL(for cue: SubtitleCue, in job: ExtractionJob) -> URL? {
-        guard !cue.cropFilename.isEmpty else { return nil }
-        let url = model.stageCache.stage1CropsDirectory(for: job.uid).appending(path: cue.cropFilename)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        CropPathResolver.resolve(cropsDir: model.stageCache.stage1CropsDirectory(for: job.uid),
+                                 filename: cue.cropFilename)
     }
 
     private func resolvedBounds(for cue: SubtitleCue) -> NormalizedRect {
@@ -787,8 +786,8 @@ private struct BitmapImageCanvas: View {
         ZStack {
             Canvas { context, size in
                 let tile: CGFloat = 12
-                let darkA = Color(white: 0.08)
-                let darkB = Color(white: 0.12)
+                let darkA = Surface.videoCanvas
+                let darkB = KitInk.scrim
                 var y: CGFloat = 0
                 var row = 0
                 while y < size.height {
@@ -814,8 +813,8 @@ private struct BitmapImageCanvas: View {
             } else {
                 Text(fallbackText.isEmpty ? "Bitmap Preview" : fallbackText)
                     .font(.title3.weight(.bold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black, radius: 2, x: 0, y: 1)
+                    .foregroundStyle(KitInk.scrimText)
+                    .shadow(color: KitInk.scrim, radius: 2, x: 0, y: 1)
                     .multilineTextAlignment(.center)
                     .padding(Space.md)
             }
@@ -881,7 +880,7 @@ private struct SpatialPlacementMinimap: View {
                         p.move(to: CGPoint(x: 0, y: h / 2))
                         p.addLine(to: CGPoint(x: w, y: h / 2))
                     }
-                    .stroke(Color.white.opacity(0.10), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .stroke(Surface.hairline, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
                     RoundedRectangle(cornerRadius: 2, style: .continuous) // grid: ok minimap cue box
                         .fill(highlightColor.opacity(0.28))

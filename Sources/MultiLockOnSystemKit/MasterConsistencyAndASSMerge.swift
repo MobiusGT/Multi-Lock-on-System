@@ -147,6 +147,10 @@ public enum MasterConsistencyLinter: Sendable {
         return deduped.sorted { lhs, rhs in
             if lhs.rowIndex != rhs.rowIndex { return lhs.rowIndex < rhs.rowIndex }
             return lhs.id < rhs.id
+        }.enumerated().map { index, issue in
+            var unique = issue
+            unique.id += "-\(index)"
+            return unique
         }
     }
 
@@ -503,13 +507,18 @@ public enum MasterConsistencyLinter: Sendable {
 
             let isSingleWordCanonical = !canonical.contains(" ") && !OriginalCCReferenceHelper.containsDisallowedNonLatinScript(canonical)
 
+            func termRegex(_ term: String) -> NSRegularExpression? {
+                try? NSRegularExpression(pattern: "\\b" + NSRegularExpression.escapedPattern(for: term) + "\\b",
+                                         options: [.caseInsensitive])
+            }
+            let exactRe = termRegex(canonical)
+            let aliases = rawAliases.compactMap(termRegex)
             for line in lines {
                 // Skip if the line already uses the exact canonical spelling
                 if line.text.range(of: canonical, options: []) != nil { continue }
 
                 // 3a. Case-insensitive casing drift on the exact canonical term (e.g. "veda" instead of "Veda")
-                let exactPattern = "\\b" + NSRegularExpression.escapedPattern(for: canonical) + "\\b"
-                if let exactRe = try? NSRegularExpression(pattern: exactPattern, options: [.caseInsensitive]) {
+                if let exactRe {
                     let ns = line.text as NSString
                     if let m = exactRe.firstMatch(in: line.text, options: [], range: NSRange(location: 0, length: ns.length)) {
                         let matched = ns.substring(with: m.range)
@@ -536,30 +545,27 @@ public enum MasterConsistencyLinter: Sendable {
 
                 // 3b. Explicit alias match (e.g. Track B used "Celestial Beings" / "Exia-00" instead of canonical)
                 var matchedAlias = false
-                for alias in rawAliases {
-                    let aliasPattern = "\\b" + NSRegularExpression.escapedPattern(for: alias) + "\\b"
-                    if let aliasRe = try? NSRegularExpression(pattern: aliasPattern, options: [.caseInsensitive]) {
-                        let ns = line.text as NSString
-                        if let m = aliasRe.firstMatch(in: line.text, options: [], range: NSRange(location: 0, length: ns.length)) {
-                            let found = ns.substring(with: m.range)
-                            let fixed = replaceWholeMatch(in: line.text, target: found, with: canonical)
-                            out.append(
-                                MasterConsistencyIssue(
-                                    id: "gloss-alias-\(line.id.uuidString)-\(canonicalLower)",
-                                    rowID: line.id,
-                                    rowIndex: line.index,
-                                    startMs: line.startMs,
-                                    kind: .glossaryVariantDrift,
-                                    title: "Glossary drift: '\(found)' → '\(canonical)'",
-                                    detail: "Line uses alias '\(found)' instead of Show Glossary term '\(canonical)'.",
-                                    offendingSnippet: found,
-                                    canonicalLabel: canonical,
-                                    suggestedLineText: fixed == line.text ? nil : fixed
-                                )
+                for aliasRe in aliases {
+                    let ns = line.text as NSString
+                    if let m = aliasRe.firstMatch(in: line.text, options: [], range: NSRange(location: 0, length: ns.length)) {
+                        let found = ns.substring(with: m.range)
+                        let fixed = replaceWholeMatch(in: line.text, target: found, with: canonical)
+                        out.append(
+                            MasterConsistencyIssue(
+                                id: "gloss-alias-\(line.id.uuidString)-\(canonicalLower)",
+                                rowID: line.id,
+                                rowIndex: line.index,
+                                startMs: line.startMs,
+                                kind: .glossaryVariantDrift,
+                                title: "Glossary drift: '\(found)' → '\(canonical)'",
+                                detail: "Line uses alias '\(found)' instead of Show Glossary term '\(canonical)'.",
+                                offendingSnippet: found,
+                                canonicalLabel: canonical,
+                                suggestedLineText: fixed == line.text ? nil : fixed
                             )
-                            matchedAlias = true
-                            break
-                        }
+                        )
+                        matchedAlias = true
+                        break
                     }
                 }
                 if matchedAlias { continue }
@@ -626,7 +632,8 @@ public enum MasterConsistencyLinter: Sendable {
     }
 
     private static func replaceWholeWord(in text: String, word: String, with replacement: String) -> String {
-        let pattern = "\\b" + NSRegularExpression.escapedPattern(for: word) + "\\b"
+        let pattern = "\\b" + NSRegularExpression.escapedPattern(for: word)
+            + #"\b(?![-\s](?:san|kun|chan|sama|sensei|senpai|dono|tan|shi)\b)"#
         guard let re = try? NSRegularExpression(pattern: pattern, options: []) else {
             return text
         }
@@ -740,6 +747,14 @@ public struct ASSMergeInput: Equatable, Sendable {
 /// Extracts non-dialogue `.ass` styles/events (`Sign`, `Typeset`, `OP`, `ED`, `\pos(`, `\move(`, `\an8`)
 /// and merges them chronologically into rendered Master `.ass` scripts without overwriting Master dialogue.
 public enum ASSStyleMerger: Sendable {
+    static func normalizedStyle(_ fields: [String], format: [String]) -> String {
+        let columns = "name,fontname,fontsize,primarycolour,secondarycolour,outlinecolour,backcolour,bold,italic,underline,strikeout,scalex,scaley,spacing,angle,borderstyle,outline,shadow,alignment,marginl,marginr,marginv,encoding".components(separatedBy: ",")
+        let defaults = "Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1".components(separatedBy: ",")
+        let values = Dictionary(zip(format.isEmpty ? columns : format, fields), uniquingKeysWith: { first, _ in first })
+        let ordered = zip(columns, defaults).map { values[$0.0] ?? $0.1 }
+        return "Style: " + ordered.joined(separator: ",")
+    }
+
     private static let substringKeywords: [String] = [
         "sign", "typeset", "karaoke", "title", "note", "screen", "phone", "flashback", "song", "lyric", "caption",
     ]
@@ -819,7 +834,7 @@ public enum ASSStyleMerger: Sendable {
                         let name = fields[nameIndex].trimmingCharacters(in: .whitespaces)
                         let key = name.lowercased()
                         if !key.isEmpty && styleLineByNameLower[key] == nil {
-                            styleLineByNameLower[key] = line
+                            styleLineByNameLower[key] = ASSStyleMerger.normalizedStyle(fields, format: styleFormat)
                             orderedStyleNames.append(key)
                         }
                     }
@@ -829,22 +844,24 @@ public enum ASSStyleMerger: Sendable {
                 if lower.hasPrefix("format:") {
                     eventFormat = splitCommaFields(String(line.dropFirst(7))).map { $0.lowercased() }
                 } else if lower.hasPrefix("dialogue:") {
+                    guard events.count < 20_000 else { break }
                     let payload = String(line.dropFirst(9)).trimmingCharacters(in: .whitespaces)
                     let keys = eventFormat.isEmpty
                         ? ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
                         : eventFormat
-                    let fields = splitCommaFields(payload, maxSplit: max(10, keys.count) - 1)
+                    let fields = splitCommaFields(payload, maxSplit: keys.count - 1)
                     var map: [String: String] = [:]
                     for (idx, k) in keys.enumerated() where idx < fields.count {
                         map[k] = fields[idx]
                     }
                     guard let startStr = map["start"],
                           let endStr = map["end"],
-                          let startMs = parseASSTimestampMs(startStr),
-                          let endMs = parseASSTimestampMs(endStr),
-                          let rawText = map["text"]
+                          let startMs = SubtitleTime.parse(startStr),
+                          let endMs = SubtitleTime.parse(endStr),
+                          let text = map["text"]
                     else { continue }
 
+                    let rawText = String(text.prefix(2000))
                     let styleName = map["style"] ?? "Default"
                     guard isNonDialogue(styleName: styleName, rawText: rawText) else { continue }
 
@@ -922,14 +939,21 @@ public enum ASSStyleMerger: Sendable {
 
         // Deduplicate new style lines to append
         var stylesToAppend: [String] = []
+        var renamed: [String: String] = [:]
         for rawStyle in input.package.rawStyleLines {
             let trimmed = rawStyle.trimmingCharacters(in: .whitespaces)
             guard trimmed.lowercased().hasPrefix("style:") else { continue }
-            let fields = splitCommaFields(String(trimmed.dropFirst(6)))
-            guard let name = fields.first?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { continue }
-            if existingStylesLower.insert(name.lowercased()).inserted {
-                stylesToAppend.append(trimmed)
+            var fields = splitCommaFields(String(trimmed.dropFirst(6)))
+            guard let name = fields.first, !name.isEmpty, renamed[name.lowercased()] == nil else { continue }
+            var candidate = name
+            var suffix = 1
+            while !existingStylesLower.insert(candidate.lowercased()).inserted {
+                candidate = "\(name)_\(suffix)"
+                suffix += 1
             }
+            renamed[name.lowercased()] = candidate
+            fields[0] = candidate
+            stylesToAppend.append(normalizedStyle(fields, format: []))
         }
 
         guard let eventsStart = eventsHeaderEndIndex else {
@@ -954,7 +978,7 @@ public enum ASSStyleMerger: Sendable {
             if trimmed.lowercased().hasPrefix("dialogue:") {
                 let fields = splitCommaFields(String(trimmed.dropFirst(9)), maxSplit: 9)
                 let layer = fields.count > 0 ? (Int(fields[0]) ?? 0) : 0
-                let startMs = fields.count > 1 ? (parseASSTimestampMs(fields[1]) ?? 0) : 0
+                let startMs = fields.count > 1 ? (SubtitleTime.parse(fields[1]) ?? 0) : 0
                 combinedEvents.append(SortableEventLine(startMs: startMs, layer: layer, order: orderCounter, line: line))
                 orderCounter += 1
             } else {
@@ -964,13 +988,18 @@ public enum ASSStyleMerger: Sendable {
         }
 
         // Format aligned non-dialogue events with track offset + FPS scale + global export timing offset
-        let scale = input.fpsScaleFactor > 0 ? input.fpsScaleFactor : 1.0
+        let scale = SubtitleTime.scale(input.fpsScaleFactor)
+        let offset = SubtitleTime.clamp(input.trackOffsetMs) + SubtitleTime.clamp(globalTimingOffsetMs)
+        func shift(_ value: Int) -> Int {
+            SubtitleTime.clamp(Int((Double(SubtitleTime.clamp(value)) * scale).rounded()) + offset)
+        }
         for ev in input.package.events {
-            let shiftedStart = max(0, Int((Double(ev.startMs) * scale).rounded()) + input.trackOffsetMs + globalTimingOffsetMs)
-            let shiftedEnd = max(shiftedStart + 10, Int((Double(ev.endMs) * scale).rounded()) + input.trackOffsetMs + globalTimingOffsetMs)
+            let shiftedStart = min(SubtitleTime.limit - 10, max(0, shift(ev.startMs)))
+            let shiftedEnd = max(shiftedStart + 10, shift(ev.endMs))
+            let style = renamed[ev.style.lowercased()] ?? ev.style
             let startStr = ASSExporter.formatTimestamp(shiftedStart)
             let endStr = ASSExporter.formatTimestamp(shiftedEnd)
-            let formatted = "Dialogue: \(ev.layer),\(startStr),\(endStr),\(ev.style),\(ev.name),\(ev.marginL),\(ev.marginR),\(ev.marginV),\(ev.effect),\(ev.rawText)"
+            let formatted = "Dialogue: \(ev.layer),\(startStr),\(endStr),\(style),\(ev.name),\(ev.marginL),\(ev.marginR),\(ev.marginV),\(ev.effect),\(ev.rawText)"
             combinedEvents.append(SortableEventLine(startMs: shiftedStart, layer: ev.layer, order: orderCounter, line: formatted))
             orderCounter += 1
         }
@@ -1014,26 +1043,5 @@ public enum ASSStyleMerger: Sendable {
         }
         result.append(current.trimmingCharacters(in: .whitespaces))
         return result
-    }
-
-    private static func parseASSTimestampMs(_ raw: String) -> Int? {
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = cleaned.split(separator: ":")
-        guard parts.count == 3,
-              let hours = Int(parts[0]),
-              let minutes = Int(parts[1])
-        else { return nil }
-        let secParts = parts[2].split(separator: ".")
-        guard let seconds = Int(secParts[0]) else { return nil }
-        let fracStr = secParts.count > 1 ? String(secParts[1]) : "0"
-        let ms: Int
-        if fracStr.count == 2, let cs = Int(fracStr) {
-            ms = cs * 10
-        } else if let rawFrac = Int(fracStr.padding(toLength: 3, withPad: "0", startingAt: 0).prefix(3)) {
-            ms = rawFrac
-        } else {
-            ms = 0
-        }
-        return max(0, ((hours * 3600 + minutes * 60 + seconds) * 1000) + ms)
     }
 }

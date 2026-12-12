@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from .safety import bounded_json, strip_json_fences
+
+import time
 import json
 import re
+import unicodedata
 from typing import Any, Callable
 
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key
@@ -21,15 +25,6 @@ from multi_lock_on_system_worker.stage25_enrich import (
 )
 from multi_lock_on_system_worker.telemetry import TokenUsageAccumulator
 
-_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
-
-# Disallowed non-Latin East-Asian scripts & fullwidth CJK punctuation:
-# Hiragana, Katakana (+ extensions & halfwidth), CJK Ideographs (+ Ext A & Compatibility),
-# CJK Symbols/Punctuation, Fullwidth forms, and Hangul Jamo/Syllables.
-_DISALLOWED_SCRIPT_RE = re.compile(
-    r"[\u1100-\u11FF\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u3130-\u318F\u31F0-\u31FF"
-    r"\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFF9F]"
-)
 
 LOCAL_MEMORY_HEAVY_POLISH_ENGINES = frozenset({"localLLM"})
 
@@ -47,16 +42,23 @@ class LinePolishError(RuntimeError):
 
 
 def contains_disallowed_script(text: str) -> list[str]:
-    """Returns any disallowed non-Latin (CJK/Kana/Hangul) characters found in `text`."""
-    if not text:
-        return []
-    return _DISALLOWED_SCRIPT_RE.findall(text)
+    bad = []
+    latin_base = False
+    for ch in unicodedata.normalize("NFKC", text):
+        category = unicodedata.category(ch)
+        if category.startswith("M") and latin_base and 0x300 <= ord(ch) <= 0x36F:
+            continue
+        latin_base = category.startswith("L") and unicodedata.name(ch, "").startswith("LATIN ")
+        if latin_base or ch in "\n\r\t" or ch.isascii() and ch.isprintable():
+            continue
+        if ch not in "’‘“”–—…·‑♪♫":
+            bad.append(ch)
+    return bad
 
 
-def _strip_json_fences(raw_text: str) -> str:
-    cleaned = (raw_text or "").strip()
-    m = _JSON_FENCE_RE.match(cleaned)
-    return m.group(1).strip() if m else cleaned
+def validate_english_romaji_only(text: str) -> bool:
+    """Accept Latin letters and romanization marks, ASCII digits and subtitle punctuation after NFKC."""
+    return isinstance(text, str) and not contains_disallowed_script(text)
 
 
 def build_polish_line_prompt(payload: dict[str, Any]) -> str:
@@ -143,13 +145,13 @@ def parse_and_validate_polish_response(raw_text: str) -> tuple[list[dict[str, st
 
     Returns `(suggestions, disallowed_chars)`.
     """
-    cleaned = _strip_json_fences(raw_text)
+    cleaned = strip_json_fences(raw_text)
     if not cleaned:
         raise LinePolishError("AI polish returned an empty response.")
 
     try:
-        parsed = json.loads(cleaned)
-    except json.JSONDecodeError as exc:
+        parsed = bounded_json(cleaned)
+    except ValueError as exc:
         raise LinePolishError(f"AI polish returned malformed JSON: {exc}") from exc
 
     raw_items = parsed.get("suggestions") if isinstance(parsed, dict) else parsed
@@ -166,13 +168,13 @@ def parse_and_validate_polish_response(raw_text: str) -> tuple[list[dict[str, st
         text = str(entry.get("text") or "").strip()
         tone = str(entry.get("tone") or "Natural").strip() or "Natural"
         note = str(entry.get("note") or "").strip()
+        text, tone, note = (unicodedata.normalize("NFKC", s) for s in (text, tone, note))
         if not text:
             continue
 
         for field_val in (text, tone, note):
-            bad = contains_disallowed_script(field_val)
-            if bad:
-                disallowed.extend(bad)
+            if not validate_english_romaji_only(field_val):
+                disallowed.extend(contains_disallowed_script(field_val))
 
         key = text.lower()
         if key in seen_texts:
@@ -203,6 +205,7 @@ def _dispatch_polish_llm(
     base_url: str | None,
     temperature: float,
     usage: TokenUsageAccumulator,
+    local_models: dict[str, Any],
 ) -> str:
     if engine == "geminiAPI" or (engine == "cloudLLM" and (model.lower().startswith("gemini") or not model)):
         return _call_gemini_text(
@@ -238,7 +241,7 @@ def _dispatch_polish_llm(
         )
     if engine == "localLLM":
         return _call_local_mlx_or_ollama(
-            prompt,
+            prompt, local_models=local_models,
             model=model,
             base_url=base_url,
             temperature=temperature,
@@ -268,6 +271,8 @@ def run_polish_line(
     usage = TokenUsageAccumulator()
     base_prompt = build_polish_line_prompt(payload)
 
+    local_models: dict[str, Any] = {}
+
     def _invoke(prompt_text: str) -> str:
         if mock_iter is not None:
             try:
@@ -285,18 +290,18 @@ def run_polish_line(
         return execute_with_rate_limit_guard(
             lambda: _dispatch_polish_llm(
                 prompt_text,
+                local_models=local_models,
                 engine=engine,
                 model=model,
                 base_url=base_url,
                 temperature=temperature,
                 usage=usage,
             ),
-            stage_label="AI Line Polish",
             completed_batches=0,
             total_batches=1,
-            max_wait_seconds=max_wait_s,
+            max_total_wait_seconds=max_wait_s,
             on_rate_limited=on_rate_limited,
-            sleep_fn=sleep_fn,
+            sleep_fn=sleep_fn or time.sleep,
         )
 
     if on_progress:
@@ -354,9 +359,11 @@ def run_polish_line(
     except RateLimitError as exc:
         raise LinePolishError(f"Rate limited while polishing line: {exc}") from exc
     finally:
+        local_models.clear()
+        del local_models
         if engine in LOCAL_MEMORY_HEAVY_POLISH_ENGINES and mock_iter is None and llm_call is None:
             report = release_accelerator_memory("polish_line")
-            memory_released = True
+            memory_released = report.released_any
             if on_memory:
                 on_memory(report)
 

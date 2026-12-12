@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import mmap
+import tempfile
 import os
 import re
 import struct
@@ -12,6 +14,7 @@ from typing import Any, Callable, Sequence
 
 from PIL import Image
 
+from .safety import output_directory
 from multi_lock_on_system_worker.stage15_stt import canonical_iso639_2
 
 # High-contrast fallback 16-color RGB palette when a lone .vob has no companion .ifo or .idx omits palette.
@@ -62,7 +65,7 @@ class DecodedSPU:
     y2: int
     width: int
     height: int
-    pixels: list[int]  # 2-bit pixel values 0..3, length = width * height
+    pixels: bytearray  # 2-bit pixel values 0..3, length = width * height
     color_indices: tuple[int, int, int, int]  # palette index for pixel 0, 1, 2, 3
     alphas: tuple[int, int, int, int]         # 4-bit alpha (0..15) for pixel 0, 1, 2, 3
     is_forced: bool = False
@@ -292,7 +295,7 @@ def decode_rle_field(
     width: int,
     height: int,
     row_start: int,
-    pixels: list[int],
+    pixels: bytearray,
 ) -> None:
     """Decodes one interlaced field (even or odd scanlines) of DVD 2-bit RLE subpicture data."""
     reader = _NibbleReader(data, start_offset, end_offset)
@@ -418,7 +421,7 @@ def parse_spu_packet(spu_bytes: bytes, *, base_pts_ms: int, fallback_duration_ms
     if top_offset < 4 or top_offset >= ctrl_offset:
         return None
 
-    pixels = [0] * (width * height)
+    pixels = bytearray(width * height)
     top_end = bottom_offset if bottom_offset > top_offset else ctrl_offset
     bottom_end = top_offset if (4 <= bottom_offset < top_offset) else ctrl_offset
     decode_rle_field(spu_bytes, top_offset, top_end, width, height, 0, pixels)
@@ -475,6 +478,7 @@ def extract_spus_from_mpeg2_ps(
     # Per-stream assembly buffer: stream_id -> [pts_ms, expected_size, bytearray]
     assembling: dict[int, list[Any]] = {}
     completed: list[tuple[int, int, bytes]] = []
+    packet_bytes = 0
 
     while True:
         idx = data.find(b"\x00\x00\x01\xbd", pos)
@@ -525,6 +529,9 @@ def extract_spus_from_mpeg2_ps(
         state = assembling[substream_id]
         if len(state[2]) >= state[1]:
             expected_size = state[1]
+            packet_bytes += expected_size
+            if packet_bytes > 256 * 1024**2 or len(completed) >= 200_000:
+                raise DVDBitmapError("Too many DVD packets.")
             completed.append((substream_id, int(state[0]), bytes(state[2][:expected_size])))
             del assembling[substream_id]
 
@@ -542,6 +549,9 @@ def _parse_idx_timestamp_ms(sign: str, h: str, m: str, s: str, ms: str) -> int:
 def parse_vobsub_idx(idx_path: str | Path) -> dict[str, Any]:
     """Parses a VobSub `.idx` file for frame dimensions, 16-color palette, language tracks, and timestamp/filepos entries."""
     p = Path(idx_path)
+    if p.is_symlink() or not p.is_file() or p.stat().st_size > 16 * 1024**2:
+        raise DVDBitmapError("Expected a regular IDX file up to 16 MiB.")
+    entry_count = 0
     text = p.read_text(encoding="utf-8", errors="replace")
 
     frame_w, frame_h = 720, 480
@@ -608,6 +618,9 @@ def parse_vobsub_idx(idx_path: str | Path) -> dict[str, Any]:
                 tracks.append(current_track)
             ts_ms = max(0, _parse_idx_timestamp_ms(*m_ts.groups()[:5]) + delay_ms)
             filepos = int(m_ts.group(6), 16)
+            entry_count += 1
+            if entry_count > 200_000:
+                raise DVDBitmapError("Too many IDX entries.")
             current_track["entries"].append({"timestampMs": ts_ms, "filepos": filepos})
 
     return {
@@ -662,6 +675,8 @@ def _read_ebml_vint(data: bytes | memoryview, pos: int, end: int) -> tuple[int, 
 
 
 def _read_uint_be(data: bytes | memoryview, start: int, end: int) -> int:
+    if not 0 <= start <= end <= len(data) or end - start > 8:
+        raise DVDBitmapError("Invalid EBML integer.")
     val = 0
     for b in data[start:end]:
         val = (val << 8) | b
@@ -713,14 +728,17 @@ def _parse_vobsub_codec_private_text(text: str) -> tuple[int, int, list[tuple[in
     return frame_w, frame_h, palette
 
 
-def parse_mkv_vobsub(mkv_path: str | Path) -> dict[str, Any]:
+def parse_mkv_vobsub(mkv_path: str | Path, *, on_spu: Callable[..., None] | None = None) -> dict[str, Any]:
     """Pure-Python Matroska EBML parser for subtitle-only `.mkv` files carrying `S_VOBSUB` (`dvd_subtitle`).
     Extracts `CodecPrivate` (`.idx` size + 16-color palette) and every `Cluster`/`SimpleBlock`/`BlockGroup`
     timestamp + zlib-compressed or raw SPU packet directly into `DecodedSPU` objects."""
-    raw = Path(mkv_path).read_bytes()
-    mv = memoryview(raw)
-    n = len(raw)
+    with Path(mkv_path).open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        return _parse_mkv(data, on_spu)
 
+
+def _parse_mkv(mv: mmap.mmap, on_spu: Callable[..., None] | None) -> dict[str, Any]:
+    n = len(mv)
+    total = 0
     timestamp_scale_ns = 1_000_000  # Matroska default: 1 tick = 1 ms
     codec_private_text = ""
     comp_algo: int | None = None
@@ -730,35 +748,38 @@ def parse_mkv_vobsub(mkv_path: str | Path) -> dict[str, Any]:
     raw_blocks: list[tuple[int, int | None, bytes]] = []  # (pts_ms, duration_ms, spu_bytes)
 
     def _decode_block_payload(block_start: int, block_end: int, cluster_ts: int, duration_ticks: int | None) -> None:
+        nonlocal total
         tr_res = _read_ebml_vint(mv, block_start, block_end)
         if tr_res is None:
             return
         track_num, p, _ = tr_res
-        if target_track_num is not None and track_num != target_track_num:
+        if target_track_num is None or track_num != target_track_num:
             return
         if p + 3 > block_end:
             return
         rel_ts = struct.unpack_from(">h", mv, p)[0]
         flags = mv[p + 2]
         lacing = (flags >> 1) & 0x03
-        payload_bytes = bytes(mv[p + 3 : block_end])
+        if block_end - p - 3 > 65536 + 64:
+            raise DVDBitmapError("Oversized VobSub block.")
+        payload_bytes = mv[p + 3 : block_end]
         if lacing != 0 or not payload_bytes:
             return
 
         # Decompress Matroska ContentEncoding (zlib algo=0 or header-stripping algo=3)
-        if comp_algo == 0:
+        if comp_algo == 0 or (comp_algo is None and payload_bytes[:2] in (b"\x78\x01", b"\x78\x5e", b"\x78\x9c", b"\x78\xda")):
+            decoder = zlib.decompressobj()
             try:
-                payload_bytes = zlib.decompress(payload_bytes)
-            except zlib.error:
-                pass
-        elif comp_algo == 3 and header_strip_prefix:
+                payload_bytes = decoder.decompress(payload_bytes, 65537)
+            except zlib.error as exc:
+                raise DVDBitmapError("Invalid zlib subtitle block.") from exc
+            if decoder.unconsumed_tail or decoder.unused_data or not decoder.eof:
+                raise DVDBitmapError("Truncated or oversized zlib subtitle block.")
+        elif comp_algo == 3:
             payload_bytes = header_strip_prefix + payload_bytes
-        elif len(payload_bytes) >= 2 and payload_bytes[0] == 0x78 and payload_bytes[1] in (0x01, 0x5E, 0x9C, 0xDA):
-            # Auto-detect zlib header even if ContentEncodings omitted
-            try:
-                payload_bytes = zlib.decompress(payload_bytes)
-            except zlib.error:
-                pass
+        total += len(payload_bytes)
+        if len(payload_bytes) > 65536 or total > 16 * 1024**2 or len(raw_blocks) >= 200_000:
+            raise DVDBitmapError("VobSub block budget exceeded.")
 
         abs_ticks = max(0, cluster_ts + rel_ts)
         pts_ms = int(round((abs_ticks * timestamp_scale_ns) / 1_000_000.0))
@@ -767,6 +788,8 @@ def parse_mkv_vobsub(mkv_path: str | Path) -> dict[str, Any]:
             if duration_ticks is not None and duration_ticks > 0
             else None
         )
+        if pts_ms > 604_800_000 or (dur_ms is not None and dur_ms > 604_800_000):
+            raise DVDBitmapError("Invalid Matroska subtitle timestamp.")
         raw_blocks.append((pts_ms, dur_ms, payload_bytes))
 
     for top_id, top_start, top_end in _iter_ebml_children(mv, 0, n):
@@ -792,9 +815,9 @@ def parse_mkv_vobsub(mkv_path: str | Path) -> dict[str, Any]:
                         if field_id == 0xD7:  # TrackNumber
                             t_num = _read_uint_be(mv, f_start, f_end)
                         elif field_id == 0x86:  # CodecID
-                            t_codec = bytes(mv[f_start:f_end]).decode("ascii", errors="ignore").strip("\x00")
+                            t_codec = mv[f_start:min(f_end, f_start + 128)].decode("ascii", errors="ignore").strip("\x00")
                         elif field_id == 0x63A2:  # CodecPrivate
-                            t_priv = bytes(mv[f_start:f_end]).decode("utf-8", errors="replace")
+                            t_priv = mv[f_start:min(f_end, f_start + 262144)].decode("utf-8", errors="replace")
                         elif field_id == 0x6D80:  # ContentEncodings
                             for enc_id, e_start, e_end in _iter_ebml_children(mv, f_start, f_end):
                                 if enc_id != 0x6240:  # ContentEncoding
@@ -806,8 +829,8 @@ def parse_mkv_vobsub(mkv_path: str | Path) -> dict[str, Any]:
                                             if cc_id == 0x4254:  # ContentCompAlgo
                                                 t_algo = _read_uint_be(mv, cc_start, cc_end)
                                             elif cc_id == 0x4255:  # ContentCompSettings
-                                                t_strip = bytes(mv[cc_start:cc_end])
-                    if t_codec == "S_VOBSUB" or target_track_num is None:
+                                                t_strip = mv[cc_start:min(cc_end, cc_start + 65537)]
+                    if t_codec == "S_VOBSUB" and t_num and target_track_num is None:
                         target_track_num = t_num
                         codec_private_text = t_priv
                         comp_algo = t_algo
@@ -830,6 +853,8 @@ def parse_mkv_vobsub(mkv_path: str | Path) -> dict[str, Any]:
                         if blk_span is not None:
                             _decode_block_payload(blk_span[0], blk_span[1], cluster_ts, blk_dur)
 
+    if target_track_num is None:
+        raise DVDBitmapError("No S_VOBSUB track found.")
     frame_w, frame_h, palette_rgb = _parse_vobsub_codec_private_text(codec_private_text)
     decoded_spus: list[DecodedSPU] = []
     for idx, (pts_ms, dur_ms, spu_bytes) in enumerate(raw_blocks):
@@ -841,7 +866,10 @@ def parse_mkv_vobsub(mkv_path: str | Path) -> dict[str, Any]:
             fallback_dur = 3000
         spu = parse_spu_packet(spu_bytes, base_pts_ms=pts_ms, fallback_duration_ms=fallback_dur)
         if spu is not None:
-            decoded_spus.append(spu)
+            if on_spu:
+                on_spu(spu, frame_w, frame_h, palette_rgb)
+            else:
+                decoded_spus.append(spu)
 
     return {
         "frameWidth": frame_w,
@@ -900,6 +928,18 @@ def classify_spatial_placement(
     )
 
 
+def save_indexed_png(image: Image.Image, output_path: Path) -> None:
+    if output_path.is_symlink() or output_path.parent.is_symlink():
+        raise DVDBitmapError("Refusing symlinked bitmap output.")
+    with tempfile.NamedTemporaryFile(dir=output_path.parent, delete=False) as file:
+        tmp = Path(file.name)
+    try:
+        image.convert("P", palette=Image.Palette.ADAPTIVE).save(tmp, format="PNG")
+        os.replace(tmp, output_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def render_spu_to_png(
     spu: DecodedSPU,
     palette_rgb: Sequence[tuple[int, int, int]],
@@ -907,9 +947,6 @@ def render_spu_to_png(
 ) -> tuple[int, int]:
     """Renders a decoded 2-bit SPU bitmap onto a clean, padded, high-contrast PNG for Apple Vision & VLM OCR."""
     pal = list(palette_rgb) if len(palette_rgb) >= 16 else list(DEFAULT_HIGH_CONTRAST_PALETTE)
-    rgba = Image.new("RGBA", (spu.width, spu.height), (0, 0, 0, 0))
-    px_data: list[tuple[int, int, int, int]] = []
-
     color_table: list[tuple[int, int, int, int]] = []
     for p_idx in range(4):
         pal_idx = spu.color_indices[p_idx] & 0x0F
@@ -926,9 +963,9 @@ def render_spu_to_png(
             (18, 18, 18, 255),
         ]
 
-    for val in spu.pixels:
-        px_data.append(color_table[val & 0x03])
-    rgba.putdata(px_data)
+    indexed = Image.frombytes("P", (spu.width, spu.height), bytes(spu.pixels))
+    indexed.putpalette(bytes(channel for entry in color_table for channel in entry), rawmode="RGBA")
+    rgba = indexed.convert("RGBA")
 
     # Trim fully transparent margin around glyphs so PNG stays crisp and tight.
     bbox = rgba.getbbox()
@@ -946,7 +983,7 @@ def render_spu_to_png(
     rgb_out = canvas.convert("RGB")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    rgb_out.save(output_path, format="PNG", compress_level=6, optimize=False)
+    save_indexed_png(rgb_out, output_path)
     return rgb_out.size
 
 
@@ -1023,7 +1060,8 @@ def inspect_dvd_source(payload: dict[str, Any]) -> dict[str, Any]:
                 ],
             }
         # Lone .vob without .ifo -> inspect raw SPU stream IDs present inside VOB
-        raw_spus = extract_spus_from_mpeg2_ps(source_path.read_bytes())
+        with source_path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            raw_spus = extract_spus_from_mpeg2_ps(data)
         found_ids = sorted({sid for sid, _, _ in raw_spus}) or [0x20]
         return {
             "sourceKind": "vob_ifo_single",
@@ -1107,24 +1145,49 @@ def decode_bitmap_subtitles(
     stream_id = int(payload.get("subtitleStreamID") if payload.get("subtitleStreamID") is not None else 0x20)
     title_number = int(payload.get("titleNumber") or 1)
     forced_only = bool(payload.get("forcedOnly") or False)
-    output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-bitmap-crops"))
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = output_directory(payload.get("outputDir"), "bitmap")
 
     if not source_path.exists():
         raise DVDBitmapError(f"Bitmap subtitle source not found: {source_path}")
 
     frame_w, frame_h = 720, 480
     palette_rgb: list[tuple[int, int, int]] = list(DEFAULT_HIGH_CONTRAST_PALETTE)
-    decoded_spus: list[DecodedSPU] = []
+    cues_out: list[dict[str, Any]] = []
+
+    def emit(spu: DecodedSPU, frame_w: int, frame_h: int, palette_rgb: Sequence[tuple[int, int, int]]) -> None:
+        if forced_only and not spu.is_forced:
+            return
+        idx = len(cues_out) + 1
+        filename = f"cue_{idx:04d}.png"
+        out_path = output_dir / filename
+        render_spu_to_png(spu, palette_rgb, out_path)
+        zone, is_typeset, norm_bounds = classify_spatial_placement(
+            spu.x1, spu.y1, spu.x2, spu.y2, frame_w, frame_h
+        )
+        cues_out.append(
+            {
+                "index": idx,
+                "startMs": spu.start_ms,
+                "endMs": max(spu.start_ms + 100, spu.end_ms),
+                "zone": zone,
+                "isTypeset": is_typeset,
+                "isForced": spu.is_forced,
+                "cropFilename": filename,
+                "cropPath": str(out_path),
+                "typesetBounds": norm_bounds,
+            }
+        )
+        if on_progress and idx % 50 == 0:
+            on_progress(0.45, idx, idx, f"Rendered {idx} DVD bitmap cues…")
+
 
     if source_kind == "mkv_embedded_vobsub" or source_path.suffix.lower() in (".mkv", ".mks"):
         if on_progress:
             on_progress(0.15, 0, 1, f"Parsing Matroska EBML VobSub packets in {source_path.name}…")
-        parsed_mkv = parse_mkv_vobsub(source_path)
+        parsed_mkv = parse_mkv_vobsub(source_path, on_spu=emit)
         frame_w = parsed_mkv["frameWidth"]
         frame_h = parsed_mkv["frameHeight"]
         palette_rgb = parsed_mkv["paletteRGB"]
-        decoded_spus = parsed_mkv["spus"]
 
     elif source_kind == "vobsub_pair" or source_path.suffix.lower() == ".idx":
         idx_meta = parse_vobsub_idx(source_path)
@@ -1135,7 +1198,6 @@ def decode_bitmap_subtitles(
         sub_path = Path(companion_sub_raw) if companion_sub_raw else source_path.with_suffix(".sub")
         if not sub_path.is_file():
             raise DVDBitmapError(f"Matching VobSub .sub file not found alongside '{source_path.name}'.")
-        sub_bytes = sub_path.read_bytes()
 
         tracks = idx_meta["tracks"]
         chosen_track = next((t for t in tracks if t["streamID"] == stream_id), None)
@@ -1147,23 +1209,26 @@ def decode_bitmap_subtitles(
         if on_progress:
             on_progress(0.1, 0, len(entries), f"Decoding {len(entries)} VobSub bitmap cues…")
 
-        for i, entry in enumerate(entries):
-            start_off = entry["filepos"]
-            end_off = entries[i + 1]["filepos"] if i + 1 < len(entries) else len(sub_bytes)
-            if end_off <= start_off:
-                end_off = len(sub_bytes)
-            slice_bytes = sub_bytes[start_off:end_off]
-            extracted = extract_spus_from_mpeg2_ps(slice_bytes, target_stream_id=stream_id)
-            if not extracted:
-                extracted = extract_spus_from_mpeg2_ps(slice_bytes, target_stream_id=None)
-            if not extracted:
-                continue
-            _, _pts, spu_bytes = extracted[0]
-            next_ts = entries[i + 1]["timestampMs"] if i + 1 < len(entries) else entry["timestampMs"] + 3000
-            fallback_dur = max(600, min(5000, next_ts - entry["timestampMs"]))
-            spu = parse_spu_packet(spu_bytes, base_pts_ms=entry["timestampMs"], fallback_duration_ms=fallback_dur)
-            if spu is not None:
-                decoded_spus.append(spu)
+        with sub_path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as sub_bytes:
+            for i, entry in enumerate(entries):
+                start_off = entry["filepos"]
+                end_off = entries[i + 1]["filepos"] if i + 1 < len(entries) else len(sub_bytes)
+                if end_off <= start_off:
+                    end_off = len(sub_bytes)
+                if not 0 <= start_off < len(sub_bytes):
+                    continue
+                slice_bytes = sub_bytes[start_off:min(end_off, start_off + 262144)]
+                extracted = extract_spus_from_mpeg2_ps(slice_bytes, target_stream_id=stream_id)
+                if not extracted:
+                    extracted = extract_spus_from_mpeg2_ps(slice_bytes, target_stream_id=None)
+                if not extracted:
+                    continue
+                _, _pts, spu_bytes = extracted[0]
+                next_ts = entries[i + 1]["timestampMs"] if i + 1 < len(entries) else entry["timestampMs"] + 3000
+                fallback_dur = max(600, min(5000, next_ts - entry["timestampMs"]))
+                spu = parse_spu_packet(spu_bytes, base_pts_ms=entry["timestampMs"], fallback_duration_ms=fallback_dur)
+                if spu is not None:
+                    emit(spu, frame_w, frame_h, palette_rgb)
 
     else:
         # VOB+IFO (single .vob or VIDEO_TS folder)
@@ -1205,8 +1270,10 @@ def decode_bitmap_subtitles(
                     len(vob_paths),
                     f"Scanning MPEG-2 SPU packets in {vp.name}…",
                 )
-            vob_bytes = vp.read_bytes()
-            raw_packets.extend(extract_spus_from_mpeg2_ps(vob_bytes, target_stream_id=stream_id))
+            with vp.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as vob_bytes:
+                raw_packets.extend(extract_spus_from_mpeg2_ps(vob_bytes, target_stream_id=stream_id))
+            if len(raw_packets) > 200_000 or sum(len(packet[2]) for packet in raw_packets) > 256 * 1024**2:
+                raise DVDBitmapError("DVD packet budget exceeded.")
 
         # Normalize timeline relative to first PTS if DVD starts at a non-zero SCR/PTS offset (> 10 min)
         if raw_packets:
@@ -1222,42 +1289,9 @@ def decode_bitmap_subtitles(
                 fallback_dur = max(600, min(5000, next_rel - rel_pts))
                 spu = parse_spu_packet(spu_bytes, base_pts_ms=rel_pts, fallback_duration_ms=fallback_dur)
                 if spu is not None:
-                    decoded_spus.append(spu)
+                    emit(spu, frame_w, frame_h, palette_rgb)
 
-    if forced_only:
-        decoded_spus = [spu for spu in decoded_spus if spu.is_forced]
-
-    # Render every decoded SPU bitmap to lossless PNG inside jobs/<jobID>/stage1/crops/
-    cues_out: list[dict[str, Any]] = []
-    total = len(decoded_spus)
-    for idx, spu in enumerate(decoded_spus, start=1):
-        filename = f"cue_{idx:04d}.png"
-        out_path = output_dir / filename
-        render_spu_to_png(spu, palette_rgb, out_path)
-        zone, is_typeset, norm_bounds = classify_spatial_placement(
-            spu.x1, spu.y1, spu.x2, spu.y2, frame_w, frame_h
-        )
-        cues_out.append(
-            {
-                "index": idx,
-                "startMs": spu.start_ms,
-                "endMs": max(spu.start_ms + 100, spu.end_ms),
-                "zone": zone,
-                "isTypeset": is_typeset,
-                "isForced": spu.is_forced,
-                "cropFilename": filename,
-                "cropPath": str(out_path),
-                "typesetBounds": norm_bounds,
-            }
-        )
-        if on_progress and (idx == total or idx % 10 == 0):
-            on_progress(
-                0.45 + 0.55 * (idx / max(1, total)),
-                idx,
-                total,
-                f"Rendered DVD bitmap cue {idx} / {total}…",
-            )
-
+    total = len(cues_out)
     if on_progress:
         on_progress(1.0, total, total, f"Decoded {total} DVD bitmap subtitle cues.")
 

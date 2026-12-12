@@ -203,7 +203,8 @@ enum Stage35Runner {
             throw Stage35RunnerError.missingStage35Result
         }
 
-        let suggestions = result.suggestions.map {
+        var expected = Set(request.cues.map(\.id))
+        let suggestions = result.suggestions.filter { expected.remove($0.cueID) != nil }.map {
             CachedStage35QASuggestion(
                 cueID: $0.cueID,
                 originalEnglish: $0.originalEnglish,

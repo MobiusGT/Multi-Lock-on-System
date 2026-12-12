@@ -243,7 +243,7 @@ enum Stage1Runner {
         // Bounded 4-way concurrent cue refinement + temporal-median compositing so 24-minute episodes
         // saturate Apple Silicon decode + Vision cores while keeping memory strictly bounded.
         if cueCount > 0 {
-            let maxConcurrentCues = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
+            let maxConcurrentCues = refinementBudget(request).workers
             let completedCounter = OSAllocatedUnfairLock<Int>(initialState: 0)
             let useVT = useVideoToolboxForRun
             let clusteredSnapshot = allClustered
@@ -405,6 +405,23 @@ enum Stage1Runner {
 
     // MARK: - S-015 Boundary Refinement, Temporal-Median Crop & Auto-Expand
 
+    // Reserve two read buffers and headroom for composition per concurrent cue.
+    // A bracket is cached only if the entire span fits, otherwise seek individual probes.
+    private nonisolated static func refinementBudget(_ request: Stage1RunRequest) -> (workers: Int, frames: Int) {
+        let zones = request.preset.hasTopZone
+            ? [request.preset.bottomZone, request.preset.topZone] : [request.preset.bottomZone]
+        let bytes = zones.map { zone in
+            let size = FFmpegStage1Pipeline.outputDimensions(
+                for: zone, codedWidth: request.codedWidth, codedHeight: request.codedHeight,
+                sampleAspectRatio: request.sampleAspectRatio
+            )
+            return max(1, size.width * size.height * 4)
+        }.max() ?? 1
+        let slots = min(16, 256 * 1024 * 1024 / bytes)
+        let workers = max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 2, slots / 8))
+        return (workers, max(0, slots / workers - 2))
+    }
+
     private nonisolated static func refineAndCompositeCue(
         cue: ClusteredCue,
         cueIndex: Int,
@@ -449,10 +466,11 @@ enum Stage1Runner {
             var cachedHeight = 0
 
             // Single ffmpeg invocation for compact brackets (<= 1500 ms) instead of up to 4 separate seeks.
-            if spanMs > 0 && spanMs <= 1500 && !Task.isCancelled {
+            let requiredFrames = Int((Double(min(1500, spanMs)) / 1000 * sanitizedFPS).rounded(.up)) + 4
+            if spanMs > 0 && spanMs <= 1500 && requiredFrames <= refinementBudget(request).frames && !Task.isCancelled {
                 let startSec = max(0.0, Double(lowMs) / 1000.0)
                 let durationSec = Double(spanMs) / 1000.0 + (2.0 / sanitizedFPS)
-                let maxFrames = min(40, max(2, Int((durationSec * sanitizedFPS).rounded(.up)) + 2))
+                let maxFrames = requiredFrames
                 if let range = extractCroppedFrameRange(
                     request: request,
                     startSeconds: startSec,
@@ -1363,10 +1381,10 @@ enum Stage1Runner {
         var observations: [TypesetBoxObservation] = []
         var frameIdx = 0
 
-        let skipIntervals: [ClosedRange<Int>] = request.preset.skipOPEDChaptersInOCR
+        let skipIntervals: [Range<Int>] = request.preset.skipOPEDChaptersInOCR
             ? ChapterHelper.skipIntervalsMs(from: request.probedChapters)
             : []
-        let batchSize = 8
+        let batchSize = max(1, min(8, 256 * 1024 * 1024 / bytesPerFrame - 3))
         var pendingBatch: [(timestampMs: Int, data: Data)] = []
         pendingBatch.reserveCapacity(batchSize)
 
@@ -1614,7 +1632,7 @@ enum Stage1Runner {
         var lastReportedTime = ContinuousClock.now
         let isFrameDelta = request.engines.stage1Engine == .frameDelta
 
-        let batchSize = 8
+        let batchSize = max(1, min(8, 256 * 1024 * 1024 / bytesPerFrame - 3))
         var pendingBatch: [(frameIndex: Int, timestampMs: Int, data: Data, skipSameAsPrev: Bool)] = []
         pendingBatch.reserveCapacity(batchSize)
 
@@ -1732,7 +1750,7 @@ enum Stage1Runner {
             }
         }
 
-        let skipIntervals: [ClosedRange<Int>] = request.preset.skipOPEDChaptersInOCR
+        let skipIntervals: [Range<Int>] = request.preset.skipOPEDChaptersInOCR
             ? ChapterHelper.skipIntervalsMs(from: request.probedChapters)
             : []
 

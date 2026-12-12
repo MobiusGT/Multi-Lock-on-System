@@ -293,11 +293,16 @@ extension AppModel {
 
     private func syncUpdatedRecrops(_ updatedStage1: [CachedStage1Cue], for job: ExtractionJob) {
         let cues = fetchCues().filter { $0.jobUID == job.uid }
-        let byID = Dictionary(uniqueKeysWithValues: cues.map { ($0.uid, $0) })
-        for item in updatedStage1 {
+        let byID = Dictionary(cues.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        let crops = stageCache.stage1CropsDirectory(for: job.uid)
+        var seen = Set<UUID>()
+        for item in updatedStage1 where seen.insert(item.id).inserted {
+            let safeName = item.cropFilename.flatMap {
+                CropPathResolver.resolve(cropsDir: crops, filename: $0)?.lastPathComponent
+            }
             if let cue = byID[item.id] {
                 cue.index = item.index
-                if let filename = item.cropFilename, !filename.isEmpty {
+                if let filename = safeName {
                     cue.cropFilename = filename
                 }
                 if let rect = item.effectiveCropRect {
@@ -318,21 +323,22 @@ extension AppModel {
                     engineBText: "",
                     editedText: item.rawText,
                     isMissingLineProbe: item.isMissingLineProbe,
-                    cropFilename: item.cropFilename ?? "",
+                    cropFilename: safeName ?? "",
                     effectiveCropRect: item.effectiveCropRect,
                     wasAutoExpanded: item.wasAutoExpanded
                 )
                 container.mainContext.insert(newCue)
             }
         }
-        job.cueCount = updatedStage1.count
+        job.cueCount = seen.count
     }
 
     func applyStage2Outputs(_ outputs: [CachedStage2Cue], to job: ExtractionJob) {
         let cues = fetchCues().filter { $0.jobUID == job.uid }
-        let byID = Dictionary(uniqueKeysWithValues: cues.map { ($0.uid.uuidString, $0) })
+        let byID = Dictionary(cues.map { ($0.uid.uuidString, $0) }, uniquingKeysWith: { first, _ in first })
 
-        for output in outputs {
+        var seen = Set<String>()
+        for output in outputs where seen.insert(output.id).inserted {
             guard let cue = byID[output.id] else { continue }
             cue.engineBText = output.text
             cue.editedText = output.text
@@ -381,7 +387,7 @@ extension AppModel {
             )
         }
         let polished = SubtitleCleanupEngine.polishTimings(windows, rules: rules)
-        let polishedByID = Dictionary(uniqueKeysWithValues: polished.map { ($0.id, $0) })
+        let polishedByID = Dictionary(polished.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         // 2. Clean text & run multi-signal A/B cross-check using macOS NSSpellChecker + Show Glossary.
         let spellChecker = NSSpellChecker.shared
@@ -674,7 +680,7 @@ extension AppModel {
     /// STRICT INVARIANT: NEVER mutates `cue.editedText` — only writes advisory QA fields marked as AI-generated.
     func applyStage35QASuggestions(_ suggestions: [CachedStage35QASuggestion], to job: ExtractionJob) {
         let cues = fetchCues().filter { $0.jobUID == job.uid }
-        let byCueID = Dictionary(uniqueKeysWithValues: suggestions.map { ($0.cueID, $0) })
+        let byCueID = Dictionary(suggestions.map { ($0.cueID, $0) }, uniquingKeysWith: { first, _ in first })
 
         for cue in cues {
             if let suggestion = byCueID[cue.uid.uuidString] {

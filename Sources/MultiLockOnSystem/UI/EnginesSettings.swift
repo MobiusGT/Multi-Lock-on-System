@@ -264,6 +264,7 @@ private struct Stage1Card: View {
 // MARK: - Stage 1.5
 
 private struct Stage15Card: View {
+    @AppStorage("allowCustomRemoteCode") private var allowCustomRemoteCode = false
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @State private var showAdvanced = false
@@ -485,6 +486,9 @@ private struct Stage15Card: View {
                         }
                     }
                     .help("Minimum spoken segment duration without an overlapping OCR cue before triggering a Missing-Line Probe")
+
+                    Toggle("Allow custom ASR repository code", isOn: $allowCustomRemoteCode)
+                        .help("Allow MOSS and Qwen3-ASR repositories you choose to run Python code on this Mac. Enable only for repositories you trust.")
 
                     if caps.modelFamilyID == "kotoba-whisper-v2.2" {
                         HStack(spacing: Space.xs) {

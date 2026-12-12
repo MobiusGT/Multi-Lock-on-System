@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from .safety import bounded_json, redact
+
 import json
+import math
 import sys
 from typing import Any, TextIO
 
@@ -39,8 +42,8 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
         raise ProtocolError("empty_request", "Received empty NDJSON request line.")
 
     try:
-        obj = json.loads(stripped)
-    except json.JSONDecodeError as exc:
+        obj = bounded_json(stripped)
+    except ValueError as exc:
         raise ProtocolError("invalid_json", f"Malformed NDJSON request: {exc}") from exc
 
     if not isinstance(obj, dict):
@@ -126,13 +129,15 @@ def emit_event(
     if total is not None:
         payload["total"] = int(total)
     if message is not None:
-        payload["message"] = str(message)
+        payload["message"] = redact(message)
     if error_code is not None:
         payload["errorCode"] = str(error_code)
     if memory_action is not None:
         payload["memoryAction"] = str(memory_action)
     if retry_after_seconds is not None:
-        payload["retryAfterSeconds"] = float(retry_after_seconds)
+        seconds = float(retry_after_seconds)
+        if math.isfinite(seconds):
+            payload["retryAfterSeconds"] = min(86_400.0, max(0.0, seconds))
     if completed_batches is not None:
         payload["completedBatches"] = int(completed_batches)
     if total_batches is not None:

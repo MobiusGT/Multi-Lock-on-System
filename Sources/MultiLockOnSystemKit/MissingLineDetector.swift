@@ -197,7 +197,7 @@ public enum MissingLineDetector: Sendable {
         stage1Cues: [CachedStage1Cue],
         stage2Outputs: [CachedStage2Cue]
     ) -> (confirmedStage1: [CachedStage1Cue], confirmedStage2: [CachedStage2Cue], confirmedProbeCount: Int, discardedProbeCount: Int) {
-        let stage2ByID = Dictionary(uniqueKeysWithValues: stage2Outputs.map { ($0.id, $0) })
+        let stage2ByID = Dictionary(stage2Outputs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         var keptStage1: [CachedStage1Cue] = []
         var keptStage2: [CachedStage2Cue] = []

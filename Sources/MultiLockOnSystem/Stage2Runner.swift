@@ -282,7 +282,7 @@ enum Stage2Runner {
         }
 
         let cueInputs = workingStage1Cues.map { cue -> WorkerCueInput in
-            let cropPath = cue.cropFilename.map { cropsDir.appending(path: $0).path } ?? ""
+            let cropPath = cue.cropFilename.flatMap { CropPathResolver.resolve(cropsDir: cropsDir, filename: $0)?.path } ?? ""
             return WorkerCueInput(
                 id: cue.id.uuidString,
                 index: cue.index,
@@ -412,9 +412,11 @@ enum Stage2Runner {
                 return cancelledOutcome()
             }
 
-            guard let result = response.terminalEvent.stage2Result else {
+            guard var result = response.terminalEvent.stage2Result else {
                 throw Stage2RunnerError.missingStage2Result
             }
+            var expectedIDs = Set(cueInputs.map(\.id))
+            result.cues = result.cues.filter { expectedIDs.remove($0.id) != nil }
 
             let isPaused = result.pausedRateLimited == true
             if isPaused {
@@ -504,7 +506,7 @@ enum Stage2Runner {
                                 startMs: s1Cue.startMs,
                                 endMs: s1Cue.endMs,
                                 zone: s1Cue.zone.rawValue,
-                                cropPath: recrop.cropPath,
+                                cropPath: CropPathResolver.resolve(cropsDir: cropsDir, filename: recrop.cropFilename)?.path ?? "",
                                 stage1Text: s1Cue.rawText,
                                 wasAutoExpanded: true,
                                 clippedEdges: s1Cue.clippedEdges,
@@ -526,7 +528,7 @@ enum Stage2Runner {
                         launch: request.launchConfiguration.scoped(to: .primary),
                         processBox: processBox
                     ),
-                       let refined = singleResp.terminalEvent.stage2Result?.cues.first
+                       let refined = singleResp.terminalEvent.stage2Result?.cues.first(where: { $0.id == s1Cue.id.uuidString })
                     {
                         if let recropUsage = singleResp.terminalEvent.stage2Result?.usage {
                             totalStage2Usage = totalStage2Usage + recropUsage
@@ -552,7 +554,7 @@ enum Stage2Runner {
             // S-044: Optional Stage 2 low-confidence escalation pass — re-verify ONLY weak,
             // post-retry clipped, or severely disagreeing cues using a stronger fallback model.
             if request.engines.enableStage2Escalation && !Task.isCancelled {
-                let stage1ByID = Dictionary(uniqueKeysWithValues: updatedStage1.map { ($0.id.uuidString, $0) })
+                let stage1ByID = Dictionary(updatedStage1.map { ($0.id.uuidString, $0) }, uniquingKeysWith: { first, _ in first })
                 let candidates = finalCues.map { cue in
                     Stage2EscalationCandidate(
                         id: cue.id,
@@ -578,7 +580,7 @@ enum Stage2Runner {
                 if !escalatedIDs.isEmpty {
                     let escalatedCueInputs: [WorkerCueInput] = escalatedIDs.compactMap { id in
                         guard let s1 = stage1ByID[id] else { return nil }
-                        let cropPath = s1.cropFilename.map { cropsDir.appending(path: $0).path } ?? ""
+                        let cropPath = s1.cropFilename.flatMap { CropPathResolver.resolve(cropsDir: cropsDir, filename: $0)?.path } ?? ""
                         return WorkerCueInput(
                             id: s1.id.uuidString,
                             index: s1.index,
@@ -638,8 +640,10 @@ enum Stage2Runner {
                             if let escUsage = escResult.usage {
                                 totalStage2Usage = totalStage2Usage + escUsage
                             }
+                            let requested = Set(escalatedCueInputs.map(\.id))
                             let escalatedByID = Dictionary(
-                                uniqueKeysWithValues: escResult.cues.map { ($0.id, $0) }
+                                escResult.cues.filter { requested.contains($0.id) }.map { ($0.id, $0) },
+                                uniquingKeysWith: { first, _ in first }
                             )
                             for idx in finalCues.indices {
                                 guard var replacement = escalatedByID[finalCues[idx].id] else { continue }

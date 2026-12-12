@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .safety import bounded_json, strip_json_fences
+
 import json
 import re
 import unicodedata
@@ -13,7 +15,6 @@ from typing import Any, Callable
 _PUNCT_STRIP_RE = re.compile(
     r"[\s。、！？!?…・「」『』（）()【】\[\].,:;\"'~～ー―—\-_]+"
 )
-_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 _CONSECUTIVE_REPEAT_RE = re.compile(r"(.{2,10}?)\1{2,}")
 
 
@@ -400,13 +401,10 @@ def build_tie_breaker_prompt(
 
 def parse_tie_breaker_response(raw_text: str) -> dict[str, tuple[str, str]]:
     """Parses strict JSON tie-breaker response into `{turn_id: (winner, reason)}`."""
-    cleaned = (raw_text or "").strip()
-    m = _JSON_FENCE_RE.match(cleaned)
-    if m:
-        cleaned = m.group(1).strip()
+    cleaned = strip_json_fences(raw_text)
     if not cleaned:
         return {}
-    parsed = json.loads(cleaned)
+    parsed = bounded_json(cleaned)
     items = parsed.get("choices") if isinstance(parsed, dict) else parsed
     if not isinstance(items, list):
         return {}

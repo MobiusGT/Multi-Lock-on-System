@@ -3,11 +3,64 @@
 from __future__ import annotations
 
 import hashlib
+import stat
+import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
 from PIL import Image, ImageDraw, ImageFont
+
+from .safety import prompt_field
+
+Image.MAX_IMAGE_PIXELS = 40_000_000
+
+
+def safe_image_path(p: Path, allowed_roots: Sequence[Path] | None, *, limit: int = 25 * 1024**2) -> Path | None:
+    try:
+        if not p.is_absolute() or ".." in p.parts or p.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+            return None
+        info = p.lstat()
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= min(limit, 32 * 1024**2):
+            return None
+        resolved = p.resolve(strict=True)
+        if allowed_roots is not None and not any(
+            not root.is_symlink() and resolved.is_relative_to(root.resolve(strict=True)) for root in allowed_roots if root.exists()
+        ):
+            return None
+        with resolved.open("rb") as file:
+            header = file.read(8)
+        if header != b"\x89PNG\r\n\x1a\n" and not header.startswith(b"\xff\xd8\xff"):
+            return None
+        with Image.open(resolved, formats=("PNG", "JPEG")) as image:
+            if max(image.size) > 4096 or image.width * image.height > Image.MAX_IMAGE_PIXELS:
+                return None
+            image.verify()
+        return resolved
+    except Exception:
+        return None
+
+
+def _canvas(width: int, height: int) -> Image.Image:
+    if max(width, height) > 16384 or width * height > Image.MAX_IMAGE_PIXELS:
+        raise ValueError("Contact sheet too large. Reduce the batch size.")
+    return Image.new("RGB", (width, height), color=BG_CANVAS)
+
+
+def _save_sheet(canvas: Image.Image, path: Path) -> None:
+    if path.parent.is_symlink() or path.is_symlink():
+        raise ValueError("Unsafe sheet output.")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        tmp = Path(file.name)
+    try:
+        canvas.save(tmp, format="PNG", compress_level=6)
+        if tmp.stat().st_size > 32 * 1024**2:
+            raise ValueError("Contact sheet exceeds 32 MiB.")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
 
 MIN_SHEET_CONTENT_WIDTH = 640
 MAX_SHEET_CONTENT_WIDTH = 1920
@@ -181,22 +234,19 @@ def trim_uniform_dark_padding(
     min_height: int = 24,
 ) -> Image.Image:
     """Trims excess uniform near-black outer margins around subtitle crops while preserving crisp edge padding."""
-    rgb = image.convert("RGB")
+    rgb = image if image.mode == "RGB" else image.convert("RGB")
+    rgb.load()
     w, h = rgb.size
     if w <= min_width and h <= min_height:
         return rgb
 
-    # Build a binary mask of pixels whose brightest channel exceeds dark_threshold.
-    gray_max = rgb.convert("L")
-    # Also check max(R, G, B) via channel point comparison so dark saturated colors are never trimmed.
-    r_ch, g_ch, b_ch = rgb.split()
-    r_mask = r_ch.point(lambda v: 255 if v > dark_threshold else 0)
-    g_mask = g_ch.point(lambda v: 255 if v > dark_threshold else 0)
-    b_mask = b_ch.point(lambda v: 255 if v > dark_threshold else 0)
+    # Use one channel at a time to bound temporary buffers on large crops.
     from PIL import ImageChops
 
-    non_dark = ImageChops.lighter(ImageChops.lighter(r_mask, g_mask), b_mask)
-    bbox = non_dark.getbbox()
+    brightest = ImageChops.lighter(rgb.getchannel("R"), rgb.getchannel("G"))
+    brightest = ImageChops.lighter(brightest, rgb.getchannel("B"))
+    bbox = brightest.point(lambda v: 255 if v > dark_threshold else 0).getbbox()
+    del brightest
     if bbox is None:
         return rgb
 
@@ -221,47 +271,27 @@ def trim_uniform_dark_padding(
     return rgb.crop((left, top, right, bottom))
 
 
-def compute_crop_dedup_signature(crop_path: str) -> str | None:
-    """Computes a deterministic visual signature (dimensions + SHA-256 + 64-bit dHash) for non-blank crops.
-
-    Returns `None` for missing files or uniform flat placeholder images (zero glyph contrast) so test
-    placeholders or empty frames are never accidentally deduplicated against each other.
-    """
-    p = Path(crop_path)
-    if not p.is_file():
-        return None
+def compute_crop_dedup_signature(crop_path: str, allowed_roots: Sequence[Path] | None = None) -> str | None:
+    """Hash the actual trimmed pixels so a small glyph change cannot collide with a perceptual hash."""
     try:
-        raw_bytes = p.read_bytes()
-        with Image.open(p) as im:
-            rgb = im.convert("RGB")
-            gray = rgb.convert("L")
-            extrema = gray.getextrema()
-            # Skip flat/solid images with negligible visual contrast.
-            if extrema[1] - extrema[0] < 12:
+        path = safe_image_path(Path(crop_path), allowed_roots)
+        if path is None:
+            return None
+        with Image.open(path, formats=("PNG", "JPEG")) as image:
+            trimmed = trim_uniform_dark_padding(image)
+            low, high = trimmed.convert("L").getextrema()
+            if high - low < 12:
                 return None
-
-            trimmed = trim_uniform_dark_padding(rgb)
-            sha = hashlib.sha256(raw_bytes).hexdigest()[:16]
-
-            # 64-bit horizontal difference hash (dHash) over 9x8 downsampled grayscale crop
-            small = trimmed.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
-            pixels = list(small.get_flattened_data())
-            bits = 0
-            for row in range(8):
-                row_offset = row * 9
-                for col in range(8):
-                    bits = (bits << 1) | (1 if pixels[row_offset + col] < pixels[row_offset + col + 1] else 0)
-            # Bucket dimensions to 4px so identical repeated frames with tiny border jitter still match.
-            w_bucket = (trimmed.width + 2) // 4
-            h_bucket = (trimmed.height + 2) // 4
-            # Return dHash+dim key; exact byte-identical files always share the exact same dHash+dim too.
-            return f"dhash:{bits:016x}:{w_bucket}x{h_bucket}"
+            digest = hashlib.sha256()
+            for top in range(0, trimmed.height, 128):
+                digest.update(trimmed.crop((0, top, trimmed.width, min(trimmed.height, top + 128))).tobytes())
+            return f"{trimmed.size}:{digest.hexdigest()}"
     except Exception:
         return None
 
 
 def deduplicate_cues_by_crop(
-    cues: Sequence[CueSpec],
+    cues: Sequence[CueSpec], allowed_roots: Sequence[Path] | None = None,
 ) -> tuple[list[CueSpec], dict[str, list[CueSpec]]]:
     """Collapses cues with identical visual crop signatures so repeated frames (OP/ED/title cards) are OCR'd once.
 
@@ -274,7 +304,7 @@ def deduplicate_cues_by_crop(
 
     for cue in cues:
         # Missing-line probes and typeset probes carry distinct spatial context; deduplicate standard/bitmap cues.
-        sig = compute_crop_dedup_signature(cue.crop_path)
+        sig = None if cue.is_missing_line_probe or cue.is_typeset_sweep_probe else compute_crop_dedup_signature(cue.crop_path, allowed_roots)
         if sig is not None and sig in sig_to_canonical_id:
             canon_id = sig_to_canonical_id[sig]
             duplicates.setdefault(canon_id, []).append(cue)
@@ -361,12 +391,14 @@ def split_into_batches(
     return batches
 
 
-def _load_crop_image(cue: CueSpec, *, trim_dark_padding: bool = True) -> Image.Image:
-    path = Path(cue.crop_path)
-    if path.is_file():
-        with Image.open(path) as img:
-            rgb = img.convert("RGB")
-            return trim_uniform_dark_padding(rgb) if trim_dark_padding else rgb
+def _load_crop_image(cue: CueSpec, *, trim_dark_padding: bool = True, allowed_roots=None) -> Image.Image:
+    try:
+        path = safe_image_path(Path(cue.crop_path), allowed_roots)
+        if path:
+            with Image.open(path, formats=("PNG", "JPEG")) as img:
+                return trim_uniform_dark_padding(img) if trim_dark_padding else img.convert("RGB")
+    except Exception:
+        pass
     # Graceful deterministic placeholder if a synthetic test cue has no image file on disk.
     placeholder = Image.new("RGB", (640, 72), color=(20, 26, 36))
     draw = ImageDraw.Draw(placeholder)
@@ -379,14 +411,18 @@ def _load_crop_image(cue: CueSpec, *, trim_dark_padding: bool = True) -> Image.I
 def build_style_samples_strip(
     style_samples: Sequence[StyleSampleSpec],
     output_path: Path,
+    allowed_roots: Sequence[Path] | None = None,
 ) -> str | None:
     """Builds a compact vertical labeled PNG of Target Style Samples for single-image VLM endpoints."""
     loaded: list[tuple[StyleSampleSpec, Image.Image]] = []
-    for sample in style_samples:
-        p = Path(sample.image_path)
-        if p.is_file():
-            with Image.open(p) as img:
-                loaded.append((sample, trim_uniform_dark_padding(img.convert("RGB"))))
+    for sample in style_samples[:2]:
+        try:
+            path = safe_image_path(Path(sample.image_path), allowed_roots)
+            if path:
+                with Image.open(path, formats=("PNG", "JPEG")) as img:
+                    loaded.append((sample, trim_uniform_dark_padding(img)))
+        except Exception:
+            continue
     if not loaded:
         return None
 
@@ -407,7 +443,7 @@ def build_style_samples_strip(
         total_h += HEADER_HEIGHT + im.height + CROP_PADDING_Y * 2
     total_h += OUTER_PADDING
 
-    canvas = Image.new("RGB", (sheet_w, total_h), color=BG_CANVAS)
+    canvas = _canvas(sheet_w, total_h)
     draw = ImageDraw.Draw(canvas)
     bold_font = _load_font(20, bold=True)
     meta_font = _load_font(16, bold=False)
@@ -426,7 +462,7 @@ def build_style_samples_strip(
 
         draw.rectangle([0, y, sheet_w, y + HEADER_HEIGHT], fill=BG_HEADER)
         zone_tag = "TOP (\\an8)" if sample.zone == "top" else "BOTTOM"
-        draw.text((OUTER_PADDING, y + 9), f"STYLE SAMPLE #{idx + 1}: {sample.label}  [{zone_tag}]", fill=COLOR_META, font=meta_font)
+        draw.text((OUTER_PADDING, y + 9), f"STYLE SAMPLE #{idx + 1}: {prompt_field(sample.label, 120)}  [{zone_tag}]", fill=COLOR_META, font=meta_font)
         y += HEADER_HEIGHT + CROP_PADDING_Y
 
         crop_x = OUTER_PADDING + (content_w - im.width) // 2
@@ -435,7 +471,7 @@ def build_style_samples_strip(
         y += im.height + CROP_PADDING_Y
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(output_path, format="PNG", compress_level=6, optimize=False)
+    _save_sheet(canvas, output_path)
     return str(output_path)
 
 
@@ -481,13 +517,20 @@ def build_contact_sheet(
     style_reference_sheet_path: str | None = None,
     trim_dark_padding: bool = True,
     allow_two_column: bool = True,
+    allowed_roots: Sequence[Path] | None = None,
 ) -> ContactSheetArtifact:
     """Stitches a `Stage2Batch` into a deterministic PNG with bold `#001`–`#0NN` headers, optional dark-margin trimming,
     and automatic 2-column packing when all crops are narrow (`<= 680 px` and `>= 6` cues)."""
     if not batch.cues:
         raise ValueError("Cannot build a contact sheet from an empty Stage2Batch.")
 
-    raw_images = [_load_crop_image(cue, trim_dark_padding=trim_dark_padding) for cue in batch.cues]
+    raw_images = []
+    # Reserve room for headers and separators before retaining each tile.
+    max_height = max(1, (16384 - 2 * OUTER_PADDING) // len(batch.cues) - HEADER_HEIGHT - 2 * CROP_PADDING_Y - SEPARATOR_HEIGHT)
+    for cue in batch.cues:
+        image = _load_crop_image(cue, trim_dark_padding=trim_dark_padding, allowed_roots=allowed_roots)
+        image.thumbnail((MAX_SHEET_CONTENT_WIDTH, max_height), Image.Resampling.LANCZOS)
+        raw_images.append(image)
     max_raw_width = max(im.width for im in raw_images)
 
     use_two_columns = (
@@ -511,7 +554,7 @@ def build_contact_sheet(
             row_heights.append(HEADER_HEIGHT + CROP_PADDING_Y + max_h + CROP_PADDING_Y)
 
         total_height = OUTER_PADDING * 2 + sum(row_heights) + SEPARATOR_HEIGHT * max(0, row_count - 1)
-        canvas = Image.new("RGB", (sheet_width, total_height), color=BG_CANVAS)
+        canvas = _canvas(sheet_width, total_height)
         draw = ImageDraw.Draw(canvas)
 
         entries: list[SheetEntry] = []
@@ -571,7 +614,7 @@ def build_contact_sheet(
         sheets_dir = output_dir / "sheets"
         sheets_dir.mkdir(parents=True, exist_ok=True)
         sheet_path = sheets_dir / f"sheet_{batch.batch_index + 1:03d}.png"
-        canvas.save(sheet_path, format="PNG", compress_level=6, optimize=False)
+        _save_sheet(canvas, sheet_path)
 
         return ContactSheetArtifact(
             batch_index=batch.batch_index,
@@ -608,7 +651,7 @@ def build_contact_sheet(
         total_height += HEADER_HEIGHT + CROP_PADDING_Y + im.height + CROP_PADDING_Y
     total_height += OUTER_PADDING
 
-    canvas = Image.new("RGB", (sheet_width, total_height), color=BG_CANVAS)
+    canvas = _canvas(sheet_width, total_height)
     draw = ImageDraw.Draw(canvas)
 
     entries = []
@@ -661,7 +704,7 @@ def build_contact_sheet(
     sheets_dir = output_dir / "sheets"
     sheets_dir.mkdir(parents=True, exist_ok=True)
     sheet_path = sheets_dir / f"sheet_{batch.batch_index + 1:03d}.png"
-    canvas.save(sheet_path, format="PNG", compress_level=6, optimize=False)
+    _save_sheet(canvas, sheet_path)
 
     return ContactSheetArtifact(
         batch_index=batch.batch_index,

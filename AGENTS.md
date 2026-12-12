@@ -1,0 +1,28 @@
+# Multi Lock-on System
+
+Build a native Swift + SwiftUI subtitle extraction and review app for macOS 26+ on Apple Silicon (arm64 only). Keep the UI in `Sources/MultiLockOnSystem/` and reusable Swift logic in `Sources/MultiLockOnSystemKit/` without SwiftUI. The app target defaults to MainActor isolation. Keep process, decoding and model work away from UI updates. Respect task cancellation and transfer Sendable values across isolation boundaries.
+
+The local uv-managed Python package `multi_lock_on_system_worker` lives under `worker/src/` and ships in `Resources/worker/`. Keep secrets in Keychain and scope worker credentials to the selected role and endpoint. Preserve loopback and LAN servers, IINA and Homebrew libmpv support, and the nil initial prompt required by anime-whisper. Never overwrite source media.
+
+## App and design
+
+- Follow `docs/GLOSSARY.md` for visible copy and `design/DESIGN-SYSTEM.md` and `design/KIT.md` for interface rules. Reuse UI and DesignKit tokens for color, spacing, radii and motion. Avoid raw colors, radii and durations.
+- Use native controls, AdaptiveOptionPicker for adaptive choices, concise help and InfoPopoverButton for explanations. Keep controls keyboard accessible and align related rows to the spacing grid.
+- Keep the standby and active icon bundles under Icon. Use the existing icon tools for artwork review.
+- Use swift-concurrency-pro for isolation and cancellation, swiftdata-pro for persistence, swiftui-expert-skill for views, performance for memory and latency, and design-system and layout-grid for presentation.
+
+## Verification and release
+
+- Use swift-testing-expert for unit tests in `Tests/` and test-mac-app for `SelfTest.swift` and live app verification. Use a temporary store, never the user's real Application Support store.
+- Follow the session verification gate. Fast syntax and type checks are appropriate at major boundaries. Defer heavy .app builds, .dmg packaging and snapshot runs to milestone boundaries. Use `./build.sh`, `tools/selftest.sh`, `tools/snap.sh` and the grid and layout checks when scheduled.
+- README screenshots must use Dark mode and deterministic seeded mock data only. Exclude private information and copyrighted filenames. Disclose AI usage and models in README.md.
+- Package Multi Lock-on System.app inside a .dmg using dmgbuild and a drag-to-Applications background. The GitHub release workflow runs manually via workflow_dispatch only and reads CFBundleShortVersionString from Info.plist.in.
+
+## Checkpoints
+
+Keep one story per commit and update its status in docs/STORIES.md when in scope. Follow explicit checkpoint boundaries. If blocked twice on the same issue, stop patching and report the root cause.
+
+After committing, append a row to the local, gitignored `/.llm-work-log.md`. Never stage or commit it. Use this fixed schema and report skipped verification and unresolved risks honestly.
+
+| Date | Milestone | Provider | Tier | Files Changed | Verification Run | Audited By | Open Risks |
+| --- | --- | --- | --- | --- | --- | --- | --- |

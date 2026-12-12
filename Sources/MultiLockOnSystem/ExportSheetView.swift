@@ -80,7 +80,8 @@ extension AppModel {
         includeASS: Bool = true,
         includeReleaseNotes: Bool = false,
         styleOverride: ASSStyleOptions? = nil,
-        extraASSBundles: [ASSNonDialogueBundle] = []
+        extraASSBundles: [ASSNonDialogueBundle] = [],
+        format: SubtitleExportFormat = .combined
     ) throws -> SubtitleExportResult {
         guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
             throw SubtitleExportError.noExportableCues
@@ -108,7 +109,7 @@ extension AppModel {
         }
 
         let stem = SubtitleExporter.baseFilenameStem(
-            forVideoPath: job.sourcePath,
+            forVideoPath: format.isStandalone ? job.effectiveMediaPath : job.sourcePath,
             fallbackTitle: job.title
         )
         let options = SubtitleExportOptions(
@@ -124,13 +125,17 @@ extension AppModel {
             extraASSBundles: extraASSBundles
         )
 
-        let result = try SubtitleExporter.export(
-            cues: exportables,
-            revisions: job.translationRevisions,
-            stem: stem,
-            to: directory,
-            options: options
-        )
+        let result: SubtitleExportResult
+        if format.isStandalone {
+            result = try SubtitleExporter.exportStandalone(
+                cues: exportables, stem: stem, to: directory, format: format, options: options
+            )
+        } else {
+            result = try SubtitleExporter.export(
+                cues: exportables, revisions: job.translationRevisions, stem: stem, to: directory,
+                options: options, format: format
+            )
+        }
         if autoPurgeHeavyCacheAfterExport {
             _ = stageCache.purgeHeavyCache(for: jobUID)
             cacheRevision &+= 1
@@ -148,6 +153,7 @@ struct ExportSheetView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
+    @State private var format: SubtitleExportFormat = .ass
     @State private var includeSRT: Bool = true
     @State private var includeASS: Bool = true
     @State private var includeReleaseNotes: Bool = false
@@ -232,12 +238,12 @@ struct ExportSheetView: View {
     private var filenameStem: String {
         if isSubCompareExport {
             return SubtitleExporter.baseFilenameStem(
-                forVideoPath: model.subCompareVideoURL?.path ?? model.subCompareTracks.compactMap(\.sourcePath).first ?? "",
-                fallbackTitle: model.subCompareSessionTitle.isEmpty ? "master_subtitles" : "\(model.subCompareSessionTitle)_master"
+                forVideoPath: model.subCompareVideoURL?.path ?? (format.isStandalone ? "" : model.subCompareTracks.compactMap(\.sourcePath).first ?? ""),
+                fallbackTitle: model.subCompareSessionTitle.isEmpty ? "master_subtitles" : (format.isStandalone ? model.subCompareSessionTitle : "\(model.subCompareSessionTitle)_master")
             )
         }
         guard let job = targetJob else { return "subtitles" }
-        return SubtitleExporter.baseFilenameStem(forVideoPath: job.sourcePath, fallbackTitle: job.title)
+        return SubtitleExporter.baseFilenameStem(forVideoPath: format.isStandalone ? job.effectiveMediaPath : job.sourcePath, fallbackTitle: job.title)
     }
 
     private var muxSourceVideoURL: URL? {
@@ -308,7 +314,7 @@ struct ExportSheetView: View {
                         formatsSection
                         preExportQCSection
                         styleOverrideSection
-                        if muxSourceVideoURL != nil {
+                        if !format.isStandalone && muxSourceVideoURL != nil {
                             muxMKVSection
                         }
                         destinationSection
@@ -402,25 +408,56 @@ struct ExportSheetView: View {
                 .font(.headline)
 
             VStack(alignment: .leading, spacing: Space.sm) {
-                formatToggleRow(
-                    isOn: $includeSRT,
-                    title: "SubRip (.srt)",
-                    filename: "\(filenameStem).srt",
-                    detail: "Universal UTF-8 subtitles with <i> italics, dual-speaker lines, and noise cues excluded.",
-                    help: "Export a standard .srt file compatible with all players and muxers"
-                )
+                let help = "Write one English sidecar, choose multiple files, or add a subtitle track to an MKV copy."
+                HStack(spacing: Space.sm) {
+                    AdaptiveOptionPicker(
+                        "Format",
+                        options: SubtitleExportFormat.allCases.filter { $0 != .mkv || muxSourceVideoURL != nil },
+                        selection: $format,
+                        help: help
+                    ) { option in
+                        switch option {
+                        case .ass: "ASS Subtitle File (.ass)"
+                        case .srt: "SRT Subtitle File (.srt)"
+                        case .combined: "Combined / Custom Files"
+                        case .mkv: "MKV Mux (.muxed.mkv)"
+                        }
+                    }
+                    .help(help)
+                    InfoPopoverButton(title: "Export Format", message: "ASS preserves styles, placement and matching opening and ending templates. SRT keeps dialogue and basic italics. Combined lets you add release notes. MKV creates a separate video copy alongside the selected subtitles.")
+                }
+                .onChange(of: format) { _, choice in
+                    alsoMuxMKV = choice == .mkv
+                    showMuxSection = alsoMuxMKV
+                    if choice == .mkv && !includeASS && !includeSRT { includeASS = true }
+                }
+                if format.isStandalone {
+                    Text("\(filenameStem).en.\(format.rawValue)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help("\(filenameStem).en.\(format.rawValue)")
+                } else {
+                    formatToggleRow(
+                        isOn: $includeSRT,
+                        title: "SubRip (.srt)",
+                        filename: "\(filenameStem).srt",
+                        detail: "Universal UTF-8 subtitles with <i> italics, dual-speaker lines, and noise cues excluded.",
+                        help: "Export a standard .srt file compatible with all players and muxers"
+                    )
 
-                Divider()
+                    Divider()
 
-                formatToggleRow(
-                    isOn: $includeASS,
-                    title: "Advanced SubStation Alpha (.ass)",
-                    filename: "\(filenameStem).ass",
-                    detail: "Aegisub v4+ script matching \(exportWidth)×\(exportHeight) with Default, Top (\\an8), Secondary, and Typeset (\\pos + BGR color) styles.",
-                    help: "Export a styled Aegisub-compatible .ass file preserving positioning, italics, dual speakers, and colored signs"
-                )
+                    formatToggleRow(
+                        isOn: $includeASS,
+                        title: "Advanced SubStation Alpha (.ass)",
+                        filename: "\(filenameStem).ass",
+                        detail: "Aegisub v4+ script matching \(exportWidth)×\(exportHeight) with Default, Top (\\an8), Secondary, and Typeset (\\pos + BGR color) styles.",
+                        help: "Export a styled Aegisub-compatible .ass file preserving positioning, italics, dual speakers, and colored signs"
+                    )
+                }
 
-                if isSubCompareExport && includeASS && !model.subCompareTracksWithNonDialogueASS.isEmpty {
+                if isSubCompareExport && exportsASS && !model.subCompareTracksWithNonDialogueASS.isEmpty {
                     let mergeTracks = model.subCompareTracksWithNonDialogueASS
                     let slotOptions: [Int] = [-1] + mergeTracks.map(\.slotIndex)
                     HStack(spacing: Space.sm) {
@@ -458,7 +495,7 @@ struct ExportSheetView: View {
                     .padding(.leading, Space.xl)
                 }
 
-                if includeASS && !matchedOPEDTemplates.isEmpty {
+                if exportsASS && !matchedOPEDTemplates.isEmpty {
                     HStack(spacing: Space.xs) {
                         Toggle("Inject Show Preset OP/ED .ass Templates (\(matchedOPEDTemplates.count))", isOn: $injectOPEDTemplates)
                             .toggleStyle(.checkbox)
@@ -473,17 +510,19 @@ struct ExportSheetView: View {
                     .padding(.leading, Space.xl)
                 }
 
-                Divider()
+                if !format.isStandalone {
+                    Divider()
 
-                formatToggleRow(
-                    isOn: $includeReleaseNotes,
-                    title: isSubCompareExport ? "Comparison & Polish Notes (_release_notes.md)" : "Translation Release Notes (_release_notes.md)",
-                    filename: "\(filenameStem)_release_notes.md",
-                    detail: revisionCount > 0
-                        ? "Markdown summary of \(revisionCount) \(isSubCompareExport ? "track selection / AI polish note" : "approved translation revision")\(revisionCount == 1 ? "" : "s") with timestamps."
-                        : "Optional Markdown summary (0 notes logged).",
-                    help: "Write a companion Markdown table documenting track picks, timing overrides, or accepted translation edits"
-                )
+                    formatToggleRow(
+                        isOn: $includeReleaseNotes,
+                        title: isSubCompareExport ? "Comparison & Polish Notes (_release_notes.md)" : "Translation Release Notes (_release_notes.md)",
+                        filename: "\(filenameStem)_release_notes.md",
+                        detail: revisionCount > 0
+                            ? "Markdown summary of \(revisionCount) \(isSubCompareExport ? "track selection / AI polish note" : "approved translation revision")\(revisionCount == 1 ? "" : "s") with timestamps."
+                            : "Optional Markdown summary (0 notes logged).",
+                        help: "Write a companion Markdown table documenting track picks, timing overrides, or accepted translation edits"
+                    )
+                }
             }
             .padding(Space.md)
             .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
@@ -818,6 +857,7 @@ struct ExportSheetView: View {
                 VStack(alignment: .leading, spacing: Space.sm) {
                     HStack(spacing: Space.xs) {
                         Toggle("Also create muxed .mkv copy", isOn: $alsoMuxMKV)
+                            .disabled(format == .mkv)
                             .toggleStyle(.checkbox)
                             .help("Create a separate non-destructive <name>.muxed.mkv copy alongside exported subtitles")
                         InfoPopoverButton(
@@ -1241,7 +1281,7 @@ struct ExportSheetView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .disabled(isMuxing || !hasExportTarget || (!includeSRT && !includeASS && !includeReleaseNotes))
+            .disabled(isMuxing || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && (!includeReleaseNotes || alsoMuxMKV)))
             .help("Write selected subtitle files to the destination folder")
         }
         .padding(.horizontal, Space.xl)
@@ -1264,10 +1304,12 @@ struct ExportSheetView: View {
         }
     }
 
+    private var exportsASS: Bool { format.isStandalone ? format == .ass : includeASS }
+
     private func performExport() {
         guard !isMuxing else { return }
         do {
-            let extraBundles: [ASSNonDialogueBundle] = (includeASS && injectOPEDTemplates && !matchedOPEDTemplates.isEmpty)
+            let extraBundles: [ASSNonDialogueBundle] = (exportsASS && injectOPEDTemplates && !matchedOPEDTemplates.isEmpty)
                 ? ChapterHelper.loadMatchedTemplateBundles(
                     chapters: activeExportChapters,
                     openingTemplatePath: activeExportPreset?.openingTemplateASSPath,
@@ -1283,7 +1325,8 @@ struct ExportSheetView: View {
                     includeASS: includeASS,
                     includeReleaseNotes: includeReleaseNotes,
                     styleOverride: styleDraft,
-                    extraASSBundles: extraBundles
+                    extraASSBundles: extraBundles,
+                    format: format
                 )
             } else if let job = targetJob {
                 result = try model.exportJobSubtitles(
@@ -1293,7 +1336,8 @@ struct ExportSheetView: View {
                     includeASS: includeASS,
                     includeReleaseNotes: includeReleaseNotes,
                     styleOverride: styleDraft,
-                    extraASSBundles: extraBundles
+                    extraASSBundles: extraBundles,
+                    format: format
                 )
             } else {
                 return
@@ -1303,7 +1347,7 @@ struct ExportSheetView: View {
             muxedResult = nil
             muxErrorMessage = nil
 
-            if alsoMuxMKV,
+            if !format.isStandalone && (format == .mkv || alsoMuxMKV),
                let sourceVideo = muxSourceVideoURL,
                let subtitleURL = result.assURL ?? result.srtURL
             {

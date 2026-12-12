@@ -15,8 +15,8 @@ extension AppModel {
     func cueCropImage(for cue: SubtitleCue) -> CGImage? {
         if !cue.cropFilename.isEmpty {
             let cropsDir = stageCache.stage1CropsDirectory(for: cue.jobUID)
-            let url = cropsDir.appending(path: cue.cropFilename, directoryHint: .notDirectory)
-            if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+            if let url = CropPathResolver.resolve(cropsDir: cropsDir, filename: cue.cropFilename),
+               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                let img = CGImageSourceCreateImageAtIndex(source, 0, nil)
             {
                 return img
@@ -484,7 +484,8 @@ extension AppModel {
         undoManager: UndoManager? = nil
     ) -> (cuesModified: Int, totalReplacements: Int) {
         guard !query.isEmpty else { return (0, 0) }
-        let jobCues = fetchCues().filter { $0.jobUID == jobUID }
+        let descriptor = FetchDescriptor<SubtitleCue>(predicate: #Predicate { $0.jobUID == jobUID })
+        guard let jobCues = try? container.mainContext.fetch(descriptor) else { return (0, 0) }
         var originalTexts: [(UUID, String)] = []
         var totalReplacements = 0
 
@@ -503,11 +504,17 @@ extension AppModel {
         }
 
         guard !originalTexts.isEmpty else { return (0, 0) }
-        try? container.mainContext.save()
+        do { try container.mainContext.save() } catch {
+            let originals = Dictionary(originalTexts, uniquingKeysWith: { first, _ in first })
+            for cue in jobCues {
+                if let value = originals[cue.uid] { cue.editedText = value }
+            }
+            return (0, 0)
+        }
 
         let snapshots = originalTexts
-        undoManager?.registerUndo(withTarget: self) { model in
-            model.restoreBatchCueTexts(snapshots, actionName: "Replace All", undoManager: undoManager)
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.restoreBatchCueTexts(snapshots, jobUID: jobUID, actionName: "Replace All", undoManager: undoManager)
         }
         undoManager?.setActionName("Replace All (\(totalReplacements))")
         return (originalTexts.count, totalReplacements)
@@ -515,21 +522,27 @@ extension AppModel {
 
     private func restoreBatchCueTexts(
         _ snapshots: [(UUID, String)],
+        jobUID: UUID,
         actionName: String,
         undoManager: UndoManager?
     ) {
-        let cues = fetchCues()
+        let descriptor = FetchDescriptor<SubtitleCue>(predicate: #Predicate { $0.jobUID == jobUID })
+        guard let cues = try? container.mainContext.fetch(descriptor) else { return }
+        let byID = Dictionary(cues.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        guard snapshots.allSatisfy({ byID[$0.0] != nil }) else { return }
         var redoSnapshots: [(UUID, String)] = []
         for (uid, priorText) in snapshots {
-            if let cue = cues.first(where: { $0.uid == uid }) {
-                redoSnapshots.append((uid, cue.editedText))
-                cue.editedText = priorText
-            }
+            guard let cue = byID[uid] else { continue }
+            redoSnapshots.append((uid, cue.editedText))
+            cue.editedText = priorText
         }
-        try? container.mainContext.save()
+        do { try container.mainContext.save() } catch {
+            for (uid, value) in redoSnapshots { byID[uid]?.editedText = value }
+            return
+        }
         let capturedRedo = redoSnapshots
-        undoManager?.registerUndo(withTarget: self) { model in
-            model.restoreBatchCueTexts(capturedRedo, actionName: actionName, undoManager: undoManager)
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.restoreBatchCueTexts(capturedRedo, jobUID: jobUID, actionName: actionName, undoManager: undoManager)
         }
         undoManager?.setActionName(actionName)
     }
@@ -626,8 +639,8 @@ extension AppModel {
         dismissPendingGlossaryApply()
 
         let snapshots = originals
-        undoManager?.registerUndo(withTarget: self) { model in
-            model.restoreBatchCueTexts(snapshots, actionName: "Apply Glossary Term “\(term)”", undoManager: undoManager)
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.restoreBatchCueTexts(snapshots, jobUID: jobUID, actionName: "Apply Glossary Term “\(term)”", undoManager: undoManager)
         }
         undoManager?.setActionName("Apply Glossary Term “\(term)”")
         return originals.count

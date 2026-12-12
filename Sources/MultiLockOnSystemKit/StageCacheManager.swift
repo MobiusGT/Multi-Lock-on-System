@@ -955,7 +955,9 @@ public struct StageCacheManager: Sendable {
         ) else { return 0 }
         var totalFreed: Int64 = 0
         for entry in entries {
-            if let uid = UUID(uuidString: entry.lastPathComponent) {
+            if let uid = UUID(uuidString: entry.lastPathComponent),
+               let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+               values.isDirectory == true, values.isSymbolicLink == false {
                 totalFreed += purgeHeavyCache(for: uid)
             }
         }

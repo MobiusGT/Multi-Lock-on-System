@@ -178,7 +178,7 @@ public enum SubtitleExportError: Error, LocalizedError, Equatable, Sendable {
 /// `<i>...</i>` italics, dual-speaker lines, and automatic exclusion of `isNoise` cues.
 public enum SRTExporter: Sendable {
     public static func formatTimestamp(_ ms: Int) -> String {
-        let clamped = max(0, ms)
+        let clamped = max(0, SubtitleTime.clamp(ms))
         let hours = clamped / 3_600_000
         let minutes = (clamped % 3_600_000) / 60_000
         let seconds = (clamped % 60_000) / 1_000
@@ -193,8 +193,8 @@ public enum SRTExporter: Sendable {
 
         for (offset, cue) in valid.enumerated() {
             let number = offset + 1
-            let shiftedStart = max(0, cue.startMs + timingOffsetMs)
-            let shiftedEnd = max(shiftedStart + 1, cue.endMs + timingOffsetMs)
+            let shiftedStart = min(SubtitleTime.limit - 1, max(0, SubtitleTime.clamp(cue.startMs) + SubtitleTime.clamp(timingOffsetMs)))
+            let shiftedEnd = max(shiftedStart + 1, SubtitleTime.clamp(cue.endMs) + SubtitleTime.clamp(timingOffsetMs))
             let start = formatTimestamp(shiftedStart)
             let end = formatTimestamp(shiftedEnd)
 
@@ -226,7 +226,7 @@ public enum SRTExporter: Sendable {
 /// `Secondary` simultaneous speaker styling, `{\i1}` italics, and `isNoise` exclusion.
 public enum ASSExporter: Sendable {
     public static func formatTimestamp(_ ms: Int) -> String {
-        let clamped = max(0, ms)
+        let clamped = max(0, SubtitleTime.clamp(ms))
         // Round to nearest centisecond cleanly so 996ms becomes +1s.00 instead of .100.
         let totalCentiseconds = (clamped + 5) / 10
         let hours = totalCentiseconds / 360_000
@@ -298,8 +298,8 @@ public enum ASSExporter: Sendable {
         let timingOffset = styleCfg.globalTimingOffsetMs
         let valid = filterAndSort(cues)
         for cue in valid {
-            let shiftedStart = max(0, cue.startMs + timingOffset)
-            let shiftedEnd = max(shiftedStart + 10, cue.endMs + timingOffset)
+            let shiftedStart = min(SubtitleTime.limit - 10, max(0, SubtitleTime.clamp(cue.startMs) + SubtitleTime.clamp(timingOffset)))
+            let shiftedEnd = max(shiftedStart + 10, SubtitleTime.clamp(cue.endMs) + SubtitleTime.clamp(timingOffset))
             let start = formatTimestamp(shiftedStart)
             let end = formatTimestamp(shiftedEnd)
 
@@ -406,18 +406,18 @@ public enum ASSExporter: Sendable {
 
     private static func escapeASSText(_ text: String) -> String {
         normalizeLineEndings(text)
+            .replacingOccurrences(of: "{", with: "\\{")
+            .replacingOccurrences(of: "}", with: "\\}")
             .replacingOccurrences(of: "\n", with: "\\N")
     }
 
     private static func sanitizeHeaderField(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "\r", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        text.components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
+            .joined(separator: " ").trimmingCharacters(in: .whitespaces)
     }
 
     private static func sanitizeEventName(_ text: String) -> String {
-        text
+        sanitizeHeaderField(text)
             .replacingOccurrences(of: ",", with: "_")
             .replacingOccurrences(of: "\r", with: "")
             .replacingOccurrences(of: "\n", with: "")
@@ -427,19 +427,34 @@ public enum ASSExporter: Sendable {
 
 // MARK: - Unified File Exporter
 
+public enum SubtitleExportFormat: String, CaseIterable, Sendable {
+    case ass, srt, combined, mkv
+
+    public var isStandalone: Bool { self == .ass || self == .srt }
+}
+
 /// Coordinates atomic UTF-8 export of `.srt`, styled `.ass`, and optional `<stem>_release_notes.md`,
 /// with explicit read-only destination validation and actionable errors.
 public enum SubtitleExporter: Sendable {
     public static func baseFilenameStem(forVideoPath videoPath: String, fallbackTitle: String) -> String {
-        let url = URL(fileURLWithPath: videoPath)
-        let rawStem = url.deletingPathExtension().lastPathComponent
-        let candidate = rawStem.isEmpty ? fallbackTitle : rawStem
-        let stripped = URL(fileURLWithPath: candidate).deletingPathExtension().lastPathComponent
-        let sanitized = (stripped.isEmpty ? candidate : stripped)
+        let rawStem = videoPath.isEmpty ? "" : URL(fileURLWithPath: videoPath).deletingPathExtension().lastPathComponent
+        let sanitized = (rawStem.isEmpty ? fallbackTitle : rawStem)
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return sanitized.isEmpty ? "subtitles" : sanitized
+    }
+
+    /// Write exactly one English sidecar without release notes or remuxing.
+    public static func exportStandalone(
+        cues: [ExportableSubtitleCue],
+        stem: String,
+        to directory: URL,
+        format: SubtitleExportFormat = .ass,
+        options: SubtitleExportOptions = SubtitleExportOptions()
+    ) throws -> SubtitleExportResult {
+        guard format.isStandalone else { throw SubtitleExportError.noFormatsSelected }
+        return try export(cues: cues, stem: stem, to: directory, options: options, format: format)
     }
 
     public static func export(
@@ -447,8 +462,15 @@ public enum SubtitleExporter: Sendable {
         revisions: [TranslationRevisionEntry] = [],
         stem: String,
         to directory: URL,
-        options: SubtitleExportOptions = SubtitleExportOptions()
+        options: SubtitleExportOptions = SubtitleExportOptions(),
+        format: SubtitleExportFormat = .combined
     ) throws -> SubtitleExportResult {
+        var options = options
+        if format.isStandalone {
+            options.exportASS = format == .ass
+            options.exportSRT = format == .srt
+            options.exportReleaseNotes = false
+        }
         guard options.exportSRT || options.exportASS || options.exportReleaseNotes else {
             throw SubtitleExportError.noFormatsSelected
         }
@@ -469,10 +491,11 @@ public enum SubtitleExporter: Sendable {
         }
 
         let safeStem = stem
+            .replacingOccurrences(of: "\0", with: "_")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalStem = safeStem.isEmpty ? "subtitles" : safeStem
+        let finalStem = (safeStem.isEmpty ? "subtitles" : safeStem) + (format.isStandalone ? ".en" : "")
 
         var srtURL: URL?
         var assURL: URL?
@@ -514,6 +537,9 @@ public enum SubtitleExporter: Sendable {
     }
 
     private static func writeUTF8(_ string: String, to url: URL, directoryPath: String) throws {
+        guard SafeFiles.regular(url, limit: Int.max, allowMissing: true) else {
+            throw SubtitleExportError.writeFailed(fileName: url.lastPathComponent, reason: "Choose a regular file or a new name.")
+        }
         do {
             try string.write(to: url, atomically: true, encoding: .utf8)
         } catch let error as NSError {
@@ -539,7 +565,7 @@ public enum SubtitleExporter: Sendable {
 
 private func filterAndSort(_ cues: [ExportableSubtitleCue]) -> [ExportableSubtitleCue] {
     cues
-        .filter { !$0.isNoise && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        .filter { !$0.isNoise && !normalizeLineEndings($0.text).isEmpty }
         .sorted { lhs, rhs in
             if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
             if lhs.endMs != rhs.endMs { return lhs.endMs < rhs.endMs }
@@ -548,8 +574,8 @@ private func filterAndSort(_ cues: [ExportableSubtitleCue]) -> [ExportableSubtit
 }
 
 private func normalizeLineEndings(_ text: String) -> String {
-    text
-        .replacingOccurrences(of: "\r\n", with: "\n")
-        .replacingOccurrences(of: "\r", with: "\n")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+    text.components(separatedBy: .newlines)
+        .map { $0.components(separatedBy: .controlCharacters).joined(separator: " ").trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty }
+        .joined(separator: "\n")
 }

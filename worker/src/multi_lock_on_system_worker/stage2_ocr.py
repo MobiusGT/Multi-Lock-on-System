@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from .safety import bounded_json, strip_json_fences, output_directory, fingerprint_for
+
 import base64
+import math
 import json
 import os
 import re
@@ -10,13 +13,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
-from multi_lock_on_system_worker.credentials import gemini_client, optional_base_url, resolve_api_key, validate_base_url
+from .provider_http import gemini_client, post, client_args
+from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.contact_sheet import (
     ContactSheetArtifact,
     CueSpec,
     GlossaryEntrySpec,
     STTSnippetSpec,
     StyleSampleSpec,
+    safe_image_path,
     build_contact_sheet,
     build_style_samples_strip,
     deduplicate_cues_by_crop,
@@ -44,7 +49,6 @@ from multi_lock_on_system_worker.telemetry import (
     extract_openai_usage,
 )
 
-JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 HEX_COLOR_RE = re.compile(r"^#?[0-9A-Fa-f]{6}$")
 BITMAP_FAST_PATH_MIN_CONFIDENCE = 0.94
 BITMAP_ESCALATE_CONFIDENCE = 0.85
@@ -91,10 +95,7 @@ def _extract_json_text(raw_text: str) -> str:
     stripped = raw_text.strip()
     if not stripped:
         raise SchemaValidationError("Provider returned empty response text.")
-    fenced = JSON_FENCE_RE.search(stripped)
-    if fenced:
-        return fenced.group(1).strip()
-    return stripped
+    return strip_json_fences(stripped)
 
 
 def parse_and_validate_stage2_response(
@@ -108,8 +109,8 @@ def parse_and_validate_stage2_response(
     """
     candidate = _extract_json_text(raw_text)
     try:
-        parsed = json.loads(candidate)
-    except json.JSONDecodeError as exc:
+        parsed = bounded_json(candidate)
+    except ValueError as exc:
         raise SchemaValidationError(f"Malformed JSON from provider: {exc}") from exc
 
     if isinstance(parsed, dict):
@@ -191,6 +192,8 @@ def parse_and_validate_stage2_response(
 
         if "confidence" not in item or not isinstance(item["confidence"], (int, float)) or isinstance(item["confidence"], bool):
             raise SchemaValidationError(f"Cue {normalized_label} field 'confidence' must be numeric (0.0...1.0).")
+        if not math.isfinite(item["confidence"]):
+            raise SchemaValidationError("Non-finite confidence.")
         confidence = max(0.0, min(1.0, float(item["confidence"])))
 
         by_label[normalized_label] = {
@@ -364,11 +367,15 @@ class GeminiVisionProvider:
         else:
             client = gemini_client(api_key)
 
-        response = client.models.generate_content(
-            model=config.model,
-            contents=contents,
-            config=gen_config,
-        )
+        try:
+            response = client.models.generate_content(
+                model=config.model,
+                contents=contents,
+                config=gen_config,
+            )
+        finally:
+            if self._client_factory is None:
+                client.close()
         self.last_usage = extract_gemini_usage(response)
         text = getattr(response, "text", None)
         if not isinstance(text, str) or not text.strip():
@@ -419,7 +426,6 @@ class OpenAICustomVisionProvider:
         detail = "low" if config.media_resolution.upper() == "MEDIUM" else "high"
 
         if is_anthropic:
-            import httpx
 
             endpoint = (base_url or "https://api.anthropic.com").removesuffix("/v1") + "/v1/messages"
             blocks: list[dict[str, Any]] = []
@@ -432,7 +438,7 @@ class OpenAICustomVisionProvider:
             sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
             blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": sheet_b64}})
             blocks.append({"type": "text", "text": variable_prompt})
-            resp = httpx.post(
+            resp = post(
                 endpoint,
                 headers={
                     "x-api-key": api_key,
@@ -449,16 +455,13 @@ class OpenAICustomVisionProvider:
                 timeout=120.0,
             )
             resp.raise_for_status()
-            data = resp.json()
+            data = bounded_json(resp.content)
             self.last_usage = extract_openai_usage(data)
             text_parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
             return "\n".join(text_parts).strip()
 
         import httpx
         from openai import OpenAI
-
-        client = OpenAI(api_key=api_key, base_url=base_url or "https://api.openai.com/v1",
-                        http_client=httpx.Client(follow_redirects=False, trust_env=False))
 
         user_content: list[dict[str, Any]] = []
         for p in sample_paths:
@@ -469,15 +472,17 @@ class OpenAICustomVisionProvider:
         user_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{sheet_b64}", "detail": detail}})
         user_content.append({"type": "text", "text": variable_prompt})
 
-        completion = client.chat.completions.create(
-            model=config.model,
-            temperature=float(config.temperature),
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": STAGE2_SYSTEM_INSTRUCTION},
-                {"role": "user", "content": user_content},
-            ],
-        )
+        with OpenAI(api_key=api_key, base_url=base_url or "https://api.openai.com/v1",
+                        http_client=httpx.Client(timeout=120.0, **client_args()), timeout=120.0, max_retries=0) as client:
+            completion = client.chat.completions.create(
+                model=config.model,
+                temperature=float(config.temperature),
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": STAGE2_SYSTEM_INSTRUCTION},
+                    {"role": "user", "content": user_content},
+                ],
+            )
         self.last_usage = extract_openai_usage(completion)
         return (completion.choices[0].message.content or "").strip()
 
@@ -549,7 +554,6 @@ class OllamaLlamaCppProvider:
         prompt: str,
         config: Stage2ProviderConfig,
     ) -> str:
-        import httpx
 
         base_url = validate_base_url(config.base_url or "http://127.0.0.1:11434")
         images_b64: list[str] = []
@@ -563,7 +567,7 @@ class OllamaLlamaCppProvider:
                 for b64 in images_b64
             ]
             content.append({"type": "text", "text": prompt})
-            resp = httpx.post(
+            resp = post(
                 f"{base_url}/chat/completions",
                 json={
                     "model": config.model,
@@ -577,11 +581,11 @@ class OllamaLlamaCppProvider:
                 timeout=180.0,
             )
             resp.raise_for_status()
-            data = resp.json()
+            data = bounded_json(resp.content)
             self.last_usage = extract_openai_usage(data)
             return (data["choices"][0]["message"]["content"] or "").strip()
 
-        resp = httpx.post(
+        resp = post(
             f"{base_url}/api/chat",
             json={
                 "model": config.model,
@@ -596,7 +600,7 @@ class OllamaLlamaCppProvider:
             timeout=180.0,
         )
         resp.raise_for_status()
-        data = resp.json()
+        data = bounded_json(resp.content)
         self.last_usage = extract_ollama_usage(data)
         return str(data.get("message", {}).get("content", "")).strip()
 
@@ -706,7 +710,6 @@ class RemoteLANVisionProvider:
         prompt: str,
         config: Stage2ProviderConfig,
     ) -> str:
-        import httpx
 
         base_url = optional_base_url(config.base_url)
         if not base_url:
@@ -728,7 +731,7 @@ class RemoteLANVisionProvider:
                 for b64 in images_b64
             ]
             content.append({"type": "text", "text": prompt})
-            resp = httpx.post(
+            resp = post(
                 f"{base_url}/chat/completions",
                 headers=headers,
                 json={
@@ -743,11 +746,11 @@ class RemoteLANVisionProvider:
                 timeout=180.0,
             )
             resp.raise_for_status()
-            data = resp.json()
+            data = bounded_json(resp.content)
             self.last_usage = extract_openai_usage(data)
             return (data["choices"][0]["message"]["content"] or "").strip()
 
-        resp = httpx.post(
+        resp = post(
             f"{base_url}/api/chat",
             headers=headers,
             json={
@@ -763,7 +766,7 @@ class RemoteLANVisionProvider:
             timeout=180.0,
         )
         resp.raise_for_status()
-        data = resp.json()
+        data = bounded_json(resp.content)
         self.last_usage = extract_ollama_usage(data)
         return str(data.get("message", {}).get("content", "")).strip()
 
@@ -825,8 +828,8 @@ def run_stage2_ocr(
     temperature = float(payload.get("temperature", 0.0))
     base_url = optional_base_url(payload.get("baseURL"))
     source_language = str(payload.get("sourceLanguage", "jpn"))
-    output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-stage2"))
-    fingerprint = str(payload.get("checkpointFingerprint") or "")
+    output_dir = output_directory(payload.get("outputDir"), "stage2")
+    fingerprint = fingerprint_for(payload)
     max_wait_seconds = float(payload.get("maxRateLimitWaitSeconds", 120.0))
     daily_quota_action = str(payload.get("dailyQuotaAction") or "pause_and_resume")
     fallback_engine = str(payload.get("fallbackEngine") or "")
@@ -835,10 +838,32 @@ def run_stage2_ocr(
     is_bitmap_input = bool(payload.get("isBitmapInput", False))
     skip_vlm_on_clean_bitmap = bool(payload.get("skipVLMOnHighConfidenceBitmap", False))
 
-    cues = [CueSpec.from_dict(c) for c in (payload.get("cues") or [])]
+    stage_dir = output_dir if output_dir.name == "stage2" else output_dir.parent
+    job = stage_dir.parent
+    crop_roots = [output_dir]
+    sample_roots = [output_dir]
+    if stage_dir.name == "stage2" and job.parent.name == "jobs" and job.name == str(payload.get("jobID")):
+        crop_roots = [job / "stage1" / "crops"]
+        sample_roots = [job.parent.parent / "presets"]
+        if (job / "stage1").is_symlink():
+            raise Stage2ProviderError("Unsafe crop directory.")
+    cues = []
+    ids = set()
+    for raw in payload.get("cues") or []:
+        cue = CueSpec.from_dict(raw)
+        if not cue.id or cue.id in ids:
+            continue
+        ids.add(cue.id)
+        path = safe_image_path(Path(cue.crop_path), crop_roots)
+        cues.append(replace(cue, crop_path=str(path) if path else ""))
     if is_bitmap_input:
         cues = [replace(c, is_bitmap_subtitle=True) for c in cues]
-    style_samples = [StyleSampleSpec.from_dict(s) for s in (payload.get("styleSamples") or [])]
+    style_samples = []
+    for raw in (payload.get("styleSamples") or [])[:2]:
+        sample = StyleSampleSpec.from_dict(raw)
+        path = safe_image_path(Path(sample.image_path), sample_roots, limit=20 * 1024**2)
+        if path and path.suffix.lower() == ".png":
+            style_samples.append(replace(sample, image_path=str(path)))
     glossary = [GlossaryEntrySpec.from_dict(g) for g in (payload.get("glossary") or [])]
     stt_segments = [STTSnippetSpec.from_dict(s) for s in (payload.get("sttSegments") or [])]
 
@@ -869,13 +894,13 @@ def run_stage2_ocr(
             "retriesUsed": 0,
             "provider": engine,
             "model": model,
-            "memoryReleased": True,
+            "memoryReleased": report.released_any,
             "pausedRateLimited": False,
             "usage": usage.to_dict(),
         }
 
     # Step 1: Crop hash deduplication — identical repeated frames (OP/ED/title cards) are OCR'd once and reused.
-    canonical_cues, duplicates_by_canonical = deduplicate_cues_by_crop(cues)
+    canonical_cues, duplicates_by_canonical = deduplicate_cues_by_crop(cues, crop_roots)
     dedup_count = sum(len(dups) for dups in duplicates_by_canonical.values())
     usage.deduplicated_cues = dedup_count
 
@@ -926,6 +951,7 @@ def run_stage2_ocr(
     style_strip_path = build_style_samples_strip(
         style_samples,
         output_dir / "sheets" / "style_samples.png",
+        allowed_roots=sample_roots,
     )
 
     total_batches = len(batches)
@@ -976,12 +1002,13 @@ def run_stage2_ocr(
                 batch,
                 output_dir,
                 style_reference_sheet_path=style_strip_path,
+                allowed_roots=crop_roots,
             )
             sheet_paths.append(artifact.sheet_path)
             expected_labels = [entry.sheet_label for entry in artifact.entries]
 
             cached_batch = checkpoint.load_batch(batch_idx)
-            if isinstance(cached_batch, list) and len(cached_batch) == len(batch.cues):
+            if isinstance(cached_batch, list) and {row["id"] for row in cached_batch} == {cue.id for cue in batch.cues}:
                 for entry_out in cached_batch:
                     outputs_by_id[str(entry_out["id"])] = entry_out
                 completed_batches += 1
@@ -1118,6 +1145,7 @@ def run_stage2_ocr(
                         esc_batch,
                         output_dir / "escalated",
                         style_reference_sheet_path=style_strip_path,
+                        allowed_roots=crop_roots,
                     )
                     esc_labels = [entry.sheet_label for entry in esc_artifact.entries]
                     try:
@@ -1201,7 +1229,7 @@ def run_stage2_ocr(
         "retriesUsed": retries_used,
         "provider": active_config.engine,
         "model": active_config.model,
-        "memoryReleased": True,
+        "memoryReleased": report.released_any,
         "pausedRateLimited": paused_rate_limited,
         "usage": usage.to_dict(),
     }

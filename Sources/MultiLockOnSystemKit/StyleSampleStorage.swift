@@ -66,16 +66,31 @@ public enum StyleSampleStorage: Sendable {
     /// Resolves a validated single-segment relative filename inside the preset's `samples/` folder.
     /// Returns `nil` if `filename` attempts path traversal or contains path separators.
     public static func sampleFileURL(rootDirectory: URL, presetUID: UUID, filename: String) -> URL? {
-        guard !filename.isEmpty,
-              !filename.contains("/"),
-              !filename.contains("\\"),
-              !filename.contains(".."),
-              filename != "."
-        else {
-            return nil
+        let dir = samplesDirectory(rootDirectory: rootDirectory, presetUID: presetUID)
+        let expected = samplesDirectory(rootDirectory: rootDirectory.resolvingSymlinksInPath(), presetUID: presetUID)
+        guard dir.resolvingSymlinksInPath().path == expected.path,
+              let url = SafeFiles.child(dir, filename: filename, extensions: ["png"]),
+              SafeFiles.regular(url, limit: byteLimit, allowMissing: true) else { return nil }
+        if FileManager.default.fileExists(atPath: url.path) {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), validPNG(source) else { return nil }
         }
-        return samplesDirectory(rootDirectory: rootDirectory, presetUID: presetUID)
-            .appending(path: filename, directoryHint: .notDirectory)
+        return url
+    }
+
+    private static let byteLimit = 20 * 1024 * 1024
+
+    private static func validPNG(_ data: Data) -> Bool {
+        guard data.count <= byteLimit,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return validPNG(source)
+    }
+
+    private static func validPNG(_ source: CGImageSource) -> Bool {
+        guard let type = CGImageSourceGetType(source), type as String == UTType.png.identifier,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return false }
+        return width > 0 && height > 0 && width <= 40_000_000 / height
     }
 
     /// Applies any Exclusion Masks (solid black fill matching Stage 1 `drawbox`) in full-frame
@@ -87,7 +102,7 @@ public enum StyleSampleStorage: Sendable {
     ) throws -> (data: Data, width: Int, height: Int) {
         let imgW = image.width
         let imgH = image.height
-        guard imgW >= 2, imgH >= 2 else { throw StyleSampleError.cropFailed }
+        guard imgW >= 2, imgH >= 2, imgW <= 40_000_000 / imgH else { throw StyleSampleError.cropFailed }
 
         // Render full frame onto sRGB CGContext and paint Exclusion Masks solid black before cropping.
         let workingImage: CGImage
@@ -200,6 +215,7 @@ public enum StyleSampleStorage: Sendable {
         guard let url = sampleFileURL(rootDirectory: rootDirectory, presetUID: presetUID, filename: filename) else {
             throw StyleSampleError.invalidFilename
         }
+        guard validPNG(data) else { throw StyleSampleError.pngEncodingFailed }
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
@@ -214,7 +230,8 @@ public enum StyleSampleStorage: Sendable {
         guard let url = sampleFileURL(rootDirectory: rootDirectory, presetUID: presetUID, filename: filename) else {
             return nil
         }
-        return try? Data(contentsOf: url)
+        guard let data = try? SafeFiles.read(url, limit: byteLimit), validPNG(data) else { return nil }
+        return data
     }
 
     public static func deleteSample(

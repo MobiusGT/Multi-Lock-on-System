@@ -52,7 +52,7 @@ public struct SubCompareTrack: Identifiable, Equatable, Codable, Sendable {
     public var nonDialogueASS: ASSNonDialoguePackage?
 
     public var effectiveOffsetMs: Int {
-        estimatedOffsetMs + manualOffsetMs
+        SubtitleTime.clamp(SubtitleTime.clamp(estimatedOffsetMs) + SubtitleTime.clamp(manualOffsetMs))
     }
 
     public init(
@@ -72,10 +72,10 @@ public struct SubCompareTrack: Identifiable, Equatable, Codable, Sendable {
         self.label = label
         self.sourcePath = sourcePath
         self.sourceJobUID = sourceJobUID
-        self.cues = cues
-        self.estimatedOffsetMs = estimatedOffsetMs
-        self.manualOffsetMs = manualOffsetMs
-        self.fpsScaleFactor = fpsScaleFactor > 0 ? fpsScaleFactor : 1.0
+        self.cues = Self.bounded(cues)
+        self.estimatedOffsetMs = SubtitleTime.clamp(estimatedOffsetMs)
+        self.manualOffsetMs = SubtitleTime.clamp(manualOffsetMs)
+        self.fpsScaleFactor = SubtitleTime.scale(fpsScaleFactor)
         self.nonDialogueASS = nonDialogueASS
     }
 
@@ -86,17 +86,28 @@ public struct SubCompareTrack: Identifiable, Equatable, Codable, Sendable {
         label = try c.decode(String.self, forKey: .label)
         sourcePath = try c.decodeIfPresent(String.self, forKey: .sourcePath)
         sourceJobUID = try c.decodeIfPresent(UUID.self, forKey: .sourceJobUID)
-        cues = try c.decodeIfPresent([SubCompareCue].self, forKey: .cues) ?? []
-        estimatedOffsetMs = try c.decodeIfPresent(Int.self, forKey: .estimatedOffsetMs) ?? 0
-        manualOffsetMs = try c.decodeIfPresent(Int.self, forKey: .manualOffsetMs) ?? 0
+        cues = Self.bounded(try c.decodeIfPresent([SubCompareCue].self, forKey: .cues) ?? [])
+        estimatedOffsetMs = SubtitleTime.clamp(try c.decodeIfPresent(Int.self, forKey: .estimatedOffsetMs) ?? 0)
+        manualOffsetMs = SubtitleTime.clamp(try c.decodeIfPresent(Int.self, forKey: .manualOffsetMs) ?? 0)
         let decodedScale = try c.decodeIfPresent(Double.self, forKey: .fpsScaleFactor) ?? 1.0
-        fpsScaleFactor = decodedScale > 0 ? decodedScale : 1.0
+        fpsScaleFactor = SubtitleTime.scale(decodedScale)
         nonDialogueASS = try c.decodeIfPresent(ASSNonDialoguePackage.self, forKey: .nonDialogueASS)
     }
 
+    static func bounded(_ cues: [SubCompareCue]) -> [SubCompareCue] {
+        cues.prefix(20_000).map { value in
+            var cue = value
+            cue.startMs = max(0, SubtitleTime.clamp(value.startMs))
+            cue.endMs = max(cue.startMs, SubtitleTime.clamp(value.endMs))
+            cue.text = String(value.text.prefix(2000))
+            cue.rawText = String(value.rawText.prefix(2000))
+            return cue
+        }
+    }
+
     public func adjustedTimestamp(_ ms: Int) -> Int {
-        let scaled = Int((Double(ms) * fpsScaleFactor).rounded()) + effectiveOffsetMs
-        return max(0, scaled)
+        let scaled = Int((Double(SubtitleTime.clamp(ms)) * SubtitleTime.scale(fpsScaleFactor)).rounded()) + effectiveOffsetMs
+        return max(0, SubtitleTime.clamp(scaled))
     }
 
     public func adjustedRange(for cue: SubCompareCue) -> (startMs: Int, endMs: Int) {
@@ -303,7 +314,7 @@ public enum SubtitleFileParser: Sendable {
 
     /// Parses any supported subtitle file and also preserves non-dialogue `.ass` styles & events (`Sign` / `Typeset` / `OP` / `ED`).
     public static func parseTrack(url: URL) throws -> (cues: [SubCompareCue], nonDialogueASS: ASSNonDialoguePackage?) {
-        let data = try Data(contentsOf: url)
+        let data = try SafeFiles.read(url, limit: 16 * 1024 * 1024)
         let text: String
         if let utf8 = String(data: data, encoding: .utf8) {
             text = utf8
@@ -350,14 +361,15 @@ public enum SubtitleFileParser: Sendable {
                 if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
                 return lhs.index < rhs.index
             }
+            .prefix(20_000)
             .enumerated()
             .map { offset, cue in
                 SubCompareCue(
                     index: offset + 1,
-                    startMs: cue.startMs,
-                    endMs: cue.endMs,
-                    text: cue.text.trimmingCharacters(in: .whitespacesAndNewlines),
-                    rawText: cue.text,
+                    startMs: SubtitleTime.clamp(cue.startMs),
+                    endMs: SubtitleTime.clamp(cue.endMs),
+                    text: String(cue.text.prefix(2000)).trimmingCharacters(in: .whitespacesAndNewlines),
+                    rawText: String(cue.text.prefix(2000)),
                     isItalic: cue.isItalic,
                     isTopZone: cue.zone == .top,
                     styleName: cue.isTypeset ? "Typeset" : (cue.zone == .top ? "Top" : "Default")
@@ -372,7 +384,7 @@ public enum SubtitleFileParser: Sendable {
         var cues: [SubCompareCue] = []
         var i = 0
 
-        while i < lines.count {
+        while i < lines.count && cues.count < 20_000 {
             let line = lines[i].trimmingCharacters(in: .whitespaces)
             if line.isEmpty {
                 i += 1
@@ -403,7 +415,7 @@ public enum SubtitleFileParser: Sendable {
                 j += 1
             }
 
-            let rawText = bodyLines.joined(separator: "\n")
+            let rawText = String(bodyLines.joined(separator: "\n").prefix(2000))
             let (cleanText, isItalic, isTop) = cleanSRTOrVTTText(rawText)
             if !cleanText.isEmpty {
                 cues.append(
@@ -430,7 +442,7 @@ public enum SubtitleFileParser: Sendable {
         var cues: [SubCompareCue] = []
         var i = 0
 
-        while i < lines.count {
+        while i < lines.count && cues.count < 20_000 {
             let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("WEBVTT") {
                 i += 1
@@ -466,7 +478,7 @@ public enum SubtitleFileParser: Sendable {
                 j += 1
             }
 
-            let rawText = bodyLines.joined(separator: "\n")
+            let rawText = String(bodyLines.joined(separator: "\n").prefix(2000))
             let (cleanText, isItalic, isTopTag) = cleanSRTOrVTTText(rawText)
             if !cleanText.isEmpty {
                 cues.append(
@@ -526,7 +538,7 @@ public enum SubtitleFileParser: Sendable {
                     eventFormat = splitCommaFields(String(line.dropFirst(7))).map { $0.lowercased() }
                 } else if line.lowercased().hasPrefix("dialogue:") {
                     let payload = String(line.dropFirst(9)).trimmingCharacters(in: .whitespaces)
-                    let maxFields = max(10, eventFormat.count)
+                    let maxFields = eventFormat.isEmpty ? 10 : eventFormat.count
                     let fields = splitCommaFields(payload, maxSplit: maxFields - 1)
                     let keys = eventFormat.isEmpty
                         ? ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
@@ -539,13 +551,15 @@ public enum SubtitleFileParser: Sendable {
                           let rawText = map["text"]
                     else { continue }
 
+                    if cues.count >= 20_000 { break }
+                    let boundedText = String(rawText.prefix(2000))
                     // Skip pure vector drawing events ({\p1}... or {\p2}...)
-                    if rawText.range(of: #"\{\\[^}]*p[1-9]"#, options: .regularExpression) != nil {
+                    if boundedText.range(of: #"\{\\[^{}]{0,256}p[1-9]"#, options: .regularExpression) != nil {
                         continue
                     }
 
                     let styleName = map["style"] ?? "Default"
-                    let (cleanText, tagItalic, tagTop) = cleanASSText(rawText)
+                    let (cleanText, tagItalic, tagTop) = cleanASSText(boundedText)
                     guard !cleanText.isEmpty else { continue }
 
                     let isItalic = tagItalic || italicStyles.contains(styleName.lowercased())
@@ -557,7 +571,7 @@ public enum SubtitleFileParser: Sendable {
                             startMs: startMs,
                             endMs: endMs,
                             text: cleanText,
-                            rawText: rawText,
+                            rawText: boundedText,
                             isItalic: isItalic,
                             isTopZone: isTop,
                             styleName: styleName
@@ -579,6 +593,32 @@ public enum SubtitleFileParser: Sendable {
 
     // MARK: - Tag & Timestamp Utilities
 
+    private static func stripTags(_ text: String, ass: Bool) -> String {
+        var output = ""
+        var tag = ""
+        var closing: Character?
+        for ch in text {
+            if let end = closing {
+                tag.append(ch)
+                if ch == end {
+                    if end == "}" && !ass && !tag.hasPrefix("{\\") { output += tag }
+                    if end == ">" {
+                        let name = tag.dropFirst(tag.hasPrefix("</") ? 2 : 1)
+                        if name.first?.isLetter != true { output += tag }
+                    }
+                    closing = nil
+                    tag = ""
+                }
+            } else if ch == "{" || (!ass && ch == "<") {
+                closing = ch == "{" ? "}" : ">"
+                tag = String(ch)
+            } else {
+                output.append(ch)
+            }
+        }
+        return output + tag
+    }
+
     private static func cleanASSText(_ raw: String) -> (text: String, isItalic: Bool, isTop: Bool) {
         let isItalic = raw.contains("\\i1")
         let isTop = raw.contains("\\an8") || raw.contains("\\an7") || raw.contains("\\an9")
@@ -586,7 +626,7 @@ public enum SubtitleFileParser: Sendable {
             .replacingOccurrences(of: "\\N", with: "\n")
             .replacingOccurrences(of: "\\n", with: "\n")
             .replacingOccurrences(of: "\\h", with: " ")
-        working = working.replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
+        working = stripTags(working, ass: true)
         let lines = working
             .components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -598,9 +638,7 @@ public enum SubtitleFileParser: Sendable {
         let lower = raw.lowercased()
         let isItalic = lower.contains("<i>") || lower.contains("\\i1")
         let isTop = lower.contains("\\an8") || lower.contains("\\an7") || lower.contains("\\an9")
-        var working = raw
-            .replacingOccurrences(of: #"\{\\[^}]*\}"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"</?[a-zA-Z][^>]*>"#, with: "", options: .regularExpression)
+        var working = stripTags(raw, ass: false)
         working = working
             .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&lt;", with: "<")
@@ -625,41 +663,7 @@ public enum SubtitleFileParser: Sendable {
 
     /// Parses `HH:MM:SS,mmm`, `H:MM:SS.cc` (ASS centiseconds), `HH:MM:SS.mmm`, or `MM:SS.mmm` (VTT).
     public static func parseTimestampMs(_ raw: String) -> Int? {
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = cleaned.split(separator: ":").map(String.init)
-        guard parts.count == 2 || parts.count == 3 else { return nil }
-
-        let hours: Int
-        let minutes: Int
-        let secPart: String
-        if parts.count == 3 {
-            guard let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
-            hours = h
-            minutes = m
-            secPart = parts[2]
-        } else {
-            guard let m = Int(parts[0]) else { return nil }
-            hours = 0
-            minutes = m
-            secPart = parts[1]
-        }
-
-        let secTokens = secPart.split(whereSeparator: { $0 == "," || $0 == "." }).map(String.init)
-        guard let sec = Int(secTokens.first ?? "") else { return nil }
-        let ms: Int
-        if secTokens.count >= 2 {
-            let frac = secTokens[1]
-            if frac.count == 1 {
-                ms = (Int(frac) ?? 0) * 100
-            } else if frac.count == 2 {
-                ms = (Int(frac) ?? 0) * 10 // ASS centiseconds
-            } else {
-                ms = Int(frac.prefix(3)) ?? 0
-            }
-        } else {
-            ms = 0
-        }
-        return max(0, ((hours * 3600) + (minutes * 60) + sec) * 1000 + ms)
+        SubtitleTime.parse(raw, allowShort: true)
     }
 
     private static func splitCommaFields(_ text: String, maxSplit: Int? = nil) -> [String] {
@@ -821,7 +825,13 @@ public enum SubCompareAligner: Sendable {
         mode: SubCompareAlignmentMode = .autoHybrid,
         autoEstimateOffsets: Bool = true
     ) -> (normalizedTracks: [SubCompareTrack], rows: [SubCompareRow]) {
-        let sortedTracks = tracks.sorted { $0.slotIndex < $1.slotIndex }
+        var slots = Set<Int>()
+        let sortedTracks = tracks.filter { (0...3).contains($0.slotIndex) && slots.insert($0.slotIndex).inserted }
+            .map { input in
+                var track = input
+                track.cues = SubCompareTrack.bounded(input.cues)
+                return track
+            }.sorted { $0.slotIndex < $1.slotIndex }
         guard !sortedTracks.isEmpty else { return ([], []) }
 
         let anchorTrack = sortedTracks.first(where: { $0.slotIndex == anchorSlotIndex }) ?? sortedTracks[0]
@@ -954,7 +964,7 @@ public enum SubCompareAligner: Sendable {
         }
 
         var unified: [RawUnifiedRow] = []
-        let tracksBySlot = Dictionary(uniqueKeysWithValues: normalizedTracks.map { ($0.slotIndex, $0) })
+        let tracksBySlot = Dictionary(normalizedTracks.map { ($0.slotIndex, $0) }, uniquingKeysWith: { first, _ in first })
 
         func emitExtras(afterUnit unitPos: Int) {
             let bucket = extraSecondaryRows.filter { $0.anchorUnitBefore == unitPos }
@@ -1094,20 +1104,33 @@ public enum SubCompareAligner: Sendable {
             return PreparedCue(startMs: r.startMs, endMs: r.endMs, text: cue.text, norm: norm, tokens: wordTokens(norm))
         }
 
-        let band = max(64, abs(n - m) + 48)
-        let width = m + 1
+        // Store only the diagonal corridor. Include the previous row's center
+        // for very unequal track lengths so every row has a reachable predecessor.
+        let band = min(128, max(64, abs(n - m) + 48))
+        let centers = (0...n).map { ($0 * m + n / 2) / n }
+        let lower = (0...n).map { max(0, centers[max(0, $0 - 1)] - band) }
+        let upper = centers.map { min(m, $0 + band) }
+        var offsets = [Int]()
+        var count = 1 // index zero is an immutable unreachable sentinel
+        for row in 0...n {
+            offsets.append(count)
+            count += upper[row] - lower[row] + 1
+        }
         let negInf = -1e9
-        var dp = [Double](repeating: negInf, count: (n + 1) * width)
-        var bt = [Move](repeating: .none, count: (n + 1) * width)
+        var dp = [Double](repeating: negInf, count: count)
+        var bt = [Move](repeating: .none, count: count)
 
         let gapPenalty = -0.34
         let splitBonusPenalty = -0.06 // Slight preference for 1:1 unless 1:2 / 2:1 genuinely improves fit
 
         @inline(__always)
-        func idx(_ i: Int, _ j: Int) -> Int { i * width + j }
+        func idx(_ i: Int, _ j: Int) -> Int {
+            guard j >= lower[i], j <= upper[i] else { return 0 }
+            return offsets[i] + j - lower[i]
+        }
 
         dp[idx(0, 0)] = 0.0
-        for i in 1...min(n, band) {
+        for i in 1...n where lower[i] == 0 {
             dp[idx(i, 0)] = Double(i) * gapPenalty
             bt[idx(i, 0)] = .gapAnchor
         }
@@ -1117,9 +1140,8 @@ public enum SubCompareAligner: Sendable {
         }
 
         for i in 1...n {
-            let center = Int((Double(i) * Double(m) / Double(max(1, n))).rounded())
-            let jMin = max(1, center - band)
-            let jMax = min(m, center + band)
+            let jMin = max(1, lower[i])
+            let jMax = upper[i]
             guard jMin <= jMax else { continue }
 
             for j in jMin...jMax {

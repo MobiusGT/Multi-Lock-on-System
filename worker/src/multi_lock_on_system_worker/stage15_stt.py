@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from .safety import bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for, read_json, redact
+
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -18,7 +21,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable
 
-from multi_lock_on_system_worker.credentials import gemini_client, optional_base_url, resolve_api_key, validate_base_url
+from .provider_http import gemini_client, post
+from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import (
     BatchCheckpointStore,
@@ -92,13 +96,10 @@ ISO3_TO_WHISPER = {
 }
 
 _TS_CLOCK_RE = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[.,](\d{1,3}))?$")
-_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
-_MOSS_DOUBLE_OPEN_RE = re.compile(r"\[{2,}(S\d+)\]")
-_MOSS_DOUBLE_CLOSE_RE = re.compile(r"\[(S\d+)\]{2,}")
-_MOSS_TURN_RE = re.compile(
-    r"\[([0-9:.]+)\]\s*\[(S\d+)\]\s*(.*?)(?:\[([0-9:.]+)\])?(?=\s*\[[0-9:.]+\]\s*\[S\d+\]|\s*$)",
-    re.DOTALL,
-)
+_MOSS_DOUBLE_OPEN_RE = re.compile(r"\[{2,8}(S\d{1,8})\]")
+_MOSS_DOUBLE_CLOSE_RE = re.compile(r"\[(S\d{1,8})\]{2,8}")
+_MOSS_TURN_RE = re.compile(r"\[([0-9:.]{1,24})\]\s{0,32}\[(S\d{1,8})\]")
+_MOSS_END_RE = re.compile(r"\[([0-9:.]{1,24})\]$")
 
 
 class Stage15ProviderError(RuntimeError):
@@ -114,9 +115,23 @@ class AudioChunkSpec:
     pad_ms: int = 0
 
 
-def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper") -> dict[str, Any]:
+def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: str | None = None) -> dict[str, Any]:
     """Resolves hard per-model inference guardrails matching `ASRModelCapabilities.resolve` in Swift."""
     lower = (model_id or "").strip().lower()
+
+    explicit = (family or "").strip().lower()
+    if engine == "mlxWhisper" and Path(model_id).is_dir():
+        config_path = Path(model_id) / "config.json"
+        if config_path.is_file():
+            config = read_json(config_path)
+            origin = str(config.get("_name_or_path", "")).lower() if isinstance(config, dict) else ""
+            if "anime-whisper" in origin:
+                explicit = "anime-whisper"
+    if "anime-whisper" not in lower and explicit in {
+        "anime-whisper", "kotoba-whisper-v2.2", "qwen3-asr-ja-anime",
+        "moss-transcribe-diarize-ja-anime", "haas-ja-v1.0-mlx", "haas-ja-v1.0",
+    }:
+        lower = explicit + ("-mlx" if "mlx" in lower and "whisper" in explicit else "")
 
     if "anime-whisper" in lower:
         backend = "remote_lan" if engine == "remoteLAN" else ("mlx_whisper" if "mlx" in lower else "transformers_whisper")
@@ -282,7 +297,7 @@ def parse_moss_transcript(
     offset_ms: int = 0,
 ) -> list[dict[str, Any]]:
     """Parses MOSS `[start][S01]text[end]` output (or JSON fallback) into canonical diarized segments."""
-    stripped = (raw_text or "").strip()
+    stripped = strip_json_fences(raw_text)
     if not stripped:
         return []
     if stripped.startswith("{") or stripped.startswith("[") and not re.match(r"^\[\d", stripped):
@@ -296,7 +311,13 @@ def parse_moss_transcript(
     matches = list(_MOSS_TURN_RE.finditer(normalized_text))
     raw_items: list[dict[str, Any]] = []
     for idx, m in enumerate(matches):
-        start_tok, speaker_tok, body, end_tok = m.group(1), m.group(2), m.group(3), m.group(4)
+        start_tok, speaker_tok = m.groups()
+        stop = matches[idx + 1].start() if idx + 1 < len(matches) else len(normalized_text)
+        body = normalized_text[m.end():stop].strip()
+        end = _MOSS_END_RE.search(body)
+        end_tok = end.group(1) if end else None
+        if end:
+            body = body[:end.start()]
         dialogue = " ".join(body.strip().split())
         if not dialogue:
             continue
@@ -361,14 +382,8 @@ def parse_timestamp_to_ms(value: Any, *, assume_seconds: bool = False) -> int:
         return 0
     if isinstance(value, bool):
         return 0
-    if isinstance(value, int):
-        return max(0, int(round(value * 1000)) if assume_seconds else value)
-    if isinstance(value, float):
-        if assume_seconds:
-            return max(0, int(round(value * 1000.0)))
-        return max(0, int(round(value)))
     raw = str(value).strip()
-    if not raw:
+    if not raw or len(raw) > 32:
         return 0
     clock_match = _TS_CLOCK_RE.match(raw)
     if clock_match:
@@ -377,10 +392,12 @@ def parse_timestamp_to_ms(value: Any, *, assume_seconds: bool = False) -> int:
         seconds = int(clock_match.group(3))
         frac = clock_match.group(4) or "0"
         millis = int(frac.ljust(3, "0")[:3])
-        return max(0, ((hours * 3600 + minutes * 60 + seconds) * 1000) + millis)
+        return min(604_800_000, ((hours * 3600 + minutes * 60 + seconds) * 1000) + millis)
     try:
         num = float(raw)
-        return max(0, int(round(num * 1000.0)) if assume_seconds else int(round(num)))
+        if not math.isfinite(num):
+            return 0
+        return round(min(604_800_000, max(0, num * (1000 if assume_seconds else 1))))
     except ValueError:
         return 0
 
@@ -428,8 +445,8 @@ def normalize_stt_segments(
             start_ms = 0
             end_ms = 0
 
-        start_ms = max(0, start_ms + offset_ms)
-        end_ms = max(start_ms, end_ms + offset_ms)
+        start_ms = min(604_800_000, max(0, start_ms + offset_ms))
+        end_ms = min(604_800_000, max(start_ms, end_ms + offset_ms))
 
         seg_lang = canonical_iso639_2(str(item.get("language") or canon_lang))
         seg_id = str(item.get("id") or "").strip()
@@ -459,11 +476,11 @@ def normalize_stt_segments(
                     w_end = parse_timestamp_to_ms(w.get("end"), assume_seconds=True) + offset_ms
                 entry: dict[str, Any] = {
                     "word": word_text,
-                    "startMs": max(0, w_start),
-                    "endMs": max(max(0, w_start), w_end),
+                    "startMs": min(604_800_000, max(0, w_start)),
+                    "endMs": min(604_800_000, max(0, w_start, w_end)),
                 }
                 conf = w.get("confidence", w.get("probability"))
-                if isinstance(conf, (int, float)):
+                if type(conf) in (int, float) and math.isfinite(conf):
                     entry["confidence"] = max(0.0, min(1.0, float(conf)))
                 parsed_words.append(entry)
             if parsed_words:
@@ -496,6 +513,11 @@ def normalize_stt_segments(
     return normalized
 
 
+def _check_wav(path: Path) -> None:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024**3:
+        raise Stage15ProviderError("Expected a regular WAV file up to 2 GiB.")
+
+
 def split_wav_chunks(
     wav_path: Path,
     chunks_dir: Path,
@@ -504,7 +526,8 @@ def split_wav_chunks(
     overlap_seconds: int = 5,
 ) -> list[AudioChunkSpec]:
     """Splits a PCM WAV file sample-accurately into overlapping chunks with zero timestamp drift."""
-    chunk_sec = max(10, int(chunk_duration_seconds))
+    _check_wav(wav_path)
+    chunk_sec = min(600, max(10, int(chunk_duration_seconds)))
     overlap_sec = max(0, min(int(overlap_seconds), chunk_sec // 4))
 
     with wave.open(str(wav_path), "rb") as wf:
@@ -604,19 +627,13 @@ def merge_chunk_segments(
     return merged
 
 
-def _strip_json_fences(raw_text: str) -> str:
-    cleaned = raw_text.strip()
-    m = _JSON_FENCE_RE.match(cleaned)
-    return m.group(1).strip() if m else cleaned
-
-
 def _parse_stt_json_response(raw_text: str) -> list[dict[str, Any]]:
-    cleaned = _strip_json_fences(raw_text)
+    cleaned = strip_json_fences(raw_text)
     if not cleaned:
         return []
     try:
-        parsed = json.loads(cleaned)
-    except json.JSONDecodeError as exc:
+        parsed = bounded_json(cleaned)
+    except ValueError as exc:
         raise Stage15ProviderError(f"STT response was not valid JSON: {exc}") from exc
 
     if isinstance(parsed, list):
@@ -741,7 +758,7 @@ def _openai_chunks(path: Path, directory: Path, model: str) -> list[AudioChunkSp
             "-map", "0:a:0", "-c:a", "copy", "-f", "segment", "-segment_times",
             ",".join(f"{cut / rate:.6f}" for cut in cuts), "-reset_timestamps", "1",
             str(directory / "part_%04d.wav"),
-        ], check=True, capture_output=True)
+        ], check=True, capture_output=True, timeout=600)
         paths = [directory / f"part_{idx:04d}.wav" for idx in range(len(cuts) + 1)]
     specs = []
     frames = 0
@@ -776,8 +793,9 @@ def segment_audio_with_vad(
     `pad_ms` so downstream segment timestamps map back cleanly with zero drift."""
     import numpy as np
 
-    max_sec = max(5, int(max_segment_seconds))
-    pad_sec = max(0.0, float(silence_padding_seconds))
+    _check_wav(wav_path)
+    max_sec = min(600, max(5, int(max_segment_seconds)))
+    pad_sec = min(2.0, max(0.0, float(silence_padding_seconds)))
 
     with wave.open(str(wav_path), "rb") as wf:
         n_channels = wf.getnchannels()
@@ -794,8 +812,9 @@ def segment_audio_with_vad(
 
     samples = np.frombuffer(raw_pcm, dtype=np.int16)
     if n_channels > 1:
-        samples = samples.reshape(-1, n_channels).mean(axis=1).astype(np.int16)
-    float_samples = samples.astype(np.float32) / 32768.0
+        samples = samples.reshape(-1, n_channels).mean(axis=1, dtype=np.float32).astype(np.int16)
+    float_samples = samples.astype(np.float32)
+    float_samples /= np.float32(32768)
     total_samples = len(samples)
 
     spans_samples: list[tuple[int, int]] = []
@@ -912,6 +931,7 @@ def _call_mlx_whisper(
     *,
     model: str,
     source_language: str,
+    family: str | None = None,
     initial_prompt: str | None = None,
 ) -> list[dict[str, Any]]:
     try:
@@ -921,14 +941,15 @@ def _call_mlx_whisper(
             "mlx-whisper is not installed. Install the Audio STT extra in Settings > Dependencies."
         ) from exc
 
-    guardrails = resolve_model_guardrails(model, "mlxWhisper")
+    guardrails = resolve_model_guardrails(model, "mlxWhisper", family)
     if guardrails["blocks_initial_prompt"]:
         initial_prompt = None
         if guardrails["family"] == "anime-whisper":
             source_language = source_language or "ja"
     safe_prompt = sanitize_initial_prompt(initial_prompt, model)
     if guardrails["blocks_initial_prompt"]:
-        assert safe_prompt is None, f"initial_prompt must be None for {model}"
+        if safe_prompt is not None:
+            raise Stage15ProviderError("This ASR family forbids an initial prompt.")
 
     whisper_lang = whisper_iso639_1(source_language) if source_language else None
     kwargs: dict[str, Any] = {
@@ -956,6 +977,7 @@ def _call_transformers_whisper(
     model: str,
     source_language: str,
     output_dir: Path,
+    family: str | None = None,
     initial_prompt: str | None = None,
     silence_padding_seconds: float | None = None,
 ) -> list[dict[str, Any]]:
@@ -963,14 +985,15 @@ def _call_transformers_whisper(
     - `kotoba-tech/kotoba-whisper-v2.2`: language hints, VAD chunking, optional 0.5 s silence padding, pyannote disabled.
     - `litagin/anime-whisper`: HARD BLOCK on `initial_prompt`, forced VAD <= 28 s, `condition_on_previous_text=False`,
       and `no_repeat_ngram_size=5`."""
-    guardrails = resolve_model_guardrails(model, "mlxWhisper")
+    guardrails = resolve_model_guardrails(model, "mlxWhisper", family)
     if guardrails["blocks_initial_prompt"]:
         initial_prompt = None
         if guardrails["family"] == "anime-whisper":
             source_language = source_language or "ja"
     safe_prompt = sanitize_initial_prompt(initial_prompt, model)
     if guardrails["blocks_initial_prompt"]:
-        assert safe_prompt is None, f"Hard guardrail violation: initial_prompt must be None for {model}"
+        if safe_prompt is not None:
+            raise Stage15ProviderError("This ASR family forbids an initial prompt.")
 
     try:
         import torch  # type: ignore[import-not-found]
@@ -999,6 +1022,9 @@ def _call_transformers_whisper(
 
     processor = AutoProcessor.from_pretrained(model)
     hf_model = AutoModelForSpeechSeq2Seq.from_pretrained(model, torch_dtype=torch_dtype)
+    if "anime-whisper" in str(getattr(hf_model.config, "_name_or_path", "")).lower():
+        initial_prompt = safe_prompt = None
+        guardrails = resolve_model_guardrails(ANIME_WHISPER_REPO)
     hf_model.to(device)
     asr = pipeline(
         "automatic-speech-recognition",
@@ -1030,12 +1056,12 @@ def _call_transformers_whisper(
                 if not text:
                     continue
                 ts = ch.get("timestamp") or (0.0, None)
-                rel_start_ms = max(0, int(round((float(ts[0] or 0.0)) * 1000.0)) - seg_spec.pad_ms)
+                rel_start_ms = max(0, parse_timestamp_to_ms(ts[0], assume_seconds=True) - seg_spec.pad_ms)
                 raw_end = ts[1]
                 if raw_end is None:
                     rel_end_ms = max(rel_start_ms + 200, seg_spec.end_offset_ms - seg_spec.start_offset_ms)
                 else:
-                    rel_end_ms = max(rel_start_ms + 100, int(round(float(raw_end) * 1000.0)) - seg_spec.pad_ms)
+                    rel_end_ms = max(rel_start_ms + 100, parse_timestamp_to_ms(raw_end, assume_seconds=True) - seg_spec.pad_ms)
                 items.append(
                     {
                         "startMs": seg_spec.start_offset_ms + rel_start_ms,
@@ -1054,11 +1080,18 @@ def _call_transformers_whisper(
     return items
 
 
+def _require_remote_code(model: str, approved: str, allow_custom: bool) -> None:
+    if (model != approved and allow_custom is not True) or Path(model).exists() or not re.fullmatch(
+        r"[\w.-]+/[\w.-]+", model, flags=re.ASCII
+    ) or any(part in {".", ".."} for part in model.split("/")):
+        raise Stage15ProviderError("Custom ASR repository code requires explicit opt-in in Advanced Parameters.")
+
+
 def _call_qwen3_asr_hf(
     wav_path: str, *, model: str, source_language: str, output_dir: Path, vocabulary: str | None = None,
+    allow_custom: bool = False,
 ) -> list[dict[str, Any]]:
-    if model != QWEN3_ASR_ANIME_REPO or Path(model).exists():
-        raise Stage15ProviderError("Only the approved Qwen3-ASR repository may run custom model code.")
+    _require_remote_code(model, QWEN3_ASR_ANIME_REPO, allow_custom)
     try:
         import torch
         from transformers import AutoModelForMultimodalLM, AutoProcessor
@@ -1069,7 +1102,7 @@ def _call_qwen3_asr_hf(
     dtype = torch.float16 if device == "mps" else torch.float32
     specs = segment_audio_with_vad(Path(wav_path), output_dir / "vad_segments_qwen3", max_segment_seconds=28)
     processor = AutoProcessor.from_pretrained(model, trust_remote_code=True)
-    hf_model = AutoModelForMultimodalLM.from_pretrained(model, torch_dtype=dtype, trust_remote_code=True)
+    hf_model = AutoModelForMultimodalLM.from_pretrained(model, torch_dtype=dtype, trust_remote_code=True, low_cpu_mem_usage=True)
     try:
         hf_model.to(device).eval()
         kwargs = {"language": whisper_iso639_1(source_language) if source_language else None}
@@ -1108,8 +1141,22 @@ def _call_haas_mlx(wav_path: str, *, model: str, source_language: str) -> list[d
         ) from exc
 
     transcribe_fn = getattr(haas_mlx, "transcribe", None)
-    if transcribe_fn is None:
-        raise Stage15ProviderError("Installed haas_mlx module does not expose a transcribe() entrypoint.")
+    if not callable(transcribe_fn):
+        from haas_mlx.longform import transcribe_text
+        from haas_mlx.transcribe import load_waveform
+        from huggingface_hub import snapshot_download
+        import sentencepiece as spm
+
+        root = Path(model) if Path(model).is_dir() else Path(snapshot_download(repo_id=model))
+        tokenizer = spm.SentencePieceProcessor(model_file=str(root / "tokenizer.model"))
+        network = haas_mlx.HaasModel.load(str(root))
+        try:
+            text = transcribe_text(network, load_waveform(Path(wav_path)), tokenizer)
+            with wave.open(wav_path, "rb") as audio:
+                duration = audio.getnframes() / audio.getframerate()
+            return [{"start": 0.0, "end": duration, "text": text}] if text else []
+        finally:
+            del network, tokenizer
     result = transcribe_fn(wav_path, model=model)
     if isinstance(result, dict):
         if isinstance(result.get("segments"), list):
@@ -1131,13 +1178,9 @@ def _moss_prompt(source_language: str, vocabulary: str | None) -> str:
     return prompt
 
 
-def _call_moss_diarize_hf(
-    wav_path: str, *, model: str, source_language: str, vocabulary: str | None = None,
-) -> list[dict[str, Any]]:
-    if model != MOSS_DIARIZE_REPO or Path(model).exists():
-        raise Stage15ProviderError("Only the approved MOSS repository may run custom model code.")
+def _load_moss(model: str, allow_custom: bool):
+    _require_remote_code(model, MOSS_DIARIZE_REPO, allow_custom)
     try:
-        import numpy as np
         import torch
         from transformers import AutoModelForCausalLM, AutoProcessor
     except ImportError as exc:
@@ -1146,9 +1189,19 @@ def _call_moss_diarize_hf(
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     dtype = torch.float16 if device == "mps" else torch.float32
     processor = AutoProcessor.from_pretrained(model, trust_remote_code=True)
-    hf_model = AutoModelForCausalLM.from_pretrained(model, torch_dtype=dtype, trust_remote_code=True)
+    hf_model = AutoModelForCausalLM.from_pretrained(model, torch_dtype=dtype, trust_remote_code=True, low_cpu_mem_usage=True)
+    hf_model.to(device).eval()
+    return hf_model, processor, device, dtype
+
+
+def _call_moss_diarize_hf(
+    wav_path: str, *, loaded: tuple, source_language: str, vocabulary: str | None = None,
+) -> list[dict[str, Any]]:
+    import numpy as np
+    import torch
+
+    hf_model, processor, device, dtype = loaded
     try:
-        hf_model.to(device).eval()
         with wave.open(wav_path, "rb") as wf:
             if (wf.getframerate(), wf.getnchannels(), wf.getsampwidth()) != (16000, 1, 2):
                 raise Stage15ProviderError("MOSS expects 16 kHz mono PCM16 audio.")
@@ -1211,7 +1264,7 @@ def _call_whisper_cpp(wav_path: str, *, model: str, source_language: str, output
     binary = shutil.which("whisper-cli") or shutil.which("whisper-cpp")
     if not binary:
         raise Stage15ProviderError("whisper-cli / whisper-cpp was not found on PATH.")
-    out_prefix = output_dir / "whisper_cpp_out"
+    out_prefix = Path(tempfile.mkdtemp(dir=output_dir, prefix="whisper-")) / "result"
     cmd = [
         binary,
         "-m",
@@ -1226,13 +1279,13 @@ def _call_whisper_cpp(wav_path: str, *, model: str, source_language: str, output
     ]
     if prompt := sanitize_initial_prompt(initial_prompt, model):
         cmd.extend(["--prompt", prompt[:900]])
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=1800)
     if proc.returncode != 0:
         raise Stage15ProviderError(f"whisper.cpp failed ({proc.returncode}): {proc.stderr.strip()}")
     json_path = Path(f"{out_prefix}.json")
     if not json_path.is_file():
         raise Stage15ProviderError("whisper.cpp exited cleanly but did not write JSON output.")
-    parsed = json.loads(json_path.read_text(encoding="utf-8"))
+    parsed = read_json(json_path)
     return list(parsed.get("transcription") or [])
 
 
@@ -1371,7 +1424,6 @@ def _call_openai_compatible_stt(
     audio_path: str, *, model: str, hints: list[str], base_url: str | None, api_key: str,
     vocabulary: list[str], prompt: str | None = None,
 ) -> str:
-    import httpx
 
     if Path(audio_path).stat().st_size > OPENAI_MAX_BYTES:
         raise Stage15ProviderError("STT chunk exceeds the safe 24 MB upload limit.")
@@ -1410,7 +1462,7 @@ def _call_openai_compatible_stt(
 
     with open(audio_path, "rb") as audio_file:
         files = {"file": (Path(audio_path).name, audio_file, "audio/wav")}
-        resp = httpx.post(endpoint, headers=headers, data=data, files=files, timeout=300.0, trust_env=False)
+        resp = post(endpoint, headers=headers, data=data, files=files, timeout=300.0, trust_env=False)
         if resp.status_code == 429:
             from multi_lock_on_system_worker.rate_limit import RateLimitError
 
@@ -1419,13 +1471,6 @@ def _call_openai_compatible_stt(
             raise RateLimitError(resp.text or "429 Too Many Requests", status_code=429, retry_after_seconds=retry_s)
         resp.raise_for_status()
         return resp.text
-
-
-def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, allow_nan=False, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def _invoke_tie_breaker_llm(
@@ -1466,12 +1511,15 @@ def _invoke_tie_breaker_llm(
         return parse_tie_breaker_response(raw)
 
     if engine == "localLLM":
-        raw = _call_local_mlx_or_ollama(
-            prompt,
-            model=model,
-            base_url=base_url,
-            temperature=0.0,
-        )
+        local_models: dict[str, Any] = {}
+        try:
+            raw = _call_local_mlx_or_ollama(
+                prompt, model=model, base_url=base_url, temperature=0.0, local_models=local_models
+            )
+        finally:
+            local_models.clear()
+            del local_models
+            release_accelerator_memory("stage15_tie_breaker")
         return parse_tie_breaker_response(raw)
 
     # Cloud LLM default (Gemini or OpenAI-compatible)
@@ -1535,14 +1583,14 @@ def _run_stage15_stt(
     word_timestamp = mode == "VERBATIM" and payload.get("geminiTranscribeEnableWordTimestamps", True)
     model = resolve_stt_model(engine, str(payload.get("model") or ""), source_language)
     audio_wav_path = str(payload.get("audioWavPath") or "")
-    output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-stage15"))
+    output_dir = output_directory(payload.get("outputDir"), "stage15")
     base_url = optional_base_url(payload.get("baseURL"))
     glossary = list(payload.get("glossary") or [])
-    chunk_seconds = int(payload.get("chunkDurationSeconds") or 300)
-    overlap_seconds = int(payload.get("chunkOverlapSeconds") or 5)
+    chunk_seconds = min(600, max(10, int(payload.get("chunkDurationSeconds", 300))))
+    overlap_seconds = min(chunk_seconds // 4, max(0, int(payload.get("chunkOverlapSeconds", 5))))
     silence_padding_raw = payload.get("silencePaddingSeconds")
-    silence_padding_seconds: float | None = float(silence_padding_raw) if silence_padding_raw is not None else None
-    checkpoint_fp = str(payload.get("checkpointFingerprint") or "")
+    silence_padding_seconds: float | None = min(2.0, max(0.0, float(silence_padding_raw))) if silence_padding_raw is not None else None
+    checkpoint_fp = fingerprint_for(payload)
     max_wait_s = float(payload.get("maxRateLimitWaitSeconds") or 900.0)
     daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()
     fallback_engine = payload.get("fallbackEngine")
@@ -1575,7 +1623,9 @@ def _run_stage15_stt(
             "memoryReleased": False,
         }
 
-    primary_guardrails = resolve_model_guardrails(model, engine)
+    family = str(payload.get("asrFamily") or payload.get("family") or "")
+    allow_custom = payload.get("allowCustomRemoteCode") is True
+    primary_guardrails = resolve_model_guardrails(model, engine, family)
     is_gemini = engine == "cloudSTT" and model.lower().startswith("gemini")
     native_speakers = diarization if is_gemini else primary_guardrails["supports_diarization"]
     if primary_guardrails["is_linux_cuda_only"]:
@@ -1592,6 +1642,8 @@ def _run_stage15_stt(
         chunk_seconds = max(min_c, min(max_c, chunk_seconds if min_c <= chunk_seconds <= max_c else default_c))
 
     wav_file = Path(audio_wav_path) if audio_wav_path else None
+    if wav_file is not None and (wav_file.exists() or wav_file.is_symlink()):
+        _check_wav(wav_file)
     is_chunked_mode = engine == "cloudSTT" or is_moss
 
     # Build chunk schedule (real WAV slicing when file exists, or virtual chunk list for offline mock tests).
@@ -1630,7 +1682,7 @@ def _run_stage15_stt(
         raise Stage15ProviderError(f"Audio WAV file not found at '{audio_wav_path}'.")
 
     if not chunks:
-        _atomic_write_json(output_dir / "stt.json", [])
+        atomic_write_json(output_dir / "stt.json", [])
         return {
             "segments": [],
             "provider": engine,
@@ -1676,18 +1728,23 @@ def _run_stage15_stt(
         nonlocal rejected_vocabulary
         if code == "stt_vocabulary_incompatible":
             rejected_vocabulary = True
+        message = redact(message)
         logging.warning("%s", json.dumps({"code": code, "message": message}, allow_nan=False))
         if on_progress:
             done = len(chunk_results)
             on_progress(done / len(chunks), done, len(chunks), f"Warning ({code}): {message}")
 
+    primary_moss = None
+
     def _invoke_chunk(spec: AudioChunkSpec, cur_engine: str, cur_model: str, cur_base_url: str | None) -> list[dict[str, Any]]:
+        nonlocal primary_moss
+        guardrails = primary_guardrails if active_role == "PRIMARY" else resolve_model_guardrails(cur_model, cur_engine)
         if mock_iter is not None:
             try:
                 raw = next(mock_iter)
             except StopIteration as exc:
                 raise Stage15ProviderError("Exhausted mockChunkResponses.") from exc
-            if resolve_model_guardrails(cur_model, cur_engine)["family"] == "moss-transcribe-diarize-ja-anime":
+            if guardrails["family"] == "moss-transcribe-diarize-ja-anime":
                 return parse_moss_transcript(raw, default_language=canon_lang, offset_ms=spec.start_offset_ms)
             parsed = _parse_stt_json_response(raw)
             return normalize_stt_segments(parsed, default_language=canon_lang, offset_ms=spec.start_offset_ms)
@@ -1705,32 +1762,35 @@ def _run_stage15_stt(
             return normalize_stt_segments(parsed, default_language=canon_lang, offset_ms=spec.start_offset_ms)
 
         terms = vocabulary if active_role == "PRIMARY" else _vocabulary(payload, cur_model, primary=False)
+        if guardrails["blocks_initial_prompt"]:
+            terms = []
         safe_prompt = sanitize_initial_prompt(", ".join(terms), cur_model)
-        language = hint or ("ja" if "anime-whisper" in cur_model.lower() else "")
+        language = hint or ("ja" if guardrails["family"] == "anime-whisper" else "")
 
         if cur_engine == "mlxWhisper":
-            guardrails = resolve_model_guardrails(cur_model, cur_engine)
             if guardrails["is_linux_cuda_only"]:
                 raise Stage15ProviderError(f"{cur_model} requires Linux/CUDA. Use {HAAS_MLX_REPO} locally.")
             backend = guardrails["backend"]
             if backend == "transformers_whisper":
                 raw_items = _call_transformers_whisper(
-                    spec.path, model=cur_model, source_language=language, output_dir=scratch,
+                    spec.path, family=guardrails["family"], model=cur_model, source_language=language, output_dir=scratch,
                     initial_prompt=safe_prompt, silence_padding_seconds=silence_padding_seconds,
                 )
             elif backend == "qwen3_asr_hf":
                 raw_items = _call_qwen3_asr_hf(
-                    spec.path, model=cur_model, source_language=language, output_dir=scratch, vocabulary=safe_prompt,
+                    spec.path, model=cur_model, source_language=language, output_dir=scratch, vocabulary=safe_prompt, allow_custom=allow_custom,
                 )
             elif backend == "haas_mlx":
                 raw_items = _call_haas_mlx(spec.path, model=cur_model, source_language=language)
             elif backend == "moss_diarize_hf":
+                if primary_moss is None:
+                    primary_moss = _load_moss(cur_model, allow_custom)
                 raw_items = _call_moss_diarize_hf(
-                    spec.path, model=cur_model, source_language=language, vocabulary=safe_prompt,
+                    spec.path, loaded=primary_moss, source_language=language, vocabulary=safe_prompt,
                 )
             else:
                 raw_items = _call_mlx_whisper(
-                    spec.path, model=cur_model, source_language=language, initial_prompt=safe_prompt,
+                    spec.path, family=guardrails["family"], model=cur_model, source_language=language, initial_prompt=safe_prompt,
                 )
         elif cur_engine == "fasterWhisper":
             raw_items = _call_faster_whisper(
@@ -1762,10 +1822,10 @@ def _run_stage15_stt(
             for part in parts:
                 raw = guarded(lambda: _call_openai_compatible_stt(
                     part.path, model=cur_model, hints=hints, base_url=cur_base_url, api_key=key,
-                    vocabulary=terms, prompt=payload.get("prompt") if active_role == "PRIMARY" else None,
+                    vocabulary=terms, prompt=payload.get("prompt") if active_role == "PRIMARY" and not guardrails["blocks_initial_prompt"] else None,
                 ))
                 offset = spec.start_offset_ms + part.start_offset_ms
-                if "moss-transcribe-diarize" in cur_model.lower():
+                if guardrails["family"] == "moss-transcribe-diarize-ja-anime":
                     results.extend(parse_moss_transcript(raw, default_language=canon_lang, offset_ms=offset))
                     continue
                 items = _parse_stt_json_response(raw)
@@ -1855,9 +1915,10 @@ def _run_stage15_stt(
             completed_batches=list(range(total_chunks)),
         )
     finally:
+        del primary_moss
         if used_local_accelerator:
             report = release_accelerator_memory(f"stage15_pass1_{active_engine}" if enable_moss_second_pass else f"stage15_{active_engine}")
-            memory_released = True
+            memory_released = report.released_any
             if on_memory:
                 on_memory(report)
 
@@ -1892,7 +1953,10 @@ def _run_stage15_stt(
         moss_results: list[tuple[AudioChunkSpec, list[dict[str, Any]]]] = []
         used_local_moss = moss_execution_mode != "remote_lan"
 
+        loaded_moss = None
         try:
+            if used_local_moss and moss_chunks and moss_mock_iter is None and moss_provider_call is None:
+                loaded_moss = _load_moss(moss_model, allow_custom)
             total_moss = max(1, len(moss_chunks))
             for m_idx, m_spec in enumerate(moss_chunks):
                 if on_progress:
@@ -1932,16 +1996,17 @@ def _run_stage15_stt(
                 else:
                     raw_m_items = _call_moss_diarize_hf(
                         m_spec.path,
-                        model=moss_model,
+                        loaded=loaded_moss,
                         source_language=hint,
                         vocabulary=", ".join(moss_terms)[:900],
                     )
                     m_segs = normalize_stt_segments(raw_m_items, default_language=canon_lang, offset_ms=m_spec.start_offset_ms)
                 moss_results.append((m_spec, m_segs))
         finally:
+            del loaded_moss
             if used_local_moss:
                 moss_report = release_accelerator_memory("stage15_pass2_moss")
-                memory_released = True
+                memory_released = memory_released or moss_report.released_any
                 if on_memory:
                     on_memory(moss_report)
 
@@ -1974,7 +2039,7 @@ def _run_stage15_stt(
                 tie_breaker_fn=tb_fn,
             )
 
-    _atomic_write_json(output_dir / "stt.json", merged_segments)
+    atomic_write_json(output_dir / "stt.json", merged_segments)
 
     return {
         "segments": merged_segments,

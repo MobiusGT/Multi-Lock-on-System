@@ -23,6 +23,7 @@ from multi_lock_on_system_worker.pgs_bitmap import (
     decode_pgs_subtitles,
 )
 from multi_lock_on_system_worker.line_polish import LinePolishError, run_polish_line
+from multi_lock_on_system_worker.safety import redact
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, parse_request_line
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
@@ -195,7 +196,7 @@ def _handle_test_engine(
             "model": model,
             "ready": ready,
             "latencyMs": latency_ms,
-            "detail": detail,
+            "detail": redact(detail),
             "workerVersion": __version__,
             "availableExtras": extras,
         },
@@ -291,7 +292,7 @@ def _handle_stage15_stt(
             command="stage15_stt",
             kind="error",
             error_code="stage15_provider_error",
-            message=str(exc),
+            message=redact(exc),
             stream=out_stream,
         )
 
@@ -363,7 +364,7 @@ def _handle_stage2_ocr(
             command="stage2_ocr",
             kind="error",
             error_code="stage2_provider_error",
-            message=str(exc),
+            message=redact(exc),
             stream=out_stream,
         )
 
@@ -435,7 +436,7 @@ def _handle_stage25_enrich(
             command="stage25_enrich",
             kind="error",
             error_code="stage25_provider_error",
-            message=str(exc),
+            message=redact(exc),
             stream=out_stream,
         )
 
@@ -507,7 +508,7 @@ def _handle_stage35_qa(
             command="stage35_qa",
             kind="error",
             error_code="stage35_provider_error",
-            message=str(exc),
+            message=redact(exc),
             stream=out_stream,
         )
 
@@ -539,7 +540,7 @@ def _handle_inspect_dvd(
             command="inspect_dvd",
             kind="error",
             error_code="dvd_inspect_error",
-            message=str(exc),
+            message=redact(exc),
             stream=out_stream,
         )
     return emit_event(
@@ -583,7 +584,7 @@ def _handle_decode_bitmap_subtitles(
             command="decode_bitmap_subtitles",
             kind="error",
             error_code="bitmap_decode_error",
-            message=str(exc),
+            message=redact(exc),
             stream=out_stream,
         )
     return emit_event(
@@ -650,7 +651,7 @@ def _handle_polish_line(
             command="polish_line",
             kind="error",
             error_code="polish_line_error",
-            message=str(exc),
+            message=redact(exc),
             stream=out_stream,
         )
 
@@ -693,12 +694,13 @@ def run_stdio_loop(
         try:
             handle_request(request, out_stream=writer)
         except Exception as exc:  # pragma: no cover - safety net for unexpected worker crashes
+            release_accelerator_memory("internal_error")
             emit_event(
                 request_id=str(request.get("requestID", "unknown")),
                 command=str(request.get("command", "test_engine")),
                 kind="error",
                 error_code="internal_error",
-                message=str(exc),
+                message=redact(exc),
                 stream=writer,
             )
     return 0

@@ -460,13 +460,7 @@ struct DependenciesSettings: View {
             Text("Newest model families only (Kotoba Whisper v2.2, Anime Whisper, Qwen3-ASR, Haas-ja MLX, MOSS Diarize, PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4). Linked folders are verified in place without copying.")
         }
         .sheet(isPresented: $showAddCustomModelSheet) {
-            AddCustomModelSheet { spec in
-                if spec.linkedLocalPath == nil, deps.probes[.uv]?.isInstalled == true, !deps.isBusy {
-                    // Ready for one-click Download from the list below.
-                }
-            }
-            .environment(model)
-            .themed()
+            AddCustomModelSheet { _ in }
         }
         .confirmationDialog(
             modelPendingDeletion.map {

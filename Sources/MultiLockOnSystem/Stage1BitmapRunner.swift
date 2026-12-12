@@ -192,8 +192,9 @@ enum Stage1BitmapRunner {
                 return Stage1RunOutcome(cues: [], scannedFrames: offset, usedCache: false, wasCancelled: true)
             }
 
+            guard let crop = CropPathResolver.resolve(cropsDir: cropsDir, filename: item.cropFilename) else { continue }
             let ocr = autoreleasepool {
-                recognizeBitmapPNG(at: URL(fileURLWithPath: item.cropPath))
+                recognizeBitmapPNG(at: crop)
             }
             let zone: ZoneKind = item.zone == "top" ? .top : .bottom
             stage1Cues.append(

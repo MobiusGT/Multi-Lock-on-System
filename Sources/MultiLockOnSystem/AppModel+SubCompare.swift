@@ -1390,7 +1390,8 @@ extension AppModel {
         includeASS: Bool = true,
         includeReleaseNotes: Bool = false,
         styleOverride: ASSStyleOptions? = nil,
-        extraASSBundles: [ASSNonDialogueBundle] = []
+        extraASSBundles: [ASSNonDialogueBundle] = [],
+        format: SubtitleExportFormat = .combined
     ) throws -> SubtitleExportResult {
         let cues = makeSubCompareExportableCues()
         guard !cues.isEmpty else {
@@ -1398,8 +1399,8 @@ extension AppModel {
         }
         let preset = resolvedSubComparePreset()
         let stem = SubtitleExporter.baseFilenameStem(
-            forVideoPath: subCompareVideoURL?.path ?? subCompareTracks.compactMap(\.sourcePath).first ?? "",
-            fallbackTitle: subCompareSessionTitle.isEmpty ? "master_subtitles" : "\(subCompareSessionTitle)_master"
+            forVideoPath: subCompareVideoURL?.path ?? (format.isStandalone ? "" : subCompareTracks.compactMap(\.sourcePath).first ?? ""),
+            fallbackTitle: subCompareSessionTitle.isEmpty ? "master_subtitles" : (format.isStandalone ? subCompareSessionTitle : "\(subCompareSessionTitle)_master")
         )
         let options = SubtitleExportOptions(
             exportSRT: includeSRT,
@@ -1414,12 +1415,18 @@ extension AppModel {
             assStyleMerge: resolvedSubCompareASSStyleMerge(),
             extraASSBundles: extraASSBundles
         )
+        if format.isStandalone {
+            return try SubtitleExporter.exportStandalone(
+                cues: cues, stem: stem, to: directory, format: format, options: options
+            )
+        }
         return try SubtitleExporter.export(
             cues: cues,
             revisions: makeSubCompareReleaseNoteEntries(),
             stem: stem,
             to: directory,
-            options: options
+            options: options,
+            format: format
         )
     }
 
