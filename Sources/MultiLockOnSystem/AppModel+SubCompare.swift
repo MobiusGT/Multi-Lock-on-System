@@ -34,7 +34,7 @@ enum SubComparePolishToneHint: String, CaseIterable, Identifiable, Sendable {
 }
 
 /// Complete `Sub Compare` (`⌘6`) model controller: 4-track loading/alignment, timing quality scoring &
-/// overrides, Original-Language CC direct-to-Stage 2.5 (skipping Whisper) + on-demand JP Audio STT,
+/// overrides, local Original-Language CC, optional JP Audio STT and enrichment,
 /// embedded `libmpv` playback with live Master `.ass` reload, AI English+Romaji-only polish, and Master export.
 extension AppModel {
     // MARK: - Computed Views & Metrics
@@ -107,6 +107,7 @@ extension AppModel {
 
     func cancelSubCompareBackgroundWork() {
         invalidateSubCompareUndo()
+        cancelSubCompareJudge()
         subCompareAttachTask?.cancel()
         subCompareAttachProcessBox.cancel()
         subCompareAttachTask = nil
@@ -182,7 +183,9 @@ extension AppModel {
             subCompareErrorMessage = "No extraction job with cues is available to import."
             return false
         }
-        let jobCues = fetchCues().filter { $0.jobUID == job.uid }
+        let jobCues = fetchCues().filter { $0.jobUID == job.uid }.sorted {
+            $0.startMs == $1.startMs ? $0.index < $1.index : $0.startMs < $1.startMs
+        }
         let exportables = jobCues.map { cue in
             ExportableSubtitleCue(
                 index: cue.index,
@@ -200,7 +203,12 @@ extension AppModel {
                 typesetBounds: cue.typesetBounds
             )
         }
-        let parsed = SubtitleFileParser.fromExportableCues(exportables)
+        var parsed = SubtitleFileParser.fromExportableCues(exportables)
+        // Match the parser's stable sort, noise filtering and cue limit. Stage 1 alone has no score.
+        let dialogue = jobCues.lazy.filter { !$0.isNoise && !$0.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        for (i, cue) in zip(parsed.indices, dialogue) where !cue.engineBText.isEmpty {
+            parsed[i].confidence = cue.stage2Confidence
+        }
         guard !parsed.isEmpty else {
             subCompareErrorMessage = "Selected job '\(job.title)' has zero non-noise cues to import."
             return false
@@ -227,51 +235,29 @@ extension AppModel {
             }
         }
 
-        // Reuse the job's enriched STT layers directly if none loaded yet!
+        // Preserve an explicitly attached reference when importing another track.
         if subCompareOriginalCCCues.isEmpty {
-            let sttCues: [CachedEnrichedSTTSegment] = jobCues.compactMap { cue in
-                guard !cue.sttOriginal.isEmpty || !cue.sttRomanized.isEmpty || !cue.sttEnglish.isEmpty else {
-                    return nil
-                }
+            let language = resolvedPreset(for: job)?.sourceLanguage ?? "jpn"
+            let segments: [CachedEnrichedSTTSegment] = jobCues.compactMap { cue in
+                guard !cue.sttOriginal.isEmpty || !cue.sttRomanized.isEmpty || !cue.sttEnglish.isEmpty else { return nil }
                 return CachedEnrichedSTTSegment(
-                    id: cue.uid,
-                    startMs: cue.startMs,
-                    endMs: cue.endMs,
-                    language: resolvedPreset(for: job)?.sourceLanguage ?? "jpn",
-                    text: cue.sttOriginal,
-                    romanized: cue.sttRomanized,
-                    englishTranslation: cue.sttEnglish
+                    id: cue.uid, startMs: cue.startMs, endMs: cue.endMs, language: language, text: cue.sttOriginal,
+                    romanized: cue.sttRomanized, englishTranslation: cue.sttEnglish, speakerLabel: cue.sttSpeakerLabel,
+                    primaryDialogueText: cue.sttPrimaryDialogueText, mossDialogueText: cue.sttMossDialogueText,
+                    reconciliationSource: cue.sttReconciliationSource, reconciliationNote: cue.sttReconciliationNote
                 )
             }
-            if !sttCues.isEmpty {
-                subCompareOriginalCCCues = sttCues.enumerated().map { idx, seg in
-                    SubCompareCue(index: idx + 1, startMs: seg.startMs, endMs: seg.endMs, text: seg.text)
+            if !segments.isEmpty {
+                subCompareOriginalCCCues = segments.enumerated().map { index, segment in
+                    var cue = SubCompareCue(id: segment.id, index: index + 1, startMs: segment.startMs,
+                                            endMs: segment.endMs, text: segment.text)
+                    cue.reference = segment
+                    return cue
                 }
-                subCompareOriginalCCSourceLabel = "Job STT (\(sttCues.count) lines)"
+                subCompareOriginalCCSourceLabel = "Job STT (\(segments.count) lines)"
             }
         }
-
         realignSubCompareTracks(autoEstimateOffsets: true, preserveMasterEdits: false)
-
-        // Populate aligned reference fields from imported job cues if present
-        let jobEnriched: [CachedEnrichedSTTSegment] = jobCues.compactMap { cue in
-            guard !cue.sttOriginal.isEmpty || !cue.sttRomanized.isEmpty || !cue.sttEnglish.isEmpty else { return nil }
-            return CachedEnrichedSTTSegment(
-                id: cue.uid,
-                startMs: cue.startMs,
-                endMs: cue.endMs,
-                language: resolvedPreset(for: job)?.sourceLanguage ?? "jpn",
-                text: cue.sttOriginal,
-                romanized: cue.sttRomanized,
-                englishTranslation: cue.sttEnglish
-            )
-        }
-        if !jobEnriched.isEmpty {
-            subCompareRows = OriginalCCReferenceHelper.alignReferenceLayers(
-                rows: subCompareRows,
-                enrichedSegments: jobEnriched
-            )
-        }
 
         // Auto-attach the job's video if it exists on disk and no video is attached yet
         if subCompareVideoURL == nil,
@@ -296,6 +282,8 @@ extension AppModel {
             subCompareAnchorSlot = subCompareTracks.first?.slotIndex ?? 0
         }
         if subCompareTracks.isEmpty {
+            cancelSubCompareJudge()
+            subCompareVerdicts.removeAll()
             invalidateSubCompareUndo()
             subCompareRows = []
             subCompareTrackScores = []
@@ -336,6 +324,8 @@ extension AppModel {
     }
 
     func realignSubCompareTracks(autoEstimateOffsets: Bool, preserveMasterEdits: Bool) {
+        cancelSubCompareJudge()
+        subCompareVerdicts.removeAll()
         invalidateSubCompareUndo()
         guard !subCompareTracks.isEmpty else {
             subCompareRows = []
@@ -357,13 +347,15 @@ extension AppModel {
         if preserveMasterEdits {
             for i in mergedRows.indices {
                 if let prev = previousByIndex[mergedRows[i].rowIndex] {
-                    if prev.isReviewed {
+                    if prev.isReviewed || prev.userModifiedText {
+                        mergedRows[i].userModifiedText = prev.userModifiedText
                         mergedRows[i].masterText = prev.masterText
                         mergedRows[i].selectedTrackSlot = prev.selectedTrackSlot
                         mergedRows[i].isReviewed = prev.isReviewed
                         mergedRows[i].aiPolishNote = prev.aiPolishNote
                     }
-                    if prev.timingSource == .manual {
+                    if prev.timingSource == .manual || prev.userModifiedTiming {
+                        mergedRows[i].userModifiedTiming = prev.userModifiedTiming
                         mergedRows[i].masterStartMs = prev.masterStartMs
                         mergedRows[i].masterEndMs = prev.masterEndMs
                         mergedRows[i].timingSource = .manual
@@ -386,6 +378,7 @@ extension AppModel {
 
         subCompareRows = mergedRows
         recomputeSubCompareTimingScores(reapplyMode: true)
+        if !subCompareOriginalCCCues.isEmpty { alignSubCompareReference() }
 
         if subCompareSelectedRowID == nil || !subCompareRows.contains(where: { $0.id == subCompareSelectedRowID }) {
             subCompareSelectedRowID = subCompareRows.first?.id
@@ -455,7 +448,7 @@ extension AppModel {
     ) {
         guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
         let before = subCompareRows[idx]
-        let after = TimingRecommendationEngine.applyRowTimingOverride(
+        var after = TimingRecommendationEngine.applyRowTimingOverride(
             row: before,
             source: source,
             customStartMs: customStartMs,
@@ -463,6 +456,9 @@ extension AppModel {
             speechIntervals: subCompareSpeechIntervals,
             sceneCutMs: subCompareSceneCutMs
         )
+        if before.masterStartMs != after.masterStartMs || before.masterEndMs != after.masterEndMs {
+            after.userModifiedTiming = true
+        }
         subCompareRows[idx] = after
         refreshSubCompareLiveSubtitles()
         notifySubCompareMutated()
@@ -487,11 +483,14 @@ extension AppModel {
     ) {
         guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
         let before = subCompareRows[idx]
-        subCompareRows[idx] = TimingRecommendationEngine.nudgeRowTiming(
+        var after = TimingRecommendationEngine.nudgeRowTiming(
             row: before,
             deltaStartMs: deltaStartMs,
             deltaEndMs: deltaEndMs
         )
+        guard before.masterStartMs != after.masterStartMs || before.masterEndMs != after.masterEndMs else { return }
+        after.userModifiedTiming = true
+        subCompareRows[idx] = after
         refreshSubCompareLiveSubtitles()
         notifySubCompareMutated()
 
@@ -546,6 +545,7 @@ extension AppModel {
               let cell = subCompareRows[idx].cells[slot]
         else { return }
         let before = subCompareRows[idx]
+        if before.masterText != cell.text { subCompareRows[idx].userModifiedText = true }
         subCompareRows[idx].selectedTrackSlot = slot
         subCompareRows[idx].masterText = cell.text
         subCompareRows[idx].masterIsItalic = cell.isItalic
@@ -575,9 +575,11 @@ extension AppModel {
         guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
         let previous = subCompareRows[idx].masterText
         let previousReviewed = subCompareRows[idx].isReviewed
+        let previousModified = subCompareRows[idx].userModifiedText
         guard previous != text else { return }
 
         subCompareRows[idx].masterText = text
+        subCompareRows[idx].userModifiedText = true
         subCompareRows[idx].isReviewed = true
         refreshSubCompareLiveSubtitles()
         notifySubCompareMutated()
@@ -588,6 +590,7 @@ extension AppModel {
             if let i = model.subCompareRows.firstIndex(where: { $0.id == rowID }) {
                 model.subCompareRows[i].masterText = previous
                 model.subCompareRows[i].isReviewed = previousReviewed
+                model.subCompareRows[i].userModifiedText = previousModified
                 model.refreshSubCompareLiveSubtitles()
                 model.notifySubCompareMutated()
             }
@@ -646,11 +649,13 @@ extension AppModel {
         }
 
         var firstRow = row
+        firstRow.userModifiedText = true
+        firstRow.userModifiedTiming = true
         firstRow.masterEndMs = midMs
         firstRow.masterText = firstText
         firstRow.timingSource = .manual
 
-        let secondRow = SubCompareRow(
+        var secondRow = SubCompareRow(
             rowIndex: row.rowIndex + 1,
             cells: [:],
             status: .minorDiff,
@@ -667,6 +672,8 @@ extension AppModel {
             aiTranslation: row.aiTranslation
         )
 
+        secondRow.userModifiedText = true
+        secondRow.userModifiedTiming = true
         subCompareRows[idx] = firstRow
         subCompareRows.insert(secondRow, at: idx + 1)
         reindexSubCompareRows()
@@ -695,6 +702,8 @@ extension AppModel {
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
 
+        subCompareRows[idx].userModifiedText = true
+        subCompareRows[idx].userModifiedTiming = true
         subCompareRows[idx].masterText = combinedText
         subCompareRows[idx].masterEndMs = max(subCompareRows[idx].masterEndMs, next.masterEndMs)
         subCompareRows[idx].timingSource = .manual
@@ -883,14 +892,13 @@ extension AppModel {
         return SceneCutDetector.parseShowinfoOutput(String(decoding: output.stderr, as: UTF8.self))
     }
 
-    // MARK: - S-034 Original-Language Reference (JP CC First -> Direct Stage 2.5, Whisper Fallback)
+    // MARK: - Local CC and independently requested STT / Stage 2.5 reference layers
 
     func attachExternalOriginalCC(url: URL) {
         loadOriginalCCReference(from: url, label: url.lastPathComponent)
     }
 
-    /// Parses Original-Language CC and runs it straight through Stage 2.5 (`cutlet` Romaji + single-shot AI JP->EN),
-    /// completely skipping Stage 1.5 Whisper!
+    /// Loading CC is local. Explicit mock responses retain the offline enrichment fixture.
     func loadOriginalCCReference(
         from url: URL,
         label: String,
@@ -908,37 +916,40 @@ extension AppModel {
             subCompareOriginalCCSourceLabel = "\(label) (\(cues.count) lines)"
             subCompareErrorMessage = nil
 
-            let lang = resolvedSubComparePreset()?.sourceLanguage ?? "jpn"
-            let sttSegments = OriginalCCReferenceHelper.cachedSTTSegments(from: cues, language: lang)
-
-            // Immediately attach raw Original CC to rows and rescore track timing against CC speech bounds
-            let rawEnriched = sttSegments.map {
-                CachedEnrichedSTTSegment(
-                    id: $0.id,
-                    startMs: $0.startMs,
-                    endMs: $0.endMs,
-                    language: $0.language,
-                    text: $0.text,
-                    romanized: "",
-                    englishTranslation: ""
-                )
-            }
-            subCompareRows = OriginalCCReferenceHelper.alignReferenceLayers(rows: subCompareRows, enrichedSegments: rawEnriched)
+            alignSubCompareReference()
             recomputeSubCompareTimingScores(reapplyMode: false)
+            subCompareStatusMessage = "Loaded \(cues.count) original-language cues."
             notifySubCompareMutated()
-
-            runSubCompareStage25Enrichment(
-                segments: sttSegments,
-                sourceLabel: label,
-                launchOverride: launchOverride,
-                mockBatchResponses: mockBatchResponses
-            )
+            if let mockBatchResponses {
+                enrichSubCompareReference(launchOverride: launchOverride, mockBatchResponses: mockBatchResponses)
+            }
         } catch {
             subCompareErrorMessage = "Could not parse CC file \(url.lastPathComponent): \(error.localizedDescription)"
         }
     }
 
-    /// On-demand Stage 1.5 Audio STT -> Stage 2.5 Enrichment when no original-language CC file exists.
+    /// Rebuild from cue times, including when the CC was loaded before the comparison tracks.
+    private func alignSubCompareReference() {
+        subCompareVerdicts.removeAll()
+        subCompareRows = SubCompareReference.align(subCompareRows, cues: subCompareOriginalCCCues)
+    }
+
+    func enrichSubCompareReference(launchOverride: WorkerLaunchConfiguration? = nil, mockBatchResponses: [String]? = nil) {
+        let language = resolvedSubComparePreset()?.sourceLanguage ?? "jpn"
+        let segments = subCompareOriginalCCCues.map { cue in
+            let ref = cue.reference
+            return CachedSTTSegment(
+                id: cue.id, startMs: cue.startMs, endMs: cue.endMs, language: ref?.language ?? language,
+                text: cue.text, speakerLabel: ref?.speakerLabel, primaryDialogueText: ref?.primaryDialogueText,
+                mossDialogueText: ref?.mossDialogueText, reconciliationSource: ref?.reconciliationSource,
+                reconciliationNote: ref?.reconciliationNote
+            )
+        }
+        runSubCompareStage25Enrichment(segments: segments, sourceLabel: subCompareOriginalCCSourceLabel ?? "CC",
+                                       launchOverride: launchOverride, mockBatchResponses: mockBatchResponses)
+    }
+
+    /// On-demand Stage 1.5. Never send a new transcript to a translator automatically.
     func transcribeSubCompareJPAudio(
         launchOverride: WorkerLaunchConfiguration? = nil,
         mockSTTResponses: [String]? = nil,
@@ -1068,18 +1079,29 @@ extension AppModel {
                     self.subCompareStatusMessage = "No speech detected on this track."
                     return
                 }
-                self.subCompareOriginalCCCues = outcome.segments.enumerated().map { idx, seg in
-                    SubCompareCue(index: idx + 1, startMs: seg.startMs, endMs: seg.endMs, text: seg.text)
+                self.subCompareOriginalCCCues = outcome.segments.enumerated().map { index, segment in
+                    var cue = SubCompareCue(id: segment.id, index: index + 1, startMs: segment.startMs,
+                                            endMs: segment.endMs, text: segment.text)
+                    cue.confidence = segment.words?.compactMap(\.confidence).min()
+                    cue.reference = CachedEnrichedSTTSegment(
+                        id: segment.id, startMs: segment.startMs, endMs: segment.endMs,
+                        language: segment.language, text: segment.text, speakerLabel: segment.speakerLabel,
+                        primaryDialogueText: segment.primaryDialogueText, mossDialogueText: segment.mossDialogueText,
+                        reconciliationSource: segment.reconciliationSource, reconciliationNote: segment.reconciliationNote
+                    )
+                    return cue
                 }
                 self.subCompareOriginalCCSourceLabel = "\(cfg.stage15Model) (\(outcome.segments.count) lines)"
+                self.alignSubCompareReference()
                 self.recomputeSubCompareTimingScores(reapplyMode: false)
-                self.runSubCompareStage25Enrichment(
-                    segments: outcome.segments,
-                    sourceLabel: cfg.stage15Model,
-                    enrichmentFingerprint: fingerprints.stage25,
-                    launchOverride: launchOverride,
-                    mockBatchResponses: mockEnrichResponses
-                )
+                self.subCompareStatusMessage = "Transcribed \(outcome.segments.count) lines."
+                self.notifySubCompareMutated()
+                if let mockEnrichResponses {
+                    self.runSubCompareStage25Enrichment(
+                        segments: outcome.segments, sourceLabel: cfg.stage15Model, enrichmentFingerprint: fingerprints.stage25,
+                        launchOverride: launchOverride, mockBatchResponses: mockEnrichResponses
+                    )
+                }
             } catch {
                 guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
                 self.isSubCompareBusy = false
@@ -1152,6 +1174,7 @@ extension AppModel {
         )
 
         isSubCompareBusy = true
+        subCompareErrorMessage = nil
         subCompareStatusMessage = "Generating Romaji & AI English reference for \(sourceLabel)…"
         let capturedSessionID = subCompareSessionID
         let procBox = WorkerProcessBox()
@@ -1172,11 +1195,22 @@ extension AppModel {
                 let outcome = try await Stage25Runner.run(request: request, processBox: procBox, onProgress: onProgress)
                 guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
                 self.isSubCompareBusy = false
-                self.subCompareRows = OriginalCCReferenceHelper.alignReferenceLayers(
-                    rows: self.subCompareRows,
-                    enrichedSegments: outcome.segments
-                )
-                self.subCompareStatusMessage = "Enriched \(outcome.segments.count) \(sourceLabel) lines (Romaji + AI Reference ready)."
+                guard !outcome.pausedRateLimited, !outcome.wasCancelled else {
+                    self.subCompareStatusMessage = outcome.pausedRateLimited
+                        ? "Translation paused at the API limit. Try again to resume."
+                        : "Translation cancelled."
+                    return
+                }
+                let enriched = Dictionary(outcome.segments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                self.subCompareOriginalCCCues = self.subCompareOriginalCCCues.map { cue in
+                    var copy = cue
+                    if let reference = enriched[cue.id] { copy.reference = reference }
+                    return copy
+                }
+                self.alignSubCompareReference()
+                self.subCompareStatusMessage = request.engines.translatorEngine == .disabled
+                    ? "Generated Romanization only. Check the translation engine and credentials in Settings."
+                    : "Enriched \(outcome.segments.count) lines from \(sourceLabel)."
                 self.notifySubCompareMutated()
             } catch {
                 guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
@@ -1184,6 +1218,133 @@ extension AppModel {
                 self.subCompareErrorMessage = error.localizedDescription
             }
         }
+    }
+
+    // MARK: - S-045 Conflict Judge
+
+    var canJudgeSubCompareConflicts: Bool {
+        subCompareTracks.count >= 2 && subCompareRows.contains(where: \.canJudge)
+    }
+
+    func cancelSubCompareJudge() {
+        guard let task = subCompareJudgeTask else { return }
+        task.cancel()
+        subCompareJudgeProcessBox.terminateTreeAndClear()
+        subCompareJudgeTask = nil
+        isSubCompareBusy = false
+        subCompareStatusMessage = nil
+    }
+
+    func judgeSubCompareConflicts() {
+        guard canJudgeSubCompareConflicts, !isSubCompareBusy, subComparePolishTask == nil,
+              subCompareJudgeTask == nil else { return }
+        workerSync.syncSourcesOnLaunch()
+        guard let launch = workerSync.makeLaunchConfiguration(uvPath: dependencies.probes[.uv]?.executablePath) else {
+            subCompareErrorMessage = LinePolishRunnerError.workerEnvironmentUnavailable.localizedDescription
+            return
+        }
+        let cfg = engines.configuration
+        let target: LinePolishProviderTarget
+        do {
+            target = try ConflictJudgeRunner.target(engines: cfg, servers: engines.remoteServers)
+        } catch {
+            subCompareErrorMessage = error.localizedDescription
+            return
+        }
+        let glossary = makeSubComparePresetSnapshot().glossaryEntries.map {
+            WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
+        }
+        let rows = subCompareRows
+        let capturedSessionID = subCompareSessionID
+        let box = WorkerProcessBox()
+        subCompareJudgeProcessBox = box
+        isSubCompareBusy = true
+        subCompareErrorMessage = nil
+        subCompareStatusMessage = "Judging conflicts with \(target.model)…"
+        subCompareJudgeTask = Task { @MainActor [weak self] in
+            guard let self, self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
+            defer {
+                if self.subCompareJudgeProcessBox === box {
+                    self.subCompareJudgeTask = nil
+                    self.isSubCompareBusy = false
+                }
+            }
+            let onEvent: @Sendable (WorkerEvent) -> Void = { [weak self] event in
+                guard let message = event.message, event.kind == .progress || event.kind == .rateLimited else { return }
+                Task { @MainActor in
+                    guard let self, self.subCompareSessionID == capturedSessionID, !Task.isCancelled,
+                          self.subCompareJudgeProcessBox === box, self.subCompareJudgeTask != nil else { return }
+                    self.subCompareStatusMessage = message
+                }
+            }
+            do {
+                let verdicts = try await ConflictJudgeRunner.run(
+                    rows: rows, glossary: glossary, target: target, secretStore: self.engines.secretStore,
+                    remoteToken: target.remoteServer.flatMap { self.engines.readRemoteServerToken(for: $0) },
+                    maxWait: cfg.geminiMaxRateLimitWaitSeconds, launch: launch, processBox: box, onEvent: onEvent
+                )
+                guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled,
+                      self.subCompareJudgeProcessBox === box else { return }
+                let current = Set(self.subCompareRows.filter(\.canJudge).map(\.id))
+                self.subCompareVerdicts = Dictionary(
+                    verdicts.filter { current.contains($0.rowID) }.map { ($0.rowID, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                self.subCompareStatusMessage = "AI Judge returned \(self.subCompareVerdicts.count) picks for \(current.count) conflicts."
+                self.notifySubCompareMutated()
+            } catch {
+                guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled,
+                      self.subCompareJudgeProcessBox === box else { return }
+                self.subCompareStatusMessage = nil
+                self.subCompareErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    var hasHighConfidenceSubComparePicks: Bool {
+        subCompareRows.contains { $0.applicablePick(verdict: subCompareVerdicts[$0.id]) != nil }
+    }
+
+    func applyHighConfidenceSubComparePicks(undoManager: UndoManager?) {
+        guard !isSubCompareBusy else { return }
+        let before = subCompareRows
+        var updated = before
+        var priorRows: [UUID: SubCompareRow] = [:]
+        for (i, row) in before.enumerated() {
+            guard let cell = row.applicablePick(verdict: subCompareVerdicts[row.id]) else { continue }
+            updated[i].selectedTrackSlot = cell.slotIndex
+            updated[i].masterText = cell.text
+            updated[i].masterIsItalic = cell.isItalic
+            updated[i].masterIsTopZone = cell.isTopZone
+            updated[i].isReviewed = true
+            priorRows[row.id] = row
+        }
+        let count = priorRows.count
+        guard count > 0 else { return }
+        let originals = priorRows
+        let epoch = subCompareUndoEpoch
+        undoManager?.registerUndo(withTarget: self) { model in
+            guard model.subCompareUndoEpoch == epoch else { return }
+            // A new reference can arrive between applying the picks and undoing them.
+            var restored = model.subCompareRows
+            for i in restored.indices {
+                guard let source = originals[restored[i].id] else { continue }
+                restored[i].selectedTrackSlot = source.selectedTrackSlot
+                restored[i].masterText = source.masterText
+                restored[i].masterIsItalic = source.masterIsItalic
+                restored[i].masterIsTopZone = source.masterIsTopZone
+                restored[i].isReviewed = source.isReviewed
+            }
+            model.subCompareRows = restored
+            model.refreshSubCompareLiveSubtitles()
+            model.notifySubCompareMutated()
+            model.subCompareStatusMessage = "Undid AI picks."
+        }
+        undoManager?.setActionName("Apply High-Confidence AI Picks")
+        subCompareRows = updated
+        refreshSubCompareLiveSubtitles()
+        notifySubCompareMutated()
+        subCompareStatusMessage = "Applied \(count) high-confidence AI picks (⌘Z to undo)."
     }
 
     // MARK: - S-034 AI Naturalness Polish (English + Romanization ONLY)
@@ -1304,6 +1465,7 @@ extension AppModel {
     ) {
         guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
         let before = subCompareRows[idx]
+        if before.masterText != suggestion.text { subCompareRows[idx].userModifiedText = true }
         subCompareRows[idx].masterText = suggestion.text
         subCompareRows[idx].aiPolishNote = "[\(suggestion.tone)] \(suggestion.note)"
         subCompareRows[idx].isReviewed = true
@@ -1640,7 +1802,7 @@ extension AppModel {
     }
 
     func makeCurrentSubCompareSessionSnapshot() -> SubCompareSession {
-        SubCompareSession(
+        var session = SubCompareSession(
             id: subCompareSessionID,
             title: subCompareSessionTitle,
             tracks: subCompareTracks,
@@ -1660,6 +1822,8 @@ extension AppModel {
             recommendedTimingSlot: subCompareRecommendedSlot,
             mergeNonDialogueSlot: subCompareMergeNonDialogueSlot
         )
+        session.conflictVerdicts = subCompareVerdicts
+        return session
     }
 
     func persistCurrentSubCompareSession() {
@@ -1693,7 +1857,14 @@ extension AppModel {
         subCompareAlignmentMode = session.alignmentMode
         subCompareTimingMode = session.timingMode
         subComparePinnedTimingSlot = session.pinnedTimingSlot
-        subCompareRows = session.rows
+        subCompareVerdicts = session.conflictVerdicts
+        subCompareRows = session.rows.map { saved in
+            guard saved.cells.values.contains(where: { $0.wordDiff == nil }) else { return saved }
+            var row = saved
+            let diffs = SubCompareWordDiff.compare(row.cells.mapValues(\.text), anchorSlot: session.anchorSlotIndex)
+            for (slot, segments) in diffs { row.cells[slot]?.wordDiff = segments }
+            return row
+        }
         subCompareSelectedRowID = session.selectedRowID ?? session.rows.first?.id
         subCompareVideoWidth = session.videoWidth
         subCompareVideoHeight = session.videoHeight
@@ -1730,6 +1901,7 @@ extension AppModel {
         subComparePlayer.teardown()
         subCompareAudioTracks = []
         subCompareSTTLanguageOverride = nil
+        subCompareVerdicts.removeAll()
         subCompareSessionID = UUID()
         subCompareSessionTitle = "Untitled Comparison"
         subCompareTracks = []

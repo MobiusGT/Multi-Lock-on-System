@@ -22,6 +22,7 @@ VALID_COMMANDS = frozenset(
         "inspect_dvd",
         "decode_bitmap_subtitles",
         "polish_line",
+        "judge_conflicts",
     }
 )
 
@@ -66,6 +67,12 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
             "unknown_command",
             f"Unsupported command {command!r}. Valid commands: {sorted(VALID_COMMANDS)}",
         )
+
+    if command == "judge_conflicts":
+        payload = obj.get("judgeConflicts")
+        if (not isinstance(payload, dict) or not isinstance(payload.get("rows"), list)
+                or not isinstance(payload.get("glossary", []), list)):
+            raise ProtocolError("invalid_conflicts", "Expected conflict rows and a Show Glossary.")
 
     if command == "stage15_stt" and "stage15STT" in obj:
         payload = obj["stage15STT"]
@@ -113,6 +120,7 @@ def emit_event(
     dvd_inspect_result: dict[str, Any] | None = None,
     bitmap_decode_result: dict[str, Any] | None = None,
     polish_line_result: dict[str, Any] | None = None,
+    judge_conflicts_result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
@@ -158,6 +166,8 @@ def emit_event(
         payload["dvdInspectResult"] = dvd_inspect_result
     if bitmap_decode_result is not None:
         payload["bitmapDecodeResult"] = bitmap_decode_result
+    if judge_conflicts_result is not None:
+        payload["judgeConflictsResult"] = judge_conflicts_result
     if polish_line_result is not None:
         payload["polishLineResult"] = polish_line_result
     if generic_result is not None:

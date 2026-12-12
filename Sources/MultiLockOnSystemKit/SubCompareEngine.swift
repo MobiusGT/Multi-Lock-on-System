@@ -13,6 +13,8 @@ public struct SubCompareCue: Identifiable, Equatable, Codable, Sendable {
     public var isItalic: Bool
     public var isTopZone: Bool
     public var styleName: String
+    public var confidence: Double?
+    public var reference: CachedEnrichedSTTSegment?
 
     public init(
         id: UUID = UUID(),
@@ -168,6 +170,95 @@ public enum SubCompareRowTimingSource: Equatable, Hashable, Codable, Sendable {
     }
 }
 
+public struct SubCompareDiffSegment: Equatable, Codable, Sendable {
+    public enum Kind: String, Codable, Sendable { case unchanged, added, removed, changed }
+    public let kind: Kind
+    public let text: String
+}
+
+/// Each card renders only its own words. Mark the union of omissions on the anchor,
+/// even when different tracks omit different words. Never splice deleted text into a pick.
+public enum SubCompareWordDiff {
+    private static func tokens(_ text: String) -> [Substring] {
+        var result: [Substring] = []
+        var start = text.startIndex
+        while start < text.endIndex {
+            let first = text[start]
+            var end = text.index(after: start)
+            if first.isLetter || first.isNumber {
+                while end < text.endIndex, text[end].isLetter || text[end].isNumber {
+                    text.formIndex(after: &end)
+                }
+            } else if first.isWhitespace {
+                while end < text.endIndex, text[end].isWhitespace { text.formIndex(after: &end) }
+            }
+            result.append(text[start..<end])
+            start = end
+        }
+        return result
+    }
+
+    private static func segments(_ words: [Substring], _ kinds: [SubCompareDiffSegment.Kind]) -> [SubCompareDiffSegment] {
+        var result: [SubCompareDiffSegment] = []
+        var i = 0
+        while i < words.count {
+            var end = i + 1
+            while end < words.count, kinds[end] == kinds[i] { end += 1 }
+            result.append(.init(kind: kinds[i], text: words[i..<end].joined(separator: "")))
+            i = end
+        }
+        return result
+    }
+
+    public static func compare(_ texts: [Int: String], anchorSlot: Int) -> [Int: [SubCompareDiffSegment]] {
+        guard let first = texts.keys.min() else { return [:] }
+        let anchor = texts[anchorSlot] == nil ? first : anchorSlot
+        guard let text = texts[anchor] else { return [:] }
+        let base = tokens(text)
+        var marks = Array(repeating: SubCompareDiffSegment.Kind.unchanged, count: base.count)
+        var result: [Int: [SubCompareDiffSegment]] = [:]
+        for (slot, candidate) in texts where slot != anchor {
+            if candidate == text {
+                result[slot] = [.init(kind: .unchanged, text: candidate)]
+                continue
+            }
+            let next = tokens(candidate)
+            var kinds = Array(repeating: SubCompareDiffSegment.Kind.unchanged, count: next.count)
+            var i = 0, j = 0
+            // Bounded resynchronization. Search at most 12 tokens ahead on each
+            // side, preferring the closest common word. No line-sized edit matrix.
+            while i < base.count || j < next.count {
+                if i < base.count, j < next.count, base[i] == next[j] {
+                    i += 1
+                    j += 1
+                    continue
+                }
+                var a = min(i + 1, base.count), b = min(j + 1, next.count)
+                var best = Int.max
+                for x in i..<min(i + 13, base.count) where base[x].first?.isWhitespace == false {
+                    for y in j..<min(j + 13, next.count) {
+                        let distance = x - i + y - j
+                        if distance >= best { break }
+                        if base[x] == next[y] {
+                            a = x
+                            b = y
+                            best = distance
+                            break
+                        }
+                    }
+                }
+                for k in i..<a { marks[k] = .removed }
+                for k in j..<b { kinds[k] = a == i ? .added : .changed }
+                i = a
+                j = b
+            }
+            result[slot] = segments(next, kinds)
+        }
+        result[anchor] = segments(base, marks)
+        return result
+    }
+}
+
 /// One track's contribution on a single aligned comparison row (may represent 1 or 2 merged split cues).
 public struct SubCompareTrackCell: Equatable, Codable, Sendable {
     public var trackID: UUID
@@ -178,7 +269,27 @@ public struct SubCompareTrackCell: Equatable, Codable, Sendable {
     public var text: String
     public var isItalic: Bool
     public var isTopZone: Bool
-    public var diffSpans: [OCRDiffSpan]
+    public var confidence: Double?
+    public var wordDiff: [SubCompareDiffSegment]?
+
+    /// Compatibility projection for callers of the earlier OCR-style diff API.
+    public var diffSpans: [OCRDiffSpan] {
+        get {
+            (wordDiff ?? []).enumerated().map { index, segment in
+                let kind: OCRDiffSpan.Kind = switch segment.kind {
+                case .unchanged: .equal
+                case .removed: .removed
+                case .changed, .added: .added
+                }
+                return OCRDiffSpan(id: index, kind: kind, text: segment.text)
+            }
+        }
+        set {
+            wordDiff = newValue.map { span in
+                .init(kind: span.kind == .equal ? .unchanged : (span.kind == .added ? .added : .removed), text: span.text)
+            }
+        }
+    }
 
     public init(
         trackID: UUID,
@@ -199,7 +310,7 @@ public struct SubCompareTrackCell: Equatable, Codable, Sendable {
         self.text = text
         self.isItalic = isItalic
         self.isTopZone = isTopZone
-        self.diffSpans = diffSpans
+        if !diffSpans.isEmpty { self.diffSpans = diffSpans }
     }
 }
 
@@ -224,6 +335,46 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
     public var aiPolishNote: String
     public var speakerLabel: String
     public var reconciliationTooltip: String
+    public var userModifiedText = false
+    public var userModifiedTiming = false
+    public var referenceConfidence: Double?
+    fileprivate var verdict: WorkerConflictVerdict?
+
+    public func textConfidence(verdict: WorkerConflictVerdict?) -> Stage2ConfidenceTier? {
+        if let verdict { return verdict.confidence }
+        let selected = selectedTrackSlot.flatMap { cells[$0]?.confidence }
+        return (selected ?? referenceConfidence ?? cells.values.compactMap(\.confidence).min())
+            .map { Stage2ConfidenceTier(score: $0) }
+    }
+
+    public var timingWarning: String? {
+        let duration = SubtitleTime.clamp(masterEndMs) - SubtitleTime.clamp(masterStartMs)
+        if duration < 500 { return "This line appears for less than 500 ms." }
+        let starts = cells.values.map { SubtitleTime.clamp($0.startMs) }
+        let ends = cells.values.map { SubtitleTime.clamp($0.endMs) }
+        if (starts.max() ?? 0) - (starts.min() ?? 0) > 350 || (ends.max() ?? 0) - (ends.min() ?? 0) > 350 {
+            return "Track start or end times differ by more than 350 ms."
+        }
+        if Double(masterText.lazy.filter { !$0.isNewline }.count) * 1000 > Double(duration) * 25 {
+            return "Reading speed exceeds 25 characters per second."
+        }
+        return nil
+    }
+
+    public var hasLowTimingConfidence: Bool { timingWarning != nil }
+
+    public var canJudge: Bool {
+        (status == .minorDiff || status == .majorDiff)
+            && !originalCC.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && cells.count >= 2
+    }
+
+    public func applicablePick(verdict: WorkerConflictVerdict?) -> SubCompareTrackCell? {
+        guard let verdict, !isReviewed, !userModifiedText, verdict.rowID == id, canJudge,
+              verdict.confidence == .high, (1...4).contains(verdict.recommendedTrack)
+        else { return nil }
+        return cells[verdict.recommendedTrack - 1]
+    }
 
     public init(
         id: UUID = UUID(),
@@ -285,6 +436,33 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         aiPolishNote = try c.decodeIfPresent(String.self, forKey: .aiPolishNote) ?? ""
         speakerLabel = try c.decodeIfPresent(String.self, forKey: .speakerLabel) ?? ""
         reconciliationTooltip = try c.decodeIfPresent(String.self, forKey: .reconciliationTooltip) ?? ""
+        userModifiedText = try c.decodeIfPresent(Bool.self, forKey: .userModifiedText) ?? false
+        userModifiedTiming = try c.decodeIfPresent(Bool.self, forKey: .userModifiedTiming) ?? false
+        referenceConfidence = try c.decodeIfPresent(Double.self, forKey: .referenceConfidence)
+        verdict = try c.decodeIfPresent(WorkerConflictVerdict.self, forKey: .verdict)
+    }
+}
+
+/// Store verdicts alongside their rows without changing the session envelope. The live
+/// index stays separate from undo snapshots so undoing an old edit cannot undo a judge run.
+public extension SubCompareSession {
+    var conflictVerdicts: [UUID: WorkerConflictVerdict] {
+        get {
+            let pairs = rows.compactMap { row -> (UUID, WorkerConflictVerdict)? in
+                guard let verdict = row.verdict, row.canJudge, verdict.rowID == row.id,
+                      (1...4).contains(verdict.recommendedTrack), row.cells[verdict.recommendedTrack - 1] != nil,
+                      !OriginalCCReferenceHelper.containsDisallowedNonLatinScript(verdict.rationale)
+                else { return nil }
+                return (row.id, verdict)
+            }
+            return Dictionary(pairs, uniquingKeysWith: { first, _ in first })
+        }
+        set {
+            for i in rows.indices {
+                let verdict = newValue[rows[i].id]
+                if rows[i].verdict != verdict { rows[i].verdict = verdict }
+            }
+        }
     }
 }
 
@@ -859,7 +1037,7 @@ public enum SubCompareAligner: Sendable {
         if normalizedTracks.count == 1 {
             let rows: [SubCompareRow] = updatedAnchor.cues.enumerated().map { idx, cue in
                 let range = updatedAnchor.adjustedRange(for: cue)
-                let cell = SubCompareTrackCell(
+                var cell = SubCompareTrackCell(
                     trackID: updatedAnchor.id,
                     slotIndex: updatedAnchor.slotIndex,
                     cueIndices: [cue.index],
@@ -870,6 +1048,7 @@ public enum SubCompareAligner: Sendable {
                     isTopZone: cue.isTopZone,
                     diffSpans: [OCRDiffSpan(id: 0, kind: .equal, text: cue.text)]
                 )
+                cell.confidence = cue.confidence
                 return SubCompareRow(
                     rowIndex: idx + 1,
                     cells: [updatedAnchor.slotIndex: cell],
@@ -1005,29 +1184,12 @@ public enum SubCompareAligner: Sendable {
         for (rowOffset, raw) in unified.enumerated() {
             var builtCells: [Int: SubCompareTrackCell] = [:]
 
-            // Build anchor cell first so secondary cells diff cleanly against it
-            let anchorTextForDiff: String
-            if let aIndices = raw.cellsBySlot[resolvedAnchorSlot], !aIndices.isEmpty {
-                let cell = makeCell(track: updatedAnchor, cueArrayIndices: aIndices, diffReferenceText: nil)
-                builtCells[resolvedAnchorSlot] = cell
-                anchorTextForDiff = cell.text
-            } else {
-                // Anchor missing on this row — pick earliest present track as reference
-                let firstPresentSlot = loadedSlots.first(where: { raw.cellsBySlot[$0] != nil })
-                if let s = firstPresentSlot, let tr = tracksBySlot[s], let indices = raw.cellsBySlot[s] {
-                    anchorTextForDiff = indices.map { tr.cues[$0].text }.joined(separator: "\n")
-                } else {
-                    anchorTextForDiff = ""
-                }
+            for slot in loadedSlots {
+                guard let track = tracksBySlot[slot], let indices = raw.cellsBySlot[slot], !indices.isEmpty else { continue }
+                builtCells[slot] = makeCell(track: track, cueArrayIndices: indices)
             }
-
-            for slot in loadedSlots where slot != resolvedAnchorSlot {
-                guard let tr = tracksBySlot[slot],
-                      let indices = raw.cellsBySlot[slot],
-                      !indices.isEmpty
-                else { continue }
-                builtCells[slot] = makeCell(track: tr, cueArrayIndices: indices, diffReferenceText: anchorTextForDiff)
-            }
+            let diffs = SubCompareWordDiff.compare(builtCells.mapValues(\.text), anchorSlot: resolvedAnchorSlot)
+            for (slot, segments) in diffs { builtCells[slot]?.wordDiff = segments }
 
             let status = classifyRowStatus(cells: builtCells, loadedTrackCount: loadedSlots.count)
             let defaultSlot = builtCells[resolvedAnchorSlot] != nil
@@ -1420,20 +1582,13 @@ public enum SubCompareAligner: Sendable {
 
     private static func makeCell(
         track: SubCompareTrack,
-        cueArrayIndices: [Int],
-        diffReferenceText: String?
+        cueArrayIndices: [Int]
     ) -> SubCompareTrackCell {
         let cues = cueArrayIndices.map { track.cues[$0] }
         let firstRange = track.adjustedRange(for: cues[0])
         let lastRange = track.adjustedRange(for: cues[cues.count - 1])
         let joinedText = cues.map(\.text).joined(separator: "\n")
-        let spans: [OCRDiffSpan]
-        if let ref = diffReferenceText {
-            spans = SubtitleCleanupEngine.computeInlineDiff(engineA: ref, engineB: joinedText)
-        } else {
-            spans = [OCRDiffSpan(id: 0, kind: .equal, text: joinedText)]
-        }
-        return SubCompareTrackCell(
+        var cell = SubCompareTrackCell(
             trackID: track.id,
             slotIndex: track.slotIndex,
             cueIndices: cues.map(\.index),
@@ -1441,9 +1596,10 @@ public enum SubCompareAligner: Sendable {
             endMs: max(firstRange.endMs, lastRange.endMs),
             text: joinedText,
             isItalic: cues.contains(where: \.isItalic),
-            isTopZone: cues.contains(where: \.isTopZone),
-            diffSpans: spans
+            isTopZone: cues.contains(where: \.isTopZone)
         )
+        cell.confidence = cues.compactMap(\.confidence).min()
+        return cell
     }
 
     private static func classifyRowStatus(
@@ -1469,5 +1625,45 @@ public enum SubCompareAligner: Sendable {
             }
         }
         return minSim >= 0.80 ? .minorDiff : .majorDiff
+    }
+}
+
+/// Restrict the existing reference aligner to the local time window. This also
+/// handles CC loaded before any tracks and clears unmatched lines on replacement.
+public enum SubCompareReference {
+    public static func align(_ rows: [SubCompareRow], cues: [SubCompareCue]) -> [SubCompareRow] {
+        let ordered = cues.sorted { $0.startMs < $1.startMs }
+        let tolerance = 350
+        var output = rows
+        var first = 0
+        for i in rows.indices.sorted(by: { rows[$0].masterStartMs < rows[$1].masterStartMs }) {
+            var row = rows[i]
+            row.originalCC = ""
+            row.romaji = ""
+            row.aiTranslation = ""
+            row.speakerLabel = ""
+            row.reconciliationTooltip = ""
+            let start = SubtitleTime.clamp(row.masterStartMs)
+            let end = max(start + 1, SubtitleTime.clamp(row.masterEndMs))
+            while first < ordered.count, ordered[first].endMs <= start - tolerance { first += 1 }
+            var nearby: [SubCompareCue] = []
+            for cue in ordered[first...] {
+                if cue.startMs >= end + tolerance { break }
+                if cue.endMs > start - tolerance { nearby.append(cue) }
+            }
+            let overlapping = nearby.filter {
+                min(end, $0.endMs) > max(start, $0.startMs)
+                    || abs(($0.startMs + $0.endMs) / 2 - (start + end) / 2) <= tolerance
+            }
+            let matches = overlapping.isEmpty ? Array(nearby.prefix(1)) : overlapping
+            row.referenceConfidence = matches.compactMap(\.confidence).min()
+            let references = matches.map { cue in
+                cue.reference ?? CachedEnrichedSTTSegment(id: cue.id, startMs: cue.startMs, endMs: cue.endMs,
+                                                          language: "jpn", text: cue.text)
+            }
+            output[i] = OriginalCCReferenceHelper.alignReferenceLayers(rows: [row], enrichedSegments: references,
+                                                                        toleranceMs: tolerance)[0]
+        }
+        return output
     }
 }

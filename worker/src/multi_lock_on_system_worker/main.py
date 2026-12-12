@@ -13,6 +13,7 @@ import time
 from typing import Any, TextIO
 
 from multi_lock_on_system_worker import __version__
+from multi_lock_on_system_worker.conflict_judge import run_judge_conflicts
 from multi_lock_on_system_worker.dvd_bitmap import (
     DVDBitmapError,
     decode_bitmap_subtitles,
@@ -104,6 +105,8 @@ def handle_request(
             request.get("decodeBitmapSubtitles") or {},
             out_stream=out_stream,
         )
+    if command == "judge_conflicts":
+        return _handle_judge_conflicts(request_id, request["judgeConflicts"], out_stream)
     if command == "polish_line":
         return _handle_polish_line(
             request_id,
@@ -595,6 +598,26 @@ def _handle_decode_bitmap_subtitles(
         bitmap_decode_result=result,
         stream=out_stream,
     )
+
+
+def _handle_judge_conflicts(request_id: str, payload: dict[str, Any], stream: TextIO | None) -> dict[str, Any]:
+    def emit(kind: str, **kwargs: Any) -> dict[str, Any]:
+        return emit_event(request_id=request_id, command="judge_conflicts", kind=kind, stream=stream, **kwargs)
+
+    try:
+        result = run_judge_conflicts(
+            payload,
+            on_progress=lambda fraction, current, total, message: emit(
+                "progress", fraction=fraction, current=current, total=total, message=message),
+            on_memory=lambda report: emit("memory", memory_action=", ".join(report.actions)),
+            on_rate_limited=lambda event: emit(
+                "rate_limited", retry_after_seconds=event.retry_after_seconds,
+                completed_batches=event.completed_batches, total_batches=event.total_batches,
+                quota_scope=event.quota_scope, message=event.message),
+        )
+    except Exception as exc:
+        return emit("error", error_code="judge_conflicts_error", message=redact(exc))
+    return emit("result", judge_conflicts_result=result)
 
 
 def _handle_polish_line(

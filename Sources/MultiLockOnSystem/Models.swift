@@ -31,6 +31,9 @@ final class AppModel {
     @ObservationIgnored var subCompareAttachTask: Task<Void, Never>?
     @ObservationIgnored var subCompareSTTTask: Task<Void, Never>?
     @ObservationIgnored var subCompareEnrichTask: Task<Void, Never>?
+    @ObservationIgnored var subCompareJudgeProcessBox = WorkerProcessBox()
+    var subCompareJudgeTask: Task<Void, Never>?
+    var subCompareVerdicts: [UUID: WorkerConflictVerdict] = [:]
     @ObservationIgnored var subComparePolishTask: Task<Void, Never>?
     @ObservationIgnored var subCompareAttachProcessBox = LocalProcessBox()
     @ObservationIgnored var subCompareSTTProcessBox = WorkerProcessBox()

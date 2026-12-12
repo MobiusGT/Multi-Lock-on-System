@@ -6,6 +6,8 @@ The local uv-managed Python package `multi_lock_on_system_worker` lives under `w
 
 ## App and design
 
+- Sub Compare defaults to a zero-AI, Diffchecker-style word diff across loaded subtitle tracks. AI STT transcription, translation, romanization and AI Conflict Judge are strictly opt-in.
+- Before export, outline scored editable cue cards with semantic DesignKit confidence colors (green high, amber medium, red low) and warn separately about low timing confidence. AI Draft (S-053) is `.ass`-only with a dismissible draft warning. Suppress conditional `Comment:` flags on user-modified lines.
 - Follow `docs/GLOSSARY.md` for visible copy and `design/DESIGN-SYSTEM.md` and `design/KIT.md` for interface rules. Reuse UI and DesignKit tokens for color, spacing, radii and motion. Avoid raw colors, radii and durations.
 - Use native controls, AdaptiveOptionPicker for adaptive choices, concise help and InfoPopoverButton for explanations. Keep controls keyboard accessible and align related rows to the spacing grid.
 - Keep the standby and active icon bundles under Icon. Use the existing icon tools for artwork review.

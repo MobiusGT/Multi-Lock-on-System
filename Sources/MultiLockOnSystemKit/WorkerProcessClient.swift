@@ -131,7 +131,22 @@ public struct WorkerLaunchConfiguration: Equatable, Sendable {
             }
             try result.setEndpointEnvironment(binding, for: role)
         }
-        if let payload = request.stage15STT {
+        if request.command == .judgeConflicts {
+            guard let payload = request.judgeConflicts else {
+                throw WorkerProtocolError.processLaunchFailed("Missing conflict judge request.")
+            }
+            let provider: WorkerEndpointRole.Provider? = switch payload.engine {
+            case "geminiAPI": .gemini
+            case "openAICustom": .openai
+            case "anthropic": .anthropic
+            case "remoteLAN": .remoteLAN
+            default: nil
+            }
+            if let name = env[WorkerEndpointRole.primary.prefix + "PROVIDER"], name != provider?.rawValue {
+                throw WorkerProtocolError.processLaunchFailed("Credential provider does not match the conflict judge.")
+            }
+            try bind(.primary, payload.baseURL)
+        } else if let payload = request.stage15STT {
             guard ["verbatim", "smart"].contains(payload.geminiTranscribeMode.lowercased()) else {
                 throw WorkerProtocolError.processLaunchFailed("Invalid Gemini transcription mode.")
             }

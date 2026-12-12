@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// - Compare up to 4 subtitle tracks (`.srt`, `.ass`/`.ssa`, `.vtt`, or active OCR job)
 /// - Watch any line in the embedded-only `libmpv` player (`MPVPlayerView`) with live Master `.ass` preview
 /// - Intelligent track timing quality scorer, Master Timing Modes, and per-line timing overrides
-/// - Original-Language CC direct-to-Stage 2.5 reference (skipping Whisper) or on-demand JP Audio STT
+/// - Local Original-Language CC with optional transcription, translation, Romanization and AI Conflict Judge
 /// - Side-by-side inline word diffs + Master Track editor with English+Romaji-only `Ask AI to Polish` (`⇧⌘P`)
 struct SubComparePage: View {
     @Environment(AppModel.self) private var model
@@ -19,6 +19,7 @@ struct SubComparePage: View {
     @State private var isDropTargeted: Bool = false
     @State private var editingTrackSlot: Int? = nil
     @State private var showConsistencyPopover: Bool = false
+    @State private var showAIAssist = false
 
     private var visibleRows: [SubCompareRow] {
         model.visibleSubCompareRows
@@ -52,7 +53,7 @@ struct SubComparePage: View {
                 .overlay(alignment: .bottom) { Divider() }
             }
 
-            if model.subCompareShowVideoPane {
+            if model.subCompareVideoURL != nil && model.subCompareShowVideoPane {
                 embeddedPlayerSection
                     .overlay(alignment: .bottom) { Divider() }
             }
@@ -139,9 +140,9 @@ struct SubComparePage: View {
             }
         }
         .onAppear {
-            if !Store.isOverridden {
+            if !Store.isOverridden, model.subCompareVideoURL != nil {
                 model.ensureSubComparePlayerReady()
-            } else if !model.subComparePlayer.probe.isAvailable {
+            } else if Store.isOverridden, !model.subComparePlayer.probe.isAvailable {
                 // Lightweight probe only in snapshot/test mode
                 model.subComparePlayer.setPreviewState(
                     probe: MPVLibraryResolver.resolve(
@@ -162,6 +163,7 @@ struct SubComparePage: View {
             model.subCompareWaveformTask?.cancel()
             model.subComparePlayer.pause()
         }
+        .onChange(of: model.subCompareSessionID) { showAIAssist = false }
         .onChange(of: model.subCompareSelectedRowID) { _, _ in
             model.loadSubCompareWaveformForSelectedRow()
         }
@@ -190,6 +192,13 @@ struct SubComparePage: View {
                     } else if slot == model.subCompareTracks.count || slot < 2 {
                         emptyTrackSlotButton(slot: slot)
                     }
+                }
+
+                if model.subCompareTracks.count >= 2 {
+                    InfoPopoverButton(
+                        title: "Word Differences",
+                        message: "Red strikethrough marks words missing from at least one other track. Green underlines show additions. Bold amber text shows replacements. Picking a track copies its original text."
+                    )
                 }
 
                 Spacer(minLength: Space.sm)
@@ -298,23 +307,23 @@ struct SubComparePage: View {
 
                 Spacer(minLength: Space.sm)
 
-                HStack(spacing: Space.xs) {
-                    layerTogglePill("Orig", isOn: Bindable(model).subCompareShowOriginalCC, help: "Show or hide original-language CC / STT reference")
-                    layerTogglePill("Romaji", isOn: Bindable(model).subCompareShowRomaji, help: "Show or hide phonetic Romanization reference")
-                    layerTogglePill("AI EN", isOn: Bindable(model).subCompareShowAITranslation, help: "Show or hide AI English reference translation")
+                if model.subCompareOriginalCCSourceLabel != nil {
+                    layerTogglePill("Orig", isOn: Bindable(model).subCompareShowOriginalCC, help: "Show or hide the original dialogue")
                 }
-
-                Button {
-                    model.subCompareShowVideoPane.toggle()
-                } label: {
-                    Label(model.subCompareShowVideoPane ? "Hide Video" : "Show Video", systemImage: "play.tv")
-                        .font(.caption.weight(.medium))
+                if model.subCompareVideoURL != nil {
+                    Button {
+                        model.subCompareShowVideoPane.toggle()
+                    } label: {
+                        Label(model.subCompareShowVideoPane ? "Hide Video" : "Show Video", systemImage: "play.tv")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Show or hide the embedded libmpv video player pane")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-                .help("Show or hide the embedded libmpv video player pane")
             }
+
+            optionalAIAssist
 
             // Row 3: Filter Pills + Consensus Auto-Fill + Next/Previous Conflict Stepping
             if !model.subCompareRows.isEmpty {
@@ -477,26 +486,7 @@ struct SubComparePage: View {
         HStack(spacing: Space.xs) {
             if let ccLabel = model.subCompareOriginalCCSourceLabel {
                 StatusBadge(title: ccLabel, symbol: "captions.bubble.fill", tone: .info)
-                    .help("Original-language reference active — Whisper STT skipped automatically when CC is loaded")
-            } else if model.subCompareVideoURL != nil {
-                EpisodeLanguageHintPicker(
-                    tag: model.subCompareAudioLanguageTag,
-                    selection: Bindable(model).subCompareSTTLanguageOverride
-                )
-                .disabled(model.isSubCompareBusy)
-                Button {
-                    model.transcribeSubCompareJPAudio()
-                } label: {
-                    Label(
-                        model.isSubCompareBusy ? "Transcribing…" : "Transcribe Audio",
-                        systemImage: "waveform"
-                    )
-                    .font(.caption.weight(.medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(model.isSubCompareBusy)
-                .help("No original-language CC found — run Stage 1.5 STT + Stage 2.5 Romaji & AI English translation on demand")
+                    .help(ccLabel)
             }
 
             Button {
@@ -510,8 +500,79 @@ struct SubComparePage: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(model.isSubCompareBusy)
-            .help("Attach an original-language CC file (.srt/.ass/.vtt) to run directly through Romaji & AI translation without Whisper")
+            .disabled(model.isSubCompareBusy || model.subComparePolishingRowID != nil)
+            .help("Align original-language CC locally without running transcription or translation")
+        }
+    }
+
+    private var optionalAIAssist: some View {
+        FullRowDisclosure(
+            "Optional AI Assist",
+            help: "Show tools for transcription, translation, Romanization, conflict judging and line polish",
+            isExpanded: $showAIAssist
+        ) {
+            if showAIAssist {
+                let busy = model.isSubCompareBusy || model.subComparePolishingRowID != nil
+                HStack(spacing: Space.sm) {
+                    if model.subCompareVideoURL != nil && model.subCompareOriginalCCCues.isEmpty {
+                        EpisodeLanguageHintPicker(tag: model.subCompareAudioLanguageTag,
+                                                  selection: Bindable(model).subCompareSTTLanguageOverride)
+                            .disabled(busy)
+                    }
+                    Button("Transcribe Audio", systemImage: "waveform") {
+                        model.transcribeSubCompareJPAudio()
+                    }
+                    .disabled(busy || model.subCompareVideoURL == nil || !model.subCompareOriginalCCCues.isEmpty)
+                    .help("Transcribe attached audio when no CC is available. Translation is separate.")
+
+                    Button("Translate & Romanize", systemImage: "character.book.closed") {
+                        model.enrichSubCompareReference()
+                    }
+                    .disabled(busy || model.subCompareOriginalCCCues.isEmpty)
+                    .help("Generate Romaji and an English reference from CC or STT using the configured engines")
+                    if model.subCompareHasReferenceLayers {
+                        layerTogglePill("Romaji", isOn: Bindable(model).subCompareShowRomaji, help: "Show or hide Romanization")
+                        layerTogglePill("AI EN", isOn: Bindable(model).subCompareShowAITranslation, help: "Show or hide the English translation")
+                    }
+                }
+                .controlSize(.small)
+
+                HStack(spacing: Space.sm) {
+                    let judging = model.subCompareJudgeTask != nil
+                    let target = try? ConflictJudgeRunner.target(engines: model.engines.configuration, servers: model.engines.remoteServers)
+                    Button(judging ? "Cancel AI Judge" : "AI Judge Conflicts", systemImage: judging ? "stop.fill" : "sparkles") {
+                        if judging { model.cancelSubCompareJudge() } else { model.judgeSubCompareConflicts() }
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
+                    .animation(Motion.quick(reduceMotion: reduceMotion), value: judging)
+                    .disabled(!judging && (busy || !model.canJudgeSubCompareConflicts))
+                    .help(judging ? "Cancel conflict judging" : "Judge disagreeing lines in one batch using two or more tracks and aligned JP CC or STT")
+
+                    InfoPopoverButton(
+                        title: "AI Conflict Judge",
+                        message: "Only Minor Diff and Major Diff rows with aligned CC or STT are judged. The configured model receives candidates, original dialogue, available Romaji, the Show Glossary and one line on either side. One call covers up to 80 conflicts. A non-Latin rationale triggers one corrective retry.\n\nReview picks on each track or apply high-confidence picks to unreviewed lines in one step."
+                    )
+
+                    if let target {
+                        Text(target.model)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(target.remoteServer?.name ?? target.model)
+                    }
+
+                    if !model.subCompareVerdicts.isEmpty {
+                        Button("Apply High-Confidence AI Picks", systemImage: "checkmark.seal") {
+                            model.applyHighConfidenceSubComparePicks(undoManager: undoManager)
+                        }
+                        .disabled(busy || !model.hasHighConfidenceSubComparePicks)
+                        .help("Apply high-confidence picks to unreviewed, unedited text. Keep timing and undo the batch with ⌘Z.")
+                    }
+                }
+                .controlSize(.small)
+            }
         }
     }
 
@@ -774,6 +835,8 @@ struct SubComparePage: View {
                         SubCompareRowCard(
                             row: row,
                             tracks: model.subCompareTracks,
+                            verdict: model.subCompareVerdicts[row.id],
+                            showAIAssist: showAIAssist,
                             isSelected: model.subCompareSelectedRowID == row.id,
                             showOriginalCC: model.subCompareShowOriginalCC,
                             showRomaji: model.subCompareShowRomaji,
@@ -804,7 +867,7 @@ struct SubComparePage: View {
         ContentUnavailableView {
             Label("Compare Up to 4 Subtitle Tracks", systemImage: "square.split.2x2")
         } description: {
-            Text("Drop .srt, .ass, .ssa, or .vtt files here — or import your active extraction job — to diff dialogue side by side, watch lines in embedded libmpv, and assemble one polished Master track.")
+            Text("Drop .srt, .ass, .ssa, or .vtt files here to compare words side by side and edit the Master Track. Video and AI are optional.")
         } actions: {
             HStack(spacing: Space.sm) {
                 Button("Add Subtitle Tracks…", systemImage: "plus.rectangle.on.rectangle") {
@@ -1145,11 +1208,56 @@ private struct SubCompareTrackConfigPopover: View {
 
 // MARK: - Comparison Row Card (Track Diffs + Reference Layers + Master Editor + AI Polish)
 
+extension KitInk {
+    static func confidenceOutline(_ confidence: Stage2ConfidenceTier) -> Color {
+        switch confidence {
+        case .high: Surface.success
+        case .medium: Surface.warning
+        case .low: Surface.danger
+        }
+    }
+}
+
+private struct SubCompareDiffText: View, Equatable {
+    let text: String
+    let segments: [SubCompareDiffSegment]
+
+    var body: some View {
+        Text(attributed)
+            .accessibilityLabel(text)
+    }
+
+    private var attributed: AttributedString {
+        guard !segments.isEmpty else { return AttributedString(text) }
+        var result = AttributedString()
+        for segment in segments {
+            var piece = AttributedString(segment.text)
+            switch segment.kind {
+            case .unchanged: break
+            case .removed:
+                piece.backgroundColor = KitInk.diffRemoved
+                piece.strikethroughStyle = .single
+            case .added:
+                piece.backgroundColor = KitInk.diffAdded
+                piece.underlineStyle = .single
+            case .changed:
+                piece.backgroundColor = Surface.warningFill
+                piece.inlinePresentationIntent = .stronglyEmphasized
+            }
+            result.append(piece)
+        }
+        return result
+    }
+}
+
 private struct SubCompareRowCard: View {
     @Environment(AppModel.self) private var model
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let row: SubCompareRow
     let tracks: [SubCompareTrack]
+    let verdict: WorkerConflictVerdict?
+    let showAIAssist: Bool
     let isSelected: Bool
     let showOriginalCC: Bool
     let showRomaji: Bool
@@ -1159,6 +1267,8 @@ private struct SubCompareRowCard: View {
     let undoManager: UndoManager?
 
     @State private var showTimingPopover: Bool = false
+
+    private var confidence: Stage2ConfidenceTier? { row.textConfidence(verdict: verdict) }
 
     private var masterDurationMs: Int {
         max(1, row.masterEndMs - row.masterStartMs)
@@ -1189,15 +1299,18 @@ private struct SubCompareRowCard: View {
             }
 
             candidateTracksStrip
+                .gridProbe("candidates-\(row.rowIndex)", area: "compare-\(row.rowIndex)")
 
             masterEditorStrip
+                .gridProbe("master-\(row.rowIndex)", area: "compare-\(row.rowIndex)")
         }
-        .padding(Space.md)
+        .padding(Space.lg)
+        .gridArea("compare-\(row.rowIndex)", inset: Space.lg)
         .background(isSelected ? Surface.cardHover : Surface.card, in: shape)
         .overlay(
             shape.strokeBorder(
-                isSelected ? Palette.accent.opacity(0.65) : Surface.hairline,
-                lineWidth: isSelected ? 1.5 : 1
+                confidence.map { KitInk.confidenceOutline($0) } ?? Surface.hairline,
+                lineWidth: confidence == nil ? 1 : 2
             )
         )
         .contentShape(Rectangle())
@@ -1215,6 +1328,12 @@ private struct SubCompareRowCard: View {
                 .foregroundStyle(.secondary)
 
             rowStatusBadge
+
+            if let warning = row.timingWarning {
+                StatusBadge(title: "Check Timing", symbol: "clock.badge.exclamationmark", tone: .warning)
+                    .help(warning)
+                    .accessibilityHint(warning)
+            }
 
             Button {
                 showTimingPopover = true
@@ -1361,6 +1480,10 @@ private struct SubCompareRowCard: View {
     private func candidateTrackCard(for track: SubCompareTrack) -> some View {
         let cell = row.cells[track.slotIndex]
         let isPicked = row.selectedTrackSlot == track.slotIndex
+        let number = track.slotIndex + 1
+        let rationale = verdict.flatMap { pick in
+            pick.recommendedTrack == number || pick.mistranslationTracks.contains(number) ? pick.rationale : nil
+        }
         let ink = Surface.trackInk(for: track.slotIndex)
         let fill = Surface.trackFill(for: track.slotIndex)
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
@@ -1388,7 +1511,11 @@ private struct SubCompareRowCard: View {
                 }
 
                 if let cell {
-                    diffHighlightedText(cell: cell)
+                    if let verdict {
+                        judgeBadge(verdict, track: track.slotIndex + 1)
+                    }
+                    SubCompareDiffText(text: cell.text, segments: cell.wordDiff ?? [])
+                        .equatable()
                         .font(.callout)
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.leading)
@@ -1422,30 +1549,26 @@ private struct SubCompareRowCard: View {
         .help(
             cell == nil
                 ? "No aligned cue in \(track.label) for row #\(row.rowIndex)"
-                : "Select Track \(track.slotIndex + 1) (\(track.label)) for Master Track (⌥\(track.slotIndex + 1))"
+                : "Select Track \(number) (\(track.label)) for Master Track (⌥\(number))" + (rationale.map { "\n" + $0 } ?? "")
         )
     }
 
-    private func diffHighlightedText(cell: SubCompareTrackCell) -> Text {
-        guard !cell.diffSpans.isEmpty else {
-            return Text(cell.text)
+    @ViewBuilder
+    private func judgeBadge(_ verdict: WorkerConflictVerdict, track: Int) -> some View {
+        if verdict.recommendedTrack == track {
+            Label("AI Pick · T\(track)", systemImage: "sparkles")
+                .font(.caption2.weight(.medium))
+                .padding(.horizontal, Space.sm)
+                .padding(.vertical, Space.xs)
+                .glassEffect(.regular, in: Capsule())
+                .transition(.scale(scale: 0.96).animation(Motion.select(reduceMotion: reduceMotion)))
+                .help(verdict.rationale)
+                .accessibilityHint(verdict.rationale)
+        } else if verdict.mistranslationTracks.contains(track) {
+            StatusBadge(title: "Mistranslation", symbol: "exclamationmark.triangle", tone: .warning)
+                .help(verdict.rationale)
+                .accessibilityHint(verdict.rationale)
         }
-        var attributed = AttributedString()
-        for span in cell.diffSpans {
-            switch span.kind {
-            case .equal:
-                attributed.append(AttributedString(span.text))
-            case .added:
-                var piece = AttributedString(span.text)
-                piece.foregroundColor = Surface.warning
-                piece.backgroundColor = Surface.warningFill
-                piece.inlinePresentationIntent = .stronglyEmphasized
-                attributed.append(piece)
-            case .removed:
-                continue
-            }
-        }
-        return Text(attributed)
     }
 
     // MARK: - Master Track Live Editor & AI Naturalness Polish
@@ -1456,6 +1579,13 @@ private struct SubCompareRowCard: View {
                 Text("Master")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Palette.accentText)
+
+                if let confidence {
+                    Label("\(confidence.rawValue.capitalized) confidence", systemImage: "text.badge.checkmark")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(KitInk.confidenceOutline(confidence))
+                        .help(verdict?.rationale ?? "Text confidence from OCR or speech recognition")
+                }
 
                 Text("\(masterCharCount) chars · \(String(format: "%.1f", masterCPS)) CPS")
                     .font(.caption2.monospacedDigit())
@@ -1493,29 +1623,31 @@ private struct SubCompareRowCard: View {
                 .controlSize(.mini)
                 .help("Toggle top-screen alignment (\\an8) on this Master Track line")
 
-                AdaptiveOptionPicker(
-                    "Tone",
-                    options: SubComparePolishToneHint.allCases,
-                    selection: Bindable(model).subComparePolishToneHint,
-                    help: "Tone hint sent when asking AI to polish a line"
-                ) { $0.title }
-                .labelsHidden()
-                .frame(width: 132)
+                if showAIAssist {
+                    AdaptiveOptionPicker(
+                        "Tone",
+                        options: SubComparePolishToneHint.allCases,
+                        selection: Bindable(model).subComparePolishToneHint,
+                        help: "Tone hint sent when asking AI to polish a line"
+                    ) { $0.title }
+                    .labelsHidden()
+                    .frame(width: 132)
 
-                Button {
-                    model.subCompareSelectedRowID = row.id
-                    model.askAIToPolishSubCompareRow(rowID: row.id)
-                } label: {
-                    Label(
-                        isPolishing ? "Polishing…" : "Ask AI to Polish",
-                        systemImage: "sparkles"
-                    )
-                    .font(.caption.weight(.medium))
+                    Button {
+                        model.subCompareSelectedRowID = row.id
+                        model.askAIToPolishSubCompareRow(rowID: row.id)
+                    } label: {
+                        Label(
+                            isPolishing ? "Polishing…" : "Ask AI to Polish",
+                            systemImage: "sparkles"
+                        )
+                        .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isPolishing || model.isSubCompareBusy)
+                    .help("Generate 2–3 natural English subtitle rewrites in English + Romanization only (⇧⌘P)")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isPolishing)
-                .help("Generate 2–3 natural English subtitle rewrites in English + Romanization only (⇧⌘P)")
             }
 
             TextField(

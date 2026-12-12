@@ -11,6 +11,7 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case inspectDVD = "inspect_dvd"
     case decodeBitmapSubtitles = "decode_bitmap_subtitles"
     case polishLine = "polish_line"
+    case judgeConflicts = "judge_conflicts"
 }
 
 // MARK: - Shared Input Data Types
@@ -731,6 +732,91 @@ public struct WorkerPolishLinePayload: Equatable, Codable, Sendable {
     }
 }
 
+// MARK: - S-045 Conflict Judge (track numbers on the wire are one-based)
+
+public struct WorkerConflictCandidate: Equatable, Codable, Sendable {
+    public let track: Int
+    public let text: String
+
+    public init(track: Int, text: String) {
+        self.track = track
+        self.text = text
+    }
+}
+
+public struct WorkerConflictRow: Equatable, Codable, Sendable {
+    public let rowID: UUID
+    public let status: SubCompareRowStatus
+    public let candidates: [WorkerConflictCandidate]
+    public let originalCC: String
+    public let romaji: String
+    public let before: String
+    public let after: String
+
+    public init(row: SubCompareRow, before: String, after: String) {
+        rowID = row.id
+        status = row.status
+        candidates = (0..<4).compactMap { slot in
+            guard let cell = row.cells[slot], !cell.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return nil }
+            return WorkerConflictCandidate(track: slot + 1, text: cell.text)
+        }
+        originalCC = String(row.originalCC.prefix(2000))
+        romaji = String(row.romaji.prefix(2000))
+        self.before = String(before.prefix(512))
+        self.after = String(after.prefix(512))
+    }
+}
+
+public struct WorkerJudgeConflictsPayload: Equatable, Codable, Sendable {
+    public let engine: String
+    public let model: String
+    public let baseURL: String?
+    public let rows: [WorkerConflictRow]
+    public let glossary: [WorkerGlossaryTerm]
+    public let maxRateLimitWaitSeconds: Int
+
+    public init(engine: String, model: String, baseURL: String?, rows: [WorkerConflictRow],
+                glossary: [WorkerGlossaryTerm], maxRateLimitWaitSeconds: Int) {
+        self.engine = engine
+        self.model = model
+        self.baseURL = baseURL
+        self.rows = rows
+        self.glossary = glossary
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+    }
+}
+
+public struct WorkerConflictVerdict: Equatable, Codable, Sendable {
+    public let rowID: UUID
+    public let recommendedTrack: Int
+    public let confidence: Stage2ConfidenceTier
+    public let mistranslationTracks: [Int]
+    public let rationale: String
+
+    enum CodingKeys: String, CodingKey {
+        case rowID = "row_id"
+        case recommendedTrack = "recommended_track"
+        case confidence, rationale
+        case mistranslationTracks = "mistranslation_tracks"
+    }
+
+    public init(rowID: UUID, recommendedTrack: Int, confidence: Stage2ConfidenceTier,
+                mistranslationTracks: [Int], rationale: String) {
+        self.rowID = rowID
+        self.recommendedTrack = recommendedTrack
+        self.confidence = confidence
+        self.mistranslationTracks = mistranslationTracks
+        self.rationale = rationale
+    }
+}
+
+public struct WorkerJudgeConflictsResult: Equatable, Codable, Sendable {
+    public let verdicts: [WorkerConflictVerdict]
+    public let retriedForScript: Bool
+    public let memoryReleased: Bool
+}
+
 // MARK: - Request Envelope
 
 public struct WorkerRequest: Equatable, Codable, Sendable {
@@ -748,6 +834,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var inspectDVD: WorkerInspectDVDPayload?
     public var decodeBitmapSubtitles: WorkerDecodeBitmapPayload?
     public var polishLine: WorkerPolishLinePayload?
+    public var judgeConflicts: WorkerJudgeConflictsPayload?
 
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
@@ -761,7 +848,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         stage35QA: WorkerStage35QAPayload? = nil,
         inspectDVD: WorkerInspectDVDPayload? = nil,
         decodeBitmapSubtitles: WorkerDecodeBitmapPayload? = nil,
-        polishLine: WorkerPolishLinePayload? = nil
+        polishLine: WorkerPolishLinePayload? = nil,
+        judgeConflicts: WorkerJudgeConflictsPayload? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.requestID = requestID
@@ -775,6 +863,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         self.inspectDVD = inspectDVD
         self.decodeBitmapSubtitles = decodeBitmapSubtitles
         self.polishLine = polishLine
+        self.judgeConflicts = judgeConflicts
     }
 
     public static func testEngine(_ payload: WorkerTestEnginePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
@@ -807,6 +896,10 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
 
     public static func decodeBitmapSubtitles(_ payload: WorkerDecodeBitmapPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
         WorkerRequest(requestID: requestID, command: .decodeBitmapSubtitles, decodeBitmapSubtitles: payload)
+    }
+
+    public static func judgeConflicts(_ payload: WorkerJudgeConflictsPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .judgeConflicts, judgeConflicts: payload)
     }
 
     public static func polishLine(_ payload: WorkerPolishLinePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
@@ -1433,6 +1526,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var dvdInspectResult: WorkerDVDInspectResult?
     public var bitmapDecodeResult: WorkerBitmapDecodeResult?
     public var polishLineResult: WorkerPolishLineResult?
+    public var judgeConflictsResult: WorkerJudgeConflictsResult?
     public var genericResult: WorkerGenericStageResult?
 
     public init(
@@ -1458,6 +1552,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         dvdInspectResult: WorkerDVDInspectResult? = nil,
         bitmapDecodeResult: WorkerBitmapDecodeResult? = nil,
         polishLineResult: WorkerPolishLineResult? = nil,
+        judgeConflictsResult: WorkerJudgeConflictsResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -1482,6 +1577,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.dvdInspectResult = dvdInspectResult
         self.bitmapDecodeResult = bitmapDecodeResult
         self.polishLineResult = polishLineResult
+        self.judgeConflictsResult = judgeConflictsResult
         self.genericResult = genericResult
     }
 }
