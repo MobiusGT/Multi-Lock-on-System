@@ -230,7 +230,7 @@ def _dispatch_polish_llm(
             raise LinePolishError("Missing OpenAI credential for this endpoint.")
         return _call_openai_compatible_chat(
             prompt,
-            model=model or "gpt-4o-mini",
+            model=model or "gpt-6-luna",
             base_url=base_url or "https://api.openai.com/v1",
             api_key=api_key,
             temperature=temperature,

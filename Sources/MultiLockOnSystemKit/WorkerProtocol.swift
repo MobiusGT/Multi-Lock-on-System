@@ -229,6 +229,18 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
     public var sourceLanguage: String
     public var engine: String
     public var model: String
+    public var sttLanguageHintMode: STTLanguageHintMode
+    public var sttExplicitLanguageCodes: [String]
+    public var sttEnableCustomVocabulary: Bool
+    public var sttIncludeGlossaryInVocabulary: Bool
+    public var sttExtraVocabularyTerms: [String]
+    public var geminiTranscribeEnableDiarization: Bool
+    public var geminiTranscribeEnableWordTimestamps: Bool
+    public var geminiTranscribeMode: String
+    public var sttLanguageHints: [String]?
+    public var sttCustomVocabulary: [String]?
+    /// Optional unstructured context for gpt-transcribe, separate from keyword biasing.
+    public var prompt: String?
     public var baseURL: String?
     public var glossary: [WorkerGlossaryTerm]
     public var chunkDurationSeconds: Int
@@ -262,6 +274,17 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         sourceLanguage: String,
         engine: String,
         model: String,
+        sttLanguageHintMode: STTLanguageHintMode = .autoFromMKV,
+        sttExplicitLanguageCodes: [String] = [],
+        sttEnableCustomVocabulary: Bool = true,
+        sttIncludeGlossaryInVocabulary: Bool = true,
+        sttExtraVocabularyTerms: [String] = [],
+        geminiTranscribeEnableDiarization: Bool = true,
+        geminiTranscribeEnableWordTimestamps: Bool = true,
+        geminiTranscribeMode: String = "verbatim",
+        sttLanguageHints: [String]? = nil,
+        sttCustomVocabulary: [String]? = nil,
+        prompt: String? = nil,
         baseURL: String? = nil,
         glossary: [WorkerGlossaryTerm] = [],
         chunkDurationSeconds: Int = 300,
@@ -291,6 +314,17 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         self.sourceLanguage = sourceLanguage
         self.engine = engine
         self.model = model
+        self.sttLanguageHintMode = sttLanguageHintMode
+        self.sttExplicitLanguageCodes = sttExplicitLanguageCodes
+        self.sttEnableCustomVocabulary = sttEnableCustomVocabulary
+        self.sttIncludeGlossaryInVocabulary = sttIncludeGlossaryInVocabulary
+        self.sttExtraVocabularyTerms = sttExtraVocabularyTerms
+        self.geminiTranscribeEnableDiarization = geminiTranscribeEnableDiarization
+        self.geminiTranscribeEnableWordTimestamps = geminiTranscribeEnableWordTimestamps
+        self.geminiTranscribeMode = geminiTranscribeMode
+        self.sttLanguageHints = sttLanguageHints
+        self.sttCustomVocabulary = sttCustomVocabulary
+        self.prompt = prompt
         self.baseURL = baseURL
         self.glossary = glossary
         self.chunkDurationSeconds = chunkDurationSeconds
@@ -314,6 +348,49 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         self.mockChunkResponses = mockChunkResponses
         self.mockMossChunkResponses = mockMossChunkResponses
         self.mockTieBreakerResponse = mockTieBreakerResponse
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        jobID = try c.decode(String.self, forKey: .jobID)
+        audioWavPath = try c.decode(String.self, forKey: .audioWavPath)
+        sourceLanguage = try c.decode(String.self, forKey: .sourceLanguage)
+        engine = try c.decode(String.self, forKey: .engine)
+        model = try c.decode(String.self, forKey: .model)
+        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL)
+        glossary = try c.decodeIfPresent([WorkerGlossaryTerm].self, forKey: .glossary) ?? []
+        chunkDurationSeconds = try c.decodeIfPresent(Int.self, forKey: .chunkDurationSeconds) ?? 300
+        chunkOverlapSeconds = try c.decodeIfPresent(Int.self, forKey: .chunkOverlapSeconds) ?? 5
+        outputDir = try c.decode(String.self, forKey: .outputDir)
+        checkpointFingerprint = try c.decodeIfPresent(String.self, forKey: .checkpointFingerprint)
+        maxRateLimitWaitSeconds = try c.decodeIfPresent(Int.self, forKey: .maxRateLimitWaitSeconds)
+        dailyQuotaAction = try c.decodeIfPresent(String.self, forKey: .dailyQuotaAction)
+        fallbackEngine = try c.decodeIfPresent(String.self, forKey: .fallbackEngine)
+        fallbackModel = try c.decodeIfPresent(String.self, forKey: .fallbackModel)
+        fallbackBaseURL = try c.decodeIfPresent(String.self, forKey: .fallbackBaseURL)
+        silencePaddingSeconds = try c.decodeIfPresent(Double.self, forKey: .silencePaddingSeconds)
+        enableMossSecondPass = try c.decodeIfPresent(Bool.self, forKey: .enableMossSecondPass)
+        mossExecutionMode = try c.decodeIfPresent(String.self, forKey: .mossExecutionMode)
+        mossModel = try c.decodeIfPresent(String.self, forKey: .mossModel)
+        mossBaseURL = try c.decodeIfPresent(String.self, forKey: .mossBaseURL)
+        mossReconciliationMode = try c.decodeIfPresent(String.self, forKey: .mossReconciliationMode)
+        tieBreakerEngine = try c.decodeIfPresent(String.self, forKey: .tieBreakerEngine)
+        tieBreakerModel = try c.decodeIfPresent(String.self, forKey: .tieBreakerModel)
+        tieBreakerBaseURL = try c.decodeIfPresent(String.self, forKey: .tieBreakerBaseURL)
+        mockChunkResponses = try c.decodeIfPresent([String].self, forKey: .mockChunkResponses)
+        mockMossChunkResponses = try c.decodeIfPresent([String].self, forKey: .mockMossChunkResponses)
+        mockTieBreakerResponse = try c.decodeIfPresent(String.self, forKey: .mockTieBreakerResponse)
+        sttLanguageHintMode = try c.decodeIfPresent(STTLanguageHintMode.self, forKey: .sttLanguageHintMode) ?? .autoFromMKV
+        sttExplicitLanguageCodes = try c.decodeIfPresent([String].self, forKey: .sttExplicitLanguageCodes) ?? []
+        sttEnableCustomVocabulary = try c.decodeIfPresent(Bool.self, forKey: .sttEnableCustomVocabulary) ?? true
+        sttIncludeGlossaryInVocabulary = try c.decodeIfPresent(Bool.self, forKey: .sttIncludeGlossaryInVocabulary) ?? true
+        sttExtraVocabularyTerms = try c.decodeIfPresent([String].self, forKey: .sttExtraVocabularyTerms) ?? []
+        geminiTranscribeEnableDiarization = try c.decodeIfPresent(Bool.self, forKey: .geminiTranscribeEnableDiarization) ?? true
+        geminiTranscribeEnableWordTimestamps = try c.decodeIfPresent(Bool.self, forKey: .geminiTranscribeEnableWordTimestamps) ?? true
+        geminiTranscribeMode = try c.decodeIfPresent(String.self, forKey: .geminiTranscribeMode) ?? "verbatim"
+        sttLanguageHints = try c.decodeIfPresent([String].self, forKey: .sttLanguageHints)
+        sttCustomVocabulary = try c.decodeIfPresent([String].self, forKey: .sttCustomVocabulary)
+        prompt = try c.decodeIfPresent(String.self, forKey: .prompt)
     }
 }
 

@@ -64,6 +64,25 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
             f"Unsupported command {command!r}. Valid commands: {sorted(VALID_COMMANDS)}",
         )
 
+    if command == "stage15_stt" and "stage15STT" in obj:
+        payload = obj["stage15STT"]
+        if not isinstance(payload, dict):
+            raise ProtocolError("invalid_stt", "Expected a Stage 1.5 payload object.")
+        if payload.get("prompt") is not None and not isinstance(payload["prompt"], str):
+            raise ProtocolError("invalid_stt", "Transcription prompt must be a string.")
+        for key in ("sttExplicitLanguageCodes", "sttLanguageHints", "sttExtraVocabularyTerms", "sttCustomVocabulary"):
+            values = payload.get(key)
+            if values is not None and (not isinstance(values, list) or not all(isinstance(v, str) for v in values)):
+                raise ProtocolError("invalid_stt", f"{key} must be a list of strings.")
+        for key in ("sttEnableCustomVocabulary", "sttIncludeGlossaryInVocabulary",
+                    "geminiTranscribeEnableDiarization", "geminiTranscribeEnableWordTimestamps"):
+            if key in payload and not isinstance(payload[key], bool):
+                raise ProtocolError("invalid_stt", f"{key} must be a boolean.")
+        if payload.get("sttLanguageHintMode", "autoFromMKV") not in ("autoFromMKV", "autoDetect", "explicit"):
+            raise ProtocolError("invalid_stt", "Invalid language hint mode.")
+        if str(payload.get("geminiTranscribeMode", "verbatim")).lower() not in ("verbatim", "smart"):
+            raise ProtocolError("invalid_stt", "Invalid Gemini transcription mode.")
+
     return obj
 
 
@@ -140,6 +159,6 @@ def emit_event(
         payload["genericResult"] = generic_result
 
     out = sys.stdout if stream is None else stream
-    out.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+    out.write(json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":")) + "\n")
     out.flush()
     return payload

@@ -18,6 +18,7 @@ private nonisolated final class RejectProviderRedirects: NSObject, URLSessionTas
 @Observable
 final class EngineManager {
     private static let configDefaultsKey = "engines.configuration"
+    private static let migrationNoticeKey = "engines.modelMigrationNotice"
     private static let customSnapshotKey = "engines.lastCustomConfiguration"
     private static let cachedGeminiModelsKey = "engines.cachedGeminiModels"
     private static let remoteServersKey = "engines.remoteServers"
@@ -27,6 +28,13 @@ final class EngineManager {
             persistConfiguration()
             onConfigurationChanged?()
         }
+    }
+
+    private(set) var lastModelMigrationNotice: String?
+
+    func dismissModelMigrationNotice() {
+        lastModelMigrationNotice = nil
+        if !Store.isOverridden { UserDefaults.standard.removeObject(forKey: Self.migrationNoticeKey) }
     }
 
     private var savedCustomConfiguration: EngineConfiguration?
@@ -67,7 +75,8 @@ final class EngineManager {
            let savedGemini = UserDefaults.standard.stringArray(forKey: Self.cachedGeminiModelsKey),
            !savedGemini.isEmpty
         {
-            self.cachedGeminiModels = savedGemini
+            let active = savedGemini.filter { !GeminiModelCatalog.isRetiring($0) }
+            if !active.isEmpty { self.cachedGeminiModels = active }
         }
 
         if !Store.isOverridden,
@@ -93,6 +102,23 @@ final class EngineManager {
             self.remoteServers = decoded
         }
 
+        if !Store.isOverridden {
+            var notices: [String] = []
+            var current = configuration
+            if let notice = current.takeModelMigrationNotice() {
+                notices.append(notice)
+                configuration = current
+                persistConfiguration()
+            }
+            if let notice = savedCustomConfiguration?.takeModelMigrationNotice() {
+                if !notices.contains(notice) { notices.append(notice) }
+                persistCustomSnapshot()
+            }
+            if !notices.isEmpty {
+                UserDefaults.standard.set(notices.joined(separator: "\n"), forKey: Self.migrationNoticeKey)
+            }
+            lastModelMigrationNotice = UserDefaults.standard.string(forKey: Self.migrationNoticeKey)
+        }
         refreshKeyPresence()
     }
 
@@ -347,12 +373,19 @@ final class EngineManager {
 
     /// Updates cached Gemini models directly from parsed JSON (used in tests or offline sync).
     func applyParsedGeminiModels(_ descriptors: [GeminiModelDescriptor]) {
-        let ids = descriptors.map(\.id)
+        let ids = descriptors.map(\.id).filter { !GeminiModelCatalog.isRetiring($0) }
         guard !ids.isEmpty else { return }
         cachedGeminiModels = ids
         if !Store.isOverridden {
             UserDefaults.standard.set(ids, forKey: Self.cachedGeminiModelsKey)
         }
+    }
+
+    var preferredGeminiModel: String {
+        let free = GeminiModelCatalog.fallbackModels.first {
+            HostedModelDescriptor(id: $0).pricingTier == .optionalFreeAPI && cachedGeminiModels.contains($0)
+        }
+        return free ?? GeminiModelCatalog.defaultVisionModelID
     }
 
     func modelsForStage15(modelCache: ModelCacheManager) -> [String] {
@@ -654,7 +687,7 @@ final class EngineManager {
                 stage: stage.rawValue,
                 engine: config.stage15Engine.rawValue,
                 model: config.stage15Model,
-                apiKeyPresent: config.stage15Engine.requiresAPIKey ? (hasKey[.cloudSTT] == true) : true
+                apiKeyPresent: config.stage15Engine.requiresAPIKey ? (hasKey[config.stage15KeyAccount] == true) : true
             )
         case .stage2VisionOCR:
             let account = config.stage2Engine.apiKeyAccount
@@ -731,7 +764,7 @@ final class EngineManager {
                     : (.failed("uv Missing"), "Install uv and the Audio STT extra in Settings > Dependencies.")
             case .cloudSTT:
                 let elapsedMs = elapsedMilliseconds(since: start, clock: clock)
-                return hasKey[.cloudSTT] == true
+                return hasKey[config.stage15KeyAccount] == true
                     ? (.ready("\(elapsedMs) ms"), "Cloud STT API key present in Keychain.")
                     : (.apiKeyMissing, "Save a Cloud STT API key in Keychain to enable this engine.")
             case .whisperCpp, .fasterWhisper, .remoteLAN:
@@ -787,7 +820,7 @@ final class EngineManager {
     }
 
     private func clearTestOutcomesDependingOn(_ account: APIKeyAccount) {
-        if configuration.stage15Engine.requiresAPIKey && account == .cloudSTT {
+        if configuration.stage15Engine.requiresAPIKey && account == configuration.stage15KeyAccount {
             testOutcomes.removeValue(forKey: .stage15AudioSTT)
             testMessages.removeValue(forKey: .stage15AudioSTT)
         }

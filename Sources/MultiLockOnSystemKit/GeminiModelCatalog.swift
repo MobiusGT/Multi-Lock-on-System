@@ -24,6 +24,8 @@ public enum GeminiThinkingLevel: String, CaseIterable, Identifiable, Codable, Se
 public struct GeminiModelDescriptor: Identifiable, Hashable, Codable, Sendable {
     public var id: String
     public var displayName: String
+    public var pricingTier: HostedPricingTier { HostedModelDescriptor(id: id).pricingTier }
+    public var freeTierSummary: String? { HostedModelDescriptor(id: id).freeTierSummary }
 
     public init(id: String, displayName: String? = nil) {
         self.id = id
@@ -39,15 +41,23 @@ public enum GeminiModelCatalog: Sendable {
 
     /// Fast, 1M-context multimodal default for Stage 2 Vision OCR and Stage 2.5 Translation.
     public static let defaultVisionModelID = "gemini-4-hydrogen"
-    /// Frontier multimodal balance (paid tier) default for Stage 3.5 Translation QA.
-    public static let defaultQAModelID = "gemini-4-neon"
+    /// Free-tier default for Stage 3.5 Translation QA and Line Polish.
+    public static let defaultQAModelID = defaultVisionModelID
     /// Optional Gemini Cloud STT slug for Stage 1.5.
-    public static let defaultCloudSTTModelID = "gemini-3.5-transcribe"
+    public static let defaultCloudSTTModelID = "gemini-transcribe-1"
 
     /// Deprecated model slugs excluded from curated defaults and live model lists.
     public static let deprecatedModelIDs: Set<String> = [
-        "gemini-4-argon",
+        "gemini-4-argon", "gemini-3.5-transcribe", "gemini-3.6-flash", "gemini-3.7-flash",
+        "gemini-2.5-flash-image", "gemini-2.5-flash-native-audio-preview-12-2025",
     ]
+
+    public static func isRetiring(_ id: String) -> Bool {
+        let raw = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let slug = raw.hasPrefix("models/") ? String(raw.dropFirst(7)) : raw
+        return slug.hasPrefix("gemini-2.0-") || slug.hasPrefix("gemini-1.5-")
+            || deprecatedModelIDs.contains { slug == $0 || slug.hasPrefix($0 + "-") }
+    }
 
     /// Curated Gemini API model defaults ordered by recommended role (Gemini 4 first,
     /// followed by low-cost / high-volume Gemini 3.x fallbacks).
@@ -116,7 +126,7 @@ public enum GeminiModelCatalog: Sendable {
             let lower = slug.lowercased()
             guard lower.hasPrefix("gemini-") else { continue }
             // Exclude deprecated slugs (e.g. gemini-4-argon) and non-vision utility models.
-            if deprecatedModelIDs.contains(lower)
+            if isRetiring(lower)
                 || lower.contains("embedding")
                 || lower.contains("aqa")
                 || lower.contains("tts")

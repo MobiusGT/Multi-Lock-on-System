@@ -36,6 +36,74 @@ public enum Stage1Engine: String, CaseIterable, Identifiable, Codable, Sendable 
     }
 }
 
+public enum HostedPricingTier: String, Codable, Sendable {
+    case optionalFreeAPI, paidOnly, legacyFreePlanOnly, localFree
+
+    public var badgeTitle: String {
+        switch self {
+        case .optionalFreeAPI: "Free API"
+        case .paidOnly, .legacyFreePlanOnly: "Paid API"
+        case .localFree: "Local"
+        }
+    }
+}
+
+public struct HostedModelDescriptor: Identifiable, Sendable {
+    public static let customAPIModels = ["gpt-6-luna", "gpt-6.2-sol", "claude-sonnet-5-5", "claude-opus-5-5"]
+    public let id: String
+    public let pricingTier: HostedPricingTier
+    public let freeTierSummary: String?
+
+    public init(id: String, local: Bool = false) {
+        self.id = id
+        if local {
+            pricingTier = .localFree
+            freeTierSummary = nil
+            return
+        }
+        switch id.lowercased() {
+        case GeminiModelCatalog.defaultCloudSTTModelID:
+            pricingTier = .optionalFreeAPI
+            freeTierSummary = "Optional Free API: 30 RPM / 300 RPD; >20 MB auto-uploads via Files API"
+        case "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite":
+            pricingTier = .optionalFreeAPI
+            freeTierSummary = "Optional Free API via Google AI Studio"
+        case "deepl-pro", "deepl-free":
+            pricingTier = .legacyFreePlanOnly
+            freeTierSummary = "DeepL Free is available only to existing Free plan accounts."
+        default:
+            pricingTier = .paidOnly
+            freeTierSummary = nil
+        }
+    }
+
+    /// Match provider slugs only. Leave custom deployments and LAN aliases untouched.
+    public static func replacement(for model: String) -> String? {
+        let raw = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let slug = raw.hasPrefix("models/") ? String(raw.dropFirst(7)) : raw
+        // Dated OpenAI snapshots retire with their base model.
+        let id = slug.hasPrefix("gpt-") || slug.hasPrefix("o3-")
+            ? slug.replacing(/-\d{4}-\d{2}-\d{2}$/, with: "") : slug
+        switch id {
+        case "whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-transcribe-diarize",
+             "/v1/audio/translations", "gpt-4o-audio", "gpt-realtime":
+            return "gpt-transcribe"
+        case "gpt-5-pro", "o3", "o3-pro": return "gpt-6.2-sol"
+        case "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini":
+            return "gpt-6-luna"
+        case "claude-sonnet-4-5", "claude-sonnet-4-5-20250929": return "claude-sonnet-5-5"
+        case "claude-opus-4-5-20251101", "claude-opus-4-1-20250805": return "claude-opus-5-5"
+        default:
+            guard GeminiModelCatalog.isRetiring(id) else { return nil }
+            if id.hasPrefix("gemini-4-argon") { return "gemini-4-carbon" }
+            if id.hasPrefix("gemini-3.5-transcribe") { return GeminiModelCatalog.defaultCloudSTTModelID }
+            if id.contains("lite") { return "gemini-3.5-flash-lite" }
+            if id.hasPrefix("gemini-3.7-flash") { return "gemini-3.8-flash" }
+            return GeminiModelCatalog.defaultVisionModelID
+        }
+    }
+}
+
 public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Sendable {
     case mlxWhisper
     case whisperCpp
@@ -67,13 +135,12 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
         case .fasterWhisper:
             [ASRModelCapabilities.kotobaV22RepoID, "large-v3-turbo"]
         case .cloudSTT:
-            [GeminiModelCatalog.defaultCloudSTTModelID, "gpt-4o-transcribe", "whisper-1"]
+            [GeminiModelCatalog.defaultCloudSTTModelID, "gpt-transcribe"]
         case .remoteLAN:
             [
                 ASRModelCapabilities.mossDiarizeRepoID,
                 ASRModelCapabilities.haasOfficialCUDARepoID,
                 "Systran/faster-whisper-large-v3",
-                "whisper-1",
             ]
         case .disabled:
             []
@@ -170,7 +237,7 @@ public enum Stage2VisionEngine: String, CaseIterable, Identifiable, Codable, Sen
         case .geminiAPI:
             GeminiModelCatalog.fallbackModels
         case .openAICustomVision:
-            ["gpt-4.1-mini", "claude-sonnet-4-5"]
+            HostedModelDescriptor.customAPIModels
         case .mlxVLM:
             LocalModelSpec.visionCatalog.map(\.repoID)
         case .ollamaLlamaCpp:
@@ -265,7 +332,7 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
         switch self {
         case .disabled: []
         case .geminiAPI: GeminiModelCatalog.fallbackModels
-        case .openAICustom: ["claude-sonnet-4-5", "gpt-4.1"]
+        case .openAICustom: HostedModelDescriptor.customAPIModels
         case .localLLM: LocalModelSpec.visionCatalog.map(\.repoID)
         case .remoteLAN: ["qwen3.8:27b", "gemma4:31b"]
         }
@@ -357,8 +424,32 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage1TypesetScriptFilter: TypesetScriptFilter = .latinOnly
 
     // Stage 1.5
-    public var stage15Engine: Stage15STTEngine = .mlxWhisper
-    public var stage15Model: String = ASRModelCapabilities.kotobaV22RepoID
+    public var stage15Engine: Stage15STTEngine = .cloudSTT
+    public var stage15Model: String = GeminiModelCatalog.defaultCloudSTTModelID
+    public private(set) var lastModelMigrationNotice: String?
+    public mutating func takeModelMigrationNotice() -> String? {
+        defer { lastModelMigrationNotice = nil }
+        return lastModelMigrationNotice
+    }
+
+    public var stage15KeyAccount: APIKeyAccount {
+        let slug = stage15Model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return slug.isEmpty || slug.hasPrefix("gemini") ? .gemini : .openAICustom
+    }
+
+    public var usesNativeDiarization: Bool {
+        let caps = ASRModelCapabilities.resolve(forModelID: stage15Model, engine: stage15Engine)
+        return caps.supportsNativeDiarization && (!caps.supportsFilesAPI
+            || (geminiTranscribeEnableDiarization && geminiTranscribeMode.lowercased() != "smart"))
+    }
+    public var sttLanguageHintMode: STTLanguageHintMode = .autoFromMKV
+    public var sttExplicitLanguageCodes: [String] = []
+    public var sttEnableCustomVocabulary: Bool = true
+    public var sttIncludeGlossaryInVocabulary: Bool = true
+    public var sttExtraVocabularyTerms: [String] = []
+    public var geminiTranscribeEnableDiarization: Bool = true
+    public var geminiTranscribeEnableWordTimestamps: Bool = true
+    public var geminiTranscribeMode: String = "verbatim"
     public var stage15MissingLineThresholdMs: Int = 1000
     public var stage15RemoteServerID: UUID? = nil
     public var stage15KotobaSilencePadding: Bool = true
@@ -405,6 +496,13 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        var migrations: [String] = []
+        func migrated(_ model: String, hosted: Bool) -> String {
+            guard hosted, let replacement = HostedModelDescriptor.replacement(for: model) else { return model }
+            let note = "\(model) → \(replacement)"
+            if !migrations.contains(note) { migrations.append(note) }
+            return replacement
+        }
         stage1Engine = try c.decodeIfPresent(Stage1Engine.self, forKey: .stage1Engine) ?? .appleVision
         stage1ScanFPS = try c.decodeIfPresent(Double.self, forKey: .stage1ScanFPS) ?? 4.0
         stage1SimilarityThreshold = try c.decodeIfPresent(Double.self, forKey: .stage1SimilarityThreshold) ?? 0.85
@@ -415,8 +513,24 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage1TypesetSweepFPS = try c.decodeIfPresent(Double.self, forKey: .stage1TypesetSweepFPS) ?? 1.0
         stage1TypesetScriptFilter = try c.decodeIfPresent(TypesetScriptFilter.self, forKey: .stage1TypesetScriptFilter) ?? .latinOnly
 
-        stage15Engine = try c.decodeIfPresent(Stage15STTEngine.self, forKey: .stage15Engine) ?? .mlxWhisper
-        stage15Model = try c.decodeIfPresent(String.self, forKey: .stage15Model) ?? ASRModelCapabilities.kotobaV22RepoID
+        // Keep pre-engine local snapshots offline. Recognize older model-only cloud selections.
+        let savedSTT = try c.decodeIfPresent(String.self, forKey: .stage15Model)
+        let candidate = savedSTT.map { HostedModelDescriptor.replacement(for: $0) ?? $0 }
+        let cloud = Stage15STTEngine.cloudSTT.recommendedModels.contains(candidate ?? "")
+        stage15Engine = try c.decodeIfPresent(Stage15STTEngine.self, forKey: .stage15Engine)
+            ?? (cloud ? .cloudSTT : .mlxWhisper)
+        stage15Model = savedSTT ?? (stage15Engine == .mlxWhisper
+            ? ASRModelCapabilities.kotobaV22RepoID : stage15Engine.recommendedModels.first ?? "")
+        stage15Model = migrated(stage15Model, hosted: stage15Engine == .cloudSTT)
+        sttLanguageHintMode = try c.decodeIfPresent(STTLanguageHintMode.self, forKey: .sttLanguageHintMode) ?? .autoFromMKV
+        sttExplicitLanguageCodes = try c.decodeIfPresent([String].self, forKey: .sttExplicitLanguageCodes) ?? []
+        sttEnableCustomVocabulary = try c.decodeIfPresent(Bool.self, forKey: .sttEnableCustomVocabulary) ?? true
+        sttIncludeGlossaryInVocabulary = try c.decodeIfPresent(Bool.self, forKey: .sttIncludeGlossaryInVocabulary) ?? true
+        sttExtraVocabularyTerms = try c.decodeIfPresent([String].self, forKey: .sttExtraVocabularyTerms) ?? []
+        geminiTranscribeEnableDiarization = try c.decodeIfPresent(Bool.self, forKey: .geminiTranscribeEnableDiarization) ?? true
+        geminiTranscribeEnableWordTimestamps = try c.decodeIfPresent(Bool.self, forKey: .geminiTranscribeEnableWordTimestamps) ?? true
+        let mode = try c.decodeIfPresent(String.self, forKey: .geminiTranscribeMode)
+        geminiTranscribeMode = mode?.lowercased() == "smart" ? "smart" : "verbatim"
         stage15MissingLineThresholdMs = try c.decodeIfPresent(Int.self, forKey: .stage15MissingLineThresholdMs) ?? 1000
         stage15RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage15RemoteServerID)
         stage15KotobaSilencePadding = try c.decodeIfPresent(Bool.self, forKey: .stage15KotobaSilencePadding) ?? true
@@ -427,6 +541,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
 
         stage2Engine = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2Engine) ?? .geminiAPI
         stage2Model = try c.decodeIfPresent(String.self, forKey: .stage2Model) ?? GeminiModelCatalog.defaultVisionModelID
+        stage2Model = migrated(stage2Model, hosted: stage2Engine.apiKeyAccount != nil)
         stage2MediaResolution = try c.decodeIfPresent(GeminiMediaResolution.self, forKey: .stage2MediaResolution) ?? .high
         let rawStage2Thinking = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .stage2GeminiThinkingLevel) ?? .low
         stage2GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(rawStage2Thinking, for: stage2Model)
@@ -441,22 +556,26 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         enableStage2Escalation = try c.decodeIfPresent(Bool.self, forKey: .enableStage2Escalation) ?? false
         stage2EscalationProvider = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2EscalationProvider) ?? .geminiAPI
         stage2EscalationModel = try c.decodeIfPresent(String.self, forKey: .stage2EscalationModel) ?? GeminiModelCatalog.defaultQAModelID
+        stage2EscalationModel = migrated(stage2EscalationModel, hosted: stage2EscalationProvider.apiKeyAccount != nil)
         stage2EscalationRemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage2EscalationRemoteServerID)
         stage2EscalationMaxCues = min(max(1, try c.decodeIfPresent(Int.self, forKey: .stage2EscalationMaxCues) ?? 40), 200)
 
         romanizerEngine = try c.decodeIfPresent(RomanizerEngine.self, forKey: .romanizerEngine) ?? .deterministic
         translatorEngine = try c.decodeIfPresent(TranslatorEngine.self, forKey: .translatorEngine) ?? .cloudLLM
         translatorModel = try c.decodeIfPresent(String.self, forKey: .translatorModel) ?? GeminiModelCatalog.defaultVisionModelID
+        translatorModel = migrated(translatorModel, hosted: translatorEngine == .cloudLLM)
         stage25BatchSize = try c.decodeIfPresent(Int.self, forKey: .stage25BatchSize) ?? 25
         stage25Temperature = try c.decodeIfPresent(Double.self, forKey: .stage25Temperature) ?? 0.1
         stage25RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage25RemoteServerID)
 
         stage35Engine = try c.decodeIfPresent(Stage35QAEngine.self, forKey: .stage35Engine) ?? .geminiAPI
         stage35Model = try c.decodeIfPresent(String.self, forKey: .stage35Model) ?? GeminiModelCatalog.defaultQAModelID
+        stage35Model = migrated(stage35Model, hosted: stage35Engine.apiKeyAccount != nil)
         let rawStage35Thinking = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .stage35GeminiThinkingLevel) ?? .medium
         stage35GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(rawStage35Thinking, for: stage35Model)
         stage35Temperature = try c.decodeIfPresent(Double.self, forKey: .stage35Temperature) ?? 0.1
         stage35RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage35RemoteServerID)
+        lastModelMigrationNotice = migrations.isEmpty ? nil : migrations.joined(separator: ", ")
     }
 }
 
@@ -472,8 +591,8 @@ public enum EngineRegistry: Sendable {
         case .maxAccuracy:
             config.stage1Engine = .appleVision
             config.stage1ScanFPS = 4.0
-            config.stage15Engine = .mlxWhisper
-            config.stage15Model = ASRModelCapabilities.kotobaV22RepoID
+            config.stage15Engine = .cloudSTT
+            config.stage15Model = GeminiModelCatalog.defaultCloudSTTModelID
             config.stage2Engine = .geminiAPI
             config.stage2Model = GeminiModelCatalog.defaultVisionModelID
             config.stage2MediaResolution = .high
@@ -574,7 +693,7 @@ public enum EngineRegistry: Sendable {
             case .disabled:
                 return .disabled
             case .cloudSTT:
-                return hasAPIKey(.cloudSTT) ? .ready(nil) : .apiKeyMissing
+                return hasAPIKey(config.stage15KeyAccount) ? .ready(nil) : .apiKeyMissing
             case .mlxWhisper:
                 return isLocalModelDownloaded(config.stage15Model) ? .ready(nil) : .notDownloaded
             case .whisperCpp, .fasterWhisper, .remoteLAN:

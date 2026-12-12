@@ -81,7 +81,7 @@ enum LinePolishRunner {
         case .openAICustom:
             return LinePolishProviderTarget(
                 engine: "openAICustom",
-                model: engines.stage35Model.isEmpty ? "gpt-4.1" : engines.stage35Model,
+                model: engines.stage35Model.isEmpty ? "gpt-6-luna" : engines.stage35Model,
                 baseURL: nil,
                 remoteServer: nil,
                 apiKeyAccount: .translationQA

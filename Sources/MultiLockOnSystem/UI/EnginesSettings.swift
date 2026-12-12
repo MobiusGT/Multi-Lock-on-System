@@ -13,6 +13,15 @@ struct EnginesSettings: View {
         let modelCache = model.modelCache
 
         Section {
+            if let notice = engines.lastModelMigrationNotice {
+                HStack(spacing: Space.sm) {
+                    Label("Updated retiring models\n\(notice)", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption)
+                    Button("Dismiss") { engines.dismissModelMigrationNotice() }
+                        .buttonStyle(.link)
+                        .help("Dismiss this model migration notice")
+                }
+            }
             Picker(
                 "Pipeline preset",
                 selection: Binding(
@@ -314,6 +323,7 @@ private struct Stage15Card: View {
 
                 ModelSelectorRow(
                     title: "Model",
+                    local: !activeEngine.requiresAPIKey,
                     recommended: availableModels,
                     allowCustomInput: true,
                     helpText: "Select an Audio STT checkpoint or enter a custom model identifier",
@@ -363,10 +373,13 @@ private struct Stage15Card: View {
                 }
 
                 if activeEngine.requiresAPIKey {
-                    KeychainKeyRow(account: .cloudSTT)
+                    KeychainKeyRow(account: engines.configuration.stage15KeyAccount)
+                        .id(engines.configuration.stage15KeyAccount)
                 }
 
-                if !caps.supportsNativeDiarization {
+                STTHintSettings(capabilities: caps)
+
+                if !engines.configuration.usesNativeDiarization {
                     FullRowDisclosure(
                         "2nd-Pass MOSS Diarization & Reconciliation",
                         collapsedTitle: engines.configuration.stage15EnableMossSecondPass
@@ -527,8 +540,8 @@ private struct Stage2Card: View {
                             $0.stage2Engine = value
                             if value == .mlxVLM {
                                 $0.stage2Model = model.modelCache.recommendedVisionModelID
-                            } else if value == .geminiAPI, let first = engines.cachedGeminiModels.first {
-                                $0.stage2Model = first
+                            } else if value == .geminiAPI {
+                                $0.stage2Model = engines.preferredGeminiModel
                             } else if value == .remoteLAN {
                                 let server = engines.remoteServer(id: $0.stage2RemoteServerID)
                                 $0.stage2RemoteServerID = server?.id
@@ -567,6 +580,7 @@ private struct Stage2Card: View {
             HStack(alignment: .top, spacing: Space.sm) {
                 ModelSelectorRow(
                     title: "Model",
+                    local: activeEngine.apiKeyAccount == nil,
                     recommended: availableModels,
                     allowCustomInput: activeEngine != .paddleOCR,
                     helpText: "Select the Vision OCR model or choose Custom Model ID for brand-new preview slugs",
@@ -681,7 +695,7 @@ private struct Stage2Card: View {
                                     if value == .mlxVLM {
                                         $0.stage2EscalationModel = model.modelCache.recommendedVisionModelID
                                     } else if value == .geminiAPI {
-                                        $0.stage2EscalationModel = engines.cachedGeminiModels.first ?? GeminiModelCatalog.defaultQAModelID
+                                        $0.stage2EscalationModel = engines.preferredGeminiModel
                                     } else if value == .remoteLAN {
                                         let server = engines.remoteServer(id: $0.stage2EscalationRemoteServerID)
                                         $0.stage2EscalationRemoteServerID = server?.id
@@ -719,6 +733,7 @@ private struct Stage2Card: View {
 
                     ModelSelectorRow(
                         title: "Escalation model",
+                        local: escProvider.apiKeyAccount == nil,
                         recommended: escModels,
                         allowCustomInput: escProvider != .paddleOCR,
                         helpText: "Select the stronger fallback model used to re-verify weak cues",
@@ -951,8 +966,8 @@ private struct Stage25Card: View {
                     set: { value in
                         engines.update(actionName: "Change STT Translator Engine", undoManager: undoManager) {
                             $0.translatorEngine = value
-                            if value == .cloudLLM, let first = engines.cachedGeminiModels.first {
-                                $0.translatorModel = first
+                            if value == .cloudLLM {
+                                $0.translatorModel = engines.preferredGeminiModel
                             } else if value == .localLLM {
                                 $0.translatorModel = model.modelCache.recommendedVisionModelID
                             } else if value == .remoteLAN {
@@ -994,6 +1009,7 @@ private struct Stage25Card: View {
                 HStack(alignment: .top, spacing: Space.sm) {
                     ModelSelectorRow(
                         title: "Translator model",
+                        local: translator.apiKeyAccount == nil,
                         recommended: translatorModels,
                         allowCustomInput: true,
                         helpText: "Select the translator model or enter a custom model slug",
@@ -1072,9 +1088,7 @@ private struct Stage35Card: View {
                         engines.update(actionName: "Change Stage 3.5 QA Engine", undoManager: undoManager) {
                             $0.stage35Engine = value
                             if value == .geminiAPI {
-                                $0.stage35Model = engines.cachedGeminiModels.contains(GeminiModelCatalog.defaultQAModelID)
-                                    ? GeminiModelCatalog.defaultQAModelID
-                                    : (engines.cachedGeminiModels.first ?? GeminiModelCatalog.defaultQAModelID)
+                                $0.stage35Model = engines.preferredGeminiModel
                                 $0.stage35GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(
                                     $0.stage35GeminiThinkingLevel,
                                     for: $0.stage35Model
@@ -1120,6 +1134,7 @@ private struct Stage35Card: View {
                 HStack(alignment: .top, spacing: Space.sm) {
                     ModelSelectorRow(
                         title: "QA model",
+                        local: qaEngine.apiKeyAccount == nil,
                         recommended: qaModels,
                         allowCustomInput: true,
                         helpText: "Select the QA review model or enter a custom model slug",
@@ -1293,6 +1308,7 @@ private struct StageCardHeader: View {
 
 private struct ModelSelectorRow: View {
     let title: String
+    let local: Bool
     let recommended: [String]
     let allowCustomInput: Bool
     let helpText: String
@@ -1303,12 +1319,30 @@ private struct ModelSelectorRow: View {
     private static let customTag = "__custom__"
 
     private func label(for modelID: String) -> String {
-        optionLabel?(modelID) ?? modelID
+        let name = optionLabel?(modelID) ?? modelID
+        return local ? name : "\(name) · \(HostedModelDescriptor(id: modelID).pricingTier.badgeTitle)"
     }
 
     var body: some View {
+        let descriptor = HostedModelDescriptor(id: selection, local: local)
+        let tier = descriptor.pricingTier
         VStack(alignment: .leading, spacing: Space.xs) {
-            if !allowCustomInput && recommended.count <= 1 {
+            HStack(spacing: Space.xs) {
+                StatusBadge(
+                    title: tier.badgeTitle,
+                    symbol: local ? "desktopcomputer" : (tier == .optionalFreeAPI ? "gift" : "creditcard"),
+                    tone: local ? .neutral : (tier == .optionalFreeAPI ? .ready : .info)
+                )
+                .help(descriptor.freeTierSummary ?? (local ? "Local or LAN inference" : "Requires paid API access"))
+                if !local {
+                    InfoPopoverButton(
+                        title: "API Access & Privacy",
+                        message: (descriptor.freeTierSummary ?? "Plan for paid API access.") +
+                            "\n\nFree API indicates an available plan. Your key determines billing. Google AI Studio’s Free Tier is rate-limited. Google says Free Tier data may be used to improve Google products. Standard Paid Tier data is excluded from product improvement."
+                    )
+                }
+            }
+            if !allowCustomInput {
                 AdaptiveOptionPicker(
                     title,
                     options: recommended,
@@ -1316,11 +1350,12 @@ private struct ModelSelectorRow: View {
                     help: helpText
                 ) { label(for: $0) }
             } else {
-                Picker(
+                AdaptiveOptionPicker(
                     title,
+                    options: recommended + [Self.customTag],
                     selection: Binding(
                         get: {
-                            if isCustomMode || (!recommended.isEmpty && !recommended.contains(selection)) {
+                            if isCustomMode || !recommended.contains(selection) {
                                 return Self.customTag
                             }
                             return selection
@@ -1333,19 +1368,13 @@ private struct ModelSelectorRow: View {
                                 selection = newValue
                             }
                         }
-                    )
-                ) {
-                    ForEach(recommended, id: \.self) { modelID in
-                        Text(label(for: modelID)).tag(modelID)
-                    }
-                    if allowCustomInput {
-                        Divider()
-                        Text("Custom Model ID…").tag(Self.customTag)
-                    }
+                    ),
+                    help: helpText
+                ) { id in
+                    id == Self.customTag ? "Custom Model ID…" : label(for: id)
                 }
-                .help(helpText)
 
-                if allowCustomInput && (isCustomMode || (!recommended.isEmpty && !recommended.contains(selection))) {
+                if isCustomMode || !recommended.contains(selection) {
                     TextField("Custom model identifier", text: $selection)
                         .textFieldStyle(.roundedBorder)
                         .font(.callout.monospaced())
@@ -1428,6 +1457,116 @@ private struct KeychainKeyRow: View {
         guard !trimmed.isEmpty else { return }
         if model.engines.saveAPIKey(trimmed, for: account) {
             draftKey = ""
+        }
+    }
+}
+
+private struct STTHintSettings: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    @State private var expanded = false
+    let capabilities: ASRModelCapabilities
+
+    private func setting<Value: Sendable>(_ path: WritableKeyPath<EngineConfiguration, Value> & Sendable) -> Binding<Value> {
+        Binding(
+            get: { model.engines.configuration[keyPath: path] },
+            set: { value in
+                model.engines.update(actionName: "Change STT Settings", undoManager: undoManager) {
+                    $0[keyPath: path] = value
+                }
+            }
+        )
+    }
+
+    private func csv(_ path: WritableKeyPath<EngineConfiguration, [String]> & Sendable) -> Binding<String> {
+        let values = setting(path)
+        return Binding(
+            get: { values.wrappedValue.joined(separator: ",") },
+            set: { values.wrappedValue = $0.components(separatedBy: ",") }
+        )
+    }
+
+    var body: some View {
+        let config = model.engines.configuration
+        FullRowDisclosure(
+            "Language Hints & Custom Vocabulary",
+            help: "Configure audio language, names, speaker labels and word timing",
+            isExpanded: $expanded
+        ) {
+            HStack(spacing: Space.xs) {
+                AdaptiveOptionPicker(
+                    "Language Hint", options: STTLanguageHintMode.allCases,
+                    selection: setting(\.sttLanguageHintMode),
+                    help: "Use the selected track’s language tag, detect speech automatically, or supply language codes"
+                ) { $0.title }
+                InfoPopoverButton(
+                    title: "Language Hints",
+                    message: "A missing or unknown MKV tag enables automatic detection. Explicit language hints can improve custom vocabulary recognition on gemini-transcribe-1. Single-language engines use the first code."
+                )
+            }
+            if config.sttLanguageHintMode == .explicit {
+                TextField("Language codes", text: csv(\.sttExplicitLanguageCodes), prompt: Text("ja-JP, en-US"))
+                    .help("Enter one or more comma-separated BCP-47 language codes")
+                if config.sttHints(audioLanguageTag: nil).isEmpty {
+                    Text("Enter a valid language code or speech will be detected automatically.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: Space.xs) {
+                Toggle("Custom Vocabulary", isOn: setting(\.sttEnableCustomVocabulary))
+                    .disabled(!capabilities.supportsCustomVocabulary)
+                    .help("Bias recognition toward glossary names and extra terms")
+                InfoPopoverButton(
+                    title: "Custom Vocabulary",
+                    message: capabilities.supportsCustomVocabulary
+                        ? "Glossary and extra terms may be sent to the selected provider. Gemini accepts 1,000 terms. For best results use up to 100. Whisper prompts are limited to 900 characters. If Gemini rejects vocabulary with timing or speakers, the retry keeps timing and speakers."
+                        : "Anime Whisper always bypasses initial prompts to prevent hallucinations. Haas MLX does not support vocabulary biasing."
+                )
+            }
+            if capabilities.supportsCustomVocabulary && config.sttEnableCustomVocabulary {
+                Toggle("Include Show Preset Glossary", isOn: setting(\.sttIncludeGlossaryInVocabulary))
+                    .help("Include Show Preset terms before additional vocabulary")
+                TextField("Extra terms", text: csv(\.sttExtraVocabularyTerms), prompt: Text("Names, places, phrases"))
+                    .help("Separate additional terms with commas")
+            }
+            if capabilities.supportsFilesAPI {
+                AdaptiveOptionPicker(
+                    "Transcription", options: ["verbatim", "smart"], selection: setting(\.geminiTranscribeMode),
+                    help: "Smart cleans up speech and turns off speaker and word timing features"
+                ) { $0.capitalized }
+                if config.geminiTranscribeMode.lowercased() == "smart" {
+                    Text("Smart mode omits speaker labels and word timestamps.").font(.caption)
+                } else {
+                    Toggle("Speaker Diarization", isOn: setting(\.geminiTranscribeEnableDiarization))
+                        .help("Label speakers and split long audio into chunks of at most 14 minutes to stay under the 15-minute limit")
+                    Toggle("Word-Level Timestamps", isOn: setting(\.geminiTranscribeEnableWordTimestamps))
+                        .help("Use word timing to group verbatim text into subtitle cues")
+                }
+            }
+        }
+    }
+}
+
+struct EpisodeLanguageHintPicker: View {
+    let tag: String?
+    @Binding var selection: String?
+
+    var body: some View {
+        let mapped = STTLanguageHintHelper.bcp47(tag) ?? "Auto-Detect"
+        let track = "MKV Track: \(tag ?? "und") → \(mapped)"
+        let detect = STTLanguageHintMode.autoDetect.rawValue
+        HStack(spacing: Space.xs) {
+            Text(track).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(track)
+            AdaptiveOptionPicker(
+                "Language Hint", options: ["", detect] + STTLanguageHintHelper.commonCodes,
+                selection: Binding(get: { selection ?? "" }, set: { selection = $0.isEmpty ? nil : $0 }),
+                help: "Override speech recognition for this episode only. Settings restores your global preference."
+            ) { value in
+                value.isEmpty ? "Settings" : (value == detect ? "Auto-Detect" : value)
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
         }
     }
 }

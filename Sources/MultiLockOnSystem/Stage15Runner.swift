@@ -29,6 +29,7 @@ struct Stage15RunRequest: Sendable {
     let jobUID: UUID
     let videoPath: String
     let selectedAudioTrackIndex: Int
+    let audioLanguageTag: String?
     let ffmpegPath: String?
     let preset: ShowPresetSnapshot
     let engines: EngineConfiguration
@@ -52,6 +53,7 @@ struct Stage15RunRequest: Sendable {
         jobUID: UUID,
         videoPath: String,
         selectedAudioTrackIndex: Int,
+        audioLanguageTag: String? = nil,
         ffmpegPath: String?,
         preset: ShowPresetSnapshot,
         engines: EngineConfiguration,
@@ -73,6 +75,7 @@ struct Stage15RunRequest: Sendable {
         self.jobUID = jobUID
         self.videoPath = videoPath
         self.selectedAudioTrackIndex = selectedAudioTrackIndex
+        self.audioLanguageTag = audioLanguageTag
         self.ffmpegPath = ffmpegPath
         self.preset = preset
         self.engines = engines
@@ -201,16 +204,18 @@ enum Stage15Runner {
         // Step 1: Extract 16 kHz mono WAV from selectedAudioTrackIndex unless already extracted or offline mock.
         var wavPath = audioWavURL.path
         if request.mockChunkResponses == nil || FileManager.default.fileExists(atPath: request.videoPath) {
-            if !AudioTrackExtractor.isValidWaveFile(at: audioWavURL),
-               let ffmpegPath = request.ffmpegPath,
-               FileManager.default.fileExists(atPath: request.videoPath)
-            {
+            let sourceMarker = stage15Dir.appending(path: "audio.source")
+            let sourceID = "\(request.selectedAudioTrackIndex)\n\(request.videoPath)"
+            let sameSource = (try? String(contentsOf: sourceMarker, encoding: .utf8)) == sourceID
+            if !sameSource || !AudioTrackExtractor.isValidWaveFile(at: audioWavURL) {
+                guard let ffmpegPath = request.ffmpegPath else { throw AudioTrackExtractionError.missingFFmpeg }
                 onProgress(
                     Stage15ProgressUpdate(
                         fraction: 0.12,
                         message: "Extracting Audio Track #\(request.selectedAudioTrackIndex + 1) to 16 kHz WAV…"
                     )
                 )
+                try? FileManager.default.removeItem(at: sourceMarker)
                 let extracted = try AudioTrackExtractor.extractWav(
                     ffmpegPath: ffmpegPath,
                     videoPath: request.videoPath,
@@ -224,6 +229,7 @@ enum Stage15Runner {
                         ffmpegProcessBox?.clearIfMatching(proc)
                     }
                 )
+                try sourceID.write(to: sourceMarker, atomically: true, encoding: .utf8)
                 wavPath = extracted.path
             }
         }
@@ -269,13 +275,13 @@ enum Stage15Runner {
         let silencePaddingSeconds: Double? =
             capabilities.defaultSilencePaddingSeconds > 0 && request.engines.stage15KotobaSilencePadding
             ? capabilities.defaultSilencePaddingSeconds
-            : nil
+            : (capabilities.defaultSilencePaddingSeconds > 0 ? 0 : nil)
 
         let glossaryTerms = request.preset.glossaryEntries.map {
             WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
         }
 
-        let enableMossSecondPass = request.engines.stage15EnableMossSecondPass && !capabilities.supportsNativeDiarization
+        let enableMossSecondPass = request.engines.stage15EnableMossSecondPass && !request.engines.usesNativeDiarization
 
         let payload = WorkerStage15STTPayload(
             jobID: request.jobUID.uuidString,
@@ -283,6 +289,16 @@ enum Stage15Runner {
             sourceLanguage: request.preset.sourceLanguage,
             engine: request.engines.stage15Engine.rawValue,
             model: resolvedModel,
+            sttLanguageHintMode: request.engines.sttLanguageHintMode,
+            sttExplicitLanguageCodes: request.engines.sttExplicitLanguageCodes,
+            sttEnableCustomVocabulary: request.engines.sttEnableCustomVocabulary,
+            sttIncludeGlossaryInVocabulary: request.engines.sttIncludeGlossaryInVocabulary,
+            sttExtraVocabularyTerms: request.engines.sttExtraVocabularyTerms,
+            geminiTranscribeEnableDiarization: request.engines.geminiTranscribeEnableDiarization,
+            geminiTranscribeEnableWordTimestamps: request.engines.geminiTranscribeEnableWordTimestamps,
+            geminiTranscribeMode: request.engines.geminiTranscribeMode,
+            sttLanguageHints: request.engines.sttHints(audioLanguageTag: request.audioLanguageTag),
+            sttCustomVocabulary: request.engines.sttVocabulary(preset: request.preset, model: resolvedModel),
             baseURL: request.resolvedBaseURL,
             glossary: glossaryTerms,
             chunkDurationSeconds: chunkDurationSeconds,

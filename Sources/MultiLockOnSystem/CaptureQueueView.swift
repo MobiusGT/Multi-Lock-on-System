@@ -830,6 +830,19 @@ private struct SelectedJobMetadataCard: View {
                             }
                         }
                     }
+                    GridRow {
+                        Text("Language Hint").font(.callout).foregroundStyle(.secondary)
+                        EpisodeLanguageHintPicker(
+                            tag: tracks.first { $0.audioIndex == job.selectedAudioTrackIndex }?.languageCode,
+                            selection: Binding(
+                                get: { job.sttLanguageOverrideRaw },
+                                set: {
+                                    job.sttLanguageOverrideRaw = $0
+                                    try? job.modelContext?.save()
+                                }
+                            )
+                        )
+                    }
                 }
             }
         }

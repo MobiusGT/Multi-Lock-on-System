@@ -52,6 +52,8 @@ final class AppModel {
     var subCompareTrackScores: [TrackTimingScore] = []
     var subCompareRecommendedSlot: Int = 0
     var subCompareVideoURL: URL? = nil
+    var subCompareAudioTracks: [AudioTrackInfo] = []
+    var subCompareSTTLanguageOverride: String?
     var subCompareVideoWidth: Int = 1920
     var subCompareVideoHeight: Int = 1080
     var subCompareOriginalCCSourceLabel: String? = nil

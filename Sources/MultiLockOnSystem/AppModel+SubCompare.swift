@@ -788,6 +788,14 @@ extension AppModel {
         )
     }
 
+    var subCompareAudioLanguageTag: String? {
+        let selected = subComparePlayer.selectedAudioTrackID
+        if let track = subCompareAudioTracks.first(where: { $0.audioIndex == max(0, selected - 1) }) {
+            return track.languageCode
+        }
+        return subComparePlayer.audioTracks.first { $0.id == selected }?.language
+    }
+
     func attachVideoToSubCompare(url: URL) {
         cancelSubCompareBackgroundWork()
         subCompareSceneCutMs = []
@@ -795,6 +803,8 @@ extension AppModel {
         subCompareVideoWidth = 1920
         subCompareVideoHeight = 1080
         recomputeSubCompareTimingScores(reapplyMode: false)
+        subCompareAudioTracks = []
+        subCompareSTTLanguageOverride = nil
         subCompareVideoURL = url
         subCompareErrorMessage = nil
         ensureSubComparePlayerReady()
@@ -822,6 +832,7 @@ extension AppModel {
                 let probed = try? await MediaProbeService.probe(videoURL: url, ffprobePath: ffprobePath, processBox: box)
                 guard self.subCompareSessionID == sessionID, !Task.isCancelled else { return }
                 if let probed {
+                    self.subCompareAudioTracks = probed.audioTracks
                     self.subCompareVideoWidth = max(320, probed.width)
                     self.subCompareVideoHeight = max(240, probed.height)
                     self.subCompareChapters = probed.chapters
@@ -949,7 +960,7 @@ extension AppModel {
         }
         launch.clearEndpointCredentials()
 
-        let cfg = engines.configuration
+        let cfg = engines.configuration.forEpisode(languageOverride: subCompareSTTLanguageOverride)
         let presetSnapshot = makeSubComparePresetSnapshot()
         let remoteServer = cfg.stage15Engine == .remoteLAN
             ? engines.remoteServer(id: cfg.stage15RemoteServerID)
@@ -989,10 +1000,18 @@ extension AppModel {
         let sessionUID = subCompareSessionID
         let ffmpegPath = dependencies.probes[.ffmpeg]?.executablePath
         let cacheRoot = presetAssetsRootDirectory
+        let audioIndex = max(0, subComparePlayer.selectedAudioTrackID - 1)
+        let inputs = StageCacheInputs(
+            sourcePath: videoURL.path, videoWidth: subCompareVideoWidth, videoHeight: subCompareVideoHeight,
+            durationSeconds: 0, selectedAudioTrackIndex: audioIndex, audioLanguageTag: subCompareAudioLanguageTag,
+            preset: presetSnapshot, engines: cfg
+        )
+        let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
         let sttRequest = Stage15RunRequest(
             jobUID: sessionUID,
             videoPath: videoURL.path,
-            selectedAudioTrackIndex: max(0, subComparePlayer.selectedAudioTrackID - 1),
+            selectedAudioTrackIndex: audioIndex,
+            audioLanguageTag: inputs.audioLanguageTag,
             ffmpegPath: ffmpegPath,
             preset: presetSnapshot,
             engines: cfg,
@@ -1006,7 +1025,7 @@ extension AppModel {
             tieBreakerBaseURL: mossResolved.tieBreakerBaseURL,
             launchConfiguration: launch,
             cacheRootDirectory: cacheRoot,
-            stage15Fingerprint: "sub-compare-stt-\(sessionUID.uuidString)",
+            stage15Fingerprint: fingerprints.stage15,
             mockChunkResponses: mockSTTResponses
         )
 
@@ -1039,14 +1058,25 @@ extension AppModel {
                 )
                 guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
                 self.isSubCompareBusy = false
+                guard !outcome.pausedRateLimited, !outcome.wasCancelled else {
+                    self.subCompareStatusMessage = outcome.pausedRateLimited
+                        ? "Transcription paused at the API limit. Transcribe again to resume from saved chunks."
+                        : "Transcription cancelled."
+                    return
+                }
+                guard !outcome.segments.isEmpty else {
+                    self.subCompareStatusMessage = "No speech detected on this track."
+                    return
+                }
                 self.subCompareOriginalCCCues = outcome.segments.enumerated().map { idx, seg in
                     SubCompareCue(index: idx + 1, startMs: seg.startMs, endMs: seg.endMs, text: seg.text)
                 }
-                self.subCompareOriginalCCSourceLabel = "Whisper STT (\(outcome.segments.count) lines)"
+                self.subCompareOriginalCCSourceLabel = "\(cfg.stage15Model) (\(outcome.segments.count) lines)"
                 self.recomputeSubCompareTimingScores(reapplyMode: false)
                 self.runSubCompareStage25Enrichment(
                     segments: outcome.segments,
-                    sourceLabel: "Whisper STT",
+                    sourceLabel: cfg.stage15Model,
+                    enrichmentFingerprint: fingerprints.stage25,
                     launchOverride: launchOverride,
                     mockBatchResponses: mockEnrichResponses
                 )
@@ -1061,6 +1091,7 @@ extension AppModel {
     func runSubCompareStage25Enrichment(
         segments: [CachedSTTSegment],
         sourceLabel: String,
+        enrichmentFingerprint: String? = nil,
         launchOverride: WorkerLaunchConfiguration? = nil,
         mockBatchResponses: [String]? = nil
     ) {
@@ -1116,7 +1147,7 @@ extension AppModel {
             fallbackBaseURL: nil,
             launchConfiguration: launch,
             cacheRootDirectory: presetAssetsRootDirectory,
-            stage25Fingerprint: "sub-compare-enrich-\(subCompareSessionID.uuidString)-\(segments.count)",
+            stage25Fingerprint: enrichmentFingerprint ?? "sub-compare-enrich-\(subCompareSessionID.uuidString)-\(segments.count)",
             mockBatchResponses: mockBatchResponses
         )
 
@@ -1646,6 +1677,8 @@ extension AppModel {
         cancelSubCompareBackgroundWork()
         subComparePlayer.teardown()
         subCompareChapters = []
+        subCompareAudioTracks = []
+        subCompareSTTLanguageOverride = nil
         subCompareSessionID = session.id
         subCompareSessionTitle = session.title
         subCompareTracks = session.tracks
@@ -1688,6 +1721,8 @@ extension AppModel {
     private func resetSubCompareSession() {
         cancelSubCompareBackgroundWork()
         subComparePlayer.teardown()
+        subCompareAudioTracks = []
+        subCompareSTTLanguageOverride = nil
         subCompareSessionID = UUID()
         subCompareSessionTitle = "Untitled Comparison"
         subCompareTracks = []

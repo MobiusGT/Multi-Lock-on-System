@@ -479,11 +479,16 @@ struct SubComparePage: View {
                 StatusBadge(title: ccLabel, symbol: "captions.bubble.fill", tone: .info)
                     .help("Original-language reference active — Whisper STT skipped automatically when CC is loaded")
             } else if model.subCompareVideoURL != nil {
+                EpisodeLanguageHintPicker(
+                    tag: model.subCompareAudioLanguageTag,
+                    selection: Bindable(model).subCompareSTTLanguageOverride
+                )
+                .disabled(model.isSubCompareBusy)
                 Button {
                     model.transcribeSubCompareJPAudio()
                 } label: {
                     Label(
-                        model.isSubCompareBusy ? "Transcribing…" : "Transcribe JP Audio",
+                        model.isSubCompareBusy ? "Transcribing…" : "Transcribe Audio",
                         systemImage: "waveform"
                     )
                     .font(.caption.weight(.medium))
@@ -491,7 +496,7 @@ struct SubComparePage: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(model.isSubCompareBusy)
-                .help("No original-language CC found — run Stage 1.5 Whisper STT + Stage 2.5 Romaji & AI English translation on demand")
+                .help("No original-language CC found — run Stage 1.5 STT + Stage 2.5 Romaji & AI English translation on demand")
             }
 
             Button {

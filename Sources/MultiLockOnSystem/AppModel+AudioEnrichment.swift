@@ -121,7 +121,8 @@ extension AppModel {
         let request = Stage15RunRequest(
             jobUID: job.uid,
             videoPath: effectiveAudioPath,
-            selectedAudioTrackIndex: job.selectedAudioTrackIndex,
+            selectedAudioTrackIndex: inputs.selectedAudioTrackIndex,
+            audioLanguageTag: inputs.audioLanguageTag,
             ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath,
             preset: inputs.preset,
             engines: inputs.engines,
@@ -529,7 +530,7 @@ extension AppModel {
     ) throws -> Stage15AuxiliaryTargets {
         var result = Stage15AuxiliaryTargets()
         guard cfg.stage15EnableMossSecondPass,
-              !ASRModelCapabilities.resolve(forModelID: cfg.stage15Model, engine: cfg.stage15Engine).supportsNativeDiarization
+              !cfg.usesNativeDiarization
         else { return result }
 
         if cfg.stage15MossExecutionMode == .remoteLAN {

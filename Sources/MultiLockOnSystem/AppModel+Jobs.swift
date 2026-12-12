@@ -250,8 +250,11 @@ extension AppModel {
             videoHeight: job.videoHeight,
             durationSeconds: job.durationSeconds,
             selectedAudioTrackIndex: job.selectedAudioTrackIndex,
+            audioLanguageTag: job.probedAudioTracks.first { $0.audioIndex == job.selectedAudioTrackIndex }?.languageCode,
             preset: presetSnapshot,
-            engines: engines.configuration
+            engines: engines.configuration.forEpisode(
+                languageOverride: job.sttLanguageOverrideRaw, extraVocabulary: job.sttExtraVocabularyRaw
+            )
         )
     }
 

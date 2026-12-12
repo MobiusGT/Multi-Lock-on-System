@@ -38,6 +38,8 @@ final class ExtractionJob {
     var sourcePath: String = ""
     var statusRaw: String = JobStatus.queued.rawValue
     var selectedAudioTrackIndex: Int = 0
+    var sttLanguageOverrideRaw: String? = nil
+    var sttExtraVocabularyRaw: String? = nil
     var selectedAudioTrackLabel: String = "Track 1 — Japanese (jpn), AAC 2.0"
     var isAudioTrackManuallyPinned: Bool = false
     var probedAudioTracksJSON: String = "[]"

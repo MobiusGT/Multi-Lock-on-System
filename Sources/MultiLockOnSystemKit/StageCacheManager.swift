@@ -191,6 +191,7 @@ public struct StageCacheInputs: Equatable, Sendable {
     public var videoHeight: Int
     public var durationSeconds: Double
     public var selectedAudioTrackIndex: Int
+    public var audioLanguageTag: String?
     public var preset: ShowPresetSnapshot
     public var engines: EngineConfiguration
 
@@ -200,6 +201,7 @@ public struct StageCacheInputs: Equatable, Sendable {
         videoHeight: Int,
         durationSeconds: Double,
         selectedAudioTrackIndex: Int,
+        audioLanguageTag: String? = nil,
         preset: ShowPresetSnapshot,
         engines: EngineConfiguration
     ) {
@@ -208,6 +210,7 @@ public struct StageCacheInputs: Equatable, Sendable {
         self.videoHeight = videoHeight
         self.durationSeconds = durationSeconds
         self.selectedAudioTrackIndex = selectedAudioTrackIndex
+        self.audioLanguageTag = audioLanguageTag
         self.preset = preset
         self.engines = engines
     }
@@ -448,7 +451,7 @@ public struct StageCacheManager: Sendable {
 
     /// Computes per-stage SHA-256 fingerprints reflecting exact upstream dependencies:
     /// - Stage 1 depends only on video media, Crop Zones/Exclusion Masks, and Stage 1 settings.
-    /// - Stage 1.5 depends only on video audio track, source language, and Stage 1.5 STT engine/model.
+    /// - Stage 1.5 includes the selected track, effective hints, vocabulary, and provider settings.
     /// - Stage 2 depends on Stage 1, optional Stage 1.5, Target Style Samples, Show Glossary, and Stage 2 engine/model/thinking.
     /// - Stage 2.5 depends on Stage 1.5, Show Glossary, and Romanizer/Translator settings.
     /// - Stage 3.5 depends on Stage 2, Stage 2.5, Show Glossary, and QA engine/model/thinking.
@@ -488,8 +491,18 @@ public struct StageCacheManager: Sendable {
             "skipOPED=\(inputs.preset.skipOPEDChaptersInOCR ? 1 : 0)",
         ].joined(separator: "\n"))
 
+        let hints = e.sttHints(audioLanguageTag: inputs.audioLanguageTag)
+        let vocabulary = e.sttVocabulary(preset: inputs.preset, model: e.stage15Model)
+        let mossVocabulary = e.stage15EnableMossSecondPass
+            ? e.sttVocabulary(preset: inputs.preset, model: ASRModelCapabilities.mossDiarizeRepoID) : []
+        let bias = (try? JSONEncoder().encode([hints, vocabulary, mossVocabulary]))?.base64EncodedString() ?? ""
         let fp15 = sha256Hex([
-            "v1",
+            "v2",
+            "bias=\(bias)",
+            "mode=\(e.geminiTranscribeMode)",
+            "diarization=\(e.geminiTranscribeEnableDiarization)",
+            "words=\(e.geminiTranscribeEnableWordTimestamps)",
+            "reconcileGlossary=\(e.stage15EnableMossSecondPass ? glossaryHash : "")",
             "src=\(inputs.sourcePath)",
             "track=\(inputs.selectedAudioTrackIndex)",
             "lang=\(canonicalLang)",

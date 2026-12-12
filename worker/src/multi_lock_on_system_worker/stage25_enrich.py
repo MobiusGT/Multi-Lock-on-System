@@ -33,8 +33,7 @@ LOCAL_MEMORY_HEAVY_TRANSLATORS = frozenset({"localLLM"})
 LARGE_CONTEXT_CLOUD_ENGINES = frozenset({"cloudLLM", "geminiAPI", "openAICustom"})
 LARGE_CONTEXT_MODEL_HINTS = (
     "gemini",
-    "gpt-4",
-    "gpt-5",
+    "gpt-6",
     "claude",
     "gemma-4",
     "gemma4",

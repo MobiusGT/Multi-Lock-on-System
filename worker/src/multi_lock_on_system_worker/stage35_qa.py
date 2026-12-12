@@ -190,7 +190,7 @@ def run_stage35_qa(
     """Executes optional advisory-only Stage 3.5 Translation / Idiom QA with whole-episode single-shot
     for >= 32K context models, sparse issue-only output, and per-batch checkpointing."""
     engine = str(payload.get("engine") or "disabled")
-    model = str(payload.get("model") or "gemini-4-neon")
+    model = str(payload.get("model") or "gemini-4-hydrogen")
     source_language = str(payload.get("sourceLanguage") or "jpn")
     thinking_level = clamped_gemini_thinking_level(str(payload.get("thinkingLevel") or "medium"), model)
     temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.1)

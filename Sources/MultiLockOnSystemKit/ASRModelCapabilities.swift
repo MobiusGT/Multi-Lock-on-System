@@ -9,6 +9,7 @@ public enum ASRWorkerBackend: String, CaseIterable, Codable, Sendable {
     case mossDiarizeHF = "moss_diarize_hf"
     case whisperCpp = "whisper_cpp"
     case fasterWhisper = "faster_whisper"
+    case openAITranscribe = "openai_transcribe"
     case geminiTranscribe = "gemini_transcribe"
     case remoteLAN = "remote_lan"
 
@@ -21,7 +22,8 @@ public enum ASRWorkerBackend: String, CaseIterable, Codable, Sendable {
         case .mossDiarizeHF: "Transformers MOSS Diarize (MPS)"
         case .whisperCpp: "whisper.cpp"
         case .fasterWhisper: "faster-whisper"
-        case .geminiTranscribe: "Cloud STT API"
+        case .geminiTranscribe: "Gemini Transcribe"
+        case .openAITranscribe: "OpenAI Transcribe"
         case .remoteLAN: "Remote / LAN Server"
         }
     }
@@ -69,6 +71,32 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
     public var uiGuardrailDetails: String
     /// Whether the inline note should display with a warning tone rather than neutral info.
     public var isWarningTone: Bool
+
+    public var maxInlineBytes: Int? {
+        switch preferredBackend {
+        case .geminiTranscribe: 19_500_000
+        case .openAITranscribe, .remoteLAN: 24_000_000
+        default: nil
+        }
+    }
+    public var supportsFilesAPI: Bool { preferredBackend == .geminiTranscribe }
+    public var maxDiarizationDurationSeconds: Int? { supportsFilesAPI ? 900 : nil }
+    public var supportsCustomVocabulary: Bool { !blocksInitialPrompt }
+    public var supportsMultiLanguageHints: Bool { supportsFilesAPI || modelFamilyID == "gpt-transcribe" }
+    public var supportsDiarization: Bool { supportsNativeDiarization }
+    public var supportsWordTimestamps: Bool {
+        switch preferredBackend {
+        case .geminiTranscribe, .mlxWhisper, .fasterWhisper: true
+        case .remoteLAN: !supportsNativeDiarization && modelFamilyID != "gpt-transcribe" && !blocksInitialPrompt
+        default: false
+        }
+    }
+    public var forbidsInitialPrompt: Bool { blocksInitialPrompt }
+    private var descriptor: HostedModelDescriptor {
+        HostedModelDescriptor(id: modelFamilyID, local: preferredBackend != .geminiTranscribe && preferredBackend != .openAITranscribe)
+    }
+    public var pricingTier: HostedPricingTier { descriptor.pricingTier }
+    public var freeTierSummary: String? { descriptor.freeTierSummary }
 
     public init(
         modelFamilyID: String,
@@ -135,6 +163,17 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
     ) -> ASRModelCapabilities {
         let lower = rawModelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
+        if engine == .cloudSTT || lower == "gpt-transcribe" || lower == GeminiModelCatalog.defaultCloudSTTModelID {
+            let gemini = engine != .remoteLAN && (lower.isEmpty || lower.hasPrefix("gemini"))
+            return ASRModelCapabilities(
+                modelFamilyID: gemini ? GeminiModelCatalog.defaultCloudSTTModelID : lower,
+                preferredBackend: engine == .remoteLAN ? .remoteLAN : (gemini ? .geminiTranscribe : .openAITranscribe),
+                forcesVADPreSegmentation: lower == "gpt-transcribe",
+                maxVADSegmentSeconds: lower == "gpt-transcribe" ? 7 : 28,
+                supportsNativeDiarization: gemini
+            )
+        }
+
         // 1. litagin/anime-whisper
         if lower.contains("anime-whisper") {
             let backend: ASRWorkerBackend = engine == .remoteLAN
@@ -180,8 +219,8 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
                 noRepeatNgramSize: nil,
                 defaultSilencePaddingSeconds: 0.5,
                 uiWarningTitle: "Kotoba Whisper v2.2 Guardrails",
-                uiWarningSummary: "Japanese forced (ja) · VAD chunking · Optional 0.5 s silence padding · Built-in pyannote disabled.",
-                uiGuardrailDetails: "Forces Japanese language (ja), VAD chunking, condition_on_previous_text=False, and optional 0.5 s start/end silence padding per the Kotoba v2.2 model card.\n\nBuilt-in pyannote diarization stays disabled by default because it requires accepting gated Hugging Face terms and supplying an HF token — enable the MOSS 2nd-Pass Diarizer below instead for speaker labels and timestamps.",
+                uiWarningSummary: "Language hints · VAD chunking · Optional 0.5 s silence padding · Built-in pyannote disabled.",
+                uiGuardrailDetails: "Uses the selected language hint, VAD chunking, condition_on_previous_text=False, and optional 0.5 s start/end silence padding per the Kotoba v2.2 model card.\n\nBuilt-in pyannote diarization stays disabled by default because it requires accepting gated Hugging Face terms and supplying an HF token — enable the MOSS 2nd-Pass Diarizer below instead for speaker labels and timestamps.",
                 isWarningTone: false
             )
         }
@@ -206,7 +245,7 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
         }
 
         // 4. Haas-ja-v1.0 (Third Intelligence — official CUDA vs Apple Silicon haas-mlx)
-        if lower.contains("haas-ja") || lower.contains("haas_ja") || lower.contains("haas-asr") {
+        if lower.contains("haas-ja") || lower.contains("haas_ja") || lower.contains("haas-asr") || lower.contains("haas-mlx") {
             let isMLXPort = lower.contains("mlx")
             let isOfficialCUDA = !isMLXPort && (lower.contains("third-intelligence") || engine != .remoteLAN)
             let backend: ASRWorkerBackend = engine == .remoteLAN ? .remoteLAN : .haasMLX

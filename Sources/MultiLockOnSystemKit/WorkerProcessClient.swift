@@ -132,6 +132,9 @@ public struct WorkerLaunchConfiguration: Equatable, Sendable {
             try result.setEndpointEnvironment(binding, for: role)
         }
         if let payload = request.stage15STT {
+            guard ["verbatim", "smart"].contains(payload.geminiTranscribeMode.lowercased()) else {
+                throw WorkerProtocolError.processLaunchFailed("Invalid Gemini transcription mode.")
+            }
             try bind(role, payload.baseURL)
             if payload.fallbackEngine != nil { try bind(.fallback, payload.fallbackBaseURL) }
             if payload.mossBaseURL != nil { try bind(.moss, payload.mossBaseURL) }
