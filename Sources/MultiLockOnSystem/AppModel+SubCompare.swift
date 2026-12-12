@@ -215,23 +215,7 @@ extension AppModel {
         let jobCues = fetchCues(for: job.uid).sorted {
             $0.startMs == $1.startMs ? $0.index < $1.index : $0.startMs < $1.startMs
         }
-        let exportables = jobCues.map { cue in
-            ExportableSubtitleCue(
-                index: cue.index,
-                startMs: cue.startMs,
-                endMs: cue.endMs,
-                zone: cue.zoneRaw == "top" ? .top : .bottom,
-                text: cue.editedText,
-                isItalic: cue.isItalic,
-                isDualSpeaker: cue.isDualSpeaker,
-                secondaryText: cue.secondaryText,
-                isNoise: cue.isNoise,
-                isTypeset: cue.isTypeset,
-                typesetCategory: cue.typesetCategory,
-                textColorHex: cue.textColorHex,
-                typesetBounds: cue.typesetBounds
-            )
-        }
+        let exportables = jobCues.map { ExportableSubtitleCue(record: $0) }
         var parsed = SubtitleFileParser.fromExportableCues(exportables)
         // Match the parser's stable sort, noise filtering and cue limit. Stage 1 alone has no score.
         let dialogue = jobCues.lazy.filter { !$0.isNoise && !$0.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -1596,6 +1580,9 @@ extension AppModel {
         subCompareRows.enumerated().compactMap { offset, row in
             let trimmed = row.masterText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
+            let verdict = subCompareVerdicts[row.id]
+            let lowText = row.textConfidence(verdict: verdict) == .low
+            let timingWarning = row.timingWarning
             return ExportableSubtitleCue(
                 index: offset + 1,
                 startMs: row.masterStartMs,
@@ -1603,7 +1590,15 @@ extension AppModel {
                 zone: row.masterIsTopZone ? .top : .bottom,
                 text: trimmed,
                 isItalic: row.masterIsItalic,
-                speakerLabel: row.speakerLabel
+                speakerLabel: row.speakerLabel,
+                hasLowTextConfidence: lowText,
+                lowTextConfidenceReason: lowText ? verdict?.rationale : nil,
+                hasLowTimingConfidence: timingWarning != nil,
+                timingWarningReason: timingWarning,
+                userModifiedText: row.userModifiedText,
+                userModifiedTiming: row.userModifiedTiming,
+                userApprovedText: row.userApprovedText,
+                userApprovedTiming: row.userApprovedTiming
             )
         }
     }

@@ -26,6 +26,8 @@ The local uv-managed Python package `multi_lock_on_system_worker` lives under `w
 
 ## Checkpoints
 
+- Fix only issues encountered within the requested scope. Never hunt for unrelated bugs or make unrequested edits. Keep better implementation ideas to one-line notes in the handoff only.
+
 Keep one story per commit and update its status in docs/STORIES.md when in scope. Follow explicit checkpoint boundaries. If blocked twice on the same issue, stop patching and report the root cause.
 
 After committing, append a row to the local, gitignored `/.llm-work-log.md`. Never stage or commit it. Use this fixed schema and report skipped verification and unresolved risks honestly.

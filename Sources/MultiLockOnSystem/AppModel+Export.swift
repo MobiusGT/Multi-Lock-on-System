@@ -19,6 +19,24 @@ private actor ExportCueReader {
     }
 }
 
+extension ExportableSubtitleCue {
+    /// Snapshot synchronously on the model's owning actor (editor or export reader).
+    nonisolated init(record cue: SubtitleCue) {
+        let lowText = !cue.engineBText.isEmpty && Stage2ConfidenceTier(score: cue.stage2Confidence) == .low
+        self.init(
+            index: cue.index, startMs: cue.startMs, endMs: cue.endMs,
+            zone: cue.zoneRaw == "top" ? .top : .bottom, text: cue.editedText,
+            isItalic: cue.isItalic, isDualSpeaker: cue.isDualSpeaker, secondaryText: cue.secondaryText,
+            isNoise: cue.isNoise, isTypeset: cue.isTypeset, typesetCategory: cue.typesetCategory,
+            textColorHex: cue.textColorHex, typesetBounds: cue.typesetBounds, speakerLabel: cue.sttSpeakerLabel,
+            hasLowTextConfidence: lowText, lowTextConfidenceReason: lowText ? "Low Stage 2 text confidence." : nil,
+            hasLowTimingConfidence: cue.hasLowTimingConfidence, timingWarningReason: cue.timingWarningReason,
+            userModifiedText: cue.userModifiedText, userModifiedTiming: cue.userModifiedTiming,
+            userApprovedText: cue.userApprovedText, userApprovedTiming: cue.userApprovedTiming
+        )
+    }
+}
+
 nonisolated struct ExportCueTable: Sendable {
     var cues: [ExportableSubtitleCue] = []
     var inputs: [SubtitleQCCueInput] = []
@@ -31,13 +49,7 @@ nonisolated struct ExportCueTable: Sendable {
         inputs.reserveCapacity(records.count)
         for cue in records {
             if Task.isCancelled { break }
-            let value = ExportableSubtitleCue(
-                index: cue.index, startMs: cue.startMs, endMs: cue.endMs,
-                zone: cue.zoneRaw == "top" ? .top : .bottom, text: cue.editedText,
-                isItalic: cue.isItalic, isDualSpeaker: cue.isDualSpeaker, secondaryText: cue.secondaryText,
-                isNoise: cue.isNoise, isTypeset: cue.isTypeset, typesetCategory: cue.typesetCategory,
-                textColorHex: cue.textColorHex, typesetBounds: cue.typesetBounds, speakerLabel: cue.sttSpeakerLabel
-            )
+            let value = ExportableSubtitleCue(record: cue)
             cues.append(value)
             inputs.append(SubtitleQCCueInput(id: cue.uid, exportable: value))
             if cue.isNoise { noise += 1; continue }
