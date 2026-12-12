@@ -9,6 +9,9 @@ The local uv-managed Python package `multi_lock_on_system_worker` lives under `w
 - Sub Compare defaults to a zero-AI, Diffchecker-style word diff across loaded subtitle tracks. AI STT transcription, translation, romanization and AI Conflict Judge are strictly opt-in.
 - Keep dialogue word diffs, ASS metadata and timestamps separate on Sub Compare cards. Show Style for ASS, Actor only when populated and `Effects: Yes` only when effects exist. Omit Layer and all margins. Describe effects in plain English on hover, falling back to raw tags when too verbose.
 - Compare Start and End independently against the baseline or peer cue with a 50 ms match tolerance.
+- The Timing Fixer tab (S-054) audits `.ass` and `.srt` against scene cuts and local waveform RMS speech envelopes without Cloud AI. Detect global offset and FPS drift (23.976, 24.000, 25.000) and offer a one-click shift or rescale.
+- Exclude translated signs and typesetting from dialogue timing warnings. Collapse motion-tracked runs under **Ignored Signs**. Preview Original vs. Suggested in `MPVPlayerView` with 1–2 s of pre-roll and a ghost bar in `AudioWaveformStripView`.
+- **Accept All High-Confidence Suggestions** applies only safe snaps and gap closures with no overlap risk. Support ⌘Z undo. Reuse the timing helpers in Sub Compare, Flagged Review, STT Compare and S-053 AI Drafts where applicable.
 - Before export, outline scored editable cue cards with semantic DesignKit confidence colors (green high, amber medium, red low) and warn separately about low timing confidence. AI Draft (S-053) is `.ass`-only with a dismissible draft warning.
 - Offer separate **Approve Text** and **Approve Timing** controls before export. An edit or approval suppresses only the corresponding low-confidence `.ass` `Comment:` note. Approval requires no edit.
 - Follow `docs/GLOSSARY.md` for visible copy and `design/DESIGN-SYSTEM.md` and `design/KIT.md` for interface rules. Reuse UI and DesignKit tokens for color, spacing, radii and motion. Avoid raw colors, radii and durations.
@@ -27,6 +30,7 @@ The local uv-managed Python package `multi_lock_on_system_worker` lives under `w
 ## Checkpoints
 
 - Fix only issues encountered within the requested scope. Never hunt for unrelated bugs or make unrequested edits. Keep better implementation ideas to one-line notes in the handoff only.
+- Keep handoffs concise. Open with one sentence covering status, checkpoint, version, work log and verification run or skipped. Group **Key Changes** by feature and **Created Files** and **Modified Files** by layer. Include **Problems Fixed & Ideas** only for in-scope findings. Close with one line on readiness.
 
 Keep one story per commit and update its status in docs/STORIES.md when in scope. Follow explicit checkpoint boundaries. If blocked twice on the same issue, stop patching and report the root cause.
 
