@@ -11,6 +11,11 @@ struct DependenciesSettings: View {
     @State private var showResetWorkerConfirmation = false
     @State private var showAddCustomModelSheet = false
     @State private var modelPendingDeletion: LocalModelSpec?
+    @State private var totalCacheBytes: Int64 = 0
+    @State private var hasBrewMPV = false
+    @State private var cacheTask: Task<Void, Never>?
+    @State private var purgeTask: Task<Void, Never>?
+    @State private var cacheErrors: [String: String] = [:]
 
     var body: some View {
         @Bindable var deps = model.dependencies
@@ -153,13 +158,18 @@ struct DependenciesSettings: View {
             }
 
             HStack(spacing: Space.sm) {
-                let hasBrewMPV = FileManager.default.fileExists(atPath: MPVLibraryResolver.homebrewDylibPath)
-                    || FileManager.default.fileExists(atPath: MPVLibraryResolver.homebrewOptDylibPath)
                 Button(hasBrewMPV ? "Update mpv" : "Install mpv") {
                     deps.installOrUpdateMPV()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .task(id: deps.isBusy) {
+                    let installed = await BackgroundIO.run {
+                        FileManager.default.fileExists(atPath: MPVLibraryResolver.homebrewDylibPath)
+                            || FileManager.default.fileExists(atPath: MPVLibraryResolver.homebrewOptDylibPath)
+                    }
+                    if !Task.isCancelled { hasBrewMPV = installed }
+                }
                 .disabled(deps.isBusy || deps.homebrewPath == nil)
                 .help(
                     deps.homebrewPath != nil
@@ -427,10 +437,10 @@ struct DependenciesSettings: View {
                 LocalModelCacheRow(
                     status: item,
                     fitRating: modelCache.fitRating(for: item.spec),
-                    message: modelCache.modelMessages[item.spec.id],
+                    message: cacheErrors[item.spec.id] ?? modelCache.modelMessages[item.spec.id],
                     isDownloadingThis: modelCache.downloadingModelID == item.spec.id,
                     downloadProgress: modelCache.downloadProgress,
-                    isAnyCommandRunning: deps.isBusy,
+                    isAnyCommandRunning: deps.isBusy || cacheTask != nil,
                     onDownload: {
                         Task {
                             await modelCache.download(
@@ -441,7 +451,7 @@ struct DependenciesSettings: View {
                         }
                     },
                     onStop: { deps.stopActiveCommand() },
-                    onVerify: { modelCache.verify(spec: item.spec) },
+                    onVerify: { updateCache(item.spec, delete: false) },
                     onRequestDelete: { modelPendingDeletion = item.spec }
                 )
             }
@@ -474,7 +484,7 @@ struct DependenciesSettings: View {
         ) {
             Button(modelPendingDeletion?.linkedLocalPath != nil ? "Unlink" : "Delete", role: .destructive) {
                 if let spec = modelPendingDeletion {
-                    modelCache.delete(spec: spec)
+                    updateCache(spec, delete: true)
                 }
                 modelPendingDeletion = nil
             }
@@ -490,20 +500,36 @@ struct DependenciesSettings: View {
         }
 
         Section {
-            let _ = model.cacheRevision
-            let totalCacheBytes = model.stageCache.totalJobsCacheSizeBytes()
             LabeledContent("Job Cache Usage") {
                 Text(ModelCacheScanner.formatByteCount(totalCacheBytes))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
+            .task(id: model.cacheRevision) {
+                await model.waitForCacheWrites()
+                guard !Task.isCancelled else { return }
+                let cache = model.stageCache
+                let bytes = await BackgroundIO.run { cache.totalJobsCacheSizeBytes() }
+                if !Task.isCancelled { totalCacheBytes = bytes }
+            }
+            .onDisappear {
+                purgeTask?.cancel()
+                purgeTask = nil
+                cacheTask?.cancel()
+                cacheTask = nil
+            }
             HStack(spacing: Space.sm) {
                 Button("Purge Heavy Cache (Keep Final Subtitles)") {
-                    _ = model.stageCache.purgeAllHeavyCaches()
-                    model.cacheRevision &+= 1
+                    guard purgeTask == nil else { return }
+                    let cache = model.stageCache
+                    purgeTask = Task { [model] in
+                        _ = await BackgroundIO.run { cache.purgeAllHeavyCaches() }
+                        model.cacheRevision &+= 1
+                        if !Task.isCancelled { purgeTask = nil }
+                    }
                 }
                 .controlSize(.small)
-                .disabled(totalCacheBytes == 0)
+                .disabled(totalCacheBytes == 0 || purgeTask != nil)
                 .help("Delete stage15 audio.wav, raw stage1 crop PNGs, contact sheets, and temp demuxed streams while keeping manifests, SwiftData cues, and exported subtitles")
                 Spacer()
             }
@@ -571,6 +597,45 @@ struct DependenciesSettings: View {
             Text("Command Log")
         }
         .id("dependencies-bottom")
+    }
+
+    private func updateCache(_ spec: LocalModelSpec, delete: Bool) {
+        let manager = model.modelCache
+        guard cacheTask == nil, manager.allModelSpecs.contains(spec) else { return }
+        let root = manager.rootDirectory
+        let catalog = manager.allModelSpecs
+        cacheErrors[spec.id] = nil
+        cacheTask = Task {
+            defer { if !Task.isCancelled { cacheTask = nil } }
+            do {
+                let snapshot = try await BackgroundIO.run {
+                    try Task.checkCancellation()
+                    if delete && spec.linkedLocalPath == nil {
+                        let directory = root.appending(path: spec.directoryName, directoryHint: .isDirectory)
+                        guard !spec.directoryName.isEmpty, ![".", ".."].contains(spec.directoryName),
+                              directory.standardizedFileURL.deletingLastPathComponent().path == root.standardizedFileURL.path
+                        else { throw CocoaError(.fileWriteInvalidFileName) }
+                        if FileManager.default.fileExists(atPath: directory.path) {
+                            try FileManager.default.removeItem(at: directory)
+                        }
+                    }
+                    let specs = delete && spec.linkedLocalPath != nil ? catalog.filter { $0 != spec } : catalog
+                    return ModelCacheScanner.Snapshot(root: root, models: delete ? specs : [spec])
+                }
+                guard !Task.isCancelled, manager.rootDirectory == root, manager.allModelSpecs == catalog else { return }
+                // Reuse the manager's messages, persistence and unlink behavior with pre-scanned values.
+                ModelCacheScanner.withPreparedScan(snapshot) {
+                    if delete && spec.linkedLocalPath != nil {
+                        manager.removeCustomModel(id: spec.id)
+                    } else {
+                        if delete { manager.refresh() }
+                        manager.verify(spec: spec)
+                    }
+                }
+            } catch {
+                if !Task.isCancelled { cacheErrors[spec.id] = error.localizedDescription }
+            }
+        }
     }
 
     private func workerExtraHelp(_ extra: WorkerExtra) -> String {

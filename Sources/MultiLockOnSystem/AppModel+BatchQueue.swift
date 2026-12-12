@@ -2,6 +2,12 @@ import Foundation
 import MultiLockOnSystemKit
 import SwiftData
 
+private nonisolated struct ImportProbe: Sendable {
+    let item: DiscoveredBatchItem
+    let info: ProbedMediaInfo?
+    let error: String?
+}
+
 /// S-027 Batch Queue orchestration, folder import enqueueing, queue reordering,
 /// sequential execution with resumable per-stage cache reuse, rate-limit pause/resume,
 /// single-job failure isolation, and optional Auto-Export on completion.
@@ -45,23 +51,26 @@ extension AppModel {
         autoExport: Bool = false,
         undoManager: UndoManager? = nil
     ) async -> [UUID] {
-        guard !items.isEmpty else { return [] }
+        guard !items.isEmpty, !Task.isCancelled else { return [] }
 
         probeErrorMessage = nil
-        isProbingVideo = true
-        defer { isProbingVideo = false }
+        activeImportCount += 1
+        defer { activeImportCount -= 1 }
 
-        let presets = fetchPresets()
-        let activePreset = preset
-            ?? presets.first(where: { $0.uid == selectedPresetUID })
-            ?? presets.first
+        let presetID = preset?.uid ?? selectedPresetUID
         let ffprobePath = dependencies.probes[.ffprobe]?.executablePath
+        let results = await Self.probeImports(items, ffprobePath: ffprobePath)
+        // Commit only a complete import. Cancellation cannot leave half the jobs inserted.
+        guard !Task.isCancelled else { return [] }
+        let presets = fetchPresets()
+        let activePreset = presets.first(where: { $0.uid == presetID }) ?? presets.first
+        var last = FetchDescriptor<ExtractionJob>(sortBy: [SortDescriptor(\.queueOrder, order: .reverse)])
+        last.fetchLimit = 1
+        var nextOrder = ((try? container.mainContext.fetch(last).first?.queueOrder) ?? 0) + 1
+        var addedUIDs: [UUID] = []
 
-        let existingMaxOrder = fetchJobs().map(\.queueOrder).max() ?? 0
-        var nextOrder = existingMaxOrder + 1
-        var created: [ExtractionJob] = []
-
-        for item in items {
+        for result in results {
+            let item = result.item
             let job = ExtractionJob(
                 title: item.displayName,
                 sourcePath: item.primaryPath,
@@ -79,37 +88,16 @@ extension AppModel {
             job.enableStage2VLM = true
             job.enableAudioCrossCheck = item.hasCompanionAudioOrVideo
 
-            // Probe companion video/audio or primary video/VOB streams off the main actor
-            let probePath: String? = switch item.sourceKind {
-            case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle:
-                item.primaryPath
-            case .pgsSup, .vobSubPair:
-                item.companionVideoPath
-            case .dvdVideoTS:
-                firstTitleVOB(inVideoTS: URL(fileURLWithPath: item.primaryPath))?.path
-            }
-
-            if let probePath, !probePath.isEmpty {
-                if let ffprobePath {
-                    do {
-                        let info = try await MediaProbeService.probe(
-                            videoURL: URL(fileURLWithPath: probePath),
-                            ffprobePath: ffprobePath
-                        )
-                        job.applyProbedInfo(info, preferredLanguage: activePreset?.sourceLanguage)
-                    } catch {
-                        if item.sourceKind == .burnedInVideo {
-                            probeErrorMessage = "Could not probe \(item.displayName): \(error.localizedDescription)"
-                        }
-                    }
-                }
-            } else if item.sourceKind == .pgsSup {
+            if let error = result.error { probeErrorMessage = error }
+            if let info = result.info {
+                job.applyProbedInfo(info, preferredLanguage: activePreset?.sourceLanguage)
+            } else if item.companionVideoPath == nil && item.sourceKind == .pgsSup {
                 job.selectedAudioTrackLabel = "Standalone Blu-ray PGS (No Companion Audio)"
                 job.videoWidth = 1920
                 job.videoHeight = 1080
                 job.videoResolution = "1920×1080"
                 job.enableAudioCrossCheck = false
-            } else if item.sourceKind == .vobSubPair {
+            } else if item.companionVideoPath == nil && item.sourceKind == .vobSubPair {
                 job.selectedAudioTrackLabel = "Standalone VobSub (No Companion Audio)"
                 job.videoWidth = 720
                 job.videoHeight = 480
@@ -118,20 +106,19 @@ extension AppModel {
             }
 
             container.mainContext.insert(job)
-            created.append(job)
+            addedUIDs.append(job.uid)
         }
 
         try? container.mainContext.save()
-        if let first = created.first {
-            selectedJobUID = first.uid
+        if let first = addedUIDs.first {
+            selectedJobUID = first
         }
         persistBatchQueueStateIfNeeded()
         cacheRevision &+= 1
         syncMenuState()
 
-        let addedUIDs = created.map(\.uid)
         if !addedUIDs.isEmpty {
-            undoManager?.registerUndo(withTarget: self) { model in
+            undoManager?.registerUndo(withTarget: self) { [addedUIDs] model in
                 for uid in addedUIDs {
                     model.deleteJob(uid: uid)
                 }
@@ -176,7 +163,7 @@ extension AppModel {
     }
 
     func toggleAutoExport(for jobUID: UUID) {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        guard let job = fetchJob(uid: jobUID) else { return }
         job.autoExportOnCompletion.toggle()
         try? container.mainContext.save()
         cacheRevision &+= 1
@@ -253,7 +240,7 @@ extension AppModel {
         isBatchRunning = false
         interruptedBatchBannerMessage = nil
         interruptedBatchJobUIDs = []
-        stageCache.clearBatchQueueState()
+        writeBatchQueueState(nil)
         syncMenuState()
     }
 
@@ -264,7 +251,7 @@ extension AppModel {
             ? orderedQueueJobs().filter { $0.status != .completed }.map(\.uid)
             : batchJobUIDs
         guard !uids.isEmpty else {
-            stageCache.clearBatchQueueState()
+            writeBatchQueueState(nil)
             return
         }
         let state = StageCacheManager.PersistedBatchQueueState(
@@ -276,7 +263,16 @@ extension AppModel {
             wasRunningOrPaused: wasRunningOrPaused,
             pauseReason: pauseReason
         )
-        try? stageCache.saveBatchQueueState(state)
+        writeBatchQueueState(state)
+    }
+
+    private func writeBatchQueueState(_ state: StageCacheManager.PersistedBatchQueueState?) {
+        batchRecoveryTask?.cancel()
+        batchRecoveryTask = nil
+        enqueueCacheWrite { cache in
+            if let state { try? cache.saveBatchQueueState(state) }
+            else { cache.clearBatchQueueState() }
+        }
     }
 
     private func persistBatchQueueStateIfNeeded() {
@@ -292,32 +288,47 @@ extension AppModel {
     /// resetting stuck `.extracting` jobs safely back to `.queued` and surfacing a non-blocking
     /// recovery banner without automatically spending API credits.
     func restoreInterruptedBatchStateIfNeeded() {
-        var resetAnyStuckJob = false
-        for job in fetchJobs() where job.status == .extracting {
+        guard !isBatchRunning, !isExtracting else { return }
+        let interrupted = JobStatus.extracting.rawValue
+        let descriptor = FetchDescriptor<ExtractionJob>(predicate: #Predicate { $0.statusRaw == interrupted })
+        let stuck = (try? container.mainContext.fetch(descriptor)) ?? []
+        for job in stuck {
             job.status = .queued
             job.activeStageSummary = "Interrupted — ready to resume"
-            resetAnyStuckJob = true
         }
-        if resetAnyStuckJob {
-            try? container.mainContext.save()
-        }
+        if !stuck.isEmpty { try? container.mainContext.save() }
 
-        guard let saved = stageCache.loadBatchQueueState(),
-              saved.wasRunningOrPaused
+        if Store.isOverridden {
+            applyInterruptedBatchState(stageCache.loadBatchQueueState())
+            return
+        }
+        batchRecoveryTask?.cancel()
+        batchRecoveryTask = Task { [weak self, stageCache] in
+            await self?.waitForCacheWrites()
+            guard !Task.isCancelled else { return }
+            let saved = await BackgroundIO.run { stageCache.loadBatchQueueState() }
+            guard let self, !Task.isCancelled else { return }
+            self.batchRecoveryTask = nil
+            self.applyInterruptedBatchState(saved)
+        }
+    }
+
+    private func applyInterruptedBatchState(_ saved: StageCacheManager.PersistedBatchQueueState?) {
+        guard let saved, saved.wasRunningOrPaused
         else {
             interruptedBatchBannerMessage = nil
             interruptedBatchJobUIDs = []
             return
         }
 
-        let jobsByUID = Dictionary(fetchJobs().map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
-        let remainingUIDs = saved.orderedJobUIDs.filter { uid in
-            guard let job = jobsByUID[uid] else { return false }
-            return job.status != .completed
-        }
+        let uids = saved.orderedJobUIDs
+        let descriptor = FetchDescriptor<ExtractionJob>(predicate: #Predicate { uids.contains($0.uid) })
+        guard let jobs = try? container.mainContext.fetch(descriptor) else { return }
+        let unfinished = Set(jobs.filter { $0.status != .completed }.map(\.uid))
+        let remainingUIDs = uids.filter { unfinished.contains($0) }
 
         guard !remainingUIDs.isEmpty else {
-            stageCache.clearBatchQueueState()
+            writeBatchQueueState(nil)
             interruptedBatchBannerMessage = nil
             interruptedBatchJobUIDs = []
             return
@@ -335,7 +346,7 @@ extension AppModel {
         interruptedBatchBannerMessage = nil
         interruptedBatchJobUIDs = []
         guard !uids.isEmpty else {
-            stageCache.clearBatchQueueState()
+            writeBatchQueueState(nil)
             return
         }
         startBatchQueue(jobUIDs: uids)
@@ -344,7 +355,7 @@ extension AppModel {
     func dismissInterruptedBatchBanner() {
         interruptedBatchBannerMessage = nil
         interruptedBatchJobUIDs = []
-        stageCache.clearBatchQueueState()
+        writeBatchQueueState(nil)
     }
 
     func waitForBatchCompletion() async {
@@ -353,10 +364,13 @@ extension AppModel {
 
     private func runSequentialBatchLoop() async {
         defer {
-            isBatchRunning = false
-            isBatchPausedAfterCurrent = false
-            batchTask = nil
-            syncMenuState()
+            // A stopped batch may already have been replaced while the old task unwinds.
+            if !Task.isCancelled {
+                isBatchRunning = false
+                isBatchPausedAfterCurrent = false
+                batchTask = nil
+                syncMenuState()
+            }
         }
 
         let targetUIDs = batchJobUIDs
@@ -366,9 +380,10 @@ extension AppModel {
                 break
             }
 
-            guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { continue }
+            guard let job = fetchJob(uid: jobUID) else { continue }
             batchCurrentIndex = idx + 1
             selectedJobUID = job.uid
+            let title = job.title
             job.lastErrorMessage = ""
             try? container.mainContext.save()
             persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "")
@@ -384,13 +399,13 @@ extension AppModel {
                 isBatchPausedRateLimited = true
                 persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "Rate limited")
                 NotificationService.shared.notifyRateLimitPaused(
-                    jobTitle: job.title,
+                    jobTitle: title,
                     detail: rateLimitStatusMessage ?? "Daily quota reached. Checkpoints saved on disk."
                 )
                 return
             case .failed(let message):
                 batchFailedCount += 1
-                if let failedJob = fetchJobs().first(where: { $0.uid == jobUID }) {
+                if let failedJob = fetchJob(uid: jobUID) {
                     failedJob.status = .failed
                     failedJob.lastErrorMessage = message
                     failedJob.activeStageSummary = "Failed"
@@ -408,7 +423,7 @@ extension AppModel {
         }
 
         if !Task.isCancelled && !isBatchPausedRateLimited && !isBatchPausedAfterCurrent {
-            stageCache.clearBatchQueueState()
+            writeBatchQueueState(nil)
         }
 
         if !Task.isCancelled && !isBatchPausedRateLimited && (batchCompletedCount > 0 || batchFailedCount > 0) {
@@ -428,14 +443,14 @@ extension AppModel {
 
     /// Runs all enabled stages sequentially for one job in the batch while respecting its resumable per-stage cache.
     private func runSingleJobInBatch(jobUID: UUID) async -> BatchSingleJobOutcome {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+        guard let sourcePath = fetchJob(uid: jobUID)?.sourcePath else {
             return .failed("Job was removed before execution.")
         }
 
         // Verify primary source exists before spawning tools so bad paths fail fast without stalling the batch.
-        if !FileManager.default.fileExists(atPath: job.sourcePath) {
-            return .failed("Source file not found at \(job.sourcePath)")
-        }
+        let exists = await BackgroundIO.run { FileManager.default.fileExists(atPath: sourcePath) }
+        guard !Task.isCancelled else { return .cancelled }
+        if !exists { return .failed("Source file not found at \(sourcePath)") }
 
         // 1. Stage 1 (video scan or bitmap subtitle decode)
         extractionErrorMessage = nil
@@ -446,7 +461,7 @@ extension AppModel {
             return .failed(err)
         }
 
-        guard let jobAfterS1 = fetchJobs().first(where: { $0.uid == jobUID }) else {
+        guard let jobAfterS1 = fetchJob(uid: jobUID) else {
             return .failed("Job missing after Stage 1.")
         }
 
@@ -469,8 +484,11 @@ extension AppModel {
         }
 
         // 3. Stage 2 Vision OCR (optional per job; defaults ON)
-        if jobAfterS1.enableStage2VLM {
-            let hasStage1Cues = !(stageCache.loadStage1Cues(jobUID: jobUID)?.isEmpty ?? true)
+        if fetchJob(uid: jobUID)?.enableStage2VLM == true {
+            let hasStage1Cues = await BackgroundIO.run { [stageCache] in
+                stageCache.loadStage1Cues(jobUID: jobUID)?.isEmpty == false
+            }
+            guard !Task.isCancelled else { return .cancelled }
             if hasStage1Cues {
                 extractionErrorMessage = nil
                 startStage2Extraction(for: jobUID, forceRerun: false)
@@ -486,7 +504,10 @@ extension AppModel {
         }
 
         // 4. Stage 2.5 Enrichment (when Stage 1.5 audio segments exist and Romanizer/Translator enabled)
-        let hasAudioSTT = !(stageCache.loadStage15STT(jobUID: jobUID)?.isEmpty ?? true)
+        let hasAudioSTT = await BackgroundIO.run { [stageCache] in
+            stageCache.loadStage15STT(jobUID: jobUID)?.isEmpty == false
+        }
+        guard !Task.isCancelled else { return .cancelled }
         if shouldRunAudio && hasAudioSTT && (engines.configuration.romanizerEngine != .disabled || engines.configuration.translatorEngine != .disabled) {
             extractionErrorMessage = nil
             startStage25Extraction(for: jobUID, forceRerun: false)
@@ -504,7 +525,7 @@ extension AppModel {
         runStage3Cleanup(for: jobUID)
 
         // 6. Optional Stage 3.5 Translation QA (only when opted in per job AND audio STT exists)
-        if jobAfterS1.enableTranslationQA && shouldRunAudio && hasAudioSTT && engines.configuration.stage35Engine != .disabled {
+        if fetchJob(uid: jobUID)?.enableTranslationQA == true && shouldRunAudio && hasAudioSTT && engines.configuration.stage35Engine != .disabled {
             extractionErrorMessage = nil
             startStage35Extraction(for: jobUID, forceRerun: false)
             await waitForExtraction()
@@ -518,34 +539,68 @@ extension AppModel {
         }
 
         // 7. Optional Auto-Export (.srt + styled .ass + _release_notes.md if revisions exist)
-        if let finalJob = fetchJobs().first(where: { $0.uid == jobUID }) {
-            finalJob.status = .completed
-            finalJob.lastErrorMessage = ""
-            if finalJob.autoExportOnCompletion {
-                let targetDir = defaultExportDirectory(for: finalJob)
-                do {
-                    _ = try exportJobSubtitles(
-                        for: jobUID,
-                        to: targetDir,
-                        includeSRT: true,
-                        includeASS: true,
-                        includeReleaseNotes: !finalJob.translationRevisions.isEmpty
-                    )
-                    finalJob.activeStageSummary = "Completed & Exported"
-                } catch {
-                    finalJob.activeStageSummary = "Completed (Export error: \(error.localizedDescription))"
-                }
-            } else {
-                finalJob.activeStageSummary = "Completed (\(finalJob.cueCount) cues)"
+        guard let autoExport = fetchJob(uid: jobUID)?.autoExportOnCompletion else { return .cancelled }
+        var summary: String?
+        if autoExport {
+            do {
+                let snapshot = try makeExportContext(jobUID: jobUID)
+                var request = try await snapshot.prepare(container: container)
+                try Task.checkCancellation()
+                guard fetchJob(uid: jobUID) != nil else { return .cancelled }
+                request.options.exportReleaseNotes = !request.revisions.isEmpty
+                _ = try await request.export(
+                    to: request.directory ?? FileManager.default.temporaryDirectory,
+                    format: .combined, injectTemplates: false,
+                    purgeCache: autoPurgeHeavyCacheAfterExport ? stageCache : nil
+                )
+                summary = "Completed & Exported"
+            } catch {
+                summary = "Completed (Export error: \(error.localizedDescription))"
             }
-            try? container.mainContext.save()
-            cacheRevision &+= 1
         }
+        guard !Task.isCancelled, let finalJob = fetchJob(uid: jobUID) else { return .cancelled }
+        finalJob.status = .completed
+        finalJob.lastErrorMessage = ""
+        finalJob.activeStageSummary = summary ?? "Completed (\(finalJob.cueCount) cues)"
+        try? container.mainContext.save()
+        cacheRevision &+= 1
 
         return .completed
     }
 
-    private func firstTitleVOB(inVideoTS folder: URL) -> URL? {
+    @concurrent
+    private nonisolated static func probeImports(_ items: [DiscoveredBatchItem], ffprobePath: String?) async -> [ImportProbe] {
+        var results: [ImportProbe] = []
+        for item in items {
+            guard !Task.isCancelled else { return [] }
+            let path: String? = switch item.sourceKind {
+            case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle: item.primaryPath
+            case .pgsSup, .vobSubPair: item.companionVideoPath
+            case .dvdVideoTS: firstTitleVOB(inVideoTS: URL(fileURLWithPath: item.primaryPath))?.path
+            }
+            var info: ProbedMediaInfo?
+            var message: String?
+            if let path, !path.isEmpty, let ffprobePath {
+                do {
+                    info = try await MediaProbeService.probe(videoURL: URL(fileURLWithPath: path), ffprobePath: ffprobePath)
+                } catch {
+                    if item.sourceKind == .burnedInVideo {
+                        message = "Could not probe \(item.displayName): \(error.localizedDescription)"
+                    }
+                }
+            }
+            results.append(ImportProbe(item: item, info: info, error: message))
+        }
+        return results
+    }
+
+    @concurrent
+    nonisolated static func scanImportURLs(_ urls: [URL], queued: Set<String>) async -> [DiscoveredBatchItem] {
+        guard !Task.isCancelled else { return [] }
+        return BatchFolderScanner.resolveIndividualURLs(urls, existingQueuedPaths: queued)
+    }
+
+    private nonisolated static func firstTitleVOB(inVideoTS folder: URL) -> URL? {
         let children = (try? FileManager.default.contentsOfDirectory(
             at: folder,
             includingPropertiesForKeys: nil,

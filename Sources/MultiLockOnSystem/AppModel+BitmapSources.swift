@@ -25,22 +25,7 @@ extension AppModel {
         )
     }
 
-    /// Resolves the concrete audio-bearing media file path for Stage 1.5 FFmpeg extraction.
-    /// Returns `nil` for standalone VobSub jobs with no companion media attached.
-    func resolvedAudioMediaPath(for job: ExtractionJob) -> String? {
-        switch job.inputSourceKind {
-        case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle:
-            let path = job.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
-            return path.isEmpty ? nil : path
-        case .pgsSup, .vobSubPair:
-            let path = job.companionVideoPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            return path.isEmpty ? nil : path
-        case .dvdVideoTS:
-            return resolveTitleVOBPath(inVideoTS: URL(fileURLWithPath: job.sourcePath), titleNumber: job.dvdTitleNumber)
-        }
-    }
-
-    func resolveTitleVOBPath(inVideoTS folder: URL, titleNumber: Int) -> String? {
+    nonisolated static func resolveTitleVOBPath(inVideoTS folder: URL, titleNumber: Int) -> String? {
         let children = (try? FileManager.default.contentsOfDirectory(
             at: folder,
             includingPropertiesForKeys: nil,
@@ -68,7 +53,17 @@ extension AppModel {
         to jobUID: UUID,
         undoManager: UndoManager? = nil
     ) async {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        guard !Task.isCancelled, let original = fetchJob(uid: jobUID)?.companionVideoPath else { return }
+        var info: ProbedMediaInfo?
+        var failure: String?
+        if let ffprobePath = dependencies.probes[.ffprobe]?.executablePath {
+            do {
+                info = try await MediaProbeService.probe(videoURL: url, ffprobePath: ffprobePath)
+            } catch {
+                failure = "Attached \(url.lastPathComponent), but ffprobe could not inspect audio tracks: \(error.localizedDescription)"
+            }
+        }
+        guard !Task.isCancelled, let job = fetchJob(uid: jobUID), job.companionVideoPath == original else { return }
         let prevPath = job.companionVideoPath
         let prevLabel = job.selectedAudioTrackLabel
         let prevTracksJSON = job.probedAudioTracksJSON
@@ -77,42 +72,28 @@ extension AppModel {
         job.companionVideoPath = url.path
         job.enableAudioCrossCheck = true
         job.isAudioTrackManuallyPinned = false
-        probeErrorMessage = nil
-
-        let preferredLang = resolvedPreset(for: job)?.sourceLanguage
-        if let ffprobePath = dependencies.probes[.ffprobe]?.executablePath {
-            do {
-                let info = try await MediaProbeService.probe(videoURL: url, ffprobePath: ffprobePath)
-                job.probedAudioTracks = info.audioTracks
-                let recommended = FFprobeParser.recommendedAudioTrackIndex(
-                    in: info.audioTracks,
-                    preferredLanguage: preferredLang
-                )
-                job.selectedAudioTrackIndex = recommended
-                if let track = info.audioTracks.first(where: { $0.audioIndex == recommended }) {
-                    job.selectedAudioTrackLabel = track.displayLabel
-                } else {
-                    job.selectedAudioTrackLabel = url.lastPathComponent
-                }
-                if job.durationSeconds <= 0, info.durationSeconds > 0 {
-                    job.durationSeconds = info.durationSeconds
-                }
-            } catch {
-                job.selectedAudioTrackLabel = url.lastPathComponent
-                probeErrorMessage = "Attached \(url.lastPathComponent), but ffprobe could not inspect audio tracks: \(error.localizedDescription)"
+        probeErrorMessage = failure
+        job.selectedAudioTrackLabel = url.lastPathComponent
+        if let info {
+            job.probedAudioTracks = info.audioTracks
+            let recommended = FFprobeParser.recommendedAudioTrackIndex(
+                in: info.audioTracks, preferredLanguage: resolvedPreset(for: job)?.sourceLanguage
+            )
+            job.selectedAudioTrackIndex = recommended
+            if let track = info.audioTracks.first(where: { $0.audioIndex == recommended }) {
+                job.selectedAudioTrackLabel = track.displayLabel
             }
-        } else {
-            job.selectedAudioTrackLabel = url.lastPathComponent
+            if job.durationSeconds <= 0, info.durationSeconds > 0 { job.durationSeconds = info.durationSeconds }
         }
 
         // Invalidate stale audio-derived stages when switching companion media.
-        _ = try? stageCache.invalidateFrom(.stage15AudioSTT, jobUID: jobUID)
+        enqueueCacheWrite { cache in _ = try? cache.invalidateFrom(.stage15AudioSTT, jobUID: jobUID) }
         try? container.mainContext.save()
         cacheRevision &+= 1
         syncMenuState()
 
         undoManager?.registerUndo(withTarget: self) { model in
-            guard let target = model.fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+            guard let target = model.fetchJob(uid: jobUID) else { return }
             target.companionVideoPath = prevPath
             target.selectedAudioTrackLabel = prevLabel
             target.probedAudioTracksJSON = prevTracksJSON
@@ -126,7 +107,7 @@ extension AppModel {
     /// Detaches any companion video/audio file from a VobSub job, returning it cleanly to
     /// Standalone Bitmap Mode (Stage 1.5 / 2.5 / 3.5 auto-skipped with zero errors).
     func detachCompanionMedia(from jobUID: UUID, undoManager: UndoManager? = nil) {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        guard let job = fetchJob(uid: jobUID) else { return }
         let prevPath = job.companionVideoPath
         let prevLabel = job.selectedAudioTrackLabel
         let prevTracksJSON = job.probedAudioTracksJSON
@@ -145,7 +126,7 @@ extension AppModel {
         syncMenuState()
 
         undoManager?.registerUndo(withTarget: self) { model in
-            guard let target = model.fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+            guard let target = model.fetchJob(uid: jobUID) else { return }
             target.companionVideoPath = prevPath
             target.selectedAudioTrackLabel = prevLabel
             target.probedAudioTracksJSON = prevTracksJSON
@@ -166,7 +147,7 @@ extension AppModel {
         if let mock = dvdPickerMockResult {
             return mock
         }
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+        guard let job = fetchJob(uid: jobUID) else {
             throw Stage1BitmapRunnerError.missingDecodeResult
         }
 
@@ -185,18 +166,13 @@ extension AppModel {
         )
 
         let processBox = WorkerProcessBox()
-        let result = try await Task.detached(priority: .userInitiated) { () async throws -> WorkerDVDInspectResult in
-            let execution = try await WorkerProcessClient.execute(
-                request: .inspectDVD(payload),
-                launch: launch,
-                processBox: processBox
-            ) { _ in }
-            guard let inspectResult = execution.terminalEvent.dvdInspectResult else {
-                throw Stage1BitmapRunnerError.missingDecodeResult
-            }
-            return inspectResult
-        }.value
-
+        let execution = try await WorkerProcessClient.execute(
+            request: .inspectDVD(payload), launch: launch, processBox: processBox
+        ) { _ in }
+        try Task.checkCancellation()
+        guard let result = execution.terminalEvent.dvdInspectResult else {
+            throw Stage1BitmapRunnerError.missingDecodeResult
+        }
         return result
     }
 
@@ -211,7 +187,7 @@ extension AppModel {
         undoManager: UndoManager? = nil
     ) -> [UUID] {
         guard !selections.isEmpty,
-              let primaryJob = fetchJobs().first(where: { $0.uid == jobUID })
+              let primaryJob = fetchJob(uid: jobUID)
         else { return [] }
 
         let first = selections[0]
@@ -220,7 +196,7 @@ extension AppModel {
 
         applySelectionChoice(first, to: primaryJob, inspectResult: inspectResult, appendTitleSuffix: selections.count > 1)
         if streamChanged {
-            _ = try? stageCache.invalidateFrom(.stage1CueDetection, jobUID: primaryJob.uid)
+            enqueueCacheWrite { cache in _ = try? cache.invalidateFrom(.stage1CueDetection, jobUID: jobUID) }
         }
 
         var createdUIDs: [UUID] = []
@@ -324,7 +300,7 @@ extension AppModel {
     /// Converts an MKV/M2TS video job carrying embedded bitmap tracks (PGS/VobSub) into an
     /// `.mkvEmbeddedBitmap` job and navigates directly to the dedicated `Bitmap Subs` (`⌘2`) tab.
     func openJobInBitmapSubs(_ jobUID: UUID, undoManager: UndoManager? = nil) {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        guard let job = fetchJob(uid: jobUID) else { return }
         if !job.inputSourceKind.isBitmapSubtitle, !job.bitmapSubtitleTracks.isEmpty {
             let prevKind = job.inputSourceKind
             let bestIdx = FFprobeParser.recommendedSubtitleTrackIndex(in: job.bitmapSubtitleTracks, preferredLanguage: "eng")
@@ -333,12 +309,12 @@ extension AppModel {
             job.selectedSubtitleTrackIndex = chosen.subtitleIndex
             job.selectedSubtitleCodec = chosen.codecName
             job.dvdSubtitleTrackLabel = chosen.displayLabel
-            _ = try? stageCache.invalidateFrom(.stage1CueDetection, jobUID: job.uid)
+            enqueueCacheWrite { cache in _ = try? cache.invalidateFrom(.stage1CueDetection, jobUID: jobUID) }
             try? container.mainContext.save()
             cacheRevision &+= 1
 
             undoManager?.registerUndo(withTarget: self) { model in
-                guard let target = model.fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+                guard let target = model.fetchJob(uid: jobUID) else { return }
                 target.inputSourceKind = prevKind
                 try? model.container.mainContext.save()
                 model.cacheRevision &+= 1
@@ -355,7 +331,7 @@ extension AppModel {
         for jobUID: UUID,
         undoManager: UndoManager? = nil
     ) {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        guard let job = fetchJob(uid: jobUID) else { return }
         let prevIndex = job.selectedSubtitleTrackIndex
         let prevCodec = job.selectedSubtitleCodec
         let prevLabel = job.dvdSubtitleTrackLabel
@@ -366,12 +342,12 @@ extension AppModel {
             job.selectedSubtitleCodec = track.codecName
             job.dvdSubtitleTrackLabel = track.displayLabel
         }
-        _ = try? stageCache.invalidateFrom(.stage1CueDetection, jobUID: jobUID)
+        enqueueCacheWrite { cache in _ = try? cache.invalidateFrom(.stage1CueDetection, jobUID: jobUID) }
         try? container.mainContext.save()
         cacheRevision &+= 1
 
         undoManager?.registerUndo(withTarget: self) { model in
-            guard let target = model.fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+            guard let target = model.fetchJob(uid: jobUID) else { return }
             target.selectedSubtitleTrackIndex = prevIndex
             target.selectedSubtitleCodec = prevCodec
             target.dvdSubtitleTrackLabel = prevLabel
@@ -386,12 +362,13 @@ extension AppModel {
     /// `.mkvEmbeddedBitmap` jobs ready for instant direct decode.
     @discardableResult
     func importBitmapSources(urls: [URL], undoManager: UndoManager? = nil) async -> [UUID] {
-        let items = BatchFolderScanner.resolveIndividualURLs(urls, existingQueuedPaths: existingQueuedPaths())
+        let items = await Self.scanImportURLs(urls, queued: existingQueuedPaths())
+        guard !Task.isCancelled else { return [] }
         let candidates = items.filter { !$0.isAlreadyQueued }
         let addedUIDs = await enqueueBatchItems(candidates, undoManager: undoManager)
         var bitmapCount = 0
         for uid in addedUIDs {
-            guard let job = fetchJobs().first(where: { $0.uid == uid }) else { continue }
+            guard let job = fetchJob(uid: uid) else { continue }
             if job.inputSourceKind == .burnedInVideo && !job.bitmapSubtitleTracks.isEmpty {
                 let bestIdx = FFprobeParser.recommendedSubtitleTrackIndex(in: job.bitmapSubtitleTracks, preferredLanguage: "eng")
                 let chosen = job.bitmapSubtitleTracks.first(where: { $0.subtitleIndex == bestIdx }) ?? job.bitmapSubtitleTracks[0]
@@ -409,7 +386,7 @@ extension AppModel {
             cacheRevision &+= 1
         }
         if let firstBitmapUID = addedUIDs.first(where: { uid in
-            fetchJobs().first(where: { $0.uid == uid })?.inputSourceKind.isBitmapSubtitle == true
+            fetchJob(uid: uid)?.inputSourceKind.isBitmapSubtitle == true
         }) {
             selectedJobUID = firstBitmapUID
         }
@@ -425,24 +402,44 @@ extension AppModel {
         from jobUID: UUID,
         to destinationURL: URL
     ) async throws -> URL {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+        guard let job = fetchJob(uid: jobUID) else {
             throw SoftsubExtractError.extractionFailed("Selected job no longer exists.")
         }
-        guard let ffmpegPath = dependencies.probes[.ffmpeg]?.executablePath else {
+        guard let ffmpegPath = dependencies.probes[.ffmpeg]?.executablePath, !ffmpegPath.isEmpty else {
             throw SoftsubExtractError.ffmpegMissing
         }
         let sourcePath = job.sourcePath
-        let extractedURL = try await Task.detached(priority: .userInitiated) {
-            try SoftsubExtractor.extract(
-                ffmpegPath: ffmpegPath,
-                inputPath: sourcePath,
-                track: track,
-                outputURL: destinationURL
-            )
-        }.value
-
+        let extractedURL = try await Self.extractSoftsub(
+            ffmpeg: ffmpegPath, source: sourcePath, track: track, destination: destinationURL
+        )
+        try Task.checkCancellation()
         lastExtractedSoftsubURL = extractedURL
         softsubStatusMessage = "Extracted \(extractedURL.lastPathComponent) cleanly."
         return extractedURL
+    }
+
+    @concurrent
+    private nonisolated static func extractSoftsub(
+        ffmpeg: String, source: String, track: SubtitleTrackInfo, destination: URL
+    ) async throws -> URL {
+        try Task.checkCancellation()
+        let folder = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let input = URL(fileURLWithPath: source).resolvingSymlinksInPath().standardizedFileURL
+        guard input != destination.resolvingSymlinksInPath().standardizedFileURL else {
+            throw SoftsubExtractError.extractionFailed("Choose a file other than the source video.")
+        }
+        let temporary = folder.appendingPathComponent(".\(UUID().uuidString).\(destination.pathExtension)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let args = SoftsubExtractor.ffmpegArguments(inputPath: source, track: track, outputPath: temporary.path)
+        let result = try await LocalProcessBox().run(executable: ffmpeg, arguments: args, timeout: 600, stdoutLimit: 0)
+        try Task.checkCancellation()
+        guard result.status == 0 else { throw SoftsubExtractError.extractionFailed(result.detail) }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
+        } else {
+            try FileManager.default.moveItem(at: temporary, to: destination)
+        }
+        return destination
     }
 }

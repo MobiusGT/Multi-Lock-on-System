@@ -189,7 +189,7 @@ public enum BatchFolderScanner: Sendable {
         var directoriesToVisit: [URL] = [standardizedRoot]
         var visitedPaths: Set<String> = []
 
-        while !directoriesToVisit.isEmpty {
+        while !directoriesToVisit.isEmpty && !Task.isCancelled {
             let dir = directoriesToVisit.removeFirst()
             let dirPath = dir.standardizedFileURL.path
             guard !visitedPaths.contains(dirPath) else { continue }
@@ -200,6 +200,7 @@ public enum BatchFolderScanner: Sendable {
             var files: [URL] = []
 
             for child in children {
+                if Task.isCancelled { break }
                 var isDir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: child.path, isDirectory: &isDir) else { continue }
                 if isDir.boolValue {
@@ -264,6 +265,7 @@ public enum BatchFolderScanner: Sendable {
         var dvdItems: [DiscoveredBatchItem] = []
 
         for rawURL in urls {
+            if Task.isCancelled { return [] }
             let url = rawURL.standardizedFileURL
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
@@ -290,6 +292,7 @@ public enum BatchFolderScanner: Sendable {
 
         var results = dvdItems
         for (dir, selectedFiles) in byDir {
+            if Task.isCancelled { return [] }
             // Also inspect sibling files in the same directory so dropping only `Ep01.idx` still finds `Ep01.sub` and `Ep01.mkv`!
             let allSiblings = listDirectoryChildren(dir)
             let selectedPaths = Set(selectedFiles.map(\.path))

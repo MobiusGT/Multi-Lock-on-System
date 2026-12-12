@@ -12,8 +12,17 @@ extension AppModel {
         launchOverride: WorkerLaunchConfiguration? = nil,
         mockChunkResponses: [String]? = nil
     ) {
-        guard !isExtracting else { return }
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        prepareStage(.stage15AudioSTT, jobUID: jobUID, forceRerun: forceRerun) { model, prepared in
+            model.launchStage15(jobUID: jobUID, prepared: prepared,
+                launchOverride: launchOverride, mockChunkResponses: mockChunkResponses)
+        }
+    }
+
+    private func launchStage15(
+        jobUID: UUID, prepared: StagePreparation, launchOverride: WorkerLaunchConfiguration?,
+        mockChunkResponses: [String]?
+    ) {
+        guard let job = fetchJob(uid: jobUID) else { return }
 
         extractionErrorMessage = nil
         rateLimitStatusMessage = nil
@@ -22,25 +31,19 @@ extension AppModel {
         }
 
         // S-028: Standalone VobSub (no companion audio/video) or disabled audio cross-check skips Stage 1.5 cleanly without warnings.
-        let audioMediaPath = resolvedAudioMediaPath(for: job)
-        if !job.enableAudioCrossCheck || audioMediaPath == nil {
-            job.activeStageSummary = audioMediaPath == nil
+        guard job.enableAudioCrossCheck, let effectiveAudioPath = prepared.audioPath else {
+            job.activeStageSummary = prepared.audioPath == nil
                 ? "Skipped Stage 1.5 (Standalone Bitmap)"
                 : "Skipped Stage 1.5 (Audio Cross-Check Off)"
             try? container.mainContext.save()
             cacheRevision &+= 1
             return
         }
-        let effectiveAudioPath = audioMediaPath!
 
-        let inputs = stageCacheInputs(for: job)
+        let inputs = prepared.inputs
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
-        let currentStates = stageCacheStates(for: job)
 
-        if !forceRerun,
-           currentStates[.stage15AudioSTT] == .cached,
-           let cachedSTT = stageCache.loadStage15STT(jobUID: jobUID)
-        {
+        if let cachedSTT = prepared.stt {
             job.status = .completed
             job.activeStageSummary = "Reused Stage 1.5 STT cache (\(cachedSTT.count) segments)"
             try? container.mainContext.save()
@@ -140,6 +143,9 @@ extension AppModel {
             mockChunkResponses: mockChunkResponses
         )
 
+        extractionRunToken &+= 1
+        let token = extractionRunToken
+        extractionJobUID = jobUID
         isExtracting = true
         activeRunningStage = .stage15AudioSTT
         extractionProgressFraction = 0
@@ -152,8 +158,8 @@ extension AppModel {
         let processBox = workerProcessBox
         let ffmpegBox = extractionProcessBox
         let progressHandler: @Sendable (Stage15ProgressUpdate) -> Void = { [weak self] update in
-            Task { @MainActor in
-                guard let self, self.isExtracting else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.extractionRunToken == token, self.isExtracting else { return }
                 self.extractionProgressFraction = update.fraction
                 self.extractionProgressText = update.message
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
@@ -162,6 +168,7 @@ extension AppModel {
         }
 
         extractionTask = Task { [weak self] in
+            guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
                 let detached = Task.detached(priority: .userInitiated) {
                     try await Stage15Runner.run(
@@ -178,10 +185,10 @@ extension AppModel {
                     processBox.terminateTreeAndClear()
                     ffmpegBox.terminateAndClear()
                 }
-                guard let self else { return }
+                guard let self, self.extractionRunToken == token else { return }
                 self.finishStage15Extraction(jobUID: jobUID, outcome: outcome, error: nil)
             } catch is CancellationError {
-                guard let self else { return }
+                guard let self, self.extractionRunToken == token else { return }
                 self.finishStage15Extraction(
                     jobUID: jobUID,
                     outcome: Stage15RunOutcome(
@@ -199,7 +206,7 @@ extension AppModel {
                     error: nil
                 )
             } catch {
-                guard let self else { return }
+                guard let self, self.extractionRunToken == token else { return }
                 self.finishStage15Extraction(jobUID: jobUID, outcome: nil, error: error)
             }
         }
@@ -211,13 +218,14 @@ extension AppModel {
         error: Error?
     ) {
         extractionTask = nil
+        extractionJobUID = nil
         isRateLimitWaiting = false
         isExtracting = false
         activeRunningStage = nil
         extractionProgressText = ""
         extractionProgressFraction = 0
 
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+        guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1
             return
         }
@@ -258,8 +266,17 @@ extension AppModel {
         launchOverride: WorkerLaunchConfiguration? = nil,
         mockBatchResponses: [String]? = nil
     ) {
-        guard !isExtracting else { return }
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        prepareStage(.stage25Enrichment, jobUID: jobUID, forceRerun: forceRerun) { model, prepared in
+            model.launchStage25(jobUID: jobUID, prepared: prepared,
+                launchOverride: launchOverride, mockBatchResponses: mockBatchResponses)
+        }
+    }
+
+    private func launchStage25(
+        jobUID: UUID, prepared: StagePreparation, launchOverride: WorkerLaunchConfiguration?,
+        mockBatchResponses: [String]?
+    ) {
+        guard let job = fetchJob(uid: jobUID) else { return }
 
         extractionErrorMessage = nil
         rateLimitStatusMessage = nil
@@ -267,21 +284,17 @@ extension AppModel {
             rateLimitPausedJobUID = nil
         }
 
-        if !job.enableAudioCrossCheck || resolvedAudioMediaPath(for: job) == nil {
+        if !job.enableAudioCrossCheck || prepared.audioPath == nil {
             job.activeStageSummary = "Skipped Stage 2.5 (Standalone Bitmap)"
             try? container.mainContext.save()
             cacheRevision &+= 1
             return
         }
 
-        let inputs = stageCacheInputs(for: job)
+        let inputs = prepared.inputs
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
-        let currentStates = stageCacheStates(for: job)
 
-        if !forceRerun,
-           currentStates[.stage25Enrichment] == .cached,
-           let cachedEnriched = stageCache.loadStage25Enrichment(jobUID: jobUID)
-        {
+        if let cachedEnriched = prepared.enrichment {
             applyStage25Enrichment(cachedEnriched, to: job)
             job.status = .completed
             job.activeStageSummary = "Reused Stage 2.5 enrichment cache (\(cachedEnriched.count) segments)"
@@ -290,7 +303,7 @@ extension AppModel {
             return
         }
 
-        guard let sttSegments = stageCache.loadStage15STT(jobUID: jobUID), !sttSegments.isEmpty else {
+        guard let sttSegments = prepared.stt, !sttSegments.isEmpty else {
             extractionErrorMessage = Stage25RunnerError.missingStage15Segments.localizedDescription
             return
         }
@@ -371,6 +384,9 @@ extension AppModel {
             mockBatchResponses: mockBatchResponses
         )
 
+        extractionRunToken &+= 1
+        let token = extractionRunToken
+        extractionJobUID = jobUID
         isExtracting = true
         activeRunningStage = .stage25Enrichment
         extractionProgressFraction = 0
@@ -382,8 +398,8 @@ extension AppModel {
 
         let processBox = workerProcessBox
         let progressHandler: @Sendable (Stage25ProgressUpdate) -> Void = { [weak self] update in
-            Task { @MainActor in
-                guard let self, self.isExtracting else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.extractionRunToken == token, self.isExtracting else { return }
                 self.extractionProgressFraction = update.fraction
                 self.extractionProgressText = update.message
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
@@ -392,6 +408,7 @@ extension AppModel {
         }
 
         extractionTask = Task { [weak self] in
+            guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
                 let detached = Task.detached(priority: .userInitiated) {
                     try await Stage25Runner.run(
@@ -406,10 +423,10 @@ extension AppModel {
                     detached.cancel()
                     processBox.terminateTreeAndClear()
                 }
-                guard let self else { return }
+                guard let self, self.extractionRunToken == token else { return }
                 self.finishStage25Extraction(jobUID: jobUID, outcome: outcome, error: nil)
             } catch is CancellationError {
-                guard let self else { return }
+                guard let self, self.extractionRunToken == token else { return }
                 self.finishStage25Extraction(
                     jobUID: jobUID,
                     outcome: Stage25RunOutcome(
@@ -426,7 +443,7 @@ extension AppModel {
                     error: nil
                 )
             } catch {
-                guard let self else { return }
+                guard let self, self.extractionRunToken == token else { return }
                 self.finishStage25Extraction(jobUID: jobUID, outcome: nil, error: error)
             }
         }
@@ -438,13 +455,14 @@ extension AppModel {
         error: Error?
     ) {
         extractionTask = nil
+        extractionJobUID = nil
         isRateLimitWaiting = false
         isExtracting = false
         activeRunningStage = nil
         extractionProgressText = ""
         extractionProgressFraction = 0
 
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+        guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1
             return
         }
@@ -484,7 +502,7 @@ extension AppModel {
     /// Aligns enriched Stage 2.5 STT segments to every `SubtitleCue` by timestamp and flags obvious
     /// OCR-vs-STT meaning divergences with `"STT Meaning Divergence"`.
     func applyStage25Enrichment(_ segments: [CachedEnrichedSTTSegment], to job: ExtractionJob) {
-        let cues = fetchCues().filter { $0.jobUID == job.uid }
+        let cues = fetchCues(for: job.uid)
         for cue in cues {
             let aligned = STTTimestampAligner.align(
                 cueStartMs: cue.startMs,

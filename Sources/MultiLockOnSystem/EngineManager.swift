@@ -6,6 +6,7 @@ import Vision
 /// Manages pluggable 5-stage engine configurations, macOS Keychain API keys,
 /// live Gemini API model discovery, RAM-aware local offline defaults,
 /// Pipeline Presets, and non-blocking `Test Engine` diagnostics.
+@MainActor
 @Observable
 final class EngineManager {
     private static let configDefaultsKey = "engines.configuration"
@@ -40,6 +41,10 @@ final class EngineManager {
     private(set) var testMessages: [PipelineStage: String] = [:]
     private(set) var loadedStages: Set<PipelineStage> = []
     private(set) var keyPresence: [APIKeyAccount: Bool] = [:]
+    private var tokenPresence: [UUID: Bool] = [:]
+    @ObservationIgnored private var presenceTask: Task<Void, Never>?
+    @ObservationIgnored private var geminiTask: Task<Void, Never>?
+    @ObservationIgnored private var geminiGeneration: UInt64 = 0
 
     private(set) var cachedGeminiModels: [String] = GeminiModelCatalog.fallbackModels
     private(set) var isRefreshingGeminiModels: Bool = false
@@ -113,6 +118,17 @@ final class EngineManager {
         refreshKeyPresence()
     }
 
+    isolated deinit {
+        presenceTask?.cancel()
+        geminiTask?.cancel()
+    }
+
+    func cancelBackgroundWork() {
+        presenceTask?.cancel()
+        presenceTask = nil
+        cancelGeminiRefresh()
+    }
+
     // MARK: - LAN / Remote Server Profiles
 
     var remoteServersForAudioSTT: [RemoteServerProfile] {
@@ -129,7 +145,9 @@ final class EngineManager {
     }
 
     func hasRemoteServerToken(for profile: RemoteServerProfile) -> Bool {
-        readRemoteServerToken(for: profile) != nil
+        guard let current = remoteServer(id: profile.id), current.kind == profile.kind,
+              current.normalizedBaseURL == profile.normalizedBaseURL else { return false }
+        return tokenPresence[profile.id] == true
     }
 
     func readRemoteServerToken(for profile: RemoteServerProfile) -> String? {
@@ -155,12 +173,17 @@ final class EngineManager {
         )
         remoteServers.append(profile)
         if !bearerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try? secretStore.saveSecret(bearerToken, forKey: profile.keychainAccountKey)
+            do {
+                try secretStore.saveSecret(bearerToken, forKey: profile.keychainAccountKey)
+                tokenPresence[profile.id] = true
+            } catch {
+                serverStatusMessages[profile.id] = "Could not update the server token in Keychain."
+            }
         }
         persistRemoteServers()
 
         let addedID = profile.id
-        undoManager?.registerUndo(withTarget: self) { manager in
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] manager in
             manager.removeRemoteServer(id: addedID, undoManager: undoManager)
         }
         undoManager?.setActionName("Add LAN Server")
@@ -180,8 +203,10 @@ final class EngineManager {
         do {
             if !clearToken, let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
                 try secretStore.saveSecret(token, forKey: updated.keychainAccountKey)
+                tokenPresence[updated.id] = true
             } else if clearToken || changedEndpoint {
                 try secretStore.deleteSecret(forKey: updated.keychainAccountKey)
+                tokenPresence[updated.id] = false
             }
         } catch {
             serverStatusMessages[updated.id] = "Could not update the server token in Keychain."
@@ -190,7 +215,7 @@ final class EngineManager {
         remoteServers[idx] = updated
         persistRemoteServers()
 
-        undoManager?.registerUndo(withTarget: self) { manager in
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] manager in
             manager.updateRemoteServer(previous, undoManager: undoManager)
         }
         undoManager?.setActionName("Edit LAN Server")
@@ -201,6 +226,7 @@ final class EngineManager {
         let savedToken = readRemoteServerToken(for: remoteServers[idx])
         let removed = remoteServers.remove(at: idx)
         try? secretStore.deleteSecret(forKey: removed.keychainAccountKey)
+        tokenPresence[id] = nil
         serverStatusMessages[id] = nil
         persistRemoteServers()
 
@@ -215,7 +241,12 @@ final class EngineManager {
         undoManager?.registerUndo(withTarget: self) { manager in
             manager.remoteServers.append(removed)
             if let savedToken, !savedToken.isEmpty {
-                try? manager.secretStore.saveSecret(savedToken, forKey: removed.keychainAccountKey)
+                do {
+                    try manager.secretStore.saveSecret(savedToken, forKey: removed.keychainAccountKey)
+                    manager.tokenPresence[removed.id] = true
+                } catch {
+                    manager.serverStatusMessages[removed.id] = "Could not update the server token in Keychain."
+                }
             }
             manager.persistRemoteServers()
         }
@@ -236,27 +267,31 @@ final class EngineManager {
               let profile = remoteServer(id: serverID)
         else { return }
 
-        let token = readRemoteServerToken(for: profile)
+        testingServerIDs.insert(serverID)
+        defer { testingServerIDs.remove(serverID) }
+        serverStatusMessages[serverID] = nil
+        let token = await BackgroundIO.run { [secretStore] in
+            try? secretStore.readSecret(forKey: profile.keychainAccountKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !Task.isCancelled, let target = remoteServer(id: serverID), target.kind == profile.kind,
+              target.normalizedBaseURL == profile.normalizedBaseURL else { return }
         guard let request = RemoteServerDiscovery.makeDiscoveryRequest(for: profile, bearerToken: token) else {
             serverStatusMessages[serverID] = RemoteServerDiscoveryError.invalidURL("").localizedDescription
             return
         }
 
-        testingServerIDs.insert(serverID)
-        serverStatusMessages[serverID] = nil
-
-        let outcome: Result<[String], Error> = await Task.detached(priority: .userInitiated) {
-            do {
-                let data = try await BoundedHTTP.data(for: request)
-                let parsed = try RemoteServerDiscovery.parseDiscoveredModels(from: data, kind: profile.kind)
-                return .success(parsed)
-            } catch {
-                return .failure(error)
+        let outcome: Result<[String], Error>
+        do {
+            let data = try await BoundedHTTP.data(for: request)
+            let parsed = try await BackgroundIO.run {
+                try RemoteServerDiscovery.parseDiscoveredModels(from: data, kind: profile.kind)
             }
-        }.value
+            outcome = .success(parsed)
+        } catch {
+            outcome = .failure(error)
+        }
 
-        testingServerIDs.remove(serverID)
-        guard let current = remoteServer(id: serverID), current.kind == profile.kind,
+        guard !Task.isCancelled, let current = remoteServer(id: serverID), current.kind == profile.kind,
               current.normalizedBaseURL == profile.normalizedBaseURL else { return }
         switch outcome {
         case .success(let models):
@@ -276,13 +311,35 @@ final class EngineManager {
         }
     }
 
+    /// Settings observe booleans only. A successful write during a scan wins over its stale result.
     func refreshKeyPresence() {
-        var presence: [APIKeyAccount: Bool] = [:]
-        for account in APIKeyAccount.allCases {
-            let value = (try? secretStore.read(account: account)) ?? nil
-            presence[account] = !(value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        presenceTask?.cancel()
+        keyPresence = [:]
+        tokenPresence = [:]
+        let profiles = remoteServers
+        presenceTask = Task { [weak self, secretStore] in
+            let (keys, tokens) = await BackgroundIO.run {
+                var keys: [APIKeyAccount: Bool] = [:]
+                var tokens: [UUID: Bool] = [:]
+                for account in APIKeyAccount.allCases where !Task.isCancelled {
+                    let value = try? secretStore.read(account: account)
+                    keys[account] = value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                }
+                for profile in profiles where !Task.isCancelled {
+                    let value = try? secretStore.readSecret(forKey: profile.keychainAccountKey)
+                    tokens[profile.id] = value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                }
+                return (keys, tokens)
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.keyPresence.merge(keys) { current, _ in current }
+            for profile in profiles where self.tokenPresence[profile.id] == nil {
+                guard let current = self.remoteServer(id: profile.id), current.kind == profile.kind,
+                      current.normalizedBaseURL == profile.normalizedBaseURL else { continue }
+                self.tokenPresence[profile.id] = tokens[profile.id]
+            }
+            self.presenceTask = nil
         }
-        keyPresence = presence
     }
 
     func hasAPIKey(for account: APIKeyAccount) -> Bool {
@@ -293,10 +350,17 @@ final class EngineManager {
     func saveAPIKey(_ value: String, for account: APIKeyAccount) -> Bool {
         do {
             try secretStore.save(value, account: account)
-            refreshKeyPresence()
+            keyPresence[account] = !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             clearTestOutcomesDependingOn(account)
-            if account == .gemini && !Store.isOverridden {
-                Task { await refreshGeminiModels() }
+            if account == .gemini {
+                cancelGeminiRefresh()
+                if !Store.isOverridden, hasAPIKey(for: account) {
+                    geminiTask = Task { [weak self] in
+                        guard !Task.isCancelled else { return }
+                        await self?.refreshGeminiModels()
+                        if !Task.isCancelled { self?.geminiTask = nil }
+                    }
+                }
             }
             return true
         } catch {
@@ -305,32 +369,42 @@ final class EngineManager {
     }
 
     func deleteAPIKey(for account: APIKeyAccount) {
-        try? secretStore.delete(account: account)
-        refreshKeyPresence()
+        do { try secretStore.delete(account: account) } catch { return }
+        keyPresence[account] = false
+        if account == .gemini { cancelGeminiRefresh() }
         clearTestOutcomesDependingOn(account)
+    }
+
+    private func cancelGeminiRefresh() {
+        geminiGeneration &+= 1
+        geminiTask?.cancel()
+        geminiTask = nil
+        isRefreshingGeminiModels = false
     }
 
     /// Queries Google's live `/v1beta/models` endpoint, filters to `generateContent` Gemini models,
     /// and caches them newest-first (automatically surfacing Gemini 3.x and 4.x models on the key).
     func refreshGeminiModels() async {
-        guard !isRefreshingGeminiModels else { return }
-        guard let apiKey = try? secretStore.read(account: .gemini)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !apiKey.isEmpty else {
+        guard !isRefreshingGeminiModels, !Task.isCancelled else { return }
+        let generation = geminiGeneration
+        isRefreshingGeminiModels = true
+        geminiRefreshNote = nil
+        defer { if generation == geminiGeneration { isRefreshingGeminiModels = false } }
+        let key = await BackgroundIO.run { [secretStore] in
+            try? secretStore.read(account: .gemini)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !Task.isCancelled, generation == geminiGeneration else { return }
+        guard let apiKey = key, !apiKey.isEmpty else {
             geminiRefreshNote = "Save a Gemini API key first to load live models."
             return
         }
-
-        isRefreshingGeminiModels = true
-        geminiRefreshNote = nil
-        let outcome: Result<[GeminiModelDescriptor], Error> = await Task.detached(priority: .userInitiated) {
-            do {
-                return .success(try await GeminiModelCatalog.fetchModels(apiKey: apiKey))
-            } catch {
-                return .failure(error)
-            }
-        }.value
-
-        isRefreshingGeminiModels = false
+        let outcome: Result<[GeminiModelDescriptor], Error>
+        do {
+            outcome = .success(try await GeminiModelCatalog.fetchModels(apiKey: apiKey))
+        } catch {
+            outcome = .failure(error)
+        }
+        guard generation == geminiGeneration, !Task.isCancelled else { return }
         switch outcome {
         case .success(let models):
             let ids = models.map(\.id)
@@ -519,7 +593,7 @@ final class EngineManager {
         testOutcomes.removeAll()
         testMessages.removeAll()
 
-        undoManager?.registerUndo(withTarget: self) { manager in
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] manager in
             manager.hasManualStage2ModelOverride = previousManualOverride
             manager.restoreConfiguration(previous, actionName: "Change Pipeline Preset", undoManager: undoManager)
         }
@@ -547,7 +621,7 @@ final class EngineManager {
             persistCustomSnapshot()
         }
 
-        undoManager?.registerUndo(withTarget: self) { manager in
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] manager in
             manager.hasManualStage2ModelOverride = previousManualOverride
             manager.restoreConfiguration(previous, actionName: actionName, undoManager: undoManager)
         }
@@ -557,7 +631,7 @@ final class EngineManager {
     private func restoreConfiguration(_ config: EngineConfiguration, actionName: String, undoManager: UndoManager?) {
         let current = configuration
         configuration = config
-        undoManager?.registerUndo(withTarget: self) { manager in
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] manager in
             manager.restoreConfiguration(current, actionName: actionName, undoManager: undoManager)
         }
         undoManager?.setActionName(actionName)
@@ -588,7 +662,10 @@ final class EngineManager {
     ) async {
         guard !testingStages.contains(stage) else { return }
         testingStages.insert(stage)
+        defer { testingStages.remove(stage) }
         testMessages[stage] = nil
+        await presenceTask?.value
+        guard !Task.isCancelled else { return }
 
         // S-016: Always sync modified bundled worker .py files before running Test Engine.
         workerSync?.syncSourcesOnLaunch()
@@ -612,6 +689,7 @@ final class EngineManager {
             await refreshGeminiModels()
         }
 
+        guard !Task.isCancelled, configuration == config else { return }
         // For Python-backed stages with a synced venv, verify live over the NDJSON stdio worker bridge.
         if let workerLaunch, stage != .stage1CueDetection || config.stage1Engine == .paddleOCR {
             let payload = Self.makeTestEnginePayload(stage: stage, config: config, hasKey: hasKey)
@@ -619,7 +697,7 @@ final class EngineManager {
             if let response = try? await WorkerProcessClient.execute(request: req, launch: workerLaunch),
                let workerResult = response.terminalEvent.testEngineResult
             {
-                testingStages.remove(stage)
+                guard !Task.isCancelled, configuration == config else { return }
                 if workerResult.ready {
                     testOutcomes[stage] = .ready("\(workerResult.latencyMs) ms")
                 } else if payload.apiKeyPresent == false && Self.stageRequiresAPIKey(stage: stage, config: config) {
@@ -632,7 +710,8 @@ final class EngineManager {
             }
         }
 
-        let result = await Task.detached(priority: .userInitiated) {
+        guard !Task.isCancelled else { return }
+        let result = await BackgroundIO.run {
             Self.runStageCheck(
                 stage: stage,
                 config: config,
@@ -640,9 +719,9 @@ final class EngineManager {
                 uvReady: uvReady,
                 downloadedModels: downloadedModels
             )
-        }.value
+        }
 
-        testingStages.remove(stage)
+        guard !Task.isCancelled, configuration == config else { return }
         testOutcomes[stage] = result.status
         testMessages[stage] = result.message
     }

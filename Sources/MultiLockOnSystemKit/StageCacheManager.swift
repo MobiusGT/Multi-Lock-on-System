@@ -376,6 +376,8 @@ public struct StageCacheManifest: Equatable, Codable, Sendable {
 /// `<rootDirectory>/jobs/<jobID>/`.
 public struct StageCacheManager: Sendable {
     public let rootDirectory: URL
+    /// A UI consumer can supply the last completed background measurement for its selected job.
+    package var measuredUsage: (jobUID: UUID, bytes: Int64)?
 
     public init(rootDirectory: URL) {
         self.rootDirectory = rootDirectory
@@ -913,7 +915,8 @@ public struct StageCacheManager: Sendable {
 
     /// Total bytes occupied on disk inside `jobs/<jobID>/`.
     public func jobCacheSizeBytes(for jobUID: UUID) -> Int64 {
-        directorySizeBytes(at: jobDirectory(for: jobUID))
+        if let measuredUsage, measuredUsage.jobUID == jobUID { return measuredUsage.bytes }
+        return directorySizeBytes(at: jobDirectory(for: jobUID))
     }
 
     /// Total bytes occupied across all jobs under `jobs/`.
@@ -938,7 +941,9 @@ public struct StageCacheManager: Sendable {
         var freed: Int64 = 0
         let fm = FileManager.default
         for target in heavyTargets where fm.fileExists(atPath: target.path) {
+            guard !Task.isCancelled else { break }
             freed += directorySizeBytes(at: target)
+            guard !Task.isCancelled else { break }
             try? fm.removeItem(at: target)
         }
         return freed
@@ -955,6 +960,7 @@ public struct StageCacheManager: Sendable {
         ) else { return 0 }
         var totalFreed: Int64 = 0
         for entry in entries {
+            if Task.isCancelled { break }
             if let uid = UUID(uuidString: entry.lastPathComponent),
                let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
                values.isDirectory == true, values.isSymbolicLink == false {
@@ -979,6 +985,7 @@ public struct StageCacheManager: Sendable {
         ) else { return 0 }
         var sum: Int64 = 0
         for case let fileURL as URL in enumerator {
+            if Task.isCancelled { break }
             if let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                values.isRegularFile == true,
                let size = values.fileSize

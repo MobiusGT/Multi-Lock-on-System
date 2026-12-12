@@ -74,6 +74,8 @@ struct ContentView: View {
                 .environment(model)
         }
         .task {
+            guard !model.didRunLaunchTasks else { return }
+            model.didRunLaunchTasks = true
             SeedData.insertIfRequested(into: model)
             model.restoreInterruptedBatchStateIfNeeded()
             model.restoreLastSubCompareSessionIfNeeded()

@@ -67,6 +67,8 @@ final class ExtractionJob {
     var staleStagesRaw: String = ""
     /// Opt-in per job (disabled by default for verbatim rips); runs advisory Stage 3.5 Translation QA.
     var enableTranslationQA: Bool = false
+    var isAIDraft: Bool = false
+    var draftWarningDismissed: Bool = false
     var translationRevisionsJSON: String = ""
     /// Explicit batch queue ordering (ascending; lower runs earlier).
     var queueOrder: Int = 0
@@ -335,7 +337,7 @@ final class ExtractionJob {
 }
 
 @Model
-final class SubtitleCue {
+nonisolated final class SubtitleCue {
     var uid: UUID = UUID()
     var jobUID: UUID = UUID()
     var index: Int = 1
@@ -378,6 +380,16 @@ final class SubtitleCue {
     var isTypesetSweepProbe: Bool = false
     var typesetBoundsJSON: String = ""
     var stage2Confidence: Double = 1.0
+    var hasLowTimingConfidence: Bool = false
+    var timingWarningReason: String? = nil
+    var userModifiedText: Bool = false
+    var userModifiedTiming: Bool = false
+    var userApprovedText: Bool = false
+    var userApprovedTiming: Bool = false
+
+    var shouldSuppressLowTextConfidenceComment: Bool { userModifiedText || userApprovedText }
+    var shouldSuppressLowTimingConfidenceComment: Bool { userModifiedTiming || userApprovedTiming }
+
     var wasEscalated: Bool = false
     var escalatedByModel: String? = nil
 

@@ -1,10 +1,20 @@
+import AppKit
 import Foundation
 import MultiLockOnSystemKit
 import SwiftData
 
+/// Keep synchronous work off the UI executor without creating an unstructured task.
+nonisolated enum BackgroundIO {
+    @concurrent
+    static func run<Value: Sendable>(_ operation: @Sendable () throws -> Value) async rethrows -> Value {
+        try operation()
+    }
+}
+
 /// App-wide state shared across the main window, inspector, menus, and Settings.
 /// Job mutations live in `AppModel+Jobs.swift`; preset/overlay/sample/glossary mutations live
 /// in `AppModel+Presets.swift`; SwiftData models live in `DataModels.swift`.
+@MainActor
 @Observable
 final class AppModel {
     let container: ModelContainer
@@ -16,7 +26,22 @@ final class AppModel {
     let audioClipPlayer = AudioClipPlayerService()
     let subComparePlayer = MPVPlayerController()
 
-    var sidebar: SidebarItem? = .captureQueue { didSet { syncMenuState() } }
+    @ObservationIgnored var didRunLaunchTasks = false
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored var cueSaveTask: Task<Void, Never>?
+    @ObservationIgnored var pendingCueEdit: PendingCueEdit?
+    @ObservationIgnored let cacheFiles = DispatchQueue(label: "com.mobiusgt.multi-lock-on-system.cache", qos: .utility)
+    @ObservationIgnored var batchRecoveryTask: Task<Void, Never>?
+
+    var sidebar: SidebarItem? = .captureQueue {
+        didSet {
+            if oldValue != sidebar {
+                flushPendingCueEdits()
+                exportRevision &+= 1
+            }
+            syncMenuState()
+        }
+    }
     var showKitGallery: Bool = ProcessInfo.processInfo.environment["APP_KIT_GALLERY"] == "1"
     var reviewFilter: ReviewFilter = .flaggedOnly
     var sttCompareLayout: STTCompareLayoutMode = .cards
@@ -42,33 +67,48 @@ final class AppModel {
 
     // MARK: - Sub Compare State (S-035 / S-036)
     var subCompareSessionID: UUID = UUID()
-    var subCompareSessionTitle: String = "Untitled Comparison"
-    var subCompareTracks: [SubCompareTrack] = []
+    var subCompareSessionTitle: String = "Untitled Comparison" { didSet { exportRevision &+= 1 } }
+    var subCompareTracks: [SubCompareTrack] = [] {
+        didSet {
+            if subCompareTracks.compactMap(\.sourceJobUID) != oldValue.compactMap(\.sourceJobUID) {
+                refreshSubCompareAudioCache()
+            }
+        }
+    }
     var subCompareAnchorSlot: Int = 0
     var subCompareAlignmentMode: SubCompareAlignmentMode = .autoHybrid
     var subCompareTimingMode: SubCompareMasterTimingMode = .recommendedTrack
     var subComparePinnedTimingSlot: Int? = nil
-    var subCompareMergeNonDialogueSlot: Int? = nil
+    var subCompareMergeNonDialogueSlot: Int? = nil { didSet { exportRevision &+= 1 } }
     var subCompareFilter: SubCompareFilterMode = .all
-    var subCompareRows: [SubCompareRow] = [] { didSet { syncMenuState() } }
+    var subCompareRows: [SubCompareRow] = [] {
+        didSet {
+            exportRevision &+= 1
+            syncMenuState()
+        }
+    }
     var subCompareSelectedRowID: UUID? = nil
     var subCompareTrackScores: [TrackTimingScore] = []
     var subCompareRecommendedSlot: Int = 0
-    var subCompareVideoURL: URL? = nil
+    var subCompareVideoURL: URL? = nil { didSet { exportRevision &+= 1 } }
     var subCompareAudioTracks: [AudioTrackInfo] = []
     var subCompareSTTLanguageOverride: String?
-    var subCompareVideoWidth: Int = 1920
-    var subCompareVideoHeight: Int = 1080
+    var subCompareVideoWidth: Int = 1920 { didSet { exportRevision &+= 1 } }
+    var subCompareVideoHeight: Int = 1080 { didSet { exportRevision &+= 1 } }
     var subCompareOriginalCCSourceLabel: String? = nil
     var subCompareOriginalCCCues: [SubCompareCue] = []
     var subCompareSceneCutMs: [Int] = []
-    var subCompareChapters: [MediaChapter] = []
+    var subCompareChapters: [MediaChapter] = [] { didSet { exportRevision &+= 1 } }
     var subCompareShowOriginalCC: Bool = true
     var subCompareShowRomaji: Bool = true
     var subCompareShowAITranslation: Bool = true
     var subCompareShowVideoPane: Bool = true
     var subCompareShowWaveformStrip: Bool = true
     var subCompareAutoPlayOnSelect: Bool = false
+    @ObservationIgnored var subCompareAudioCheckTask: Task<Void, Never>?
+    @ObservationIgnored var subCompareWavSources: [UUID]?
+    @ObservationIgnored var subCompareWavRevision: Int = 0
+    var subCompareCachedAudioWavURL: URL?
     var subCompareWaveformWindow: AudioWaveformWindow? = nil
     var isLoadingSubCompareWaveform: Bool = false
     var subCompareWaveformError: String? = nil
@@ -79,6 +119,15 @@ final class AppModel {
     var subCompareErrorMessage: String? = nil
     var isSubCompareBusy: Bool = false
     var subCompareSavedSessions: [SubCompareSessionSummary] = []
+
+    // Serialize atomic session file writes, opens and deletions, including across session switches.
+    @ObservationIgnored let sessionFiles = DispatchQueue(label: "com.mobiusgt.multi-lock-on-system.sessions", qos: .utility)
+    @ObservationIgnored var pendingSessionSave: (id: UUID, token: UUID, work: DispatchWorkItem)?
+    @ObservationIgnored var deletingSessionIDs = Set<UUID>()
+    @ObservationIgnored var sessionLoadTask: Task<Void, Never>?
+    @ObservationIgnored var sessionFileGeneration: UInt64 = 0
+    @ObservationIgnored var subCompareReferenceTask: Task<Void, Never>?
+    @ObservationIgnored var subCompareImportTasks: [Int: Task<Void, Never>] = [:]
 
     var subCompareSessionStore: SubCompareSessionStore {
         SubCompareSessionStore(rootDirectory: presetAssetsRootDirectory)
@@ -97,9 +146,63 @@ final class AppModel {
     var subCompareOnSessionMutated: (() -> Void)? = nil
 
     var exportTriggerCount: Int = 0
-    var selectedJobUID: UUID? { didSet { syncMenuState() } }
-    var selectedCueUID: UUID? { didSet { syncMenuState() } }
-    var selectedPresetUID: UUID?
+    var selectedJobUID: UUID? {
+        didSet {
+            if oldValue != selectedJobUID {
+                flushPendingCueEdits()
+                invalidateExportContext()
+            }
+            syncMenuState()
+        }
+    }
+    var selectedCueUID: UUID? {
+        didSet {
+            if oldValue != selectedCueUID { flushPendingCueEdits() }
+            syncMenuState()
+        }
+    }
+
+    private(set) var exportRevision: UInt64 = 0
+    @ObservationIgnored private var exportTarget: (job: ExtractionJob?, hasCues: Bool)?
+
+    /// Invalidate after changing job membership, cue content or export metadata.
+    func invalidateExportContext() {
+        exportTarget = nil
+        exportRevision &+= 1
+    }
+
+    var hasExportableJob: Bool {
+        _ = activeExportJob()
+        return exportTarget?.hasCues == true
+    }
+
+    /// Main-context only. Cache the empty result too, including before the first import.
+    func activeExportJob() -> ExtractionJob? {
+        _ = exportRevision
+        if let exportTarget { return exportTarget.job }
+        let selected = selectedJobUID.flatMap { fetchJob(uid: $0) }
+        if let selected, hasCues(for: selected.uid) {
+            exportTarget = (selected, true)
+            return selected
+        }
+        if let candidate = firstJob(predicate: #Predicate<ExtractionJob> { $0.cueCount > 0 }),
+           hasCues(for: candidate.uid) {
+            exportTarget = (candidate, true)
+            return candidate
+        }
+        // Imported and legacy jobs may have a missing or stale summary count.
+        var descriptor = FetchDescriptor<SubtitleCue>()
+        descriptor.fetchLimit = 1
+        if let cue = try? container.mainContext.fetch(descriptor).first,
+           let owner = fetchJob(uid: cue.jobUID) {
+            exportTarget = (owner, true)
+            return owner
+        }
+        let fallback = selected ?? firstJob()
+        exportTarget = (fallback, false)
+        return fallback
+    }
+    var selectedPresetUID: UUID? { didSet { exportRevision &+= 1 } }
     var selectedOverlayRegion: OverlayRegionSelection = .bottomZone
     var scrubTimestampByJob: [UUID: Double] = [:]
     var searchText: String = ""
@@ -115,7 +218,8 @@ final class AppModel {
     var interruptedBatchBannerMessage: String? = nil
     var interruptedBatchJobUIDs: [UUID] = []
     var showInspector: Bool = false
-    var isProbingVideo: Bool = false
+    var activeImportCount = 0
+    var isProbingVideo: Bool { activeImportCount > 0 }
     var probeErrorMessage: String? = nil
     var addVideoTriggerCount: Int = 0
     var addFolderTriggerCount: Int = 0
@@ -151,7 +255,9 @@ final class AppModel {
             syncSleepPreventionActivity()
         }
     }
-    var cacheRevision: Int = 0
+    var cacheRevision: Int = 0 {
+        didSet { if subCompareWavSources != nil { refreshSubCompareAudioCache() } }
+    }
     var isExtracting: Bool = false {
         didSet {
             AppIconController.shared.isExtracting = isExtracting && !isRateLimitWaiting
@@ -196,8 +302,10 @@ final class AppModel {
         }
     }
 
+    @ObservationIgnored var scanWatchdog: Task<Void, Never>?
+    @ObservationIgnored var scanDeadline: ContinuousClock.Instant?
     @ObservationIgnored var extractionRunToken: UInt64 = 0
-    @ObservationIgnored var stage1JobUID: UUID?
+    @ObservationIgnored var extractionJobUID: UUID?
 
     @ObservationIgnored
     var extractionTask: Task<Void, Never>? = nil
@@ -211,8 +319,16 @@ final class AppModel {
     @ObservationIgnored
     var workerProcessBox = WorkerProcessBox()
 
+    @ObservationIgnored var inspectionRequest: CacheInspectionRequest?
+    @ObservationIgnored var inspectionTask: Task<Void, Never>?
+    var cacheInspection: CacheInspection?
+
     var stageCache: StageCacheManager {
-        StageCacheManager(rootDirectory: presetAssetsRootDirectory)
+        var cache = StageCacheManager(rootDirectory: presetAssetsRootDirectory)
+        if let uid = inspectionRequest?.jobUID {
+            cache.measuredUsage = (uid, cacheInspection?.request.jobUID == uid ? (cacheInspection?.bytes ?? 0) : 0)
+        }
+        return cache
     }
     var textScale: Double = 1.0 { didSet { syncMenuState() } }
 
@@ -230,6 +346,39 @@ final class AppModel {
 
     init(container: ModelContainer) {
         self.container = container
+        // Include saves by importers and other windows that share our main context.
+        observers.append(NotificationCenter.default.addObserver(
+            forName: ModelContext.didSave, object: container.mainContext, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.invalidateExportContext() }
+        })
+        for name in [NSControl.textDidEndEditingNotification, NSText.didEndEditingNotification,
+                     NSWindow.willCloseNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { _ = self?.flushPendingCueEdits() }
+            })
+        }
+        observers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.flushPendingCueEdits()
+                self.batchTask?.cancel()
+                self.batchRecoveryTask?.cancel()
+                self.stopExtraction()
+                self.engines.cancelBackgroundWork()
+                self.frameScrubber.cancelAll()
+                self.fullFrameProcess?.cancel()
+                self.inspectionTask?.cancel()
+                self.sessionLoadTask?.cancel()
+                self.cancelSubCompareImports()
+                self.cancelSubCompareBackgroundWork()
+                // Finish already submitted atomic writes before the application exits.
+                self.sessionFiles.sync {}
+                self.cacheFiles.sync {}
+            }
+        })
         self.engines.onConfigurationChanged = { [weak self] in
             self?.syncMenuState()
         }
@@ -241,6 +390,27 @@ final class AppModel {
             self?.persistCurrentSubCompareSession()
         }
         syncMenuState()
+    }
+
+    isolated deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        cueSaveTask?.cancel()
+        inspectionTask?.cancel()
+        sessionLoadTask?.cancel()
+        subCompareReferenceTask?.cancel()
+        for task in subCompareImportTasks.values { task.cancel() }
+        batchRecoveryTask?.cancel()
+        fullFrameProcess?.cancel()
+        scanWatchdog?.cancel()
+        extractionTask?.cancel()
+        batchTask?.cancel()
+        subCompareAttachTask?.cancel()
+        subCompareSTTTask?.cancel()
+        subCompareEnrichTask?.cancel()
+        subCompareJudgeTask?.cancel()
+        subComparePolishTask?.cancel()
+        subCompareWaveformTask?.cancel()
+        subCompareAudioCheckTask?.cancel()
     }
 
     /// Evaluates live workspace readiness for the active Pipeline Preset across external tools
@@ -259,6 +429,37 @@ final class AppModel {
             requiredTools: requiredTools,
             missingExtras: missingExtras
         )
+    }
+
+    func firstJob(predicate: Predicate<ExtractionJob>? = nil) -> ExtractionJob? {
+        var descriptor = FetchDescriptor<ExtractionJob>(
+            predicate: predicate, sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+        )
+        descriptor.fetchLimit = 1
+        return try? container.mainContext.fetch(descriptor).first
+    }
+
+    func fetchJob(uid: UUID) -> ExtractionJob? {
+        firstJob(predicate: #Predicate { $0.uid == uid })
+    }
+
+    func fetchCue(uid: UUID) -> SubtitleCue? {
+        var descriptor = FetchDescriptor<SubtitleCue>(predicate: #Predicate { $0.uid == uid })
+        descriptor.fetchLimit = 1
+        return try? container.mainContext.fetch(descriptor).first
+    }
+
+    func fetchCues(for jobUID: UUID) -> [SubtitleCue] {
+        let descriptor = FetchDescriptor<SubtitleCue>(
+            predicate: #Predicate { $0.jobUID == jobUID }, sortBy: [SortDescriptor(\.index)]
+        )
+        return (try? container.mainContext.fetch(descriptor)) ?? []
+    }
+
+    private func hasCues(for jobUID: UUID) -> Bool {
+        var descriptor = FetchDescriptor<SubtitleCue>(predicate: #Predicate { $0.jobUID == jobUID })
+        descriptor.fetchLimit = 1
+        return ((try? container.mainContext.fetchCount(descriptor)) ?? 0) > 0
     }
 
     func fetchJobs() -> [ExtractionJob] {
@@ -280,12 +481,12 @@ final class AppModel {
 
     func verifySelectedCue(undoManager: UndoManager? = nil) {
         guard let uid = selectedCueUID,
-              let cue = fetchCues().first(where: { $0.uid == uid }) else { return }
+              let cue = fetchCue(uid: uid) else { return }
         let previous = cue.isVerified
         cue.isVerified = true
         try? container.mainContext.save()
         undoManager?.registerUndo(withTarget: self) { model in
-            if let restored = model.fetchCues().first(where: { $0.uid == uid }) {
+            if let restored = model.fetchCue(uid: uid) {
                 restored.isVerified = previous
                 try? model.container.mainContext.save()
             }
@@ -295,11 +496,11 @@ final class AppModel {
 
     func toggleSelectedCueItalic(undoManager: UndoManager? = nil) {
         guard let uid = selectedCueUID,
-              let cue = fetchCues().first(where: { $0.uid == uid }) else { return }
+              let cue = fetchCue(uid: uid) else { return }
         cue.isItalic.toggle()
         try? container.mainContext.save()
         undoManager?.registerUndo(withTarget: self) { model in
-            if let target = model.fetchCues().first(where: { $0.uid == uid }) {
+            if let target = model.fetchCue(uid: uid) {
                 target.isItalic.toggle()
                 try? model.container.mainContext.save()
             }
@@ -309,12 +510,12 @@ final class AppModel {
 
     func toggleSelectedCueTopZone(undoManager: UndoManager? = nil) {
         guard let uid = selectedCueUID,
-              let cue = fetchCues().first(where: { $0.uid == uid }) else { return }
+              let cue = fetchCue(uid: uid) else { return }
         let previous = cue.zoneRaw
         cue.zoneRaw = previous == "top" ? "bottom" : "top"
         try? container.mainContext.save()
         undoManager?.registerUndo(withTarget: self) { model in
-            if let target = model.fetchCues().first(where: { $0.uid == uid }) {
+            if let target = model.fetchCue(uid: uid) {
                 target.zoneRaw = previous
                 try? model.container.mainContext.save()
             }
@@ -324,11 +525,11 @@ final class AppModel {
 
     func toggleSelectedCueDualSpeaker(undoManager: UndoManager? = nil) {
         guard let uid = selectedCueUID,
-              let cue = fetchCues().first(where: { $0.uid == uid }) else { return }
+              let cue = fetchCue(uid: uid) else { return }
         cue.isDualSpeaker.toggle()
         try? container.mainContext.save()
         undoManager?.registerUndo(withTarget: self) { model in
-            if let target = model.fetchCues().first(where: { $0.uid == uid }) {
+            if let target = model.fetchCue(uid: uid) {
                 target.isDualSpeaker.toggle()
                 try? model.container.mainContext.save()
             }
@@ -338,12 +539,12 @@ final class AppModel {
 
     func markSelectedCueAsNoise(undoManager: UndoManager? = nil) {
         guard let uid = selectedCueUID,
-              let cue = fetchCues().first(where: { $0.uid == uid }) else { return }
+              let cue = fetchCue(uid: uid) else { return }
         let previous = cue.isNoise
         cue.isNoise.toggle()
         try? container.mainContext.save()
         undoManager?.registerUndo(withTarget: self) { model in
-            if let target = model.fetchCues().first(where: { $0.uid == uid }) {
+            if let target = model.fetchCue(uid: uid) {
                 target.isNoise = previous
                 try? model.container.mainContext.save()
             }
@@ -364,11 +565,10 @@ final class AppModel {
     }
 
     func syncMenuState() {
-        let cues = fetchCues()
         MenuState.shared.update(
             hasSelectedJob: selectedJobUID != nil,
             hasSelectedCue: selectedCueUID != nil,
-            hasAnyCues: !cues.isEmpty,
+            hasAnyCues: hasExportableJob,
             hasSubCompareRows: !subCompareRows.isEmpty,
             isSubCompareActive: sidebar == .subCompare,
             isExtracting: isExtracting,

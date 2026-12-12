@@ -24,7 +24,7 @@ extension AppModel {
         }
 
         // Seed / fallback preview: render crisp synthetic subtitle frame cropped to the cue's active zone
-        let job = fetchJobs().first(where: { $0.uid == cue.jobUID })
+        let job = fetchJob(uid: cue.jobUID)
         let full = SyntheticFrameRenderer.render(
             displayAspectRatio: job?.probedMediaInfo.displayAspectRatioValue ?? (16.0 / 9.0),
             timestamp: Double(cue.startMs) / 1000.0,
@@ -53,40 +53,32 @@ extension AppModel {
         fullFrameProcess = box
         defer { if fullFrameGeneration == generation { fullFrameProcess = nil } }
 
-        let jobUID = cue.jobUID
-        var descriptor = FetchDescriptor<ExtractionJob>(predicate: #Predicate { $0.uid == jobUID })
-        descriptor.fetchLimit = 1
-        let job = try? container.mainContext.fetch(descriptor).first
+        let job = fetchJob(uid: cue.jobUID)
         let timestamp = Double(cue.startMs + max(0, (cue.endMs - cue.startMs) / 2)) / 1000.0
-        let dar = job?.probedMediaInfo.displayAspectRatioValue ?? (16.0 / 9.0)
-
-        if let job,
-           let ffmpegPath = dependencies.probes[.ffmpeg]?.executablePath,
-           FileManager.default.fileExists(atPath: job.sourcePath)
-        {
-            let sourcePath = job.sourcePath
-            let args = FFmpegFrameCommand.arguments(
-                forVideoPath: sourcePath, atSeconds: timestamp, decodeMode: .software, maxDimension: 1280
-            )
-            // LocalProcessBox.run installs the cancellation handler before launch.
-            let image = await Self.decodeFullFrame(ffmpeg: ffmpegPath, arguments: args, box: box)
-            guard !Task.isCancelled, generation == fullFrameGeneration else { return nil }
-            if let image { return image }
-        }
-
-        return SyntheticFrameRenderer.render(
-            displayAspectRatio: dar,
-            timestamp: timestamp,
-            jobTitle: job?.title ?? "Preview Frame"
+        let result = await Self.decodeFullFrame(
+            source: job?.sourcePath, ffmpeg: dependencies.probes[.ffmpeg]?.executablePath, timestamp: timestamp,
+            dar: job?.probedMediaInfo.displayAspectRatioValue ?? (16.0 / 9.0), title: job?.title ?? "Preview Frame",
+            box: box
         )
+        guard !Task.isCancelled, generation == fullFrameGeneration else { return nil }
+        return result
     }
 
     @concurrent
-    private nonisolated static func decodeFullFrame(ffmpeg: String, arguments: [String], box: LocalProcessBox) async -> CGImage? {
-        guard let result = try? await box.run(executable: ffmpeg, arguments: arguments, timeout: 30),
-              !Task.isCancelled, result.status == 0,
-              let source = CGImageSourceCreateWithData(result.stdout as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    private nonisolated static func decodeFullFrame(
+        source: String?, ffmpeg: String?, timestamp: Double, dar: Double, title: String, box: LocalProcessBox
+    ) async -> CGImage? {
+        if let source, let ffmpeg, FileManager.default.fileExists(atPath: source) {
+            let args = FFmpegFrameCommand.arguments(
+                forVideoPath: source, atSeconds: timestamp, decodeMode: .software, maxDimension: 1280
+            )
+            if let result = try? await box.run(executable: ffmpeg, arguments: args, timeout: 30),
+               !Task.isCancelled, result.status == 0,
+               let image = CGImageSourceCreateWithData(result.stdout as CFData, nil),
+               let frame = CGImageSourceCreateImageAtIndex(image, 0, nil) { return frame }
+        }
+        guard !Task.isCancelled else { return nil }
+        return SyntheticFrameRenderer.render(displayAspectRatio: dar, timestamp: timestamp, jobTitle: title)
     }
 
     // MARK: - Triage & Undoable Cue Mutations
@@ -98,7 +90,7 @@ extension AppModel {
         visibleCueUIDs: [UUID],
         undoManager: UndoManager? = nil
     ) {
-        guard let cue = fetchCues().first(where: { $0.uid == uid }) else { return }
+        guard let cue = fetchCue(uid: uid) else { return }
         let prevVerified = cue.isVerified
         let prevSelection = selectedCueUID
 
@@ -122,7 +114,7 @@ extension AppModel {
         syncMenuState()
 
         undoManager?.registerUndo(withTarget: self) { model in
-            if let restored = model.fetchCues().first(where: { $0.uid == uid }) {
+            if let restored = model.fetchCue(uid: uid) {
                 restored.isVerified = prevVerified
                 model.updateFlaggedCount(for: restored.jobUID)
             }
@@ -133,40 +125,8 @@ extension AppModel {
         undoManager?.setActionName("Verify Cue")
     }
 
-    func updateCueText(
-        uid: UUID,
-        newText: String,
-        logReleaseNoteIfTracked: Bool = false,
-        rationale: String = "Manual translation edit",
-        undoManager: UndoManager? = nil
-    ) {
-        guard let cue = fetchCues().first(where: { $0.uid == uid }) else { return }
-        let previous = cue.editedText
-        guard previous != newText else { return }
-
-        if logReleaseNoteIfTracked,
-           let job = fetchJobs().first(where: { $0.uid == cue.jobUID }),
-           (job.enableTranslationQA || !cue.qaSuggestion.isEmpty || !job.translationRevisions.isEmpty)
-        {
-            _ = acceptQASuggestion(
-                for: uid,
-                in: cue.jobUID,
-                revisedTextOverride: newText,
-                rationaleOverride: rationale
-            )
-        } else {
-            cue.editedText = newText
-            try? container.mainContext.save()
-        }
-
-        undoManager?.registerUndo(withTarget: self) { model in
-            model.updateCueText(uid: uid, newText: previous, undoManager: undoManager)
-        }
-        undoManager?.setActionName("Edit Subtitle Text")
-    }
-
     func toggleCueTypeset(uid: UUID, undoManager: UndoManager? = nil) {
-        guard let cue = fetchCues().first(where: { $0.uid == uid }) else { return }
+        guard let cue = fetchCue(uid: uid) else { return }
         let previous = cue.isTypeset
         cue.isTypeset.toggle()
         var reasons = cue.flagReasons.filter { $0 != CueFlagReason.typeset.rawValue }
@@ -178,7 +138,7 @@ extension AppModel {
         try? container.mainContext.save()
 
         undoManager?.registerUndo(withTarget: self) { model in
-            if let target = model.fetchCues().first(where: { $0.uid == uid }) {
+            if let target = model.fetchCue(uid: uid) {
                 target.isTypeset = previous
                 var restoredReasons = target.flagReasons.filter { $0 != CueFlagReason.typeset.rawValue }
                 if previous { restoredReasons.append(CueFlagReason.typeset.rawValue) }
@@ -196,7 +156,8 @@ extension AppModel {
         deltaEndMs: Int,
         undoManager: UndoManager? = nil
     ) {
-        guard let cue = fetchCues().first(where: { $0.uid == uid }) else { return }
+        guard let cue = fetchCue(uid: uid) else { return }
+        let wasModified = cue.userModifiedTiming
         let prevStart = cue.startMs
         let prevEnd = cue.endMs
 
@@ -204,12 +165,14 @@ extension AppModel {
         let nextEnd = max(nextStart + 150, prevEnd + deltaEndMs)
         guard nextStart != prevStart || nextEnd != prevEnd else { return }
 
+        cue.userModifiedTiming = true
         cue.startMs = nextStart
         cue.endMs = nextEnd
         try? container.mainContext.save()
 
         undoManager?.registerUndo(withTarget: self) { model in
-            if let target = model.fetchCues().first(where: { $0.uid == uid }) {
+            if let target = model.fetchCue(uid: uid) {
+                target.userModifiedTiming = wasModified
                 target.startMs = prevStart
                 target.endMs = prevEnd
                 try? model.container.mainContext.save()
@@ -221,7 +184,8 @@ extension AppModel {
     /// Splits a cue cleanly into two sequential halves at its temporal midpoint, with full `⌘Z` undo.
     @discardableResult
     func splitCue(uid: UUID, undoManager: UndoManager? = nil) -> UUID? {
-        guard let cue = fetchCues().first(where: { $0.uid == uid }) else { return nil }
+        flushPendingCueEdits()
+        guard let cue = fetchCue(uid: uid) else { return nil }
         let origStart = cue.startMs
         let origEnd = cue.endMs
         let origText = cue.editedText
@@ -247,6 +211,10 @@ extension AppModel {
             }
         }
 
+        let modifiedText = cue.userModifiedText
+        let modifiedTiming = cue.userModifiedTiming
+        cue.userModifiedText = true
+        cue.userModifiedTiming = true
         cue.endMs = midMs
         cue.editedText = firstText
 
@@ -269,6 +237,11 @@ extension AppModel {
             cropFilename: cue.cropFilename,
             effectiveCropRect: cue.effectiveCropRect
         )
+        newCue.userModifiedText = true
+        newCue.userModifiedTiming = true
+        newCue.hasLowTimingConfidence = cue.hasLowTimingConfidence
+        newCue.timingWarningReason = cue.timingWarningReason
+        newCue.stage2Confidence = cue.stage2Confidence
         let newUID = newCue.uid
         container.mainContext.insert(newCue)
         reindexCues(for: cue.jobUID)
@@ -276,10 +249,12 @@ extension AppModel {
         syncMenuState()
 
         undoManager?.registerUndo(withTarget: self) { model in
-            if let added = model.fetchCues().first(where: { $0.uid == newUID }) {
+            if let added = model.fetchCue(uid: newUID) {
                 model.container.mainContext.delete(added)
             }
-            if let restored = model.fetchCues().first(where: { $0.uid == uid }) {
+            if let restored = model.fetchCue(uid: uid) {
+                restored.userModifiedText = modifiedText
+                restored.userModifiedTiming = modifiedTiming
                 restored.startMs = origStart
                 restored.endMs = origEnd
                 restored.editedText = origText
@@ -294,9 +269,9 @@ extension AppModel {
 
     /// Merges `uid` with the immediately following cue in the same job, with full `⌘Z` undo.
     func mergeCueWithNext(uid: UUID, undoManager: UndoManager? = nil) {
-        guard let cue = fetchCues().first(where: { $0.uid == uid }) else { return }
-        let jobCues = fetchCues()
-            .filter { $0.jobUID == cue.jobUID }
+        flushPendingCueEdits()
+        guard let cue = fetchCue(uid: uid) else { return }
+        let jobCues = fetchCues(for: cue.jobUID)
             .sorted { $0.index < $1.index }
         guard let pos = jobCues.firstIndex(where: { $0.uid == uid }),
               pos + 1 < jobCues.count
@@ -311,6 +286,10 @@ extension AppModel {
         let prevSTTEn = cue.sttEnglish
         let nextSnapshot = CueUndoSnapshot(from: next)
 
+        let modifiedText = cue.userModifiedText
+        let modifiedTiming = cue.userModifiedTiming
+        cue.userModifiedText = true
+        cue.userModifiedTiming = true
         cue.endMs = max(cue.endMs, next.endMs)
         cue.editedText = [cue.editedText, next.editedText].filter { !$0.isEmpty }.joined(separator: "\n")
         cue.engineBText = [cue.engineBText, next.engineBText].filter { !$0.isEmpty }.joined(separator: "\n")
@@ -330,7 +309,9 @@ extension AppModel {
         syncMenuState()
 
         undoManager?.registerUndo(withTarget: self) { model in
-            if let restored = model.fetchCues().first(where: { $0.uid == uid }) {
+            if let restored = model.fetchCue(uid: uid) {
+                restored.userModifiedText = modifiedText
+                restored.userModifiedTiming = modifiedTiming
                 restored.endMs = prevEnd
                 restored.editedText = prevText
                 restored.engineBText = prevEngineB
@@ -349,12 +330,12 @@ extension AppModel {
 
     /// Deletes a cue cleanly and registers full `⌘Z` undo restoring both the cue record and selection.
     func deleteCue(uid: UUID, undoManager: UndoManager? = nil) {
-        guard let cue = fetchCues().first(where: { $0.uid == uid }) else { return }
+        flushPendingCueEdits()
+        guard let cue = fetchCue(uid: uid) else { return }
         let snapshot = CueUndoSnapshot(from: cue)
         let prevSelection = selectedCueUID
 
-        let siblings = fetchCues()
-            .filter { $0.jobUID == cue.jobUID }
+        let siblings = fetchCues(for: cue.jobUID)
             .sorted { $0.index < $1.index }
         let nextSel: UUID?
         if let idx = siblings.firstIndex(where: { $0.uid == uid }) {
@@ -399,14 +380,14 @@ extension AppModel {
     ) {
         let cleaned = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty,
-              let job = fetchJobs().first(where: { $0.uid == jobUID }),
+              let job = fetchJob(uid: jobUID),
               let preset = resolvedPreset(for: job)
         else { return }
 
         _ = addGlossaryEntry(term: cleaned, readingOrAlias: "", category: "Name", to: preset.uid, undoManager: undoManager)
 
         // Clear Unknown Term flag on cues whose text already contains the exact canonical term
-        let jobCues = fetchCues().filter { $0.jobUID == jobUID }
+        let jobCues = fetchCues(for: jobUID)
         let updatedGlossary = preset.glossaryEntries
         let checker = NSSpellChecker.shared
         for cue in jobCues where cue.flagReasons.contains(CueFlagReason.unknownTerm.rawValue) {
@@ -451,8 +432,9 @@ extension AppModel {
         options: FindReplaceOptions = FindReplaceOptions(),
         undoManager: UndoManager? = nil
     ) -> Int {
+        flushPendingCueEdits()
         guard !query.isEmpty,
-              let cue = fetchCues().first(where: { $0.uid == uid })
+              let cue = fetchCue(uid: uid)
         else { return 0 }
         let previous = cue.editedText
         let outcome = FindReplaceEngine.replaceAll(
@@ -463,12 +445,8 @@ extension AppModel {
         )
         guard outcome.replacements > 0, outcome.text != previous else { return 0 }
 
-        cue.editedText = outcome.text
-        try? container.mainContext.save()
-
-        undoManager?.registerUndo(withTarget: self) { model in
-            model.updateCueText(uid: uid, newText: previous, undoManager: undoManager)
-        }
+        updateCueText(uid: uid, newText: outcome.text, undoManager: undoManager)
+        flushPendingCueEdits()
         undoManager?.setActionName("Replace in Cue")
         return outcome.replacements
     }
@@ -483,10 +461,11 @@ extension AppModel {
         options: FindReplaceOptions = FindReplaceOptions(),
         undoManager: UndoManager? = nil
     ) -> (cuesModified: Int, totalReplacements: Int) {
+        flushPendingCueEdits()
         guard !query.isEmpty else { return (0, 0) }
         let descriptor = FetchDescriptor<SubtitleCue>(predicate: #Predicate { $0.jobUID == jobUID })
         guard let jobCues = try? container.mainContext.fetch(descriptor) else { return (0, 0) }
-        var originalTexts: [(UUID, String)] = []
+        var originalTexts: [BatchTextSnapshot] = []
         var totalReplacements = 0
 
         for cue in jobCues {
@@ -497,7 +476,8 @@ extension AppModel {
                 options: options
             )
             if outcome.replacements > 0 && outcome.text != cue.editedText {
-                originalTexts.append((cue.uid, cue.editedText))
+                originalTexts.append(BatchTextSnapshot(cue))
+                cue.userModifiedText = true
                 cue.editedText = outcome.text
                 totalReplacements += outcome.replacements
             }
@@ -505,9 +485,9 @@ extension AppModel {
 
         guard !originalTexts.isEmpty else { return (0, 0) }
         do { try container.mainContext.save() } catch {
-            let originals = Dictionary(originalTexts, uniquingKeysWith: { first, _ in first })
+            let originals = Dictionary(originalTexts.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
             for cue in jobCues {
-                if let value = originals[cue.uid] { cue.editedText = value }
+                originals[cue.uid]?.restore(cue)
             }
             return (0, 0)
         }
@@ -521,7 +501,7 @@ extension AppModel {
     }
 
     private func restoreBatchCueTexts(
-        _ snapshots: [(UUID, String)],
+        _ snapshots: [BatchTextSnapshot],
         jobUID: UUID,
         actionName: String,
         undoManager: UndoManager?
@@ -529,15 +509,19 @@ extension AppModel {
         let descriptor = FetchDescriptor<SubtitleCue>(predicate: #Predicate { $0.jobUID == jobUID })
         guard let cues = try? container.mainContext.fetch(descriptor) else { return }
         let byID = Dictionary(cues.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
-        guard snapshots.allSatisfy({ byID[$0.0] != nil }) else { return }
-        var redoSnapshots: [(UUID, String)] = []
-        for (uid, priorText) in snapshots {
-            guard let cue = byID[uid] else { continue }
-            redoSnapshots.append((uid, cue.editedText))
-            cue.editedText = priorText
+        guard snapshots.allSatisfy({ byID[$0.uid] != nil }) else { return }
+        var redoSnapshots: [BatchTextSnapshot] = []
+        for snapshot in snapshots {
+            guard let cue = byID[snapshot.uid] else { continue }
+            redoSnapshots.append(BatchTextSnapshot(cue))
+            snapshot.restore(cue)
         }
+        updateFlaggedCount(for: jobUID)
         do { try container.mainContext.save() } catch {
-            for (uid, value) in redoSnapshots { byID[uid]?.editedText = value }
+            for snapshot in redoSnapshots {
+                if let cue = byID[snapshot.uid] { snapshot.restore(cue) }
+            }
+            updateFlaggedCount(for: jobUID)
             return
         }
         let capturedRedo = redoSnapshots
@@ -557,7 +541,7 @@ extension AppModel {
         let cleaned = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return [] }
         let singleEntry = [ShowGlossaryEntry(term: cleaned, readingOrAlias: "", category: "Name")]
-        let jobCues = fetchCues().filter { $0.jobUID == jobUID && !$0.isNoise }
+        let jobCues = fetchCues(for: jobUID).filter { !$0.isNoise }
         var updates: [(UUID, String, String)] = []
 
         for cue in jobCues {
@@ -617,17 +601,19 @@ extension AppModel {
         in jobUID: UUID,
         undoManager: UndoManager? = nil
     ) -> Int {
+        flushPendingCueEdits()
         let updates = glossaryMatchingCueUpdates(term: term, sourceVariant: sourceVariant, in: jobUID)
         guard !updates.isEmpty else {
             dismissPendingGlossaryApply()
             return 0
         }
 
-        let cues = fetchCues()
-        var originals: [(UUID, String)] = []
+        let cues = fetchCues(for: jobUID)
+        var originals: [BatchTextSnapshot] = []
         for item in updates {
             if let cue = cues.first(where: { $0.uid == item.uid }) {
-                originals.append((cue.uid, cue.editedText))
+                originals.append(BatchTextSnapshot(cue))
+                cue.userModifiedText = true
                 cue.editedText = item.updatedText
                 cue.flagReasonsRaw = cue.flagReasons
                     .filter { $0 != CueFlagReason.unknownTerm.rawValue }
@@ -667,7 +653,7 @@ extension AppModel {
     }
 
     func unknownTermsForCue(_ cue: SubtitleCue) -> [String] {
-        guard let job = fetchJobs().first(where: { $0.uid == cue.jobUID }) else { return [] }
+        guard let job = fetchJob(uid: cue.jobUID) else { return [] }
         let glossary = resolvedPreset(for: job)?.glossaryEntries ?? []
         let checker = NSSpellChecker.shared
         return SubtitleCleanupEngine.detectUnknownTerms(
@@ -679,14 +665,19 @@ extension AppModel {
     }
 
     func updateFlaggedCount(for jobUID: UUID) {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
-        let cues = fetchCues().filter { $0.jobUID == jobUID }
-        job.cueCount = cues.count
-        job.flaggedCount = cues.filter(\.isFlagged).count
+        guard let job = fetchJob(uid: jobUID) else { return }
+        let all = FetchDescriptor<SubtitleCue>(predicate: #Predicate { $0.jobUID == jobUID })
+        // Match SubtitleCue.isFlagged using only persisted fields for the count query.
+        let flagged = FetchDescriptor<SubtitleCue>(predicate: #Predicate {
+            $0.jobUID == jobUID && !$0.isVerified && !$0.isNoise
+                && ($0.flagReasonsRaw != "" || $0.isMissingLineProbe || $0.qaNote != "")
+        })
+        if let count = try? container.mainContext.fetchCount(all) { job.cueCount = count }
+        if let count = try? container.mainContext.fetchCount(flagged) { job.flaggedCount = count }
     }
 
     func toggleAudioClip(for cue: SubtitleCue) {
-        let job = fetchJobs().first(where: { $0.uid == cue.jobUID })
+        let job = fetchJob(uid: cue.jobUID)
         let wavURL = stageCache.stage15AudioURL(for: cue.jobUID)
         audioClipPlayer.togglePlay(
             cueUID: cue.uid,
@@ -700,8 +691,7 @@ extension AppModel {
     }
 
     func reindexCues(for jobUID: UUID) {
-        let ordered = fetchCues()
-            .filter { $0.jobUID == jobUID }
+        let ordered = fetchCues(for: jobUID)
             .sorted { lhs, rhs in
                 if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
                 return lhs.index < rhs.index
@@ -710,6 +700,26 @@ extension AppModel {
             cue.index = i + 1
         }
         updateFlaggedCount(for: jobUID)
+    }
+}
+
+private struct BatchTextSnapshot {
+    let uid: UUID
+    let text: String
+    let modified: Bool
+    let reasons: String
+
+    init(_ cue: SubtitleCue) {
+        uid = cue.uid
+        text = cue.editedText
+        modified = cue.userModifiedText
+        reasons = cue.flagReasonsRaw
+    }
+
+    func restore(_ cue: SubtitleCue) {
+        cue.editedText = text
+        cue.userModifiedText = modified
+        cue.flagReasonsRaw = reasons
     }
 }
 
@@ -747,6 +757,12 @@ private struct CueUndoSnapshot: Sendable {
     let isTypesetSweepProbe: Bool
     let typesetBoundsJSON: String
     let stage2Confidence: Double
+    let hasLowTimingConfidence: Bool
+    let timingWarningReason: String?
+    let userModifiedText: Bool
+    let userModifiedTiming: Bool
+    let userApprovedText: Bool
+    let userApprovedTiming: Bool
 
     @MainActor
     init(from cue: SubtitleCue) {
@@ -783,6 +799,12 @@ private struct CueUndoSnapshot: Sendable {
         isTypesetSweepProbe = cue.isTypesetSweepProbe
         typesetBoundsJSON = cue.typesetBoundsJSON
         stage2Confidence = cue.stage2Confidence
+        hasLowTimingConfidence = cue.hasLowTimingConfidence
+        timingWarningReason = cue.timingWarningReason
+        userModifiedText = cue.userModifiedText
+        userModifiedTiming = cue.userModifiedTiming
+        userApprovedText = cue.userApprovedText
+        userApprovedTiming = cue.userApprovedTiming
     }
 
     @MainActor
@@ -822,6 +844,12 @@ private struct CueUndoSnapshot: Sendable {
         cue.isTypesetSweepProbe = isTypesetSweepProbe
         cue.typesetBoundsJSON = typesetBoundsJSON
         cue.stage2Confidence = stage2Confidence
+        cue.hasLowTimingConfidence = hasLowTimingConfidence
+        cue.timingWarningReason = timingWarningReason
+        cue.userModifiedText = userModifiedText
+        cue.userModifiedTiming = userModifiedTiming
+        cue.userApprovedText = userApprovedText
+        cue.userApprovedTiming = userApprovedTiming
         return cue
     }
 }

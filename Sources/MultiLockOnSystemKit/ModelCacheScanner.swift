@@ -427,6 +427,30 @@ public struct LocalModelStatus: Identifiable, Equatable, Sendable {
 /// Pure filesystem scanner that computes disk usage and verification state for cached
 /// and in-place linked local model directories.
 public enum ModelCacheScanner: Sendable {
+    /// Supply a completed scan to a synchronous manager update without repeating I/O.
+    /// Task-local scope keeps results private to that update, including on a shared executor.
+    package struct Snapshot: Sendable {
+        let root: URL
+        let volume: VolumeStorageInfo
+        let statuses: [LocalModelSpec: LocalModelStatus]
+
+        package init(root: URL, models: [LocalModelSpec]) {
+            self.root = root
+            volume = ModelCacheScanner.inspectVolume(for: root)
+            var results: [LocalModelSpec: LocalModelStatus] = [:]
+            for spec in models where !Task.isCancelled {
+                results[spec] = ModelCacheScanner.scan(spec: spec, rootDirectory: root)
+            }
+            statuses = results
+        }
+    }
+
+    @TaskLocal private static var preparedScan: Snapshot?
+
+    package static func withPreparedScan(_ snapshot: Snapshot, _ update: () -> Void) {
+        $preparedScan.withValue(snapshot, operation: update)
+    }
+
     private static let weightExtensions: Set<String> = ["safetensors", "npz", "bin", "gguf"]
     private static let partialExtensions: Set<String> = ["incomplete", "part", "tmp", "download"]
 
@@ -441,6 +465,9 @@ public enum ModelCacheScanner: Sendable {
         spec: LocalModelSpec,
         rootDirectory: URL = AppConstants.modelsDirectory()
     ) -> LocalModelStatus {
+        if let preparedScan, preparedScan.root == rootDirectory, let status = preparedScan.statuses[spec] {
+            return status
+        }
         let dirURL: URL
         if let linkedPath = spec.linkedLocalPath, !linkedPath.isEmpty {
             dirURL = URL(fileURLWithPath: linkedPath, isDirectory: true)
@@ -481,6 +508,7 @@ public enum ModelCacheScanner: Sendable {
         var hasPartialMarker = false
 
         for case let fileURL as URL in enumerator {
+            if Task.isCancelled { break }
             guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                   values.isRegularFile == true else { continue }
             let size = Int64(values.fileSize ?? 0)
@@ -530,6 +558,7 @@ public enum ModelCacheScanner: Sendable {
     /// Inspects availability, mount kind, and free disk capacity on the volume backing `directory`
     /// (supporting default Application Support, external drives, and mounted SMB/NFS NAS shares under `/Volumes/...`).
     public static func inspectVolume(for directory: URL) -> VolumeStorageInfo {
+        if let preparedScan, preparedScan.root == directory { return preparedScan.volume }
         let standardized = directory.standardizedFileURL
         let path = standardized.path
         let fm = FileManager.default

@@ -2,13 +2,25 @@ import Foundation
 import MultiLockOnSystemKit
 import SwiftData
 
+/// FFmpeg scan and recrop readers use blocking pipe APIs. Give those runs and their
+/// structured child tasks a concurrent Dispatch queue, separate from Swift's shared pool.
+nonisolated final class MediaScanExecutor: TaskExecutor {
+    static let shared = MediaScanExecutor()
+    private let queue = DispatchQueue(label: "com.mobiusgt.multi-lock-on-system.media", qos: .userInitiated, attributes: .concurrent)
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let pending = UnownedJob(job)
+        queue.async { pending.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+}
+
 /// Stage 1 cue detection lifecycle, cancellation, unified stage re-run dispatch,
 /// rate-limit resume routing, and initial SwiftData cue sync.
 extension AppModel {
     // MARK: - S-014 / S-015 Stage 1 Extraction Lifecycle
 
     func startExtractionForSelectedJob(forceStage1: Bool = false) {
-        guard let uid = selectedJobUID ?? fetchJobs().first?.uid else { return }
+        guard let uid = selectedJobUID ?? firstJob()?.uid else { return }
         startStage1Extraction(for: uid, forceRerun: forceStage1)
     }
 
@@ -17,22 +29,25 @@ extension AppModel {
         forceRerun: Bool = false,
         launchOverride: WorkerLaunchConfiguration? = nil
     ) {
-        guard !isExtracting else { return }
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        prepareStage(.stage1CueDetection, jobUID: jobUID, forceRerun: forceRerun) { model, prepared in
+            model.launchStage1(jobUID: jobUID, prepared: prepared,
+                launchOverride: launchOverride)
+        }
+    }
+
+    private func launchStage1(
+        jobUID: UUID, prepared: StagePreparation, launchOverride: WorkerLaunchConfiguration?
+    ) {
+        guard let job = fetchJob(uid: jobUID) else { return }
 
         extractionRunToken &+= 1
         let token = extractionRunToken
-        let previousTask = extractionTask
         extractionErrorMessage = nil
-        let inputs = stageCacheInputs(for: job)
+        let inputs = prepared.inputs
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
-        let currentStates = stageCacheStates(for: job)
 
         // Reuse valid cached Stage 1 cues immediately without spawning ffmpeg/worker unless forced.
-        if !forceRerun,
-           currentStates[.stage1CueDetection] == .cached,
-           let cachedCues = stageCache.loadStage1Cues(jobUID: jobUID)
-        {
+        if let cachedCues = prepared.stage1 {
             syncSubtitleCues(from: cachedCues, for: job)
             job.status = .completed
             job.activeStageSummary = "Reused Stage 1 cache (\(cachedCues.count) cues)"
@@ -79,18 +94,17 @@ extension AppModel {
             try? container.mainContext.save()
             cacheRevision &+= 1
 
-            stage1JobUID = jobUID
+            extractionJobUID = jobUID
             workerProcessBox = WorkerProcessBox()
             let processBox = workerProcessBox
             let progressHandler: @Sendable (Stage1ProgressUpdate) -> Void = { [weak self] update in
-                Task { @MainActor in
+                DispatchQueue.main.async { [weak self] in
                     guard let self, self.extractionRunToken == token, self.isExtracting else { return }
                     self.extractionProgressFraction = update.fraction
                     self.extractionProgressText = update.message
                 }
             }
             extractionTask = Task { [weak self] in
-                await previousTask?.value
                 guard !Task.isCancelled, self?.extractionRunToken == token else { return }
                 do {
                     let detached = Task.detached(priority: .userInitiated) {
@@ -153,21 +167,24 @@ extension AppModel {
         try? container.mainContext.save()
         cacheRevision &+= 1
 
-        stage1JobUID = jobUID
+        extractionJobUID = jobUID
         extractionProcessBox = ActiveProcessBox()
         let processBox = extractionProcessBox
+        startScanWatchdog(token: token)
         let progressHandler: @Sendable (Stage1ProgressUpdate) -> Void = { [weak self] update in
-            Task { @MainActor in
+            DispatchQueue.main.async { [weak self] in
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
+                // The optional typeset sweep reports only its start and finish.
+                if update.fraction >= 0.90 { self.cancelScanWatchdog() }
+                else { self.scanDeadline = .now + .seconds(30) }
                 self.extractionProgressFraction = update.fraction
                 self.extractionProgressText = update.message
             }
         }
         extractionTask = Task { [weak self] in
-            await previousTask?.value
             guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
-                let detached = Task.detached(priority: .userInitiated) {
+                let detached = Task.detached(executorPreference: MediaScanExecutor.shared, priority: .userInitiated) {
                     try await Stage1Runner.run(
                         request: request,
                         processBox: processBox,
@@ -197,10 +214,32 @@ extension AppModel {
         }
     }
 
+    private func startScanWatchdog(token: UInt64) {
+        cancelScanWatchdog()
+        scanDeadline = .now + .seconds(30)
+        scanWatchdog = Task { [weak self] in
+            while let deadline = self?.scanDeadline {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard !Task.isCancelled, let self, self.extractionRunToken == token else { return }
+                guard self.scanDeadline == deadline else { continue }
+                self.stopExtraction()
+                self.extractionErrorMessage = "Stage 1 stopped after 30 seconds without scan progress."
+                return
+            }
+        }
+    }
+
+    private func cancelScanWatchdog() {
+        scanWatchdog?.cancel()
+        scanWatchdog = nil
+        scanDeadline = nil
+    }
+
     func stopExtraction() {
+        cancelScanWatchdog()
         extractionRunToken &+= 1
-        let stoppedJobUID = stage1JobUID ?? selectedJobUID
-        stage1JobUID = nil
+        let stoppedJobUID = extractionJobUID ?? selectedJobUID
+        extractionJobUID = nil
         extractionTask?.cancel()
         extractionProcessBox.terminateAndClear()
         workerProcessBox.terminateTreeAndClear()
@@ -212,7 +251,7 @@ extension AppModel {
             activeRunningStage = nil
             extractionProgressText = ""
             extractionProgressFraction = 0
-            if let uid = stoppedJobUID, let job = fetchJobs().first(where: { $0.uid == uid }), job.status == .extracting {
+            if let uid = stoppedJobUID, let job = fetchJob(uid: uid), job.status == .extracting {
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
                 try? container.mainContext.save()
@@ -222,7 +261,11 @@ extension AppModel {
     }
 
     func waitForExtraction() async {
-        await extractionTask?.value
+        // Cache preparation hands off to a runner, or completes directly on a cache hit.
+        while let task = extractionTask {
+            await task.value
+            if task.isCancelled || Task.isCancelled { return }
+        }
     }
 
     private func finishStage1Extraction(
@@ -230,15 +273,16 @@ extension AppModel {
         outcome: Stage1RunOutcome?,
         error: Error?
     ) {
+        cancelScanWatchdog()
         extractionRunToken &+= 1
-        stage1JobUID = nil
+        extractionJobUID = nil
         extractionTask = nil
         isExtracting = false
         activeRunningStage = nil
         extractionProgressText = ""
         extractionProgressFraction = 0
 
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
+        guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1
             return
         }
@@ -269,7 +313,8 @@ extension AppModel {
     }
 
     func syncSubtitleCues(from cached: [CachedStage1Cue], for job: ExtractionJob) {
-        let existing = fetchCues().filter { $0.jobUID == job.uid }
+        flushPendingCueEdits()
+        let existing = fetchCues(for: job.uid)
         for cue in existing {
             container.mainContext.delete(cue)
         }
@@ -302,6 +347,7 @@ extension AppModel {
         job.cueCount = cached.count
         job.flaggedCount = cached.filter { $0.isTextClipped }.count
         try? container.mainContext.save()
+        syncMenuState()
     }
 
     // MARK: - Unified Stage Re-Run & Rate-Limit Resume Dispatchers

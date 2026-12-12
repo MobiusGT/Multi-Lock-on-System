@@ -2,6 +2,20 @@ import Foundation
 import MultiLockOnSystemKit
 import SwiftData
 
+nonisolated struct CacheInspectionRequest: Equatable, Sendable {
+    let jobUID: UUID
+    let revision: Int
+    let inputs: StageCacheInputs
+    let stale: Set<PipelineStage>
+}
+
+nonisolated struct CacheInspection: Sendable {
+    let request: CacheInspectionRequest
+    let states: [PipelineStage: StageCacheState]
+    let manifest: StageCacheManifest
+    let bytes: Int64
+}
+
 /// Job import, stream probing, scrubbing, audio track assignment, and cache stale propagation.
 extension AppModel {
     func requestAddVideoPanel() {
@@ -83,54 +97,14 @@ extension AppModel {
             .sorted { BatchFolderScanner.naturalCompare($0.lastPathComponent, $1.lastPathComponent) }
         guard !validURLs.isEmpty else { return [] }
 
-        probeErrorMessage = nil
-        isProbingVideo = true
-        defer { isProbingVideo = false }
-
-        let presets = fetchPresets()
-        let activePreset = presets.first(where: { $0.uid == selectedPresetUID }) ?? presets.first
-        let ffprobePath = dependencies.probes[.ffprobe]?.executablePath
-        var nextOrder = (fetchJobs().map(\.queueOrder).max() ?? 0) + 1
-
-        var created: [ExtractionJob] = []
-        for url in validURLs {
-            let job = ExtractionJob(
-                title: url.lastPathComponent,
-                sourcePath: url.path,
-                status: .queued,
-                presetUID: activePreset?.uid,
-                presetName: activePreset?.name ?? "Default"
-            )
-            job.queueOrder = nextOrder
-            nextOrder += 1
-
-            if let ffprobePath {
-                do {
-                    let info = try await MediaProbeService.probe(videoURL: url, ffprobePath: ffprobePath)
-                    job.applyProbedInfo(info, preferredLanguage: activePreset?.sourceLanguage)
-                } catch {
-                    probeErrorMessage = "Could not probe \(url.lastPathComponent): \(error.localizedDescription)"
-                }
-            } else {
+        let items = validURLs.map {
+            DiscoveredBatchItem(displayName: $0.lastPathComponent, sourceKind: .burnedInVideo, primaryPath: $0.path)
+        }
+        let addedUIDs = await enqueueBatchItems(items, undoManager: undoManager)
+        if let last = addedUIDs.last {
+            selectedJobUID = last
+            if dependencies.probes[.ffprobe]?.executablePath == nil {
                 probeErrorMessage = "Install or locate ffprobe in Settings > Dependencies to inspect video and audio tracks."
-            }
-
-            container.mainContext.insert(job)
-            created.append(job)
-        }
-
-        try? container.mainContext.save()
-        if let last = created.last {
-            selectedJobUID = last.uid
-        }
-        syncMenuState()
-
-        let addedUIDs = created.map(\.uid)
-        if !addedUIDs.isEmpty {
-            undoManager?.registerUndo(withTarget: self) { model in
-                for uid in addedUIDs {
-                    model.deleteJob(uid: uid)
-                }
             }
             undoManager?.setActionName(addedUIDs.count == 1 ? "Add Video" : "Add \(addedUIDs.count) Videos")
         }
@@ -138,16 +112,17 @@ extension AppModel {
     }
 
     func deleteJob(uid: UUID) {
-        guard let job = fetchJobs().first(where: { $0.uid == uid }) else { return }
+        guard let job = fetchJob(uid: uid) else { return }
         if frameScrubber.currentJobUID == uid {
             frameScrubber.cancelAll()
         }
         scrubTimestampByJob.removeValue(forKey: uid)
-        stageCache.clearJobCache(jobUID: uid)
+        flushPendingCueEdits()
+        enqueueCacheWrite { $0.clearJobCache(jobUID: uid) }
         container.mainContext.delete(job)
         try? container.mainContext.save()
         if selectedJobUID == uid {
-            selectedJobUID = fetchJobs().first?.uid
+            selectedJobUID = firstJob()?.uid
         }
         cacheRevision &+= 1
         syncMenuState()
@@ -159,7 +134,7 @@ extension AppModel {
         manualPin: Bool,
         undoManager: UndoManager? = nil
     ) {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        guard let job = fetchJob(uid: jobUID) else { return }
         let prevIndex = job.selectedAudioTrackIndex
         let prevPinned = job.isAudioTrackManuallyPinned
         guard prevIndex != audioIndex || prevPinned != manualPin else { return }
@@ -171,14 +146,14 @@ extension AppModel {
         }
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             model.selectAudioTrack(prevIndex, for: jobUID, manualPin: prevPinned, undoManager: undoManager)
         }
         undoManager?.setActionName(manualPin ? "Select Audio Track" : "Auto-Match Audio Track")
     }
 
     func assignPreset(_ preset: ShowPreset, to jobUID: UUID, undoManager: UndoManager? = nil) {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+        guard let job = fetchJob(uid: jobUID) else { return }
         let prevPresetUID = job.presetUID
         let prevPresetName = job.presetName
         let prevTrackIndex = job.selectedAudioTrackIndex
@@ -199,7 +174,7 @@ extension AppModel {
         try? container.mainContext.save()
 
         undoManager?.registerUndo(withTarget: self) { model in
-            guard let target = model.fetchJobs().first(where: { $0.uid == jobUID }) else { return }
+            guard let target = model.fetchJob(uid: jobUID) else { return }
             target.presetUID = prevPresetUID
             target.presetName = prevPresetName
             target.selectedAudioTrackIndex = prevTrackIndex
@@ -258,15 +233,52 @@ extension AppModel {
         )
     }
 
+    /// Keep manifest changes, queue recovery and revision mirrors ordered. The fixture
+    /// reads its temporary cache immediately after each synchronous action.
+    func enqueueCacheWrite(_ operation: @escaping @Sendable (StageCacheManager) -> Void) {
+        let cache = stageCache
+        if Store.isOverridden { operation(cache) }
+        else { cacheFiles.async { operation(cache) } }
+    }
+
+    func waitForCacheWrites() async {
+        await withCheckedContinuation { continuation in
+            cacheFiles.async { continuation.resume() }
+        }
+    }
+
     func stageCacheStates(for job: ExtractionJob) -> [PipelineStage: StageCacheState] {
-        _ = cacheRevision
-        let running: PipelineStage? = (isExtracting && selectedJobUID == job.uid) ? activeRunningStage : nil
-        var states = stageCache.evaluateStates(
-            jobUID: job.uid,
-            inputs: stageCacheInputs(for: job),
-            runningStage: running,
-            explicitlyStale: job.staleStages
+        let request = CacheInspectionRequest(
+            jobUID: job.uid, revision: cacheRevision, inputs: stageCacheInputs(for: job), stale: job.staleStages
         )
+        var states: [PipelineStage: StageCacheState]
+        if Store.isOverridden {
+            // The synchronous app self-test reads its temporary artifacts immediately after writing.
+            states = stageCache.evaluateStates(jobUID: job.uid, inputs: request.inputs, explicitlyStale: request.stale)
+        } else {
+            if inspectionRequest != request {
+                inspectionRequest = request
+                inspectionTask?.cancel()
+                let cache = StageCacheManager(rootDirectory: presetAssetsRootDirectory)
+                inspectionTask = Task { [weak self] in
+                    await self?.waitForCacheWrites()
+                    guard !Task.isCancelled else { return }
+                    let result = await BackgroundIO.run {
+                        CacheInspection(
+                            request: request,
+                            states: cache.evaluateStates(jobUID: request.jobUID, inputs: request.inputs, explicitlyStale: request.stale),
+                            manifest: cache.loadManifest(for: request.jobUID),
+                            bytes: cache.jobCacheSizeBytes(for: request.jobUID)
+                        )
+                    }
+                    guard let self, !Task.isCancelled, self.inspectionRequest == request else { return }
+                    self.cacheInspection = result
+                    self.inspectionTask = nil
+                }
+            }
+            states = cacheInspection?.request == request ? cacheInspection?.states ?? [:] : [:]
+        }
+        if isExtracting, extractionJobUID == job.uid, let activeRunningStage { states[activeRunningStage] = .running }
         let plan = bitmapPipelinePlan(for: job)
         if !plan.runsStage2VLM, states[.stage2VisionOCR] == .pending {
             states[.stage2VisionOCR] = .disabled
@@ -284,21 +296,25 @@ extension AppModel {
     }
 
     func stageCacheManifest(for job: ExtractionJob) -> StageCacheManifest {
-        _ = cacheRevision
-        return stageCache.loadManifest(for: job.uid)
+        if Store.isOverridden { return stageCache.loadManifest(for: job.uid) }
+        if let cacheInspection, cacheInspection.request.jobUID == job.uid {
+            return cacheInspection.manifest
+        }
+        return StageCacheManifest(jobUID: job.uid)
     }
 
     func invalidateStageCache(from startStage: PipelineStage, for jobUID: UUID) {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
-        let affected = (try? stageCache.invalidateFrom(startStage, jobUID: jobUID)) ?? []
+        guard let job = fetchJob(uid: jobUID) else { return }
+        let affected = StageCacheManager.dependentStages(startingAt: startStage)
+        enqueueCacheWrite { cache in _ = try? cache.invalidateFrom(startStage, jobUID: jobUID) }
         job.markStagesStale(affected)
         try? container.mainContext.save()
         cacheRevision &+= 1
     }
 
     func clearAllStageCache(for jobUID: UUID) {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
-        stageCache.clearJobCache(jobUID: jobUID)
+        guard let job = fetchJob(uid: jobUID) else { return }
+        enqueueCacheWrite { $0.clearJobCache(jobUID: jobUID) }
         job.staleStages = []
         try? container.mainContext.save()
         cacheRevision &+= 1

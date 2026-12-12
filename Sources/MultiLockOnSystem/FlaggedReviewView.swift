@@ -183,6 +183,10 @@ struct FlaggedReviewPage: View {
         .onAppear {
             ensureValidSelection()
         }
+        .onDisappear { model.flushPendingCueEdits() }
+        .onChange(of: isEditorFocused) { _, focused in
+            if !focused { model.flushPendingCueEdits() }
+        }
         .onChange(of: model.reviewFilter) { _, _ in
             ensureValidSelection()
         }
@@ -491,6 +495,7 @@ struct FlaggedReviewPage: View {
                         .font(cue.isItalic ? .body.italic() : .body)
                         .lineLimit(2...5)
                         .focused($isEditorFocused)
+                        .onSubmit { model.flushPendingCueEdits() }
                         .help("Edit final subtitle text directly (supports multi-line text and ⌘Z undo)")
 
                         if cue.isDualSpeaker {
@@ -499,13 +504,14 @@ struct FlaggedReviewPage: View {
                                 text: Binding(
                                     get: { cue.secondaryText },
                                     set: { newValue in
-                                        cue.secondaryText = newValue
-                                        try? model.container.mainContext.save()
+                                        model.updateCueSecondaryText(uid: cue.uid, newText: newValue, undoManager: undoManager)
                                     }
                                 )
                             )
                             .textFieldStyle(.roundedBorder)
                             .font(.callout)
+                            .onSubmit { model.flushPendingCueEdits() }
+                            .onDisappear { model.flushPendingCueEdits() }
                             .help("Second simultaneous speaker line exported to Secondary ASS style")
                         }
 
@@ -599,7 +605,7 @@ struct FlaggedReviewPage: View {
                             Spacer()
                             if !cue.qaSuggestion.isEmpty {
                                 Button("Accept Revision") {
-                                    _ = model.acceptQASuggestion(for: cue.uid, in: cue.jobUID)
+                                    _ = model.acceptQASuggestion(for: cue.uid, in: cue.jobUID, undoManager: undoManager)
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)

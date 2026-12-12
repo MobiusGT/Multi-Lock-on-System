@@ -1,0 +1,200 @@
+import Foundation
+import MultiLockOnSystemKit
+import SwiftData
+
+/// One typing burst owns one undo action and, for tracked translations, one revision ID.
+struct PendingCueEdit: Equatable {
+    let uid: UUID
+    let jobUID: UUID
+    let secondary: Bool
+    let rationale: String?
+    let managerID: ObjectIdentifier?
+    let revisionID: UUID?
+}
+
+private struct CueEditSnapshot {
+    let text: String
+    let modified: Bool
+    let qaNote: String
+    let qaFlagReason: String
+    let qaSuggestion: String
+    let qaSuggestionIsAI: Bool
+    let flagReasons: String
+    let revision: TranslationRevisionEntry?
+
+    init(_ cue: SubtitleCue, edit: PendingCueEdit, job: ExtractionJob?) {
+        text = edit.secondary ? cue.secondaryText : cue.editedText
+        modified = cue.userModifiedText
+        qaNote = cue.qaNote
+        qaFlagReason = cue.qaFlagReason
+        qaSuggestion = cue.qaSuggestion
+        qaSuggestionIsAI = cue.qaSuggestionIsAI
+        flagReasons = cue.flagReasonsRaw
+        revision = edit.revisionID.flatMap { id in job?.translationRevisions.first { $0.id == id } }
+    }
+}
+
+extension AppModel {
+    func updateCueText(
+        uid: UUID,
+        newText: String,
+        logReleaseNoteIfTracked: Bool = false,
+        rationale: String = "Manual translation edit",
+        undoManager: UndoManager? = nil
+    ) {
+        guard let cue = fetchCue(uid: uid), cue.editedText != newText else { return }
+        let job = logReleaseNoteIfTracked ? fetchJob(uid: cue.jobUID) : nil
+        let tracked = job.map {
+            $0.enableTranslationQA || !cue.qaSuggestion.isEmpty || (!$0.translationRevisionsJSON.isEmpty && $0.translationRevisionsJSON != "[]")
+        } ?? false
+        editCue(cue, text: newText, secondary: false, job: tracked ? job : nil,
+                rationale: tracked ? rationale : nil, undoManager: undoManager)
+    }
+
+    func updateCueSecondaryText(uid: UUID, newText: String, undoManager: UndoManager? = nil) {
+        guard let cue = fetchCue(uid: uid), cue.secondaryText != newText else { return }
+        editCue(cue, text: newText, secondary: true, job: nil, rationale: nil, undoManager: undoManager)
+    }
+
+    @discardableResult
+    func acceptQASuggestion(
+        for cueUID: UUID,
+        in jobUID: UUID,
+        revisedTextOverride: String? = nil,
+        rationaleOverride: String? = nil,
+        undoManager: UndoManager? = nil
+    ) -> TranslationRevisionEntry? {
+        guard let job = fetchJob(uid: jobUID), let cue = fetchCue(uid: cueUID), cue.jobUID == jobUID else { return nil }
+        let text = (revisedTextOverride ?? cue.qaSuggestion).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text != cue.editedText, flushPendingCueEdits() else { return nil }
+        let reason = rationaleOverride ?? (cue.qaFlagReason.isEmpty ? "User-approved translation revision" : cue.qaFlagReason)
+        editCue(cue, text: text, secondary: false, job: job, rationale: reason, undoManager: undoManager)
+        guard flushPendingCueEdits() else { return nil }
+        return job.translationRevisions.last
+    }
+
+    private func editCue(
+        _ cue: SubtitleCue, text: String, secondary: Bool, job: ExtractionJob?,
+        rationale: String?, undoManager: UndoManager?
+    ) {
+        let managerID = undoManager.map(ObjectIdentifier.init)
+        if pendingCueEdit?.uid != cue.uid || pendingCueEdit?.secondary != secondary
+            || pendingCueEdit?.rationale != rationale || pendingCueEdit?.managerID != managerID {
+            guard flushPendingCueEdits() else { return }
+            let edit = PendingCueEdit(uid: cue.uid, jobUID: cue.jobUID, secondary: secondary,
+                                      rationale: rationale, managerID: managerID, revisionID: job == nil ? nil : UUID())
+            pendingCueEdit = edit
+            registerCueEditUndo(edit, snapshot: CueEditSnapshot(cue, edit: edit, job: job), undoManager: undoManager)
+        }
+        if let job, let id = pendingCueEdit?.revisionID, let rationale {
+            var revisions = job.translationRevisions
+            if let index = revisions.lastIndex(where: { $0.id == id }) {
+                revisions[index].revisedText = text
+            } else {
+                let context = [cue.sttOriginal, cue.sttEnglish]
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }.joined(separator: " / ")
+                revisions.append(TranslationRevisionEntry(
+                    id: id, cueID: cue.uid, timestampMs: cue.startMs, originalText: cue.editedText,
+                    revisedText: text, audioContext: context,
+                    rationale: rationale.trimmingCharacters(in: .whitespacesAndNewlines)
+                ))
+                cue.qaFlagReason = ""
+                cue.qaSuggestion = ""
+                cue.qaSuggestionIsAI = false
+                cue.qaNote = ""
+                cue.flagReasonsRaw = cue.flagReasons.filter { $0 != "Translation QA" }.joined(separator: "|")
+                updateFlaggedCount(for: job.uid)
+            }
+            job.translationRevisions = revisions
+        }
+        if secondary { cue.secondaryText = text } else { cue.editedText = text }
+        cue.userModifiedText = true
+        cueSaveTask?.cancel()
+        cueSaveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            self?.flushPendingCueEdits()
+        }
+    }
+
+    private func registerCueEditUndo(_ edit: PendingCueEdit, snapshot: CueEditSnapshot, undoManager: UndoManager?) {
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            guard let cue = model.fetchCue(uid: edit.uid), cue.jobUID == edit.jobUID else { return }
+            let job = model.fetchJob(uid: edit.jobUID)
+            guard edit.revisionID == nil || job != nil else { return }
+            if model.pendingCueEdit != edit, !model.flushPendingCueEdits() { return }
+            let redo = CueEditSnapshot(cue, edit: edit, job: job)
+            if edit.secondary { cue.secondaryText = snapshot.text } else { cue.editedText = snapshot.text }
+            cue.userModifiedText = snapshot.modified
+            if let job, let id = edit.revisionID {
+                cue.qaNote = snapshot.qaNote
+                cue.qaFlagReason = snapshot.qaFlagReason
+                cue.qaSuggestion = snapshot.qaSuggestion
+                cue.qaSuggestionIsAI = snapshot.qaSuggestionIsAI
+                cue.flagReasonsRaw = snapshot.flagReasons
+                var revisions = job.translationRevisions.filter { $0.id != id }
+                if let entry = snapshot.revision { revisions.append(entry) }
+                job.translationRevisions = revisions
+                model.updateFlaggedCount(for: edit.jobUID)
+            }
+            model.pendingCueEdit = edit
+            model.flushPendingCueEdits()
+            model.registerCueEditUndo(edit, snapshot: redo, undoManager: undoManager)
+        }
+        undoManager?.setActionName(edit.secondary ? "Edit Secondary Speaker" : "Edit Subtitle Text")
+    }
+
+    /// Commit text, QA fields and the matching release note in the same main-context save.
+    @discardableResult
+    func flushPendingCueEdits() -> Bool {
+        cueSaveTask?.cancel()
+        cueSaveTask = nil
+        guard let edit = pendingCueEdit else { return true }
+        do {
+            try container.mainContext.save()
+        } catch {
+            extractionErrorMessage = error.localizedDescription
+            return false
+        }
+        pendingCueEdit = nil
+        if edit.revisionID != nil, let job = fetchJob(uid: edit.jobUID) {
+            let revisions = job.translationRevisions
+            let uid = edit.jobUID
+            // The disposable mirror follows committed SwiftData edits in order, including undo.
+            enqueueCacheWrite { cache in try? cache.saveTranslationRevisions(revisions, jobUID: uid) }
+        }
+        return true
+    }
+
+    func toggleCueTextApproval(uid: UUID, undoManager: UndoManager? = nil) {
+        guard let cue = fetchCue(uid: uid), flushPendingCueEdits() else { return }
+        cue.userApprovedText.toggle()
+        do {
+            try container.mainContext.save()
+        } catch {
+            cue.userApprovedText.toggle()
+            extractionErrorMessage = error.localizedDescription
+            return
+        }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.toggleCueTextApproval(uid: uid, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Approve Text")
+    }
+
+    func toggleCueTimingApproval(uid: UUID, undoManager: UndoManager? = nil) {
+        guard let cue = fetchCue(uid: uid), flushPendingCueEdits() else { return }
+        cue.userApprovedTiming.toggle()
+        do {
+            try container.mainContext.save()
+        } catch {
+            cue.userApprovedTiming.toggle()
+            extractionErrorMessage = error.localizedDescription
+            return
+        }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.toggleCueTimingApproval(uid: uid, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Approve Timing")
+    }
+}

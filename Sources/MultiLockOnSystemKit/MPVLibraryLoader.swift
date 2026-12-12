@@ -401,6 +401,9 @@ public enum MPVLibraryPathValidator {
 /// Dynamic `dlopen`/`dlsym` C-ABI loader for `libmpv.2.dylib`.
 /// Reuses IINA's bundled `libmpv.2.dylib` or Homebrew's `libmpv.2.dylib` without static linking
 /// and without ever launching an external player window.
+/// The dlopen handle and resolved C function table remain immutable until deinit.
+/// Runtime version discovery is the only shared mutation and uses an unfair lock.
+/// Player handles and render contexts have separate synchronization in the client.
 public final class MPVDynamicLibrary: @unchecked Sendable {
     public typealias CreateFn = @convention(c) () -> OpaquePointer?
     public typealias InitializeFn = @convention(c) (OpaquePointer?) -> Int32

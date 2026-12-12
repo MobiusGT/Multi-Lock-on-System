@@ -15,6 +15,9 @@ struct CaptureQueuePage: View {
     @Query(sort: [SortDescriptor(\ExtractionJob.queueOrder, order: .forward), SortDescriptor(\ExtractionJob.createdAt, order: .forward)]) private var jobs: [ExtractionJob]
     @Query(sort: \ShowPreset.createdAt, order: .reverse) private var presets: [ShowPreset]
     @State private var isDropTargeted = false
+    @State private var importTask: Task<Void, Never>?
+    @State private var companionTask: Task<Void, Never>?
+    @State private var softsubTask: Task<Void, Never>?
 
     private var filteredJobs: [ExtractionJob] {
         guard !model.searchText.isEmpty else { return jobs }
@@ -434,6 +437,12 @@ struct CaptureQueuePage: View {
             }
         }
         .onDisappear {
+            importTask?.cancel()
+            importTask = nil
+            companionTask?.cancel()
+            companionTask = nil
+            softsubTask?.cancel()
+            softsubTask = nil
             model.frameScrubber.cancelAll()
         }
         .navigationTitle(SidebarItem.captureQueue.title)
@@ -499,16 +508,7 @@ struct CaptureQueuePage: View {
             UTType(filenameExtension: "ifo") ?? .data,
         ]
         if panel.runModal() == .OK, !panel.urls.isEmpty {
-            let urls = panel.urls
-            Task {
-                let items = BatchFolderScanner.resolveIndividualURLs(urls, existingQueuedPaths: model.existingQueuedPaths())
-                let newItems = items.filter { !$0.isAlreadyQueued }
-                if !newItems.isEmpty {
-                    _ = await model.enqueueBatchItems(newItems, undoManager: undoManager)
-                } else {
-                    _ = await model.importVideos(urls: urls, undoManager: undoManager)
-                }
-            }
+            startImport(urls: panel.urls)
         }
     }
 
@@ -521,6 +521,8 @@ struct CaptureQueuePage: View {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let folder = panel.url {
+            importTask?.cancel()
+            importTask = nil
             model.pendingFolderInitialScan = nil
             model.pendingFolderImportURL = folder
         }
@@ -547,7 +549,9 @@ struct CaptureQueuePage: View {
             UTType(filenameExtension: "wav") ?? .data,
         ]
         if panel.runModal() == .OK, let url = panel.url {
-            Task {
+            companionTask?.cancel()
+            companionTask = Task { [model, undoManager] in
+                defer { if !Task.isCancelled { companionTask = nil } }
                 await model.attachCompanionMedia(url: url, to: jobUID, undoManager: undoManager)
             }
         }
@@ -566,18 +570,25 @@ struct CaptureQueuePage: View {
         panel.message = "Saving \(track.displayLabel)"
         panel.prompt = "Extract"
         panel.nameFieldStringValue = "\(stem).\(ext)"
-        panel.directoryURL = model.defaultExportDirectory(for: job)
+        if !job.sourcePath.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: job.sourcePath, isDirectory: false).deletingLastPathComponent()
+        }
         panel.allowedContentTypes = [
             UTType(filenameExtension: ext) ?? .plainText,
             UTType(filenameExtension: "srt") ?? .plainText,
             UTType(filenameExtension: "ass") ?? .plainText,
         ]
         if panel.runModal() == .OK, let dest = panel.url {
-            Task {
+            let uid = job.uid
+            softsubTask?.cancel()
+            softsubTask = Task { [model] in
+                defer { if !Task.isCancelled { softsubTask = nil } }
                 do {
-                    let savedURL = try await model.extractEmbeddedSoftsub(track: track, from: job.uid, to: dest)
+                    let savedURL = try await model.extractEmbeddedSoftsub(track: track, from: uid, to: dest)
+                    try Task.checkCancellation()
                     NSWorkspace.shared.activateFileViewerSelecting([savedURL])
                 } catch {
+                    guard !Task.isCancelled else { return }
                     model.extractionErrorMessage = error.localizedDescription
                 }
             }
@@ -588,48 +599,57 @@ struct CaptureQueuePage: View {
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard !fileProviders.isEmpty else { return false }
 
-        Task {
-            var urls: [URL] = []
-            for provider in fileProviders {
-                if let url = await loadFileURL(from: provider) {
-                    urls.append(url)
-                }
-            }
-            guard !urls.isEmpty else { return }
+        startImport(providers: fileProviders)
+        return true
+    }
 
-            // Dropping a folder opens the Batch Folder Import Sheet directly.
-            if urls.count == 1 {
-                var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: urls[0].path, isDirectory: &isDir), isDir.boolValue {
+    private func startImport(urls: [URL] = [], providers: [NSItemProvider] = []) {
+        importTask?.cancel()
+        importTask = Task { @MainActor [model, undoManager] in
+            defer { if !Task.isCancelled { importTask = nil } }
+            var files = urls
+            for provider in providers {
+                guard !Task.isCancelled else { return }
+                if let url = await Self.loadFileURL(from: provider) { files.append(url) }
+            }
+            guard !files.isEmpty, !Task.isCancelled else { return }
+            if files.count == 1, let url = files.first {
+                let isFolder = await BackgroundIO.run {
+                    var isDir: ObjCBool = false
+                    return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+                }
+                guard !Task.isCancelled else { return }
+                if isFolder {
                     model.pendingFolderInitialScan = nil
-                    model.pendingFolderImportURL = urls[0]
+                    model.pendingFolderImportURL = url
                     return
                 }
             }
-
-            let items = BatchFolderScanner.resolveIndividualURLs(urls, existingQueuedPaths: model.existingQueuedPaths())
+            let items = await AppModel.scanImportURLs(files, queued: model.existingQueuedPaths())
+            guard !Task.isCancelled else { return }
             let newItems = items.filter { !$0.isAlreadyQueued }
             if !newItems.isEmpty {
                 _ = await model.enqueueBatchItems(newItems, undoManager: undoManager)
             } else {
-                _ = await model.importVideos(urls: urls, undoManager: undoManager)
+                _ = await model.importVideos(urls: files, undoManager: undoManager)
             }
         }
-        return true
     }
 
-    private func loadFileURL(from provider: NSItemProvider) async -> URL? {
-        await withCheckedContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
-                    continuation.resume(returning: url)
-                } else if let url = item as? URL {
-                    continuation.resume(returning: url)
-                } else {
-                    continuation.resume(returning: nil)
-                }
+    private static func loadFileURL(from provider: NSItemProvider) async -> URL? {
+        // AsyncStream stops waiting immediately if a new drop replaces this import,
+        // even if a provider is still resolving a URL on another volume.
+        let (urls, continuation) = AsyncStream<URL>.makeStream()
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { @Sendable item, _ in
+            defer { continuation.finish() }
+            if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                continuation.yield(url)
+            } else if let url = item as? URL {
+                continuation.yield(url)
             }
         }
+        for await url in urls { return url }
+        return nil
     }
 }
 

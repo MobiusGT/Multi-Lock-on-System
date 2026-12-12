@@ -30,7 +30,8 @@ extension AppModel {
         }
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.updatePresetSourceLanguage(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Change Source Language")
@@ -43,7 +44,8 @@ extension AppModel {
         selectedPresetUID = preset.uid
 
         let uid = preset.uid
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.deletePreset(uid: uid, undoManager: undoManager)
         }
         undoManager?.setActionName("New Show Preset")
@@ -70,7 +72,8 @@ extension AppModel {
         try? container.mainContext.save()
         if selectedPresetUID == uid { selectedPresetUID = nil }
 
-        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             let restored = ShowPreset(
                 uid: uid,
                 name: snapshotName,
@@ -91,7 +94,8 @@ extension AppModel {
             model.container.mainContext.insert(restored)
             try? model.container.mainContext.save()
             model.selectedPresetUID = uid
-            undoManager?.registerUndo(withTarget: model) { [weak undoManager] target in
+            undoManager?.registerUndo(withTarget: model) { [weak model, weak undoManager] _ in
+                guard let target = model else { return }
                 target.deletePreset(uid: uid, undoManager: undoManager)
             }
         }
@@ -146,7 +150,8 @@ extension AppModel {
         try? container.mainContext.save()
         selectedPresetUID = copyUID
 
-        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.deletePreset(uid: copyUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Duplicate Show Preset")
@@ -166,7 +171,8 @@ extension AppModel {
         }
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.renamePreset(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Rename Show Preset")
@@ -183,7 +189,8 @@ extension AppModel {
         preset.timingRules = newRules
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.updatePresetTimingRules(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Update Timing & Cleanup Defaults")
@@ -200,7 +207,8 @@ extension AppModel {
         preset.assStyleOptions = newStyle
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.updatePresetASSStyle(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Update ASS Styling & Timing")
@@ -217,7 +225,8 @@ extension AppModel {
         preset.honorificsPolicy = newPolicy
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.updatePresetHonorificsPolicy(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Change Honorifics Policy")
@@ -250,7 +259,8 @@ extension AppModel {
             markDownstreamCachesStale(for: presetUID, stages: [.stage1CueDetection, .stage2VisionOCR])
         }
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.updatePresetOPEDAutomation(
                 skipOPEDChaptersInOCR: prevSkip,
                 openingTemplateASSPath: prevOP,
@@ -281,7 +291,8 @@ extension AppModel {
             stages: ShowPresetFingerprint.stagesInvalidatedByGlossaryChange()
         )
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.replaceGlossaryEntries(previous, for: presetUID, actionName: actionName, undoManager: undoManager)
         }
         undoManager?.setActionName(actionName)
@@ -334,7 +345,7 @@ extension AppModel {
     }
 
     func applyPresetToSelectedJob(_ preset: ShowPreset, undoManager: UndoManager? = nil) {
-        guard let jobUID = selectedJobUID ?? fetchJobs().first?.uid else { return }
+        guard let jobUID = selectedJobUID ?? firstJob()?.uid else { return }
         assignPreset(preset, to: jobUID, undoManager: undoManager)
     }
 
@@ -348,7 +359,8 @@ extension AppModel {
         preset.bottomZone = clamped
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.updateBottomZone(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Adjust Bottom Zone")
@@ -362,7 +374,8 @@ extension AppModel {
         preset.topZone = clamped
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.updateTopZone(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Adjust Top Zone")
@@ -380,7 +393,8 @@ extension AppModel {
         }
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.setTopZoneEnabled(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName(enabled ? "Enable Top Zone" : "Disable Top Zone")
@@ -410,7 +424,8 @@ extension AppModel {
         selectedOverlayRegion = .exclusionMask(created.id)
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.restoreExclusionMasks(previousMasks, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Add Exclusion Mask")
@@ -433,7 +448,8 @@ extension AppModel {
         preset.exclusionMasks = updated
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.restoreExclusionMasks(previousMasks, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Adjust Exclusion Mask")
@@ -450,7 +466,8 @@ extension AppModel {
         }
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.restoreExclusionMasks(previousMasks, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Remove Exclusion Mask")
@@ -465,7 +482,8 @@ extension AppModel {
         }
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.restoreExclusionMasks(previousMasks, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Update Exclusion Masks")
@@ -480,7 +498,8 @@ extension AppModel {
         preset.topZone = .defaultTopZone
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self else { return }
             guard let target = model.fetchPresets().first(where: { $0.uid == presetUID }) else { return }
             target.bottomZone = prevBottom
             target.topZone = prevTop
@@ -593,7 +612,8 @@ extension AppModel {
         preset.styleSamples = updated
         try? container.mainContext.save()
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.removeStyleSample(id: ref.id, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Capture Style Sample")
@@ -625,7 +645,8 @@ extension AppModel {
             presetUID: presetUID
         )
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.restoreStyleSample(
                 removed,
                 pngData: backupPNG,
@@ -657,7 +678,8 @@ extension AppModel {
             try? container.mainContext.save()
         }
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
             model.removeStyleSample(id: reference.id, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Restore Style Sample")

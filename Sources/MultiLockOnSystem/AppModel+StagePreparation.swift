@@ -1,0 +1,100 @@
+import Foundation
+import MultiLockOnSystemKit
+
+/// Resolve just the artifacts needed for this run, independently of the inspector's cached display.
+nonisolated struct StagePreparation: Sendable {
+    let inputs: StageCacheInputs
+    var audioPath: String?
+    var stage1: [CachedStage1Cue]?
+    var stt: [CachedSTTSegment]?
+    var ocr: [CachedStage2Cue]?
+    var enrichment: [CachedEnrichedSTTSegment]?
+    var qa: [CachedStage35QASuggestion]?
+
+    @concurrent
+    func load(
+        cache: StageCacheManager, jobUID: UUID, stage: PipelineStage, stale: Set<PipelineStage>,
+        forceRerun: Bool, dvdTitle: Int?
+    ) async -> Self {
+        var result = self
+        if let dvdTitle {
+            result.audioPath = AppModel.resolveTitleVOBPath(
+                inVideoTS: URL(fileURLWithPath: inputs.sourcePath), titleNumber: dvdTitle
+            )
+        }
+        let reuse = !forceRerun && cache.evaluateStates(
+            jobUID: jobUID, inputs: inputs, explicitlyStale: stale
+        )[stage] == .cached
+        guard !Task.isCancelled else { return result }
+        switch stage {
+        case .stage1CueDetection:
+            if reuse { result.stage1 = cache.loadStage1Cues(jobUID: jobUID) }
+        case .stage15AudioSTT:
+            if reuse { result.stt = cache.loadStage15STT(jobUID: jobUID) }
+        case .stage2VisionOCR:
+            if reuse { result.ocr = cache.loadStage2OCR(jobUID: jobUID) }
+            if result.ocr == nil {
+                result.stage1 = cache.loadStage1Cues(jobUID: jobUID)
+                if !Task.isCancelled { result.stt = cache.loadStage15STT(jobUID: jobUID) }
+            }
+        case .stage25Enrichment:
+            if reuse { result.enrichment = cache.loadStage25Enrichment(jobUID: jobUID) }
+            if result.enrichment == nil { result.stt = cache.loadStage15STT(jobUID: jobUID) }
+        case .stage35TranslationQA:
+            if reuse { result.qa = cache.loadStage35QA(jobUID: jobUID) }
+        }
+        return result
+    }
+}
+
+extension AppModel {
+    func prepareStage(
+        _ stage: PipelineStage, jobUID: UUID, forceRerun: Bool,
+        launch: @escaping @MainActor (AppModel, StagePreparation) -> Void
+    ) {
+        guard !isExtracting, let job = fetchJob(uid: jobUID), flushPendingCueEdits() else { return }
+        let needsAudio = stage == .stage15AudioSTT || stage == .stage25Enrichment || stage == .stage35TranslationQA
+        let media = job.effectiveMediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let snapshot = StagePreparation(inputs: stageCacheInputs(for: job), audioPath: media.isEmpty ? nil : media)
+        if needsAudio && (!job.enableAudioCrossCheck || media.isEmpty) {
+            launch(self, snapshot)
+            return
+        }
+
+        let dvdTitle = needsAudio && job.inputSourceKind == .dvdVideoTS ? job.dvdTitleNumber : nil
+        let stale = job.staleStages
+        let prior = extractionTask
+        extractionRunToken &+= 1
+        let token = extractionRunToken
+        extractionJobUID = jobUID
+        extractionErrorMessage = nil
+        activeRunningStage = stage
+        isExtracting = true
+        extractionTask = Task { [weak self, stageCache] in
+            await prior?.value
+            await self?.waitForCacheWrites()
+            guard !Task.isCancelled, self?.extractionRunToken == token else { return }
+            let prepared = await snapshot.load(
+                cache: stageCache, jobUID: jobUID, stage: stage, stale: stale,
+                forceRerun: forceRerun, dvdTitle: dvdTitle
+            )
+            guard let self, !Task.isCancelled, self.extractionRunToken == token else { return }
+            self.extractionTask = nil
+            defer {
+                if self.extractionTask == nil {
+                    self.extractionJobUID = nil
+                    self.activeRunningStage = nil
+                    self.isExtracting = false
+                }
+            }
+            guard let current = self.fetchJob(uid: jobUID), current.staleStages == stale,
+                  self.stageCacheInputs(for: current) == snapshot.inputs,
+                  current.effectiveMediaPath.trimmingCharacters(in: .whitespacesAndNewlines) == media,
+                  dvdTitle == nil || dvdTitle == current.dvdTitleNumber else {
+                self.extractionErrorMessage = "The job changed while its cache was loading. Start extraction again."
+                return
+            }
+            launch(self, prepared)
+        }
+    }
+}

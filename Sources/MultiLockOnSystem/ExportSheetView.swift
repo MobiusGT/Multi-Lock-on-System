@@ -29,121 +29,6 @@ struct ExportedSubtitleFile: Identifiable, Hashable, Sendable, Transferable {
     }
 }
 
-// MARK: - AppModel Export Helpers
-
-extension AppModel {
-    /// Resolves the target job for export (selected job if it has cues, else first job with cues).
-    func activeExportJob() -> ExtractionJob? {
-        let jobs = fetchJobs()
-        let cues = fetchCues()
-        if let selectedUID = selectedJobUID,
-           let job = jobs.first(where: { $0.uid == selectedUID }),
-           cues.contains(where: { $0.jobUID == job.uid })
-        {
-            return job
-        }
-        if let jobWithCues = jobs.first(where: { job in cues.contains(where: { $0.jobUID == job.uid }) }) {
-            return jobWithCues
-        }
-        if let selectedUID = selectedJobUID {
-            return jobs.first(where: { $0.uid == selectedUID })
-        }
-        return jobs.first
-    }
-
-    /// Returns the source video's parent folder if it exists on disk.
-    func sourceVideoParentDirectoryIfPresent(for job: ExtractionJob) -> URL? {
-        guard !job.sourcePath.isEmpty else { return nil }
-        let parent = URL(fileURLWithPath: job.sourcePath).deletingLastPathComponent()
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: parent.path, isDirectory: &isDir),
-              isDir.boolValue
-        else { return nil }
-        return parent
-    }
-
-    /// Resolves the initial export folder: beside the source video when accessible, otherwise Downloads.
-    func defaultExportDirectory(for job: ExtractionJob) -> URL {
-        if let parent = sourceVideoParentDirectoryIfPresent(for: job) {
-            return parent
-        }
-        return FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-    }
-
-    /// Exports `.srt`, styled `.ass`, and optional `<stem>_release_notes.md` for `jobUID` into `directory`.
-    @discardableResult
-    func exportJobSubtitles(
-        for jobUID: UUID,
-        to directory: URL,
-        includeSRT: Bool = true,
-        includeASS: Bool = true,
-        includeReleaseNotes: Bool = false,
-        styleOverride: ASSStyleOptions? = nil,
-        extraASSBundles: [ASSNonDialogueBundle] = [],
-        format: SubtitleExportFormat = .combined
-    ) throws -> SubtitleExportResult {
-        guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else {
-            throw SubtitleExportError.noExportableCues
-        }
-        let jobCues = fetchCues().filter { $0.jobUID == jobUID }
-        let preset = fetchPresets().first(where: { $0.uid == job.presetUID })
-
-        let exportables = jobCues.map { cue in
-            ExportableSubtitleCue(
-                index: cue.index,
-                startMs: cue.startMs,
-                endMs: cue.endMs,
-                zone: cue.zoneRaw == "top" ? .top : .bottom,
-                text: cue.editedText,
-                isItalic: cue.isItalic,
-                isDualSpeaker: cue.isDualSpeaker,
-                secondaryText: cue.secondaryText,
-                isNoise: cue.isNoise,
-                isTypeset: cue.isTypeset,
-                typesetCategory: cue.typesetCategory,
-                textColorHex: cue.textColorHex,
-                typesetBounds: cue.typesetBounds,
-                speakerLabel: cue.sttSpeakerLabel
-            )
-        }
-
-        let stem = SubtitleExporter.baseFilenameStem(
-            forVideoPath: format.isStandalone ? job.effectiveMediaPath : job.sourcePath,
-            fallbackTitle: job.title
-        )
-        let options = SubtitleExportOptions(
-            exportSRT: includeSRT,
-            exportASS: includeASS,
-            exportReleaseNotes: includeReleaseNotes,
-            videoWidth: job.videoWidth,
-            videoHeight: job.videoHeight,
-            title: job.title,
-            presetName: job.presetName,
-            sourceLanguage: preset?.sourceLanguage ?? "jpn",
-            assStyle: styleOverride ?? preset?.assStyleOptions ?? .default,
-            extraASSBundles: extraASSBundles
-        )
-
-        let result: SubtitleExportResult
-        if format.isStandalone {
-            result = try SubtitleExporter.exportStandalone(
-                cues: exportables, stem: stem, to: directory, format: format, options: options
-            )
-        } else {
-            result = try SubtitleExporter.export(
-                cues: exportables, revisions: job.translationRevisions, stem: stem, to: directory,
-                options: options, format: format
-            )
-        }
-        if autoPurgeHeavyCacheAfterExport {
-            _ = stageCache.purgeHeavyCache(for: jobUID)
-            cacheRevision &+= 1
-        }
-        return result
-    }
-}
-
 // MARK: - Export Sheet View
 
 /// S-026 Export sheet (`⌘E` or toolbar Export…) supporting `.srt`, styled Aegisub `.ass`,
@@ -173,7 +58,10 @@ struct ExportSheetView: View {
     @State private var isMuxing: Bool = false
     @State private var muxedResult: MKVMuxResult? = nil
     @State private var muxErrorMessage: String? = nil
-    @State private var muxTask: Task<Void, Never>? = nil
+    @State private var exportTask: Task<Void, Never>?
+    @State private var context: ExportContext?
+    @State private var loadedRevision: UInt64?
+    @State private var isDestinationWritable = false
     @State private var lastResult: SubtitleExportResult? = nil
     @State private var errorMessage: String? = nil
 
@@ -181,86 +69,16 @@ struct ExportSheetView: View {
         model.sidebar == .subCompare && !model.subCompareRows.isEmpty
     }
 
-    private var targetJob: ExtractionJob? {
-        isSubCompareExport ? nil : model.activeExportJob()
-    }
-
-    private var hasExportTarget: Bool {
-        isSubCompareExport || targetJob != nil
-    }
-
-    private var jobCues: [SubtitleCue] {
-        guard let job = targetJob else { return [] }
-        return model.fetchCues().filter { $0.jobUID == job.uid }
-    }
-
-    private var exportableCueCount: Int {
-        if isSubCompareExport {
-            return model.makeSubCompareExportableCues().count
-        }
-        return jobCues.filter { !$0.isNoise && !$0.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
-    }
-
-    private var skippedNoiseCount: Int {
-        isSubCompareExport ? 0 : jobCues.filter(\.isNoise).count
-    }
-
-    private var typesetCount: Int {
-        isSubCompareExport ? 0 : jobCues.filter { $0.isTypeset && !$0.isNoise }.count
-    }
-
-    private var revisionCount: Int {
-        if isSubCompareExport {
-            return model.makeSubCompareReleaseNoteEntries().count
-        }
-        return targetJob?.translationRevisions.count ?? 0
-    }
-
-    private var exportWidth: Int {
-        isSubCompareExport ? model.subCompareVideoWidth : (targetJob?.videoWidth ?? 1920)
-    }
-
-    private var exportHeight: Int {
-        isSubCompareExport ? model.subCompareVideoHeight : (targetJob?.videoHeight ?? 1080)
-    }
-
-    private var exportTitle: String {
-        isSubCompareExport ? model.subCompareSessionTitle : (targetJob?.title ?? "Subtitles")
-    }
-
-    private var isDestinationWritable: Bool {
-        var isDir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: destinationURL.path, isDirectory: &isDir)
-            && isDir.boolValue
-            && FileManager.default.isWritableFile(atPath: destinationURL.path)
-    }
-
-    private var filenameStem: String {
-        if isSubCompareExport {
-            return SubtitleExporter.baseFilenameStem(
-                forVideoPath: model.subCompareVideoURL?.path ?? (format.isStandalone ? "" : model.subCompareTracks.compactMap(\.sourcePath).first ?? ""),
-                fallbackTitle: model.subCompareSessionTitle.isEmpty ? "master_subtitles" : (format.isStandalone ? model.subCompareSessionTitle : "\(model.subCompareSessionTitle)_master")
-            )
-        }
-        guard let job = targetJob else { return "subtitles" }
-        return SubtitleExporter.baseFilenameStem(forVideoPath: format.isStandalone ? job.effectiveMediaPath : job.sourcePath, fallbackTitle: job.title)
-    }
-
-    private var muxSourceVideoURL: URL? {
-        if isSubCompareExport {
-            if let url = model.subCompareVideoURL, FileManager.default.fileExists(atPath: url.path) {
-                return url
-            }
-            return nil
-        }
-        if let path = targetJob?.effectiveMediaPath,
-           !path.isEmpty,
-           FileManager.default.fileExists(atPath: path)
-        {
-            return URL(fileURLWithPath: path)
-        }
-        return nil
-    }
+    private var hasExportTarget: Bool { context != nil }
+    private var exportableCueCount: Int { context?.table.exportable ?? 0 }
+    private var skippedNoiseCount: Int { context?.table.noise ?? 0 }
+    private var typesetCount: Int { context?.table.typeset ?? 0 }
+    private var revisionCount: Int { context?.revisions.count ?? 0 }
+    private var exportWidth: Int { context?.options.videoWidth ?? 1920 }
+    private var exportHeight: Int { context?.options.videoHeight ?? 1080 }
+    private var exportTitle: String { context?.options.title ?? "Subtitles" }
+    private var filenameStem: String { context?.stem(for: format) ?? "subtitles" }
+    private var muxSourceVideoURL: URL? { context?.muxSource }
 
     private var resolvedMkvmergePath: String? {
         model.dependencies.probes[.mkvmerge]?.executablePath
@@ -270,28 +88,7 @@ struct ExportSheetView: View {
         model.dependencies.probes[.ffmpeg]?.executablePath
     }
 
-    private var activeExportPreset: ShowPreset? {
-        if isSubCompareExport {
-            return model.resolvedSubComparePreset()
-        }
-        if let job = targetJob {
-            return model.resolvedPreset(for: job)
-        }
-        return nil
-    }
-
-    private var activeExportChapters: [MediaChapter] {
-        isSubCompareExport ? model.subCompareChapters : (targetJob?.probedChapters ?? [])
-    }
-
-    private var matchedOPEDTemplates: [MatchedChapterTemplate] {
-        guard let preset = activeExportPreset else { return [] }
-        return ChapterHelper.matchedTemplates(
-            chapters: activeExportChapters,
-            openingTemplatePath: preset.openingTemplateASSPath,
-            endingTemplatePath: preset.endingTemplateASSPath
-        )
-    }
+    private var matchedOPEDTemplates: [MatchedChapterTemplate] { context?.templates ?? [] }
 
     private var opedTemplatesPopoverMessage: String {
         let items = matchedOPEDTemplates.map { match in
@@ -334,6 +131,10 @@ struct ExportSheetView: View {
                         } else if let muxedResult {
                             muxedConfirmationBanner(result: muxedResult)
                         }
+                    } else if let errorMessage {
+                        errorBanner(message: errorMessage)
+                    } else if loadedRevision == nil {
+                        ProgressView()
                     } else {
                         ContentUnavailableView(
                             "No Job Selected",
@@ -349,25 +150,55 @@ struct ExportSheetView: View {
             footerBar
         }
         .frame(width: 600, height: 544) // grid: ok modal sheet proportion
-        .onAppear {
-            if isSubCompareExport {
-                destinationURL = model.defaultSubCompareExportDirectory()
-                includeReleaseNotes = !model.makeSubCompareReleaseNoteEntries().isEmpty
-                styleDraft = model.resolvedSubComparePreset()?.assStyleOptions ?? .default
-            } else if let job = targetJob {
-                destinationURL = model.defaultExportDirectory(for: job)
-                includeReleaseNotes = !job.translationRevisions.isEmpty
-                styleDraft = model.resolvedPreset(for: job)?.assStyleOptions ?? .default
+        .onAppear { model.flushPendingCueEdits() }
+        .task(id: model.exportRevision) { await loadContext() }
+        .task(id: destinationURL) {
+            let writable = await Self.canWrite(to: destinationURL)
+            if !Task.isCancelled { isDestinationWritable = writable }
+        }
+        .task(id: styleDraft.globalTimingOffsetMs) {
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            await refreshQCReport()
+        }
+        .interactiveDismissDisabled(exportTask != nil)
+        .onDisappear { exportTask?.cancel() }
+    }
+
+    private func loadContext() async {
+        let revision = model.exportRevision
+        guard isSubCompareExport || model.activeExportJob() != nil else {
+            context = nil
+            errorMessage = nil
+            loadedRevision = revision
+            return
+        }
+        do {
+            let snapshot = try model.makeExportContext(comparison: isSubCompareExport)
+            let prepared = try await snapshot.prepare(container: model.container)
+            guard !Task.isCancelled, revision == model.exportRevision else { return }
+            if context?.id != prepared.id || context?.isComparison != prepared.isComparison {
+                destinationURL = prepared.directory ?? FileManager.default.temporaryDirectory
+                includeReleaseNotes = !prepared.revisions.isEmpty
+                styleDraft = prepared.options.assStyle
             }
-            refreshQCReport()
+            if context == nil { errorMessage = nil }
+            context = prepared
+            loadedRevision = revision
+            await refreshQCReport()
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            context = nil
+            errorMessage = error.localizedDescription
         }
-        .onChange(of: styleDraft.globalTimingOffsetMs) { _, _ in
-            refreshQCReport()
-        }
-        .interactiveDismissDisabled(isMuxing)
-        .onDisappear {
-            muxTask?.cancel()
-        }
+    }
+
+    @concurrent
+    private nonisolated static func canWrite(to url: URL) async -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+            && isDirectory.boolValue && FileManager.default.isWritableFile(atPath: url.path)
     }
 
     // MARK: - Header
@@ -683,40 +514,23 @@ struct ExportSheetView: View {
         }
     }
 
-    private func refreshQCReport() {
-        let inputs: [SubtitleQCCueInput]
-        if isSubCompareExport {
-            inputs = model.subCompareRows.map { row in
-                SubtitleQCCueInput(
-                    id: row.id,
-                    index: row.rowIndex,
-                    startMs: row.masterStartMs,
-                    endMs: row.masterEndMs,
-                    zone: row.masterIsTopZone ? .top : .bottom,
-                    text: row.masterText,
-                    isTypeset: false,
-                    isNoise: false
-                )
-            }
-        } else {
-            inputs = jobCues.map { cue in
-                SubtitleQCCueInput(
-                    id: cue.uid,
-                    index: cue.index,
-                    startMs: cue.startMs,
-                    endMs: cue.endMs,
-                    zone: cue.zoneRaw == "top" ? .top : .bottom,
-                    text: cue.editedText,
-                    isTypeset: cue.isTypeset,
-                    isNoise: cue.isNoise
-                )
-            }
-        }
-        qcReport = SubtitleQCLinter.lint(cues: inputs, assStyle: styleDraft)
+    private func refreshQCReport() async {
+        guard let inputs = context?.table.inputs else { return }
+        let style = styleDraft
+        let revision = loadedRevision
+        let report = await Self.lint(inputs, style: style)
+        guard !Task.isCancelled, revision == loadedRevision,
+              styleDraft.globalTimingOffsetMs == style.globalTimingOffsetMs else { return }
+        qcReport = report
+    }
+
+    @concurrent
+    private nonisolated static func lint(_ inputs: [SubtitleQCCueInput], style: ASSStyleOptions) async -> SubtitleQCReport {
+        SubtitleQCLinter.lint(cues: inputs, assStyle: style)
     }
 
     private func jumpToQCIssue(_ issue: SubtitleQCIssue) {
-        guard !isMuxing else { return }
+        guard exportTask == nil else { return }
         if isSubCompareExport {
             if !model.visibleSubCompareRows.contains(where: { $0.id == issue.cueID }) {
                 model.subCompareFilter = .all
@@ -725,7 +539,7 @@ struct ExportSheetView: View {
             model.seekSubComparePlayer(toRowID: issue.cueID)
         } else {
             model.selectedCueUID = issue.cueID
-            let isCueFlagged = jobCues.first(where: { $0.uid == issue.cueID })?.isFlagged ?? false
+            let isCueFlagged = model.fetchCue(uid: issue.cueID)?.isFlagged ?? false
             if model.sidebar == .flaggedReview && !isCueFlagged {
                 model.sidebar = .sttCompare
             } else if model.sidebar != .flaggedReview && model.sidebar != .sttCompare {
@@ -738,13 +552,7 @@ struct ExportSheetView: View {
     // MARK: - Destination
 
     private var styleOverrideSection: some View {
-        let presetStyle: ASSStyleOptions = if isSubCompareExport {
-            model.resolvedSubComparePreset()?.assStyleOptions ?? .default
-        } else if let job = targetJob {
-            model.resolvedPreset(for: job)?.assStyleOptions ?? .default
-        } else {
-            .default
-        }
+        let presetStyle = context?.options.assStyle ?? .default
         let offsetText = styleDraft.globalTimingOffsetMs == 0
             ? "0 ms"
             : "\(styleDraft.globalTimingOffsetMs > 0 ? "+" : "")\(styleDraft.globalTimingOffsetMs) ms"
@@ -992,7 +800,7 @@ struct ExportSheetView: View {
                 .font(.callout)
             Spacer()
             Button("Cancel") {
-                muxTask?.cancel()
+                exportTask?.cancel()
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -1075,14 +883,7 @@ struct ExportSheetView: View {
     }
 
     private var destinationSection: some View {
-        let sourceParent: URL? = if isSubCompareExport {
-            model.subCompareVideoURL?.deletingLastPathComponent()
-        } else if let job = targetJob {
-            model.sourceVideoParentDirectoryIfPresent(for: job)
-        } else {
-            nil
-        }
-
+        let sourceParent = context?.writableParent
         return VStack(alignment: .leading, spacing: Space.sm) {
             Text("Destination Folder")
                 .font(.headline)
@@ -1100,7 +901,7 @@ struct ExportSheetView: View {
                 }
 
                 HStack(spacing: Space.sm) {
-                    if let sourceParent, FileManager.default.isWritableFile(atPath: sourceParent.path) {
+                    if let sourceParent {
                         Button("Beside Source Video", systemImage: "film") {
                             destinationURL = sourceParent
                             errorMessage = nil
@@ -1270,7 +1071,7 @@ struct ExportSheetView: View {
             Button(lastResult == nil ? "Cancel" : "Done") {
                 dismiss()
             }
-            .disabled(isMuxing)
+            .disabled(exportTask != nil)
             .keyboardShortcut(.cancelAction)
             .help("Close the Export sheet")
 
@@ -1281,7 +1082,7 @@ struct ExportSheetView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .disabled(isMuxing || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && (!includeReleaseNotes || alsoMuxMKV)))
+            .disabled(exportTask != nil || loadedRevision != model.exportRevision || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && (!includeReleaseNotes || alsoMuxMKV)))
             .help("Write selected subtitle files to the destination folder")
         }
         .padding(.horizontal, Space.xl)
@@ -1307,92 +1108,67 @@ struct ExportSheetView: View {
     private var exportsASS: Bool { format.isStandalone ? format == .ass : includeASS }
 
     private func performExport() {
-        guard !isMuxing else { return }
-        do {
-            let extraBundles: [ASSNonDialogueBundle] = (exportsASS && injectOPEDTemplates && !matchedOPEDTemplates.isEmpty)
-                ? ChapterHelper.loadMatchedTemplateBundles(
-                    chapters: activeExportChapters,
-                    openingTemplatePath: activeExportPreset?.openingTemplateASSPath,
-                    endingTemplatePath: activeExportPreset?.endingTemplateASSPath
-                )
-                : []
+        guard exportTask == nil, model.flushPendingCueEdits(), loadedRevision == model.exportRevision,
+              var request = context else { return }
+        request.options.exportSRT = includeSRT
+        request.options.exportASS = includeASS
+        request.options.exportReleaseNotes = includeReleaseNotes
+        request.options.assStyle = styleDraft
+        if request.isComparison { request.options.assStyleMerge = model.resolvedSubCompareASSStyleMerge() }
 
-            let result: SubtitleExportResult
-            if isSubCompareExport {
-                result = try model.exportSubCompareMaster(
-                    to: destinationURL,
-                    includeSRT: includeSRT,
-                    includeASS: includeASS,
-                    includeReleaseNotes: includeReleaseNotes,
-                    styleOverride: styleDraft,
-                    extraASSBundles: extraBundles,
-                    format: format
-                )
-            } else if let job = targetJob {
-                result = try model.exportJobSubtitles(
-                    for: job.uid,
-                    to: destinationURL,
-                    includeSRT: includeSRT,
-                    includeASS: includeASS,
-                    includeReleaseNotes: includeReleaseNotes,
-                    styleOverride: styleDraft,
-                    extraASSBundles: extraBundles,
-                    format: format
-                )
-            } else {
-                return
+        let destination = destinationURL
+        let selectedFormat = format
+        let inject = exportsASS && injectOPEDTemplates
+        let cache = !request.isComparison && model.autoPurgeHeavyCacheAfterExport ? model.stageCache : nil
+        let muxSource = !format.isStandalone && (format == .mkv || alsoMuxMKV) ? request.muxSource : nil
+        let title = muxTrackTitle
+        let language = muxLanguageCode
+        let defaultTrack = muxIsDefault
+        let forced = muxIsForced
+        let fonts = muxFontPaths
+        let mkvmerge = resolvedMkvmergePath
+        let ffmpeg = resolvedFFmpegPath
+        exportTask = Task { [request] in
+            defer {
+                isMuxing = false
+                exportTask = nil
             }
-            lastResult = result
-            errorMessage = nil
-            muxedResult = nil
-            muxErrorMessage = nil
-
-            if !format.isStandalone && (format == .mkv || alsoMuxMKV),
-               let sourceVideo = muxSourceVideoURL,
-               let subtitleURL = result.assURL ?? result.srtURL
-            {
-                let outputURL = MKVMuxer.defaultOutputURL(
-                    forSourceVideo: sourceVideo,
-                    inDirectory: destinationURL,
-                    stem: filenameStem
+            do {
+                let result = try await request.export(
+                    to: destination, format: selectedFormat, injectTemplates: inject, purgeCache: cache
+                )
+                try Task.checkCancellation()
+                if cache != nil { model.cacheRevision &+= 1 }
+                lastResult = result
+                errorMessage = nil
+                muxedResult = nil
+                muxErrorMessage = nil
+                guard let source = muxSource, let subtitle = result.assURL ?? result.srtURL else { return }
+                isMuxing = true
+                let output = MKVMuxer.defaultOutputURL(
+                    forSourceVideo: source, inDirectory: destination, stem: request.stem(for: selectedFormat)
                 )
                 let options = MKVMuxOptions(
-                    trackTitle: muxTrackTitle,
-                    languageCode: muxLanguageCode,
-                    isDefaultTrack: muxIsDefault,
-                    isForcedTrack: muxIsForced,
-                    fontAttachmentPaths: muxFontPaths,
-                    outputURL: outputURL
+                    trackTitle: title, languageCode: language, isDefaultTrack: defaultTrack,
+                    isForcedTrack: forced, fontAttachmentPaths: fonts, outputURL: output
                 )
-                let mkvmergePath = resolvedMkvmergePath
-                let ffmpegPath = resolvedFFmpegPath
-
-                isMuxing = true
-                muxTask = Task {
-                    defer {
-                        isMuxing = false
-                        muxTask = nil
-                    }
-                    do {
-                        let muxRes = try await MKVMuxer.mux(
-                            sourceVideoURL: sourceVideo,
-                            subtitleURL: subtitleURL,
-                            options: options,
-                            mkvmergePath: mkvmergePath,
-                            ffmpegPath: ffmpegPath
-                        )
-                        muxedResult = muxRes
-                        muxErrorMessage = nil
-                    } catch MKVMuxError.cancelled, is CancellationError {
-                        return
-                    } catch {
-                        muxErrorMessage = error.localizedDescription
-                    }
+                let muxed = try await MKVMuxer.mux(
+                    sourceVideoURL: source, subtitleURL: subtitle, options: options,
+                    mkvmergePath: mkvmerge, ffmpegPath: ffmpeg
+                )
+                try Task.checkCancellation()
+                muxedResult = muxed
+            } catch MKVMuxError.cancelled, is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                if isMuxing {
+                    muxErrorMessage = error.localizedDescription
+                } else {
+                    lastResult = nil
+                    errorMessage = error.localizedDescription
                 }
             }
-        } catch {
-            lastResult = nil
-            errorMessage = error.localizedDescription
         }
     }
 }

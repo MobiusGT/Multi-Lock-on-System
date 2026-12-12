@@ -126,13 +126,24 @@ extension AppModel {
         subCompareWaveformError = nil
         isLoadingSubCompareWaveform = false
         subCompareWaveformCache = AudioWaveformWindowCache(capacity: 24)
+        subCompareAudioCheckTask?.cancel()
+        subCompareAudioCheckTask = nil
+        subCompareWavSources = nil
+        subCompareCachedAudioWavURL = nil
     }
 
     // MARK: - Track Management (Slots 0..3)
 
+    func cancelSubCompareImports() {
+        subCompareReferenceTask?.cancel()
+        subCompareReferenceTask = nil
+        for task in subCompareImportTasks.values { task.cancel() }
+        subCompareImportTasks.removeAll()
+    }
+
     func nextAvailableSubCompareSlot() -> Int? {
         let used = Set(subCompareTracks.map(\.slotIndex))
-        return (0..<4).first { !used.contains($0) }
+        return (0..<4).first { !used.contains($0) && subCompareImportTasks[$0] == nil }
     }
 
     @discardableResult
@@ -141,40 +152,58 @@ extension AppModel {
             subCompareErrorMessage = "All 4 comparison slots are full. Remove a track first to load another."
             return false
         }
-        do {
-            let parsedTrack = try SubtitleFileParser.parseTrack(url: url)
-            let cues = parsedTrack.cues
-            guard !cues.isEmpty else {
-                subCompareErrorMessage = "No subtitle cues found in \(url.lastPathComponent)."
+        // The in-process fixture consumes the parsed tracks synchronously.
+        if Store.isOverridden {
+            do { return installSubCompareTrack(try Self.readTrack(url, slot: slot), from: url) }
+            catch {
+                subCompareErrorMessage = "Could not load \(url.lastPathComponent): \(error.localizedDescription)"
                 return false
             }
-            let rawStem = url.deletingPathExtension().lastPathComponent
-            let label = rawStem.isEmpty ? "Track \(slot + 1)" : rawStem
-            let track = SubCompareTrack(
-                slotIndex: slot,
-                label: label,
-                sourcePath: url.path,
-                cues: cues,
-                nonDialogueASS: parsedTrack.nonDialogueASS
-            )
-            subCompareTracks.removeAll { $0.slotIndex == slot }
-            subCompareTracks.append(track)
-            subCompareTracks.sort { $0.slotIndex < $1.slotIndex }
-
-            if subCompareTracks.count == 1 {
-                subCompareAnchorSlot = slot
-                if subCompareSessionTitle == "Untitled Comparison" {
-                    subCompareSessionTitle = label
-                }
+        }
+        subCompareImportTasks.removeValue(forKey: slot)?.cancel()
+        let prior = Array(subCompareImportTasks.values)
+        let sessionID = subCompareSessionID
+        subCompareImportTasks[slot] = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.subCompareImportTasks[slot] = nil } }
+            do {
+                let track = try await BackgroundIO.run { try Self.readTrack(url, slot: slot) }
+                // Preserve the user's selection order for the first track and its anchor.
+                for task in prior { await task.value }
+                guard let self, !Task.isCancelled, self.subCompareSessionID == sessionID else { return }
+                _ = self.installSubCompareTrack(track, from: url)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.subCompareErrorMessage = "Could not load \(url.lastPathComponent): \(error.localizedDescription)"
             }
-            subCompareErrorMessage = nil
-            subCompareStatusMessage = "Loaded \(label) (\(cues.count) cues) into Track \(slot + 1)."
-            realignSubCompareTracks(autoEstimateOffsets: true, preserveMasterEdits: false)
-            return true
-        } catch {
-            subCompareErrorMessage = "Could not load \(url.lastPathComponent): \(error.localizedDescription)"
+        }
+        return true
+    }
+
+    private nonisolated static func readTrack(_ url: URL, slot: Int) throws -> SubCompareTrack {
+        try Task.checkCancellation()
+        let parsed = try SubtitleFileParser.parseTrack(url: url)
+        let stem = url.deletingPathExtension().lastPathComponent
+        return SubCompareTrack(slotIndex: slot, label: stem.isEmpty ? "Track \(slot + 1)" : stem,
+                               sourcePath: url.path, cues: parsed.cues, nonDialogueASS: parsed.nonDialogueASS)
+    }
+
+    private func installSubCompareTrack(_ track: SubCompareTrack, from url: URL) -> Bool {
+        guard !track.cues.isEmpty else {
+            subCompareErrorMessage = "No subtitle cues found in \(url.lastPathComponent)."
             return false
         }
+        let slot = track.slotIndex
+        subCompareTracks.removeAll { $0.slotIndex == slot }
+        subCompareTracks.append(track)
+        subCompareTracks.sort { $0.slotIndex < $1.slotIndex }
+        if subCompareTracks.count == 1 {
+            subCompareAnchorSlot = slot
+            if subCompareSessionTitle == "Untitled Comparison" { subCompareSessionTitle = track.label }
+        }
+        subCompareErrorMessage = nil
+        subCompareStatusMessage = "Loaded \(track.label) (\(track.cues.count) cues) into Track \(slot + 1)."
+        realignSubCompareTracks(autoEstimateOffsets: true, preserveMasterEdits: false)
+        return true
     }
 
     @discardableResult
@@ -183,7 +212,7 @@ extension AppModel {
             subCompareErrorMessage = "No extraction job with cues is available to import."
             return false
         }
-        let jobCues = fetchCues().filter { $0.jobUID == job.uid }.sorted {
+        let jobCues = fetchCues(for: job.uid).sorted {
             $0.startMs == $1.startMs ? $0.index < $1.index : $0.startMs < $1.startMs
         }
         let exportables = jobCues.map { cue in
@@ -259,12 +288,20 @@ extension AppModel {
         }
         realignSubCompareTracks(autoEstimateOffsets: true, preserveMasterEdits: false)
 
-        // Auto-attach the job's video if it exists on disk and no video is attached yet
-        if subCompareVideoURL == nil,
-           !job.effectiveMediaPath.isEmpty,
-           FileManager.default.fileExists(atPath: job.effectiveMediaPath)
-        {
-            attachVideoToSubCompare(url: URL(fileURLWithPath: job.effectiveMediaPath))
+        // Files can be on slow or unmounted volumes. Respect a manual attachment made while checking.
+        let media = job.effectiveMediaPath
+        let trackID = track.id
+        if subCompareVideoURL == nil, !media.isEmpty {
+            let sessionID = subCompareSessionID
+            subCompareAttachTask?.cancel()
+            subCompareAttachTask = Task { [weak self] in
+                let exists = await BackgroundIO.run { FileManager.default.fileExists(atPath: media) }
+                guard let self, !Task.isCancelled, self.subCompareSessionID == sessionID else { return }
+                self.subCompareAttachTask = nil
+                guard exists, self.subCompareVideoURL == nil,
+                      self.subCompareTracks.contains(where: { $0.id == trackID }) else { return }
+                self.attachVideoToSubCompare(url: URL(fileURLWithPath: media))
+            }
         }
 
         subCompareErrorMessage = nil
@@ -274,6 +311,7 @@ extension AppModel {
     }
 
     func removeSubCompareTrack(slot: Int) {
+        subCompareImportTasks.removeValue(forKey: slot)?.cancel()
         subCompareTracks.removeAll { $0.slotIndex == slot }
         if subComparePinnedTimingSlot == slot {
             subComparePinnedTimingSlot = nil
@@ -347,6 +385,12 @@ extension AppModel {
         if preserveMasterEdits {
             for i in mergedRows.indices {
                 if let prev = previousByIndex[mergedRows[i].rowIndex] {
+                    // Only carry approvals forward for the same aligned source cues.
+                    if prev.cells.mapValues(\.trackID) == mergedRows[i].cells.mapValues(\.trackID),
+                       prev.cells.mapValues(\.cueIndices) == mergedRows[i].cells.mapValues(\.cueIndices) {
+                        mergedRows[i].userApprovedText = prev.userApprovedText
+                        mergedRows[i].userApprovedTiming = prev.userApprovedTiming
+                    }
                     if prev.isReviewed || prev.userModifiedText {
                         mergedRows[i].userModifiedText = prev.userModifiedText
                         mergedRows[i].masterText = prev.masterText
@@ -428,8 +472,8 @@ extension AppModel {
         notifySubCompareMutated()
 
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             model.subCompareTimingMode = prevMode
             model.subComparePinnedTimingSlot = prevPinned
             model.subCompareRows = prevRows
@@ -464,8 +508,8 @@ extension AppModel {
         notifySubCompareMutated()
 
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             if let i = model.subCompareRows.firstIndex(where: { $0.id == rowID }) {
                 model.subCompareRows[i] = before
                 model.refreshSubCompareLiveSubtitles()
@@ -495,8 +539,8 @@ extension AppModel {
         notifySubCompareMutated()
 
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             if let i = model.subCompareRows.firstIndex(where: { $0.id == rowID }) {
                 model.subCompareRows[i] = before
                 model.refreshSubCompareLiveSubtitles()
@@ -556,8 +600,8 @@ extension AppModel {
         notifySubCompareMutated()
 
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             if let i = model.subCompareRows.firstIndex(where: { $0.id == rowID }) {
                 model.subCompareRows[i] = before
                 model.refreshSubCompareLiveSubtitles()
@@ -585,8 +629,8 @@ extension AppModel {
         notifySubCompareMutated()
 
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             if let i = model.subCompareRows.firstIndex(where: { $0.id == rowID }) {
                 model.subCompareRows[i].masterText = previous
                 model.subCompareRows[i].isReviewed = previousReviewed
@@ -604,8 +648,8 @@ extension AppModel {
         refreshSubCompareLiveSubtitles()
         notifySubCompareMutated()
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             model.toggleSubCompareMasterItalic(rowID: rowID, undoManager: nil)
         }
         undoManager?.setActionName("Toggle Master Italic")
@@ -617,11 +661,35 @@ extension AppModel {
         refreshSubCompareLiveSubtitles()
         notifySubCompareMutated()
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             model.toggleSubCompareMasterTopZone(rowID: rowID, undoManager: nil)
         }
         undoManager?.setActionName("Toggle Master Top Zone")
+    }
+
+    func toggleSubCompareTextApproval(rowID: UUID, undoManager: UndoManager? = nil) {
+        guard let i = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
+        subCompareRows[i].userApprovedText.toggle()
+        let epoch = subCompareUndoEpoch
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let self, self.subCompareUndoEpoch == epoch else { return }
+            self.toggleSubCompareTextApproval(rowID: rowID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Approve Text")
+        notifySubCompareMutated()
+    }
+
+    func toggleSubCompareTimingApproval(rowID: UUID, undoManager: UndoManager? = nil) {
+        guard let i = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
+        subCompareRows[i].userApprovedTiming.toggle()
+        let epoch = subCompareUndoEpoch
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let self, self.subCompareUndoEpoch == epoch else { return }
+            self.toggleSubCompareTimingApproval(rowID: rowID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Approve Timing")
+        notifySubCompareMutated()
     }
 
     func toggleSubCompareRowReviewed(rowID: UUID) {
@@ -682,8 +750,8 @@ extension AppModel {
         notifySubCompareMutated()
 
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             model.subCompareRows = snapshot
             model.refreshSubCompareLiveSubtitles()
             model.notifySubCompareMutated()
@@ -714,8 +782,8 @@ extension AppModel {
         notifySubCompareMutated()
 
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             model.subCompareRows = snapshot
             model.refreshSubCompareLiveSubtitles()
             model.notifySubCompareMutated()
@@ -737,8 +805,8 @@ extension AppModel {
         notifySubCompareMutated()
 
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             model.subCompareRows = snapshot
             model.refreshSubCompareLiveSubtitles()
             model.notifySubCompareMutated()
@@ -851,14 +919,10 @@ extension AppModel {
                        let track = OriginalCCReferenceHelper.findBestEmbeddedOriginalSubtitleTrack(
                            in: probed, sourceLanguage: sourceLang
                        ), let ffmpegPath, !ffmpegPath.isEmpty {
-                        let output = FileManager.default.temporaryDirectory
-                            .appending(path: "\(UUID().uuidString).\(track.preferredTextExtension)")
-                        defer { try? FileManager.default.removeItem(at: output) }
-                        let args = SoftsubExtractor.ffmpegArguments(inputPath: url.path, track: track, outputPath: output.path)
-                        let result = try? await box.run(executable: ffmpegPath, arguments: args, timeout: 600, stdoutLimit: 0)
+                        let cues = try? await Self.readEmbeddedCC(video: url, track: track, ffmpeg: ffmpegPath, box: box)
                         guard self.subCompareSessionID == sessionID, !Task.isCancelled else { return }
-                        if result?.status == 0, self.subCompareOriginalCCCues.isEmpty, !self.isSubCompareBusy {
-                            self.loadOriginalCCReference(from: output, label: "Embedded \(track.shortCodecLabel) (\(track.languageCode ?? sourceLang))")
+                        if let cues, self.subCompareOriginalCCCues.isEmpty, self.subCompareReferenceTask == nil {
+                            self.installOriginalCC(cues, label: "Embedded \(track.shortCodecLabel) (\(track.languageCode ?? sourceLang))")
                         }
                     }
                 }
@@ -866,13 +930,20 @@ extension AppModel {
 
             let directory = cacheRoot.appending(path: "cache/scene_cuts", directoryHint: .isDirectory)
             let cuts: [Int]
-            if let cached = SceneCutDetector.loadCachedSceneCuts(in: directory, videoURL: url) {
+            let cachedCuts = await BackgroundIO.run {
+                SceneCutDetector.loadCachedSceneCuts(in: directory, videoURL: url)
+            }
+            guard !Task.isCancelled, self.subCompareSessionID == sessionID else { return }
+            if let cached = cachedCuts {
                 cuts = cached
             } else if let ffmpegPath, !ffmpegPath.isEmpty {
                 guard let detected = try? await Self.detectSceneCuts(video: url, ffmpeg: ffmpegPath, box: box),
                       self.subCompareSessionID == sessionID, !Task.isCancelled else { return }
                 cuts = detected
-                SceneCutDetector.saveCachedSceneCuts(cuts, in: directory, videoURL: url)
+                await BackgroundIO.run {
+                    SceneCutDetector.saveCachedSceneCuts(detected, in: directory, videoURL: url)
+                }
+                guard !Task.isCancelled, self.subCompareSessionID == sessionID else { return }
             } else {
                 return
             }
@@ -882,6 +953,7 @@ extension AppModel {
         }
     }
 
+    @concurrent
     private nonisolated static func detectSceneCuts(video: URL, ffmpeg: String, box: LocalProcessBox) async throws -> [Int] {
         let output = try await box.run(
             executable: ffmpeg, arguments: SceneCutDetector.ffmpegArguments(videoURL: video),
@@ -894,38 +966,71 @@ extension AppModel {
 
     // MARK: - Local CC and independently requested STT / Stage 2.5 reference layers
 
-    func attachExternalOriginalCC(url: URL) {
-        loadOriginalCCReference(from: url, label: url.lastPathComponent)
+    @concurrent
+    private nonisolated static func readEmbeddedCC(
+        video: URL, track: SubtitleTrackInfo, ffmpeg: String, box: LocalProcessBox
+    ) async throws -> [SubCompareCue] {
+        let output = FileManager.default.temporaryDirectory
+            .appending(path: "\(UUID().uuidString).\(track.preferredTextExtension)")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let args = SoftsubExtractor.ffmpegArguments(inputPath: video.path, track: track, outputPath: output.path)
+        let result = try await box.run(executable: ffmpeg, arguments: args, timeout: 600, stdoutLimit: 0)
+        try Task.checkCancellation()
+        guard result.status == 0 else { throw CocoaError(.fileReadCorruptFile) }
+        return try SubtitleFileParser.parse(url: output)
     }
 
-    /// Loading CC is local. Explicit mock responses retain the offline enrichment fixture.
+    func attachExternalOriginalCC(url: URL) {
+        guard !isSubCompareBusy, subComparePolishTask == nil else { return }
+        subCompareReferenceTask?.cancel()
+        let sessionID = subCompareSessionID
+        subCompareReferenceTask = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.subCompareReferenceTask = nil } }
+            do {
+                let cues = try await BackgroundIO.run { try SubtitleFileParser.parse(url: url) }
+                guard let self, !Task.isCancelled, self.subCompareSessionID == sessionID else { return }
+                self.installOriginalCC(cues, label: url.lastPathComponent)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.subCompareErrorMessage = "Could not parse CC file \(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Explicit mock responses retain the synchronous offline enrichment fixture.
     func loadOriginalCCReference(
         from url: URL,
         label: String,
         launchOverride: WorkerLaunchConfiguration? = nil,
         mockBatchResponses: [String]? = nil
     ) {
-        guard !isSubCompareBusy, subComparePolishTask == nil else { return }
+        guard Store.isOverridden else { return attachExternalOriginalCC(url: url) }
         do {
             let cues = try SubtitleFileParser.parse(url: url)
-            guard !cues.isEmpty else {
-                subCompareErrorMessage = "No dialogue cues found in original-language CC file \(url.lastPathComponent)."
-                return
-            }
-            subCompareOriginalCCCues = cues
-            subCompareOriginalCCSourceLabel = "\(label) (\(cues.count) lines)"
-            subCompareErrorMessage = nil
-
-            alignSubCompareReference()
-            recomputeSubCompareTimingScores(reapplyMode: false)
-            subCompareStatusMessage = "Loaded \(cues.count) original-language cues."
-            notifySubCompareMutated()
+            guard installOriginalCC(cues, label: label) else { return }
             if let mockBatchResponses {
                 enrichSubCompareReference(launchOverride: launchOverride, mockBatchResponses: mockBatchResponses)
             }
         } catch {
             subCompareErrorMessage = "Could not parse CC file \(url.lastPathComponent): \(error.localizedDescription)"
         }
+    }
+
+    @discardableResult
+    private func installOriginalCC(_ cues: [SubCompareCue], label: String) -> Bool {
+        guard !isSubCompareBusy, subComparePolishTask == nil else { return false }
+        guard !cues.isEmpty else {
+            subCompareErrorMessage = "No dialogue cues found in original-language CC file \(label)."
+            return false
+        }
+        subCompareOriginalCCCues = cues
+        subCompareOriginalCCSourceLabel = "\(label) (\(cues.count) lines)"
+        subCompareErrorMessage = nil
+        alignSubCompareReference()
+        recomputeSubCompareTimingScores(reapplyMode: false)
+        subCompareStatusMessage = "Loaded \(cues.count) original-language cues."
+        notifySubCompareMutated()
+        return true
     }
 
     /// Rebuild from cue times, including when the CC was loaded before the comparison tracks.
@@ -1054,7 +1159,7 @@ extension AppModel {
                 if self.subCompareSTTProcessBox === procBox { self.subCompareSTTTask = nil }
             }
             let onProgress: @Sendable (Stage15ProgressUpdate) -> Void = { [weak self] update in
-                Task { @MainActor in
+                DispatchQueue.main.async { [weak self] in
                     guard let self, self.subCompareSessionID == capturedSessionID,
                           self.subCompareSTTProcessBox === procBox, self.subCompareSTTTask != nil else { return }
                     self.subCompareStatusMessage = update.message
@@ -1069,6 +1174,7 @@ extension AppModel {
                 )
                 guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
                 self.isSubCompareBusy = false
+                self.cacheRevision &+= 1
                 guard !outcome.pausedRateLimited, !outcome.wasCancelled else {
                     self.subCompareStatusMessage = outcome.pausedRateLimited
                         ? "Transcription paused at the API limit. Transcribe again to resume from saved chunks."
@@ -1185,7 +1291,7 @@ extension AppModel {
                 if self.subCompareEnrichProcessBox === procBox { self.subCompareEnrichTask = nil }
             }
             let onProgress: @Sendable (Stage25ProgressUpdate) -> Void = { [weak self] update in
-                Task { @MainActor in
+                DispatchQueue.main.async { [weak self] in
                     guard let self, self.subCompareSessionID == capturedSessionID,
                           self.subCompareEnrichProcessBox === procBox, self.subCompareEnrichTask != nil else { return }
                     self.subCompareStatusMessage = update.message
@@ -1271,8 +1377,8 @@ extension AppModel {
             }
             let onEvent: @Sendable (WorkerEvent) -> Void = { [weak self] event in
                 guard let message = event.message, event.kind == .progress || event.kind == .rateLimited else { return }
-                Task { @MainActor in
-                    guard let self, self.subCompareSessionID == capturedSessionID, !Task.isCancelled,
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.subCompareSessionID == capturedSessionID,
                           self.subCompareJudgeProcessBox === box, self.subCompareJudgeTask != nil else { return }
                     self.subCompareStatusMessage = message
                 }
@@ -1323,8 +1429,8 @@ extension AppModel {
         guard count > 0 else { return }
         let originals = priorRows
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             // A new reference can arrive between applying the picks and undoing them.
             var restored = model.subCompareRows
             for i in restored.indices {
@@ -1437,7 +1543,7 @@ extension AppModel {
                 if self.subComparePolishProcessBox === procBox { self.subComparePolishTask = nil }
             }
             let onProgress: @Sendable (String) -> Void = { [weak self] msg in
-                Task { @MainActor in
+                DispatchQueue.main.async { [weak self] in
                     guard let self, self.subCompareSessionID == capturedSessionID,
                           self.subComparePolishProcessBox === procBox, self.subComparePolishTask != nil else { return }
                     self.subCompareStatusMessage = msg
@@ -1473,8 +1579,8 @@ extension AppModel {
         notifySubCompareMutated()
 
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             if let i = model.subCompareRows.firstIndex(where: { $0.id == rowID }) {
                 model.subCompareRows[i] = before
                 model.refreshSubCompareLiveSubtitles()
@@ -1526,70 +1632,6 @@ extension AppModel {
                 rationale: note
             )
         }
-    }
-
-    func defaultSubCompareExportDirectory() -> URL {
-        if let videoURL = subCompareVideoURL {
-            let parent = videoURL.deletingLastPathComponent()
-            if FileManager.default.isWritableFile(atPath: parent.path) {
-                return parent
-            }
-        }
-        if let firstPath = subCompareTracks.compactMap(\.sourcePath).first {
-            let parent = URL(fileURLWithPath: firstPath).deletingLastPathComponent()
-            if FileManager.default.isWritableFile(atPath: parent.path) {
-                return parent
-            }
-        }
-        return FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-    }
-
-    @discardableResult
-    func exportSubCompareMaster(
-        to directory: URL,
-        includeSRT: Bool = true,
-        includeASS: Bool = true,
-        includeReleaseNotes: Bool = false,
-        styleOverride: ASSStyleOptions? = nil,
-        extraASSBundles: [ASSNonDialogueBundle] = [],
-        format: SubtitleExportFormat = .combined
-    ) throws -> SubtitleExportResult {
-        let cues = makeSubCompareExportableCues()
-        guard !cues.isEmpty else {
-            throw SubtitleExportError.noExportableCues
-        }
-        let preset = resolvedSubComparePreset()
-        let stem = SubtitleExporter.baseFilenameStem(
-            forVideoPath: subCompareVideoURL?.path ?? (format.isStandalone ? "" : subCompareTracks.compactMap(\.sourcePath).first ?? ""),
-            fallbackTitle: subCompareSessionTitle.isEmpty ? "master_subtitles" : (format.isStandalone ? subCompareSessionTitle : "\(subCompareSessionTitle)_master")
-        )
-        let options = SubtitleExportOptions(
-            exportSRT: includeSRT,
-            exportASS: includeASS,
-            exportReleaseNotes: includeReleaseNotes,
-            videoWidth: subCompareVideoWidth,
-            videoHeight: subCompareVideoHeight,
-            title: subCompareSessionTitle,
-            presetName: preset?.name ?? "Master Comparison",
-            sourceLanguage: preset?.sourceLanguage ?? "jpn",
-            assStyle: styleOverride ?? preset?.assStyleOptions ?? .default,
-            assStyleMerge: resolvedSubCompareASSStyleMerge(),
-            extraASSBundles: extraASSBundles
-        )
-        if format.isStandalone {
-            return try SubtitleExporter.exportStandalone(
-                cues: cues, stem: stem, to: directory, format: format, options: options
-            )
-        }
-        return try SubtitleExporter.export(
-            cues: cues,
-            revisions: makeSubCompareReleaseNoteEntries(),
-            stem: stem,
-            to: directory,
-            options: options,
-            format: format
-        )
     }
 
     // MARK: - Helpers
@@ -1684,20 +1726,30 @@ extension AppModel {
 
     // MARK: - S-041 Interactive Mini Audio Waveform Strip
 
-    var subCompareCachedAudioWavURL: URL? {
-        let sessionWav = stageCache.stage15AudioURL(for: subCompareSessionID)
-        if AudioTrackExtractor.isValidWaveFile(at: sessionWav) {
-            return sessionWav
-        }
-        for track in subCompareTracks {
-            if let jobUID = track.sourceJobUID {
-                let jobWav = stageCache.stage15AudioURL(for: jobUID)
-                if AudioTrackExtractor.isValidWaveFile(at: jobWav) {
-                    return jobWav
+    /// Cache negative probes too. Reading the waveform controls never opens a file.
+    func refreshSubCompareAudioCache() {
+        let ids = [subCompareSessionID] + subCompareTracks.compactMap(\.sourceJobUID)
+        guard subCompareWavSources != ids || subCompareWavRevision != cacheRevision else { return }
+        subCompareAudioCheckTask?.cancel()
+        subCompareWavSources = ids
+        subCompareWavRevision = cacheRevision
+        subCompareCachedAudioWavURL = nil
+        let cache = stageCache
+        subCompareAudioCheckTask = Task { [weak self] in
+            await self?.waitForCacheWrites()
+            guard !Task.isCancelled else { return }
+            let url = await BackgroundIO.run {
+                ids.lazy.map { cache.stage15AudioURL(for: $0) }.first {
+                    !Task.isCancelled && AudioTrackExtractor.isValidWaveFile(at: $0)
                 }
             }
+            guard let self, !Task.isCancelled, self.subCompareWavSources == ids else { return }
+            self.subCompareAudioCheckTask = nil
+            self.subCompareCachedAudioWavURL = url
+            if self.sidebar == .subCompare, url != nil || self.subCompareVideoURL == nil {
+                self.loadSubCompareWaveformForSelectedRow()
+            }
         }
-        return nil
     }
 
     var subCompareHasWaveformMedia: Bool {
@@ -1719,6 +1771,7 @@ extension AppModel {
     }
 
     func loadSubCompareWaveformForSelectedRow() {
+        refreshSubCompareAudioCache()
         subCompareWaveformTask?.cancel()
         subCompareWaveformTask = nil
 
@@ -1765,6 +1818,7 @@ extension AppModel {
 
         let sessionID = subCompareSessionID
         subCompareWaveformTask = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.subCompareWaveformTask = nil } }
             do {
                 let extracted = try await cache.loadWindow(
                     cachedWavURL: cachedWav,
@@ -1827,24 +1881,89 @@ extension AppModel {
     }
 
     func persistCurrentSubCompareSession() {
+        guard !deletingSessionIDs.contains(subCompareSessionID) else { return }
         guard !subCompareTracks.isEmpty || !subCompareRows.isEmpty else { return }
         let snapshot = makeCurrentSubCompareSessionSnapshot()
-        try? subCompareSessionStore.save(snapshot, markAsLastActive: true)
-        subCompareSavedSessions = subCompareSessionStore.listSummaries()
+        let store = subCompareSessionStore
+        if Store.isOverridden {
+            do {
+                try store.save(snapshot, markAsLastActive: true)
+                recordSavedSession(snapshot.summary)
+            } catch {
+                subCompareErrorMessage = error.localizedDescription
+            }
+            return
+        }
+        if pendingSessionSave?.id == snapshot.id { pendingSessionSave?.work.cancel() }
+        let token = UUID()
+        let work = DispatchWorkItem { @Sendable [weak self] in
+            let errorMessage: String?
+            do {
+                try store.save(snapshot, markAsLastActive: true)
+                errorMessage = nil
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            let summary = snapshot.summary
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.pendingSessionSave?.token == token { self.pendingSessionSave = nil }
+                if let errorMessage { self.subCompareErrorMessage = errorMessage }
+                else { self.recordSavedSession(summary) }
+            }
+        }
+        pendingSessionSave = (snapshot.id, token, work)
+        sessionFiles.async(execute: work)
     }
 
-    func refreshSubCompareSessionList() {
-        subCompareSavedSessions = subCompareSessionStore.listSummaries()
+    private func recordSavedSession(_ summary: SubCompareSessionSummary) {
+        subCompareSavedSessions.removeAll { $0.id == summary.id }
+        subCompareSavedSessions.insert(summary, at: 0)
     }
 
     func restoreLastSubCompareSessionIfNeeded() {
-        refreshSubCompareSessionList()
-        guard !Store.isOverridden, subCompareTracks.isEmpty else { return }
-        guard let restored = subCompareSessionStore.loadLastActive() else { return }
-        applySubCompareSession(restored)
+        guard !Store.isOverridden else { return }
+        loadSubCompareSession(id: nil)
+    }
+
+    private func loadSubCompareSession(id: UUID?) {
+        sessionLoadTask?.cancel()
+        sessionFileGeneration &+= 1
+        let generation = sessionFileGeneration
+        let currentID = subCompareSessionID
+        let store = subCompareSessionStore
+        let queue = sessionFiles
+        sessionLoadTask = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.sessionLoadTask = nil } }
+            do {
+                let (session, summaries): (SubCompareSession?, [SubCompareSessionSummary]) =
+                    try await withCheckedThrowingContinuation { continuation in
+                        queue.async {
+                            continuation.resume(with: Result {
+                                let loaded = try id.map { try store.load(id: $0) } ?? store.loadLastActive()
+                                return (loaded, store.listSummaries())
+                            })
+                        }
+                    }
+                guard let self, !Task.isCancelled, self.sessionFileGeneration == generation,
+                      self.subCompareSessionID == currentID else { return }
+                self.subCompareSavedSessions = summaries
+                guard let session, id != nil || (self.subCompareTracks.isEmpty && self.subCompareImportTasks.isEmpty
+                    && self.subCompareReferenceTask == nil && self.subCompareVideoURL == nil && self.subCompareOriginalCCCues.isEmpty) else { return }
+                self.applySubCompareSession(session)
+                if id != nil {
+                    self.persistCurrentSubCompareSession()
+                    self.subCompareStatusMessage = "Restored session '\(session.title)'."
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.subCompareErrorMessage = "Could not open session: \(error.localizedDescription)"
+            }
+        }
     }
 
     func applySubCompareSession(_ session: SubCompareSession) {
+        cancelSubCompareImports()
         cancelSubCompareBackgroundWork()
         subComparePlayer.teardown()
         subCompareChapters = []
@@ -1877,7 +1996,8 @@ extension AppModel {
         subComparePolishSuggestions = [:]
         subCompareErrorMessage = nil
 
-        if let path = session.attachedVideoPath, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
+        // SubCompareSession decoding already validated the attached path with SafeFiles.
+        if let path = session.attachedVideoPath, !path.isEmpty {
             let url = URL(fileURLWithPath: path)
             subCompareVideoURL = url
             if !Store.isOverridden {
@@ -1888,7 +2008,6 @@ extension AppModel {
         } else {
             subCompareVideoURL = nil
         }
-        refreshSubCompareSessionList()
     }
 
     func newSubCompareSession() {
@@ -1897,6 +2016,9 @@ extension AppModel {
     }
 
     private func resetSubCompareSession() {
+        sessionLoadTask?.cancel()
+        sessionLoadTask = nil
+        cancelSubCompareImports()
         cancelSubCompareBackgroundWork()
         subComparePlayer.teardown()
         subCompareAudioTracks = []
@@ -1925,36 +2047,46 @@ extension AppModel {
         subComparePolishSuggestions = [:]
         subCompareErrorMessage = nil
         subCompareStatusMessage = "Started a new Sub Compare session."
-        refreshSubCompareSessionList()
     }
 
     func openSubCompareSession(id: UUID) {
-        if id == subCompareSessionID { return }
+        guard id != subCompareSessionID, !deletingSessionIDs.contains(id) else { return }
         persistCurrentSubCompareSession()
-        do {
-            let loaded = try subCompareSessionStore.load(id: id)
-            applySubCompareSession(loaded)
-            try? subCompareSessionStore.save(loaded, markAsLastActive: true)
-            subCompareStatusMessage = "Restored session '\(loaded.title)'."
-        } catch {
-            subCompareErrorMessage = "Could not open session: \(error.localizedDescription)"
-        }
+        loadSubCompareSession(id: id)
     }
 
     func deleteSubCompareSession(id: UUID) {
-        do {
-            try subCompareSessionStore.delete(id: id)
-            refreshSubCompareSessionList()
-            if id == subCompareSessionID {
-                if let next = subCompareSessionStore.loadLastActive() {
-                    applySubCompareSession(next)
-                } else {
-                    resetSubCompareSession()
-                }
+        guard deletingSessionIDs.insert(id).inserted else { return }
+        sessionLoadTask?.cancel()
+        sessionLoadTask = nil
+        let store = subCompareSessionStore
+        if pendingSessionSave?.id == id {
+            pendingSessionSave?.work.cancel()
+            pendingSessionSave = nil
+        }
+        sessionFiles.async { [weak self] in
+            let errorMessage: String?
+            do {
+                try store.delete(id: id)
+                errorMessage = nil
+            } catch {
+                errorMessage = error.localizedDescription
             }
-            subCompareStatusMessage = "Deleted Sub Compare session."
-        } catch {
-            subCompareErrorMessage = "Could not delete session: \(error.localizedDescription)"
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.deletingSessionIDs.remove(id)
+                if let errorMessage {
+                    self.subCompareErrorMessage = "Could not delete session: \(errorMessage)"
+                    if self.subCompareSessionID == id { self.persistCurrentSubCompareSession() }
+                    return
+                }
+                self.subCompareSavedSessions.removeAll { $0.id == id }
+                if self.subCompareSessionID == id {
+                    self.resetSubCompareSession()
+                    self.loadSubCompareSession(id: nil)
+                }
+                self.subCompareStatusMessage = "Deleted Sub Compare session."
+            }
         }
     }
 
@@ -1984,8 +2116,8 @@ extension AppModel {
         subCompareStatusMessage = "Auto-filled \(filledCount) consensus row\(filledCount == 1 ? "" : "s") (⌘Z to undo)."
 
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { model in
-            guard model.subCompareUndoEpoch == epoch else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             model.subCompareRows = before
             model.refreshSubCompareLiveSubtitles()
             model.persistCurrentSubCompareSession()
