@@ -3,6 +3,15 @@ import MultiLockOnSystemKit
 import Observation
 import Vision
 
+/// Never forward a Keychain credential or an API-key query to a redirect target.
+private nonisolated final class RejectProviderRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 /// Manages pluggable 5-stage engine configurations, macOS Keychain API keys,
 /// live Gemini API model discovery, RAM-aware local offline defaults,
 /// Pipeline Presets, and non-blocking `Test Engine` diagnostics.
@@ -103,12 +112,15 @@ final class EngineManager {
     }
 
     func hasRemoteServerToken(for profile: RemoteServerProfile) -> Bool {
-        let token = (try? secretStore.readSecret(forKey: profile.keychainAccountKey)) ?? nil
-        return !(token?.isEmpty ?? true)
+        readRemoteServerToken(for: profile) != nil
     }
 
     func readRemoteServerToken(for profile: RemoteServerProfile) -> String? {
-        (try? secretStore.readSecret(forKey: profile.keychainAccountKey)) ?? nil
+        guard let current = remoteServer(id: profile.id), current.kind == profile.kind,
+              current.normalizedBaseURL == profile.normalizedBaseURL,
+              let raw = try? secretStore.readSecret(forKey: current.keychainAccountKey) else { return nil }
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.isEmpty ? nil : token
     }
 
     @discardableResult
@@ -146,12 +158,19 @@ final class EngineManager {
     ) {
         guard let idx = remoteServers.firstIndex(where: { $0.id == updated.id }) else { return }
         let previous = remoteServers[idx]
-        remoteServers[idx] = updated
-        if clearToken {
-            try? secretStore.deleteSecret(forKey: updated.keychainAccountKey)
-        } else if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
-            try? secretStore.saveSecret(token, forKey: updated.keychainAccountKey)
+        guard (try? RemoteServerDiscovery.validatedBaseURL(updated.baseURL)) != nil else { return }
+        let changedEndpoint = previous.normalizedBaseURL != updated.normalizedBaseURL || previous.kind != updated.kind
+        do {
+            if !clearToken, let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+                try secretStore.saveSecret(token, forKey: updated.keychainAccountKey)
+            } else if clearToken || changedEndpoint {
+                try secretStore.deleteSecret(forKey: updated.keychainAccountKey)
+            }
+        } catch {
+            serverStatusMessages[updated.id] = "Could not update the server token in Keychain."
+            return
         }
+        remoteServers[idx] = updated
         persistRemoteServers()
 
         undoManager?.registerUndo(withTarget: self) { manager in
@@ -162,13 +181,15 @@ final class EngineManager {
 
     func removeRemoteServer(id: UUID, undoManager: UndoManager? = nil) {
         guard let idx = remoteServers.firstIndex(where: { $0.id == id }) else { return }
+        let savedToken = readRemoteServerToken(for: remoteServers[idx])
         let removed = remoteServers.remove(at: idx)
-        let savedToken = readRemoteServerToken(for: removed)
         try? secretStore.deleteSecret(forKey: removed.keychainAccountKey)
         serverStatusMessages[id] = nil
         persistRemoteServers()
 
         if configuration.stage15RemoteServerID == id { configuration.stage15RemoteServerID = nil }
+        if configuration.geminiFallbackRemoteServerID == id { configuration.geminiFallbackRemoteServerID = nil }
+        if configuration.stage15MossRemoteServerID == id { configuration.stage15MossRemoteServerID = nil }
         if configuration.stage2RemoteServerID == id { configuration.stage2RemoteServerID = nil }
         if configuration.stage2EscalationRemoteServerID == id { configuration.stage2EscalationRemoteServerID = nil }
         if configuration.stage25RemoteServerID == id { configuration.stage25RemoteServerID = nil }
@@ -200,7 +221,7 @@ final class EngineManager {
 
         let token = readRemoteServerToken(for: profile)
         guard let request = RemoteServerDiscovery.makeDiscoveryRequest(for: profile, bearerToken: token) else {
-            serverStatusMessages[serverID] = "Invalid server URL. Use http://host:port/v1."
+            serverStatusMessages[serverID] = RemoteServerDiscoveryError.invalidURL("").localizedDescription
             return
         }
 
@@ -209,7 +230,7 @@ final class EngineManager {
 
         let outcome: Result<[String], Error> = await Task.detached(priority: .userInitiated) {
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await URLSession.shared.data(for: request, delegate: RejectProviderRedirects())
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                     throw RemoteServerDiscoveryError.httpError(http.statusCode)
                 }
@@ -221,6 +242,8 @@ final class EngineManager {
         }.value
 
         testingServerIDs.remove(serverID)
+        guard let current = remoteServer(id: serverID), current.kind == profile.kind,
+              current.normalizedBaseURL == profile.normalizedBaseURL else { return }
         switch outcome {
         case .success(let models):
             let summary = models.isEmpty
@@ -243,7 +266,7 @@ final class EngineManager {
         var presence: [APIKeyAccount: Bool] = [:]
         for account in APIKeyAccount.allCases {
             let value = (try? secretStore.read(account: account)) ?? nil
-            presence[account] = !(value?.isEmpty ?? true)
+            presence[account] = !(value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         }
         keyPresence = presence
     }
@@ -277,7 +300,8 @@ final class EngineManager {
     /// and caches them newest-first (automatically surfacing Gemini 3.x and 4.x models on the key).
     func refreshGeminiModels() async {
         guard !isRefreshingGeminiModels else { return }
-        guard let apiKey = (try? secretStore.read(account: .gemini)) ?? nil, !apiKey.isEmpty else {
+        guard let apiKey = try? secretStore.read(account: .gemini)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !apiKey.isEmpty else {
             geminiRefreshNote = "Save a Gemini API key first to load live models."
             return
         }
@@ -288,7 +312,7 @@ final class EngineManager {
 
         let outcome: Result<[GeminiModelDescriptor], Error> = await Task.detached(priority: .userInitiated) {
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await URLSession.shared.data(for: request, delegate: RejectProviderRedirects())
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                     throw NSError(
                         domain: "GeminiModels",
@@ -638,7 +662,8 @@ final class EngineManager {
                 stage: stage.rawValue,
                 engine: config.stage2Engine.rawValue,
                 model: config.stage2Model,
-                baseURL: config.stage2CustomBaseURL.isEmpty ? nil : config.stage2CustomBaseURL,
+                baseURL: config.stage2Engine == .openAICustomVision || config.stage2Engine == .ollamaLlamaCpp
+                    ? (try? RemoteServerDiscovery.validatedBaseURL(config.stage2CustomBaseURL)) : nil,
                 apiKeyPresent: account.map { hasKey[$0] == true } ?? true
             )
         case .stage25Enrichment:

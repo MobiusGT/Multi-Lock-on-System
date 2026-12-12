@@ -140,6 +140,12 @@ struct STTComparePage: View {
         }
         .sheet(item: $inspectingCue) { cue in
             fullFrameInspectionSheet(for: cue)
+                .task(id: cue.uid) {
+                    let uid = cue.uid
+                    guard let image = await model.loadFullFrame(for: cue), !Task.isCancelled,
+                          inspectingCue?.uid == uid else { return }
+                    inspectedFrame = image
+                }
         }
     }
 
@@ -525,36 +531,39 @@ struct STTComparePage: View {
         removeKeyboardMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-
-            // ⌥Space (keyCode 49): Play/Pause active cue audio clip WITHOUT leaving the text editor or inserting NBSP!
-            if event.keyCode == 49 && flags == [.option] {
-                if let cue = activeFocusedOrSelectedCue() {
-                    model.toggleAudioClip(for: cue)
-                    return nil
+            let keyCode = event.keyCode
+            let handled = MainActor.assumeIsolated {
+                // ⌥Space (keyCode 49): Play/Pause active cue audio clip WITHOUT leaving the text editor or inserting NBSP!
+                if keyCode == 49 && flags == [.option] {
+                    if let cue = activeFocusedOrSelectedCue() {
+                        model.toggleAudioClip(for: cue)
+                        return true
+                    }
                 }
-            }
 
-            // ⌘↓ (keyCode 125): Jump cursor directly into next cue's text editor
-            if event.keyCode == 125 && flags == [.command] {
-                jumpFocus(by: 1)
-                return nil
-            }
-
-            // ⌘↑ (keyCode 126): Jump cursor directly into previous cue's text editor
-            if event.keyCode == 126 && flags == [.command] {
-                jumpFocus(by: -1)
-                return nil
-            }
-
-            // ⌘Return (keyCode 36): Verify active cue and advance cursor to next cue
-            if event.keyCode == 36 && flags == [.command] {
-                if let cue = activeFocusedOrSelectedCue() {
-                    verifyAndJumpNext(cue: cue)
-                    return nil
+                // ⌘↓ (keyCode 125): Jump cursor directly into next cue's text editor
+                if keyCode == 125 && flags == [.command] {
+                    jumpFocus(by: 1)
+                    return true
                 }
-            }
 
-            return event
+                // ⌘↑ (keyCode 126): Jump cursor directly into previous cue's text editor
+                if keyCode == 126 && flags == [.command] {
+                    jumpFocus(by: -1)
+                    return true
+                }
+
+                // ⌘Return (keyCode 36): Verify active cue and advance cursor to next cue
+                if keyCode == 36 && flags == [.command] {
+                    if let cue = activeFocusedOrSelectedCue() {
+                        verifyAndJumpNext(cue: cue)
+                        return true
+                    }
+                }
+
+                return false
+            }
+            return handled ? nil : event
         }
     }
 
@@ -598,8 +607,5 @@ struct STTComparePage: View {
     private func openFrameSheet(for cue: SubtitleCue) {
         inspectedFrame = nil
         inspectingCue = cue
-        Task {
-            inspectedFrame = await model.loadFullFrame(for: cue)
-        }
     }
 }

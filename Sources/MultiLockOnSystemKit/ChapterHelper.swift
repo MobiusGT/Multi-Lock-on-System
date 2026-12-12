@@ -71,9 +71,9 @@ public struct MediaChapter: Identifiable, Hashable, Codable, Sendable {
         let m = (totalSec % 3600) / 60
         let s = totalSec % 60
         if h > 0 {
-            return String(format: "%d:%02d:%02d", h, m, s)
+            return String(format: "%ld:%02ld:%02ld", h, m, s)
         }
-        return String(format: "%02d:%02d", m, s)
+        return String(format: "%02ld:%02ld", m, s)
     }
 }
 

@@ -156,42 +156,38 @@ enum Stage2RunnerError: Error, LocalizedError, Sendable {
 enum Stage2Runner {
     nonisolated static func secretEnvironment(
         for engine: Stage2VisionEngine,
+        model: String,
+        baseURL: String?,
+        role: WorkerEndpointRole = .primary,
         remoteServer: RemoteServerProfile? = nil,
         readSecret: (APIKeyAccount) -> String?,
         readRemoteToken: ((RemoteServerProfile) -> String?)? = nil
     ) throws -> [String: String] {
         if engine == .remoteLAN {
-            guard let server = remoteServer else {
+            guard let server = remoteServer, server.kind.supportsVisionAndLLM else {
                 throw Stage2RunnerError.missingRemoteServer
             }
-            if let token = readRemoteToken?(server)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !token.isEmpty
-            {
-                return ["REMOTE_LAN_API_KEY": token]
-            }
-            return [:]
+            return try role.remoteEnvironment(server, token: readRemoteToken?(server))
         }
 
-        guard let account = engine.apiKeyAccount else {
-            return [:]
+        guard let account = engine.apiKeyAccount else { return [:] }
+        let provider: WorkerEndpointRole.Provider
+        if engine == .geminiAPI {
+            provider = .gemini
+        } else if let baseURL {
+            let validated = try RemoteServerDiscovery.validatedBaseURL(baseURL)
+            switch URL(string: validated)?.host()?.lowercased() {
+            case "api.anthropic.com": provider = .anthropic
+            case "api.openai.com": provider = .openai
+            default: return [:] // Custom endpoints must use a named profile for authentication.
+            }
+        } else {
+            provider = model.lowercased().contains("claude") ? .anthropic : .openai
         }
-        guard let key = readSecret(account)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !key.isEmpty
-        else {
+        guard let key = readSecret(account)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
             throw Stage2RunnerError.missingAPIKey(account.label)
         }
-        switch engine {
-        case .geminiAPI:
-            return ["GEMINI_API_KEY": key]
-        case .openAICustomVision:
-            return [
-                "OPENAI_API_KEY": key,
-                "ANTHROPIC_API_KEY": key,
-                "CUSTOM_VISION_API_KEY": key,
-            ]
-        case .mlxVLM, .ollamaLlamaCpp, .remoteLAN, .paddleOCR:
-            return [:]
-        }
+        return try role.environment(provider: provider, baseURL: baseURL, key: key)
     }
 
     nonisolated static func run(
@@ -345,7 +341,6 @@ enum Stage2Runner {
         )
 
         let effectiveBaseURL = request.resolvedBaseURL
-            ?? (request.engines.stage2CustomBaseURL.isEmpty ? nil : request.engines.stage2CustomBaseURL)
 
         let payload = WorkerStage2OCRPayload(
             jobID: request.jobUID.uuidString,
@@ -378,7 +373,7 @@ enum Stage2Runner {
         do {
             let response = try await WorkerProcessClient.execute(
                 request: workerReq,
-                launch: request.launchConfiguration,
+                launch: request.launchConfiguration.scoped(to: .primary, including: payload.fallbackEngine == nil ? [] : [.fallback]),
                 processBox: processBox
             ) { event in
                 switch event.kind {
@@ -528,7 +523,7 @@ enum Stage2Runner {
 
                     if let singleResp = try? await WorkerProcessClient.execute(
                         request: .stage2OCR(singlePayload),
-                        launch: request.launchConfiguration,
+                        launch: request.launchConfiguration.scoped(to: .primary),
                         processBox: processBox
                     ),
                        let refined = singleResp.terminalEvent.stage2Result?.cues.first
@@ -635,7 +630,7 @@ enum Stage2Runner {
                         )
                         if let escResp = try? await WorkerProcessClient.execute(
                             request: .stage2OCR(escPayload),
-                            launch: request.launchConfiguration,
+                            launch: request.launchConfiguration.scoped(to: .escalation),
                             processBox: processBox
                         ),
                            let escResult = escResp.terminalEvent.stage2Result

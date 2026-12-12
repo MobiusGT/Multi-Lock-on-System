@@ -265,7 +265,8 @@ enum Stage1BitmapRunner {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: ffmpegPath)
         var args = [
-            "-nostdin", "-y", "-v", "error",
+            "-y", "-v", "error",
+            "-nostdin", "-protocol_whitelist", "file",
             "-i", inputPath,
             "-map", "0:s:\(max(0, subtitleTrackIndex))",
             "-c:s", "copy",

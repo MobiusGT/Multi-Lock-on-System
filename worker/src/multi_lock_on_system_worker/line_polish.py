@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from typing import Any, Callable
 
+from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import (
     RateLimitError,
@@ -208,13 +208,14 @@ def _dispatch_polish_llm(
         return _call_gemini_text(
             prompt,
             model=model or "gemini-4-hydrogen",
+            role="PRIMARY", base_url=base_url,
             temperature=temperature,
             usage=usage,
         )
     if engine == "remoteLAN":
         if not base_url:
             raise LinePolishError("Remote / LAN baseURL is missing for AI line polish.")
-        token = os.environ.get("REMOTE_LAN_API_KEY", "").strip()
+        token = resolve_api_key("remoteLAN", base_url, "PRIMARY")
         return _call_openai_compatible_chat(
             prompt,
             model=model,
@@ -224,12 +225,9 @@ def _dispatch_polish_llm(
             usage=usage,
         )
     if engine in {"openAICustom", "cloudLLM"}:
-        api_key = (
-            os.environ.get("TRANSLATION_QA_API_KEY", "").strip()
-            or os.environ.get("OPENAI_API_KEY", "").strip()
-        )
+        api_key = resolve_api_key("openai", base_url, "PRIMARY")
         if not api_key:
-            raise LinePolishError("OpenAI / Custom API key is missing from worker environment.")
+            raise LinePolishError("Missing OpenAI credential for this endpoint.")
         return _call_openai_compatible_chat(
             prompt,
             model=model or "gpt-4o-mini",
@@ -261,7 +259,7 @@ def run_polish_line(
     """Generates 2–3 natural English subtitle rewrites with English + Romanization-only enforcement."""
     engine = str(payload.get("engine") or "geminiAPI")
     model = str(payload.get("model") or "gemini-4-hydrogen")
-    base_url = payload.get("baseURL")
+    base_url = optional_base_url(payload.get("baseURL"))
     temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.35)
     max_wait_s = float(payload.get("maxRateLimitWaitSeconds") or 60.0)
     mock_responses: list[str] | None = payload.get("mockResponses")

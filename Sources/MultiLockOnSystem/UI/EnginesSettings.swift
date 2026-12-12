@@ -277,7 +277,7 @@ private struct Stage15Card: View {
                         engines.update(actionName: "Change Stage 1.5 Engine", undoManager: undoManager) {
                             $0.stage15Engine = value
                             if value == .remoteLAN {
-                                let server = engines.remoteServer(id: $0.stage15RemoteServerID) ?? engines.remoteServersForAudioSTT.first
+                                let server = engines.remoteServer(id: $0.stage15RemoteServerID)
                                 $0.stage15RemoteServerID = server?.id
                                 if let firstModel = server?.discoveredModels.first ?? value.recommendedModels.first {
                                     $0.stage15Model = firstModel
@@ -383,9 +383,6 @@ private struct Stage15Card: View {
                                     set: { value in
                                         engines.update(actionName: "Toggle 2nd-Pass MOSS Diarizer", undoManager: undoManager) {
                                             $0.stage15EnableMossSecondPass = value
-                                            if value && $0.stage15MossExecutionMode == .remoteLAN && $0.stage15MossRemoteServerID == nil {
-                                                $0.stage15MossRemoteServerID = engines.remoteServersForAudioSTT.first?.id
-                                            }
                                         }
                                     }
                                 )
@@ -407,9 +404,6 @@ private struct Stage15Card: View {
                                     set: { mode in
                                         engines.update(actionName: "Change MOSS 2nd-Pass Execution", undoManager: undoManager) {
                                             $0.stage15MossExecutionMode = mode
-                                            if mode == .remoteLAN && $0.stage15MossRemoteServerID == nil {
-                                                $0.stage15MossRemoteServerID = engines.remoteServersForAudioSTT.first?.id
-                                            }
                                         }
                                     }
                                 ),
@@ -536,7 +530,7 @@ private struct Stage2Card: View {
                             } else if value == .geminiAPI, let first = engines.cachedGeminiModels.first {
                                 $0.stage2Model = first
                             } else if value == .remoteLAN {
-                                let server = engines.remoteServer(id: $0.stage2RemoteServerID) ?? engines.remoteServersForVisionLLM.first
+                                let server = engines.remoteServer(id: $0.stage2RemoteServerID)
                                 $0.stage2RemoteServerID = server?.id
                                 if let firstModel = server?.discoveredModels.first ?? value.recommendedModels.first {
                                     $0.stage2Model = firstModel
@@ -690,7 +684,6 @@ private struct Stage2Card: View {
                                         $0.stage2EscalationModel = engines.cachedGeminiModels.first ?? GeminiModelCatalog.defaultQAModelID
                                     } else if value == .remoteLAN {
                                         let server = engines.remoteServer(id: $0.stage2EscalationRemoteServerID)
-                                            ?? engines.remoteServersForVisionLLM.first
                                         $0.stage2EscalationRemoteServerID = server?.id
                                         if let firstModel = server?.discoveredModels.first ?? value.recommendedModels.first {
                                             $0.stage2EscalationModel = firstModel
@@ -833,6 +826,23 @@ private struct Stage2Card: View {
                     }
                 }
 
+                if engines.configuration.geminiDailyQuotaAction == .fallbackLocalOrLAN {
+                    Picker("Gemini fallback", selection: Binding(
+                        get: { engines.configuration.geminiFallbackRemoteServerID },
+                        set: { id in
+                            engines.update(actionName: "Select Gemini Fallback", undoManager: undoManager) {
+                                $0.geminiFallbackRemoteServerID = id
+                            }
+                        }
+                    )) {
+                        Text("Local model").tag(UUID?.none)
+                        ForEach(engines.remoteServers) { server in
+                            Text(server.name).tag(Optional(server.id))
+                        }
+                    }
+                    .help("Use this server for compatible stages. Other stages use the local model.")
+                }
+
                 Stepper(
                     value: Binding(
                         get: { engines.configuration.stage2BatchSize },
@@ -946,7 +956,7 @@ private struct Stage25Card: View {
                             } else if value == .localLLM {
                                 $0.translatorModel = model.modelCache.recommendedVisionModelID
                             } else if value == .remoteLAN {
-                                let server = engines.remoteServer(id: $0.stage25RemoteServerID) ?? engines.remoteServersForVisionLLM.first
+                                let server = engines.remoteServer(id: $0.stage25RemoteServerID)
                                 $0.stage25RemoteServerID = server?.id
                                 if let firstModel = server?.discoveredModels.first ?? value.recommendedModels.first {
                                     $0.translatorModel = firstModel
@@ -1072,7 +1082,7 @@ private struct Stage35Card: View {
                             } else if value == .localLLM {
                                 $0.stage35Model = model.modelCache.recommendedVisionModelID
                             } else if value == .remoteLAN {
-                                let server = engines.remoteServer(id: $0.stage35RemoteServerID) ?? engines.remoteServersForVisionLLM.first
+                                let server = engines.remoteServer(id: $0.stage35RemoteServerID)
                                 $0.stage35RemoteServerID = server?.id
                                 if let firstModel = server?.discoveredModels.first ?? value.recommendedModels.first {
                                     $0.stage35Model = firstModel

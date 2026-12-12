@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import os
+import Security
 
 // MARK: - Player Library Preference & Probe Model
 
@@ -330,6 +331,73 @@ public enum MPVLibraryError: Error, LocalizedError, Sendable {
     }
 }
 
+/// Validate the resolved image, including Homebrew's Cellar symlink target.
+/// Admin group write permission on /Applications and /opt/homebrew is normal.
+public enum MPVLibraryPathValidator {
+    public static func validate(_ path: String) throws -> String {
+        let refused = MPVLibraryError.openFailed("Invalid libmpv image")
+        guard path.hasPrefix("/"), !path.utf8.contains(0) else { throw refused }
+        guard let resolved = realpath(path, nil) else { throw MPVLibraryError.notInstalled }
+        defer { Darwin.free(resolved) }
+        guard let canonical = String(validatingCString: resolved) else { throw refused }
+        let url = URL(fileURLWithPath: canonical)
+        guard url.lastPathComponent.hasPrefix("libmpv"), url.lastPathComponent.hasSuffix(".dylib") else {
+            throw refused
+        }
+
+        var current = canonical
+        while true {
+            var info = stat()
+            let expected = current == canonical ? S_IFREG : S_IFDIR
+            guard lstat(current, &info) == 0, (info.st_mode & S_IFMT) == expected,
+                  info.st_uid == 0 || info.st_uid == getuid(), (info.st_mode & S_IWOTH) == 0 else {
+                throw refused
+            }
+            if current == "/" { break }
+            current = (current as NSString).deletingLastPathComponent
+        }
+
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard try hasArm64Dylib(file) else { throw refused }
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess else { throw refused }
+        // Do not switch to a different inode between inspection and dlopen.
+        var opened = stat()
+        var latest = stat()
+        guard fstat(file.fileDescriptor, &opened) == 0, lstat(canonical, &latest) == 0,
+              opened.st_dev == latest.st_dev, opened.st_ino == latest.st_ino else { throw refused }
+        return canonical
+    }
+
+    private static func hasArm64Dylib(_ file: FileHandle) throws -> Bool {
+        // Check the actual little-endian mach_header_64, even for a fat binary.
+        func thin(_ header: Data) -> Bool {
+            header.count >= 32 && header.prefix(8).elementsEqual([0xcf, 0xfa, 0xed, 0xfe, 12, 0, 0, 1])
+                && header[12..<16].elementsEqual([6, 0, 0, 0]) // MH_DYLIB
+        }
+        guard let header = try file.read(upToCount: 32), header.count == 32 else { return false }
+        if thin(header) { return true }
+        let magic = Array(header.prefix(4))
+        let wide = magic == [0xca, 0xfe, 0xba, 0xbf]
+        guard wide || magic == [0xca, 0xfe, 0xba, 0xbe] else { return false }
+        let count = header[4..<8].reduce(0) { ($0 << 8) | Int($1) }
+        guard (1...64).contains(count) else { return false }
+        try file.seek(toOffset: 8)
+        let stride = wide ? 32 : 20
+        for _ in 0..<count {
+            guard let arch = try file.read(upToCount: stride), arch.count == stride else { return false }
+            guard arch.prefix(4).elementsEqual([1, 0, 0, 12]) else { continue }
+            let offset = arch[8..<(wide ? 16 : 12)].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+            guard offset <= UInt64(Int64.max) else { return false }
+            try file.seek(toOffset: offset)
+            return thin(try file.read(upToCount: 32) ?? Data())
+        }
+        return false
+    }
+}
+
 /// Dynamic `dlopen`/`dlsym` C-ABI loader for `libmpv.2.dylib`.
 /// Reuses IINA's bundled `libmpv.2.dylib` or Homebrew's `libmpv.2.dylib` without static linking
 /// and without ever launching an external player window.
@@ -383,25 +451,33 @@ public final class MPVDynamicLibrary: @unchecked Sendable {
     public let renderContextReportSwap: RenderContextReportSwapFn
     public let renderContextFree: RenderContextFreeFn
 
+    private static let logger = Logger(subsystem: "com.mobiusgt.multi-lock-on-system", category: "libmpv")
+    private let runtimeVersion = OSAllocatedUnfairLock<String?>(initialState: nil)
     private static let cacheLock = OSAllocatedUnfairLock<[String: MPVDynamicLibrary]>(initialState: [:])
 
     /// Opens (or reuses cached) `libmpv.2.dylib` at `path` via `dlopen(..., RTLD_NOW | RTLD_LOCAL)`.
     public static func open(at path: String) throws -> MPVDynamicLibrary {
-        let canonical = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        if let existing = cacheLock.withLock({ $0[canonical] }) {
-            return existing
+        let canonical = try MPVLibraryPathValidator.validate(path)
+        if let existing = cacheLock.withLock({ $0[canonical] }) { return existing }
+        guard let rawHandle = dlopen(canonical, RTLD_NOW | RTLD_LOCAL) else {
+            let detail = dlerror().map { String(cString: $0) } ?? "dlopen returned nil"
+            logger.error("dlopen: \(detail, privacy: .private)")
+            throw MPVLibraryError.openFailed("dlopen failed")
         }
-        guard FileManager.default.fileExists(atPath: path) else {
-            throw MPVLibraryError.notInstalled
+        do {
+            let loaded = try MPVDynamicLibrary(path: canonical, handle: rawHandle)
+            return cacheLock.withLock { cache in
+                if let existing = cache[canonical] { return existing }
+                cache[canonical] = loaded
+                return loaded
+            }
+        } catch {
+            dlclose(rawHandle)
+            throw error
         }
-        guard let rawHandle = dlopen(path, RTLD_NOW | RTLD_LOCAL) else {
-            let err = dlerror().map { String(cString: $0) } ?? "dlopen returned nil"
-            throw MPVLibraryError.openFailed(err)
-        }
-        let loaded = try MPVDynamicLibrary(path: path, handle: rawHandle)
-        cacheLock.withLock { $0[canonical] = loaded }
-        return loaded
     }
+
+    deinit { dlclose(handle) }
 
     /// Resolves and opens the first loadable candidate for `preference`, returning both the loaded library
     /// and a populated `MPVLibraryProbeResult` with live runtime version string.
@@ -449,6 +525,10 @@ public final class MPVDynamicLibrary: @unchecked Sendable {
 
         func sym<T>(_ name: String) throws -> T {
             guard let ptr = dlsym(handle, name) else {
+                if let error = dlerror() {
+                    let detail = String(cString: error)
+                    MPVDynamicLibrary.logger.error("dlsym: \(detail, privacy: .private)")
+                }
                 throw MPVLibraryError.missingSymbol(name)
             }
             return unsafeBitCast(ptr, to: T.self)
@@ -481,6 +561,15 @@ public final class MPVDynamicLibrary: @unchecked Sendable {
     // MARK: - Ergonomic Swift Helpers
 
     public func readRuntimeVersionString() -> String? {
+        runtimeVersion.withLock { cached in
+            if let cached { return cached }
+            let version = probeRuntimeVersion() ?? MPVLibraryResolver.formatClientAPIVersion(clientAPIVersion())
+            cached = version
+            return version
+        }
+    }
+
+    private func probeRuntimeVersion() -> String? {
         guard let ctx = create() else { return nil }
         defer { terminateDestroy(ctx) }
         _ = setOption(ctx, name: "vo", value: "null")

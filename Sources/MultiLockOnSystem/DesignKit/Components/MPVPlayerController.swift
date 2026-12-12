@@ -2,10 +2,11 @@ import Darwin
 import Foundation
 import MultiLockOnSystemKit
 import Observation
+import OpenGL
 import os
 
 /// Audio track reported by an active embedded `libmpv` playback session.
-struct MPVAudioTrack: Identifiable, Equatable, Sendable {
+nonisolated struct MPVAudioTrack: Identifiable, Equatable, Sendable {
     let id: Int
     let title: String
     let language: String
@@ -43,10 +44,8 @@ final class MPVPlayerController {
     private(set) var statusNote: String? = nil
 
     @ObservationIgnored
-    private let stateBox = MPVNativeStateBox()
-
-    @ObservationIgnored
-    private let eventQueue = DispatchQueue(label: "com.mobiusgt.multi-lock-on-system.mpv-events", qos: .userInteractive)
+    let stateBox = MPVNativeStateBox()
+    private(set) var renderGeneration: UInt64 = 0
 
     @ObservationIgnored
     private var liveSubTempURL: URL? = nil
@@ -60,9 +59,6 @@ final class MPVPlayerController {
     @ObservationIgnored
     private var lastCustomPath: String? = nil
 
-    @ObservationIgnored
-    private var renderUpdateHandler: (() -> Void)? = nil
-
     init(
         preference: MPVLibrarySourcePreference = .auto,
         customPath: String? = nil,
@@ -75,7 +71,7 @@ final class MPVPlayerController {
         }
     }
 
-    deinit {
+    isolated deinit {
         stateBox.teardownAll()
     }
 
@@ -132,8 +128,7 @@ final class MPVPlayerController {
         _ = library.observe(ctx, name: "aid", format: .int64, userdata: 5)
         _ = library.observe(ctx, name: "track-list/count", format: .int64, userdata: 6)
 
-        stateBox.install(library: library, handle: ctx)
-        installWakeupCallback()
+        stateBox.install(library: library, handle: ctx, controller: self, generation: renderGeneration)
         statusNote = nil
 
         if let priorVideo {
@@ -169,6 +164,7 @@ final class MPVPlayerController {
 
     func openVideo(url: URL, initialSeekMs: Int? = nil) {
         loadedVideoURL = url
+        isFileLoaded = false
         hasAttachedLiveSub = false
         guard let (lib, ctx) = stateBox.activeClient() else { return }
         _ = lib.setPropertyFlag(ctx, name: "pause", value: true)
@@ -279,9 +275,14 @@ final class MPVPlayerController {
             url = FileManager.default.temporaryDirectory
                 .appending(path: "mlos-mpv-live-\(UUID().uuidString).ass", directoryHint: .notDirectory)
             liveSubTempURL = url
-            stateBox.setTempSubtitleURL(url)
         }
-        try? assText.write(to: url, atomically: true, encoding: .utf8)
+        stateBox.setTempSubtitleURL(url)
+        do {
+            try assText.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            statusNote = error.localizedDescription
+            return
+        }
 
         guard isFileLoaded, let (lib, ctx) = stateBox.activeClient() else { return }
         if !hasAttachedLiveSub {
@@ -292,60 +293,121 @@ final class MPVPlayerController {
         }
     }
 
-    // MARK: - OpenGL Render Context Bridge
-
-    nonisolated func attachRenderContext(
-        getProcAddress: MPVGetProcAddressFn,
-        onNeedsRender: @escaping @Sendable () -> Void
-    ) -> Bool {
-        stateBox.attachRenderContext(getProcAddress: getProcAddress, onNeedsRender: onNeedsRender)
-    }
-
-    nonisolated func renderFrame(fbo: Int32, width: Int32, height: Int32) {
-        stateBox.renderFrame(fbo: fbo, width: width, height: height)
-    }
-
-    nonisolated func detachRenderContext() {
-        stateBox.detachRenderContext()
-    }
-
     func teardown(keepVideoReference: Bool = false) {
-        stateBox.teardownAll()
+        renderGeneration &+= 1
+        stateBox.teardownAll(keepSubtitle: keepVideoReference)
         hasAttachedLiveSub = false
         isFileLoaded = false
         isPlaying = false
         if !keepVideoReference {
+            probe = MPVLibraryProbeResult(sourceKind: .missing)
             loadedVideoURL = nil
             currentTimeMs = 0
             durationMs = 0
             audioTracks = []
-            if let url = liveSubTempURL {
-                try? FileManager.default.removeItem(at: url)
-                liveSubTempURL = nil
-            }
+            liveSubTempURL = nil
         }
     }
 
-    // MARK: - Wakeup Event Pump
-
-    private func installWakeupCallback() {
-        guard let (lib, ctx) = stateBox.activeClient() else { return }
-        let unmanagedSelf = Unmanaged.passUnretained(self).toOpaque()
-        lib.setWakeupCallback(ctx, { userCtx in
-            guard let userCtx else { return }
-            let controller = Unmanaged<MPVPlayerController>.fromOpaque(userCtx).takeUnretainedValue()
-            controller.scheduleDrainEvents()
-        }, unmanagedSelf)
-    }
-
-    private nonisolated func scheduleDrainEvents() {
-        eventQueue.async { [weak self] in
-            self?.drainEventsOnQueue()
+    fileprivate func fileLoaded(tracks: [MPVAudioTrack], duration: Int) {
+        isFileLoaded = true
+        durationMs = max(0, duration)
+        audioTracks = tracks
+        if let active = tracks.first(where: \.isSelected) {
+            selectedAudioTrackID = active.id
+        }
+        if !hasAttachedLiveSub, let url = liveSubTempURL, FileManager.default.fileExists(atPath: url.path),
+           let (lib, ctx) = stateBox.activeClient() {
+            _ = lib.runCommand(ctx, args: ["sub-add", url.path, "select", "Master Preview"])
+            hasAttachedLiveSub = true
         }
     }
 
-    private nonisolated func drainEventsOnQueue() {
-        while let (lib, ctx) = stateBox.activeClient() {
+    fileprivate func apply(_ change: MPVPropertyChange) {
+        switch change {
+        case .time(let ms): currentTimeMs = ms
+        case .duration(let ms): durationMs = ms
+        case .playing(let playing): isPlaying = playing
+        case .speed(let speed): playbackSpeed = speed
+        case .audioID(let id): selectedAudioTrackID = id
+        case .tracks(let tracks): audioTracks = tracks
+        }
+    }
+}
+
+fileprivate nonisolated enum MPVPropertyChange: Sendable {
+    case time(Int), duration(Int), playing(Bool), speed(Double), audioID(Int), tracks([MPVAudioTrack])
+}
+
+/// The model layer and native renderer share one retain, even if Core Animation
+/// releases its reference while the last draw or a teardown is in flight.
+nonisolated final class MPVGLContext {
+    let raw: CGLContextObj
+    let invalidate: @Sendable () -> Void
+
+    init(_ raw: CGLContextObj, invalidate: @escaping @Sendable () -> Void) {
+        self.raw = raw
+        self.invalidate = invalidate
+        _ = CGLRetainContext(raw)
+    }
+
+    deinit { CGLReleaseContext(raw) }
+
+    func withCurrent(_ body: () -> Void) {
+        CGLLockContext(raw)
+        let previous = CGLGetCurrentContext()
+        defer {
+            CGLSetCurrentContext(previous)
+            CGLUnlockContext(raw)
+        }
+        CGLSetCurrentContext(raw)
+        body()
+    }
+}
+
+/// Only the controller's main-actor teardown can destroy a published handle.
+/// Draws use the CGL lock, event reads use eventQueue. Never wait for either
+/// while holding the state lock.
+nonisolated final class MPVNativeStateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private let teardownLock = NSLock()
+    private let eventQueue = DispatchQueue(label: "com.mobiusgt.multi-lock-on-system.mpv-events", qos: .userInteractive)
+    private var library: MPVDynamicLibrary?
+    private var handle: OpaquePointer?
+    private var generation: UInt64 = 0
+    private var renderer: (context: OpaquePointer, gl: MPVGLContext)?
+    private var tempSubtitleURL: URL?
+    @MainActor private weak var controller: MPVPlayerController?
+
+    @MainActor
+    func install(library: MPVDynamicLibrary, handle: OpaquePointer, controller: MPVPlayerController, generation: UInt64) {
+        self.controller = controller
+        lock.withLock {
+            self.library = library
+            self.handle = handle
+            self.generation = generation
+        }
+        setWakeup(library, handle)
+    }
+
+    private func setWakeup(_ lib: MPVDynamicLibrary, _ ctx: OpaquePointer) {
+        lib.setWakeupCallback(ctx, { opaque in
+            guard let opaque else { return }
+            let box = Unmanaged<MPVNativeStateBox>.fromOpaque(opaque).takeUnretainedValue()
+            box.eventQueue.async { box.drainEventsOnQueue() }
+        }, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    private func post(_ generation: UInt64, _ update: @escaping @MainActor @Sendable (MPVPlayerController) -> Void) {
+        Task { @MainActor [weak self] in
+            guard let controller = self?.controller, controller.renderGeneration == generation else { return }
+            update(controller)
+        }
+    }
+
+    private func drainEventsOnQueue() {
+        let generation = lock.withLock { self.generation }
+        while let (lib, ctx) = activeClient() {
             guard let evtRaw = lib.waitEvent(ctx, 0) else { break }
             let evt = evtRaw.assumingMemoryBound(to: MPVEventC.self).pointee
             let id = MPVEventID(rawValue: evt.event_id) ?? .none
@@ -357,22 +419,7 @@ final class MPVPlayerController {
             case .fileLoaded:
                 let tracks = Self.readAudioTracks(lib: lib, ctx: ctx)
                 let dur = Int(((lib.readPropertyDouble(ctx, name: "duration") ?? 0) * 1000.0).rounded())
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.isFileLoaded = true
-                    self.durationMs = max(0, dur)
-                    self.audioTracks = tracks
-                    if let active = tracks.first(where: \.isSelected) {
-                        self.selectedAudioTrackID = active.id
-                    }
-                    if let liveURL = self.liveSubTempURL,
-                       FileManager.default.fileExists(atPath: liveURL.path),
-                       let (activeLib, activeCtx) = self.stateBox.activeClient()
-                    {
-                        _ = activeLib.runCommand(activeCtx, args: ["sub-add", liveURL.path, "select", "Master Preview"])
-                        self.hasAttachedLiveSub = true
-                    }
-                }
+                post(generation) { $0.fileLoaded(tracks: tracks, duration: dur) }
             case .propertyChange:
                 guard let propPtr = evt.data?.assumingMemoryBound(to: MPVEventPropertyC.self) else { continue }
                 let prop = propPtr.pointee
@@ -382,34 +429,22 @@ final class MPVPlayerController {
 
                 if name == "time-pos", fmt == .double, let dPtr = prop.data?.assumingMemoryBound(to: Double.self) {
                     let ms = max(0, Int((dPtr.pointee * 1000.0).rounded()))
-                    Task { @MainActor [weak self] in
-                        self?.currentTimeMs = ms
-                    }
+                    post(generation) { $0.apply(.time(ms)) }
                 } else if name == "duration", fmt == .double, let dPtr = prop.data?.assumingMemoryBound(to: Double.self) {
                     let ms = max(0, Int((dPtr.pointee * 1000.0).rounded()))
-                    Task { @MainActor [weak self] in
-                        self?.durationMs = ms
-                    }
+                    post(generation) { $0.apply(.duration(ms)) }
                 } else if name == "pause", fmt == .flag, let fPtr = prop.data?.assumingMemoryBound(to: Int32.self) {
                     let playing = (fPtr.pointee == 0)
-                    Task { @MainActor [weak self] in
-                        self?.isPlaying = playing
-                    }
+                    post(generation) { $0.apply(.playing(playing)) }
                 } else if name == "speed", fmt == .double, let dPtr = prop.data?.assumingMemoryBound(to: Double.self) {
                     let spd = dPtr.pointee
-                    Task { @MainActor [weak self] in
-                        self?.playbackSpeed = spd
-                    }
+                    post(generation) { $0.apply(.speed(spd)) }
                 } else if name == "aid", fmt == .int64, let iPtr = prop.data?.assumingMemoryBound(to: Int64.self) {
                     let aid = Int(iPtr.pointee)
-                    Task { @MainActor [weak self] in
-                        self?.selectedAudioTrackID = aid
-                    }
+                    post(generation) { $0.apply(.audioID(aid)) }
                 } else if name == "track-list/count" {
                     let tracks = Self.readAudioTracks(lib: lib, ctx: ctx)
-                    Task { @MainActor [weak self] in
-                        self?.audioTracks = tracks
-                    }
+                    post(generation) { $0.apply(.tracks(tracks)) }
                 }
             default:
                 break
@@ -431,28 +466,10 @@ final class MPVPlayerController {
         }
         return result
     }
-}
-
-/// Thread-safe holder coordinating the C `mpv_handle` and `mpv_render_context` so GL/mpv teardown
-/// strictly frees `renderContext` BEFORE `mpv_terminate_destroy` with zero dangling callbacks.
-private nonisolated final class MPVNativeStateBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var library: MPVDynamicLibrary? = nil
-    private var handle: OpaquePointer? = nil
-    private var renderContext: OpaquePointer? = nil
-    private var onNeedsRender: (@Sendable () -> Void)? = nil
-    private var tempSubtitleURL: URL? = nil
 
     func setTempSubtitleURL(_ url: URL?) {
         lock.lock()
         tempSubtitleURL = url
-        lock.unlock()
-    }
-
-    func install(library: MPVDynamicLibrary, handle: OpaquePointer) {
-        lock.lock()
-        self.library = library
-        self.handle = handle
         lock.unlock()
     }
 
@@ -463,30 +480,33 @@ private nonisolated final class MPVNativeStateBox: @unchecked Sendable {
         return (lib, handle)
     }
 
-    func attachRenderContext(
-        getProcAddress: MPVGetProcAddressFn,
-        onNeedsRender: @escaping @Sendable () -> Void
-    ) -> Bool {
-        guard let (lib, handle) = activeClient() else { return false }
-        detachRenderContext()
+    /// Called with the layer's CGL context locked and current.
+    func attachRenderContext(gl: MPVGLContext, generation: UInt64, getProcAddress: MPVGetProcAddressFn) -> Bool {
+        // A different surface may have removed the old renderer but may
+        // still be freeing it. Never wait for teardown while holding CGL.
+        guard teardownLock.try() else {
+            gl.invalidate()
+            return false
+        }
+        defer { teardownLock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
+        guard self.generation == generation, let lib = library, let handle else { return false }
+        if let renderer { return renderer.gl === gl }
 
         var apiTypeCString = Array("opengl".utf8CString)
         var glInit = MPVOpenGLInitParamsC(get_proc_address: getProcAddress, get_proc_address_ctx: nil)
-        var advControl: Int32 = 1
         var renderCtx: OpaquePointer? = nil
 
         let status: Int32 = apiTypeCString.withUnsafeMutableBufferPointer { apiBuf in
             withUnsafeMutablePointer(to: &glInit) { glPtr in
-                withUnsafeMutablePointer(to: &advControl) { advPtr in
-                    var params: [MPVRenderParamC] = [
-                        MPVRenderParamC(type: .apiType, data: UnsafeMutableRawPointer(apiBuf.baseAddress)),
-                        MPVRenderParamC(type: .openGLInitParams, data: UnsafeMutableRawPointer(glPtr)),
-                        MPVRenderParamC(type: .advancedControl, data: UnsafeMutableRawPointer(advPtr)),
-                        MPVRenderParamC(type: .invalid, data: nil),
-                    ]
-                    return params.withUnsafeMutableBufferPointer { pBuf in
-                        lib.renderContextCreate(&renderCtx, handle, UnsafeMutableRawPointer(pBuf.baseAddress))
-                    }
+                var params: [MPVRenderParamC] = [
+                    MPVRenderParamC(type: .apiType, data: UnsafeMutableRawPointer(apiBuf.baseAddress)),
+                    MPVRenderParamC(type: .openGLInitParams, data: UnsafeMutableRawPointer(glPtr)),
+                    MPVRenderParamC(type: .invalid, data: nil),
+                ]
+                return params.withUnsafeMutableBufferPointer { pBuf in
+                    lib.renderContextCreate(&renderCtx, handle, UnsafeMutableRawPointer(pBuf.baseAddress))
                 }
             }
         }
@@ -495,27 +515,19 @@ private nonisolated final class MPVNativeStateBox: @unchecked Sendable {
             return false
         }
 
-        lock.lock()
-        self.renderContext = created
-        self.onNeedsRender = onNeedsRender
-        lock.unlock()
-
-        let boxPtr = Unmanaged.passUnretained(self).toOpaque()
+        renderer = (created, gl)
         lib.renderContextSetUpdateCallback(created, { ctx in
             guard let ctx else { return }
-            let box = Unmanaged<MPVNativeStateBox>.fromOpaque(ctx).takeUnretainedValue()
-            box.notifyNeedsRender()
-        }, boxPtr)
+            Unmanaged<MPVGLContext>.fromOpaque(ctx).takeUnretainedValue().invalidate()
+        }, Unmanaged.passUnretained(gl).toOpaque())
         return true
     }
 
-    func renderFrame(fbo: Int32, width: Int32, height: Int32) {
-        lock.lock()
-        let lib = library
-        let rctx = renderContext
-        lock.unlock()
-
-        guard let lib, let rctx, width > 0, height > 0 else { return }
+    /// Detach removes the renderer under lock, then waits for this draw's CGL lock.
+    func renderFrame(gl: MPVGLContext, fbo: Int32, width: Int32, height: Int32) {
+        let (lib, current) = lock.withLock { (library, renderer) }
+        guard let lib, let current, current.gl === gl, width > 0, height > 0 else { return }
+        let rctx = current.context
         _ = lib.renderContextUpdate(rctx)
 
         var fboStruct = MPVOpenGLFBOC(fbo: fbo, w: width, h: height, internalFormat: 0)
@@ -540,44 +552,42 @@ private nonisolated final class MPVNativeStateBox: @unchecked Sendable {
         lib.renderContextReportSwap(rctx)
     }
 
-    func detachRenderContext() {
-        lock.lock()
-        let lib = library
-        let rctx = renderContext
-        renderContext = nil
-        onNeedsRender = nil
-        lock.unlock()
+    func detachRenderContext(gl: MPVGLContext) {
+        teardownLock.withLock { freeRenderer(matching: gl) }
+    }
 
-        if let lib, let rctx {
-            lib.renderContextSetUpdateCallback(rctx, nil, nil)
-            lib.renderContextFree(rctx)
+    private func freeRenderer(matching gl: MPVGLContext? = nil) {
+        lock.lock()
+        guard let lib = library, let current = renderer, gl == nil || current.gl === gl else {
+            lock.unlock()
+            return
+        }
+        renderer = nil
+        lock.unlock()
+        current.gl.withCurrent {
+            lib.renderContextSetUpdateCallback(current.context, nil, nil)
+            lib.renderContextFree(current.context)
         }
     }
 
-    func teardownAll() {
-        detachRenderContext()
+    @MainActor
+    func teardownAll(keepSubtitle: Bool = false) {
+        teardownLock.lock()
+        defer { teardownLock.unlock() }
         lock.lock()
         let lib = library
         let oldHandle = handle
-        let subURL = tempSubtitleURL
-        library = nil
         handle = nil
-        tempSubtitleURL = nil
+        let subURL = keepSubtitle ? nil : tempSubtitleURL
+        if !keepSubtitle { tempSubtitleURL = nil }
         lock.unlock()
 
         if let lib, let oldHandle {
             lib.setWakeupCallback(oldHandle, nil, nil)
-            lib.terminateDestroy(oldHandle)
+            freeRenderer()
+            eventQueue.sync { lib.terminateDestroy(oldHandle) }
         }
-        if let subURL {
-            try? FileManager.default.removeItem(at: subURL)
-        }
-    }
-
-    private func notifyNeedsRender() {
-        lock.lock()
-        let cb = onNeedsRender
-        lock.unlock()
-        cb?()
+        lock.withLock { library = nil }
+        if let subURL { try? FileManager.default.removeItem(at: subURL) }
     }
 }

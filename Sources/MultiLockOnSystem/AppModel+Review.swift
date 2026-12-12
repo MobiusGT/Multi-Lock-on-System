@@ -45,7 +45,18 @@ extension AppModel {
     /// Returns a full video frame at `cue.startMs` (using live ffmpeg if the source video exists,
     /// otherwise rendering a crisp synthetic frame).
     func loadFullFrame(for cue: SubtitleCue) async -> CGImage? {
-        let job = fetchJobs().first(where: { $0.uid == cue.jobUID })
+        guard !Task.isCancelled else { return nil }
+        fullFrameGeneration &+= 1
+        let generation = fullFrameGeneration
+        fullFrameProcess?.cancel()
+        let box = LocalProcessBox()
+        fullFrameProcess = box
+        defer { if fullFrameGeneration == generation { fullFrameProcess = nil } }
+
+        let jobUID = cue.jobUID
+        var descriptor = FetchDescriptor<ExtractionJob>(predicate: #Predicate { $0.uid == jobUID })
+        descriptor.fetchLimit = 1
+        let job = try? container.mainContext.fetch(descriptor).first
         let timestamp = Double(cue.startMs + max(0, (cue.endMs - cue.startMs) / 2)) / 1000.0
         let dar = job?.probedMediaInfo.displayAspectRatioValue ?? (16.0 / 9.0)
 
@@ -54,35 +65,13 @@ extension AppModel {
            FileManager.default.fileExists(atPath: job.sourcePath)
         {
             let sourcePath = job.sourcePath
-            let extracted = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-                let args = FFmpegFrameCommand.arguments(
-                    forVideoPath: sourcePath,
-                    atSeconds: timestamp,
-                    decodeMode: .software,
-                    maxDimension: 1280
-                )
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: ffmpegPath)
-                proc.arguments = args
-                let pipe = Pipe()
-                proc.standardInput = FileHandle.nullDevice
-                proc.standardOutput = pipe
-                proc.standardError = FileHandle.nullDevice
-                do {
-                    try proc.run()
-                } catch {
-                    return nil
-                }
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0,
-                      let src = CGImageSourceCreateWithData(data as CFData, nil)
-                else { return nil }
-                return CGImageSourceCreateImageAtIndex(src, 0, nil)
-            }.value
-            if let extracted {
-                return extracted
-            }
+            let args = FFmpegFrameCommand.arguments(
+                forVideoPath: sourcePath, atSeconds: timestamp, decodeMode: .software, maxDimension: 1280
+            )
+            // LocalProcessBox.run installs the cancellation handler before launch.
+            let image = await Self.decodeFullFrame(ffmpeg: ffmpegPath, arguments: args, box: box)
+            guard !Task.isCancelled, generation == fullFrameGeneration else { return nil }
+            if let image { return image }
         }
 
         return SyntheticFrameRenderer.render(
@@ -90,6 +79,14 @@ extension AppModel {
             timestamp: timestamp,
             jobTitle: job?.title ?? "Preview Frame"
         )
+    }
+
+    @concurrent
+    private nonisolated static func decodeFullFrame(ffmpeg: String, arguments: [String], box: LocalProcessBox) async -> CGImage? {
+        guard let result = try? await box.run(executable: ffmpeg, arguments: arguments, timeout: 30),
+              !Task.isCancelled, result.status == 0,
+              let source = CGImageSourceCreateWithData(result.stdout as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
     // MARK: - Triage & Undoable Cue Mutations

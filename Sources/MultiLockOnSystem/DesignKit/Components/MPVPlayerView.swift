@@ -29,7 +29,7 @@ struct MPVPlayerView: View {
 
                 if controller.probe.isAvailable {
                     if controller.loadedVideoURL != nil {
-                        MPVOpenGLCanvasRepresentable(controller: controller)
+                        MPVOpenGLCanvasRepresentable(controller: controller, generation: controller.renderGeneration)
                             .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     } else {
                         noVideoOverlay
@@ -250,12 +250,14 @@ struct MPVPlayerView: View {
 private struct MPVOpenGLCanvasRepresentable: NSViewRepresentable {
     let controller: MPVPlayerController
 
+    let generation: UInt64
+
     func makeNSView(context: Context) -> MPVOpenGLHostView {
         MPVOpenGLHostView(controller: controller)
     }
 
     func updateNSView(_ nsView: MPVOpenGLHostView, context: Context) {
-        nsView.syncController(controller)
+        nsView.syncController(controller, generation: generation)
     }
 
     static func dismantleNSView(_ nsView: MPVOpenGLHostView, coordinator: ()) {
@@ -272,7 +274,7 @@ private final class MPVOpenGLHostView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer = glLayer
-        glLayer.controller = controller
+        glLayer.bind(controller.stateBox, generation: controller.renderGeneration)
         glLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
     }
 
@@ -288,18 +290,15 @@ private final class MPVOpenGLHostView: NSView {
         }
         if window == nil {
             detachRenderSurface()
-        } else {
+        } else if let controller {
+            glLayer.bind(controller.stateBox, generation: controller.renderGeneration)
             glLayer.setNeedsDisplay()
         }
     }
 
-    func syncController(_ next: MPVPlayerController) {
-        if controller !== next {
-            detachRenderSurface()
-            controller = next
-            glLayer.controller = next
-            glLayer.setNeedsDisplay()
-        }
+    func syncController(_ next: MPVPlayerController, generation: UInt64) {
+        controller = next
+        if window != nil { glLayer.bind(next.stateBox, generation: generation) }
     }
 
     func detachRenderSurface() {
@@ -326,11 +325,25 @@ private nonisolated final class WeakCALayerBox: @unchecked Sendable {
 }
 
 private nonisolated final class MPVCAOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
-    weak var controller: MPVPlayerController?
-    private var isRenderAttached = false
+    // Core Animation may draw a presentation copy. Both copies must use the
+    // same attachment and invalidate the model layer.
+    private nonisolated final class Surface {
+        let lock = NSLock()
+        weak var layer: MPVCAOpenGLLayer?
+        var box: MPVNativeStateBox?
+        var generation: UInt64 = 0
+        var context: MPVGLContext?
+
+        deinit {
+            if let context { box?.detachRenderContext(gl: context) }
+        }
+    }
+
+    private var surface = Surface()
 
     override init() {
         super.init()
+        surface.layer = self
         isAsynchronous = false
         isOpaque = true
     }
@@ -338,7 +351,7 @@ private nonisolated final class MPVCAOpenGLLayer: CAOpenGLLayer, @unchecked Send
     override init(layer: Any) {
         super.init(layer: layer)
         if let other = layer as? MPVCAOpenGLLayer {
-            self.controller = other.controller
+            surface = other.surface
         }
     }
 
@@ -377,38 +390,58 @@ private nonisolated final class MPVCAOpenGLLayer: CAOpenGLLayer, @unchecked Send
         forLayerTime t: CFTimeInterval,
         displayTime ts: UnsafePointer<CVTimeStamp>?
     ) {
-        CGLSetCurrentContext(ctx)
-
-        if !isRenderAttached, let controller {
-            let layerBox = WeakCALayerBox(self)
-            let attached = controller.attachRenderContext(
-                getProcAddress: OpenGLSymbolLookup.procAddress
-            ) {
-                DispatchQueue.main.async {
-                    layerBox.layer?.setNeedsDisplay()
-                }
-            }
-            isRenderAttached = attached
+        // CA may already hold ctx. Never block on a concurrent detach waiting for it.
+        if surface.lock.try() {
+            drawFrame(in: ctx)
+            surface.lock.unlock()
         }
+        super.draw(inCGLContext: ctx, pixelFormat: pf, forLayerTime: t, displayTime: ts)
+    }
 
-        if isRenderAttached, let controller {
+    private func drawFrame(in ctx: CGLContextObj) {
+        guard let box = surface.box else { return }
+        if let old = surface.context, old.raw != ctx {
+            box.detachRenderContext(gl: old)
+            surface.context = nil
+        }
+        if surface.context == nil {
+            let layer = WeakCALayerBox(surface.layer ?? self)
+            surface.context = MPVGLContext(ctx) {
+                DispatchQueue.main.async { layer.layer?.setNeedsDisplay() }
+            }
+        }
+        guard let gl = surface.context else { return }
+        gl.withCurrent {
+            guard box.attachRenderContext(gl: gl, generation: surface.generation,
+                                          getProcAddress: OpenGLSymbolLookup.procAddress) else {
+                glClearColor(0.06, 0.08, 0.11, 1.0)
+                glClear(GLbitfield(GL_COLOR_BUFFER_BIT))
+                return
+            }
             var fbo: GLint = 0
             glGetIntegerv(GLenum(GL_DRAW_FRAMEBUFFER_BINDING), &fbo)
             let w = Int32(max(1, (bounds.width * contentsScale).rounded()))
             let h = Int32(max(1, (bounds.height * contentsScale).rounded()))
-            controller.renderFrame(fbo: fbo, width: w, height: h)
-        } else {
-            glClearColor(0.06, 0.08, 0.11, 1.0)
-            glClear(GLbitfield(GL_COLOR_BUFFER_BIT))
+            box.renderFrame(gl: gl, fbo: fbo, width: w, height: h)
         }
+    }
 
-        super.draw(inCGLContext: ctx, pixelFormat: pf, forLayerTime: t, displayTime: ts)
+    func bind(_ box: MPVNativeStateBox, generation: UInt64) {
+        let changed = surface.lock.withLock {
+            guard surface.box !== box || surface.generation != generation else { return false }
+            if let gl = surface.context { surface.box?.detachRenderContext(gl: gl) }
+            surface.box = box
+            surface.generation = generation
+            return true
+        }
+        if changed { setNeedsDisplay() }
     }
 
     func detachFromMPV() {
-        if isRenderAttached {
-            controller?.detachRenderContext()
-            isRenderAttached = false
+        surface.lock.withLock {
+            if let gl = surface.context { surface.box?.detachRenderContext(gl: gl) }
+            surface.box = nil
+            surface.context = nil
         }
     }
 }

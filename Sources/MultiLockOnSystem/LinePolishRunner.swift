@@ -40,6 +40,7 @@ enum LinePolishRunnerError: Error, LocalizedError, Sendable {
     case missingAPIKey(String)
     case missingRemoteServer
     case missingPolishResult
+    case unsupportedProvider
     case emptyLine
 
     var errorDescription: String? {
@@ -52,6 +53,8 @@ enum LinePolishRunnerError: Error, LocalizedError, Sendable {
             "Select a configured Remote / LAN Server in Settings > Engines & Pipeline."
         case .missingPolishResult:
             "Python worker finished without returning polish suggestions."
+        case .unsupportedProvider:
+            "Select a text LLM for QA or translation to use AI Line Polish."
         case .emptyLine:
             "Select a row with subtitle text or reference dialogue before asking AI to polish."
         }
@@ -61,11 +64,11 @@ enum LinePolishRunnerError: Error, LocalizedError, Sendable {
 /// Off-main runner invoking `polish_line` in the local Python worker with strict English + Romanization-only guard.
 enum LinePolishRunner {
     /// Picks the best configured text LLM from `EngineConfiguration` (preferring Stage 3.5 QA when enabled,
-    /// else Stage 2.5 Translator when LLM-backed, else Gemini default).
+    /// else Stage 2.5 Translator when LLM-backed).
     nonisolated static func resolveTarget(
         engines: EngineConfiguration,
         remoteServers: [RemoteServerProfile]
-    ) -> LinePolishProviderTarget {
+    ) throws -> LinePolishProviderTarget {
         switch engines.stage35Engine {
         case .geminiAPI:
             return LinePolishProviderTarget(
@@ -79,7 +82,7 @@ enum LinePolishRunner {
             return LinePolishProviderTarget(
                 engine: "openAICustom",
                 model: engines.stage35Model.isEmpty ? "gpt-4.1" : engines.stage35Model,
-                baseURL: engines.stage2CustomBaseURL.isEmpty ? nil : engines.stage2CustomBaseURL,
+                baseURL: nil,
                 remoteServer: nil,
                 apiKeyAccount: .translationQA
             )
@@ -92,12 +95,13 @@ enum LinePolishRunner {
                 apiKeyAccount: nil
             )
         case .remoteLAN:
-            let server = remoteServers.first { $0.id == engines.stage35RemoteServerID }
-                ?? remoteServers.first(where: { $0.kind.supportsVisionAndLLM })
+            guard let server = remoteServers.first(where: {
+                $0.id == engines.stage35RemoteServerID && $0.kind.supportsVisionAndLLM
+            }) else { throw LinePolishRunnerError.missingRemoteServer }
             return LinePolishProviderTarget(
                 engine: "remoteLAN",
-                model: engines.stage35Model.isEmpty ? (server?.discoveredModels.first ?? "qwen3.8:27b") : engines.stage35Model,
-                baseURL: server?.normalizedBaseURL,
+                model: engines.stage35Model.isEmpty ? (server.discoveredModels.first ?? "qwen3.8:27b") : engines.stage35Model,
+                baseURL: try RemoteServerDiscovery.validatedBaseURL(RemoteServerDiscovery.inferenceBaseURL(for: server)),
                 remoteServer: server,
                 apiKeyAccount: nil
             )
@@ -113,7 +117,7 @@ enum LinePolishRunner {
             return LinePolishProviderTarget(
                 engine: isGemini ? "geminiAPI" : "cloudLLM",
                 model: model,
-                baseURL: isGemini ? nil : (engines.stage2CustomBaseURL.isEmpty ? nil : engines.stage2CustomBaseURL),
+                baseURL: nil,
                 remoteServer: nil,
                 apiKeyAccount: isGemini ? .gemini : .openAICustom
             )
@@ -126,23 +130,18 @@ enum LinePolishRunner {
                 apiKeyAccount: nil
             )
         case .remoteLAN:
-            let server = remoteServers.first { $0.id == engines.stage25RemoteServerID }
-                ?? remoteServers.first(where: { $0.kind.supportsVisionAndLLM })
+            guard let server = remoteServers.first(where: {
+                $0.id == engines.stage25RemoteServerID && $0.kind.supportsVisionAndLLM
+            }) else { throw LinePolishRunnerError.missingRemoteServer }
             return LinePolishProviderTarget(
                 engine: "remoteLAN",
-                model: engines.translatorModel.isEmpty ? (server?.discoveredModels.first ?? "qwen3.8:27b") : engines.translatorModel,
-                baseURL: server?.normalizedBaseURL,
+                model: engines.translatorModel.isEmpty ? (server.discoveredModels.first ?? "qwen3.8:27b") : engines.translatorModel,
+                baseURL: try RemoteServerDiscovery.validatedBaseURL(RemoteServerDiscovery.inferenceBaseURL(for: server)),
                 remoteServer: server,
                 apiKeyAccount: nil
             )
         case .deepl, .disabled:
-            return LinePolishProviderTarget(
-                engine: "geminiAPI",
-                model: GeminiModelCatalog.defaultVisionModelID,
-                baseURL: nil,
-                remoteServer: nil,
-                apiKeyAccount: .gemini
-            )
+            throw LinePolishRunnerError.unsupportedProvider
         }
     }
 
@@ -152,34 +151,27 @@ enum LinePolishRunner {
         readRemoteToken: ((RemoteServerProfile) -> String?)? = nil
     ) throws -> [String: String] {
         if target.engine == "remoteLAN" {
-            guard let server = target.remoteServer else {
+            guard let server = target.remoteServer, server.kind.supportsVisionAndLLM else {
                 throw LinePolishRunnerError.missingRemoteServer
             }
-            if let token = readRemoteToken?(server)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !token.isEmpty
-            {
-                return ["REMOTE_LAN_API_KEY": token]
-            }
-            return [:]
+            return try WorkerEndpointRole.primary.remoteEnvironment(server, token: readRemoteToken?(server))
         }
 
         if target.engine == "geminiAPI" {
             guard let key = readSecret(.gemini)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
                 throw LinePolishRunnerError.missingAPIKey(APIKeyAccount.gemini.label)
             }
-            return ["GEMINI_API_KEY": key]
+            return try WorkerEndpointRole.primary.environment(provider: .gemini, key: key)
         }
 
         if target.engine == "openAICustom" || target.engine == "cloudLLM" {
-            let key = readSecret(.translationQA)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                ?? readSecret(.openAICustom)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let account: APIKeyAccount = target.apiKeyAccount ?? .translationQA
+            let preferred = readSecret(account)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let key = preferred.isEmpty ? readSecret(.openAICustom)?.trimmingCharacters(in: .whitespacesAndNewlines) : preferred
             guard let key, !key.isEmpty else {
-                throw LinePolishRunnerError.missingAPIKey(APIKeyAccount.openAICustom.label)
+                throw LinePolishRunnerError.missingAPIKey(account.label)
             }
-            return [
-                "TRANSLATION_QA_API_KEY": key,
-                "OPENAI_API_KEY": key,
-            ]
+            return try WorkerEndpointRole.primary.environment(provider: .openai, key: key)
         }
 
         return [:]
@@ -218,7 +210,7 @@ enum LinePolishRunner {
 
         let execution = try await WorkerProcessClient.execute(
             request: .polishLine(payload),
-            launch: request.launchConfiguration,
+            launch: request.launchConfiguration.scoped(to: .primary),
             processBox: processBox
         ) { event in
             if let message = event.message, !message.isEmpty {

@@ -57,6 +57,7 @@ extension AppModel {
             extractionErrorMessage = Stage15RunnerError.workerEnvironmentUnavailable.localizedDescription
             return
         }
+        launch.clearEndpointCredentials()
 
         let remoteServer = inputs.engines.stage15Engine == .remoteLAN
             ? engines.remoteServer(id: inputs.engines.stage15RemoteServerID)
@@ -76,9 +77,7 @@ extension AppModel {
                         self?.engines.readRemoteServerToken(for: server)
                     }
                 )
-                for (k, v) in secrets {
-                    launch.environmentOverrides[k] = v
-                }
+                try launch.setEndpointEnvironment(secrets, for: .primary)
             } catch {
                 extractionErrorMessage = error.localizedDescription
                 return
@@ -88,13 +87,20 @@ extension AppModel {
         var fallbackEngine: String? = nil
         var fallbackModel: String? = nil
         var fallbackBaseURL: String? = nil
-        if inputs.engines.stage15Engine == .cloudSTT && inputs.engines.geminiDailyQuotaAction == .fallbackLocalOrLAN {
-            if let lan = engines.remoteServersForAudioSTT.first {
+        if inputs.engines.stage15Engine == .cloudSTT,
+           inputs.engines.stage15Model.isEmpty || inputs.engines.stage15Model.lowercased().hasPrefix("gemini"),
+           inputs.engines.geminiDailyQuotaAction == .fallbackLocalOrLAN {
+            if let lan = engines.remoteServer(id: inputs.engines.geminiFallbackRemoteServerID),
+               lan.kind.supportsAudioSTT {
                 fallbackEngine = Stage15STTEngine.remoteLAN.rawValue
                 fallbackModel = lan.discoveredModels.first ?? Stage15STTEngine.remoteLAN.recommendedModels.first
                 fallbackBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: lan)
-                if let token = engines.readRemoteServerToken(for: lan), !token.isEmpty {
-                    launch.environmentOverrides["REMOTE_LAN_API_KEY"] = token
+                do {
+                    let env = try WorkerEndpointRole.fallback.remoteEnvironment(lan, token: engines.readRemoteServerToken(for: lan))
+                    try launch.setEndpointEnvironment(env, for: .fallback)
+                } catch {
+                    extractionErrorMessage = error.localizedDescription
+                    return
                 }
             } else {
                 fallbackEngine = Stage15STTEngine.mlxWhisper.rawValue
@@ -102,7 +108,15 @@ extension AppModel {
             }
         }
 
-        let mossResolved = resolveStage15MossAndTieBreaker(for: inputs.engines, launch: &launch)
+        let mossResolved: Stage15AuxiliaryTargets
+        do {
+            mossResolved = mockChunkResponses == nil
+                ? try resolveStage15MossAndTieBreaker(for: inputs.engines, launch: &launch)
+                : Stage15AuxiliaryTargets()
+        } catch {
+            extractionErrorMessage = error.localizedDescription
+            return
+        }
 
         let request = Stage15RunRequest(
             jobUID: job.uid,
@@ -289,6 +303,7 @@ extension AppModel {
             extractionErrorMessage = Stage25RunnerError.workerEnvironmentUnavailable.localizedDescription
             return
         }
+        launch.clearEndpointCredentials()
 
         let remoteServer = inputs.engines.translatorEngine == .remoteLAN
             ? engines.remoteServer(id: inputs.engines.stage25RemoteServerID)
@@ -309,9 +324,7 @@ extension AppModel {
                         self?.engines.readRemoteServerToken(for: server)
                     }
                 )
-                for (k, v) in secrets {
-                    launch.environmentOverrides[k] = v
-                }
+                try launch.setEndpointEnvironment(secrets, for: .primary)
             } catch {
                 extractionErrorMessage = error.localizedDescription
                 return
@@ -321,13 +334,20 @@ extension AppModel {
         var fallbackEngine: String? = nil
         var fallbackModel: String? = nil
         var fallbackBaseURL: String? = nil
-        if inputs.engines.translatorEngine == .cloudLLM && inputs.engines.geminiDailyQuotaAction == .fallbackLocalOrLAN {
-            if let lan = engines.remoteServersForVisionLLM.first {
+        if inputs.engines.translatorEngine == .cloudLLM,
+           inputs.engines.translatorModel.isEmpty || inputs.engines.translatorModel.lowercased().hasPrefix("gemini"),
+           inputs.engines.geminiDailyQuotaAction == .fallbackLocalOrLAN {
+            if let lan = engines.remoteServer(id: inputs.engines.geminiFallbackRemoteServerID),
+               lan.kind.supportsVisionAndLLM {
                 fallbackEngine = TranslatorEngine.remoteLAN.rawValue
                 fallbackModel = lan.discoveredModels.first ?? TranslatorEngine.remoteLAN.recommendedModels.first
                 fallbackBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: lan)
-                if let token = engines.readRemoteServerToken(for: lan), !token.isEmpty {
-                    launch.environmentOverrides["REMOTE_LAN_API_KEY"] = token
+                do {
+                    let env = try WorkerEndpointRole.fallback.remoteEnvironment(lan, token: engines.readRemoteServerToken(for: lan))
+                    try launch.setEndpointEnvironment(env, for: .fallback)
+                } catch {
+                    extractionErrorMessage = error.localizedDescription
+                    return
                 }
             } else {
                 fallbackEngine = TranslatorEngine.localLLM.rawValue
@@ -497,67 +517,56 @@ extension AppModel {
 
     /// Resolves optional 2nd-pass MOSS Remote LAN server URL/token and single-shot LLM tie-breaker provider
     /// for Stage 1.5 without embedding any secrets in JSON payloads.
+    struct Stage15AuxiliaryTargets {
+        var mossBaseURL: String?
+        var tieBreakerEngine: String?
+        var tieBreakerModel: String?
+        var tieBreakerBaseURL: String?
+    }
+
     func resolveStage15MossAndTieBreaker(
-        for cfg: EngineConfiguration,
-        launch: inout WorkerLaunchConfiguration
-    ) -> (mossBaseURL: String?, tieBreakerEngine: String?, tieBreakerModel: String?, tieBreakerBaseURL: String?) {
-        guard cfg.stage15EnableMossSecondPass else {
-            return (nil, nil, nil, nil)
-        }
+        for cfg: EngineConfiguration, launch: inout WorkerLaunchConfiguration
+    ) throws -> Stage15AuxiliaryTargets {
+        var result = Stage15AuxiliaryTargets()
+        guard cfg.stage15EnableMossSecondPass,
+              !ASRModelCapabilities.resolve(forModelID: cfg.stage15Model, engine: cfg.stage15Engine).supportsNativeDiarization
+        else { return result }
 
-        var mossBaseURL: String? = nil
         if cfg.stage15MossExecutionMode == .remoteLAN {
-            if let server = engines.remoteServer(id: cfg.stage15MossRemoteServerID) ?? engines.remoteServersForAudioSTT.first {
-                mossBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: server)
-                if let token = engines.readRemoteServerToken(for: server), !token.isEmpty {
-                    launch.environmentOverrides["MOSS_REMOTE_LAN_API_KEY"] = token
-                    if launch.environmentOverrides["REMOTE_LAN_API_KEY"] == nil {
-                        launch.environmentOverrides["REMOTE_LAN_API_KEY"] = token
-                    }
-                }
+            guard let server = engines.remoteServer(id: cfg.stage15MossRemoteServerID), server.kind.supportsAudioSTT else {
+                throw Stage15RunnerError.missingRemoteServer
             }
+            result.mossBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: server)
+            let env = try WorkerEndpointRole.moss.remoteEnvironment(server, token: engines.readRemoteServerToken(for: server))
+            try launch.setEndpointEnvironment(env, for: .moss)
         }
+        guard cfg.stage15MossReconciliationMode == .autoPlusLLMTieBreaker else { return result }
 
-        var tbEngine: String? = nil
-        var tbModel: String? = nil
-        var tbBaseURL: String? = nil
-
-        if cfg.stage15MossReconciliationMode == .autoPlusLLMTieBreaker {
-            switch cfg.translatorEngine {
-            case .cloudLLM:
-                tbEngine = TranslatorEngine.cloudLLM.rawValue
-                tbModel = cfg.translatorModel.isEmpty ? GeminiModelCatalog.defaultVisionModelID : cfg.translatorModel
-                let isGemini = (tbModel ?? "").lowercased().hasPrefix("gemini")
-                let account: APIKeyAccount = isGemini ? .gemini : .openAICustom
-                if let key = (try? engines.secretStore.read(account: account))?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !key.isEmpty
-                {
-                    launch.environmentOverrides[isGemini ? "GEMINI_API_KEY" : "OPENAI_API_KEY"] = key
-                }
-            case .remoteLAN:
-                if let server = engines.remoteServer(id: cfg.stage25RemoteServerID) ?? engines.remoteServersForVisionLLM.first {
-                    tbEngine = TranslatorEngine.remoteLAN.rawValue
-                    tbModel = cfg.translatorModel.isEmpty ? (server.discoveredModels.first ?? "") : cfg.translatorModel
-                    tbBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: server)
-                    if let token = engines.readRemoteServerToken(for: server), !token.isEmpty {
-                        launch.environmentOverrides["REMOTE_LAN_API_KEY"] = token
-                    }
-                }
-            case .localLLM:
-                tbEngine = TranslatorEngine.localLLM.rawValue
-                tbModel = cfg.translatorModel.isEmpty ? modelCache.recommendedVisionModelID : cfg.translatorModel
-            case .deepl, .disabled:
-                // Fall back to Gemini API key if present so single-shot LLM tie-breaker can still run cleanly
-                if let geminiKey = (try? engines.secretStore.read(account: .gemini))?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !geminiKey.isEmpty
-                {
-                    tbEngine = TranslatorEngine.cloudLLM.rawValue
-                    tbModel = GeminiModelCatalog.defaultVisionModelID
-                    launch.environmentOverrides["GEMINI_API_KEY"] = geminiKey
-                }
+        let env: [String: String]
+        switch cfg.translatorEngine {
+        case .cloudLLM:
+            let model = cfg.translatorModel.isEmpty ? GeminiModelCatalog.defaultVisionModelID : cfg.translatorModel
+            result.tieBreakerModel = model
+            let gemini = model.lowercased().hasPrefix("gemini")
+            let account: APIKeyAccount = gemini ? .gemini : .openAICustom
+            guard let key = try engines.secretStore.read(account: account)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !key.isEmpty else { throw Stage15RunnerError.missingAPIKey(account.label) }
+            env = try WorkerEndpointRole.tieBreaker.environment(provider: gemini ? .gemini : .openai, key: key)
+        case .remoteLAN:
+            guard let server = engines.remoteServer(id: cfg.stage25RemoteServerID), server.kind.supportsVisionAndLLM else {
+                throw Stage25RunnerError.missingRemoteServer
             }
+            result.tieBreakerModel = cfg.translatorModel.isEmpty ? (server.discoveredModels.first ?? "") : cfg.translatorModel
+            result.tieBreakerBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: server)
+            env = try WorkerEndpointRole.tieBreaker.remoteEnvironment(server, token: engines.readRemoteServerToken(for: server))
+        case .localLLM:
+            result.tieBreakerModel = cfg.translatorModel.isEmpty ? modelCache.recommendedVisionModelID : cfg.translatorModel
+            env = [:]
+        case .deepl, .disabled:
+            return result
         }
-
-        return (mossBaseURL, tbEngine, tbModel, tbBaseURL)
+        result.tieBreakerEngine = cfg.translatorEngine.rawValue
+        try launch.setEndpointEnvironment(env, for: .tieBreaker)
+        return result
     }
 }

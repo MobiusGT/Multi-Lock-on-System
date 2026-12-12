@@ -183,7 +183,7 @@ public enum SRTExporter: Sendable {
         let minutes = (clamped % 3_600_000) / 60_000
         let seconds = (clamped % 60_000) / 1_000
         let millis = clamped % 1_000
-        return String(format: "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
+        return String(format: "%02ld:%02ld:%02ld,%03ld", hours, minutes, seconds, millis)
     }
 
     public static func render(_ cues: [ExportableSubtitleCue], timingOffsetMs: Int = 0) -> String {
@@ -233,7 +233,7 @@ public enum ASSExporter: Sendable {
         let minutes = (totalCentiseconds % 360_000) / 6_000
         let seconds = (totalCentiseconds % 6_000) / 100
         let centiseconds = totalCentiseconds % 100
-        return String(format: "%d:%02d:%02d.%02d", hours, minutes, seconds, centiseconds)
+        return String(format: "%ld:%02ld:%02ld.%02ld", hours, minutes, seconds, centiseconds)
     }
 
     /// Converts an `#RRGGBB` (or `RRGGBB`) hex string into ASS BGR override color notation (`&HBBGGRR&`).

@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from multi_lock_on_system_worker.credentials import gemini_client, optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import (
     BatchCheckpointStore,
@@ -310,15 +311,16 @@ def _call_gemini_text(
     model: str,
     temperature: float,
     usage: TokenUsageAccumulator | None = None,
+    role: str = "PRIMARY",
+    base_url: str | None = None,
 ) -> str:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = resolve_api_key("gemini", base_url, role)
     if not api_key:
-        raise Stage25ProviderError("GEMINI_API_KEY is missing from the worker environment.")
+        raise Stage25ProviderError("Missing Gemini credential for this endpoint.")
 
-    from google import genai
     from google.genai import types
 
-    client = genai.Client(api_key=api_key)
+    client = gemini_client(api_key)
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
         temperature=float(temperature),
@@ -341,7 +343,7 @@ def _call_openai_compatible_chat(
 ) -> str:
     import httpx
 
-    cleaned_base = base_url.rstrip("/")
+    cleaned_base = validate_base_url(base_url)
     if cleaned_base.endswith("/chat/completions"):
         endpoint = cleaned_base
     elif cleaned_base.endswith("/v1"):
@@ -421,12 +423,14 @@ def _call_deepl_batch(
     *,
     source_language: str,
     usage: TokenUsageAccumulator | None = None,
+    role: str = "PRIMARY",
+    base_url: str | None = None,
 ) -> dict[str, dict[str, str]]:
     import httpx
 
-    api_key = os.environ.get("DEEPL_API_KEY", "").strip()
+    api_key = resolve_api_key("deepl", base_url, role)
     if not api_key:
-        raise Stage25ProviderError("DEEPL_API_KEY is missing from the worker environment.")
+        raise Stage25ProviderError("Missing DeepL credential for this endpoint.")
 
     host = "https://api-free.deepl.com" if api_key.endswith(":fx") else "https://api.deepl.com"
     lang_map = {"jpn": "JA", "zho": "ZH", "kor": "KO", "spa": "ES", "fra": "FR", "deu": "DE"}
@@ -472,7 +476,7 @@ def run_stage25_enrich(
     romanizer_engine = str(payload.get("romanizerEngine") or "deterministic")
     translator_engine = str(payload.get("translatorEngine") or "cloudLLM")
     translator_model = str(payload.get("translatorModel") or "gemini-4-hydrogen")
-    base_url = payload.get("baseURL")
+    base_url = optional_base_url(payload.get("baseURL"))
     raw_batch_size = payload.get("batchSize")
     requested_batch_size = int(raw_batch_size) if raw_batch_size is not None else None
     context_window_tokens = (
@@ -487,7 +491,7 @@ def run_stage25_enrich(
     daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()
     fallback_engine = payload.get("fallbackEngine")
     fallback_model = payload.get("fallbackModel")
-    fallback_base_url = payload.get("fallbackBaseURL")
+    fallback_base_url = optional_base_url(payload.get("fallbackBaseURL"))
     mock_responses: list[str] | None = payload.get("mockBatchResponses")
     mock_iter = iter(mock_responses) if isinstance(mock_responses, list) else None
 
@@ -562,6 +566,7 @@ def run_stage25_enrich(
     active_engine = translator_engine if needs_translate else "cloudLLM"
     active_model = translator_model
     active_base_url = base_url
+    active_role = "PRIMARY"
 
     # Step 2: Pack whole episode into 1 single-shot call when provider/model supports >= 32K context.
     batches = build_text_batches(
@@ -603,7 +608,7 @@ def run_stage25_enrich(
         expected_ids = [s["id"] for s in batch]
 
         if cur_engine == "deepl" and not needs_llm_romanize and mock_iter is None and llm_call is None:
-            return _call_deepl_batch(batch, source_language=canon_lang, usage=usage)
+            return _call_deepl_batch(batch, source_language=canon_lang, usage=usage, role=active_role, base_url=cur_base_url)
 
         prompt = build_stage25_batch_prompt(
             batch,
@@ -630,11 +635,12 @@ def run_stage25_enrich(
 
         if cur_engine == "cloudLLM":
             if cur_model.lower().startswith("gemini"):
-                raw = _call_gemini_text(prompt, model=cur_model, temperature=temperature, usage=usage)
+                raw = _call_gemini_text(prompt, model=cur_model, temperature=temperature, usage=usage,
+                                        role=active_role, base_url=cur_base_url)
             else:
-                api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+                api_key = resolve_api_key("openai", cur_base_url, active_role)
                 if not api_key:
-                    raise Stage25ProviderError("OPENAI_API_KEY is missing from the worker environment.")
+                    raise Stage25ProviderError("Missing OpenAI credential for this endpoint.")
                 raw = _call_openai_compatible_chat(
                     prompt,
                     model=cur_model,
@@ -652,7 +658,7 @@ def run_stage25_enrich(
                 prompt,
                 model=cur_model,
                 base_url=cur_base_url,
-                api_key=os.environ.get("REMOTE_LAN_API_KEY", "").strip(),
+                api_key=resolve_api_key("remoteLAN", cur_base_url, active_role),
                 temperature=temperature,
                 usage=usage,
             )
@@ -709,6 +715,7 @@ def run_stage25_enrich(
                         active_engine = str(fallback_engine)
                         active_model = str(fallback_model or active_model)
                         active_base_url = fallback_base_url
+                        active_role = "FALLBACK"
                         used_local_accelerator = used_local_accelerator or (active_engine in LOCAL_MEMORY_HEAVY_TRANSLATORS)
                         mapping = _run_batch(idx, batch, active_engine, active_model, active_base_url)
                     else:

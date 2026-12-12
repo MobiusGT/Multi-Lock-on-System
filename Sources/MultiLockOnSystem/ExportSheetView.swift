@@ -358,9 +358,9 @@ struct ExportSheetView: View {
         .onChange(of: styleDraft.globalTimingOffsetMs) { _, _ in
             refreshQCReport()
         }
+        .interactiveDismissDisabled(isMuxing)
         .onDisappear {
             muxTask?.cancel()
-            muxTask = nil
         }
     }
 
@@ -379,7 +379,9 @@ struct ExportSheetView: View {
                 }
 
                 if hasExportTarget {
-                    Text("\(exportTitle) • \(exportWidth)×\(exportHeight) • \(exportableCueCount) cues" + (isSubCompareExport ? " (Master Track)" : " (\(skippedNoiseCount) noise excluded\(typesetCount > 0 ? ", \(typesetCount) typeset" : ""))"))
+                    let typeset = typesetCount > 0 ? ", \(typesetCount) typeset" : ""
+                    let detail = isSubCompareExport ? "Master Track" : "\(skippedNoiseCount) noise excluded\(typeset)"
+                    Text("\(exportTitle) • \(exportWidth)×\(exportHeight) • \(exportableCueCount) cues (\(detail))")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -675,6 +677,7 @@ struct ExportSheetView: View {
     }
 
     private func jumpToQCIssue(_ issue: SubtitleQCIssue) {
+        guard !isMuxing else { return }
         if isSubCompareExport {
             if !model.visibleSubCompareRows.contains(where: { $0.id == issue.cueID }) {
                 model.subCompareFilter = .all
@@ -950,8 +953,6 @@ struct ExportSheetView: View {
             Spacer()
             Button("Cancel") {
                 muxTask?.cancel()
-                muxTask = nil
-                isMuxing = false
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -1229,6 +1230,7 @@ struct ExportSheetView: View {
             Button(lastResult == nil ? "Cancel" : "Done") {
                 dismiss()
             }
+            .disabled(isMuxing)
             .keyboardShortcut(.cancelAction)
             .help("Close the Export sheet")
 
@@ -1263,6 +1265,7 @@ struct ExportSheetView: View {
     }
 
     private func performExport() {
+        guard !isMuxing else { return }
         do {
             let extraBundles: [ASSNonDialogueBundle] = (includeASS && injectOPEDTemplates && !matchedOPEDTemplates.isEmpty)
                 ? ChapterHelper.loadMatchedTemplateBundles(
@@ -1320,9 +1323,12 @@ struct ExportSheetView: View {
                 let mkvmergePath = resolvedMkvmergePath
                 let ffmpegPath = resolvedFFmpegPath
 
-                muxTask?.cancel()
                 isMuxing = true
                 muxTask = Task {
+                    defer {
+                        isMuxing = false
+                        muxTask = nil
+                    }
                     do {
                         let muxRes = try await MKVMuxer.mux(
                             sourceVideoURL: sourceVideo,
@@ -1331,13 +1337,11 @@ struct ExportSheetView: View {
                             mkvmergePath: mkvmergePath,
                             ffmpegPath: ffmpegPath
                         )
-                        isMuxing = false
                         muxedResult = muxRes
                         muxErrorMessage = nil
-                    } catch MKVMuxError.cancelled {
-                        isMuxing = false
+                    } catch MKVMuxError.cancelled, is CancellationError {
+                        return
                     } catch {
-                        isMuxing = false
                         muxErrorMessage = error.localizedDescription
                     }
                 }

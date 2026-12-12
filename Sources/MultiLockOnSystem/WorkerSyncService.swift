@@ -38,6 +38,7 @@ enum WorkerEnvironmentState: Equatable {
 
 /// Manages automatic syncing of bundled `Resources/worker/` into Application Support
 /// and modular `uv sync --extra ...` environment updates.
+@MainActor
 @Observable
 final class WorkerSyncService {
     private static let extrasDefaultsKey = "worker.selectedExtras"
@@ -80,7 +81,7 @@ final class WorkerSyncService {
         uvPath: String?,
         environmentOverrides: [String: String] = [:]
     ) -> WorkerLaunchConfiguration? {
-        guard hasVirtualEnvironment else { return nil }
+        guard state != .syncing, hasVirtualEnvironment else { return nil }
         if let uvPath, FileManager.default.isExecutableFile(atPath: uvPath) {
             return .uvRun(
                 uvPath: uvPath,
@@ -129,6 +130,7 @@ final class WorkerSyncService {
     /// Evaluates bundled vs. installed manifests and immediately copies changed `.py` files
     /// atomically without invoking `uv sync` when dependencies haven't changed.
     func syncSourcesOnLaunch() {
+        guard state != .syncing else { return }
         guard let bundledDir = bundledDirectory,
               let bundledManifest = readManifest(in: bundledDir)
         else {
@@ -174,6 +176,7 @@ final class WorkerSyncService {
     }
 
     func refreshStatus() {
+        guard state != .syncing else { return }
         guard let bundledDir = bundledDirectory,
               let bundledManifest = readManifest(in: bundledDir)
         else {
@@ -191,9 +194,8 @@ final class WorkerSyncService {
             venvExists: venvExists
         )
         lastPlan = plan
-        installedExtras = Set((installedManifest?.installedExtras ?? []).compactMap(WorkerExtra.init(rawValue:)))
+        installedExtras = venvExists ? Set((installedManifest?.installedExtras ?? []).compactMap(WorkerExtra.init(rawValue:))) : []
 
-        if case .syncing = state { return }
         if !plan.needsUVSync && !plan.needsSourceCopy && venvExists {
             state = .ready
             errorMessage = nil
@@ -204,6 +206,7 @@ final class WorkerSyncService {
 
     /// Copies pyproject.toml/uv.lock + .py sources and runs `uv sync --extra ...`.
     func installOrUpdateSelectedExtras(dependencies: DependencyManager) async {
+        guard state != .syncing, !dependencies.isBusy, !WorkerProcessBox.hasActiveWorkers else { return }
         guard let uvPath = dependencies.probes[.uv]?.executablePath else {
             errorMessage = "Install uv in External Tools before syncing the Python worker."
             state = .error(errorMessage ?? "uv not installed")
@@ -241,11 +244,11 @@ final class WorkerSyncService {
             )
             if ok {
                 var finalManifest = bundledManifest
-                finalManifest.installedExtras = selectedExtras.map(\.rawValue).sorted()
+                finalManifest.installedExtras = fullPlan.selectedExtras.map(\.rawValue)
                 try writeManifest(finalManifest, to: runtimeDir)
-                installedExtras = selectedExtras
+                installedExtras = Set(fullPlan.selectedExtras)
                 state = .ready
-                errorMessage = nil
+                refreshStatus()
             } else {
                 errorMessage = "Could not sync the Python environment. Open the command log for details."
                 state = .error(errorMessage ?? "uv sync failed")
@@ -258,9 +261,17 @@ final class WorkerSyncService {
 
     /// Removes `.venv` cleanly and rebuilds from scratch via `uv sync`.
     func resetEnvironment(dependencies: DependencyManager, rebuildAfterReset: Bool = true) async {
+        guard state != .syncing, !dependencies.isBusy, !WorkerProcessBox.hasActiveWorkers else { return }
         let venvURL = runtimeDirectory.appending(path: ".venv", directoryHint: .isDirectory)
         if FileManager.default.fileExists(atPath: venvURL.path) {
-            try? FileManager.default.removeItem(at: venvURL)
+            do {
+                try FileManager.default.removeItem(at: venvURL)
+            } catch {
+                let message = "Could not remove the Python environment: \(error.localizedDescription)"
+                errorMessage = message
+                state = .error(message)
+                return
+            }
             dependencies.appendLog("Removed Python virtual environment at \(venvURL.path)")
         }
         installedExtras = []

@@ -186,9 +186,10 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: ffmpegPath)
         proc.arguments = [
-            "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-hide_banner", "-loglevel", "error",
             "-ss", startSec,
             "-t", durSec,
+            "-nostdin", "-protocol_whitelist", "file,pipe",
             "-i", videoPath,
             "-map", "0:a:\(max(0, audioTrackIndex))",
             "-vn", "-sn", "-dn",

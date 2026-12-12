@@ -220,12 +220,11 @@ struct RemoteServerSelectionRow: View {
                     .foregroundStyle(.secondary)
             }
         } else {
-            let effectiveID = selectedServerID ?? compatibleServers.first?.id
             AdaptiveOptionPicker(
                 "LAN Server",
-                options: compatibleServers.map(\.id),
+                options: [UUID?.none] + compatibleServers.map { Optional($0.id) },
                 selection: Binding(
-                    get: { effectiveID ?? compatibleServers[0].id },
+                    get: { selectedServerID },
                     set: { newID in
                         selectedServerID = newID
                         if let match = compatibleServers.first(where: { $0.id == newID }) {
@@ -238,7 +237,7 @@ struct RemoteServerSelectionRow: View {
                 if let match = compatibleServers.first(where: { $0.id == id }) {
                     "\(match.name) (\(match.kind.shortBadge))"
                 } else {
-                    "Unknown Server"
+                    "Select a server"
                 }
             }
         }
@@ -331,13 +330,8 @@ private struct RemoteServerEditorSheet: View {
     }
 
     private func save() {
-        let cleanedURL = RemoteServerDiscovery.normalizedBaseURL(baseURL)
-        guard let parsed = URL(string: cleanedURL),
-              let scheme = parsed.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              parsed.host != nil
-        else {
-            validationError = "Enter a valid http:// or https:// URL (for example \(kind.placeholderURL))."
+        guard let cleanedURL = try? RemoteServerDiscovery.validatedBaseURL(baseURL) else {
+            validationError = RemoteServerDiscoveryError.invalidURL("").localizedDescription
             return
         }
 

@@ -66,8 +66,8 @@ public enum AudioTrackExtractor: Sendable {
         return [
             "-hide_banner",
             "-loglevel", "error",
-            "-nostdin",
             "-y",
+            "-nostdin", "-protocol_whitelist", "file",
             "-i", videoPath,
             "-map", "0:a:\(safeIndex)",
             "-vn", "-sn", "-dn",

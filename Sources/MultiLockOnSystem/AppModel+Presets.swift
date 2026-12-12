@@ -61,12 +61,16 @@ extension AppModel {
         let snapshotTiming = preset.timingRules
         let snapshotASSStyle = preset.assStyleOptions
         let snapshotGlossaryEntries = preset.glossaryEntries
+        let honorificsPolicy = preset.honorificsPolicy
+        let skipOPEDChaptersInOCR = preset.skipOPEDChaptersInOCR
+        let openingTemplateASSPath = preset.openingTemplateASSPath
+        let endingTemplateASSPath = preset.endingTemplateASSPath
 
         container.mainContext.delete(preset)
         try? container.mainContext.save()
         if selectedPresetUID == uid { selectedPresetUID = nil }
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             let restored = ShowPreset(
                 uid: uid,
                 name: snapshotName,
@@ -80,9 +84,16 @@ extension AppModel {
                 assStyleOptions: snapshotASSStyle,
                 glossaryEntries: snapshotGlossaryEntries
             )
+            restored.honorificsPolicy = honorificsPolicy
+            restored.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
+            restored.openingTemplateASSPath = openingTemplateASSPath
+            restored.endingTemplateASSPath = endingTemplateASSPath
             model.container.mainContext.insert(restored)
             try? model.container.mainContext.save()
             model.selectedPresetUID = uid
+            undoManager?.registerUndo(withTarget: model) { [weak undoManager] target in
+                target.deletePreset(uid: uid, undoManager: undoManager)
+            }
         }
         undoManager?.setActionName("Delete Show Preset")
     }
@@ -103,14 +114,10 @@ extension AppModel {
                 pixelWidth: sample.pixelWidth,
                 pixelHeight: sample.pixelHeight
             )
-            if let data = styleSampleData(filename: sample.filename, presetUID: source.uid) {
-                _ = try? StyleSampleStorage.writePNGData(
-                    data,
-                    filename: newSample.filename,
-                    rootDirectory: presetAssetsRootDirectory,
-                    presetUID: copyUID
-                )
-            }
+            guard let data = styleSampleData(filename: sample.filename, presetUID: source.uid),
+                  (try? StyleSampleStorage.writePNGData(
+                      data, filename: newSample.filename, rootDirectory: presetAssetsRootDirectory, presetUID: copyUID
+                  )) != nil else { continue }
             copiedSamples.append(newSample)
         }
 
@@ -131,11 +138,15 @@ extension AppModel {
                 ShowGlossaryEntry(id: UUID(), term: $0.term, readingOrAlias: $0.readingOrAlias, category: $0.category)
             }
         )
+        duplicate.honorificsPolicy = source.honorificsPolicy
+        duplicate.skipOPEDChaptersInOCR = source.skipOPEDChaptersInOCR
+        duplicate.openingTemplateASSPath = source.openingTemplateASSPath
+        duplicate.endingTemplateASSPath = source.endingTemplateASSPath
         container.mainContext.insert(duplicate)
         try? container.mainContext.save()
         selectedPresetUID = copyUID
 
-        undoManager?.registerUndo(withTarget: self) { model in
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             model.deletePreset(uid: copyUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Duplicate Show Preset")
@@ -634,14 +645,10 @@ extension AppModel {
         undoManager: UndoManager? = nil
     ) {
         guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
-        if let pngData {
-            _ = try? StyleSampleStorage.writePNGData(
-                pngData,
-                filename: reference.filename,
-                rootDirectory: presetAssetsRootDirectory,
-                presetUID: presetUID
-            )
-        }
+        guard let pngData,
+              (try? StyleSampleStorage.writePNGData(
+                  pngData, filename: reference.filename, rootDirectory: presetAssetsRootDirectory, presetUID: presetUID
+              )) != nil else { return }
         var updated = preset.styleSamples
         if !updated.contains(where: { $0.id == reference.id }) {
             let clampedIdx = min(max(0, index), updated.count)

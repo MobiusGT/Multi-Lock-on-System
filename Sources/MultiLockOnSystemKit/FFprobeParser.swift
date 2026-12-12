@@ -220,9 +220,9 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         let m = (totalSeconds % 3600) / 60
         let s = totalSeconds % 60
         if h > 0 {
-            return String(format: "%d:%02d:%02d", h, m, s)
+            return String(format: "%ld:%02ld:%02ld", h, m, s)
         }
-        return String(format: "%02d:%02d", m, s)
+        return String(format: "%02ld:%02ld", m, s)
     }
 
     public init(
@@ -323,27 +323,29 @@ public enum ISO639Language: Sendable {
 }
 
 public enum FFprobeError: Error, Equatable, LocalizedError, Sendable {
+    case processFailed(Int32)
     case invalidJSON
     case noVideoStream
 
     public var errorDescription: String? {
         switch self {
+        case .processFailed(let status): "ffprobe exited with status \(status)."
         case .invalidJSON: "Could not read stream metadata returned by ffprobe."
         case .noVideoStream: "This file does not contain a readable video stream."
         }
     }
 }
 
-/// Pure parser for `ffprobe -v quiet -print_format json -show_format -show_streams -show_chapters` output.
+/// Pure parser for `ffprobe -v error -print_format json -show_format -show_streams -show_chapters` output.
 public enum FFprobeParser: Sendable {
     public static func arguments(for videoPath: String) -> [String] {
         [
-            "-v", "quiet",
+            "-v", "error",
             "-print_format", "json",
             "-show_format",
             "-show_streams",
             "-show_chapters",
-            "-protocol_whitelist", "file",
+            "-nostdin", "-protocol_whitelist", "file",
             "-i", videoPath,
         ]
     }

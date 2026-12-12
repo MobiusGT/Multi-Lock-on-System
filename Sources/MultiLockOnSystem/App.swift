@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import MultiLockOnSystemKit
 import SwiftData
 import SwiftUI
@@ -18,6 +19,10 @@ struct MultiLockOnSystemApp: App {
     @State private var model = AppModel(container: Store.makeContainer())
     @ObservedObject private var menuState = MenuState.shared
 
+    init() {
+        signal(SIGPIPE, SIG_IGN)
+    }
+
     var body: some Scene {
         Window(AppConstants.displayName, id: "main") {
             ContentView()
@@ -29,6 +34,12 @@ struct MultiLockOnSystemApp: App {
                 .onAppear {
                     let activeModel = model
                     delegate.onTerminate = { [weak activeModel] in
+                        activeModel?.cancelSubCompareBackgroundWork()
+                        activeModel?.extractionTask?.cancel()
+                        activeModel?.workerProcessBox.terminateTreeAndClear()
+                        activeModel?.extractionProcessBox.terminateAndClear()
+                        activeModel?.fullFrameProcess?.cancel()
+                        activeModel?.frameScrubber.cancelAll()
                         activeModel?.releaseSleepPreventionActivity()
                     }
                 }
@@ -382,6 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
+        WorkerProcessBox.terminateAll()
         onTerminate?()
         // Always restore bundled dark green standby icon in Dock when quitting.
         AppIconController.shared.resetForTermination()

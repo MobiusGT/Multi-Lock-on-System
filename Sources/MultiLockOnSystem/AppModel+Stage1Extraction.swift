@@ -20,6 +20,9 @@ extension AppModel {
         guard !isExtracting else { return }
         guard let job = fetchJobs().first(where: { $0.uid == jobUID }) else { return }
 
+        extractionRunToken &+= 1
+        let token = extractionRunToken
+        let previousTask = extractionTask
         extractionErrorMessage = nil
         let inputs = stageCacheInputs(for: job)
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
@@ -76,15 +79,19 @@ extension AppModel {
             try? container.mainContext.save()
             cacheRevision &+= 1
 
+            stage1JobUID = jobUID
+            workerProcessBox = WorkerProcessBox()
             let processBox = workerProcessBox
             let progressHandler: @Sendable (Stage1ProgressUpdate) -> Void = { [weak self] update in
                 Task { @MainActor in
-                    guard let self, self.isExtracting else { return }
+                    guard let self, self.extractionRunToken == token, self.isExtracting else { return }
                     self.extractionProgressFraction = update.fraction
                     self.extractionProgressText = update.message
                 }
             }
             extractionTask = Task { [weak self] in
+                await previousTask?.value
+                guard !Task.isCancelled, self?.extractionRunToken == token else { return }
                 do {
                     let detached = Task.detached(priority: .userInitiated) {
                         try await Stage1BitmapRunner.run(
@@ -99,17 +106,17 @@ extension AppModel {
                         detached.cancel()
                         processBox.terminateTreeAndClear()
                     }
-                    guard let self else { return }
+                    guard let self, self.extractionRunToken == token else { return }
                     self.finishStage1Extraction(jobUID: jobUID, outcome: outcome, error: nil)
                 } catch is CancellationError {
-                    guard let self else { return }
+                    guard let self, self.extractionRunToken == token else { return }
                     self.finishStage1Extraction(
                         jobUID: jobUID,
                         outcome: Stage1RunOutcome(cues: [], scannedFrames: 0, usedCache: false, wasCancelled: true),
                         error: nil
                     )
                 } catch {
-                    guard let self else { return }
+                    guard let self, self.extractionRunToken == token else { return }
                     self.finishStage1Extraction(jobUID: jobUID, outcome: nil, error: error)
                 }
             }
@@ -146,15 +153,19 @@ extension AppModel {
         try? container.mainContext.save()
         cacheRevision &+= 1
 
+        stage1JobUID = jobUID
+        extractionProcessBox = ActiveProcessBox()
         let processBox = extractionProcessBox
         let progressHandler: @Sendable (Stage1ProgressUpdate) -> Void = { [weak self] update in
             Task { @MainActor in
-                guard let self, self.isExtracting else { return }
+                guard let self, self.extractionRunToken == token, self.isExtracting else { return }
                 self.extractionProgressFraction = update.fraction
                 self.extractionProgressText = update.message
             }
         }
         extractionTask = Task { [weak self] in
+            await previousTask?.value
+            guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
                 let detached = Task.detached(priority: .userInitiated) {
                     try await Stage1Runner.run(
@@ -170,33 +181,38 @@ extension AppModel {
                     processBox.terminateAndClear()
                 }
 
-                guard let self else { return }
+                guard let self, self.extractionRunToken == token else { return }
                 self.finishStage1Extraction(jobUID: jobUID, outcome: outcome, error: nil)
             } catch is CancellationError {
-                guard let self else { return }
+                guard let self, self.extractionRunToken == token else { return }
                 self.finishStage1Extraction(
                     jobUID: jobUID,
                     outcome: Stage1RunOutcome(cues: [], scannedFrames: 0, usedCache: false, wasCancelled: true),
                     error: nil
                 )
             } catch {
-                guard let self else { return }
+                guard let self, self.extractionRunToken == token else { return }
                 self.finishStage1Extraction(jobUID: jobUID, outcome: nil, error: error)
             }
         }
     }
 
     func stopExtraction() {
+        extractionRunToken &+= 1
+        let stoppedJobUID = stage1JobUID ?? selectedJobUID
+        stage1JobUID = nil
         extractionTask?.cancel()
         extractionProcessBox.terminateAndClear()
         workerProcessBox.terminateTreeAndClear()
+        extractionProcessBox = ActiveProcessBox()
+        workerProcessBox = WorkerProcessBox()
         isRateLimitWaiting = false
         if isExtracting {
             isExtracting = false
             activeRunningStage = nil
             extractionProgressText = ""
             extractionProgressFraction = 0
-            if let uid = selectedJobUID, let job = fetchJobs().first(where: { $0.uid == uid }), job.status == .extracting {
+            if let uid = stoppedJobUID, let job = fetchJobs().first(where: { $0.uid == uid }), job.status == .extracting {
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
                 try? container.mainContext.save()
@@ -214,6 +230,8 @@ extension AppModel {
         outcome: Stage1RunOutcome?,
         error: Error?
     ) {
+        extractionRunToken &+= 1
+        stage1JobUID = nil
         extractionTask = nil
         isExtracting = false
         activeRunningStage = nil

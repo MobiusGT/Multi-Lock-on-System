@@ -49,16 +49,28 @@ extension AppModel {
             extractionErrorMessage = Stage2RunnerError.workerEnvironmentUnavailable.localizedDescription
             return
         }
+        launch.clearEndpointCredentials()
 
         let remoteServer = inputs.engines.stage2Engine == .remoteLAN
             ? engines.remoteServer(id: inputs.engines.stage2RemoteServerID)
             : nil
-        let resolvedBaseURL: String? = remoteServer.map { RemoteServerDiscovery.inferenceBaseURL(for: $0) }
+        func visionBaseURL(_ provider: Stage2VisionEngine, server: RemoteServerProfile?) -> String? {
+            switch provider {
+            case .remoteLAN: return server.map { RemoteServerDiscovery.inferenceBaseURL(for: $0) }
+            case .openAICustomVision, .ollamaLlamaCpp:
+                let custom = inputs.engines.stage2CustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                return custom.isEmpty ? nil : custom
+            default: return nil
+            }
+        }
+        let resolvedBaseURL = visionBaseURL(inputs.engines.stage2Engine, server: remoteServer)
 
         if mockBatchResponses == nil {
             do {
                 let secrets = try Stage2Runner.secretEnvironment(
                     for: inputs.engines.stage2Engine,
+                    model: inputs.engines.stage2Model,
+                    baseURL: resolvedBaseURL,
                     remoteServer: remoteServer,
                     readSecret: { [weak self] account in
                         (try? self?.engines.secretStore.read(account: account)) ?? nil
@@ -67,9 +79,7 @@ extension AppModel {
                         self?.engines.readRemoteServerToken(for: server)
                     }
                 )
-                for (k, v) in secrets {
-                    launch.environmentOverrides[k] = v
-                }
+                try launch.setEndpointEnvironment(secrets, for: .primary)
             } catch {
                 extractionErrorMessage = error.localizedDescription
                 return
@@ -81,12 +91,17 @@ extension AppModel {
         var fallbackModel: String? = nil
         var fallbackBaseURL: String? = nil
         if inputs.engines.stage2Engine == .geminiAPI && inputs.engines.geminiDailyQuotaAction == .fallbackLocalOrLAN {
-            if let lan = engines.remoteServersForVisionLLM.first {
+            if let lan = engines.remoteServer(id: inputs.engines.geminiFallbackRemoteServerID),
+               lan.kind.supportsVisionAndLLM {
                 fallbackEngine = Stage2VisionEngine.remoteLAN.rawValue
                 fallbackModel = lan.discoveredModels.first ?? Stage2VisionEngine.remoteLAN.recommendedModels.first
                 fallbackBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: lan)
-                if let token = engines.readRemoteServerToken(for: lan), !token.isEmpty {
-                    launch.environmentOverrides["REMOTE_LAN_API_KEY"] = token
+                do {
+                    let env = try WorkerEndpointRole.fallback.remoteEnvironment(lan, token: engines.readRemoteServerToken(for: lan))
+                    try launch.setEndpointEnvironment(env, for: .fallback)
+                } catch {
+                    extractionErrorMessage = error.localizedDescription
+                    return
                 }
             } else {
                 fallbackEngine = Stage2VisionEngine.mlxVLM.rawValue
@@ -98,30 +113,21 @@ extension AppModel {
         var escalationBaseURL: String? = nil
         if inputs.engines.enableStage2Escalation {
             let escProvider = inputs.engines.stage2EscalationProvider
-            let escRemoteServer: RemoteServerProfile? = (escProvider == .remoteLAN)
-                ? (engines.remoteServer(id: inputs.engines.stage2EscalationRemoteServerID)
-                    ?? engines.remoteServersForVisionLLM.first)
-                : nil
-            if let escRemoteServer {
-                escalationBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: escRemoteServer)
-            } else if escProvider == .openAICustomVision || escProvider == .ollamaLlamaCpp {
-                let trimmed = inputs.engines.stage2CustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                escalationBaseURL = trimmed.isEmpty ? nil : trimmed
-            }
-            if mockBatchResponses == nil,
-               let escSecrets = try? Stage2Runner.secretEnvironment(
-                   for: escProvider,
-                   remoteServer: escRemoteServer,
-                   readSecret: { [weak self] account in
-                       (try? self?.engines.secretStore.read(account: account)) ?? nil
-                   },
-                   readRemoteToken: { [weak self] server in
-                       self?.engines.readRemoteServerToken(for: server)
-                   }
-               )
-            {
-                for (k, v) in escSecrets where launch.environmentOverrides[k] == nil {
-                    launch.environmentOverrides[k] = v
+            let server = escProvider == .remoteLAN
+                ? engines.remoteServer(id: inputs.engines.stage2EscalationRemoteServerID) : nil
+            escalationBaseURL = visionBaseURL(escProvider, server: server)
+            if mockBatchResponses == nil {
+                do {
+                    let env = try Stage2Runner.secretEnvironment(
+                        for: escProvider, model: inputs.engines.stage2EscalationModel,
+                        baseURL: escalationBaseURL, role: .escalation, remoteServer: server,
+                        readSecret: { try? self.engines.secretStore.read(account: $0) },
+                        readRemoteToken: { self.engines.readRemoteServerToken(for: $0) }
+                    )
+                    try launch.setEndpointEnvironment(env, for: .escalation)
+                } catch {
+                    extractionErrorMessage = error.localizedDescription
+                    return
                 }
             }
         }
@@ -478,6 +484,7 @@ extension AppModel {
             extractionErrorMessage = Stage35RunnerError.workerEnvironmentUnavailable.localizedDescription
             return
         }
+        launch.clearEndpointCredentials()
 
         let remoteServer = inputs.engines.stage35Engine == .remoteLAN
             ? engines.remoteServer(id: inputs.engines.stage35RemoteServerID)
@@ -496,9 +503,7 @@ extension AppModel {
                         self?.engines.readRemoteServerToken(for: server)
                     }
                 )
-                for (k, v) in secrets {
-                    launch.environmentOverrides[k] = v
-                }
+                try launch.setEndpointEnvironment(secrets, for: .primary)
             } catch {
                 extractionErrorMessage = error.localizedDescription
                 return
@@ -509,12 +514,17 @@ extension AppModel {
         var fallbackModel: String? = nil
         var fallbackBaseURL: String? = nil
         if inputs.engines.stage35Engine == .geminiAPI && inputs.engines.geminiDailyQuotaAction == .fallbackLocalOrLAN {
-            if let lan = engines.remoteServersForVisionLLM.first {
+            if let lan = engines.remoteServer(id: inputs.engines.geminiFallbackRemoteServerID),
+               lan.kind.supportsVisionAndLLM {
                 fallbackEngine = Stage35QAEngine.remoteLAN.rawValue
                 fallbackModel = lan.discoveredModels.first ?? Stage35QAEngine.remoteLAN.recommendedModels.first
                 fallbackBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: lan)
-                if let token = engines.readRemoteServerToken(for: lan), !token.isEmpty {
-                    launch.environmentOverrides["REMOTE_LAN_API_KEY"] = token
+                do {
+                    let env = try WorkerEndpointRole.fallback.remoteEnvironment(lan, token: engines.readRemoteServerToken(for: lan))
+                    try launch.setEndpointEnvironment(env, for: .fallback)
+                } catch {
+                    extractionErrorMessage = error.localizedDescription
+                    return
                 }
             } else {
                 fallbackEngine = Stage35QAEngine.localLLM.rawValue

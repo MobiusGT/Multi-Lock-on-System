@@ -54,12 +54,12 @@ public enum FFmpegStage1Pipeline: Sendable {
         var args: [String] = [
             "-hide_banner",
             "-loglevel", "error",
-            "-nostdin",
         ]
         if useVideoToolbox {
             args.append(contentsOf: ["-hwaccel", "videotoolbox"])
         }
         args.append(contentsOf: [
+            "-nostdin", "-protocol_whitelist", "file,pipe",
             "-i", videoPath,
             "-an", "-sn", "-dn",
             "-vf", vf,
@@ -94,13 +94,13 @@ public enum FFmpegStage1Pipeline: Sendable {
         var args: [String] = [
             "-hide_banner",
             "-loglevel", "error",
-            "-nostdin",
         ]
         if useVideoToolbox {
             args.append(contentsOf: ["-hwaccel", "videotoolbox"])
         }
         args.append(contentsOf: [
             "-ss", FFmpegFrameCommand.formattedSeekSeconds(seconds),
+            "-nostdin", "-protocol_whitelist", "file,pipe",
             "-i", videoPath,
             "-frames:v", "1",
             "-an", "-sn", "-dn",
@@ -146,13 +146,13 @@ public enum FFmpegStage1Pipeline: Sendable {
         var args: [String] = [
             "-hide_banner",
             "-loglevel", "error",
-            "-nostdin",
         ]
         if useVideoToolbox {
             args.append(contentsOf: ["-hwaccel", "videotoolbox"])
         }
         args.append(contentsOf: [
             "-ss", FFmpegFrameCommand.formattedSeekSeconds(max(0, startSeconds)),
+            "-nostdin", "-protocol_whitelist", "file,pipe",
             "-i", videoPath,
             "-t", String(format: "%.3f", max(0.05, durationSeconds)),
             "-frames:v", "\(max(1, maxFrames))",

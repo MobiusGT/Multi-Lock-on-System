@@ -128,6 +128,7 @@ public enum SceneCutDetector: Sendable {
             "-nostats",
             "-an",
             "-sn",
+            "-nostdin", "-protocol_whitelist", "file",
             "-i", videoURL.path,
             "-vf", "select='gt(scene,\(formattedThreshold))',showinfo",
             "-f", "null",

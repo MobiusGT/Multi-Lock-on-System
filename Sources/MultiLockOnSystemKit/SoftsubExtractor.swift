@@ -40,7 +40,8 @@ public enum SoftsubExtractor: Sendable {
         }
 
         return [
-            "-nostdin", "-y", "-v", "error",
+            "-y", "-v", "error",
+            "-nostdin", "-protocol_whitelist", "file",
             "-i", inputPath,
             "-map", "0:s:\(max(0, track.subtitleIndex))",
             "-c:s", codecArg,

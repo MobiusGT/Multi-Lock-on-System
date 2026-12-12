@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Supported LAN / NAS / remote inference server kinds selectable in Settings > Engines & Pipeline.
@@ -104,8 +105,8 @@ public enum RemoteServerDiscoveryError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidURL(let raw):
-            "Invalid server URL: \(raw)"
+        case .invalidURL:
+            "Invalid server URL. Use HTTPS or a local network address without credentials, a query, or a fragment."
         case .httpError(let code):
             "Server returned HTTP \(code). Check the URL, port, and optional Bearer token."
         case .invalidPayload:
@@ -124,13 +125,59 @@ public enum RemoteServerDiscovery: Sendable {
         return trimmed
     }
 
+    /// Plain HTTP is confined to literal local addresses and Bonjour names.
+    /// No DNS lookups, shortened IPv4, zone identifiers, or encoded authorities.
+    public static func validatedBaseURL(_ raw: String, allowPlainHTTPForSecrets: Bool = true) throws -> String {
+        let invalid = RemoteServerDiscoveryError.invalidURL("[redacted]")
+        let value = normalizedBaseURL(raw)
+        guard !value.contains("\\"), !value.utf8.contains(where: { $0 <= 32 || $0 >= 127 }),
+              let separator = value.range(of: "://"),
+              let parts = URLComponents(string: value),
+              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              let url = parts.url, var host = url.host(percentEncoded: false)?.lowercased(),
+              !host.isEmpty else { throw invalid }
+        let authority = value[separator.upperBound...].prefix { $0 != "/" }
+        guard !authority.contains("%"), !authority.hasSuffix(":"),
+              (1...65535).contains(parts.port ?? 443) else { throw invalid }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+
+        let hostPart = host.contains(":") ? "[\(host)]" : host
+        let portPart = parts.port.map { ":\($0)" } ?? ""
+        guard authority.lowercased() == hostPart + portPart else { throw invalid }
+        let local: Bool
+        var ipv4 = in_addr()
+        var ipv6 = in6_addr()
+        if inet_pton(AF_INET, host, &ipv4) == 1 {
+            let ip = UInt32(bigEndian: ipv4.s_addr)
+            guard ip >> 16 != 0xa9fe else { throw invalid }
+            local = ip == 0x7f000001 || ip >> 24 == 10 || ip >> 20 == 0xac1
+                || ip >> 16 == 0xc0a8 || ip >> 22 == 0x191
+        } else if inet_pton(AF_INET6, host, &ipv6) == 1 {
+            let bytes = withUnsafeBytes(of: ipv6) { Array($0) }
+            guard !(bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80),
+                  !(bytes.prefix(10).allSatisfy { $0 == 0 } && bytes[10] == 255 && bytes[11] == 255)
+            else { throw invalid }
+            local = (bytes.prefix(15).allSatisfy { $0 == 0 } && bytes[15] == 1) || bytes[0] & 0xfe == 0xfc
+        } else {
+            let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+            guard host.count <= 253, inet_aton(host, &ipv4) == 0,
+                  labels.allSatisfy({ label in
+                      (1...63).contains(label.count) && label.first != "-" && label.last != "-"
+                          && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+                  }) else { throw invalid }
+            local = host == "localhost" || host.hasSuffix(".local")
+        }
+        guard scheme == "https" || (allowPlainHTTPForSecrets && local) else { throw invalid }
+        return value
+    }
+
     /// Builds the discovery request (`GET /v1/models` or Ollama `GET /api/tags`) with optional Bearer token.
     public static func makeDiscoveryRequest(
         for profile: RemoteServerProfile,
         bearerToken: String? = nil
     ) -> URLRequest? {
-        let base = normalizedBaseURL(profile.baseURL)
-        guard !base.isEmpty else { return nil }
+        guard let base = try? validatedBaseURL(profile.baseURL) else { return nil }
 
         let endpointString: String
         switch profile.kind {
@@ -161,6 +208,7 @@ public enum RemoteServerDiscovery: Sendable {
         request.timeoutInterval = 8
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+            guard token.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         return request

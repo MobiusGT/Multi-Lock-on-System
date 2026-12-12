@@ -386,22 +386,16 @@ final class DependencyManager {
     }
 
     private nonisolated static func readVersionOutput(executablePath: String, arguments: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executablePath)
-        process.arguments = arguments
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            let combined = (String(data: data, encoding: .utf8) ?? "") + "\n" + (String(data: errData, encoding: .utf8) ?? "")
-            return combined.trimmingCharacters(in: .whitespacesAndNewlines)
-        } catch {
-            return nil
-        }
+        let environment = [
+            "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": NSHomeDirectory(), "LANG": "en_US.UTF-8",
+        ]
+        let limit = 64 * 1024
+        guard let result = try? LocalProcessBox().runBlocking(
+            executable: executablePath, arguments: arguments, environment: environment,
+            timeout: 5, stdoutLimit: limit, stderrLimit: limit
+        ) else { return nil }
+        let combined = result.stdout + Data([10]) + result.stderr
+        return String(decoding: combined.prefix(limit), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

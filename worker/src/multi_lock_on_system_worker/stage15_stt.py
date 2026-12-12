@@ -15,6 +15,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable
 
+from multi_lock_on_system_worker.credentials import gemini_client, optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import (
     BatchCheckpointStore,
@@ -1130,15 +1131,16 @@ def _call_gemini_stt_chunk(
     model: str,
     source_language: str,
     glossary: list[dict[str, Any]],
+    role: str = "PRIMARY",
+    base_url: str | None = None,
 ) -> str:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = resolve_api_key("gemini", base_url, role)
     if not api_key:
-        raise Stage15ProviderError("GEMINI_API_KEY is missing from the worker environment.")
+        raise Stage15ProviderError("Missing Gemini credential for this endpoint.")
 
-    from google import genai
     from google.genai import types
 
-    client = genai.Client(api_key=api_key)
+    client = gemini_client(api_key)
     prompt = build_gemini_transcribe_prompt(source_language, glossary)
     audio_bytes = Path(chunk_path).read_bytes()
     parts = [
@@ -1164,7 +1166,7 @@ def _call_openai_compatible_stt(
 ) -> str:
     import httpx
 
-    cleaned_base = (base_url or "https://api.openai.com/v1").rstrip("/")
+    cleaned_base = validate_base_url(base_url or "https://api.openai.com/v1")
     if cleaned_base.endswith("/audio/transcriptions"):
         endpoint = cleaned_base
     elif cleaned_base.endswith("/v1"):
@@ -1240,7 +1242,7 @@ def _invoke_tie_breaker_llm(
             prompt,
             model=model,
             base_url=base_url,
-            api_key=os.environ.get("REMOTE_LAN_API_KEY", "").strip(),
+            api_key=resolve_api_key("remoteLAN", base_url, "TIE_BREAKER"),
             temperature=0.0,
         )
         return parse_tie_breaker_response(raw)
@@ -1259,11 +1261,12 @@ def _invoke_tie_breaker_llm(
         raw = _call_gemini_text(
             prompt,
             model=model or "gemini-4-hydrogen",
+            role="TIE_BREAKER", base_url=base_url,
             temperature=0.0,
         )
         return parse_tie_breaker_response(raw)
 
-    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    api_key = resolve_api_key("openai", base_url, "TIE_BREAKER")
     if not api_key:
         return {}
     raw = _call_openai_compatible_chat(
@@ -1295,7 +1298,7 @@ def run_stage15_stt(
     model = resolve_stt_model(engine, str(payload.get("model") or ""), source_language)
     audio_wav_path = str(payload.get("audioWavPath") or "")
     output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-stage15"))
-    base_url = payload.get("baseURL")
+    base_url = optional_base_url(payload.get("baseURL"))
     glossary = list(payload.get("glossary") or [])
     chunk_seconds = int(payload.get("chunkDurationSeconds") or 300)
     overlap_seconds = int(payload.get("chunkOverlapSeconds") or 5)
@@ -1306,17 +1309,17 @@ def run_stage15_stt(
     daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()
     fallback_engine = payload.get("fallbackEngine")
     fallback_model = payload.get("fallbackModel")
-    fallback_base_url = payload.get("fallbackBaseURL")
+    fallback_base_url = optional_base_url(payload.get("fallbackBaseURL"))
     mock_responses: list[str] | None = payload.get("mockChunkResponses")
     mock_iter = iter(mock_responses) if isinstance(mock_responses, list) else None
     enable_moss_second_pass = bool(payload.get("enableMossSecondPass"))
     moss_execution_mode = str(payload.get("mossExecutionMode") or "local_sequential")
     moss_model = str(payload.get("mossModel") or MOSS_DIARIZE_REPO)
-    moss_base_url = payload.get("mossBaseURL")
+    moss_base_url = optional_base_url(payload.get("mossBaseURL"))
     moss_reconciliation_mode = str(payload.get("mossReconciliationMode") or "auto_heuristics")
     tie_breaker_engine = str(payload.get("tieBreakerEngine") or "cloudLLM")
     tie_breaker_model = str(payload.get("tieBreakerModel") or "gemini-4-hydrogen")
-    tie_breaker_base_url = payload.get("tieBreakerBaseURL")
+    tie_breaker_base_url = optional_base_url(payload.get("tieBreakerBaseURL"))
     mock_moss_responses: list[str] | None = payload.get("mockMossChunkResponses")
     mock_tie_breaker_response: str | None = payload.get("mockTieBreakerResponse")
 
@@ -1401,6 +1404,7 @@ def run_stage15_stt(
     active_engine = engine
     active_model = model
     active_base_url = base_url
+    active_role = "PRIMARY"
     memory_released = False
     used_local_accelerator = active_engine in LOCAL_MEMORY_HEAVY_ENGINES
     chunk_results: list[tuple[AudioChunkSpec, list[dict[str, Any]]]] = []
@@ -1492,7 +1496,7 @@ def run_stage15_stt(
                 model=cur_model,
                 source_language=source_language,
                 base_url=cur_base_url,
-                api_key=os.environ.get("REMOTE_LAN_API_KEY", "").strip(),
+                api_key=resolve_api_key("remoteLAN", cur_base_url, active_role),
                 glossary=glossary,
             )
             return normalize_stt_segments(_parse_stt_json_response(raw_text), default_language=canon_lang, offset_ms=spec.start_offset_ms)
@@ -1504,11 +1508,12 @@ def run_stage15_stt(
                     model=cur_model,
                     source_language=source_language,
                     glossary=glossary,
+                    role=active_role, base_url=cur_base_url,
                 )
             else:
-                api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+                api_key = resolve_api_key("openai", cur_base_url, active_role)
                 if not api_key:
-                    raise Stage15ProviderError("OPENAI_API_KEY is missing from the worker environment.")
+                    raise Stage15ProviderError("Missing OpenAI credential for this endpoint.")
                 raw_text = _call_openai_compatible_stt(
                     spec.path,
                     model=cur_model,
@@ -1564,6 +1569,7 @@ def run_stage15_stt(
                     active_engine = str(fallback_engine)
                     active_model = resolve_stt_model(active_engine, str(fallback_model or ""), source_language)
                     active_base_url = fallback_base_url
+                    active_role = "FALLBACK"
                     used_local_accelerator = used_local_accelerator or (active_engine in LOCAL_MEMORY_HEAVY_ENGINES)
                     if on_progress:
                         on_progress(
@@ -1672,10 +1678,7 @@ def run_stage15_stt(
                 elif moss_execution_mode == "remote_lan":
                     if not moss_base_url:
                         raise Stage15ProviderError("MOSS 2nd-Pass Remote LAN URL is not configured.")
-                    lan_key = (
-                        os.environ.get("MOSS_REMOTE_LAN_API_KEY", "").strip()
-                        or os.environ.get("REMOTE_LAN_API_KEY", "").strip()
-                    )
+                    lan_key = resolve_api_key("remoteLAN", moss_base_url, "MOSS")
                     raw_lan = _call_openai_compatible_stt(
                         m_spec.path,
                         model=moss_model,
@@ -1706,7 +1709,9 @@ def run_stage15_stt(
                 on_progress(0.94, len(moss_chunks), len(moss_chunks), "Reconciling Primary ASR & MOSS speaker turns…")
 
             tb_fn: Callable[[list[dict[str, Any]]], dict[str, tuple[str, str]]] | None = None
-            if moss_reconciliation_mode == "auto_llm_tie_breaker":
+            if moss_reconciliation_mode == "auto_llm_tie_breaker" and (
+                payload.get("tieBreakerEngine") or mock_tie_breaker_response is not None or tie_breaker_call is not None
+            ):
                 def _run_tie_breaker(turns: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
                     return _invoke_tie_breaker_llm(
                         turns,

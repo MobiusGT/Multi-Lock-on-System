@@ -343,12 +343,12 @@ public enum TypesetSweepFFmpeg: Sendable {
         var args: [String] = [
             "-hide_banner",
             "-loglevel", "error",
-            "-nostdin",
         ]
         if useVideoToolbox {
             args.append(contentsOf: ["-hwaccel", "videotoolbox"])
         }
         args.append(contentsOf: [
+            "-nostdin", "-protocol_whitelist", "file,pipe",
             "-i", videoPath,
             "-an", "-sn", "-dn",
             "-vf", filters.joined(separator: ","),

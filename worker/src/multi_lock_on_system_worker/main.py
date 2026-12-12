@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
+import os
 import signal
 import sys
 import threading
@@ -702,6 +704,20 @@ def run_stdio_loop(
     return 0
 
 
+def _watch_parent(parent: int) -> None:
+    # uv can be the immediate parent. Also watch the app in case uv outlives it.
+    app_pid = int(os.environ.get("MLOS_PARENT_PID", "0"))
+    while True:
+        if parent <= 1 or os.getppid() != parent:
+            os._exit(143)
+        if app_pid > 1:
+            try:
+                os.kill(app_pid, 0)
+            except ProcessLookupError:
+                os._exit(143)
+        time.sleep(1)
+
+
 def _install_signal_handlers() -> None:
     def _on_signal(signum: int, _frame: object) -> None:
         _CANCEL_EVENT.set()
@@ -719,6 +735,8 @@ def cli(argv: list[str] | None = None) -> int:
         return 0
     if "--stdio" in args:
         _install_signal_handlers()
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        threading.Thread(target=_watch_parent, args=(os.getppid(),), daemon=True).start()
         return run_stdio_loop()
     print(json.dumps({"ok": True, "ready": True, "version": __version__}))
     return 0

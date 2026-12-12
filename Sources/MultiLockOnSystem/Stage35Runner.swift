@@ -85,34 +85,27 @@ enum Stage35Runner {
         readRemoteToken: ((RemoteServerProfile) -> String?)? = nil
     ) throws -> [String: String] {
         if engine == .remoteLAN {
-            guard let server = remoteServer else {
+            guard let server = remoteServer, server.kind.supportsVisionAndLLM else {
                 throw Stage35RunnerError.missingRemoteServer
             }
-            if let token = readRemoteToken?(server)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !token.isEmpty
-            {
-                return ["REMOTE_LAN_API_KEY": token]
-            }
-            return [:]
+            return try WorkerEndpointRole.primary.remoteEnvironment(server, token: readRemoteToken?(server))
         }
 
         if engine == .geminiAPI {
             guard let key = readSecret(.gemini)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
                 throw Stage35RunnerError.missingAPIKey(APIKeyAccount.gemini.label)
             }
-            return ["GEMINI_API_KEY": key]
+            return try WorkerEndpointRole.primary.environment(provider: .gemini, key: key)
         }
 
         if engine == .openAICustom {
-            let key = readSecret(.translationQA)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                ?? readSecret(.openAICustom)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let account: APIKeyAccount = .translationQA
+            let preferred = readSecret(account)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let key = preferred.isEmpty ? readSecret(.openAICustom)?.trimmingCharacters(in: .whitespacesAndNewlines) : preferred
             guard let key, !key.isEmpty else {
-                throw Stage35RunnerError.missingAPIKey(APIKeyAccount.translationQA.label)
+                throw Stage35RunnerError.missingAPIKey(account.label)
             }
-            return [
-                "TRANSLATION_QA_API_KEY": key,
-                "OPENAI_API_KEY": key,
-            ]
+            return try WorkerEndpointRole.primary.environment(provider: .openai, key: key)
         }
 
         return [:]
@@ -178,7 +171,7 @@ enum Stage35Runner {
 
         let execution = try await WorkerProcessClient.execute(
             request: .stage35QA(payload),
-            launch: request.launchConfiguration,
+            launch: request.launchConfiguration.scoped(to: .primary, including: payload.fallbackEngine == nil ? [] : [.fallback]),
             processBox: processBox
         ) { event in
             switch event.kind {

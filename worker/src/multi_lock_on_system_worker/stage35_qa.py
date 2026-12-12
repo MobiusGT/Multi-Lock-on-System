@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from multi_lock_on_system_worker.credentials import gemini_client, optional_base_url, resolve_api_key
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import (
     BatchCheckpointStore,
@@ -152,18 +153,19 @@ def _call_gemini_qa(
     thinking_level: str,
     temperature: float,
     usage: TokenUsageAccumulator | None = None,
+    role: str = "PRIMARY",
+    base_url: str | None = None,
 ) -> str:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = resolve_api_key("gemini", base_url, role)
     if not api_key:
-        raise Stage35ProviderError("GEMINI_API_KEY is missing from the worker environment.")
+        raise Stage35ProviderError("Missing Gemini credential for this endpoint.")
 
-    from google import genai
     from google.genai import types
 
     level_name = clamped_gemini_thinking_level(thinking_level, model).upper()
     thinking_enum = getattr(types.ThinkingLevel, level_name, types.ThinkingLevel.MEDIUM)
 
-    client = genai.Client(api_key=api_key)
+    client = gemini_client(api_key)
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
         temperature=float(temperature),
@@ -192,7 +194,7 @@ def run_stage35_qa(
     source_language = str(payload.get("sourceLanguage") or "jpn")
     thinking_level = clamped_gemini_thinking_level(str(payload.get("thinkingLevel") or "medium"), model)
     temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.1)
-    base_url = payload.get("baseURL")
+    base_url = optional_base_url(payload.get("baseURL"))
     raw_batch_size = payload.get("batchSize")
     requested_batch_size = int(raw_batch_size) if raw_batch_size is not None else None
     context_window_tokens = (
@@ -206,7 +208,7 @@ def run_stage35_qa(
     daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()
     fallback_engine = payload.get("fallbackEngine")
     fallback_model = payload.get("fallbackModel")
-    fallback_base_url = payload.get("fallbackBaseURL")
+    fallback_base_url = optional_base_url(payload.get("fallbackBaseURL"))
     mock_responses: list[str] | None = payload.get("mockBatchResponses")
     mock_iter = iter(mock_responses) if isinstance(mock_responses, list) else None
 
@@ -246,6 +248,7 @@ def run_stage35_qa(
     active_engine = engine
     active_model = model
     active_base_url = base_url
+    active_role = "PRIMARY"
     used_local_accelerator = active_engine in LOCAL_MEMORY_HEAVY_QA_ENGINES
     memory_released = False
     all_suggestions: list[dict[str, Any]] = []
@@ -278,15 +281,16 @@ def run_stage35_qa(
                 prompt,
                 model=cur_model,
                 thinking_level=thinking_level,
+                role=active_role, base_url=cur_base_url,
                 temperature=temperature,
                 usage=usage,
             )
             return parse_stage35_qa_response(raw, cues_by_id)
 
         if cur_engine == "openAICustom":
-            api_key = (os.environ.get("TRANSLATION_QA_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+            api_key = resolve_api_key("openai", cur_base_url, active_role)
             if not api_key:
-                raise Stage35ProviderError("TRANSLATION_QA_API_KEY / OPENAI_API_KEY is missing from worker environment.")
+                raise Stage35ProviderError("Missing QA credential for this endpoint.")
             raw = _call_openai_compatible_chat(
                 prompt,
                 model=cur_model,
@@ -304,7 +308,7 @@ def run_stage35_qa(
                 prompt,
                 model=cur_model,
                 base_url=cur_base_url,
-                api_key=os.environ.get("REMOTE_LAN_API_KEY", "").strip(),
+                api_key=resolve_api_key("remoteLAN", cur_base_url, active_role),
                 temperature=temperature,
                 usage=usage,
             )
@@ -363,6 +367,7 @@ def run_stage35_qa(
                     active_engine = str(fallback_engine)
                     active_model = str(fallback_model or active_model)
                     active_base_url = fallback_base_url
+                    active_role = "FALLBACK"
                     used_local_accelerator = used_local_accelerator or (active_engine in LOCAL_MEMORY_HEAVY_QA_ENGINES)
                     batch_suggestions = _run_batch(batch, active_engine, active_model, active_base_url)
                 else:

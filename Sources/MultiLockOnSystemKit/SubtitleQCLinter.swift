@@ -168,7 +168,7 @@ public enum SubtitleQCLinter: Sendable {
 
     public static func lint(
         cues: [SubtitleQCCueInput],
-        assStyle: ASSStyleOptions = .default
+        assStyle: ASSStyleOptions
     ) -> SubtitleQCReport {
         lint(cues: cues, globalTimingOffsetMs: assStyle.globalTimingOffsetMs)
     }
@@ -485,6 +485,6 @@ public enum SubtitleQCLinter: Sendable {
         let minutes = totalSec / 60
         let seconds = totalSec % 60
         let tenths = (clamped % 1000) / 100
-        return String(format: "%02d:%02d.%d", minutes, seconds, tenths)
+        return String(format: "%02ld:%02ld.%ld", minutes, seconds, tenths)
     }
 }

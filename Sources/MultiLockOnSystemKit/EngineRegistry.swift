@@ -377,6 +377,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage2SkipVLMOnHighConfidenceBitmap: Bool = false
     public var stage2CustomBaseURL: String = ""
     public var stage2RemoteServerID: UUID? = nil
+    public var geminiFallbackRemoteServerID: UUID? = nil
     public var geminiDailyQuotaAction: GeminiDailyQuotaAction = .pauseAndResume
     public var geminiMaxRateLimitWaitSeconds: Int = 120
     public var enableStage2Escalation: Bool = false
@@ -434,6 +435,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage2SkipVLMOnHighConfidenceBitmap = try c.decodeIfPresent(Bool.self, forKey: .stage2SkipVLMOnHighConfidenceBitmap) ?? false
         stage2CustomBaseURL = try c.decodeIfPresent(String.self, forKey: .stage2CustomBaseURL) ?? ""
         stage2RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage2RemoteServerID)
+        geminiFallbackRemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .geminiFallbackRemoteServerID)
         geminiDailyQuotaAction = try c.decodeIfPresent(GeminiDailyQuotaAction.self, forKey: .geminiDailyQuotaAction) ?? .pauseAndResume
         geminiMaxRateLimitWaitSeconds = try c.decodeIfPresent(Int.self, forKey: .geminiMaxRateLimitWaitSeconds) ?? 120
         enableStage2Escalation = try c.decodeIfPresent(Bool.self, forKey: .enableStage2Escalation) ?? false

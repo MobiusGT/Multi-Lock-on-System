@@ -88,22 +88,17 @@ enum Stage25Runner {
     ) throws -> [String: String] {
         let needsRemote = engine == .remoteLAN
         if needsRemote {
-            guard let server = remoteServer else {
+            guard let server = remoteServer, server.kind.supportsVisionAndLLM else {
                 throw Stage25RunnerError.missingRemoteServer
             }
-            if let token = readRemoteToken?(server)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !token.isEmpty
-            {
-                return ["REMOTE_LAN_API_KEY": token]
-            }
-            return [:]
+            return try WorkerEndpointRole.primary.remoteEnvironment(server, token: readRemoteToken?(server))
         }
 
         if engine == .deepl {
             guard let key = readSecret(.deepl)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
                 throw Stage25RunnerError.missingAPIKey(APIKeyAccount.deepl.label)
             }
-            return ["DEEPL_API_KEY": key]
+            return try WorkerEndpointRole.primary.environment(provider: .deepl, key: key)
         }
 
         if engine == .cloudLLM || (engine == .disabled && romanizer == .llm) {
@@ -112,7 +107,7 @@ enum Stage25Runner {
             guard let key = readSecret(account)?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
                 throw Stage25RunnerError.missingAPIKey(account.label)
             }
-            return isGemini ? ["GEMINI_API_KEY": key] : ["OPENAI_API_KEY": key]
+            return try WorkerEndpointRole.primary.environment(provider: isGemini ? .gemini : .openai, key: key)
         }
 
         return [:]
@@ -172,7 +167,7 @@ enum Stage25Runner {
 
         let execution = try await WorkerProcessClient.execute(
             request: .stage25Enrich(payload),
-            launch: request.launchConfiguration,
+            launch: request.launchConfiguration.scoped(to: .primary, including: payload.fallbackEngine == nil ? [] : [.fallback]),
             processBox: processBox
         ) { event in
             switch event.kind {

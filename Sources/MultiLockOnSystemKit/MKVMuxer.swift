@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Underlying CLI backend used to perform non-destructive Matroska (`.mkv`) muxing.
@@ -174,16 +175,17 @@ public enum MKVMuxer: Sendable {
         var args: [String] = [
             "-hide_banner",
             "-loglevel", "error",
-            "-nostdin",
             "-y",
+            "-nostdin", "-protocol_whitelist", "file",
             "-i", sourceVideoURL.path,
+            "-nostdin", "-protocol_whitelist", "file",
             "-i", subtitleURL.path,
             "-map", "0",
             "-map", "1:0",
             "-c", "copy",
             "-metadata:s:s:\(subIndex)", "language=\(lang)",
             "-metadata:s:s:\(subIndex)", "title=\(title)",
-            "-disposition:s:s:\(subIndex)", dispositionValue,
+            "-disposition:s:\(subIndex)", dispositionValue,
         ]
 
         for (offset, fontPath) in deduplicatedFontPaths(options.fontAttachmentPaths).enumerated() {
@@ -217,11 +219,8 @@ public enum MKVMuxer: Sendable {
         guard fm.fileExists(atPath: subtitleURL.path) else {
             throw MKVMuxError.missingSubtitleFile(subtitleURL.path)
         }
-        if isSameFilePath(options.outputURL, sourceVideoURL) {
-            throw MKVMuxError.inPlaceOverwriteRefused(sourceVideoURL.path)
-        }
-
-        let validFonts = deduplicatedFontPaths(options.fontAttachmentPaths).filter { fm.fileExists(atPath: $0) }
+        _ = try checkDestination(options.outputURL, source: sourceVideoURL)
+        let validFonts = deduplicatedFontPaths(options.fontAttachmentPaths.compactMap(validatedFont))
         var cleanedOptions = options
         cleanedOptions.fontAttachmentPaths = validFonts
 
@@ -247,7 +246,7 @@ public enum MKVMuxer: Sendable {
         try fm.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         let partialURL = outputDir.appending(
-            path: ".\(cleanedOptions.outputURL.deletingPathExtension().lastPathComponent).\(UUID().uuidString.prefix(8)).partial.mkv",
+            path: ".\(cleanedOptions.outputURL.deletingPathExtension().lastPathComponent).\(UUID().uuidString).partial.mkv",
             directoryHint: .notDirectory
         )
 
@@ -271,54 +270,29 @@ public enum MKVMuxer: Sendable {
             )
         }
 
-        let box = MKVMuxProcessBox()
         do {
-            let (exitCode, detail) = try await withTaskCancellationHandler {
-                try await Task.detached(priority: .userInitiated) {
-                    try Task.checkCancellation()
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: executablePath)
-                    process.arguments = arguments
-                    process.standardInput = FileHandle.nullDevice
-
-                    let outPipe = Pipe()
-                    let errPipe = Pipe()
-                    process.standardOutput = outPipe
-                    process.standardError = errPipe
-
-                    box.set(process)
-                    defer { box.clearIfMatching(process) }
-
-                    try process.run()
-                    let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-
-                    let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let outText = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let combined = !errText.isEmpty ? errText : outText
-                    return (process.terminationStatus, combined)
-                }.value
-            } onCancel: {
-                box.terminateAndClear()
-            }
-
-            try Task.checkCancellation()
+            let output = try await LocalProcessBox().run(
+                executable: executablePath, arguments: arguments, stdoutLimit: 32_768
+            )
+            let exitCode = output.status
+            let detail = output.detail
 
             // mkvmerge exits 0 on clean success and 1 on success with non-fatal warnings; ffmpeg exits 0.
             let isSuccessCode = (chosenEngine == .mkvmerge) ? (exitCode == 0 || exitCode == 1) : (exitCode == 0)
             let attrs = try? fm.attributesOfItem(atPath: partialURL.path)
             let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
 
-            guard isSuccessCode && fileSize > 0 else {
+            guard isSuccessCode, attrs?[.type] as? FileAttributeType == .typeRegular, fileSize > 0 else {
                 try? fm.removeItem(at: partialURL)
                 throw MKVMuxError.muxFailed(engine: chosenEngine, exitCode: exitCode, detail: detail)
             }
 
-            if fm.fileExists(atPath: cleanedOptions.outputURL.path) {
-                try fm.removeItem(at: cleanedOptions.outputURL)
+            try Task.checkCancellation()
+            if try checkDestination(cleanedOptions.outputURL, source: sourceVideoURL) {
+                _ = try fm.replaceItemAt(cleanedOptions.outputURL, withItemAt: partialURL)
+            } else {
+                try fm.moveItem(at: partialURL, to: cleanedOptions.outputURL)
             }
-            try fm.moveItem(at: partialURL, to: cleanedOptions.outputURL)
 
             return MKVMuxResult(
                 outputURL: cleanedOptions.outputURL,
@@ -335,6 +309,38 @@ public enum MKVMuxer: Sendable {
     }
 
     // MARK: - Helpers
+
+    /// Re-read metadata immediately before promotion. lstat also catches dangling symlinks.
+    private static func checkDestination(_ destination: URL, source: URL) throws -> Bool {
+        let refused = MKVMuxError.inPlaceOverwriteRefused(destination.path)
+        guard destination.isFileURL, !isSameFilePath(destination, source) else { throw refused }
+        var info = stat()
+        guard lstat(destination.path, &info) == 0 else {
+            if errno == ENOENT { return false }
+            throw refused
+        }
+        let target = try URL(fileURLWithPath: destination.path).resourceValues(forKeys: [.isRegularFileKey, .fileResourceIdentifierKey])
+        let original = try source.resolvingSymlinksInPath().resourceValues(forKeys: [.fileResourceIdentifierKey])
+        guard (info.st_mode & S_IFMT) == S_IFREG, target.isRegularFile == true,
+              let targetID = target.fileResourceIdentifier, let originalID = original.fileResourceIdentifier,
+              !targetID.isEqual(originalID) else { throw refused }
+        return true
+    }
+
+    private static func validatedFont(_ path: String) -> String? {
+        guard path.hasPrefix("/"), !path.utf8.contains(0) else { return nil }
+        let url = URL(fileURLWithPath: path)
+        guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == false else { return nil }
+        let resolved = url.resolvingSymlinksInPath()
+        guard supportedFontExtensions.contains(resolved.pathExtension.lowercased()),
+              let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize, size <= 50 * 1024 * 1024,
+              let file = try? FileHandle(forReadingFrom: resolved) else { return nil }
+        defer { try? file.close() }
+        let magic = [Data([0, 1, 0, 0]), Data("OTTO".utf8), Data("ttcf".utf8), Data("true".utf8)]
+        guard let header = try? file.read(upToCount: 4), magic.contains(header) else { return nil }
+        return resolved.path
+    }
 
     private static func isSameFilePath(_ a: URL, _ b: URL) -> Bool {
         a.standardizedFileURL.resolvingSymlinksInPath().path == b.standardizedFileURL.resolvingSymlinksInPath().path
@@ -359,34 +365,5 @@ public enum MKVMuxer: Sendable {
             }
         }
         return result
-    }
-}
-
-private final class MKVMuxProcessBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var process: Process?
-
-    func set(_ proc: Process) {
-        lock.lock()
-        process = proc
-        lock.unlock()
-    }
-
-    func clearIfMatching(_ proc: Process) {
-        lock.lock()
-        if process === proc {
-            process = nil
-        }
-        lock.unlock()
-    }
-
-    func terminateAndClear() {
-        lock.lock()
-        let proc = process
-        process = nil
-        lock.unlock()
-        if let proc, proc.isRunning {
-            proc.terminate()
-        }
     }
 }

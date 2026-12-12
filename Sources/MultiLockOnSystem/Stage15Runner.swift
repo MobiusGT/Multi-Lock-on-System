@@ -145,26 +145,22 @@ enum Stage15Runner {
         readRemoteToken: ((RemoteServerProfile) -> String?)? = nil
     ) throws -> [String: String] {
         if engine == .remoteLAN {
-            guard let server = remoteServer else {
+            guard let server = remoteServer, server.kind.supportsAudioSTT else {
                 throw Stage15RunnerError.missingRemoteServer
             }
-            if let token = readRemoteToken?(server)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !token.isEmpty
-            {
-                return ["REMOTE_LAN_API_KEY": token]
-            }
-            return [:]
+            return try WorkerEndpointRole.primary.remoteEnvironment(server, token: readRemoteToken?(server))
         }
 
         if engine == .cloudSTT {
-            let isGemini = model.lowercased().hasPrefix("gemini")
+            let name = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isGemini = name.isEmpty || name.hasPrefix("gemini")
             let account: APIKeyAccount = isGemini ? .gemini : .openAICustom
             guard let key = readSecret(account)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !key.isEmpty
             else {
                 throw Stage15RunnerError.missingAPIKey(account.label)
             }
-            return isGemini ? ["GEMINI_API_KEY": key] : ["OPENAI_API_KEY": key]
+            return try WorkerEndpointRole.primary.environment(provider: isGemini ? .gemini : .openai, key: key)
         }
 
         return [:]
@@ -222,6 +218,7 @@ enum Stage15Runner {
                     outputWavURL: audioWavURL,
                     onProcessStarted: { proc in
                         ffmpegProcessBox?.register(proc)
+                        if Task.isCancelled { ActiveProcessBox.terminateSafely(proc) }
                     },
                     onProcessFinished: { proc in
                         ffmpegProcessBox?.clearIfMatching(proc)
@@ -319,9 +316,13 @@ enum Stage15Runner {
         )
 
         let workerRequest = WorkerRequest.stage15STT(payload)
+        var roles = Set<WorkerEndpointRole>()
+        if payload.fallbackEngine != nil { roles.insert(.fallback) }
+        if payload.mossBaseURL != nil { roles.insert(.moss) }
+        if payload.tieBreakerEngine != nil { roles.insert(.tieBreaker) }
         let execution = try await WorkerProcessClient.execute(
             request: workerRequest,
-            launch: request.launchConfiguration,
+            launch: request.launchConfiguration.scoped(to: .primary, including: roles),
             processBox: processBox
         ) { event in
             switch event.kind {

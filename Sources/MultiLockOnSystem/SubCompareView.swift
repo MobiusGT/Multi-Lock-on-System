@@ -938,55 +938,60 @@ struct SubComparePage: View {
     private func installKeyboardMonitor() {
         removeKeyboardMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model, undoManager] event in
-            guard model.sidebar == .subCompare else { return event }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let keyCode = event.keyCode
+            let characters = event.charactersIgnoringModifiers
+            let handled = MainActor.assumeIsolated {
+                guard model.sidebar == .subCompare else { return false }
 
-            // ⌥1 .. ⌥4 -> Pick Track 1..4 for active row
-            if flags == [.option], let chars = event.charactersIgnoringModifiers {
-                if let digit = Int(chars), (1...4).contains(digit) {
+                // ⌥1 .. ⌥4 -> Pick Track 1..4 for active row
+                if flags == [.option], let chars = characters {
+                    if let digit = Int(chars), (1...4).contains(digit) {
+                        if let rowID = model.subCompareSelectedRowID ?? model.visibleSubCompareRows.first?.id {
+                            model.selectTrackForSubCompareRow(rowID: rowID, slot: digit - 1, undoManager: undoManager)
+                            return true
+                        }
+                    }
+                }
+
+                // ⌥Space -> Play / Pause active cue in embedded libmpv
+                if flags == [.option] && keyCode == 49 {
                     if let rowID = model.subCompareSelectedRowID ?? model.visibleSubCompareRows.first?.id {
-                        model.selectTrackForSubCompareRow(rowID: rowID, slot: digit - 1, undoManager: undoManager)
-                        return nil
+                        if model.subComparePlayer.isPlaying {
+                            model.subComparePlayer.pause()
+                        } else {
+                            model.seekSubComparePlayer(toRowID: rowID, autoPlay: true)
+                        }
+                        return true
                     }
                 }
-            }
 
-            // ⌥Space -> Play / Pause active cue in embedded libmpv
-            if flags == [.option] && event.keyCode == 49 {
-                if let rowID = model.subCompareSelectedRowID ?? model.visibleSubCompareRows.first?.id {
-                    if model.subComparePlayer.isPlaying {
-                        model.subComparePlayer.pause()
-                    } else {
-                        model.seekSubComparePlayer(toRowID: rowID, autoPlay: true)
+                // ⌥⌘↓ / ⌥⌘↑ -> Jump directly to Next / Previous Conflict row
+                if flags == [.command, .option] && (keyCode == 125 || keyCode == 126) {
+                    let delta = keyCode == 125 ? 1 : -1
+                    _ = model.jumpToSubCompareConflict(direction: delta)
+                    return true
+                }
+
+                // ⌘↓ / ⌘↑ -> Step between visible comparison rows
+                if flags == [.command] && (keyCode == 125 || keyCode == 126) {
+                    let list = model.visibleSubCompareRows
+                    guard !list.isEmpty else { return false }
+                    let delta = keyCode == 125 ? 1 : -1
+                    if let currentID = model.subCompareSelectedRowID,
+                       let idx = list.firstIndex(where: { $0.id == currentID })
+                    {
+                        let nextIdx = min(max(0, idx + delta), list.count - 1)
+                        model.seekSubComparePlayer(toRowID: list[nextIdx].id)
+                    } else if let first = list.first {
+                        model.seekSubComparePlayer(toRowID: first.id)
                     }
-                    return nil
+                    return true
                 }
-            }
 
-            // ⌥⌘↓ / ⌥⌘↑ -> Jump directly to Next / Previous Conflict row
-            if flags == [.command, .option] && (event.keyCode == 125 || event.keyCode == 126) {
-                let delta = event.keyCode == 125 ? 1 : -1
-                _ = model.jumpToSubCompareConflict(direction: delta)
-                return nil
+                return false
             }
-
-            // ⌘↓ / ⌘↑ -> Step between visible comparison rows
-            if flags == [.command] && (event.keyCode == 125 || event.keyCode == 126) {
-                let list = model.visibleSubCompareRows
-                guard !list.isEmpty else { return event }
-                let delta = event.keyCode == 125 ? 1 : -1
-                if let currentID = model.subCompareSelectedRowID,
-                   let idx = list.firstIndex(where: { $0.id == currentID })
-                {
-                    let nextIdx = min(max(0, idx + delta), list.count - 1)
-                    model.seekSubComparePlayer(toRowID: list[nextIdx].id)
-                } else if let first = list.first {
-                    model.seekSubComparePlayer(toRowID: first.id)
-                }
-                return nil
-            }
-
-            return event
+            return handled ? nil : event
         }
     }
 

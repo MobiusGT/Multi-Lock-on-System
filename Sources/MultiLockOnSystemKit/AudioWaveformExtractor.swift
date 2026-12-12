@@ -266,9 +266,9 @@ public enum AudioWaveformExtractor: Sendable {
         let args = [
             "-hide_banner",
             "-loglevel", "error",
-            "-nostdin",
             "-ss", String(format: "%.3f", startSec),
             "-t", String(format: "%.3f", durSec),
+            "-nostdin", "-protocol_whitelist", "file,pipe",
             "-i", mediaURL.path,
             "-map", "0:a:\(safeTrack)?",
             "-vn", "-sn", "-dn",
@@ -278,39 +278,13 @@ public enum AudioWaveformExtractor: Sendable {
             "pipe:1",
         ]
 
-        let box = WaveformProcessBox()
-        let pcmData: Data = try await withTaskCancellationHandler {
-            try await Task.detached(priority: .userInitiated) {
-                try Task.checkCancellation()
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: ffmpegPath)
-                process.arguments = args
-                process.standardInput = FileHandle.nullDevice
-
-                let stdoutPipe = Pipe()
-                let stderrPipe = Pipe()
-                process.standardOutput = stdoutPipe
-                process.standardError = stderrPipe
-
-                box.set(process)
-                defer { box.clearIfMatching(process) }
-
-                try process.run()
-                let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-
-                try Task.checkCancellation()
-                if process.terminationStatus != 0 && outData.isEmpty {
-                    let detail = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    throw AudioWaveformExtractionError.ffmpegFailed(process.terminationStatus, detail)
-                }
-                return outData
-            }.value
-        } onCancel: {
-            box.terminateAndClear()
+        let output = try await LocalProcessBox().run(executable: ffmpegPath, arguments: args)
+        guard output.status == 0, !output.stdout.isEmpty else {
+            throw AudioWaveformExtractionError.ffmpegFailed(
+                output.status, String(decoding: output.stderr, as: UTF8.self)
+            )
         }
-
+        let pcmData = output.stdout
         try Task.checkCancellation()
         let count = max(16, bucketCount)
         let peaks = downsampleInt16PCM(data: pcmData, channels: 1, bucketCount: count)
@@ -394,35 +368,6 @@ public enum AudioWaveformExtractor: Sendable {
             | (UInt32(data[offset + 1]) << 8)
             | (UInt32(data[offset + 2]) << 16)
             | (UInt32(data[offset + 3]) << 24)
-    }
-}
-
-private final class WaveformProcessBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var process: Process?
-
-    func set(_ proc: Process) {
-        lock.lock()
-        process = proc
-        lock.unlock()
-    }
-
-    func clearIfMatching(_ proc: Process) {
-        lock.lock()
-        if process === proc {
-            process = nil
-        }
-        lock.unlock()
-    }
-
-    func terminateAndClear() {
-        lock.lock()
-        let proc = process
-        process = nil
-        lock.unlock()
-        if let proc, proc.isRunning {
-            proc.terminate()
-        }
     }
 }
 

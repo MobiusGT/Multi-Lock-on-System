@@ -52,7 +52,7 @@ struct FlaggedReviewPage: View {
     @Query(sort: \SubtitleCue.index, order: .forward) private var allCues: [SubtitleCue]
 
     @State private var fullFrameImage: CGImage? = nil
-    @State private var showFullFrameSheet: Bool = false
+    @State private var fullFrameCue: SubtitleCue?
     @FocusState private var isEditorFocused: Bool
 
     private var activeJobCues: [SubtitleCue] {
@@ -210,8 +210,14 @@ struct FlaggedReviewPage: View {
             openFullFramePreview(for: cue)
             return .handled
         }
-        .sheet(isPresented: $showFullFrameSheet) {
+        .sheet(item: $fullFrameCue) { cue in
             fullFrameSheetContent
+                .task(id: cue.uid) {
+                    let uid = cue.uid
+                    guard let image = await model.loadFullFrame(for: cue), !Task.isCancelled,
+                          fullFrameCue?.uid == uid else { return }
+                    fullFrameImage = image
+                }
         }
     }
 
@@ -687,14 +693,14 @@ struct FlaggedReviewPage: View {
     private var fullFrameSheetContent: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             HStack {
-                if let cue = selectedCue {
+                if let cue = fullFrameCue {
                     Text("Cue #\(String(format: "%03d", cue.index)) — \(cue.formattedTimeRange)")
                         .font(.headline)
                         .monospacedDigit()
                 }
                 Spacer()
                 Button("Done") {
-                    showFullFrameSheet = false
+                    fullFrameCue = nil
                 }
                 .keyboardShortcut(.escape, modifiers: [])
                 .buttonStyle(.borderedProminent)
@@ -778,10 +784,7 @@ struct FlaggedReviewPage: View {
 
     private func openFullFramePreview(for cue: SubtitleCue) {
         fullFrameImage = nil
-        showFullFrameSheet = true
-        Task {
-            fullFrameImage = await model.loadFullFrame(for: cue)
-        }
+        fullFrameCue = cue
     }
 }
 

@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
+from multi_lock_on_system_worker.credentials import gemini_client, optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.contact_sheet import (
     ContactSheetArtifact,
     CueSpec,
@@ -68,6 +69,7 @@ class Stage2ProviderConfig:
     source_language: str = "jpn"
     batch_size: int = 24
     max_retries: int = 2
+    role: str = "PRIMARY"
 
 
 class Stage2Provider(Protocol):
@@ -352,17 +354,15 @@ class GeminiVisionProvider:
         prompt: str,
         config: Stage2ProviderConfig,
     ) -> str:
-        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        api_key = resolve_api_key("gemini", config.base_url, config.role)
         if not api_key and self._client_factory is None:
-            raise Stage2ProviderError("GEMINI_API_KEY is not set in worker environment.")
+            raise Stage2ProviderError("Missing Gemini credential for this endpoint.")
 
         contents, gen_config = build_gemini_request_spec(artifact, prompt, config)
         if self._client_factory is not None:
             client = self._client_factory(api_key)
         else:
-            from google import genai
-
-            client = genai.Client(api_key=api_key)
+            client = gemini_client(api_key)
 
         response = client.models.generate_content(
             model=config.model,
@@ -389,14 +389,18 @@ class OpenAICustomVisionProvider:
         prompt: str,
         config: Stage2ProviderConfig,
     ) -> str:
-        base_url = (config.base_url or "").strip()
-        is_anthropic = "claude" in config.model.lower() or "anthropic.com" in base_url.lower()
-        api_key = (
-            os.environ.get("ANTHROPIC_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or os.environ.get("CUSTOM_VISION_API_KEY")
-            or ""
-        ).strip()
+        from urllib.parse import urlsplit
+
+        base_url = optional_base_url(config.base_url)
+        host = urlsplit(base_url).hostname if base_url else None
+        if host and host not in {"api.anthropic.com", "api.openai.com"}:
+            # Anonymous custom vision. A named LAN profile is required for a Bearer token.
+            provider = RemoteLANVisionProvider()
+            text = provider.transcribe_sheet(artifact, prompt, config)
+            self.last_usage = provider.last_usage
+            return text
+        is_anthropic = host == "api.anthropic.com" if host else "claude" in config.model.lower()
+        api_key = resolve_api_key("anthropic" if is_anthropic else "openai", base_url, config.role)
         if not api_key:
             raise Stage2ProviderError("Vision API key is missing from worker environment.")
 
@@ -417,7 +421,7 @@ class OpenAICustomVisionProvider:
         if is_anthropic:
             import httpx
 
-            endpoint = (base_url.rstrip("/") or "https://api.anthropic.com") + "/v1/messages"
+            endpoint = (base_url or "https://api.anthropic.com").removesuffix("/v1") + "/v1/messages"
             blocks: list[dict[str, Any]] = []
             # Static prefix first (style samples + glossary) with cache_control hint
             for p in sample_paths:
@@ -450,12 +454,11 @@ class OpenAICustomVisionProvider:
             text_parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
             return "\n".join(text_parts).strip()
 
+        import httpx
         from openai import OpenAI
 
-        client_kwargs: dict[str, Any] = {"api_key": api_key}
-        if base_url:
-            client_kwargs["base_url"] = base_url
-        client = OpenAI(**client_kwargs)
+        client = OpenAI(api_key=api_key, base_url=base_url or "https://api.openai.com/v1",
+                        http_client=httpx.Client(follow_redirects=False, trust_env=False))
 
         user_content: list[dict[str, Any]] = []
         for p in sample_paths:
@@ -548,7 +551,7 @@ class OllamaLlamaCppProvider:
     ) -> str:
         import httpx
 
-        base_url = (config.base_url or "http://127.0.0.1:11434").rstrip("/")
+        base_url = validate_base_url(config.base_url or "http://127.0.0.1:11434")
         images_b64: list[str] = []
         if artifact.style_reference_sheet_path and Path(artifact.style_reference_sheet_path).is_file():
             images_b64.append(base64.b64encode(Path(artifact.style_reference_sheet_path).read_bytes()).decode("ascii"))
@@ -705,11 +708,11 @@ class RemoteLANVisionProvider:
     ) -> str:
         import httpx
 
-        base_url = (config.base_url or "").strip().rstrip("/")
+        base_url = optional_base_url(config.base_url)
         if not base_url:
             raise Stage2ProviderError("LAN / Remote Server URL is missing. Configure a server in Settings > Engines & Pipeline.")
 
-        token = (os.environ.get("REMOTE_LAN_API_KEY") or "").strip()
+        token = resolve_api_key("remoteLAN", base_url, config.role) if config.engine == "remoteLAN" else ""
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -719,7 +722,7 @@ class RemoteLANVisionProvider:
             images_b64.append(base64.b64encode(Path(artifact.style_reference_sheet_path).read_bytes()).decode("ascii"))
         images_b64.append(base64.b64encode(Path(artifact.sheet_path).read_bytes()).decode("ascii"))
 
-        if base_url.endswith("/v1"):
+        if config.engine == "openAICustomVision" or base_url.endswith("/v1"):
             content: list[dict[str, Any]] = [
                 {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
                 for b64 in images_b64
@@ -820,7 +823,7 @@ def run_stage2_ocr(
     thinking_level = str(payload.get("thinkingLevel", "low"))
     batch_size = int(payload.get("batchSize", 24))
     temperature = float(payload.get("temperature", 0.0))
-    base_url = payload.get("baseURL")
+    base_url = optional_base_url(payload.get("baseURL"))
     source_language = str(payload.get("sourceLanguage", "jpn"))
     output_dir = Path(str(payload.get("outputDir") or "/tmp/mlos-stage2"))
     fingerprint = str(payload.get("checkpointFingerprint") or "")
@@ -828,7 +831,7 @@ def run_stage2_ocr(
     daily_quota_action = str(payload.get("dailyQuotaAction") or "pause_and_resume")
     fallback_engine = str(payload.get("fallbackEngine") or "")
     fallback_model = str(payload.get("fallbackModel") or "")
-    fallback_base_url = payload.get("fallbackBaseURL")
+    fallback_base_url = optional_base_url(payload.get("fallbackBaseURL"))
     is_bitmap_input = bool(payload.get("isBitmapInput", False))
     skip_vlm_on_clean_bitmap = bool(payload.get("skipVLMOnHighConfidenceBitmap", False))
 
@@ -845,7 +848,8 @@ def run_stage2_ocr(
         media_resolution=media_resolution,
         thinking_level=thinking_level,
         temperature=temperature,
-        base_url=str(base_url) if base_url else None,
+        base_url=base_url,
+        role=os.environ.get("MLOS_REQUEST_ROLE", "PRIMARY"),
         source_language=source_language,
         batch_size=batch_size,
     )
@@ -1072,7 +1076,8 @@ def run_stage2_ocr(
                         media_resolution=active_config.media_resolution,
                         thinking_level=active_config.thinking_level,
                         temperature=active_config.temperature,
-                        base_url=str(fallback_base_url) if fallback_base_url else active_config.base_url,
+                        base_url=fallback_base_url,
+                        role="FALLBACK",
                         source_language=active_config.source_language,
                         batch_size=active_config.batch_size,
                     )

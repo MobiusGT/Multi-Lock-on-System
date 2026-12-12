@@ -72,17 +72,7 @@ nonisolated final class ActiveProcessBox: Sendable {
     }
 
     static func terminateSafely(_ process: Process) {
-        guard process.isRunning else { return }
-        let pid = process.processIdentifier
-        process.terminate()
-        // Wait briefly for graceful SIGTERM exit before escalating to SIGKILL to guarantee zero orphans.
-        let deadline = Date.now.addingTimeInterval(0.15)
-        while process.isRunning && Date.now < deadline {
-            usleep(10_000)
-        }
-        if process.isRunning && pid > 0 {
-            _ = Darwin.kill(pid, SIGKILL)
-        }
+        LocalProcessBox.terminateSafely(process)
     }
 }
 
@@ -109,7 +99,7 @@ final class FrameScrubberController {
 
     private var activeTask: Task<Void, Never>?
     private var latestRequestID: UInt64 = 0
-    private let activeProcess = ActiveProcessBox()
+    private var activeProcess = LocalProcessBox()
 
     /// Requests a single decoded video frame for `jobUID` at `timestamp`.
     /// Cancels any previous in-flight request and terminates its `ffmpeg` subprocess immediately.
@@ -127,7 +117,8 @@ final class FrameScrubberController {
             existing.cancel()
             cancelledRequestCount += 1
         }
-        activeProcess.terminateAndClear()
+        activeProcess.cancel()
+        activeProcess = LocalProcessBox()
 
         latestRequestID &+= 1
         let requestID = latestRequestID
@@ -166,7 +157,7 @@ final class FrameScrubberController {
                 await detached.value
             } onCancel: {
                 detached.cancel()
-                processBox.terminateAndClear()
+                processBox.cancel()
             }
 
             guard let self, !Task.isCancelled, self.latestRequestID == requestID else { return }
@@ -197,7 +188,7 @@ final class FrameScrubberController {
             existing.cancel()
             activeTask = nil
         }
-        activeProcess.terminateAndClear()
+        activeProcess.cancel()
         isDecoding = false
     }
 
@@ -215,7 +206,7 @@ final class FrameScrubberController {
         displayAspectRatio: Double,
         ffmpegPath: String?,
         allowSyntheticPreview: Bool,
-        processBox: ActiveProcessBox
+        processBox: LocalProcessBox
     ) -> FrameExtractResult {
         if Task.isCancelled {
             return FrameExtractResult(image: nil, source: nil, error: nil)
@@ -297,35 +288,13 @@ final class FrameScrubberController {
     private nonisolated static func runFFmpeg(
         executablePath: String,
         arguments: [String],
-        processBox: ActiveProcessBox
+        processBox: LocalProcessBox
     ) -> Data? {
         guard !Task.isCancelled else { return nil }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executablePath)
-        process.arguments = arguments
-
-        let outPipe = Pipe()
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = outPipe
-        process.standardError = FileHandle.nullDevice
-
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-
-        processBox.store(process)
-        // Drain stdout BEFORE waitUntilExit to avoid 64 KB pipe buffer deadlocks.
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        processBox.clearIfMatching(process)
-
-        guard !Task.isCancelled, process.terminationStatus == 0, !data.isEmpty else {
-            return nil
-        }
-        return data
+        guard let result = try? processBox.runBlocking(executable: executablePath, arguments: arguments, timeout: 30),
+              !Task.isCancelled, result.status == 0, !result.stdout.isEmpty else { return nil }
+        return result.stdout
     }
 
     private nonisolated static func decodeCGImage(from jpegData: Data) -> CGImage? {

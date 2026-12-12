@@ -12,3 +12,5 @@ worker/**/__pycache__/
 worker/.pytest_cache/
 worker/.ruff_cache/
 *.pyc
+
+/.llm-work-log.md

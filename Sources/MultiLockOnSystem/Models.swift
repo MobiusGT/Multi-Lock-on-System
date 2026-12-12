@@ -24,6 +24,19 @@ final class AppModel {
     var showSTTRomanized: Bool = true
     var showSTTEnglish: Bool = true
 
+    @ObservationIgnored var fullFrameGeneration: UInt64 = 0
+    @ObservationIgnored var fullFrameProcess: LocalProcessBox?
+
+    @ObservationIgnored var subCompareUndoEpoch: UInt64 = 0
+    @ObservationIgnored var subCompareAttachTask: Task<Void, Never>?
+    @ObservationIgnored var subCompareSTTTask: Task<Void, Never>?
+    @ObservationIgnored var subCompareEnrichTask: Task<Void, Never>?
+    @ObservationIgnored var subComparePolishTask: Task<Void, Never>?
+    @ObservationIgnored var subCompareAttachProcessBox = LocalProcessBox()
+    @ObservationIgnored var subCompareSTTProcessBox = WorkerProcessBox()
+    @ObservationIgnored var subCompareAudioProcessBox = ActiveProcessBox()
+    @ObservationIgnored var subCompareEnrichProcessBox = WorkerProcessBox()
+
     // MARK: - Sub Compare State (S-035 / S-036)
     var subCompareSessionID: UUID = UUID()
     var subCompareSessionTitle: String = "Untitled Comparison"
@@ -178,6 +191,9 @@ final class AppModel {
         }
     }
 
+    @ObservationIgnored var extractionRunToken: UInt64 = 0
+    @ObservationIgnored var stage1JobUID: UUID?
+
     @ObservationIgnored
     var extractionTask: Task<Void, Never>? = nil
 
@@ -185,10 +201,10 @@ final class AppModel {
     var batchTask: Task<Void, Never>? = nil
 
     @ObservationIgnored
-    let extractionProcessBox = ActiveProcessBox()
+    var extractionProcessBox = ActiveProcessBox()
 
     @ObservationIgnored
-    let workerProcessBox = WorkerProcessBox()
+    var workerProcessBox = WorkerProcessBox()
 
     var stageCache: StageCacheManager {
         StageCacheManager(rootDirectory: presetAssetsRootDirectory)

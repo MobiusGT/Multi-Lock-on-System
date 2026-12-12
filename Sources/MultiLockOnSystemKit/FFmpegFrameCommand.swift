@@ -108,7 +108,6 @@ public enum FFmpegFrameCommand: Sendable {
         var args: [String] = [
             "-hide_banner",
             "-loglevel", "error",
-            "-nostdin",
         ]
 
         if decodeMode == .videoToolbox {
@@ -118,6 +117,7 @@ public enum FFmpegFrameCommand: Sendable {
         // Fast input seek MUST precede `-i`.
         args.append(contentsOf: [
             "-ss", formattedSeekSeconds(seconds),
+            "-nostdin", "-protocol_whitelist", "file,pipe",
             "-i", path,
             "-frames:v", "1",
             "-an",
