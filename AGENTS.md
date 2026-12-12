@@ -7,7 +7,10 @@ The local uv-managed Python package `multi_lock_on_system_worker` lives under `w
 ## App and design
 
 - Sub Compare defaults to a zero-AI, Diffchecker-style word diff across loaded subtitle tracks. AI STT transcription, translation, romanization and AI Conflict Judge are strictly opt-in.
-- Before export, outline scored editable cue cards with semantic DesignKit confidence colors (green high, amber medium, red low) and warn separately about low timing confidence. AI Draft (S-053) is `.ass`-only with a dismissible draft warning. Suppress conditional `Comment:` flags on user-modified lines.
+- Keep dialogue word diffs, ASS metadata and timestamps separate on Sub Compare cards. Show Style for ASS, Actor only when populated and `Effects: Yes` only when effects exist. Omit Layer and all margins. Describe effects in plain English on hover, falling back to raw tags when too verbose.
+- Compare Start and End independently against the baseline or peer cue with a 50 ms match tolerance.
+- Before export, outline scored editable cue cards with semantic DesignKit confidence colors (green high, amber medium, red low) and warn separately about low timing confidence. AI Draft (S-053) is `.ass`-only with a dismissible draft warning.
+- Offer separate **Approve Text** and **Approve Timing** controls before export. An edit or approval suppresses only the corresponding low-confidence `.ass` `Comment:` note. Approval requires no edit.
 - Follow `docs/GLOSSARY.md` for visible copy and `design/DESIGN-SYSTEM.md` and `design/KIT.md` for interface rules. Reuse UI and DesignKit tokens for color, spacing, radii and motion. Avoid raw colors, radii and durations.
 - Use native controls, AdaptiveOptionPicker for adaptive choices, concise help and InfoPopoverButton for explanations. Keep controls keyboard accessible and align related rows to the spacing grid.
 - Keep the standby and active icon bundles under Icon. Use the existing icon tools for artwork review.
@@ -18,6 +21,7 @@ The local uv-managed Python package `multi_lock_on_system_worker` lives under `w
 - Use swift-testing-expert for unit tests in `Tests/` and test-mac-app for `SelfTest.swift` and live app verification. Use a temporary store, never the user's real Application Support store.
 - Follow the session verification gate. Fast syntax and type checks are appropriate at major boundaries. Defer heavy .app builds, .dmg packaging and snapshot runs to milestone boundaries. Use `./build.sh`, `tools/selftest.sh`, `tools/snap.sh` and the grid and layout checks when scheduled.
 - README screenshots must use Dark mode and deterministic seeded mock data only. Exclude private information and copyrighted filenames. Disclose AI usage and models in README.md.
+- Distribute the unsigned FOSS macOS app with ad-hoc signing only. Preserve the existing Gatekeeper installation note in `README.md`.
 - Package Multi Lock-on System.app inside a .dmg using dmgbuild and a drag-to-Applications background. The GitHub release workflow runs manually via workflow_dispatch only and reads CFBundleShortVersionString from Info.plist.in.
 
 ## Checkpoints

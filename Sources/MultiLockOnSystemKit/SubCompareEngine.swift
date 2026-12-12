@@ -12,7 +12,11 @@ public struct SubCompareCue: Identifiable, Equatable, Codable, Sendable {
     public var rawText: String
     public var isItalic: Bool
     public var isTopZone: Bool
-    public var styleName: String
+    public var styleName: String?
+    public var isASSFormat: Bool
+    public var actorName: String?
+    public var effectField: String?
+    public var inlineEffectTags: [String]
     public var confidence: Double?
     public var reference: CachedEnrichedSTTSegment?
 
@@ -25,7 +29,11 @@ public struct SubCompareCue: Identifiable, Equatable, Codable, Sendable {
         rawText: String? = nil,
         isItalic: Bool = false,
         isTopZone: Bool = false,
-        styleName: String = "Default"
+        styleName: String? = nil,
+        isASSFormat: Bool = false,
+        actorName: String? = nil,
+        effectField: String? = nil,
+        inlineEffectTags: [String] = []
     ) {
         self.id = id
         self.index = index
@@ -35,7 +43,38 @@ public struct SubCompareCue: Identifiable, Equatable, Codable, Sendable {
         self.rawText = rawText ?? text
         self.isItalic = isItalic
         self.isTopZone = isTopZone
-        self.styleName = styleName
+        self.styleName = Self.trimmedField(styleName)
+        self.isASSFormat = isASSFormat
+        self.actorName = Self.trimmedField(actorName)
+        self.effectField = Self.trimmedField(effectField)
+        self.inlineEffectTags = inlineEffectTags
+    }
+
+    private static func trimmedField(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(UUID.self, forKey: .id),
+            index: try c.decode(Int.self, forKey: .index),
+            startMs: try c.decode(Int.self, forKey: .startMs),
+            endMs: try c.decode(Int.self, forKey: .endMs),
+            text: try c.decode(String.self, forKey: .text),
+            rawText: try c.decode(String.self, forKey: .rawText),
+            isItalic: try c.decode(Bool.self, forKey: .isItalic),
+            isTopZone: try c.decode(Bool.self, forKey: .isTopZone),
+            styleName: try c.decodeIfPresent(String.self, forKey: .styleName),
+            isASSFormat: try c.decodeIfPresent(Bool.self, forKey: .isASSFormat) ?? false,
+            actorName: try c.decodeIfPresent(String.self, forKey: .actorName),
+            effectField: try c.decodeIfPresent(String.self, forKey: .effectField),
+            inlineEffectTags: try c.decodeIfPresent([String].self, forKey: .inlineEffectTags) ?? []
+        )
+        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence)
+        reference = try c.decodeIfPresent(CachedEnrichedSTTSegment.self, forKey: .reference)
     }
 }
 
@@ -314,6 +353,34 @@ public struct SubCompareTrackCell: Equatable, Codable, Sendable {
     }
 }
 
+/// Compare raw cues or aligned cells (after track offsets and scaling) against a chosen peer.
+public struct SubCompareTimestampMatch: Equatable, Sendable {
+    public static let defaultTimestampMatchToleranceMs: Int = 50
+    public let startMatches: Bool
+    public let endMatches: Bool
+
+    public init(
+        cue: SubCompareCue, baseline: SubCompareCue,
+        toleranceMs: Int = SubCompareTimestampMatch.defaultTimestampMatchToleranceMs
+    ) {
+        startMatches = Self.matches(cue.startMs, baseline.startMs, toleranceMs)
+        endMatches = Self.matches(cue.endMs, baseline.endMs, toleranceMs)
+    }
+
+    public init(
+        cell: SubCompareTrackCell, baseline: SubCompareTrackCell,
+        toleranceMs: Int = SubCompareTimestampMatch.defaultTimestampMatchToleranceMs
+    ) {
+        startMatches = Self.matches(cell.startMs, baseline.startMs, toleranceMs)
+        endMatches = Self.matches(cell.endMs, baseline.endMs, toleranceMs)
+    }
+
+    private static func matches(_ a: Int, _ b: Int, _ toleranceMs: Int) -> Bool {
+        let (difference, overflow) = a.subtractingReportingOverflow(b)
+        return !overflow && difference.magnitude <= UInt(max(0, toleranceMs))
+    }
+}
+
 /// One aligned row across up to 4 subtitle tracks, carrying Master Track edits, timing override,
 /// and aligned Original-Language reference layers.
 public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
@@ -337,8 +404,13 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
     public var reconciliationTooltip: String
     public var userModifiedText = false
     public var userModifiedTiming = false
+    public var userApprovedText: Bool = false
+    public var userApprovedTiming: Bool = false
     public var referenceConfidence: Double?
     fileprivate var verdict: WorkerConflictVerdict?
+
+    public var shouldSuppressLowTextConfidenceComment: Bool { userModifiedText || userApprovedText }
+    public var shouldSuppressLowTimingConfidenceComment: Bool { userModifiedTiming || userApprovedTiming }
 
     public func textConfidence(verdict: WorkerConflictVerdict?) -> Stage2ConfidenceTier? {
         if let verdict { return verdict.confidence }
@@ -394,7 +466,9 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         aiTranslation: String = "",
         aiPolishNote: String = "",
         speakerLabel: String = "",
-        reconciliationTooltip: String = ""
+        reconciliationTooltip: String = "",
+        userApprovedText: Bool = false,
+        userApprovedTiming: Bool = false
     ) {
         self.id = id
         self.rowIndex = rowIndex
@@ -414,6 +488,8 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         self.aiPolishNote = aiPolishNote
         self.speakerLabel = speakerLabel
         self.reconciliationTooltip = reconciliationTooltip
+        self.userApprovedText = userApprovedText
+        self.userApprovedTiming = userApprovedTiming
     }
 
     public init(from decoder: Decoder) throws {
@@ -438,6 +514,8 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         reconciliationTooltip = try c.decodeIfPresent(String.self, forKey: .reconciliationTooltip) ?? ""
         userModifiedText = try c.decodeIfPresent(Bool.self, forKey: .userModifiedText) ?? false
         userModifiedTiming = try c.decodeIfPresent(Bool.self, forKey: .userModifiedTiming) ?? false
+        userApprovedText = try c.decodeIfPresent(Bool.self, forKey: .userApprovedText) ?? false
+        userApprovedTiming = try c.decodeIfPresent(Bool.self, forKey: .userApprovedTiming) ?? false
         referenceConfidence = try c.decodeIfPresent(Double.self, forKey: .referenceConfidence)
         verdict = try c.decodeIfPresent(WorkerConflictVerdict.self, forKey: .verdict)
     }
@@ -736,12 +814,12 @@ public enum SubtitleFileParser: Sendable {
                         continue
                     }
 
-                    let styleName = map["style"] ?? "Default"
-                    let (cleanText, tagItalic, tagTop) = cleanASSText(boundedText)
+                    let styleKey = (map["style"] ?? "Default").lowercased()
+                    let (cleanText, tagItalic, tagTop, inlineTags) = cleanASSText(boundedText)
                     guard !cleanText.isEmpty else { continue }
 
-                    let isItalic = tagItalic || italicStyles.contains(styleName.lowercased())
-                    let isTop = tagTop || topStyles.contains(styleName.lowercased()) || styleName.lowercased().contains("top")
+                    let isItalic = tagItalic || italicStyles.contains(styleKey)
+                    let isTop = tagTop || topStyles.contains(styleKey) || styleKey.contains("top")
 
                     cues.append(
                         SubCompareCue(
@@ -752,7 +830,11 @@ public enum SubtitleFileParser: Sendable {
                             rawText: boundedText,
                             isItalic: isItalic,
                             isTopZone: isTop,
-                            styleName: styleName
+                            styleName: map["style"],
+                            isASSFormat: true,
+                            actorName: map["name"],
+                            effectField: map["effect"],
+                            inlineEffectTags: inlineTags
                         )
                     )
                 }
@@ -771,14 +853,17 @@ public enum SubtitleFileParser: Sendable {
 
     // MARK: - Tag & Timestamp Utilities
 
-    private static func stripTags(_ text: String, ass: Bool) -> String {
+    private static func stripTags(_ text: String, ass: Bool) -> (text: String, inlineTags: [String]) {
         var output = ""
+        var inlineTags: [String] = []
         var tag = ""
         var closing: Character?
         for ch in text {
             if let end = closing {
                 tag.append(ch)
                 if ch == end {
+                    // A brace block without an override command is an ASS comment.
+                    if ass && tag.contains("\\") { inlineTags.append(tag) }
                     if end == "}" && !ass && !tag.hasPrefix("{\\") { output += tag }
                     if end == ">" {
                         let name = tag.dropFirst(tag.hasPrefix("</") ? 2 : 1)
@@ -794,29 +879,29 @@ public enum SubtitleFileParser: Sendable {
                 output.append(ch)
             }
         }
-        return output + tag
+        return (output + tag, inlineTags)
     }
 
-    private static func cleanASSText(_ raw: String) -> (text: String, isItalic: Bool, isTop: Bool) {
+    private static func cleanASSText(_ raw: String) -> (text: String, isItalic: Bool, isTop: Bool, inlineTags: [String]) {
         let isItalic = raw.contains("\\i1")
         let isTop = raw.contains("\\an8") || raw.contains("\\an7") || raw.contains("\\an9")
-        var working = raw
+        let stripped = stripTags(raw, ass: true)
+        let working = stripped.text
             .replacingOccurrences(of: "\\N", with: "\n")
             .replacingOccurrences(of: "\\n", with: "\n")
             .replacingOccurrences(of: "\\h", with: " ")
-        working = stripTags(working, ass: true)
         let lines = working
             .components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        return (lines.joined(separator: "\n"), isItalic, isTop)
+        return (lines.joined(separator: "\n"), isItalic, isTop, stripped.inlineTags)
     }
 
     private static func cleanSRTOrVTTText(_ raw: String) -> (text: String, isItalic: Bool, isTop: Bool) {
         let lower = raw.lowercased()
         let isItalic = lower.contains("<i>") || lower.contains("\\i1")
         let isTop = lower.contains("\\an8") || lower.contains("\\an7") || lower.contains("\\an9")
-        var working = stripTags(raw, ass: false)
+        var working = stripTags(raw, ass: false).text
         working = working
             .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&lt;", with: "<")
