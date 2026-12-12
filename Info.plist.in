@@ -13,6 +13,10 @@
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSArchitecturePriority</key><array><string>arm64</string></array>
 <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
+<key>NSLocalNetworkUsageDescription</key><string>Connects to local network AI and media servers (such as 192.168.x.x) configured in Settings.</string>
+<key>NSAppTransportSecurity</key><dict>
+<key>NSAllowsLocalNetworking</key><true/>
+</dict>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>

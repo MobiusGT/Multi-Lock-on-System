@@ -66,6 +66,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if ! command -v uvx >/dev/null 2>&1; then
+  echo "error: uvx is required to run dmgbuild. Install uv and ensure uvx is on PATH." >&2
+  exit 1
+fi
+
 if [[ -z "$app_arg" ]]; then
   echo "Building release app via ./build.sh..."
   "$repo/build.sh"
@@ -123,9 +128,7 @@ fi
 work_dir=$(mktemp -d)
 trap 'rm -rf "$work_dir"' EXIT
 
-staging_dir="$work_dir/dmg-staging"
-mkdir -p "$staging_dir"
-staged_app="$staging_dir/${display_name}.app"
+staged_app="$work_dir/${display_name}.app"
 
 echo "Staging ${display_name}.app..."
 ditto --norsrc "$app_src" "$staged_app"
@@ -134,23 +137,38 @@ ditto --norsrc "$app_src" "$staged_app"
 find "$staged_app" -name '.DS_Store' -delete
 xattr -cr "$staged_app"
 
-# Final-step signing & strict verification MUST run after all Info.plist, icon, and
-# worker-manifest.json copies are complete and before hdiutil create.
-if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
+if [[ -n "${DEVELOPER_ID_APP:-}" && "$DEVELOPER_ID_APP" != "-" ]]; then
   echo "Signing app bundle with Developer ID ($DEVELOPER_ID_APP)..."
-  codesign --force --deep --options runtime --entitlements "$repo/tools/entitlements.plist" --timestamp --sign "$DEVELOPER_ID_APP" "$staged_app"
+  sign_args=(--force --options runtime --timestamp --sign "$DEVELOPER_ID_APP")
   signing_mode="Developer ID ($DEVELOPER_ID_APP)"
 else
-  echo "Signing app bundle ad-hoc (DEVELOPER_ID_APP not set)..."
-  xattr -cr "$staged_app"
-  codesign --force --deep --sign - "$staged_app"
+  echo "Signing app bundle ad-hoc..."
+  sign_args=(--force --sign -)
   signing_mode="ad-hoc (-)"
 fi
 
-echo "Verifying code signature..."
-codesign --verify --deep --strict --verbose=2 "$staged_app"
+# Snapshot in postorder so nested code is sealed before its enclosing bundle.
+find "$staged_app/Contents" -depth \( -type f -o -type d \) -print0 > "$work_dir/contents"
+while IFS= read -r -d '' item; do
+  if [[ -d "$item" ]]; then
+    case "$item" in
+      *.framework|*.app|*.xpc|*.appex) ;;
+      *.bundle|*.plugin) [[ -d "$item/Contents/MacOS" ]] || continue ;;
+      *) continue ;;
+    esac
+  else
+    [[ "$item" != "$staged_app/Contents/MacOS/$exec_name" ]] || continue
+    kind=$(file -b "$item")
+    [[ "$kind" == *Mach-O* ]] || continue
+  fi
+  codesign "${sign_args[@]}" "$item"
+  codesign --verify --strict "$item"
+done < "$work_dir/contents"
 
-ln -s /Applications "$staging_dir/Applications"
+# Only the main app needs the library-validation exception for external libmpv.
+codesign "${sign_args[@]}" --entitlements "$repo/tools/entitlements.plist" "$staged_app"
+echo "Verifying code signature..."
+codesign --verify --strict --verbose=2 "$staged_app"
 
 dist_dir="$repo/dist"
 mkdir -p "$dist_dir"
@@ -160,16 +178,13 @@ dmg_path="$dist_dir/$dmg_name"
 sha_path="${dmg_path}.sha256"
 rm -f "$dmg_path" "$sha_path"
 
-echo "Creating compressed UDZO disk image: $dmg_path"
-hdiutil create \
-  -volname "$display_name" \
-  -srcfolder "$staging_dir" \
-  -ov \
-  -format UDZO \
-  -imagekey zlib-level=9 \
-  "$dmg_path"
+echo "Creating disk image: $dmg_path"
+uvx dmgbuild \
+  -s "$repo/tools/dmgbuild_settings.py" \
+  -D app="$staged_app" \
+  "$display_name" "$dmg_path"
 
-if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
+if [[ -n "${DEVELOPER_ID_APP:-}" && "$DEVELOPER_ID_APP" != "-" ]]; then
   echo "Signing disk image with Developer ID..."
   codesign --force --timestamp --sign "$DEVELOPER_ID_APP" "$dmg_path"
 

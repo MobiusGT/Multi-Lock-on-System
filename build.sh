@@ -6,6 +6,7 @@
 #
 # Usage: ./build.sh            release build, install
 #        ./build.sh --debug    debug build, install
+#        ./build.sh --release  release build with hardened runtime and timestamp
 #        ./build.sh --open     install, then quit the running copy and open the new one
 set -euo pipefail
 here=${0:A:h}
@@ -13,7 +14,12 @@ target_name="MultiLockOnSystem"
 display_name="Multi Lock-on System"
 scratch="$HOME/Library/Developer/$target_name/build"
 config=release
-[[ " $* " == *" --debug "* ]] && config=debug
+release_signing=0
+[[ " $* " == *" --release "* ]] && release_signing=1
+if [[ " $* " == *" --debug "* ]]; then
+  (( ! release_signing )) || { echo "error: --debug and --release are mutually exclusive" >&2; exit 2; }
+  config=debug
+fi
 
 host_arch=$(uname -m)
 if [[ "$host_arch" != "arm64" ]]; then
@@ -22,6 +28,9 @@ if [[ "$host_arch" != "arm64" ]]; then
 fi
 
 identity="${SIGN_IDENTITY:-}"
+if (( release_signing )); then
+  identity="${identity:-${DEVELOPER_ID_APP:-}}"
+fi
 if [[ -z "$identity" ]]; then
   identity=$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 -o '"Apple Development: [^"]*"' | tr -d '"' || true)
 fi
@@ -42,16 +51,38 @@ if [[ -n "$stale" ]]; then
   exit 1
 fi
 
-app="$HOME/Applications/$display_name.app"
+installed_app="$HOME/Applications/$display_name.app"
 mkdir -p "$HOME/Applications"
-rm -rf "$app"
+stage_dir=$(mktemp -d "$HOME/Applications/.mlos-build.XXXXXX")
+trap 'rm -rf "$stage_dir"' EXIT
+app="$stage_dir/$display_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin" "$app/Contents/MacOS/$target_name"
-built_archs=$(lipo -archs "$app/Contents/MacOS/$target_name")
+exe="$app/Contents/MacOS/$target_name"
+cp "$bin" "$exe"
+built_archs=$(lipo -archs "$exe")
 if [[ "$built_archs" != "arm64" ]]; then
   echo "error: expected arm64-only binary, got: $built_archs" >&2
   exit 1
 fi
+
+# Remove build-machine search paths before signing. Preserve libmpv lookup paths.
+rpaths=$(otool -l "$exe" | awk '
+  $1 == "cmd" { in_rpath = ($2 == "LC_RPATH") }
+  in_rpath && $1 == "path" {
+    sub(/^[[:space:]]*path[[:space:]]+/, "")
+    sub(/ \(offset [0-9]+\)$/, "")
+    if (!seen[$0]++) print
+  }
+')
+while IFS= read -r rpath; do
+  case "$rpath" in
+    /opt/homebrew/lib|/Applications/IINA.app/Contents/Frameworks|@executable_path/../Frameworks) continue ;;
+    "$scratch"|"$scratch"/*|"$HOME"|"$HOME"/*|/tmp|/tmp/*|/private/tmp|/private/tmp/*)
+      install_name_tool -delete_rpath "$rpath" "$exe"
+      ;;
+  esac
+done <<< "$rpaths"
+
 sed -e "s/__BUILD__/$(date +%Y%m%d%H%M)/" "$here/Info.plist.in" > "$app/Contents/Info.plist"
 
 # Compile standby + active icons when Icon/source or icon.json files change.
@@ -70,20 +101,25 @@ if [[ -d "$here/Icon/AppIcon.icon" || -d "$here/Icon/source" ]]; then
   done
 fi
 
-# Bundle Python worker sources (excluding .venv and caches) + deterministic worker-manifest.json.
+# Bundle only worker metadata and package sources, then generate the manifest.
 if [[ -d "$here/worker" ]]; then
   dest_worker="$app/Contents/Resources/worker"
   mkdir -p "$dest_worker"
-  rsync -a \
-    --exclude '.venv' \
-    --exclude '__pycache__' \
-    --exclude '.pytest_cache' \
-    --exclude '.ruff_cache' \
-    --exclude '.mypy_cache' \
-    --exclude '.DS_Store' \
-    --exclude '*.pyc' \
+  rsync -rt --no-links \
+    --include '/pyproject.toml' \
+    --include '/uv.lock' \
+    --include '/src/' \
+    --include '/src/multi_lock_on_system_worker/' \
+    --include '/src/multi_lock_on_system_worker/**/' \
+    --include '/src/multi_lock_on_system_worker/**.py' \
+    --exclude '*' \
     "$here/worker/" "$dest_worker/"
-  python3 - "$dest_worker" <<'PY'
+  forbidden=$(find "$dest_worker" \( -name '.env*' -o -name '*.pem' -o -name '*.key' \) -print)
+  if [[ -n "$forbidden" ]]; then
+    echo "error: forbidden worker resource: $forbidden" >&2
+    exit 1
+  fi
+  /usr/bin/python3 - "$dest_worker" <<'PY'
 import hashlib, json, pathlib, sys
 
 root = pathlib.Path(sys.argv[1])
@@ -108,11 +144,39 @@ PY
 fi
 
 xattr -cr "$app"
-codesign --force --sign "$identity" "$app" 2>&1 | grep -v "replacing existing signature" || true
-echo "installed $app (signed: ${identity})"
+sign_args=(--force --sign "$identity")
+if [[ "$identity" == "-" ]]; then
+  echo "warning: signing ad-hoc (-). Set SIGN_IDENTITY for certificate signing." >&2
+fi
+if (( release_signing )); then
+  sign_args+=(--options runtime --timestamp --entitlements "$here/tools/entitlements.plist")
+fi
+codesign "${sign_args[@]}" "$app" || {
+  rc=$?
+  echo "error: app signing failed (exit $rc)" >&2
+  exit "$rc"
+}
+codesign --verify --strict --verbose=2 "$app"
+
+# Swap existing bundles atomically on macOS. The EXIT trap removes the old copy.
+/usr/bin/python3 - "$app" "$installed_app" <<'PY'
+import ctypes, os, sys
+
+staged, installed = sys.argv[1:]
+if os.path.lexists(installed):
+    renamex_np = ctypes.CDLL(None, use_errno=True).renamex_np
+    renamex_np.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+    RENAME_SWAP = 0x00000002
+    if renamex_np(os.fsencode(staged), os.fsencode(installed), RENAME_SWAP):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), installed)
+else:
+    os.rename(staged, installed)
+PY
+echo "installed $installed_app (signed: ${identity})"
 
 if [[ " $* " == *" --open "* ]]; then
   osascript -e "quit app \"$display_name\"" 2>/dev/null || true
   sleep 0.5
-  open "$app"
+  open "$installed_app"
 fi
