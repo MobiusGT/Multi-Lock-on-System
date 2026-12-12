@@ -79,6 +79,12 @@ public struct SubComparePDFExporter: Sendable {
         for var row in rows {
             try Task.checkCancellation()
             if options.rowScope == .currentFilteredView && !visibleIDs.contains(row.id) { continue }
+            // Restored comparisons may still have coordinate strings in their cached cells.
+            for (slot, cell) in row.cells where cell.cueIndices.contains(where: {
+                sources[cell.trackID]?[$0]?.cue.isVectorDrawing == true
+            }) {
+                row.cells[slot]?.text = SubCompareCue.drawingSummary
+            }
             SubCompareAligner.updateDiff(&row, anchorSlot: anchor, trackCount: tracks.count,
                                          ignorePunctuationAndCasingNoise: options.ignorePunctuationAndCasingNoise)
             if options.rowScope == .differencesOnly && row.status == .identical { continue }
@@ -270,8 +276,8 @@ private extension SubComparePDFExporter {
         let ink: Inks
         let page: CGRect
         let headings: [String]
-        let regular = CTFontCreateWithName("Helvetica" as CFString, 10, nil)
-        let boldFace = CTFontCreateWithName("Helvetica-Bold" as CFString, 10, nil)
+        let regular: CTFont
+        let boldFace: CTFont
         let margin: CGFloat = 24
         let gutter: CGFloat = 12
         let numberWidth: CGFloat = 48
@@ -283,6 +289,18 @@ private extension SubComparePDFExporter {
             self.snapshot = snapshot
             self.sources = sources
             self.options = options
+            let cascade = ["Hiragino Sans", "Apple Symbols"].map { family in
+                CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute as String: family] as CFDictionary)
+            }
+            func baseFont(_ name: String) -> CTFont {
+                let descriptor = CTFontDescriptorCreateWithAttributes([
+                    kCTFontNameAttribute as String: name,
+                    kCTFontCascadeListAttribute as String: cascade
+                ] as CFDictionary)
+                return CTFontCreateWithFontDescriptor(descriptor, 10, nil)
+            }
+            regular = baseFont("Helvetica")
+            boldFace = baseFont("Helvetica-Bold")
             ink = Inks(dark: options.palette == .dark)
             var titles = snapshot.tracks.map { "T\($0.slotIndex + 1) · \(String($0.label.prefix(48)))" }
             if options.includeAITranslation { titles.append("AI Translation") }

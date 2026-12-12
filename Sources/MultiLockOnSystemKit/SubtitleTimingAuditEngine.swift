@@ -11,6 +11,7 @@ public struct TimingAuditCueInput: Identifiable, Equatable, Sendable {
     public let actorName: String?
     public let effectField: String?
     public let inlineEffectTags: [String]
+    public let isVectorDrawing: Bool
 
     public init(_ cue: SubCompareCue) {
         id = cue.id
@@ -20,13 +21,14 @@ public struct TimingAuditCueInput: Identifiable, Equatable, Sendable {
         styleName = cue.styleName
         actorName = cue.actorName
         effectField = cue.effectField
+        isVectorDrawing = cue.isVectorDrawing
 
         // Parsed ASS already separates overrides. Hand-built and exported cues may still embed them.
         let overrides = /\{[^{}]*\\[^{}]*\}/
         inlineEffectTags = cue.inlineEffectTags.isEmpty
             ? cue.rawText.matches(of: overrides).map { String($0.output) }
             : cue.inlineEffectTags
-        text = cue.text.replacing(overrides, with: "")
+        text = isVectorDrawing ? SubCompareCue.drawingSummary : cue.text.replacing(overrides, with: "")
             .replacingOccurrences(of: "\\N", with: "\n")
             .replacingOccurrences(of: "\\n", with: "\n")
             .replacingOccurrences(of: "\\h", with: " ")
@@ -57,7 +59,7 @@ public struct TimingAuditOptions: Sendable {
         self.autoTiming = autoTiming
         self.speechToleranceMs = max(0, speechToleranceMs)
         let score = majorSceneCutScoreThreshold ?? autoTiming.majorSceneCutScoreThreshold
-        self.majorSceneCutScoreThreshold = score.isFinite ? min(1, max(0, score)) : 0.40
+        self.majorSceneCutScoreThreshold = score.isFinite ? min(1, max(0, score)) : 0.30
     }
 }
 
@@ -243,8 +245,9 @@ private struct SignDetector {
     }
 
     func inspect(_ cue: TimingAuditCueInput) -> (reason: String?, positioned: Bool) {
+        if cue.isVectorDrawing { return ("Vector drawing", true) }
         let positioned = cue.inlineEffectTags.contains { block in
-            block.lowercased().contains(/\\(?:(?:pos|move|org|i?clip)\s*\(|fr[xyz]|fa[xy]|p[1-9](?!\d)|an[4-9](?!\d))/)
+            block.lowercased().contains(/\\(?:(?:pos|move|org|i?clip)\s*\(|fr[xyz]|fa[xy]|an[4-9](?!\d))/)
         }
         if let style = cue.styleName, matches(style) { return ("Sign style \(style.prefix(48))", positioned) }
         if let actor = cue.actorName, matches(actor) { return ("Sign actor \(actor.prefix(48))", positioned) }

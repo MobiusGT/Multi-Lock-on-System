@@ -27,10 +27,10 @@ public struct FansubAutoTimingEngine: Sendable {
 
     public init(
         leadInMs: Int = 100, leadOutMs: Int = 200, snapToleranceMs: Int = 300,
-        closeGapBelowMs: Int = 200, majorSceneCutScoreThreshold: Double = 0.40
+        closeGapBelowMs: Int = 200, majorSceneCutScoreThreshold: Double = 0.30
     ) {
         self.majorSceneCutScoreThreshold = majorSceneCutScoreThreshold.isFinite
-            ? min(1, max(0, majorSceneCutScoreThreshold)) : 0.40
+            ? min(1, max(0, majorSceneCutScoreThreshold)) : 0.30
         self.leadInMs = max(0, SubtitleTime.clamp(leadInMs))
         self.leadOutMs = max(0, SubtitleTime.clamp(leadOutMs))
         self.snapToleranceMs = max(0, SubtitleTime.clamp(snapToleranceMs))

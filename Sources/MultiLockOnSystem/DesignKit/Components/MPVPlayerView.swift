@@ -36,7 +36,7 @@ struct MPVPlayerView: View {
                             .aspectRatio(16.0 / 9.0, contentMode: .fit)
                             .overlay {
                                 if showSafeAreaOverlay {
-                                    SafeAreaGuides(aspect: controller.videoInfo?.visibleAspectRatio ?? fallbackAspect)
+                                    SafeAreaGuides(displayAspect: controller.videoInfo?.visibleAspectRatio ?? fallbackAspect)
                                 }
                             }
                             .task(id: showSafeAreaOverlay ? controller.loadedVideoURL : nil) {
@@ -271,14 +271,15 @@ struct MPVPlayerView: View {
 }
 
 private struct SafeAreaGuides: View {
-    let aspect: Double
+    /// The cropped, square-pixel display aspect. Fit it inside the actual mpv canvas.
+    let displayAspect: Double
     @Environment(\.displayScale) private var scale
 
     var body: some View {
-        Canvas { context, size in
-            guard aspect.isFinite, aspect > 0, size.width > 0, size.height > 0 else { return }
-            let width = min(size.width, size.height * aspect)
-            let height = width / aspect
+        Canvas { [scale] context, size in
+            guard displayAspect.isFinite, displayAspect > 0, size.width > 0, size.height > 0 else { return }
+            let width = min(size.width, size.height * displayAspect)
+            let height = min(size.height, size.width / displayAspect)
             let rect = CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2,
                               width: width, height: height)
             func aligned(_ edge: CGFloat) -> CGFloat { (edge * scale).rounded() / scale }

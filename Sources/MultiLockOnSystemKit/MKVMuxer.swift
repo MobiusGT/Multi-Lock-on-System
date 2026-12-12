@@ -112,9 +112,8 @@ public enum MKVMuxer: Sendable {
     /// Resolves standard Matroska font attachment MIME types for `.ttf`, `.otf`, and `.ttc`.
     public static func fontMIMEType(forPath path: String) -> String {
         switch URL(fileURLWithPath: path).pathExtension.lowercased() {
-        case "ttf": "font/ttf"
-        case "otf": "font/otf"
-        case "ttc": "font/collection"
+        case "ttf", "ttc": "application/x-truetype-font"
+        case "otf": "application/vnd.ms-opentype"
         default: "application/octet-stream"
         }
     }
@@ -208,7 +207,8 @@ public enum MKVMuxer: Sendable {
         mkvmergePath: String?,
         ffmpegPath: String?,
         existingSubtitleStreamCount: Int = 0,
-        existingAttachmentStreamCount: Int = 0
+        existingAttachmentStreamCount: Int? = nil,
+        ffprobePath: String? = nil
     ) async throws -> MKVMuxResult {
         try Task.checkCancellation()
 
@@ -220,9 +220,6 @@ public enum MKVMuxer: Sendable {
             throw MKVMuxError.missingSubtitleFile(subtitleURL.path)
         }
         _ = try checkDestination(options.outputURL, source: sourceVideoURL)
-        let validFonts = deduplicatedFontPaths(options.fontAttachmentPaths.compactMap(validatedFont))
-        var cleanedOptions = options
-        cleanedOptions.fontAttachmentPaths = validFonts
 
         let chosenEngine: MKVMuxEngine
         let executablePath: String
@@ -242,6 +239,27 @@ public enum MKVMuxer: Sendable {
             throw MKVMuxError.noMuxerAvailable
         }
 
+        let candidates = options.fontAttachmentPaths.compactMap(validatedFont)
+        var source: ProbedMediaInfo?
+        if !candidates.isEmpty {
+            let sibling = URL(fileURLWithPath: executablePath).deletingLastPathComponent().appendingPathComponent("ffprobe")
+            let probe = ffprobePath ?? sibling.path
+            if fm.isExecutableFile(atPath: probe) {
+                let result = try await LocalProcessBox().run(
+                    executable: probe, arguments: FFprobeParser.arguments(for: sourceVideoURL.path), timeout: 30
+                )
+                if result.status == 0 { source = try? FFprobeParser.parse(jsonData: result.stdout) }
+                try Task.checkCancellation()
+            }
+            if chosenEngine == .ffmpegFallback, source == nil, existingAttachmentStreamCount == nil {
+                throw MKVMuxError.muxFailed(engine: chosenEngine, exitCode: -1,
+                    detail: "Couldn’t count existing attachments. Check ffprobe or remove the new fonts.")
+            }
+        }
+        let attachments = source?.attachmentFilenames ?? []
+        let validFonts = deduplicatedFontPaths(candidates, excluding: attachments.compactMap { $0 })
+        var cleanedOptions = options
+        cleanedOptions.fontAttachmentPaths = validFonts
         let outputDir = cleanedOptions.outputURL.deletingLastPathComponent()
         try fm.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
@@ -263,8 +281,8 @@ public enum MKVMuxer: Sendable {
             arguments = buildFFmpegFallbackArguments(
                 sourceVideoURL: sourceVideoURL,
                 subtitleURL: subtitleURL,
-                existingSubtitleStreamCount: existingSubtitleStreamCount,
-                existingAttachmentStreamCount: existingAttachmentStreamCount,
+                existingSubtitleStreamCount: source?.subtitleTracks.count ?? existingSubtitleStreamCount,
+                existingAttachmentStreamCount: source == nil ? (existingAttachmentStreamCount ?? 0) : attachments.count,
                 options: cleanedOptions,
                 outputPathOverride: partialURL.path
             )
@@ -347,20 +365,21 @@ public enum MKVMuxer: Sendable {
     }
 
     private static func normalizedLanguageCode(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty else { return "eng" }
-        return ISO639Language.canonical(trimmed)
+        ISO639Language.canonical(raw) ?? "eng"
     }
 
-    private static func deduplicatedFontPaths(_ paths: [String]) -> [String] {
-        var seen: Set<String> = []
+    private static func deduplicatedFontPaths(_ paths: [String], excluding existing: [String] = []) -> [String] {
+        func name(_ path: String) -> String {
+            (path.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent.lowercased()
+        }
+        var seen = Set(existing.map(name))
         var result: [String] = []
         for raw in paths {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let ext = URL(fileURLWithPath: trimmed).pathExtension.lowercased()
             guard supportedFontExtensions.contains(ext) else { continue }
-            if seen.insert(trimmed).inserted {
+            if seen.insert(name(trimmed)).inserted {
                 result.append(trimmed)
             }
         }

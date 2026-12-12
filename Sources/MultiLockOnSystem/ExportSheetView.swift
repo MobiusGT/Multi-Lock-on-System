@@ -164,7 +164,7 @@ struct ExportSheetView: View {
             guard let context else { return }
             do {
                 try await Task.sleep(for: .milliseconds(200))
-                let result = try await context.preflight(style: styleDraft, cleanup: cleanup, includeASS: exportsASS,
+                let result = try await context.preflight(style: styleDraft, cleanup: exportCleanup, includeASS: exportsASS,
                                                          injectTemplates: injectOPEDTemplates)
                 try Task.checkCancellation()
                 preflight = result
@@ -219,13 +219,13 @@ struct ExportSheetView: View {
                     cleanup = cleanup == .all ? .init() : .all
                 }
                 .help("Change only the exported copy. Original cues and approvals stay unchanged.")
-                InfoPopoverButton(title: "Subtitle Cleanup", message: "Check bracketed dialogue before stripping hearing-impaired cues. Duplicate cues merge only when their timings touch or overlap and their styling and review flags match.")
+                InfoPopoverButton(title: "Subtitle Cleanup", message: "Signs and translator notes are preserved. Identical cues can merge across gaps up to 500 ms when their styling, speaker, layer and review flags match.")
             }
             FullRowDisclosure("Subtitle Cleanup", collapsedTitle: cleanup == .init() ? "Subtitle Cleanup · Off" : "Subtitle Cleanup · On",
                               help: "Choose which changes to make to this export", isExpanded: $showCleanup) {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     Toggle("Strip hearing-impaired cues", isOn: $cleanup.stripSDH)
-                        .help("Remove bracketed speakers and sounds, plus common parenthesized sound directions")
+                        .help("Remove music marks, uppercase speaker labels and recognized sound directions")
                     Toggle("Use em dashes and smart quotes", isOn: $cleanup.normalizeTypography)
                         .help("Replace double hyphens and straight quotation marks")
                     Toggle("Collapse redundant spaces", isOn: $cleanup.collapseSpaces)
@@ -233,7 +233,7 @@ struct ExportSheetView: View {
                     Toggle("Remove empty and zero-duration cues", isOn: $cleanup.removeEmptyOrZeroDuration)
                         .help("Skip cues with no text or no playback time")
                     Toggle("Merge consecutive duplicates", isOn: $cleanup.mergeDuplicates)
-                        .help("Combine identical adjacent cues without bridging silent gaps")
+                        .help("Combine matching cues up to 500 ms apart, excluding animations and karaoke")
                 }
                 .toggleStyle(.checkbox)
             }
@@ -244,9 +244,22 @@ struct ExportSheetView: View {
         .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md))
     }
 
+    private func attachFonts(_ paths: [String]) {
+        muxFontPaths.append(contentsOf: paths)
+        if format.isStandalone {
+            includeASS = true
+            includeSRT = false
+            format = .mkv
+        }
+        alsoMuxMKV = true
+        showMuxSection = true
+    }
+
     private func fontStatus(_ fonts: [ASSFontInspector.Result]) -> some View {
-        let files = Set(fonts.compactMap { $0.fileURL?.path })
-        let remaining = files.subtracting(muxFontPaths)
+        let files = Dictionary(fonts.compactMap { font in font.fileURL.map { ($0.path, font) } },
+                               uniquingKeysWith: { first, _ in first })
+        let guarded = files.filter(\.value.requiresOptIn)
+        let remaining = Set(files.keys).subtracting(guarded.keys).subtracting(muxFontPaths)
         let warnings = Set(fonts.compactMap(\.warning)).sorted()
         return VStack(alignment: .leading, spacing: Space.xs) {
             HStack {
@@ -254,17 +267,36 @@ struct ExportSheetView: View {
                     .help(fonts.map(\.face.label).joined(separator: "\n"))
                 Spacer()
                 Button("Collect & Attach Fonts") {
-                    muxFontPaths.append(contentsOf: remaining.sorted())
-                    if format.isStandalone {
-                        includeASS = true
-                        includeSRT = false
-                        format = .mkv
-                    }
-                    alsoMuxMKV = true
-                    showMuxSection = true
+                    attachFonts(remaining.sorted())
                 }
                 .disabled(remaining.isEmpty || muxSourceVideoURL == nil)
-                .help("Enable a separate MKV copy and attach validated local font files. Check redistribution rights before sharing.")
+                .help("Attach fonts up to 5 MB to a separate MKV copy. Select collections and larger files individually. Check redistribution rights before sharing.")
+            }
+            ForEach(guarded.keys.sorted(), id: \.self) { path in
+                let file = URL(fileURLWithPath: path)
+                let size = guarded[path]?.fileSize.map {
+                    ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)
+                } ?? "Unknown size"
+                Toggle(isOn: Binding(
+                    get: { muxFontPaths.contains(path) },
+                    set: { selected in
+                        if selected { attachFonts([path]) }
+                        else { muxFontPaths.removeAll { $0 == path } }
+                    }
+                )) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                        Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                        Text("\(file.pathExtension.uppercased()) · \(size)")
+                            .monospacedDigit()
+                            .padding(.horizontal, Space.sm)
+                            .padding(.vertical, Space.xs)
+                            .background(Surface.card, in: Capsule())
+                            .fixedSize()
+                    }
+                }
+                .toggleStyle(.checkbox)
+                .disabled(muxSourceVideoURL == nil)
+                .help("Attach \(file.lastPathComponent) separately. Font collections and files over 5 MB are excluded from automatic collection.")
             }
             if format.isStandalone, muxSourceVideoURL != nil, !remaining.isEmpty {
                 Text("Collecting fonts also enables a separate MKV copy.").foregroundStyle(.secondary)
@@ -287,7 +319,12 @@ struct ExportSheetView: View {
         }
         do {
             let snapshot = try model.makeExportContext(comparison: isSubCompareExport)
-            let prepared = try await snapshot.prepare(container: model.container)
+            var prepared = try await snapshot.prepare(container: model.container)
+            if prepared.isComparison {
+                prepared.options.cleanup.comparisonSources = try await SubtitleCleanupOptions.sources(
+                    rows: model.subCompareRows, tracks: model.subCompareTracks
+                )
+            }
             guard !Task.isCancelled, revision == model.exportRevision else { return }
             if context?.id != prepared.id || context?.isComparison != prepared.isComparison {
                 muxFontPaths.removeAll()
@@ -1221,13 +1258,21 @@ struct ExportSheetView: View {
 
     private var exportsASS: Bool { format.isStandalone ? format == .ass : includeASS }
 
+    private var exportCleanup: SubtitleCleanupOptions {
+        var options = cleanup
+        if options.stripSDH || options.mergeDuplicates {
+            options.comparisonSources = context?.options.cleanup.comparisonSources
+        }
+        return options
+    }
+
     private func performExport() {
         guard exportTask == nil, model.flushPendingCueEdits(), loadedRevision == model.exportRevision,
               var request = context else { return }
         request.options.exportSRT = includeSRT
         request.options.exportASS = includeASS
         request.options.exportReleaseNotes = includeReleaseNotes
-        request.options.cleanup = cleanup
+        request.options.cleanup = exportCleanup
         request.options.assStyle = styleDraft
         if request.isComparison { request.options.assStyleMerge = model.resolvedSubCompareASSStyleMerge() }
 
@@ -1243,6 +1288,7 @@ struct ExportSheetView: View {
         let fonts = muxFontPaths
         let mkvmerge = resolvedMkvmergePath
         let ffmpeg = resolvedFFmpegPath
+        let ffprobe = model.dependencies.probes[.ffprobe]?.executablePath
         exportTask = Task { [request] in
             defer {
                 isMuxing = false
@@ -1269,7 +1315,7 @@ struct ExportSheetView: View {
                 )
                 let muxed = try await MKVMuxer.mux(
                     sourceVideoURL: source, subtitleURL: subtitle, options: options,
-                    mkvmergePath: mkvmerge, ffmpegPath: ffmpeg
+                    mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe
                 )
                 try Task.checkCancellation()
                 muxedResult = muxed

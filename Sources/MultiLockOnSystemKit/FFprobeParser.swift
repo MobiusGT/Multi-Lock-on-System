@@ -190,10 +190,19 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
     public var sampleAspectRatio: String
     public var displayAspectRatio: String
     public var frameRate: Double
+    public var avgFrameRate: Double?
+    public var rFrameRate: Double?
+    /// Keep unnamed streams in order because they also occupy FFmpeg attachment indices.
+    public var attachmentFilenames: [String?]
     public var durationSeconds: Double
     public var audioTracks: [AudioTrackInfo]
     public var subtitleTracks: [SubtitleTrackInfo]
     public var chapters: [MediaChapter]
+
+    public var isVariableFrameRate: Bool {
+        guard let avgFrameRate, let rFrameRate, avgFrameRate > 0, rFrameRate > 0 else { return false }
+        return abs(avgFrameRate - rFrameRate) > 0.02 * rFrameRate
+    }
 
     public var bitmapSubtitleTracks: [SubtitleTrackInfo] {
         subtitleTracks.filter(\.isBitmap)
@@ -227,10 +236,13 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         let top = min(max(0, pixelCropTop), h - 1)
         let visibleW = w - left - min(max(0, pixelCropRight), w - left - 1)
         let visibleH = h - top - min(max(0, pixelCropBottom), h - top - 1)
-        if visibleW == w && visibleH == h { return displayAspectRatioValue }
-        // Avoid subtracting the crop again when ffprobe already reports display dimensions.
-        if width == visibleW && height == visibleH { return displayAspectRatioValue }
-        return Double(visibleW) * sampleAspectRatioValue / Double(visibleH)
+        // Use the reported raster on uncropped axes (coded dimensions can include padding).
+        // Cropping is in sample coordinates, before scaling the horizontal axis by SAR.
+        let displayW = visibleW == w ? max(1, width) : visibleW
+        let displayH = visibleH == h ? max(1, height) : visibleH
+        let sar = sampleAspectRatioValue
+        if sar == 1, displayW == width, displayH == height { return displayAspectRatioValue }
+        return Double(displayW) * sar / Double(displayH)
     }
 
     public var formattedDuration: String {
@@ -256,7 +268,8 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         subtitleTracks: [SubtitleTrackInfo] = [],
         chapters: [MediaChapter] = [],
         codedWidth: Int? = nil, codedHeight: Int? = nil,
-        pixelCropLeft: Int = 0, pixelCropRight: Int = 0, pixelCropTop: Int = 0, pixelCropBottom: Int = 0
+        pixelCropLeft: Int = 0, pixelCropRight: Int = 0, pixelCropTop: Int = 0, pixelCropBottom: Int = 0,
+        avgFrameRate: Double? = nil, rFrameRate: Double? = nil, attachmentFilenames: [String?] = []
     ) {
         self.videoCodec = videoCodec
         self.width = width
@@ -270,6 +283,9 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         self.sampleAspectRatio = sampleAspectRatio
         self.displayAspectRatio = displayAspectRatio
         self.frameRate = frameRate
+        self.avgFrameRate = avgFrameRate
+        self.rFrameRate = rFrameRate
+        self.attachmentFilenames = attachmentFilenames
         self.durationSeconds = durationSeconds
         self.audioTracks = audioTracks
         self.subtitleTracks = subtitleTracks
@@ -287,9 +303,12 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         self.pixelCropRight = try c.decodeIfPresent(Int.self, forKey: .pixelCropRight) ?? 0
         self.pixelCropTop = try c.decodeIfPresent(Int.self, forKey: .pixelCropTop) ?? 0
         self.pixelCropBottom = try c.decodeIfPresent(Int.self, forKey: .pixelCropBottom) ?? 0
-        self.sampleAspectRatio = try c.decode(String.self, forKey: .sampleAspectRatio)
+        self.sampleAspectRatio = try c.decodeIfPresent(String.self, forKey: .sampleAspectRatio) ?? "1:1"
         self.displayAspectRatio = try c.decode(String.self, forKey: .displayAspectRatio)
         self.frameRate = try c.decode(Double.self, forKey: .frameRate)
+        self.avgFrameRate = try c.decodeIfPresent(Double.self, forKey: .avgFrameRate)
+        self.rFrameRate = try c.decodeIfPresent(Double.self, forKey: .rFrameRate)
+        self.attachmentFilenames = try c.decodeIfPresent([String?].self, forKey: .attachmentFilenames) ?? []
         self.durationSeconds = try c.decode(Double.self, forKey: .durationSeconds)
         self.audioTracks = try c.decodeIfPresent([AudioTrackInfo].self, forKey: .audioTracks) ?? []
         self.subtitleTracks = try c.decodeIfPresent([SubtitleTrackInfo].self, forKey: .subtitleTracks) ?? []
@@ -511,10 +530,12 @@ public enum FFprobeParser: Sendable {
         let codedWidth = video.codedWidth.flatMap { $0 > 0 ? $0 : nil } ?? width
         let codedHeight = video.codedHeight.flatMap { $0 > 0 ? $0 : nil } ?? height
         let sar = sanitizedAspectRatio(video.sampleAspectRatio) ?? "1:1"
-        let dar = sanitizedAspectRatio(video.displayAspectRatio) ?? "\(width):\(height)"
-        let fps = parseFrameRate(video.avgFrameRate)
-            ?? parseFrameRate(video.rFrameRate)
-            ?? 23.976
+        let sarValue = parseRatio(sar) ?? 1
+        let displayWidth = sarValue == 1 ? String(width) : String(Double(width) * sarValue)
+        let dar = sanitizedAspectRatio(video.displayAspectRatio) ?? "\(displayWidth):\(height)"
+        let avgFrameRate = parseFrameRate(video.avgFrameRate)
+        let rFrameRate = parseFrameRate(video.rFrameRate)
+        let attachments = streams.filter { $0.codecType == "attachment" }.map { lowercasedTags($0.tags)["filename"] }
         let duration = parseSeconds(root.format?.duration)
             ?? parseSeconds(video.duration)
             ?? 0.0
@@ -600,13 +621,14 @@ public enum FFprobeParser: Sendable {
             height: height,
             sampleAspectRatio: sar,
             displayAspectRatio: dar,
-            frameRate: fps,
+            frameRate: avgFrameRate ?? rFrameRate ?? 23.976,
             durationSeconds: duration,
             audioTracks: audioTracks,
             subtitleTracks: subtitleTracks,
             chapters: parsedChapters, codedWidth: codedWidth, codedHeight: codedHeight,
             pixelCropLeft: record.crop["cropleft"] ?? 0, pixelCropRight: record.crop["cropright"] ?? 0,
-            pixelCropTop: record.crop["croptop"] ?? 0, pixelCropBottom: record.crop["cropbottom"] ?? 0
+            pixelCropTop: record.crop["croptop"] ?? 0, pixelCropBottom: record.crop["cropbottom"] ?? 0,
+            avgFrameRate: avgFrameRate, rFrameRate: rFrameRate, attachmentFilenames: attachments
         )
     }
 

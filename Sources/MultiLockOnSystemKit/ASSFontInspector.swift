@@ -25,6 +25,11 @@ public enum ASSFontInspector: Sendable {
         public let matchingFace: Bool
         public let missingGlyphs: [String]
         public let fileURL: URL?
+        public let fileSize: Int?
+
+        public var requiresOptIn: Bool {
+            fileURL?.pathExtension.lowercased() == "ttc" || (fileSize ?? .max) > 5_000_000
+        }
 
         public var warning: String? {
             if !installed { return "\(face.family) is missing." }
@@ -112,7 +117,8 @@ public enum ASSFontInspector: Sendable {
                 let traits = CTFontGetSymbolicTraits($0)
                 return traits.contains(.traitBold) == face.bold && traits.contains(.traitItalic) == face.italic
             }) else {
-                return Result(face: face, installed: !fonts.isEmpty, matchingFace: false, missingGlyphs: [], fileURL: nil)
+                return Result(face: face, installed: !fonts.isEmpty, matchingFace: false, missingGlyphs: [],
+                              fileURL: nil, fileSize: nil)
             }
             let missing = ["—", "♪"].filter { symbol in
                 var character = symbol.utf16.first ?? 0
@@ -121,8 +127,9 @@ public enum ASSFontInspector: Sendable {
             }
             let url = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL
             let path = url.flatMap { $0.isFileURL ? MKVMuxer.validatedFont($0.path) : nil }
+            let file = path.map { URL(fileURLWithPath: $0) }
             return Result(face: face, installed: true, matchingFace: true, missingGlyphs: missing,
-                          fileURL: path.map { URL(fileURLWithPath: $0) })
+                          fileURL: file, fileSize: try? file?.resourceValues(forKeys: [.fileSizeKey]).fileSize)
         }
     }
 }

@@ -13,12 +13,25 @@ public struct SubCompareCue: Identifiable, Equatable, Codable, Sendable {
     public var isItalic: Bool
     public var isTopZone: Bool
     public var styleName: String?
+    public var layer: Int?
     public var isASSFormat: Bool
     public var actorName: String?
     public var effectField: String?
     public var inlineEffectTags: [String]
     public var confidence: Double?
     public var reference: CachedEnrichedSTTSegment?
+
+    static let drawingSummary = "[Vector Drawing]"
+
+    static func drawingTag(in text: String) -> Substring? {
+        guard text.contains("\\") else { return nil }
+        return text.firstMatch(of: /\{[^{}]*(\\[pP]\s*[1-9])[^{}]*\}/)?.1
+    }
+
+    var isVectorDrawing: Bool {
+        inlineEffectTags.contains { $0.contains(/\\[pP]\s*[1-9]/) }
+            || Self.drawingTag(in: rawText) != nil || (text != rawText && Self.drawingTag(in: text) != nil)
+    }
 
     public init(
         id: UUID = UUID(),
@@ -30,6 +43,7 @@ public struct SubCompareCue: Identifiable, Equatable, Codable, Sendable {
         isItalic: Bool = false,
         isTopZone: Bool = false,
         styleName: String? = nil,
+        layer: Int? = nil,
         isASSFormat: Bool = false,
         actorName: String? = nil,
         effectField: String? = nil,
@@ -44,10 +58,12 @@ public struct SubCompareCue: Identifiable, Equatable, Codable, Sendable {
         self.isItalic = isItalic
         self.isTopZone = isTopZone
         self.styleName = Self.trimmedField(styleName)
+        self.layer = layer
         self.isASSFormat = isASSFormat
         self.actorName = Self.trimmedField(actorName)
         self.effectField = Self.trimmedField(effectField)
         self.inlineEffectTags = inlineEffectTags
+        if isVectorDrawing { self.text = Self.drawingSummary }
     }
 
     private static func trimmedField(_ value: String?) -> String? {
@@ -68,6 +84,7 @@ public struct SubCompareCue: Identifiable, Equatable, Codable, Sendable {
             isItalic: try c.decode(Bool.self, forKey: .isItalic),
             isTopZone: try c.decode(Bool.self, forKey: .isTopZone),
             styleName: try c.decodeIfPresent(String.self, forKey: .styleName),
+            layer: try c.decodeIfPresent(Int.self, forKey: .layer),
             isASSFormat: try c.decodeIfPresent(Bool.self, forKey: .isASSFormat) ?? false,
             actorName: try c.decodeIfPresent(String.self, forKey: .actorName),
             effectField: try c.decodeIfPresent(String.self, forKey: .effectField),
@@ -140,7 +157,7 @@ public struct SubCompareTrack: Identifiable, Equatable, Codable, Sendable {
             var cue = value
             cue.startMs = max(0, SubtitleTime.clamp(value.startMs))
             cue.endMs = max(cue.startMs, SubtitleTime.clamp(value.endMs))
-            cue.text = String(value.text.prefix(2000))
+            cue.text = value.isVectorDrawing ? SubCompareCue.drawingSummary : String(value.text.prefix(2000))
             cue.rawText = String(value.rawText.prefix(2000))
             return cue
         }
@@ -218,6 +235,12 @@ public struct SubCompareDiffSegment: Equatable, Codable, Sendable {
 /// Each card renders only its own words. Mark the union of omissions on the anchor,
 /// even when different tracks omit different words. Never splice deleted text into a pick.
 public enum SubCompareWordDiff {
+    static func normalized(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "\u{200B}", with: "")
+            .precomposedStringWithCanonicalMapping
+    }
+
     private static func tokens(_ text: String) -> [Substring] {
         var result: [Substring] = []
         var start = text.startIndex
@@ -287,6 +310,7 @@ public enum SubCompareWordDiff {
     public static func compare(
         _ texts: [Int: String], anchorSlot: Int, ignorePunctuationAndCasingNoise: Bool = false
     ) -> [Int: [SubCompareDiffSegment]] {
+        let texts = texts.mapValues { SubCompareCue.drawingTag(in: $0) != nil ? SubCompareCue.drawingSummary : normalized($0) }
         if ignorePunctuationAndCasingNoise { return ignoringNoise(texts, anchor: anchorSlot) }
         guard let first = texts.keys.min() else { return [:] }
         let anchor = texts[anchorSlot] == nil ? first : anchorSlot
@@ -838,7 +862,8 @@ public enum SubtitleFileParser: Sendable {
                 if line.lowercased().hasPrefix("format:") {
                     eventFormat = splitCommaFields(String(line.dropFirst(7))).map { $0.lowercased() }
                 } else if line.lowercased().hasPrefix("dialogue:") {
-                    let payload = String(line.dropFirst(9)).trimmingCharacters(in: .whitespaces)
+                    // Keep leading and trailing Text whitespace for byte-exact duplicate checks.
+                    let payload = String(rawLine.drop(while: \.isWhitespace).dropFirst(9))
                     let maxFields = eventFormat.isEmpty ? 10 : eventFormat.count
                     let fields = splitCommaFields(payload, maxSplit: maxFields - 1)
                     let keys = eventFormat.isEmpty
@@ -854,13 +879,13 @@ public enum SubtitleFileParser: Sendable {
 
                     if cues.count >= 20_000 { break }
                     let boundedText = String(rawText.prefix(2000))
-                    // Skip pure vector drawing events ({\p1}... or {\p2}...)
-                    if boundedText.range(of: #"\{\\[^{}]{0,256}p[1-9]"#, options: .regularExpression) != nil {
-                        continue
-                    }
-
                     let styleKey = (map["style"] ?? "Default").lowercased()
-                    let (cleanText, tagItalic, tagTop, inlineTags) = cleanASSText(boundedText)
+                    var (cleanText, tagItalic, tagTop, inlineTags) = cleanASSText(boundedText)
+                    // Look past the storage cap for mixed text/drawing events.
+                    if let tag = SubCompareCue.drawingTag(in: rawText) {
+                        cleanText = SubCompareCue.drawingSummary
+                        if SubCompareCue.drawingTag(in: boundedText) == nil { inlineTags.append("{\(tag)}") }
+                    }
                     guard !cleanText.isEmpty else { continue }
 
                     let isItalic = tagItalic || italicStyles.contains(styleKey)
@@ -876,8 +901,9 @@ public enum SubtitleFileParser: Sendable {
                             isItalic: isItalic,
                             isTopZone: isTop,
                             styleName: map["style"],
+                            layer: Int(map["layer"] ?? "0"),
                             isASSFormat: true,
-                            actorName: map["name"],
+                            actorName: map["name"] ?? map["actor"],
                             effectField: map["effect"],
                             inlineEffectTags: inlineTags
                         )
@@ -991,7 +1017,7 @@ public enum SubtitleFileParser: Sendable {
             }
             idx = text.index(after: idx)
         }
-        fields.append(String(text[currentStart..<text.endIndex]).trimmingCharacters(in: .whitespaces))
+        fields.append(String(text[currentStart..<text.endIndex]))
         return fields
     }
 
@@ -1020,6 +1046,8 @@ public enum SubCompareOffsetEstimator: Sendable {
 
     /// Estimates constant start-time offset (`±ms`) and optional PAL/NTSC FPS ratio between `anchor` and `target`.
     public static func estimate(anchor: [SubCompareCue], target: [SubCompareCue]) -> TrackOffsetEstimate {
+        let anchor = anchor.filter { !$0.isVectorDrawing }
+        let target = target.filter { !$0.isVectorDrawing }
         guard !anchor.isEmpty, !target.isEmpty else {
             return TrackOffsetEstimate(offsetMs: 0, fpsScaleFactor: 1.0, matchedPairs: 0, confidence: 0)
         }
@@ -1177,7 +1205,7 @@ public enum SubCompareAligner: Sendable {
                     text: cue.text,
                     isItalic: cue.isItalic,
                     isTopZone: cue.isTopZone,
-                    diffSpans: [OCRDiffSpan(id: 0, kind: .equal, text: cue.text)]
+                    diffSpans: [OCRDiffSpan(id: 0, kind: .equal, text: SubCompareWordDiff.normalized(cue.text))]
                 )
                 cell.confidence = cue.confidence
                 var row = SubCompareRow(
@@ -1185,7 +1213,7 @@ public enum SubCompareAligner: Sendable {
                     cells: [updatedAnchor.slotIndex: cell],
                     status: .identical,
                     selectedTrackSlot: updatedAnchor.slotIndex,
-                    masterText: cue.text,
+                    masterText: cue.isVectorDrawing ? "" : cue.text,
                     masterStartMs: range.startMs,
                     masterEndMs: range.endMs,
                     masterIsItalic: cue.isItalic,
@@ -1240,7 +1268,7 @@ public enum SubCompareAligner: Sendable {
 
         // Populate secondary track cells mapped to anchor units, and collect secondary-only orphan rows
         var secondaryCellsByUnit: [Int: [Int: [Int]]] = [:] // unitIdx -> [slotIndex: [secondaryCueIndices]]
-        var extraSecondaryRows: [(anchorUnitBefore: Int, sortStartMs: Int, slotIndex: Int, cueIndices: [Int])] = []
+        var extraSecondaryRows: [(anchorUnitBefore: Int, sortStartMs: Int, slotIndex: Int, cueIndices: [Int], drawing: Bool)] = []
 
         for track in normalizedTracks where track.slotIndex != resolvedAnchorSlot {
             let groups = anchorGroupsBySecondary[track.slotIndex] ?? []
@@ -1259,7 +1287,7 @@ public enum SubCompareAligner: Sendable {
                 } else if !group.secondaryIndices.isEmpty {
                     let firstCue = track.cues[group.secondaryIndices[0]]
                     let adjStart = track.adjustedTimestamp(firstCue.startMs)
-                    extraSecondaryRows.append((lastSeenUnit, adjStart, track.slotIndex, group.secondaryIndices))
+                    extraSecondaryRows.append((lastSeenUnit, adjStart, track.slotIndex, group.secondaryIndices, firstCue.isVectorDrawing))
                 }
             }
         }
@@ -1280,15 +1308,16 @@ public enum SubCompareAligner: Sendable {
 
         func emitExtras(afterUnit unitPos: Int) {
             let bucket = extraSecondaryRows.filter { $0.anchorUnitBefore == unitPos }
-            var coalesced: [(sortStartMs: Int, cells: [Int: [Int]])] = []
+            var coalesced: [(sortStartMs: Int, cells: [Int: [Int]], drawing: Bool)] = []
             for item in bucket {
                 if let lastIdx = coalesced.indices.last,
+                   coalesced[lastIdx].drawing == item.drawing,
                    coalesced[lastIdx].cells[item.slotIndex] == nil,
                    abs(coalesced[lastIdx].sortStartMs - item.sortStartMs) <= 1200
                 {
                     coalesced[lastIdx].cells[item.slotIndex] = item.cueIndices
                 } else {
-                    coalesced.append((item.sortStartMs, [item.slotIndex: item.cueIndices]))
+                    coalesced.append((item.sortStartMs, [item.slotIndex: item.cueIndices], item.drawing))
                 }
             }
             for entry in coalesced {
@@ -1333,7 +1362,7 @@ public enum SubCompareAligner: Sendable {
                     cells: builtCells,
                     status: .identical,
                     selectedTrackSlot: defaultSlot,
-                    masterText: defaultCell?.text ?? "",
+                    masterText: defaultCell?.text == SubCompareCue.drawingSummary ? "" : (defaultCell?.text ?? ""),
                     masterStartMs: defaultCell?.startMs ?? raw.sortStartMs,
                     masterEndMs: defaultCell?.endMs ?? (raw.sortStartMs + 1500),
                     masterIsItalic: defaultCell?.isItalic ?? false,
@@ -1357,6 +1386,7 @@ public enum SubCompareAligner: Sendable {
     }
 
     private struct PreparedCue {
+        var drawing = false
         let startMs: Int
         let endMs: Int
         let text: String
@@ -1390,12 +1420,14 @@ public enum SubCompareAligner: Sendable {
         let prepA: [PreparedCue] = anchor.cues.map { cue in
             let r = anchor.adjustedRange(for: cue)
             let norm = normalizeDialogue(cue.text)
-            return PreparedCue(startMs: r.startMs, endMs: r.endMs, text: cue.text, norm: norm, tokens: wordTokens(norm))
+            return PreparedCue(drawing: cue.isVectorDrawing, startMs: r.startMs, endMs: r.endMs,
+                               text: cue.text, norm: norm, tokens: wordTokens(norm))
         }
         let prepB: [PreparedCue] = secondary.cues.map { cue in
             let r = secondary.adjustedRange(for: cue)
             let norm = normalizeDialogue(cue.text)
-            return PreparedCue(startMs: r.startMs, endMs: r.endMs, text: cue.text, norm: norm, tokens: wordTokens(norm))
+            return PreparedCue(drawing: cue.isVectorDrawing, startMs: r.startMs, endMs: r.endMs,
+                               text: cue.text, norm: norm, tokens: wordTokens(norm))
         }
 
         // Store only the diagonal corridor. Include the previous row's center
@@ -1556,7 +1588,7 @@ public enum SubCompareAligner: Sendable {
 
     private static func mergePrepared(_ first: PreparedCue, _ second: PreparedCue) -> PreparedCue {
         let joinedText = first.text + "\n" + second.text
-        let norm = normalizeDialogue(joinedText)
+        let norm = [first.norm, second.norm].filter { !$0.isEmpty }.joined(separator: " ")
         return PreparedCue(
             startMs: min(first.startMs, second.startMs),
             endMs: max(first.endMs, second.endMs),
@@ -1574,6 +1606,7 @@ public enum SubCompareAligner: Sendable {
         part2: PreparedCue,
         mode: SubCompareAlignmentMode
     ) -> Bool {
+        guard !single.drawing, !part1.drawing, !part2.drawing else { return false }
         let merged = mergePrepared(part1, part2)
         let textMerged = dialogueSimilarity(aNorm: single.norm, aTokens: single.tokens, bNorm: merged.norm, bTokens: merged.tokens)
         let text1 = dialogueSimilarity(aNorm: single.norm, aTokens: single.tokens, bNorm: part1.norm, bTokens: part1.tokens)
@@ -1601,6 +1634,9 @@ public enum SubCompareAligner: Sendable {
     /// Pairwise alignment reward in `[-1.0, +1.0]` combining timestamp overlap and dialogue similarity.
     private static func pairScore(a: PreparedCue, b: PreparedCue, mode: SubCompareAlignmentMode) -> Double {
         let timeSim = temporalSimilarity(aStart: a.startMs, aEnd: a.endMs, bStart: b.startMs, bEnd: b.endMs)
+        if a.drawing || b.drawing {
+            return a.drawing && b.drawing && timeSim > 0.05 ? timeSim : -.infinity
+        }
         let textSim = dialogueSimilarity(aNorm: a.norm, aTokens: a.tokens, bNorm: b.norm, bTokens: b.tokens)
 
         switch mode {
@@ -1643,7 +1679,7 @@ public enum SubCompareAligner: Sendable {
     }
 
     public static func normalizeDialogue(_ text: String) -> String {
-        let lowered = text.lowercased()
+        let lowered = SubCompareWordDiff.normalized(text).lowercased()
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "’", with: "'")
             .replacingOccurrences(of: "‘", with: "'")
@@ -1757,8 +1793,9 @@ public enum SubCompareAligner: Sendable {
 
         // A 1:2 alignment joins split cues with a newline. Wrapping is not a wording change.
         let keys = ordered.map { cell in
-            ignorePunctuationAndCasingNoise ? SubCompareWordDiff.noiseKey(cell.text)
-                : cell.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let text = SubCompareWordDiff.normalized(cell.text)
+            return ignorePunctuationAndCasingNoise ? SubCompareWordDiff.noiseKey(text)
+                : text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         }
         if Set(keys).count == 1 { return .identical }
         let norms = ignorePunctuationAndCasingNoise ? keys : ordered.map { normalizeDialogue($0.text) }

@@ -823,6 +823,25 @@ public struct SubtitleCleanupOptions: Equatable, Sendable {
     public var collapseSpaces = false
     public var removeEmptyOrZeroDuration = false
     public var mergeDuplicates = false
+    // The master track holds visible text only. Retain the selected originals for safety checks.
+    package var comparisonSources: [Int: [SubCompareCue]]?
+
+    @concurrent
+    package static func sources(rows: [SubCompareRow], tracks: [SubCompareTrack]) async throws -> [Int: [SubCompareCue]] {
+        var lookup = [UUID: [Int: SubCompareCue]]()
+        for track in tracks {
+            try Task.checkCancellation()
+            lookup[track.id] = Dictionary(track.cues.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        var sources = [Int: [SubCompareCue]]()
+        for (offset, row) in rows.enumerated() {
+            try Task.checkCancellation()
+            guard let slot = row.selectedTrackSlot, let cell = row.cells[slot] else { continue }
+            let originals = cell.cueIndices.compactMap { lookup[cell.trackID]?[$0] }
+            if originals.count == cell.cueIndices.count { sources[offset + 1] = originals }
+        }
+        return sources
+    }
 
     public init(stripSDH: Bool = false, normalizeTypography: Bool = false, collapseSpaces: Bool = false,
                 removeEmptyOrZeroDuration: Bool = false, mergeDuplicates: Bool = false) {
@@ -844,9 +863,16 @@ extension SubtitleCleanupEngine {
     ) -> [ExportableSubtitleCue] {
         guard options != SubtitleCleanupOptions() else { return cues }
         var output: [ExportableSubtitleCue] = []
-        for var cue in cues {
+        var previousRaw: ExportableSubtitleCue?
+        for raw in cues {
             if Task.isCancelled { return cues }
-            if !cue.isTypeset && !cue.isNoise {
+            var cue = raw
+            let sources = options.comparisonSources?[raw.index] ?? []
+            let protected = cue.isTypeset || cue.isNoise || ((options.stripSDH || options.mergeDuplicates)
+                && (options.comparisonSources != nil && sources.isEmpty || isProtected(cue, sources: sources)))
+            let prior = previousRaw
+            previousRaw = nil
+            if !protected {
                 cue.text = cleanText(cue.text, options)
                 if cue.isDualSpeaker {
                     cue.secondaryText = cleanText(cue.secondaryText, options)
@@ -862,14 +888,12 @@ extension SubtitleCleanupEngine {
                 (cue.endMs <= cue.startMs || cue.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                 continue
             }
-            if options.mergeDuplicates, let previous = output.last, !cue.isTypeset, !cue.isNoise,
-               cue.startMs >= previous.startMs, cue.startMs <= previous.endMs {
-                // Preserve speaker, styling, review flags and separate occurrences after a gap.
-                var comparable = cue
-                comparable.index = previous.index
-                comparable.startMs = previous.startMs
-                comparable.endMs = previous.endMs
-                if comparable == previous {
+            if options.mergeDuplicates, !protected,
+               !isAnimated(raw.text), !isAnimated(raw.secondaryText),
+               !sources.contains(where: { isAnimated($0.rawText) || $0.inlineEffectTags.contains(where: isAnimated) }) {
+                previousRaw = raw
+                if let prior, let previous = output.last, cue.startMs >= prior.startMs,
+                   cue.startMs - previous.endMs <= 500, identical(prior, raw, options: options) {
                     output[output.count - 1].endMs = max(previous.endMs, cue.endMs)
                     continue
                 }
@@ -879,13 +903,51 @@ extension SubtitleCleanupEngine {
         return output
     }
 
+    private static func identical(_ a: ExportableSubtitleCue, _ b: ExportableSubtitleCue,
+                                  options: SubtitleCleanupOptions) -> Bool {
+        // Compare before cleanup. Generated ASS uses zone/typeset for style and dual-speaker state for layer.
+        var comparable = b
+        comparable.index = a.index
+        comparable.startMs = a.startMs
+        comparable.endMs = a.endMs
+        guard comparable == a, a.text.utf8.elementsEqual(b.text.utf8),
+              a.secondaryText.utf8.elementsEqual(b.secondaryText.utf8) else { return false }
+        guard let sources = options.comparisonSources else { return true }
+        guard let left = sources[a.index], left.count == 1, let first = left.first,
+              let right = sources[b.index], right.count == 1, let second = right.first else { return false }
+        // At the parser's storage limit the original strings may differ beyond the retained prefix.
+        return first.rawText.count < 2000 && first.rawText.utf8.elementsEqual(second.rawText.utf8)
+            && first.styleName == second.styleName && first.actorName == second.actorName
+            && first.layer == second.layer && (!first.isASSFormat || first.layer != nil)
+            && first.isASSFormat == second.isASSFormat && first.effectField == second.effectField
+            && first.inlineEffectTags == second.inlineEffectTags
+    }
+
+    private static func isProtected(_ cue: ExportableSubtitleCue, sources: [SubCompareCue]) -> Bool {
+        func protectedText(_ text: String) -> Bool {
+            text.contains(/\\(?i:pos|move|org)\s*\(|\\[pP]\s*[1-9]/)
+                || text.contains(/[\[(]\s*(?i:(?:TL|translator|editor)(?:['’]s)?\s*notes?)\s*:/)
+        }
+        if protectedText(cue.text) || protectedText(cue.secondaryText) { return true }
+        if SubtitleTimingAuditEngine.signReason(for: TimingAuditCueInput(cue)) != nil { return true }
+        return sources.contains {
+            protectedText($0.rawText) || SubtitleTimingAuditEngine.signReason(for: TimingAuditCueInput($0)) != nil
+        }
+    }
+
+    private static func isAnimated(_ text: String) -> Bool {
+        text.contains(/\\(?i:t\s*\(|k[oft]?\s*[-+]?\d)/)
+    }
+
     private static func cleanText(_ text: String, _ options: SubtitleCleanupOptions) -> String {
         var result = text
         if options.stripSDH {
-            // Preserve parenthesized spoken dialogue. Strip common sound and performance directions.
-            result = result.replacing(/\[[^\]\r\n]+\][ \t]*/, with: "")
-                .replacing(/\((?i:music|sighs?|laughs?|gasps?|whispers?|applause|crying|sobbing|singing|screams?|footsteps|door|phone|crowd|inaudible)\b[^)\r\n]*\)[ \t]*/, with: "")
+            // Only remove recognized stage directions. Brackets alone do not identify SDH.
+            result = result.replacing(/[♪♫]+/, with: "")
+                .replacing(/[\[(][ \t]*(?i:music(?: playing)?|sighs?|laughs?|laughter|gasps?|whispers?|applause|crying|sobbing|singing|screams?|footsteps|door (?:slams?|opens?|closes?)|phone ringing|crowd cheering|inaudible)[ \t]*[\])][ \t]*/, with: "")
+                .replacing(/(?m)^([ \t]*(?:[-–—][ \t]*)?(?:\{[^{}\r\n]*\})*)[A-Z][A-Z0-9 .’'_-]{0,39}:[ \t]*/) { String($0.1) }
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            if result.replacing(/\{[^{}]*\}/, with: "").allSatisfy(\.isWhitespace) { return "" }
         }
         if options.normalizeTypography {
             result = result.replacingOccurrences(of: "--", with: "—")

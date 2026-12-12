@@ -41,6 +41,7 @@ public struct SpeechInterval: Equatable, Codable, Sendable {
 
     public static func fromCues(_ cues: [SubCompareCue]) -> [SpeechInterval] {
         cues
+            .filter { !$0.isVectorDrawing }
             .map { SpeechInterval(startMs: $0.startMs, endMs: $0.endMs, text: $0.text) }
             .sorted { $0.startMs < $1.startMs }
     }
@@ -118,7 +119,7 @@ public struct TimingRecommendationResult: Equatable, Sendable {
 // MARK: - Scene-Cut Detector & Disk Cache
 
 public enum SceneCutDetector: Sendable {
-    public static let defaultThreshold: Double = 0.35
+    public static let defaultThreshold: Double = 0.20
 
     private static func thresholdArgument(_ threshold: Double) -> String {
         let value = threshold.isFinite ? min(1, max(0, threshold)) : defaultThreshold
@@ -135,7 +136,7 @@ public enum SceneCutDetector: Sendable {
             "-sn",
             "-nostdin", "-protocol_whitelist", "file",
             "-i", videoURL.path,
-            "-vf", "select='gt(scene,\(formattedThreshold))',showinfo,metadata=mode=print:key=lavfi.scene_score",
+            "-vf", "select='gte(scene,\(formattedThreshold))',showinfo,metadata=mode=print:key=lavfi.scene_score",
             "-f", "null",
             "-",
         ]
@@ -298,7 +299,7 @@ public enum TimingRecommendationEngine: Sendable {
         speechIntervals: [SpeechInterval] = [],
         sceneCutMs: [Int] = []
     ) -> TrackTimingScore {
-        let cues = track.cues
+        let cues = track.cues.filter { !$0.isVectorDrawing }
         guard !cues.isEmpty else {
             return TrackTimingScore(
                 slotIndex: track.slotIndex,
