@@ -18,6 +18,13 @@ struct MultiLockOnSystemApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel(container: Store.makeContainer())
     @ObservedObject private var menuState = MenuState.shared
+    @AppStorage(AppAppearanceMode.storageKey) private var appearance: AppAppearanceMode = .system
+
+    // Only the light/dark capture runner drives NSApp.appearance itself.
+    private let capturesBothSchemes = ProcessInfo.processInfo.environment["APP_SNAPSHOT"]?.isEmpty == false
+    private var preferredScheme: ColorScheme? {
+        capturesBothSchemes ? nil : appearance.colorScheme
+    }
 
     init() {
         signal(SIGPIPE, SIG_IGN)
@@ -28,6 +35,7 @@ struct MultiLockOnSystemApp: App {
             ContentView()
                 .environment(model)
                 .themed()
+                .preferredColorScheme(preferredScheme)
                 .overlay { if GridOverlay.enabled { GridOverlay() } }
                 .frame(minWidth: LayoutMetric.windowMinWidth, minHeight: LayoutMetric.windowMinHeight)
                 .noInitialFocus()
@@ -56,6 +64,7 @@ struct MultiLockOnSystemApp: App {
             SettingsView()
                 .environment(model)
                 .themed()
+                .preferredColorScheme(preferredScheme)
         }
         .windowResizability(.contentSize)
     }

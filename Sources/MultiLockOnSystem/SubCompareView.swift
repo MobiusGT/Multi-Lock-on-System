@@ -196,8 +196,14 @@ struct SubComparePage: View {
 
                 if model.subCompareTracks.count >= 2 {
                     InfoPopoverButton(
-                        title: "Word Differences",
-                        message: "Red strikethrough marks words missing from at least one other track. Green underlines show additions. Bold amber text shows replacements. Picking a track copies its original text."
+                        title: "Comparing Tracks",
+                        message: """
+                        Green marks matches. Red underlines mark differences. The anchor highlights words missing from any other aligned track. Click a track to copy its dialogue to the Master Track.
+
+                        Start and end times match independently within \(SubCompareTimestampMatch.defaultTimestampMatchToleranceMs) ms. Hover over Effects to see the formatting on an .ass cue.
+
+                        The outer border shows text confidence. Green means high, amber means medium, and red means low. A separate badge flags timing concerns.
+                        """
                     )
                 }
 
@@ -545,7 +551,7 @@ struct SubComparePage: View {
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.capsule)
-                    .animation(Motion.quick(reduceMotion: reduceMotion), value: judging)
+                    .kitMotion(.snappy, value: judging)
                     .disabled(!judging && (busy || !model.canJudgeSubCompareConflicts))
                     .help(judging ? "Cancel conflict judging" : "Judge disagreeing lines in one batch using two or more tracks and aligned JP CC or STT")
 
@@ -1208,12 +1214,24 @@ private struct SubCompareTrackConfigPopover: View {
 
 // MARK: - Comparison Row Card (Track Diffs + Reference Layers + Master Editor + AI Polish)
 
-extension KitInk {
-    static func confidenceOutline(_ confidence: Stage2ConfidenceTier) -> Color {
-        switch confidence {
-        case .high: Surface.success
-        case .medium: Surface.warning
-        case .low: Surface.danger
+// Draw behind native text runs so soft wraps, punctuation, and explicit line
+// breaks stay in the same places as in the cleaned dialogue.
+private nonisolated struct DiffPill: TextAttribute {
+    let fill: Color
+}
+
+private nonisolated struct DiffPillRenderer: TextRenderer {
+    let radius: CGFloat
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            for run in line {
+                if let pill = run[DiffPill.self] {
+                    let path = Path(roundedRect: run.typographicBounds.rect, cornerRadius: radius)
+                    context.fill(path, with: .color(pill.fill))
+                }
+                context.draw(run)
+            }
         }
     }
 }
@@ -1223,37 +1241,120 @@ private struct SubCompareDiffText: View, Equatable {
     let segments: [SubCompareDiffSegment]
 
     var body: some View {
-        Text(attributed)
+        dialogue
+            .textRenderer(DiffPillRenderer(radius: Radius.xs))
+            .lineSpacing(Space.xs)
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(text)
     }
 
-    private var attributed: AttributedString {
-        guard !segments.isEmpty else { return AttributedString(text) }
-        var result = AttributedString()
+    private var dialogue: Text {
+        guard !segments.isEmpty else { return Text(verbatim: text) }
+        var result = LocalizedStringKey.StringInterpolation(literalCapacity: 0, interpolationCount: segments.count)
         for segment in segments {
-            var piece = AttributedString(segment.text)
-            switch segment.kind {
-            case .unchanged: break
-            case .removed:
-                piece.backgroundColor = KitInk.diffRemoved
-                piece.strikethroughStyle = .single
-            case .added:
-                piece.backgroundColor = KitInk.diffAdded
-                piece.underlineStyle = .single
-            case .changed:
-                piece.backgroundColor = Surface.warningFill
-                piece.inlinePresentationIntent = .stronglyEmphasized
+            // The engine coalesces adjacent tokens of the same kind. Leave the
+            // original whitespace between pills, including merged cue breaks.
+            let matches = segment.kind == .unchanged
+            var remaining = segment.text[...]
+            while let first = remaining.first {
+                let token = remaining.prefix { $0.isWhitespace == first.isWhitespace }
+                let piece = Text(verbatim: String(token))
+                if first.isWhitespace {
+                    result.appendInterpolation(piece)
+                } else {
+                    result.appendInterpolation(
+                        piece.foregroundStyle(matches ? Surface.success : Surface.danger)
+                            .underline(!matches)
+                            .customAttribute(DiffPill(fill: matches ? Surface.successFill : Surface.dangerFill))
+                    )
+                }
+                remaining = remaining[token.endIndex...]
             }
-            result.append(piece)
         }
-        return result
+        return Text(LocalizedStringKey(stringInterpolation: result))
+    }
+}
+
+private struct SubCompareASSMetadata: View {
+    private let fields: [String]
+    private let tooltipText: String
+
+    init(track: SubCompareTrack, cell: SubCompareTrackCell) {
+        var fields: [String] = []
+        var effects: [String] = []
+        // Cell indices are one-based cue numbers. A merged cell may have two
+        // different styles, actors or sets of effects.
+        for index in cell.cueIndices where index > 0 {
+            let offset = index - 1
+            let cue = track.cues.indices.contains(offset) && track.cues[offset].index == index
+                ? track.cues[offset] : track.cues.first { $0.index == index }
+            guard let cue, cue.isASSFormat else { continue }
+            if let style = cue.styleName?.trimmingCharacters(in: .whitespacesAndNewlines), !style.isEmpty {
+                let field = "Style: \(style)"
+                if !fields.contains(field) { fields.append(field) }
+            }
+            if let actor = cue.actorName?.trimmingCharacters(in: .whitespacesAndNewlines), !actor.isEmpty {
+                let field = "Actor: \(actor)"
+                if !fields.contains(field) { fields.append(field) }
+            }
+            let descriptor = ASSEffectDescriptor.describe(effectField: cue.effectField, inlineTags: cue.inlineEffectTags)
+            if descriptor.hasEffects, let summary = descriptor.tooltipText, !effects.contains(summary) {
+                effects.append(summary)
+            }
+        }
+        self.fields = fields
+        tooltipText = effects.joined(separator: "\n")
+    }
+
+    var body: some View {
+        if !fields.isEmpty || !tooltipText.isEmpty {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                if !fields.isEmpty {
+                    Text(verbatim: fields.joined(separator: " · "))
+                }
+                if !tooltipText.isEmpty {
+                    Text("Effects: Yes")
+                        .help(tooltipText)
+                        .accessibilityHint(tooltipText)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct SubCompareTimes: View {
+    let cell: SubCompareTrackCell
+    let comparisons: [SubCompareTimestampMatch]
+
+    var body: some View {
+        let startMatches = comparisons.allSatisfy(\.startMatches)
+        let endMatches = comparisons.allSatisfy(\.endMatches)
+        let start = timestamp(cell.startMs, matches: startMatches)
+        let end = timestamp(cell.endMs, matches: endMatches)
+        let summary = comparisons.isEmpty
+            ? "No other aligned cue to compare."
+            : "Start \(startMatches ? "matches" : "differs"). End \(endMatches ? "matches" : "differs"). Matches allow up to \(SubCompareTimestampMatch.defaultTimestampMatchToleranceMs) ms."
+        Text("\(start) --> \(end)")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .help(summary)
+            .accessibilityHint(summary)
+    }
+
+    private func timestamp(_ ms: Int, matches: Bool) -> Text {
+        let time = Text(verbatim: SubtitleCue.formatMs(ms))
+        guard !comparisons.isEmpty else { return time }
+        return time.foregroundStyle(matches ? Surface.success : Surface.danger)
+            .underline(!matches)
     }
 }
 
 private struct SubCompareRowCard: View {
     @Environment(AppModel.self) private var model
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let row: SubCompareRow
     let tracks: [SubCompareTrack]
     let verdict: WorkerConflictVerdict?
@@ -1307,12 +1408,8 @@ private struct SubCompareRowCard: View {
         .padding(Space.lg)
         .gridArea("compare-\(row.rowIndex)", inset: Space.lg)
         .background(isSelected ? Surface.cardHover : Surface.card, in: shape)
-        .overlay(
-            shape.strokeBorder(
-                confidence.map { KitInk.confidenceOutline($0) } ?? Surface.hairline,
-                lineWidth: confidence == nil ? 1 : 2
-            )
-        )
+        .overlay { shape.strokeBorder(Surface.hairline, lineWidth: 1) }
+        .kitConfidenceOutline(confidence)
         .contentShape(Rectangle())
         .onTapGesture {
             model.seekSubComparePlayer(toRowID: row.id)
@@ -1328,12 +1425,6 @@ private struct SubCompareRowCard: View {
                 .foregroundStyle(.secondary)
 
             rowStatusBadge
-
-            if let warning = row.timingWarning {
-                StatusBadge(title: "Check Timing", symbol: "clock.badge.exclamationmark", tone: .warning)
-                    .help(warning)
-                    .accessibilityHint(warning)
-            }
 
             Button {
                 showTimingPopover = true
@@ -1477,6 +1568,19 @@ private struct SubCompareRowCard: View {
         }
     }
 
+    private func timestampComparisons(for cell: SubCompareTrackCell) -> [SubCompareTimestampMatch] {
+        // Use the same fallback anchor as SubCompareWordDiff on rows missing
+        // the chosen track. The anchor itself flags a mismatch with any peer.
+        let anchor = row.cells[model.subCompareAnchorSlot] ?? row.cells.values.min { $0.slotIndex < $1.slotIndex }
+        if let anchor, anchor.slotIndex != cell.slotIndex {
+            return [SubCompareTimestampMatch(cell: cell, baseline: anchor)]
+        }
+        return row.cells.values.compactMap { peer in
+            guard peer.slotIndex != cell.slotIndex else { return nil }
+            return SubCompareTimestampMatch(cell: cell, baseline: peer)
+        }
+    }
+
     private func candidateTrackCard(for track: SubCompareTrack) -> some View {
         let cell = row.cells[track.slotIndex]
         let isPicked = row.selectedTrackSlot == track.slotIndex
@@ -1484,6 +1588,9 @@ private struct SubCompareRowCard: View {
         let rationale = verdict.flatMap { pick in
             pick.recommendedTrack == number || pick.mistranslationTracks.contains(number) ? pick.rationale : nil
         }
+        let selectionHelp = cell == nil
+            ? "No aligned cue in \(track.label) for row #\(row.rowIndex)"
+            : "Select Track \(number) (\(track.label)) for Master Track (⌥\(number))" + (rationale.map { "\n" + $0 } ?? "")
         let ink = Surface.trackInk(for: track.slotIndex)
         let fill = Surface.trackFill(for: track.slotIndex)
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
@@ -1509,23 +1616,27 @@ private struct SubCompareRowCard: View {
                         .font(.caption2.monospaced())
                         .foregroundStyle(.tertiary)
                 }
+                .help(selectionHelp)
 
                 if let cell {
                     if let verdict {
                         judgeBadge(verdict, track: track.slotIndex + 1)
                     }
-                    SubCompareDiffText(text: cell.text, segments: cell.wordDiff ?? [])
-                        .equatable()
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
                     if cell.cueIndices.count > 1 {
                         Text("Merged \(cell.cueIndices.count) split cues")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
+
+                    SubCompareDiffText(text: cell.text, segments: cell.wordDiff ?? [])
+                        .equatable()
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help(selectionHelp)
+
+                    SubCompareASSMetadata(track: track, cell: cell)
+
+                    SubCompareTimes(cell: cell, comparisons: timestampComparisons(for: cell))
                 } else {
                     Text("Missing in Track")
                         .font(.caption)
@@ -1534,6 +1645,8 @@ private struct SubCompareRowCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .multilineTextAlignment(.leading)
+            .lineLimit(nil)
             .padding(Space.sm)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .background(isPicked ? fill : Surface.card, in: shape)
@@ -1546,22 +1659,13 @@ private struct SubCompareRowCard: View {
         }
         .buttonStyle(.plain)
         .disabled(cell == nil)
-        .help(
-            cell == nil
-                ? "No aligned cue in \(track.label) for row #\(row.rowIndex)"
-                : "Select Track \(number) (\(track.label)) for Master Track (⌥\(number))" + (rationale.map { "\n" + $0 } ?? "")
-        )
+        .accessibilityHint(selectionHelp)
     }
 
     @ViewBuilder
     private func judgeBadge(_ verdict: WorkerConflictVerdict, track: Int) -> some View {
         if verdict.recommendedTrack == track {
-            Label("AI Pick · T\(track)", systemImage: "sparkles")
-                .font(.caption2.weight(.medium))
-                .padding(.horizontal, Space.sm)
-                .padding(.vertical, Space.xs)
-                .glassEffect(.regular, in: Capsule())
-                .transition(.scale(scale: 0.96).animation(Motion.select(reduceMotion: reduceMotion)))
+            StatusBadge(title: "AI Pick · T\(track)", symbol: "sparkles", tone: .info)
                 .help(verdict.rationale)
                 .accessibilityHint(verdict.rationale)
         } else if verdict.mistranslationTracks.contains(track) {
@@ -1579,13 +1683,6 @@ private struct SubCompareRowCard: View {
                 Text("Master")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Palette.accentText)
-
-                if let confidence {
-                    Label("\(confidence.rawValue.capitalized) confidence", systemImage: "text.badge.checkmark")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(KitInk.confidenceOutline(confidence))
-                        .help(verdict?.rationale ?? "Text confidence from OCR or speech recognition")
-                }
 
                 Text("\(masterCharCount) chars · \(String(format: "%.1f", masterCPS)) CPS")
                     .font(.caption2.monospacedDigit())
@@ -1662,6 +1759,16 @@ private struct SubCompareRowCard: View {
             .font(.body)
             .lineLimit(1...4)
             .help("Edit the final Master subtitle text directly — updates live preview in embedded libmpv")
+
+            KitCueReviewControls(
+                confidence: confidence,
+                confidenceHelp: verdict?.rationale,
+                timingWarning: row.timingWarning,
+                textApproved: row.userApprovedText,
+                timingApproved: row.userApprovedTiming,
+                toggleText: { model.toggleSubCompareTextApproval(rowID: row.id, undoManager: undoManager) },
+                toggleTiming: { model.toggleSubCompareTimingApproval(rowID: row.id, undoManager: undoManager) }
+            )
 
             if !suggestions.isEmpty {
                 VStack(alignment: .leading, spacing: Space.xs) {

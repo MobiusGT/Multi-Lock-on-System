@@ -34,6 +34,7 @@ struct STTCompareCard: View {
     let qaSuggestion: String
     var speakerLabel: String = ""
     var reconciliationTooltip: String = ""
+    var reviewControls: KitCueReviewControls? = nil
     let layers: STTLayerVisibility
     let isSelected: Bool
     let isPlayingAudio: Bool
@@ -199,6 +200,9 @@ struct STTCompareCard: View {
                 }
 
                 editorField
+                    .kitConfidenceOutline(reviewControls?.confidence, radius: Radius.xs)
+
+                reviewControls
 
                 HStack(spacing: Space.xs) {
                     compactTogglePill("Italic", symbol: "italic", active: isItalic, help: "Toggle italic (⌘I)", action: onToggleItalic)

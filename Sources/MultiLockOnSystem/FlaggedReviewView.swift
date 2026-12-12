@@ -467,6 +467,11 @@ struct FlaggedReviewPage: View {
                 }
 
                 // 2. Always-Editable Final Text Field + Live CPS + Quick Toggles
+                let review = KitCueReviewControls(
+                    cue: cue,
+                    toggleText: { model.toggleCueTextApproval(uid: cue.uid, undoManager: undoManager) },
+                    toggleTiming: { model.toggleCueTimingApproval(uid: cue.uid, undoManager: undoManager) }
+                )
                 SectionCard {
                     VStack(alignment: .leading, spacing: Space.md) {
                         HStack(alignment: .firstTextBaseline) {
@@ -514,6 +519,8 @@ struct FlaggedReviewPage: View {
                             .onDisappear { model.flushPendingCueEdits() }
                             .help("Second simultaneous speaker line exported to Secondary ASS style")
                         }
+
+                        review
 
                         // Quick Cue Formatting & Triage Toggles
                         HStack(spacing: Space.sm) {
@@ -582,6 +589,7 @@ struct FlaggedReviewPage: View {
                         }
                     }
                 }
+                .kitConfidenceOutline(review.confidence)
 
                 // 3. Inline A/B OCR Diff Strip (`DesignKit`)
                 OCRDiffStrip(

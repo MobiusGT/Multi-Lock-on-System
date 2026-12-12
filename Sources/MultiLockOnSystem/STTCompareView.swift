@@ -235,6 +235,7 @@ struct STTComparePage: View {
                             qaSuggestion: cue.qaSuggestion,
                             speakerLabel: cue.sttSpeakerLabel,
                             reconciliationTooltip: cue.sttReconciliationTooltip,
+                            reviewControls: reviewControls(for: cue),
                             layers: layerVisibility,
                             isSelected: (focusedCueUID ?? model.selectedCueUID) == cue.uid,
                             isPlayingAudio: model.audioClipPlayer.playingCueUID == cue.uid && model.audioClipPlayer.isPlaying,
@@ -318,6 +319,14 @@ struct STTComparePage: View {
                 }
             }
         }
+    }
+
+    private func reviewControls(for cue: SubtitleCue) -> KitCueReviewControls {
+        KitCueReviewControls(
+            cue: cue,
+            toggleText: { model.toggleCueTextApproval(uid: cue.uid, undoManager: undoManager) },
+            toggleTiming: { model.toggleCueTimingApproval(uid: cue.uid, undoManager: undoManager) }
+        )
     }
 
     // MARK: - Compact Split-Table View
@@ -407,26 +416,33 @@ struct STTComparePage: View {
             .frame(width: 148, alignment: .leading)
 
             // Column 2: Inline Editable OCR
-            TextField(
-                "Subtitle text",
-                text: Binding(
-                    get: { cue.editedText },
-                    set: { newValue in
-                        model.updateCueText(
-                            uid: cue.uid,
-                            newText: newValue,
-                            logReleaseNoteIfTracked: true,
-                            rationale: "Inline STT table edit",
-                            undoManager: undoManager
-                        )
-                    }
-                ),
-                axis: .vertical
-            )
-            .textFieldStyle(.roundedBorder)
-            .font(cue.isItalic ? .callout.italic() : .callout)
-            .lineLimit(1...3)
-            .focused($focusedCueUID, equals: cue.uid)
+            VStack(alignment: .leading, spacing: Space.xs) {
+                let review = reviewControls(for: cue)
+                TextField(
+                    "Subtitle text",
+                    text: Binding(
+                        get: { cue.editedText },
+                        set: { newValue in
+                            model.updateCueText(
+                                uid: cue.uid,
+                                newText: newValue,
+                                logReleaseNoteIfTracked: true,
+                                rationale: "Inline STT table edit",
+                                undoManager: undoManager
+                            )
+                        }
+                    ),
+                    axis: .vertical
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(cue.isItalic ? .callout.italic() : .callout)
+                .lineLimit(1...3)
+                .focused($focusedCueUID, equals: cue.uid)
+                .kitConfidenceOutline(review.confidence, radius: Radius.xs)
+                .help("Edit the OCR subtitle text for this cue.")
+
+                review
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             // Column 3: Synchronized STT tracks + Copy button

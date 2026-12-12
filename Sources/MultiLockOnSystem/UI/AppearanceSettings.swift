@@ -1,9 +1,22 @@
 import SwiftUI
 
-/// Settings > Appearance: accent color picker.
-/// Light and dark appearance follow macOS System Settings.
+enum AppAppearanceMode: String, CaseIterable, Sendable {
+    case system, light, dark
+
+    static let storageKey = "appearance.mode"
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
 struct AppearanceSettings: View {
     @Environment(\.undoManager) private var undoManager
+    @AppStorage(AppAppearanceMode.storageKey) private var appearance: AppAppearanceMode = .system
     @Bindable private var store = ThemeStore.shared
     @Bindable private var notifications = NotificationService.shared
 
@@ -11,6 +24,14 @@ struct AppearanceSettings: View {
         Section {
             AccentPreview()
                 .padding(.vertical, Space.xs)
+
+            AdaptiveOptionPicker(
+                "Appearance",
+                options: AppAppearanceMode.allCases,
+                selection: $appearance,
+                help: "Follow macOS or use Light or Dark for all app windows and sheets."
+            ) { $0.rawValue.capitalized }
+            .pickerStyle(.segmented)
 
             LabeledContent("Accent color") {
                 VStack(alignment: .trailing, spacing: Space.xs) {
@@ -27,9 +48,7 @@ struct AppearanceSettings: View {
                 }
             }
         } header: {
-            Text("Accent")
-        } footer: {
-            Text("Light and dark appearance follow macOS System Settings.")
+            Text("Appearance")
         }
 
         Section {
