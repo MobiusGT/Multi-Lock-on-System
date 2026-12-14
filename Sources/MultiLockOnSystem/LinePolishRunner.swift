@@ -22,9 +22,56 @@ struct LinePolishRunRequest: Sendable {
     let nextContext: [WorkerPolishContextLine]
     let glossary: [WorkerGlossaryTerm]
     let toneHint: String?
+    let durationMs: Int?
+    let speakerLabel: String?
+    let speakerDescription: String?
+    let honorificsPolicy: String?
+    let userNudge: String?
     let maxRateLimitWaitSeconds: Int
     let launchConfiguration: WorkerLaunchConfiguration
     let mockResponses: [String]?
+
+    init(
+        target: LinePolishProviderTarget,
+        sourceLanguage: String,
+        currentMasterText: String,
+        candidates: [WorkerPolishCandidate],
+        originalCC: String,
+        romaji: String,
+        aiTranslation: String,
+        prevContext: [WorkerPolishContextLine],
+        nextContext: [WorkerPolishContextLine],
+        glossary: [WorkerGlossaryTerm],
+        toneHint: String?,
+        durationMs: Int? = nil,
+        speakerLabel: String? = nil,
+        speakerDescription: String? = nil,
+        honorificsPolicy: String? = nil,
+        userNudge: String? = nil,
+        maxRateLimitWaitSeconds: Int,
+        launchConfiguration: WorkerLaunchConfiguration,
+        mockResponses: [String]? = nil
+    ) {
+        self.target = target
+        self.sourceLanguage = sourceLanguage
+        self.currentMasterText = currentMasterText
+        self.candidates = candidates
+        self.originalCC = originalCC
+        self.romaji = romaji
+        self.aiTranslation = aiTranslation
+        self.prevContext = prevContext
+        self.nextContext = nextContext
+        self.glossary = glossary
+        self.toneHint = toneHint
+        self.durationMs = durationMs
+        self.speakerLabel = speakerLabel
+        self.speakerDescription = speakerDescription
+        self.honorificsPolicy = honorificsPolicy
+        self.userNudge = userNudge
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+        self.launchConfiguration = launchConfiguration
+        self.mockResponses = mockResponses
+    }
 }
 
 struct LinePolishRunOutcome: Equatable, Sendable {
@@ -164,14 +211,19 @@ enum LinePolishRunner {
             return try WorkerEndpointRole.primary.environment(provider: .gemini, key: key)
         }
 
-        if target.engine == "openAICustom" || target.engine == "cloudLLM" {
+        if target.engine == "openAICustom" || target.engine == "cloudLLM" || target.engine == "anthropic" {
             let account: APIKeyAccount = target.apiKeyAccount ?? .translationQA
             let preferred = readSecret(account)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let key = preferred.isEmpty ? readSecret(.openAICustom)?.trimmingCharacters(in: .whitespacesAndNewlines) : preferred
             guard let key, !key.isEmpty else {
                 throw LinePolishRunnerError.missingAPIKey(account.label)
             }
-            return try WorkerEndpointRole.primary.environment(provider: .openai, key: key)
+            let isAnthropic = target.engine == "anthropic" || target.model.lowercased().contains("claude")
+            return try WorkerEndpointRole.primary.environment(
+                provider: isAnthropic ? .anthropic : .openai,
+                baseURL: target.baseURL,
+                key: key
+            )
         }
 
         return [:]
@@ -189,8 +241,17 @@ enum LinePolishRunner {
             throw LinePolishRunnerError.emptyLine
         }
 
+        let effectiveEngine: String = {
+            if (request.target.engine == "openAICustom" || request.target.engine == "cloudLLM"),
+               request.target.model.lowercased().contains("claude")
+            {
+                return "anthropic"
+            }
+            return request.target.engine
+        }()
+
         let payload = WorkerPolishLinePayload(
-            engine: request.target.engine,
+            engine: effectiveEngine,
             model: request.target.model,
             baseURL: request.target.baseURL,
             temperature: 0.35,
@@ -204,6 +265,11 @@ enum LinePolishRunner {
             nextContext: request.nextContext,
             glossary: request.glossary,
             toneHint: request.toneHint,
+            durationMs: request.durationMs,
+            speakerLabel: request.speakerLabel,
+            speakerDescription: request.speakerDescription,
+            honorificsPolicy: request.honorificsPolicy,
+            userNudge: request.userNudge,
             maxRateLimitWaitSeconds: request.maxRateLimitWaitSeconds,
             mockResponses: request.mockResponses
         )

@@ -54,7 +54,9 @@ extension AppModel {
     func deletePreset(uid: UUID, undoManager: UndoManager? = nil) {
         guard let preset = fetchPresets().first(where: { $0.uid == uid }) else { return }
         let portableStyles = preset.portableStyles
+        let characterVoiceNotes = preset.characterVoiceNotes
         preset.portableStyles = [:]
+        preset.characterVoiceNotes = [:]
         let snapshotName = preset.name
         let snapshotLang = preset.sourceLanguage
         let snapshotTop = preset.hasTopZone
@@ -90,6 +92,7 @@ extension AppModel {
                 glossaryEntries: snapshotGlossaryEntries
             )
             restored.portableStyles = portableStyles
+            restored.characterVoiceNotes = characterVoiceNotes
             restored.honorificsPolicy = honorificsPolicy
             restored.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
             restored.openingTemplateASSPath = openingTemplateASSPath
@@ -146,6 +149,7 @@ extension AppModel {
             }
         )
         duplicate.portableStyles = source.portableStyles
+        duplicate.characterVoiceNotes = source.characterVoiceNotes
         duplicate.honorificsPolicy = source.honorificsPolicy
         duplicate.skipOPEDChaptersInOCR = source.skipOPEDChaptersInOCR
         duplicate.openingTemplateASSPath = source.openingTemplateASSPath
@@ -708,6 +712,69 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
     var ignoredSignStyles: [String]
     var openingStyles: [String]
     var endingStyles: [String]
+    var characterVoiceNotes: [String: String] = [:]
+
+    enum CodingKeys: String, CodingKey {
+        case version, name, sourceLanguage, hasTopZone, bottomZone, topZone, exclusionMasks
+        case timingRules, assStyle, glossaryEntries, honorificsPolicy, skipOPEDChaptersInOCR
+        case ignoredSignStyles, openingStyles, endingStyles, characterVoiceNotes
+    }
+
+    init(
+        version: Int = 1,
+        name: String,
+        sourceLanguage: String,
+        hasTopZone: Bool,
+        bottomZone: NormalizedRect,
+        topZone: NormalizedRect,
+        exclusionMasks: [ExclusionMask],
+        timingRules: TimingCleanupRules,
+        assStyle: ASSStyleOptions,
+        glossaryEntries: [ShowGlossaryEntry],
+        honorificsPolicy: HonorificsPolicy,
+        skipOPEDChaptersInOCR: Bool,
+        ignoredSignStyles: [String],
+        openingStyles: [String],
+        endingStyles: [String],
+        characterVoiceNotes: [String: String] = [:]
+    ) {
+        self.version = version
+        self.name = name
+        self.sourceLanguage = sourceLanguage
+        self.hasTopZone = hasTopZone
+        self.bottomZone = bottomZone
+        self.topZone = topZone
+        self.exclusionMasks = exclusionMasks
+        self.timingRules = timingRules
+        self.assStyle = assStyle
+        self.glossaryEntries = glossaryEntries
+        self.honorificsPolicy = honorificsPolicy
+        self.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
+        self.ignoredSignStyles = ignoredSignStyles
+        self.openingStyles = openingStyles
+        self.endingStyles = endingStyles
+        self.characterVoiceNotes = characterVoiceNotes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(Int.self, forKey: .version)
+        name = try c.decode(String.self, forKey: .name)
+        sourceLanguage = try c.decode(String.self, forKey: .sourceLanguage)
+        hasTopZone = try c.decode(Bool.self, forKey: .hasTopZone)
+        bottomZone = try c.decode(NormalizedRect.self, forKey: .bottomZone)
+        topZone = try c.decode(NormalizedRect.self, forKey: .topZone)
+        exclusionMasks = try c.decode([ExclusionMask].self, forKey: .exclusionMasks)
+        timingRules = try c.decode(TimingCleanupRules.self, forKey: .timingRules)
+        assStyle = try c.decode(ASSStyleOptions.self, forKey: .assStyle)
+        glossaryEntries = try c.decode([ShowGlossaryEntry].self, forKey: .glossaryEntries)
+        honorificsPolicy = try c.decode(HonorificsPolicy.self, forKey: .honorificsPolicy)
+        skipOPEDChaptersInOCR = try c.decode(Bool.self, forKey: .skipOPEDChaptersInOCR)
+        ignoredSignStyles = try c.decode([String].self, forKey: .ignoredSignStyles)
+        openingStyles = try c.decode([String].self, forKey: .openingStyles)
+        endingStyles = try c.decode([String].self, forKey: .endingStyles)
+        characterVoiceNotes = try c.decodeIfPresent([String: String].self, forKey: .characterVoiceNotes) ?? [:]
+    }
 
     nonisolated enum BundleError: LocalizedError {
         case invalid, oversized, privateData
@@ -737,6 +804,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
 
         var strings = [name, sourceLanguage, assStyle.assFontName] + exclusionMasks.map(\.label)
         strings += ignoredSignStyles + openingStyles + endingStyles
+        for (character, note) in characterVoiceNotes { strings += [character, note] }
         for entry in glossaryEntries { strings += [entry.term, entry.readingOrAlias, entry.category] }
         for value in strings {
             try Task.checkCancellation()
@@ -793,13 +861,29 @@ extension ShowPreset {
         set { UserDefaults.standard.set(newValue.isEmpty ? nil : newValue, forKey: "preset.styles.\(uid)") }
     }
 
+    /// Per-character voice & personality notes for `S-059` Single-Line Dialogue Polisher.
+    /// Stored in per-preset preferences so the SwiftData schema stays backward-compatible.
+    var characterVoiceNotes: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: "preset.voiceNotes.\(uid)") as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue.isEmpty ? nil : newValue, forKey: "preset.voiceNotes.\(uid)") }
+    }
+
+    func voiceNote(forCharacter name: String) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let notes = characterVoiceNotes
+        if let exact = notes[trimmed], !exact.isEmpty { return exact }
+        return notes.first(where: { $0.key.caseInsensitiveCompare(trimmed) == .orderedSame })?.value
+    }
+
     var shareableBundle: ShowPresetBundle {
         let styles = portableStyles
         return ShowPresetBundle(
             name: name, sourceLanguage: sourceLanguage, hasTopZone: hasTopZone, bottomZone: bottomZone,
             topZone: topZone, exclusionMasks: exclusionMasks, timingRules: timingRules, assStyle: assStyleOptions,
             glossaryEntries: glossaryEntries, honorificsPolicy: honorificsPolicy, skipOPEDChaptersInOCR: skipOPEDChaptersInOCR,
-            ignoredSignStyles: styles["ignored"] ?? [], openingStyles: styles["opening"] ?? [], endingStyles: styles["ending"] ?? []
+            ignoredSignStyles: styles["ignored"] ?? [], openingStyles: styles["opening"] ?? [], endingStyles: styles["ending"] ?? [],
+            characterVoiceNotes: characterVoiceNotes
         )
     }
 }
@@ -830,11 +914,539 @@ extension AppModel {
             throw error
         }
         preset.portableStyles = ["ignored": bundle.ignoredSignStyles, "opening": bundle.openingStyles, "ending": bundle.endingStyles]
+        preset.characterVoiceNotes = bundle.characterVoiceNotes
         let uid = preset.uid
         selectedPresetUID = uid
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             model.deletePreset(uid: uid, undoManager: undoManager)
         }
         undoManager?.setActionName("Import Show Preset")
+    }
+
+    // MARK: - Per-Character Voice Notes (S-059 Show Preset Memory)
+
+    func updateCharacterVoiceNote(
+        _ note: String,
+        forCharacter character: String,
+        in presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        let trimmedChar = character.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedChar.isEmpty,
+              let preset = fetchPresets().first(where: { $0.uid == presetUID })
+        else { return }
+        let cleanedNote = note
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let previous = preset.characterVoiceNotes
+        var updated = previous
+        let existingKey = updated.keys.first { $0.caseInsensitiveCompare(trimmedChar) == .orderedSame } ?? trimmedChar
+        if cleanedNote.isEmpty {
+            updated.removeValue(forKey: existingKey)
+        } else {
+            updated[existingKey] = cleanedNote
+        }
+        guard updated != previous else { return }
+        preset.characterVoiceNotes = updated
+
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            guard let target = model.fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+            let redo = target.characterVoiceNotes
+            target.characterVoiceNotes = previous
+            undoManager?.registerUndo(withTarget: model) { [weak undoManager] inner in
+                guard let innerTarget = inner.fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+                innerTarget.characterVoiceNotes = redo
+                undoManager?.setActionName("Update Character Voice Note")
+            }
+        }
+        undoManager?.setActionName(cleanedNote.isEmpty ? "Remove Character Voice Note" : "Remember Character Voice Note")
+    }
+
+    // MARK: - S-051 Glossary Auto-Extractor & Snippet Playback
+
+    func cancelGlossaryExtractBackgroundWork() {
+        glossaryExtractTask?.cancel()
+        glossaryExtractTask = nil
+        glossaryExtractProcessBox.terminateTreeAndClear()
+        isExtractingGlossary = false
+        glossaryExtractProgressText = ""
+    }
+
+    /// Collects cues from the active job and optional Sub Compare tracks for glossary scanning.
+    func collectGlossaryExtractionSources() -> (
+        cues: [WorkerGlossaryCueInput],
+        subCompareCandidateStrings: [String],
+        summaryLabel: String
+    ) {
+        var cues: [WorkerGlossaryCueInput] = []
+        if let job = activeExportJob() {
+            let jobCues = fetchCues(for: job.uid)
+            cues = jobCues.compactMap { cue in
+                guard !cue.isNoise else { return nil }
+                let text = cue.editedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let orig = cue.sttOriginal.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty || !orig.isEmpty else { return nil }
+                return WorkerGlossaryCueInput(
+                    id: cue.uid.uuidString,
+                    startMs: cue.startMs,
+                    endMs: cue.endMs,
+                    text: text,
+                    sttOriginal: orig
+                )
+            }
+        }
+
+        if cues.isEmpty && !subCompareRows.isEmpty {
+            cues = subCompareRows.compactMap { row in
+                let text = row.masterText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let orig = row.originalCC.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty || !orig.isEmpty else { return nil }
+                return WorkerGlossaryCueInput(
+                    id: row.id.uuidString,
+                    startMs: row.masterStartMs,
+                    endMs: row.masterEndMs,
+                    text: text,
+                    sttOriginal: orig
+                )
+            }
+        }
+
+        var compareStrings: [String] = []
+        if subCompareTracks.count >= 2 {
+            for row in subCompareRows where row.status == .minorDiff || row.status == .majorDiff {
+                let texts = (0..<4).compactMap { slot -> String? in
+                    guard let cell = row.cells[slot] else { return nil }
+                    let cleaned = ASSTagPreserver.stripTags(cell.text).plainText
+                    return cleaned.isEmpty ? nil : cleaned
+                }
+                if Set(texts).count >= 2 {
+                    compareStrings.append(texts.joined(separator: " || "))
+                }
+                if compareStrings.count >= 150 { break }
+            }
+        }
+
+        var parts: [String] = []
+        if !cues.isEmpty { parts.append("\(cues.count) cues") }
+        if subCompareTracks.count >= 2 { parts.append("\(subCompareTracks.count) Sub Compare tracks") }
+        let label = parts.isEmpty ? "No episode cues loaded" : parts.joined(separator: " + ")
+        return (cues, compareStrings, label)
+    }
+
+    /// Fast zero-AI cross-track consensus pre-pass over `Sub Compare` tracks and active job cues.
+    @discardableResult
+    func runGlossaryConsensusPrePass(for presetUID: UUID) -> [ExtractedGlossaryCandidate] {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return [] }
+        let sources = collectGlossaryExtractionSources()
+        guard !sources.cues.isEmpty || !subCompareTracks.isEmpty else {
+            glossaryExtractErrorMessage = "Load an episode job or Sub Compare tracks before scanning for glossary terms."
+            return []
+        }
+
+        let existingLower = Set(preset.glossaryEntries.map { $0.term.lowercased() })
+        let prepass = GlossaryConsensusPrePass.extract(
+            subCompareTracks: subCompareTracks,
+            cues: sources.cues.map { ($0.startMs, $0.text, $0.sttOriginal) },
+            existingGlossary: preset.glossaryEntries
+        )
+
+        let mapped = prepass.map { item in
+            let already = existingLower.contains(item.term.lowercased())
+            return ExtractedGlossaryCandidate(
+                term: item.term,
+                readingOrAlias: item.reading,
+                category: item.category,
+                occurrenceCount: item.occurrenceCount,
+                variants: item.variants,
+                honorificUsage: item.honorificUsage,
+                sampleTimestampsMs: item.sampleTimestampsMs,
+                note: item.note,
+                isSelected: !already,
+                sourceKind: .consensus,
+                alreadyInGlossary: already
+            )
+        }
+
+        glossaryExtractTargetPresetUID = presetUID
+        glossaryExtractCandidates = mapped
+        glossaryExtractErrorMessage = nil
+        glossaryExtractStatusMessage = mapped.isEmpty
+            ? "Quick Scan found no new recurring proper nouns in \(sources.summaryLabel)."
+            : "Quick Scan (zero-AI) found \(mapped.count) glossary \(mapped.count == 1 ? "candidate" : "candidates") from \(sources.summaryLabel)."
+        return mapped
+    }
+
+    /// Opt-in `S-051` AI Glossary Auto-Extract combining the zero-AI consensus pre-pass with `extract_glossary`.
+    func runAIGlossaryExtraction(
+        for presetUID: UUID,
+        launchOverride: WorkerLaunchConfiguration? = nil,
+        mockResponses: [String]? = nil
+    ) {
+        guard !isExtractingGlossary,
+              let preset = fetchPresets().first(where: { $0.uid == presetUID })
+        else { return }
+
+        let sources = collectGlossaryExtractionSources()
+        guard !sources.cues.isEmpty || !sources.subCompareCandidateStrings.isEmpty else {
+            glossaryExtractErrorMessage = "Load episode cues or Sub Compare tracks before running AI Glossary Auto-Extract."
+            return
+        }
+
+        // Run fast zero-AI consensus pre-pass first so cross-track conflicts are immediately captured
+        let consensusCandidates = GlossaryConsensusPrePass.extract(
+            subCompareTracks: subCompareTracks,
+            cues: sources.cues.map { ($0.startMs, $0.text, $0.sttOriginal) },
+            existingGlossary: preset.glossaryEntries
+        )
+
+        if launchOverride == nil {
+            workerSync.syncSourcesOnLaunch()
+        }
+        let uvPath = dependencies.probes[.uv]?.executablePath
+        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+            glossaryExtractErrorMessage = LinePolishRunnerError.workerEnvironmentUnavailable.localizedDescription
+            return
+        }
+        launch.clearEndpointCredentials()
+
+        let target: LinePolishProviderTarget
+        do {
+            target = try LinePolishRunner.resolveTarget(
+                engines: engines.configuration,
+                remoteServers: engines.remoteServers
+            )
+        } catch {
+            glossaryExtractErrorMessage = error.localizedDescription
+            return
+        }
+
+        if mockResponses == nil {
+            do {
+                let secrets = try LinePolishRunner.secretEnvironment(
+                    for: target,
+                    readSecret: { [weak self] account in
+                        (try? self?.engines.secretStore.read(account: account)) ?? nil
+                    },
+                    readRemoteToken: { [weak self] server in
+                        self?.engines.readRemoteServerToken(for: server)
+                    }
+                )
+                try launch.setEndpointEnvironment(secrets, for: .primary)
+            } catch {
+                glossaryExtractErrorMessage = error.localizedDescription
+                return
+            }
+        }
+
+        let effectiveEngine: String = {
+            if (target.engine == "openAICustom" || target.engine == "cloudLLM"),
+               target.model.lowercased().contains("claude")
+            {
+                return "anthropic"
+            }
+            return target.engine
+        }()
+
+        let existingGlossary = preset.glossaryEntries.map {
+            WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
+        }
+        let existingLower = Set(preset.glossaryEntries.map { $0.term.lowercased() })
+
+        let payload = WorkerExtractGlossaryPayload(
+            engine: effectiveEngine,
+            model: target.model,
+            baseURL: target.baseURL,
+            temperature: 0.15,
+            sourceLanguage: preset.sourceLanguage,
+            honorificsPolicy: preset.honorificsPolicy.rawValue,
+            existingGlossary: existingGlossary,
+            cues: sources.cues,
+            subCompareCandidates: sources.subCompareCandidateStrings,
+            maxRateLimitWaitSeconds: engines.configuration.geminiMaxRateLimitWaitSeconds,
+            mockResponses: mockResponses
+        )
+
+        glossaryExtractTargetPresetUID = presetUID
+        isExtractingGlossary = true
+        glossaryExtractErrorMessage = nil
+        glossaryExtractStatusMessage = nil
+        glossaryExtractProgressText = "Extracting glossary terms with \(target.model)…"
+
+        let scopedLaunch = launch.scoped(to: .primary)
+        let procBox = WorkerProcessBox()
+        glossaryExtractProcessBox = procBox
+
+        glossaryExtractTask?.cancel()
+        glossaryExtractTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.glossaryExtractProcessBox === procBox {
+                    self.glossaryExtractTask = nil
+                    self.isExtractingGlossary = false
+                    self.glossaryExtractProgressText = ""
+                }
+            }
+
+            do {
+                let execution = try await WorkerProcessClient.execute(
+                    request: .extractGlossary(payload),
+                    launch: scopedLaunch,
+                    processBox: procBox,
+                    deadline: .now() + .seconds(330)
+                ) { [weak self] event in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.glossaryExtractProcessBox === procBox, self.isExtractingGlossary else { return }
+                        if let msg = event.message, !msg.isEmpty {
+                            self.glossaryExtractProgressText = msg
+                        }
+                    }
+                }
+                guard !Task.isCancelled, self.glossaryExtractProcessBox === procBox else { return }
+                guard let result = execution.terminalEvent.glossaryExtractResult else {
+                    self.glossaryExtractErrorMessage = "Python worker finished without returning glossary candidates."
+                    return
+                }
+
+                // Merge AI candidates with zero-AI consensus pre-pass so cross-track variants and timestamps stay intact
+                let consensusByKey = Dictionary(
+                    consensusCandidates.map { ($0.term.lowercased(), $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                var merged: [ExtractedGlossaryCandidate] = []
+                var seenKeys: Set<String> = []
+
+                for ai in result.candidates {
+                    let key = ai.term.lowercased()
+                    guard seenKeys.insert(key).inserted else { continue }
+                    let already = existingLower.contains(key)
+                    if let pre = consensusByKey[key] {
+                        let combinedVariants = Array(NSOrderedSet(array: ai.variants + pre.variants).compactMap { $0 as? String })
+                        let combinedTimestamps = ai.sampleTimestampsMs.isEmpty ? pre.sampleTimestampsMs : ai.sampleTimestampsMs
+                        merged.append(
+                            ExtractedGlossaryCandidate(
+                                term: ai.term,
+                                readingOrAlias: ai.reading.isEmpty ? pre.reading : ai.reading,
+                                category: ai.category,
+                                occurrenceCount: max(ai.occurrenceCount, pre.occurrenceCount),
+                                variants: combinedVariants,
+                                honorificUsage: ai.honorificUsage.isEmpty ? pre.honorificUsage : ai.honorificUsage,
+                                sampleTimestampsMs: combinedTimestamps,
+                                note: ai.note.isEmpty ? pre.note : ai.note,
+                                isSelected: !already,
+                                sourceKind: .merged,
+                                alreadyInGlossary: already
+                            )
+                        )
+                    } else {
+                        merged.append(
+                            ExtractedGlossaryCandidate(
+                                term: ai.term,
+                                readingOrAlias: ai.reading,
+                                category: ai.category,
+                                occurrenceCount: ai.occurrenceCount,
+                                variants: ai.variants,
+                                honorificUsage: ai.honorificUsage,
+                                sampleTimestampsMs: ai.sampleTimestampsMs,
+                                note: ai.note,
+                                isSelected: !already,
+                                sourceKind: .ai,
+                                alreadyInGlossary: already
+                            )
+                        )
+                    }
+                }
+
+                // Retain high-signal cross-track conflicts from consensus pre-pass even if omitted by AI
+                for pre in consensusCandidates where pre.variants.count > 1 && !seenKeys.contains(pre.term.lowercased()) {
+                    let key = pre.term.lowercased()
+                    seenKeys.insert(key)
+                    let already = existingLower.contains(key)
+                    merged.append(
+                        ExtractedGlossaryCandidate(
+                            term: pre.term,
+                            readingOrAlias: pre.reading,
+                            category: pre.category,
+                            occurrenceCount: pre.occurrenceCount,
+                            variants: pre.variants,
+                            honorificUsage: pre.honorificUsage,
+                            sampleTimestampsMs: pre.sampleTimestampsMs,
+                            note: pre.note,
+                            isSelected: !already,
+                            sourceKind: .consensus,
+                            alreadyInGlossary: already
+                        )
+                    )
+                }
+
+                self.glossaryExtractCandidates = merged
+                self.glossaryExtractStatusMessage = "Extracted \(merged.count) glossary \(merged.count == 1 ? "candidate" : "candidates") with \(result.model)."
+            } catch is CancellationError {
+                guard self.glossaryExtractProcessBox === procBox else { return }
+                self.glossaryExtractStatusMessage = "Glossary extraction cancelled."
+            } catch {
+                guard self.glossaryExtractProcessBox === procBox else { return }
+                self.glossaryExtractErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// Merges checked `glossaryExtractCandidates` into the active Show Preset glossary (undoable via `⌘Z`).
+    @discardableResult
+    func mergeSelectedGlossaryCandidates(
+        into presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) -> Int {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return 0 }
+        let selected = glossaryExtractCandidates.filter {
+            $0.isSelected && !$0.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard !selected.isEmpty else { return 0 }
+
+        var updated = preset.glossaryEntries
+        var mergedCount = 0
+        for candidate in selected {
+            let term = candidate.term.trimmingCharacters(in: .whitespacesAndNewlines)
+            let reading = candidate.readingOrAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+            let category = ShowGlossaryEntry.categories.contains(candidate.category) ? candidate.category : "Term"
+            if let existingIdx = updated.firstIndex(where: { $0.term.caseInsensitiveCompare(term) == .orderedSame }) {
+                if updated[existingIdx].readingOrAlias.isEmpty && !reading.isEmpty {
+                    updated[existingIdx].readingOrAlias = reading
+                    mergedCount += 1
+                }
+            } else {
+                updated.append(ShowGlossaryEntry(term: term, readingOrAlias: reading, category: category))
+                mergedCount += 1
+            }
+        }
+
+        if mergedCount > 0 {
+            replaceGlossaryEntries(
+                updated,
+                for: presetUID,
+                actionName: "Merge Extracted Glossary Terms",
+                undoManager: undoManager
+            )
+        }
+
+        let mergedLower = Set(updated.map { $0.term.lowercased() })
+        glossaryExtractCandidates = glossaryExtractCandidates.map { item in
+            var copy = item
+            if mergedLower.contains(item.term.lowercased()) {
+                copy.alreadyInGlossary = true
+                copy.isSelected = false
+            }
+            return copy
+        }
+        glossaryExtractStatusMessage = mergedCount > 0
+            ? "Merged \(mergedCount) \(mergedCount == 1 ? "term" : "terms") into “\(preset.name)” (⌘Z to undo)."
+            : "Selected terms are already present in “\(preset.name)”."
+        return mergedCount
+    }
+
+    /// Resolves the best available companion video URL for 1-click glossary snippet playback.
+    func glossaryCompanionVideoURL() -> URL? {
+        if let url = subComparePlayer.loadedVideoURL, FileManager.default.fileExists(atPath: url.path) { return url }
+        if let url = timingFixerPlayer.loadedVideoURL, FileManager.default.fileExists(atPath: url.path) { return url }
+        if let url = aiDraftsPlayer.loadedVideoURL, FileManager.default.fileExists(atPath: url.path) { return url }
+        if let job = activeExportJob(), job.hasAudioMedia {
+            let url = URL(fileURLWithPath: job.effectiveMediaPath)
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        if let url = subCompareVideoURL, FileManager.default.fileExists(atPath: url.path) { return url }
+        if let url = timingFixerVideoURL, FileManager.default.fileExists(atPath: url.path) { return url }
+        return nil
+    }
+
+    /// Plays a short snippet around `timestampMs` via `PsychoFramePlayerController.playRange(...)` so users
+    /// can immediately verify character pronunciation and spelling against the companion video.
+    func playGlossarySnippet(timestampMs: Int) {
+        if activeGlossarySnippetTimestampMs == timestampMs {
+            stopGlossarySnippetPlayback()
+            return
+        }
+
+        let start = max(0, timestampMs - 300)
+        let end = timestampMs + 3_200
+
+        let activeController: PsychoFramePlayerController? = {
+            if subComparePlayer.isFileLoaded { return subComparePlayer }
+            if timingFixerPlayer.isFileLoaded { return timingFixerPlayer }
+            if aiDraftsPlayer.isFileLoaded { return aiDraftsPlayer }
+            if glossarySnippetPlayer.isFileLoaded { return glossarySnippetPlayer }
+            return nil
+        }()
+
+        if let controller = activeController {
+            activeGlossarySnippetTimestampMs = timestampMs
+            controller.playRange(startMs: start, endMs: end, preRollMs: 800, loop: false)
+            return
+        }
+
+        guard let videoURL = glossaryCompanionVideoURL() else {
+            glossaryExtractStatusMessage = "Load a video in Capture & Queue, Sub Compare, or Timing Fixer to play pronunciation snippets."
+            return
+        }
+
+        activeGlossarySnippetTimestampMs = timestampMs
+        if glossarySnippetPlayer.loadedVideoURL != videoURL {
+            glossarySnippetPlayer.openVideo(url: videoURL, initialSeekMs: max(0, start - 800))
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                for _ in 0..<25 {
+                    if self.glossarySnippetPlayer.isFileLoaded {
+                        if self.activeGlossarySnippetTimestampMs == timestampMs {
+                            self.glossarySnippetPlayer.playRange(startMs: start, endMs: end, preRollMs: 800, loop: false)
+                        }
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(120))
+                }
+            }
+        } else {
+            glossarySnippetPlayer.playRange(startMs: start, endMs: end, preRollMs: 800, loop: false)
+        }
+    }
+
+    func stopGlossarySnippetPlayback() {
+        activeGlossarySnippetTimestampMs = nil
+        if glossarySnippetPlayer.isPlaying { glossarySnippetPlayer.pause() }
+        if subComparePlayer.isPlaying { subComparePlayer.pause() }
+        if timingFixerPlayer.isPlaying { timingFixerPlayer.pause() }
+        if aiDraftsPlayer.isPlaying { aiDraftsPlayer.pause() }
+    }
+}
+
+/// Candidate entry surfaced inside `PresetsGlossaryView`'s Auto-Extract Glossary workflow (`S-051`).
+struct ExtractedGlossaryCandidate: Identifiable, Equatable, Sendable {
+    enum SourceKind: String, Sendable {
+        case consensus
+        case ai
+        case merged
+
+        var label: String {
+            switch self {
+            case .consensus: "Cross-Track"
+            case .ai: "AI"
+            case .merged: "AI + Consensus"
+            }
+        }
+    }
+
+    var id: UUID = UUID()
+    var term: String
+    var readingOrAlias: String
+    var category: String
+    var occurrenceCount: Int
+    var variants: [String]
+    var honorificUsage: String
+    var sampleTimestampsMs: [Int]
+    var note: String
+    var isSelected: Bool
+    var sourceKind: SourceKind
+    var alreadyInGlossary: Bool
+
+    var hasVariantConflict: Bool {
+        variants.count > 1
     }
 }

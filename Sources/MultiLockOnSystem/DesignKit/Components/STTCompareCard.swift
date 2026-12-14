@@ -58,6 +58,8 @@ struct STTCompareCard: View {
     let onDelete: () -> Void
     let onCopySTTToEditor: (String) -> Void
     let onInsertSTTBelow: (String) -> Void
+    var isPolishDisabled: Bool = false
+    var onPolishLine: (() -> Void)? = nil
 
     private var hasDivergence: Bool {
         flagReasons.contains(CueFlagReason.sttMeaningDivergence.rawValue)
@@ -204,6 +206,21 @@ struct STTCompareCard: View {
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(cps > 22 ? Surface.warning : .secondary)
+
+                    if let onPolishLine {
+                        Button(action: onPolishLine) {
+                            Label("Polish Line", systemImage: "sparkles")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(isPolishDisabled)
+                        .help(
+                            isPolishDisabled
+                                ? "Disabled for \\p[1-9] vector drawing cues"
+                                : "Open the Single-Line AI Dialogue Polisher with surrounding context and Japanese ground truth (⇧⌘P)"
+                        )
+                    }
                 }
 
                 editorField

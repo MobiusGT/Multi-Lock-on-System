@@ -12,6 +12,8 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case decodeBitmapSubtitles = "decode_bitmap_subtitles"
     case polishLine = "polish_line"
     case judgeConflicts = "judge_conflicts"
+    case generateAIDraft = "generate_ai_draft"
+    case extractGlossary = "extract_glossary"
 }
 
 // MARK: - Shared Input Data Types
@@ -669,10 +671,19 @@ public struct WorkerPolishCandidate: Equatable, Codable, Sendable {
 public struct WorkerPolishContextLine: Equatable, Codable, Sendable {
     public var text: String
     public var romaji: String
+    public var originalText: String
 
-    public init(text: String, romaji: String = "") {
+    public init(text: String, romaji: String = "", originalText: String = "") {
         self.text = text
         self.romaji = romaji
+        self.originalText = originalText
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.romaji = try c.decodeIfPresent(String.self, forKey: .romaji) ?? ""
+        self.originalText = try c.decodeIfPresent(String.self, forKey: .originalText) ?? ""
     }
 }
 
@@ -691,6 +702,11 @@ public struct WorkerPolishLinePayload: Equatable, Codable, Sendable {
     public var nextContext: [WorkerPolishContextLine]
     public var glossary: [WorkerGlossaryTerm]
     public var toneHint: String?
+    public var durationMs: Int?
+    public var speakerLabel: String?
+    public var speakerDescription: String?
+    public var honorificsPolicy: String?
+    public var userNudge: String?
     public var maxRateLimitWaitSeconds: Int?
     /// Optional local mock JSON payloads used strictly in offline automated unit/self tests.
     public var mockResponses: [String]?
@@ -710,6 +726,11 @@ public struct WorkerPolishLinePayload: Equatable, Codable, Sendable {
         nextContext: [WorkerPolishContextLine] = [],
         glossary: [WorkerGlossaryTerm] = [],
         toneHint: String? = nil,
+        durationMs: Int? = nil,
+        speakerLabel: String? = nil,
+        speakerDescription: String? = nil,
+        honorificsPolicy: String? = nil,
+        userNudge: String? = nil,
         maxRateLimitWaitSeconds: Int? = 60,
         mockResponses: [String]? = nil
     ) {
@@ -727,8 +748,270 @@ public struct WorkerPolishLinePayload: Equatable, Codable, Sendable {
         self.nextContext = nextContext
         self.glossary = glossary
         self.toneHint = toneHint
+        self.durationMs = durationMs
+        self.speakerLabel = speakerLabel
+        self.speakerDescription = speakerDescription
+        self.honorificsPolicy = honorificsPolicy
+        self.userNudge = userNudge
         self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
         self.mockResponses = mockResponses
+    }
+}
+
+// MARK: - S-053 AI Drafts Payloads
+
+public struct WorkerAIDraftCueInput: Equatable, Codable, Sendable {
+    public var id: String
+    public var index: Int
+    public var startMs: Int
+    public var endMs: Int
+    public var text: String
+    public var speakerLabel: String?
+
+    public init(
+        id: String,
+        index: Int,
+        startMs: Int,
+        endMs: Int,
+        text: String,
+        speakerLabel: String? = nil
+    ) {
+        self.id = id
+        self.index = index
+        self.startMs = startMs
+        self.endMs = endMs
+        self.text = text
+        self.speakerLabel = speakerLabel
+    }
+}
+
+public struct WorkerGenerateAIDraftPayload: Equatable, Codable, Sendable {
+    public var engine: String
+    public var model: String
+    public var baseURL: String?
+    public var temperature: Double
+    public var sourceLanguage: String
+    public var honorificsPolicy: String
+    public var glossary: [WorkerGlossaryTerm]
+    public var cues: [WorkerAIDraftCueInput]
+    public var maxRateLimitWaitSeconds: Int?
+    public var mockResponses: [String]?
+
+    public init(
+        engine: String,
+        model: String,
+        baseURL: String? = nil,
+        temperature: Double = 0.25,
+        sourceLanguage: String = "jpn",
+        honorificsPolicy: String = "flag_mismatches",
+        glossary: [WorkerGlossaryTerm] = [],
+        cues: [WorkerAIDraftCueInput],
+        maxRateLimitWaitSeconds: Int? = 60,
+        mockResponses: [String]? = nil
+    ) {
+        self.engine = engine
+        self.model = model
+        self.baseURL = baseURL
+        self.temperature = temperature
+        self.sourceLanguage = sourceLanguage
+        self.honorificsPolicy = honorificsPolicy
+        self.glossary = glossary
+        self.cues = cues
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+        self.mockResponses = mockResponses
+    }
+}
+
+public struct WorkerAIDraftCueOutput: Identifiable, Equatable, Codable, Sendable {
+    public var id: String
+    public var index: Int
+    public var startMs: Int
+    public var endMs: Int
+    public var sourceText: String
+    public var englishText: String
+    public var romajiText: String
+    public var speakerLabel: String
+    public var confidence: Stage2ConfidenceTier
+
+    public init(
+        id: String,
+        index: Int,
+        startMs: Int,
+        endMs: Int,
+        sourceText: String,
+        englishText: String,
+        romajiText: String,
+        speakerLabel: String = "",
+        confidence: Stage2ConfidenceTier = .medium
+    ) {
+        self.id = id
+        self.index = index
+        self.startMs = startMs
+        self.endMs = endMs
+        self.sourceText = sourceText
+        self.englishText = englishText
+        self.romajiText = romajiText
+        self.speakerLabel = speakerLabel
+        self.confidence = confidence
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        index = try c.decodeIfPresent(Int.self, forKey: .index) ?? 1
+        startMs = try c.decodeIfPresent(Int.self, forKey: .startMs) ?? 0
+        endMs = try c.decodeIfPresent(Int.self, forKey: .endMs) ?? (startMs + 2000)
+        sourceText = try c.decodeIfPresent(String.self, forKey: .sourceText) ?? ""
+        englishText = try c.decodeIfPresent(String.self, forKey: .englishText) ?? ""
+        romajiText = try c.decodeIfPresent(String.self, forKey: .romajiText) ?? ""
+        speakerLabel = try c.decodeIfPresent(String.self, forKey: .speakerLabel) ?? ""
+        let rawConf = try c.decodeIfPresent(String.self, forKey: .confidence) ?? "medium"
+        confidence = Stage2ConfidenceTier(rawValue: rawConf.lowercased()) ?? .medium
+    }
+}
+
+public struct WorkerGenerateAIDraftResult: Equatable, Codable, Sendable {
+    public var cues: [WorkerAIDraftCueOutput]
+    public var provider: String
+    public var model: String
+    public var batchesProcessed: Int
+    public var retriedForScript: Bool
+    public var memoryReleased: Bool
+    public var usage: StageTokenUsage?
+
+    public init(
+        cues: [WorkerAIDraftCueOutput],
+        provider: String,
+        model: String,
+        batchesProcessed: Int = 1,
+        retriedForScript: Bool = false,
+        memoryReleased: Bool = false,
+        usage: StageTokenUsage? = nil
+    ) {
+        self.cues = cues
+        self.provider = provider
+        self.model = model
+        self.batchesProcessed = batchesProcessed
+        self.retriedForScript = retriedForScript
+        self.memoryReleased = memoryReleased
+        self.usage = usage
+    }
+}
+
+// MARK: - S-051 Glossary Auto-Extractor Payloads
+
+public struct WorkerGlossaryCueInput: Equatable, Codable, Sendable {
+    public var id: String
+    public var startMs: Int
+    public var endMs: Int
+    public var text: String
+    public var sttOriginal: String
+
+    public init(
+        id: String,
+        startMs: Int,
+        endMs: Int,
+        text: String,
+        sttOriginal: String = ""
+    ) {
+        self.id = id
+        self.startMs = startMs
+        self.endMs = endMs
+        self.text = text
+        self.sttOriginal = sttOriginal
+    }
+}
+
+public struct WorkerExtractGlossaryPayload: Equatable, Codable, Sendable {
+    public var engine: String
+    public var model: String
+    public var baseURL: String?
+    public var temperature: Double
+    public var sourceLanguage: String
+    public var honorificsPolicy: String
+    public var existingGlossary: [WorkerGlossaryTerm]
+    public var cues: [WorkerGlossaryCueInput]
+    public var subCompareCandidates: [String]
+    public var maxRateLimitWaitSeconds: Int?
+    public var mockResponses: [String]?
+
+    public init(
+        engine: String,
+        model: String,
+        baseURL: String? = nil,
+        temperature: Double = 0.15,
+        sourceLanguage: String = "jpn",
+        honorificsPolicy: String = "flag_mismatches",
+        existingGlossary: [WorkerGlossaryTerm] = [],
+        cues: [WorkerGlossaryCueInput] = [],
+        subCompareCandidates: [String] = [],
+        maxRateLimitWaitSeconds: Int? = 60,
+        mockResponses: [String]? = nil
+    ) {
+        self.engine = engine
+        self.model = model
+        self.baseURL = baseURL
+        self.temperature = temperature
+        self.sourceLanguage = sourceLanguage
+        self.honorificsPolicy = honorificsPolicy
+        self.existingGlossary = existingGlossary
+        self.cues = cues
+        self.subCompareCandidates = subCompareCandidates
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+        self.mockResponses = mockResponses
+    }
+}
+
+public struct WorkerExtractedGlossaryCandidate: Equatable, Codable, Sendable {
+    public var term: String
+    public var reading: String
+    public var category: String
+    public var occurrenceCount: Int
+    public var variants: [String]
+    public var honorificUsage: String
+    public var sampleTimestampsMs: [Int]
+    public var note: String
+
+    public init(
+        term: String,
+        reading: String = "",
+        category: String = "Term",
+        occurrenceCount: Int = 1,
+        variants: [String] = [],
+        honorificUsage: String = "",
+        sampleTimestampsMs: [Int] = [],
+        note: String = ""
+    ) {
+        self.term = term
+        self.reading = reading
+        self.category = category
+        self.occurrenceCount = occurrenceCount
+        self.variants = variants
+        self.honorificUsage = honorificUsage
+        self.sampleTimestampsMs = sampleTimestampsMs
+        self.note = note
+    }
+}
+
+public struct WorkerExtractGlossaryResult: Equatable, Codable, Sendable {
+    public var candidates: [WorkerExtractedGlossaryCandidate]
+    public var provider: String
+    public var model: String
+    public var memoryReleased: Bool
+    public var usage: StageTokenUsage?
+
+    public init(
+        candidates: [WorkerExtractedGlossaryCandidate],
+        provider: String,
+        model: String,
+        memoryReleased: Bool = false,
+        usage: StageTokenUsage? = nil
+    ) {
+        self.candidates = candidates
+        self.provider = provider
+        self.model = model
+        self.memoryReleased = memoryReleased
+        self.usage = usage
     }
 }
 
@@ -835,6 +1118,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var decodeBitmapSubtitles: WorkerDecodeBitmapPayload?
     public var polishLine: WorkerPolishLinePayload?
     public var judgeConflicts: WorkerJudgeConflictsPayload?
+    public var generateAIDraft: WorkerGenerateAIDraftPayload?
+    public var extractGlossary: WorkerExtractGlossaryPayload?
 
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
@@ -849,7 +1134,9 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         inspectDVD: WorkerInspectDVDPayload? = nil,
         decodeBitmapSubtitles: WorkerDecodeBitmapPayload? = nil,
         polishLine: WorkerPolishLinePayload? = nil,
-        judgeConflicts: WorkerJudgeConflictsPayload? = nil
+        judgeConflicts: WorkerJudgeConflictsPayload? = nil,
+        generateAIDraft: WorkerGenerateAIDraftPayload? = nil,
+        extractGlossary: WorkerExtractGlossaryPayload? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.requestID = requestID
@@ -864,6 +1151,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         self.decodeBitmapSubtitles = decodeBitmapSubtitles
         self.polishLine = polishLine
         self.judgeConflicts = judgeConflicts
+        self.generateAIDraft = generateAIDraft
+        self.extractGlossary = extractGlossary
     }
 
     public static func testEngine(_ payload: WorkerTestEnginePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
@@ -904,6 +1193,14 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
 
     public static func polishLine(_ payload: WorkerPolishLinePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
         WorkerRequest(requestID: requestID, command: .polishLine, polishLine: payload)
+    }
+
+    public static func generateAIDraft(_ payload: WorkerGenerateAIDraftPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .generateAIDraft, generateAIDraft: payload)
+    }
+
+    public static func extractGlossary(_ payload: WorkerExtractGlossaryPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .extractGlossary, extractGlossary: payload)
     }
 }
 
@@ -1527,6 +1824,8 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var bitmapDecodeResult: WorkerBitmapDecodeResult?
     public var polishLineResult: WorkerPolishLineResult?
     public var judgeConflictsResult: WorkerJudgeConflictsResult?
+    public var aiDraftResult: WorkerGenerateAIDraftResult?
+    public var glossaryExtractResult: WorkerExtractGlossaryResult?
     public var genericResult: WorkerGenericStageResult?
 
     public init(
@@ -1553,6 +1852,8 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         bitmapDecodeResult: WorkerBitmapDecodeResult? = nil,
         polishLineResult: WorkerPolishLineResult? = nil,
         judgeConflictsResult: WorkerJudgeConflictsResult? = nil,
+        aiDraftResult: WorkerGenerateAIDraftResult? = nil,
+        glossaryExtractResult: WorkerExtractGlossaryResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -1578,6 +1879,8 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.bitmapDecodeResult = bitmapDecodeResult
         self.polishLineResult = polishLineResult
         self.judgeConflictsResult = judgeConflictsResult
+        self.aiDraftResult = aiDraftResult
+        self.glossaryExtractResult = glossaryExtractResult
         self.genericResult = genericResult
     }
 }

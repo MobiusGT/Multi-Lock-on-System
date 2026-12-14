@@ -44,6 +44,9 @@ struct MultiLockOnSystemApp: App {
                     delegate.onTerminate = { [weak activeModel] in
                         activeModel?.cancelSubCompareBackgroundWork()
                         activeModel?.cancelTimingFixerBackgroundWork()
+                        activeModel?.cancelAIDraftsBackgroundWork()
+                        activeModel?.cancelGlossaryExtractBackgroundWork()
+                        activeModel?.cancelDialoguePolisherBackgroundWork()
                         activeModel?.smartDropTask?.cancel()
                         activeModel?.extractionTask?.cancel()
                         activeModel?.workerProcessBox.terminateTreeAndClear()
@@ -56,6 +59,8 @@ struct MultiLockOnSystemApp: App {
                         guard let activeModel else { return }
                         await activeModel.subComparePlayer.teardown()
                         await activeModel.timingFixerPlayer.teardown()
+                        await activeModel.aiDraftsPlayer.teardown()
+                        await activeModel.glossarySnippetPlayer.teardown()
                     }
                 }
         }
@@ -206,13 +211,11 @@ struct AppCommandSet: Commands {
 
             Divider()
 
-            Button("Ask AI to Polish Line") {
-                if let rowID = model.subCompareSelectedRowID ?? model.visibleSubCompareRows.first?.id {
-                    model.askAIToPolishSubCompareRow(rowID: rowID)
-                }
+            Button("Polish Line…") {
+                model.openDialoguePolisherForActiveSelection()
             }
             .keyboardShortcut("p", modifiers: [.command, .shift])
-            .disabled(!menuState.isSubCompareActive || !menuState.hasSubCompareRows)
+            .disabled(!menuState.canPolishLine)
 
             Button("Auto-Fill Consensus Rows") {
                 _ = model.autoFillSubCompareConsensusRows(undoManager: NSApp.keyWindow?.undoManager)
@@ -346,6 +349,11 @@ struct AppViewHelpCommandSet: Commands {
                 model.sidebar = .timingFixer
             }
             .keyboardShortcut("7", modifiers: [.command])
+
+            Button("AI Drafts") {
+                model.sidebar = .aiDrafts
+            }
+            .keyboardShortcut("8", modifiers: [.command])
         }
 
         CommandGroup(after: .toolbar) {

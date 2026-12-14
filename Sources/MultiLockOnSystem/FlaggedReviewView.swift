@@ -495,6 +495,22 @@ private struct FlaggedReviewWorkspace: View {
                                 .font(.caption)
                                 .monospacedDigit()
                                 .foregroundStyle(cue.reviewSignReason == nil && cps > 22 ? Surface.warning : .secondary)
+
+                            let isDrawing = model.isCueVectorDrawing(cue)
+                            Button {
+                                model.openDialoguePolisher(forCueUID: cue.uid)
+                            } label: {
+                                Label("Polish Line", systemImage: "sparkles")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isDrawing)
+                            .help(
+                                isDrawing
+                                    ? "Disabled for \\p[1-9] vector drawing cues"
+                                    : "Open the Single-Line AI Dialogue Polisher with surrounding context and Show Glossary (⇧⌘P)"
+                            )
                         }
 
                         TextField(

@@ -281,6 +281,8 @@ private struct PresetDetailEditor: View {
     @State private var newTerm: String = ""
     @State private var newReading: String = ""
     @State private var newCategory: String = "Name"
+    @State private var showAutoExtractGlossary: Bool = false
+    @State private var showCharacterVoiceNotes: Bool = false
 
     private var languageCodes: [String] {
         ISO639Language.commonOptions.map(\.code)
@@ -298,6 +300,10 @@ private struct PresetDetailEditor: View {
                 .gridProbe("ass-styling", area: "page", edge: "editor")
             opedAutomationCard
                 .gridProbe("oped-automation", area: "page", edge: "editor")
+            if !preset.characterVoiceNotes.isEmpty {
+                characterVoiceNotesCard
+                    .gridProbe("voice-notes", area: "page", edge: "editor")
+            }
             glossaryCard
                 .gridProbe("glossary", area: "page", edge: "editor")
         }
@@ -903,6 +909,11 @@ private struct PresetDetailEditor: View {
                     )
                 }
 
+                // S-051 Compact Auto-Extract Glossary Workflow (Zero-AI Consensus + Opt-In AI + Play Snippet)
+                autoExtractGlossaryPanel
+
+                Divider()
+
                 // Inline Add Term row
                 HStack(spacing: Space.sm) {
                     TextField("Canonical term…", text: $newTerm)
@@ -991,6 +1002,293 @@ private struct PresetDetailEditor: View {
         let zoneDesc = preset.hasTopZone ? "Bottom + Top (\\an8) Zones" : "Bottom Zone"
         let maskDesc = "\(preset.exclusionMaskCount) \(preset.exclusionMaskCount == 1 ? "Exclusion Mask" : "Exclusion Masks")"
         return "\(zoneDesc) • \(maskDesc)"
+    }
+
+    // MARK: - S-059 Character Voice Memory Summary Card
+
+    private var characterVoiceNotesCard: some View {
+        let sortedVoices = preset.characterVoiceNotes.sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
+        return SectionCard {
+            FullRowDisclosure(
+                "Character Voice Notes (\(sortedVoices.count))",
+                collapsedTitle: "Character Voice Notes (\(sortedVoices.count) remembered for Dialogue Polisher)",
+                help: "Inspect or remove remembered speaker descriptions used by the Single-Line Dialogue Polisher (S-059)",
+                isExpanded: $showCharacterVoiceNotes
+            ) {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    ForEach(sortedVoices, id: \.key) { character, note in
+                        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                            StatusBadge(title: character, symbol: "person.wave.2", tone: .info)
+                            Text(note)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button(role: .destructive) {
+                                model.updateCharacterVoiceNote("", forCharacter: character, in: preset.uid, undoManager: undoManager)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Remove voice note for \(character)")
+                            .help("Forget saved voice note for \(character) (⌘Z to undo)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - S-051 Auto-Extract Glossary Workflow
+
+    private var autoExtractGlossaryPanel: some View {
+        let sources = model.collectGlossaryExtractionSources()
+        let activeCandidates = model.glossaryExtractTargetPresetUID == preset.uid ? model.glossaryExtractCandidates : []
+        let selectedCount = activeCandidates.filter(\.isSelected).count
+        let hasCompanionVideo = model.glossaryCompanionVideoURL() != nil
+        let collapsedLabel = activeCandidates.isEmpty
+            ? "Auto-Extract Glossary (\(sources.summaryLabel))"
+            : "Auto-Extract Glossary (\(activeCandidates.count) candidates • \(selectedCount) selected)"
+
+        return FullRowDisclosure(
+            "Auto-Extract Glossary",
+            collapsedTitle: collapsedLabel,
+            help: "Click anywhere to scan episode cues and Sub Compare tracks for character names, terms, and honorific usage with 1-click pronunciation snippet playback",
+            isExpanded: $showAutoExtractGlossary
+        ) {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                HStack(spacing: Space.sm) {
+                    Button {
+                        _ = model.runGlossaryConsensusPrePass(for: preset.uid)
+                    } label: {
+                        Label("Quick Scan (Zero-AI)", systemImage: "magnifyingglass")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(model.isExtractingGlossary || (sources.cues.isEmpty && model.subCompareTracks.isEmpty))
+                    .help("Instant zero-AI cross-track consensus scan across Sub Compare tracks and active job cues")
+
+                    if model.isExtractingGlossary {
+                        Button("Stop", systemImage: "stop.fill", role: .destructive) {
+                            model.cancelGlossaryExtractBackgroundWork()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Cancel the active AI glossary extraction request")
+                    } else {
+                        Button {
+                            model.runAIGlossaryExtraction(for: preset.uid)
+                        } label: {
+                            Label("AI Auto-Extract", systemImage: "sparkles")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(sources.cues.isEmpty && sources.subCompareCandidateStrings.isEmpty)
+                        .help("Opt-in: combine zero-AI cross-track consensus with LLM extraction for names, places, terms, and honorific usage")
+                    }
+
+                    InfoPopoverButton(
+                        title: "Glossary Auto-Extractor (S-051)",
+                        message: "Quick Scan runs locally with zero AI to spot recurring proper nouns, honorific patterns, and spelling conflicts across Sub Compare tracks.\n\nAI Auto-Extract sends episode cues and cross-track disagreements to your configured LLM to suggest canonical spellings and readings. Click Play Snippet on any candidate to hear the spoken line via PsychoFrame before merging."
+                    )
+
+                    Spacer(minLength: Space.sm)
+
+                    if !activeCandidates.isEmpty {
+                        Button("Merge Selected (\(selectedCount))") {
+                            _ = model.mergeSelectedGlossaryCandidates(into: preset.uid, undoManager: undoManager)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(selectedCount == 0)
+                        .help("Merge checked candidates into “\(preset.name)” Show Glossary (⌘Z to undo)")
+
+                        Button("Clear") {
+                            model.stopGlossarySnippetPlayback()
+                            model.glossaryExtractCandidates = []
+                            model.glossaryExtractStatusMessage = nil
+                            model.glossaryExtractErrorMessage = nil
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .foregroundStyle(.secondary)
+                        .help("Dismiss extracted glossary candidates")
+                    }
+                }
+
+                if model.isExtractingGlossary {
+                    HStack(spacing: Space.sm) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(model.glossaryExtractProgressText.isEmpty ? "Extracting glossary candidates…" : model.glossaryExtractProgressText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let error = model.glossaryExtractErrorMessage {
+                    HStack(spacing: Space.xs) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Surface.danger)
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(Space.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Surface.dangerFill, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+                } else if let status = model.glossaryExtractStatusMessage {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if !activeCandidates.isEmpty {
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        ForEach(activeCandidates) { candidate in
+                            ExtractedGlossaryCandidateRow(
+                                candidate: bindingForCandidate(id: candidate.id, fallback: candidate),
+                                hasCompanionVideo: hasCompanionVideo,
+                                isPlayingSnippet: candidate.sampleTimestampsMs.first != nil
+                                    && model.activeGlossarySnippetTimestampMs == candidate.sampleTimestampsMs.first,
+                                onPlaySnippet: { ts in
+                                    model.playGlossarySnippet(timestampMs: ts)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func bindingForCandidate(
+        id: UUID,
+        fallback: ExtractedGlossaryCandidate
+    ) -> Binding<ExtractedGlossaryCandidate> {
+        Binding(
+            get: {
+                model.glossaryExtractCandidates.first(where: { $0.id == id }) ?? fallback
+            },
+            set: { updated in
+                if let idx = model.glossaryExtractCandidates.firstIndex(where: { $0.id == id }) {
+                    model.glossaryExtractCandidates[idx] = updated
+                }
+            }
+        )
+    }
+}
+
+private struct ExtractedGlossaryCandidateRow: View {
+    @Binding var candidate: ExtractedGlossaryCandidate
+    let hasCompanionVideo: Bool
+    let isPlayingSnippet: Bool
+    let onPlaySnippet: (Int) -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.sm) {
+                Toggle("", isOn: $candidate.isSelected)
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                    .help("Include “\(candidate.term)” when clicking Merge Selected")
+
+                TextField("Canonical term", text: $candidate.term)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout.weight(.medium))
+                    .help("Edit suggested canonical spelling before merging")
+
+                TextField("Reading / Alias", text: $candidate.readingOrAlias)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout)
+                    .help("Edit source-language reading or ASCII Modified Hepburn alias")
+
+                AdaptiveOptionPicker(
+                    "Category",
+                    options: ShowGlossaryEntry.categories,
+                    selection: Binding(
+                        get: {
+                            ShowGlossaryEntry.categories.contains(candidate.category) ? candidate.category : "Term"
+                        },
+                        set: { candidate.category = $0 }
+                    ),
+                    help: "Choose category for extracted candidate"
+                ) { $0 }
+                .labelsHidden()
+                .frame(width: LayoutMetric.glossaryCategoryWidth)
+
+                if let firstTs = candidate.sampleTimestampsMs.first {
+                    Button {
+                        onPlaySnippet(firstTs)
+                    } label: {
+                        Label(
+                            isPlayingSnippet ? "Stop" : "Play Snippet",
+                            systemImage: isPlayingSnippet ? "stop.fill" : "play.fill"
+                        )
+                        .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(isPlayingSnippet ? Palette.accent : nil)
+                    .controlSize(.small)
+                    .disabled(!hasCompanionVideo)
+                    .help(
+                        hasCompanionVideo
+                            ? "Play companion video around \(SubtitleCue.formatMs(firstTs)) via PsychoFrame to verify pronunciation"
+                            : "Load a companion video to play pronunciation snippets"
+                    )
+                }
+            }
+
+            HStack(spacing: Space.xs) {
+                StatusBadge(
+                    title: "×\(candidate.occurrenceCount)",
+                    symbol: "number",
+                    tone: .neutral
+                )
+                .help("Observed \(candidate.occurrenceCount) times")
+
+                StatusBadge(
+                    title: candidate.sourceKind.label,
+                    symbol: candidate.sourceKind == .consensus ? "square.split.2x2" : "sparkles",
+                    tone: .info
+                )
+
+                if candidate.alreadyInGlossary {
+                    StatusBadge(title: "In Glossary", symbol: "checkmark.circle", tone: .ready)
+                }
+
+                if candidate.hasVariantConflict {
+                    StatusBadge(
+                        title: "Variants: \(candidate.variants.prefix(3).joined(separator: " / "))",
+                        symbol: "exclamationmark.triangle.fill",
+                        tone: .warning
+                    )
+                    .help("Observed spelling variants: \(candidate.variants.joined(separator: ", "))")
+                }
+
+                if !candidate.honorificUsage.isEmpty {
+                    StatusBadge(
+                        title: "Honorifics: \(candidate.honorificUsage)",
+                        symbol: "person.2.wave.2",
+                        tone: .neutral
+                    )
+                }
+
+                if !candidate.note.isEmpty {
+                    Text(candidate.note)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(Space.sm)
+        .background(Surface.card, in: shape)
+        .overlay(shape.strokeBorder(candidate.hasVariantConflict ? Surface.warning.opacity(0.45) : Surface.hairline, lineWidth: 1))
     }
 }
 

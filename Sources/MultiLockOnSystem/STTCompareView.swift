@@ -335,6 +335,10 @@ private struct STTCompareWorkspace: View {
                                     rationale: "Inserted aligned English STT line below OCR text",
                                     undoManager: undoManager
                                 )
+                            },
+                            isPolishDisabled: model.isCueVectorDrawing(cue),
+                            onPolishLine: {
+                                model.openDialoguePolisher(forCueUID: cue.uid)
                             }
                         )
                         .id(cue.uid)
@@ -441,6 +445,23 @@ private struct STTCompareWorkspace: View {
                     .controlSize(.mini)
                     .accessibilityLabel("Verify cue #\(cue.index) and advance")
                     .help("Verify & advance (⌘Return)")
+
+                    let isDrawing = model.isCueVectorDrawing(cue)
+                    Button {
+                        model.openDialoguePolisher(forCueUID: cue.uid)
+                    } label: {
+                        Image(systemName: "sparkles")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(isDrawing)
+                    .accessibilityLabel("Polish cue #\(cue.index)")
+                    .help(
+                        isDrawing
+                            ? "Disabled for \\p[1-9] vector drawing cues"
+                            : "Open Single-Line AI Dialogue Polisher (⇧⌘P)"
+                    )
                 }
             }
             .frame(width: 148, alignment: .leading)

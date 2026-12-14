@@ -61,9 +61,13 @@ struct ContentView: View {
         .onDisappear {
             let subComparePlayer = model.subComparePlayer
             let timingFixerPlayer = model.timingFixerPlayer
+            let aiDraftsPlayer = model.aiDraftsPlayer
+            let glossarySnippetPlayer = model.glossarySnippetPlayer
             Task {
                 await subComparePlayer.teardown()
                 await timingFixerPlayer.teardown()
+                await aiDraftsPlayer.teardown()
+                await glossarySnippetPlayer.teardown()
             }
         }
         .dropDestination(for: URL.self) { items, _ in
@@ -84,6 +88,17 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showExportSheet) {
             ExportSheetView()
+                .environment(model)
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.dialoguePolisherSession != nil },
+                set: { presented in
+                    if !presented { model.closeDialoguePolisher() }
+                }
+            )
+        ) {
+            DialoguePolisherSheet()
                 .environment(model)
         }
         .task {
@@ -131,6 +146,8 @@ struct ContentView: View {
             SubComparePage()
         case .timingFixer:
             TimingFixerPage()
+        case .aiDrafts:
+            AIDraftsPage()
         }
     }
 }

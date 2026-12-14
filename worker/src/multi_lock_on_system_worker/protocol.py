@@ -23,6 +23,8 @@ VALID_COMMANDS = frozenset(
         "decode_bitmap_subtitles",
         "polish_line",
         "judge_conflicts",
+        "generate_ai_draft",
+        "extract_glossary",
     }
 )
 
@@ -121,6 +123,8 @@ def emit_event(
     bitmap_decode_result: dict[str, Any] | None = None,
     polish_line_result: dict[str, Any] | None = None,
     judge_conflicts_result: dict[str, Any] | None = None,
+    ai_draft_result: dict[str, Any] | None = None,
+    glossary_extract_result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
@@ -170,6 +174,10 @@ def emit_event(
         payload["judgeConflictsResult"] = judge_conflicts_result
     if polish_line_result is not None:
         payload["polishLineResult"] = polish_line_result
+    if ai_draft_result is not None:
+        payload["aiDraftResult"] = ai_draft_result
+    if glossary_extract_result is not None:
+        payload["glossaryExtractResult"] = glossary_extract_result
     if generic_result is not None:
         payload["genericResult"] = generic_result
 

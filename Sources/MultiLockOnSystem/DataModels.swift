@@ -795,6 +795,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     case presetsGlossary = "presets-glossary"
     case subCompare = "sub-compare"
     case timingFixer = "timing-fixer"
+    case aiDrafts = "ai-drafts"
 
     var id: String { rawValue }
 
@@ -807,6 +808,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .presetsGlossary: "Presets & Glossary"
         case .subCompare: "Sub Compare"
         case .timingFixer: "Timing Fixer"
+        case .aiDrafts: "AI Drafts"
         }
     }
 
@@ -819,6 +821,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .presetsGlossary: "slider.horizontal.3"
         case .subCompare: "square.split.2x2"
         case .timingFixer: "timer"
+        case .aiDrafts: "sparkles.rectangle.stack"
         }
     }
 }
@@ -858,6 +861,7 @@ final class MenuState: ObservableObject {
     @Published private(set) var hasAnyCues: Bool = false
     @Published private(set) var hasSubCompareRows: Bool = false
     @Published private(set) var isSubCompareActive: Bool = false
+    @Published private(set) var canPolishLine: Bool = false
     @Published private(set) var isExtracting: Bool = false
     @Published private(set) var textScale: Double = 1.0
     @Published private(set) var activePreset: PipelinePreset = .maxAccuracy
@@ -868,6 +872,7 @@ final class MenuState: ObservableObject {
         hasAnyCues: Bool,
         hasSubCompareRows: Bool,
         isSubCompareActive: Bool,
+        canPolishLine: Bool = false,
         isExtracting: Bool,
         textScale: Double,
         activePreset: PipelinePreset
@@ -877,6 +882,7 @@ final class MenuState: ObservableObject {
         if self.hasAnyCues != hasAnyCues { self.hasAnyCues = hasAnyCues }
         if self.hasSubCompareRows != hasSubCompareRows { self.hasSubCompareRows = hasSubCompareRows }
         if self.isSubCompareActive != isSubCompareActive { self.isSubCompareActive = isSubCompareActive }
+        if self.canPolishLine != canPolishLine { self.canPolishLine = canPolishLine }
         if self.isExtracting != isExtracting { self.isExtracting = isExtracting }
         if self.textScale != textScale { self.textScale = textScale }
         if self.activePreset != activePreset { self.activePreset = activePreset }

@@ -1812,6 +1812,22 @@ private struct SubCompareRowCard: View {
                 .controlSize(.mini)
                 .help("Toggle top-screen alignment (\\an8) on this Master Track line")
 
+                let isDrawing = model.isSubCompareRowVectorDrawing(row)
+                Button {
+                    model.openDialoguePolisher(forSubCompareRowID: row.id)
+                } label: {
+                    Label("Polish Line", systemImage: "sparkles")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isDrawing || model.isSubCompareBusy)
+                .help(
+                    isDrawing
+                        ? "Disabled for \\p[1-9] vector drawing cues"
+                        : "Open Single-Line AI Dialogue Polisher with 3–5 line context, Japanese ground truth, and character voice memory (⇧⌘P)"
+                )
+
                 if showAIAssist {
                     AdaptiveOptionPicker(
                         "Tone",

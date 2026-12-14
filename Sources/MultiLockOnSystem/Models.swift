@@ -27,6 +27,8 @@ final class AppModel {
     let audioClipPlayer = AudioClipPlayerService()
     let subComparePlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
     let timingFixerPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
+    let aiDraftsPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
+    let glossarySnippetPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
 
     @ObservationIgnored var didRunLaunchTasks = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -195,6 +197,41 @@ final class AppModel {
     @ObservationIgnored var timingFixerWaveformCache = AudioWaveformWindowCache(capacity: 24)
     @ObservationIgnored var timingFixerExtractedPeaksCache: (key: String, peaks: AudioWaveformPeaks, probeStartTime: RationalTime?, durationMs: Int?)? = nil
     @ObservationIgnored var smartDropTask: Task<Void, Never>? = nil
+
+    // MARK: - AI Drafts State (S-053)
+    var aiDraftsSourceKind: AIDraftSourceKind = .activeJobSTT
+    var aiDraftsImportedCues: [WorkerAIDraftCueInput] = []
+    var aiDraftsImportedSourceLabel: String = ""
+    var aiDraftsRows: [AIDraftCueRow] = []
+    var aiDraftsSelectedRowID: String? = nil
+    var aiDraftsIsGenerating: Bool = false
+    var aiDraftsProgressText: String = ""
+    var aiDraftsProgressFraction: Double = 0
+    var aiDraftsErrorMessage: String? = nil
+    var aiDraftsStatusMessage: String? = nil
+    var aiDraftsWarningDismissed: Bool = false
+    var aiDraftsIncludeRomajiComments: Bool = true
+    var aiDraftsVideoURL: URL? = nil
+    var aiDraftsLastModelLabel: String = ""
+    @ObservationIgnored var aiDraftsUndoEpoch: UInt64 = 0
+    @ObservationIgnored var aiDraftsTask: Task<Void, Never>? = nil
+    @ObservationIgnored var aiDraftsProcessBox = WorkerProcessBox()
+
+    // MARK: - Glossary Auto-Extractor State (S-051)
+    var glossaryExtractCandidates: [ExtractedGlossaryCandidate] = []
+    var glossaryExtractTargetPresetUID: UUID? = nil
+    var isExtractingGlossary: Bool = false
+    var glossaryExtractProgressText: String = ""
+    var glossaryExtractErrorMessage: String? = nil
+    var glossaryExtractStatusMessage: String? = nil
+    var activeGlossarySnippetTimestampMs: Int? = nil
+    @ObservationIgnored var glossaryExtractTask: Task<Void, Never>? = nil
+    @ObservationIgnored var glossaryExtractProcessBox = WorkerProcessBox()
+
+    // MARK: - Single-Line AI Dialogue Polisher State (S-059)
+    var dialoguePolisherSession: DialoguePolisherSession? = nil
+    @ObservationIgnored var dialoguePolisherTask: Task<Void, Never>? = nil
+    @ObservationIgnored var dialoguePolisherProcessBox = WorkerProcessBox()
 
     var exportTriggerCount: Int = 0
     var selectedJobUID: UUID? {
@@ -426,6 +463,9 @@ final class AppModel {
                 self.cancelSubCompareImports()
                 self.cancelSubCompareBackgroundWork()
                 self.cancelTimingFixerBackgroundWork()
+                self.cancelAIDraftsBackgroundWork()
+                self.cancelGlossaryExtractBackgroundWork()
+                self.cancelDialoguePolisherBackgroundWork()
                 self.smartDropTask?.cancel()
                 // Finish already submitted atomic writes before the application exits.
                 self.sessionFiles.sync {}
@@ -468,6 +508,9 @@ final class AppModel {
         timingFixerAuditTask?.cancel()
         timingFixerAttachTask?.cancel()
         timingFixerWaveformTask?.cancel()
+        aiDraftsTask?.cancel()
+        glossaryExtractTask?.cancel()
+        dialoguePolisherTask?.cancel()
         smartDropTask?.cancel()
     }
 
@@ -623,12 +666,23 @@ final class AppModel {
     }
 
     func syncMenuState() {
+        let canPolish: Bool = {
+            switch sidebar {
+            case .flaggedReview, .sttCompare:
+                return selectedCueUID != nil
+            case .subCompare:
+                return !subCompareRows.isEmpty
+            default:
+                return false
+            }
+        }()
         MenuState.shared.update(
             hasSelectedJob: selectedJobUID != nil,
             hasSelectedCue: selectedCueUID != nil,
             hasAnyCues: hasExportableJob,
             hasSubCompareRows: !subCompareRows.isEmpty,
             isSubCompareActive: sidebar == .subCompare,
+            canPolishLine: canPolish,
             isExtracting: isExtracting,
             textScale: textScale,
             activePreset: engines.activePreset
