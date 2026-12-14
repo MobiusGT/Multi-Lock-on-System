@@ -6,7 +6,7 @@
   <h1>Multi Lock-on System</h1>
 
   <p>
-    Native <strong>macOS subtitle OCR</strong> app for Apple Silicon that extracts hardcoded (burned-in) and bitmap subtitles (Blu-ray PGS <code>.sup</code>, MKV-embedded PGS/VobSub, DVD <code>VOB+IFO</code>/<code>VIDEO_TS</code>, and <code>.idx/.sub</code>) into accurate <code>.srt</code> and styled <code>.ass</code> files. Combines multi-region Apple Vision detection, pluggable Vision LLMs, and audio speech-to-text cross-checking so lines are not dropped or misread.
+    Native <strong>macOS subtitle OCR, comparison, timing, and MKV mastering suite</strong> for Apple Silicon. Extract burned-in and bitmap subtitles into clean <code>.srt</code> and styled <code>.ass</code> scripts, compare multiple subtitle tracks side by side, audit and fix timing with native video playback, and export release-ready MKVs.
   </p>
 
   <p>
@@ -14,7 +14,7 @@
       <img src="https://img.shields.io/github/v/release/MobiusGT/Multi-Lock-on-System?style=for-the-badge" alt="Multi Lock-on System latest GitHub release" />
     </a>
     <a href="#requirements">
-      <img src="https://img.shields.io/badge/macOS-26.0%2B_Apple_Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 26.0 or later on Apple Silicon required" />
+      <img src="https://img.shields.io/badge/macOS-27.0%2B_Apple_Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 27.0 or later on Apple Silicon required" />
     </a>
     <a href="./LICENSE">
       <img src="https://img.shields.io/github/license/MobiusGT/Multi-Lock-on-System?style=for-the-badge" alt="Multi Lock-on System repository license" />
@@ -26,25 +26,35 @@
 
 ## The Problem
 
-Extracting hardcoded (burned-in) subtitles on macOS typically requires chaining fragile scripts and Windows-era tools—producing noisy subtitles that still demand heavy manual cleanup:
+Extracting and polishing subtitles on macOS usually means juggling fragile scripts and cross-platform tools:
 
-- **Dropped Lines & Multi-Region Text:** Single-box OCR misses top-aligned (`\an8`) captions, floating typeset signs, and brief spoken lines, while leaking clocks, watermarks, and source hardsubs into the export.
-- **OCR Misreads & Broken Timing:** Basic frame OCR confuses `I`/`l`/`1`, drops spaces and italics, clips wide lines at crop edges, and emits flickering timestamps over busy video backgrounds.
-- **Fragmented Verification Workflows:** Picking the right audio stream in multi-audio `.mkv` files and checking non-English dialogue against spoken audio forces switching across `ffmpeg`, Whisper scripts, Subtitle Edit, and Aegisub.
+- **Dropped & Noisy Lines:** Single-box OCR misses top-aligned text, floating signs, and short lines while leaking watermarks, clocks, or character misreads (`I`/`l`/`1`) into the export.
+- **Broken Timing & Drift:** Frame-by-frame OCR produces flickering timestamps, missed shot-cut boundaries, and lines that flash too fast to read.
+- **Fragmented Toolchains:** Checking dialogue against spoken audio, comparing multiple subtitle tracks, inspecting embedded fonts, and remuxing chapters forces switching across four or five separate apps.
 
 ---
 
-## The Solution & How It Works
+## How It Works
 
-**Multi Lock-on System** pairs a native macOS 26 SwiftUI app with a local `uv`-managed Python worker to run a resumable, multi-region burned-in subtitle extraction pipeline—100% offline on Apple Silicon with MLX or hybrid with cloud Vision LLMs. Intermediate outputs are SHA-256 cached per stage under `~/Library/Application Support/Multi Lock-on System/jobs/<jobID>/`, so changing an engine or updating a Show Glossary re-runs only affected stages.
+**Multi Lock-on System** runs a resumable, SHA-256 cached pipeline—100% offline on Apple Silicon or paired with cloud/LAN providers—so changing an engine or updating a Show Glossary only re-runs affected stages.
 
-1. **Stream Probing, Softsubs & Zone Setup:** Drop `.mkv`, `.mp4`, `.mov`, folders, Blu-ray PGS `.sup`, VobSub `.idx`/`.sub`, or DVD `VIDEO_TS` folders. `ffprobe` inspects streams, auto-selects the Audio Track matching your Show Preset's source language, offers 1-click extraction for embedded text softsubs (`ASS`/`SRT`/`WebVTT`), and routes embedded PGS/VobSub tracks directly into the dedicated **Bitmap Subs** (`⌘2`) workspace while burned-in videos get Bottom/Top Crop Zones, red Exclusion Masks (`ffmpeg drawbox`), and Target Style Samples.
-2. **Stage 1 — Multi-Region Cue Detection & Direct Bitmap Decoding:** Native two-tier Apple Vision (`VNRecognizeTextRequest`, or Frame-Delta) scans configured zones plus a sparse full-frame Typeset Sweep, refines start/end timestamps via binary search to frame precision, auto-expands clipped edges, and composites temporal-median full-color RGB PNG crops. Bitmap sources (`.sup`, MKV-embedded PGS/VobSub, `.idx`/`.sub`, `VOB+IFO`) bypass video scanning completely via pure-Python decoders preserving exact millisecond timestamps, forced-subtitle flags, and spatial coordinates.
-3. **Stage 1.5 — Audio Speech-to-Text & Gap Probing:** Extracts a 16 kHz mono WAV of the selected audio track and transcribes it with `mlx-whisper` (defaulting to `kotoba-whisper-v2.0-mlx` for Japanese), `whisper.cpp`, `faster-whisper`, Cloud STT, or a LAN server, then automatically probes spoken gaps where no OCR cue overlapped.
-4. **Stage 2 — Pluggable Vision OCR:** Packs cue crops, Target Style Samples, Show Glossary terms, and aligned STT context into numbered vertical contact sheets processed by Gemini 4 API (`gemini-4-hydrogen` / `gemini-4-neon`), OpenAI/Claude, local `mlx-vlm`, Ollama/`llama.cpp`, LAN servers, or RapidOCR (PaddleOCR), with strict JSON validation, rate-limit checkpointing, and unified memory handoff between local MLX stages.
-5. **Stage 2.5 & 3 — Enrichment, Cleanup & Flagging:** Offline phonetic romanization (`cutlet`/`pykakasi`, `pypinyin`, `korean-romanizer`) and optional whole-episode English STT translation pair with Subtitle Edit-style text cleanup, timing polish, multi-signal anomaly flagging, and optional advisory Stage 3.5 Translation QA.
-6. **Review, Batch Recovery & Styled Export:** Triage anomalies in **Flagged Review** (`⌘3`, `Return` to verify) or 4-layer **STT Compare** (`⌘4`, `⌥Space` cue audio playback) with inline **Find & Replace** (`⌥⌘F`) and atomic `⌘Z` Glossary Apply-All, run relaunch-safe sequential batches with Mac sleep prevention, native completion notifications, and Job Cache storage purging, and export UTF-8 `.srt`, customizable Aegisub `.ass` (font, size, outline, shadow, MarginV, global `±ms` timing offset), and optional `_release_notes.md`.
-7. **Sub Compare Studio & Embedded `libmpv` (`⌘6`):** Compare up to 4 subtitle tracks (`.srt`, `.ass`/`.ssa`, `.vtt`, or active OCR jobs) side by side with 4-track hybrid alignment, automatic `±ms`/FPS offset estimation, 0–100 timing quality scoring + Auto-Timing scene-cut snapping, an embedded-only `libmpv` video player (automatically reusing IINA's bundled `libmpv.2.dylib` or updatable Homebrew `mpv`), Original-Language CC direct-to-Stage 2.5 reference (skipping Whisper when JP CC exists), English+Romaji-only AI naturalness polish (`⇧⌘P`), persistent sessions, 1-click Consensus Auto-Fill, and Next/Previous Conflict (`⌥⌘↓`/`⌥⌘↑`) stepping.
+1. **Drop Your Media:** Drag in a video, subtitle track, disc source, or folder. Smart routing inspects streams, selects the right audio track, and opens the matching workspace automatically.
+2. **Detect & Decode:** Burned-in videos scan configured crop zones and full-frame sweeps via Apple Vision (with optional red exclusion masks), while bitmap subtitles decode directly with exact timestamps and positioning intact.
+3. **Speech-to-Text Cross-Check:** Extracts audio from the selected track to transcribe spoken dialogue and probe gaps where OCR missed a line.
+4. **OCR, Romanization & Cleanup:** Runs pluggable local or cloud Vision OCR using your Show Glossary and style samples, then applies offline phonetic romanization, cleanup rules, and multi-signal anomaly flagging.
+5. **Review, Compare & Time:** Triage flagged lines, cross-check against audio transcripts, diff up to 4 subtitle tracks in **Sub Compare**, polish timing with live A/B playback in **Timing Fixer**, generate **AI Drafts**, auto-extract **Show Glossaries**, or refine individual lines with the **Dialogue Polisher**.
+6. **Pre-Flight & Export:** Inspect `.ass` fonts, run opt-in subtitle cleanup, rename or generate spoiler-free MKV chapters, and export `.srt`, styled `.ass`, searchable diff PDFs, or remuxed MKV files.
+
+---
+
+## Supported Formats
+
+| Category | Formats |
+| :--- | :--- |
+| **Video & Disc Sources** | `.mkv`, `.mp4`, `.mov`, `.webm`, `.ts`, DVD `VIDEO_TS` (`VOB`+`IFO`), DVD `.iso` |
+| **Bitmap Subtitles** | Blu-ray PGS (`.sup`), MKV-embedded PGS & VobSub, VobSub (`.idx`/`.sub`) |
+| **Text Subtitles** | `.ass`, `.ssa`, `.srt`, `.vtt`, MP4 `mov_text` |
+| **Exports & Bundles** | `.ass`, `.srt`, remuxed `.mkv` (with fonts & chapters), searchable Diff `.pdf`, Markdown edit/release summaries, Show Preset `.json` bundles |
 
 ---
 
@@ -52,20 +62,20 @@ Extracting hardcoded (burned-in) subtitles on macOS typically requires chaining 
 
 ### Requirements
 
-- **OS & Chip:** macOS 26.0 or later on **Apple Silicon (`arm64`)** only.
-- **Runtime Dependencies:** `ffmpeg`, `ffprobe`, and `uv` (detected automatically from Homebrew/`PATH` or installed in one click via **Settings > Dependencies**; optional Python extras and local MLX models download on demand).
-- **Permissions:** No Screen Recording or Accessibility permissions are required—the app processes local video files directly (App Sandbox is disabled to spawn `ffmpeg`, `ffprobe`, and the local Python worker). Optional cloud API keys are stored in the macOS Keychain.
-- **Build Toolchain (Source Only):** Xcode 26 / Swift 6.2+ on Apple Silicon.
+- **OS & Chip:** macOS 27.0 or later on **Apple Silicon (`arm64`)** only.
+- **Runtime Dependencies:** `ffmpeg`, `ffprobe`, and `uv` (detected automatically from Homebrew/`PATH` or installed via **Settings > Dependencies**; optional Python extras download on demand).
+- **Permissions:** No Screen Recording or Accessibility permissions required—files are processed locally (App Sandbox is disabled to spawn `ffmpeg`, `ffprobe`, and the local Python worker). Optional API keys are stored in the macOS Keychain.
+- **Build Toolchain (Source Only):** Xcode 27 / Swift 6.4+ on Apple Silicon.
 
 ### Install via DMG (Recommended)
 
-1. Download the latest `Multi-Lock-on-System-<version>-arm64.dmg` (and optional `.sha256` checksum) from the [GitHub Releases](https://github.com/MobiusGT/Multi-Lock-on-System/releases) page.
+1. Download the latest `Multi-Lock-on-System-<version>-arm64.dmg` (and optional `.sha256` checksum) from [GitHub Releases](https://github.com/MobiusGT/Multi-Lock-on-System/releases).
 2. Open the `.dmg` and drag **Multi Lock-on System.app** into **Applications**.
-3. Launch **Multi Lock-on System** and open **Settings > Dependencies** (`⌘,`) to install or verify `ffmpeg`, `ffprobe`, `uv`, and the Python worker extras for your chosen Pipeline Preset (`Max Accuracy`, `100% Local Offline`, or `Fast Draft`).
+3. Launch the app and open **Settings > Dependencies** (`⌘,`) to verify `ffmpeg`, `ffprobe`, `uv`, and the Python worker extras for your workflow.
 
-> **First-Launch on macOS 26 (Ad-Hoc Signed):** Releases are ad-hoc signed rather than notarized with an Apple Developer ID, so macOS Gatekeeper will prompt on first launch:
+> **First-Launch on macOS 27 (Ad-Hoc Signed):** Releases are ad-hoc signed rather than notarized, so macOS Gatekeeper will prompt on first launch:
 >
-> - **System Settings (Recommended):** Drag `Multi Lock-on System.app` to Applications, double-click it and click **Done** on the unverified warning, then go to **System Settings → Privacy & Security → Open Anyway** and authenticate.
+> - **System Settings (Recommended):** Open the app once, click **Done** on the warning, then go to **System Settings → Privacy & Security → Open Anyway**.
 > - **Terminal Fallback:**
 >   ```zsh
 >   xattr -dr com.apple.quarantine "/Applications/Multi Lock-on System.app"
@@ -74,7 +84,7 @@ Extracting hardcoded (burned-in) subtitles on macOS typically requires chaining 
 ### Build from Source
 
 ```zsh
-git clone https://github.com/MobiusGT/Multi-Lock-on-System.git
+git clone [https://github.com/MobiusGT/Multi-Lock-on-System.git](https://github.com/MobiusGT/Multi-Lock-on-System.git)
 cd Multi-Lock-on-System
 ./build.sh --open
 ```
@@ -87,12 +97,12 @@ cd Multi-Lock-on-System
 
 | Component | Technology | Description |
 | :--- | :--- | :--- |
-| **Desktop App** | Swift 6.2, SwiftUI, AppKit, SwiftData | Native macOS 26 workspace, local job/cue persistence, undoable triage, and Keychain API key storage (`Security`). |
-| **Native OCR & Media** | Apple Vision, AVFoundation, Metal, `ffmpeg`, `ffprobe`, dynamic `libmpv` | Stage 1 cue scanning (`VNRecognizeTextRequest`), stream probing, masked frame/crop extraction, RAM budget sizing, cue audio playback, and embedded `libmpv` playback (reusing IINA or Homebrew `mpv`). |
-| **Worker Runtime** | Python 3.11+, `uv`, Pillow, NumPy, `pysubs2`, `httpx` | Auto-synced local NDJSON stdio worker for contact sheets, checkpointed batching, rate-limit recovery, and memory release. |
-| **Audio STT** | `mlx-whisper`, `whisper.cpp`, `faster-whisper`, Cloud & LAN STT | Stage 1.5 timestamped speech transcription and missed-line gap detection on the selected audio track. |
-| **Vision OCR & QA** | `google-genai`, `openai`, `mlx-vlm`, `rapidocr-onnxruntime`, Ollama / `llama.cpp` | Pluggable Stage 2 Vision OCR and optional Stage 3.5 advisory Translation QA across cloud APIs, local MLX, or LAN servers. |
-| **Romanization & Export** | `cutlet`, `pykakasi`, `pypinyin`, `korean-romanizer` | Offline phonetic romanization (Japanese, Chinese, Korean) alongside UTF-8 `.srt`, styled `.ass`, and `_release_notes.md` export. |
+| **Desktop App** | Swift 6.4, SwiftUI, AppKit, SwiftData | Native macOS 27 workspace with Liquid Glass UI, local job/cue persistence, menu bar progress monitoring, undoable editing, and Keychain credential storage. |
+| **Video & Subtitle Engine** | [`PsychoFrame`](https://github.com/MobiusGT/Psycho-Frame) (VideoToolbox, `AVSampleBufferDisplayLayer`, `libass`) | Native HDR/EDR playback, MKV `PixelCrop*` geometry, frame-accurate scrubbing, GPU deinterlacing, dual live `.ass` A/B slots, in-memory font loading, off-clock frame capture, and audio waveform peaks. |
+| **Native OCR, PDF & Media** | Apple Vision, CoreText, CoreGraphics, `ffmpeg`, `ffprobe` | Stage 1 cue scanning (`VNRecognizeTextRequest`), `.ass` font & glyph inspection, searchable diff PDF rendering, stream probing, and MKV remuxing. |
+| **Worker Runtime** | Python 3.11+, `uv`, Pillow, NumPy, `pysubs2`, `httpx` | Local NDJSON stdio worker with SHA-256 stage caching, checkpointed batching, and unified memory cleanup. |
+| **Pluggable Local & Cloud AI** | Apple Silicon MLX, ONNX/RapidOCR, Local & Cloud STT / LLM APIs | Modular Speech-to-Text, Vision OCR, Translation QA, AI Drafts, Glossary Extraction, Dialogue Polishing, and Spoiler-Free Chapter Generation—fully offline or hybrid. |
+| **Romanization** | `cutlet`, `pykakasi`, `pypinyin`, `korean-romanizer` | Offline phonetic romanization (Japanese ASCII Modified Hepburn, Chinese, Korean). |
 
 ---
 
@@ -118,7 +128,7 @@ This app was made using Gemini 4 Neon and ChatGPT 6.3 Astra
 
 ## Acknowledgements
 
-Built with [FFmpeg](https://ffmpeg.org/), [uv](https://github.com/astral-sh/uv), [MLX](https://github.com/ml-explore/mlx), [`mlx-whisper`](https://github.com/ml-explore/mlx-examples), [`mlx-vlm`](https://github.com/Blaizzy/mlx-vlm), [RapidOCR](https://github.com/RapidAI/RapidOCR), [`pysubs2`](https://github.com/tkarabela/pysubs2), [Pillow](https://python-pillow.org/), [NumPy](https://numpy.org/), [`cutlet`](https://github.com/polm/cutlet), [`pykakasi`](https://github.com/miurahr/pykakasi), [`pypinyin`](https://github.com/mozillazg/python-pinyin), and [`korean-romanizer`](https://github.com/osori/korean-romanizer).
+Built with [`PsychoFrame`](https://github.com/MobiusGT/Psycho-Frame), [FFmpeg](https://ffmpeg.org/), [`libass`](https://github.com/libass/libass), [uv](https://github.com/astral-sh/uv), [MLX](https://github.com/ml-explore/mlx), [RapidOCR](https://github.com/RapidAI/RapidOCR), [`pysubs2`](https://github.com/tkarabela/pysubs2), [Pillow](https://python-pillow.org/), [NumPy](https://numpy.org/), [`cutlet`](https://github.com/polm/cutlet), [`pykakasi`](https://github.com/miurahr/pykakasi), [`pypinyin`](https://github.com/mozillazg/python-pinyin), and [`korean-romanizer`](https://github.com/osori/korean-romanizer).
 
 ---
 
