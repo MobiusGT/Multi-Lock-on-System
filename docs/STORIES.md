@@ -544,6 +544,7 @@ Acceptance:
 - [unit] `MPVLibraryResolver` resolves Auto (IINA -> Homebrew), Homebrew, IINA, and Custom `.dylib` preferences cleanly, reads IINA's `Info.plist` version, parses `brew outdated --verbose mpv`, and builds `brew install/upgrade mpv` plans.
 - [self] Live `MPVDynamicLibrary.loadBestAvailable` opens IINA's bundled `libmpv.2.dylib` cleanly (`create` -> `initialize` -> `terminateDestroy`) and fails gracefully without crashing on missing custom paths.
 - [snap] `Settings > Dependencies` Embedded Video Engine (`libmpv`) section and `DesignKit` Control #4 (`MPVPlayerView`) in `KitGallery` render cleanly in light and dark mode.
+Note: Dynamic `libmpv` / IINA / Homebrew `mpv` was retired and superseded in Milestone 11 (`S-058`, Checkpoint `11C-0`) by native `PsychoFrame` (`PsychoFramePlayerController` / `PsychoFramePlayerView`).
 Status: done
 
 ### S-032 Universal subtitle parser, auto-offset/FPS estimator, and 4-track hybrid aligner
@@ -577,6 +578,7 @@ Depends: S-034
 Acceptance:
 - [self] Live `SelfTest` verifies 6 sidebar tabs (`⌘6`), ASS/SRT/VTT loading, embedded `libmpv` loading, JP CC direct Stage 2.5 bypass, live `polish_line` CJK retry guard + `⌘Z` undo, and Master `.srt`/`.ass`/`_release_notes.md` export.
 - [snap] `sub-compare-light.png` and `sub-compare-dark.png` pass `tools/check-layout.swift` and visual inspection cleanly.
+Note: The embedded `libmpv` (`MPVPlayerView`) player pane was retired and superseded in Milestone 11 (`S-058`, Checkpoint `11C-0`) by native `PsychoFrame` (`PsychoFramePlayerView`).
 Status: done
 
 ### S-036 Persistent `Sub Compare` sessions, 1-click Consensus Auto-Fill & Next-Conflict stepping
@@ -590,7 +592,7 @@ Status: done
 
 ---
 
-## Milestone 9 — Japanese ASR Catalog Upgrade & MOSS 2nd-Pass Diarization (`S-037`–`S-038`)
+## Milestone 9 — Japanese ASR Catalog Upgrade, MOSS Diarization & Pre-Export Tooling (`S-037`–`S-044`)
 
 ### S-037 Japanese ASR model catalog upgrade & hard per-model guardrails
 As the user, I can pick from an upgraded Apple Silicon Japanese ASR catalog (`kotoba-tech/kotoba-whisper-v2.2`, `mlx-community/whisper-large-v3-turbo`, `litagin/anime-whisper`, `jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf`, `mrjnzzz/Haas-ja-v1.0-mlx`, and `jaykwok/MOSS-Transcribe-Diarize-JA-Anime`) with explicit RAM + Storage specs, inline model caveats/`InfoPopoverButton` guidance, and hard per-model inference guardrails in both Swift and Python (`anime-whisper` hard-blocking `initial_prompt` + VAD `≤ 28 s`, Kotoba v2.2 forced `ja` + optional `0.5 s` silence padding + pyannote off, Qwen3-ASR native Transformers + VAD `≤ 28 s`, Haas-ja using `haas-mlx` locally while blocking Linux/CUDA-only `third-intelligence/Haas-ja-v1.0` unless routed to LAN, and MOSS enforcing `trust_remote_code=True`, 60–180 s chunks, `do_sample=False`, `repetition_penalty=1.10`, and `[[S01]]` header normalization).
@@ -598,7 +600,7 @@ Screens: settings-engines, settings-dependencies
 Depends: S-036
 Acceptance:
 - [unit] `ASRModelCapabilitiesTests`, updated `ModelCacheScannerTests`/`PreM5UpgradesTests`/`Stage15STTTests`, and `worker/tests/test_asr_guardrails.py` verify catalog sizing, zero Parakeet entries, hard `initial_prompt` blocking on `anime-whisper`, CUDA-only blocking on local `third-intelligence/Haas-ja-v1.0`, MOSS header normalization, and VAD `≤ 28 s` capping.
-Status: in-review (pending M10 verification)
+Status: done
 
 ### S-038 Optional 2nd-pass MOSS-Transcribe-Diarize-JA-Anime (speaker labels, timestamps & dual-dialogue reconciliation)
 As the user, I can toggle an optional 2nd-pass `jaykwok/MOSS-Transcribe-Diarize-JA-Anime` diarizer under `Settings > Engines & Pipeline > Stage 1.5` (running either sequentially in local unified memory after explicit Pass 1 unload or on a configured Remote LAN Server), reconcile Primary ASR vs. MOSS dialogue turn-by-turn across 3 modes (`Auto (Glossary & Quality Heuristics)`, `Auto + LLM Tie-Breaker on Divergent Lines`, and `Always Keep Primary Dialogue`), see subtle speaker badges (`S01`, `S02`) with Primary-vs-MOSS reconciliation hover tooltips in `STT Compare` and `Sub Compare`, and export populated ASS `Name` (Actor) columns cleanly in `.ass`.
@@ -606,7 +608,7 @@ Screens: settings-engines, stt-compare, sub-compare
 Depends: S-037
 Acceptance:
 - [unit] `MossSecondPassTests` and `worker/tests/test_stt_reconcile.py` verify backward-compatible `EngineConfiguration`/`CachedSTTSegment`/`SubCompareRow` decoding, cross-chunk speaker stitching, heuristic repetition-loop penalty + Show Glossary proper-noun boost, single-shot LLM tie-breaker batching only ambiguous divergent turns, explicit Pass 1 -> Pass 2 sequential memory release, and ASS `Name` (Actor) column export without overwriting `Typeset` categories.
-Status: in-review (pending M10 verification)
+Status: done
 
 ### S-039 Mixed-track honorifics/glossary consistency linter & non-dialogue `.ass` style merger
 As the user, I can configure a series-level `HonorificsPolicy` (`Flag Mismatches Only`, `Keep Honorifics`, or `Drop Honorifics`) on each `ShowPreset`, review mixed honorifics, Japanese-vs-localized kinship terms, and Show Glossary variant drift via a non-blocking toolbar popover in `Sub Compare` (with 1-click **Jump to Row** and `⌘Z`-undoable **Apply Canonical Fix**), and choose any loaded `.ass` track containing non-dialogue `Sign`/`Typeset`/`OP`/`ED` styles to deduplicate and merge chronologically into my exported Master `.ass` without overwriting Master dialogue.
@@ -614,7 +616,7 @@ Screens: presets-glossary, sub-compare, export-sheet
 Depends: S-038
 Acceptance:
 - [unit] `MasterConsistencyLinter` detects mixed honorifics (`Tanaka-san` vs `Tanaka`), kinship drift (`Onii-chan` vs `Big Brother`), policy violations, and Show Glossary alias/variant drift with 1-click fixes; `ASSStyleMerger` extracts non-dialogue `[V4+ Styles]` and `Dialogue:` events, deduplicates styles, applies aligned track + global timing offsets, and merges chronologically into exported `.ass`.
-Status: in-review (pending M10 verification)
+Status: done
 
 ### S-040 Pre-export Aegisub-style subtitle QC linter
 As the user, whenever I open the Export sheet (`⌘E`) for an Extraction Job or a `Sub Compare` Master Track (or adjust global timing offset), `SubtitleQCLinter` automatically scans all exportable cues for reading speed spikes (`> 22.0 CPS` warning / `> 28.0 CPS` error), line count (`> 2` rows) & single-line length (`> 42` chars, skipping `isTypeset` signs), sub-minimum flashes (`< 500 ms` / negative duration), same-zone overlaps, and punctuation/italic-tag hygiene, displaying a scannable `QC Passed — 0 Issues` badge or an expandable `FullRowDisclosure("Pre-Export Subtitle QC")` list with 1-click **Jump to Line** buttons that dismiss Export and select the target cue.
@@ -622,7 +624,7 @@ Screens: export-sheet, stt-compare, sub-compare
 Depends: S-039
 Acceptance:
 - [unit] `SubtitleQCLinter` unit tests (added in M10) verify CPS warning/error thresholds with ASS tags stripped, 2-row / 42-char limits skipping typeset cues, `< 500 ms` flash and `<= 0 ms` error detection, post-offset same-zone overlap checks, and unclosed `<i>`/`{\i1}` + punctuation hygiene rules.
-Status: in-review (pending M10 verification)
+Status: done
 
 ### S-041 Interactive mini audio waveform strip with shot-cut markers
 As the user, in `Sub Compare` (`⌘6`) I can inspect an interactive ~64 pt audio waveform strip beneath the embedded `libmpv` player showing an 8–10 s audio envelope centered on the active cue (reading directly from cached `stage15/audio.wav` with zero subprocess or streaming an 8 kHz FFmpeg slice with a 24-window LRU cache & immediate cancellation on rapid row stepping), dimmed neighbor bounds, dashed FFmpeg shot-cut markers, and the live playhead; I can click to seek `libmpv` or drag Start/End handles with `±120 ms` magnetic shot-cut snapping (holding `Option` to bypass) to commit an atomic `⌘Z`-undoable manual timing override.
@@ -631,7 +633,7 @@ Depends: S-040
 Acceptance:
 - [unit] `AudioWaveformExtractor` unit tests (added in M10) verify 8–10 s window clamping, zero-subprocess WAV header/PCM byte-offset extraction, Int16 peak downsampling, and 24-window LRU eviction.
 - [snap] `KitGallery` Control #5 (`AudioWaveformStripView`) and `Sub Compare` waveform strip render cleanly in light and dark mode.
-Status: in-review (pending M10 verification)
+Status: done
 
 ### S-042 1-click non-destructive MKV muxing with font attachment (`mkvmerge` + `ffmpeg` fallback)
 As the user, I can optionally install `mkvtoolnix` (`mkvmerge`) from `Settings > Dependencies` and toggle **"Also create muxed `.mkv` copy"** inside the Export sheet (`⌘E`) whenever a source or companion video is attached, configuring Track Title, Language (`eng`), `Default`/`Forced` flags, and `.ttf`/`.otf`/`.ttc` font attachments to create a lossless, non-destructive `<stem>.muxed.mkv` (never modifying the source video) via `mkvmerge` or automatic `ffmpeg -c copy` fallback with cancellation-safe partial-file cleanup and **Reveal in Finder**.
@@ -639,7 +641,7 @@ Screens: settings-dependencies, export-sheet
 Depends: S-041
 Acceptance:
 - [unit] `MKVMuxer` unit tests (added in M10) verify `buildMkvmergeArguments`, `buildFFmpegFallbackArguments`, font MIME types (`font/ttf`, `font/otf`, `font/collection`), hard in-place overwrite refusal, and `DependencyResolver` / `DependencyCommandBuilder` support for optional `.mkvmerge` (`mkvtoolnix`).
-Status: in-review (pending M10 verification)
+Status: done
 
 ### S-043 MKV chapter-aware OP/ED OCR skipping & reusable Show Preset `.ass` templates
 As the user, `FFprobeParser` automatically probes MKV chapters (`-show_chapters`, `-protocol_whitelist file`) and classifies Opening/Ending (45–150 s) and Preview (5–45 s) chapters via `ChapterHelper`; I can toggle **"Skip OP / ED chapters during OCR"** and attach reusable 0:00-anchored Opening/Ending `.ass` templates under `Presets & Glossary > OP / ED Chapter Automation`, skip OCR inside detected OP/ED intervals during Stage 1 to save time and Vision API credits, and automatically shift & inject those `.ass` templates to each episode's chapter timestamps (plus global timing offset) during `.ass` export.
@@ -647,7 +649,7 @@ Screens: presets-glossary, capture-queue, export-sheet
 Depends: S-042
 Acceptance:
 - [unit] `FFprobeParser` & `ChapterHelper` unit tests (added in M10) verify `-show_chapters`/`-protocol_whitelist file` args, backward-compatible `ProbedMediaInfo` decoding, OP/ED/Preview regex + duration sanity bounds (45–150 s / 5–45 s), `skipIntervalsMs`, `shiftASSTemplateEvents`, and chronological style-deduplicated `.ass` merging in `ASSExporter.render`.
-Status: in-review (pending M10 verification)
+Status: done
 
 ### S-044 Smart Stage 2 low-confidence escalation & local `llama.cpp` Qwen 4 quick-connect helper
 As the user, I can run a fast primary Stage 2 Vision OCR model (such as local MLX or Gemini Flash) on an entire episode and optionally enable **Smart Low-Confidence Escalation** under `Settings > Engines & Pipeline > Stage 2` so `Stage2EscalationHelper` automatically re-verifies *only* low-confidence (`< 72%`), post-retry clipped, or severely disagreeing cues using a stronger fallback model (capped by `Max cues per episode`, default `40`, and skipping if provider+model match primary), surfacing an **Escalated** provenance badge in `Flagged Review`; and under `LAN / Remote Servers`, I get a 1-click **Add Local `llama.cpp` (Qwen 4 · 32 GB Mac)** preset (`http://127.0.0.1:9931/v1`) with a copyable `llama-server` command and `UD-IQ3_XXS` RAM-headroom tip that reuses existing `/v1/models` HTTP discovery.
@@ -655,19 +657,164 @@ Screens: settings-engines, flagged-review
 Depends: S-043
 Acceptance:
 - [unit] `Stage2EscalationHelper` & `RemoteServerProfile` unit tests (added in M10) verify clean high/medium cue skipping, low-confidence / post-retry clipped / Stage 1–Stage 2 severe disagreement selection, same-provider+model guard, `maxCuesPerEpisode` cap, backward-compatible `EngineConfiguration` / `WorkerStage2CueOutput` decoding, and `localLlamaCppQwen4Preset()` defaults.
-Status: in-review (pending M10 verification)
+Status: done
+
+---
+
+## Milestone 10 — Security/Memory Hardening, Packaging, `S-045` & `S-050` (`10A`–`10D-Mini`)
+
+> Checkpoints `10A`, `10B-Mini`–`10B-Mini3`, and `10C` verified and hardened Milestone 9 (`S-037`–`S-044`) alongside `LocalProcessBox`, per-role/endpoint-scoped worker credentials (`credentials.py`), `RemoteServerProfile` URL validation, `BoundedHTTP`, `safety.py`, `provider_http.py`, `memory.py` MLX cleanup, `pgs_bitmap.py`/`dvd_bitmap.py` 4K UHD & zlib caps, `FFprobeParser` `-protocol_whitelist file` & tag collision fixes, `DependencyCommandBuilder` SHA-256 verification, `dmgbuild` DMG packaging, and the manual `workflow_dispatch` release workflow.
+
+### S-045 Diffchecker-default Sub Compare, ASS effect descriptor, 50 ms timestamp diff & opt-in AI Conflict Judge
+As the user, `Sub Compare` (`⌘6`) defaults to a zero-AI, Diffchecker-style word diff across up to 4 loaded tracks with separate dialogue diffs, ASS metadata (`Style`, populated `Actor`, `Effects: Yes` with plain-English `ASSEffectDescriptor` hover summaries falling back to raw tags when verbose, omitting Layer and margins), and independent Start/End timestamp comparison against the baseline/peer cue (`50 ms` match tolerance), while keeping `ConflictJudgeRunner` (`conflict_judge.py`) strictly opt-in with English + ASCII Modified Hepburn Romaji rationales.
+Screens: sub-compare
+Depends: S-036
+Acceptance:
+- [unit] `ASSEffectDescriptor`, `SubCompareEngine`, and `WorkerProtocol` handle plain-English tag summaries, `50 ms` independent Start/End timestamp diffs, separate text/timing approval models, and `conflict_judge` payloads without firing automatic AI requests on load.
+- [manual] Checkpoints `10D` and `10D-Mini` wire `ConflictJudgeRunner`, `conflict_judge.py`, and separate approval models across `SubCompareView`.
+Status: done
+
+### S-050 Gemini Transcribe 1, Q1-2027 deprecation purge, free-tier defaults & STT language hints
+As the user, retiring Q1-2027 Gemini model IDs (`gemini-4-argon`, `gemini-3.5-transcribe`, `gemini-3.6-flash`, `gemini-3.7-flash`, etc.) are migrated/purged in `GeminiModelCatalog`, fresh configs and `Max Accuracy` default to `gemini-4-hydrogen` and `gemini-transcribe-1` with access/free-tier guidance badges, and `STTLanguageHintHelper` provides MKV audio language hints, episode overrides, sanitized custom vocabulary, and capability-aware Gemini/OpenAI/local ASR routing in `stage15_stt.py`.
+Screens: settings-engines, capture-queue, sub-compare
+Depends: S-037
+Acceptance:
+- [unit] `GeminiModelCatalog`, `STTLanguageHintHelper`, `ASRModelCapabilities`, and `StageCacheManager` pass deprecation filtering, BCP-47/ISO-639-1 hint normalization, and v2 Stage 1.5 fingerprinting.
+- [manual] Checkpoint `10B` wires `gemini-transcribe-1` inline/Files routing, silence cuts, native word/speaker parsing, and OpenAI VAD chunking.
+Status: done
+
+---
+
+## Milestone 11 — Swift 6/SwiftUI Modernization, `PsychoFrame` Migration & Authoring Suite (`S-046`–`S-049`, `S-051`–`S-059`)
+
+### S-046 Swift 6 concurrency, SwiftData hardening & persistent text/timing approvals
+As the user, `AppModel` operations stay cleanly isolated off the main UI executor (`AppModel+CueEditing`, `AppModel+Export`, `AppModel+StagePreparation`), `ExportContext` and `hasExportableJob` are cached without full-table `body` fetches, and separate **Approve Text** and **Approve Timing** states persist cleanly in SwiftData without breaking lightweight migrations.
+Screens: all
+Depends: S-045
+Acceptance:
+- [manual] Checkpoint `11A` splits `AppModel`, adds `extractionRunToken` / `subCompareUndoEpoch` task/undo guards, and persists text/timing approval flags cleanly.
+Status: done
+
+### S-047 SwiftUI redraw elimination & main-thread I/O offload
+As the user, high-frequency progress, waveform, and cue-list updates avoid redundant view invalidations and blocking disk I/O on `@MainActor` through `CachedCropImage`, leaf progress/waveform host views, job-scoped `@Query` predicates, debounced search/saves, and off-main drop/import and export tasks.
+Screens: all
+Depends: S-046
+Acceptance:
+- [manual] Checkpoint `11B-2` isolates crop decoding (`CachedCropImage`), leaf player/waveform observers, and background file I/O.
+Status: done
+
+### S-048 DesignKit Liquid Glass surfaces, semantic confidence badges & Appearance picker
+As the user, floating controls and review bars use native Liquid Glass (`KitGlass.swift` with `Reduce Transparency` fallbacks), editable cue cards carry semantic `KitConfidence` outlines (green high, amber medium, red low) plus separate timing warnings and `KitCueReviewControls` (**Approve Text** / **Approve Timing**), and `Settings > Appearance` adapts cleanly across light/dark modes.
+Screens: settings-appearance, flagged-review, stt-compare, sub-compare, kit-gallery
+Depends: S-047
+Acceptance:
+- [manual] Checkpoints `11B-1` and `11B-2` ship `KitGlass.swift`, `KitConfidence.swift`, `ReviewControls.swift`, and 3-zone Diffchecker/approval UI.
+Status: done
+
+### S-049 `KitMotion` native springs, speed-triage keys, bookmarks, sign exclusion & fansub auto-timing
+As the user, UI transitions respect native Apple springs and `Reduce Motion` (`KitMotion.swift`), review tabs support key-window-scoped triage keys (`J`/`K`, `Space` 1.5 s pre-roll, `T`/`M` approve text/timing, `B` bookmark, `1`–`4` Sub Compare track, `Enter` focus editor), `FansubAutoTimingEngine` wraps dialogue at syntactic breaks in balanced bottom-heavy lines with scene-aware reading leeway, translated signs/motion-tracked runs collapse under **Ignored Signs**, and low-confidence `.ass` `Comment:` export notes are suppressed only when the corresponding text or timing is edited/approved.
+Screens: flagged-review, stt-compare, sub-compare
+Depends: S-048
+Acceptance:
+- [manual] Checkpoints `11B-Mini` and `11B-2` wire `KitMotion.swift`, `FansubAutoTimingEngine.swift`, `SubtitleExporter.swift` conditional `Comment:` notes, waveform ghost bars, and speed-triage shortcuts.
+Status: done
+
+### S-051 Show Glossary Auto-Extractor & audio snippet playback
+As the user, I can discover recurring character names, places, organizations, terms, and honorifics inside `Presets & Glossary` using a zero-AI cross-track consensus pre-pass (`DialoguePolisherHelpers.swift`) plus optional single-shot AI extraction (`extract_glossary` in `glossary_extractor.py`, normalized to ASCII Modified Hepburn without macrons), preview linked audio/video snippets via `PsychoFrame` (`glossarySnippetPlayer`), and add accepted terms directly to the active Show Preset with `⌘Z` undo.
+Screens: presets-glossary
+Depends: S-049, S-058
+Acceptance:
+- [manual] Checkpoint `11C-1b` builds cleanly (`swift build` and `py_compile`) with zero-AI consensus pre-pass, opt-in `extract_glossary` worker command, and `PresetsGlossaryView` review/snippet playback UI.
+Status: done
+
+### S-052 Menu Bar progress monitor, Smart Drag-and-Drop & default `jpn` audio selection
+As the user, I can monitor active extraction and batch progress from a lightweight leaf-isolated macOS `MenuBarExtra` (`MenuBarMonitorView.swift` / `MenuBarMonitorLabel`), drop mixed video/subtitle/bitmap/folder payloads anywhere on the window via `SmartDropRouter` to open the matching workspace (`Capture & Queue`, `Bitmap Subs`, `Sub Compare`, or `Timing Fixer`), and rely on automatic `jpn`/`ja` primary audio track selection across multi-audio files.
+Screens: capture-queue, bitmap-subs, sub-compare, timing-fixer
+Depends: S-049, S-058
+Acceptance:
+- [manual] Checkpoint `11C-1a` builds cleanly (`swift build`) with `MenuBarMonitorView.swift`, `SmartDropRouter.swift`, and default `jpn` audio track matching.
+Status: done
+
+### S-053 Dedicated `AI Drafts` (`⌘8`) workspace for opt-in `.ass` drafts
+As the user, I have a dedicated 8th sidebar tab (`AI Drafts`, `⌘8`, `AIDraftsView.swift`) that generates strictly opt-in English + ASCII Modified Hepburn Romaji subtitle drafts (`generate_ai_draft` in `ai_draft.py`) from Japanese dialogue or transcripts, displays a dismissible `.ass`-only draft banner, pairs `PsychoFramePlayerView` preview with scored editable draft cards and separate **Approve Text** / **Approve Timing** controls, and exports `.ass` only (never `.srt`).
+Screens: ai-drafts
+Depends: S-049, S-058
+Acceptance:
+- [manual] Checkpoint `11C-1b` builds cleanly (`swift build` and `py_compile`) with `AIDraftsView.swift`, `AppModel+AIDrafts.swift`, `ai_draft.py`, and `⌘8` sidebar/menu navigation.
+Status: done
+
+### S-054 Dedicated `Timing Fixer` (`⌘7`) workspace for zero-AI single-video timing audit & polish
+As the user, I have a dedicated 7th sidebar tab (`Timing Fixer`, `⌘7`, `TimingFixerView.swift`) that audits `.ass` and `.srt` cues against one video's own scene cuts and local waveform RMS speech envelopes without Cloud AI (`SubtitleTimingAuditEngine.swift`, `FansubAutoTimingEngine.swift`), detects global offset and FPS drift (`23.976`, `24.000`, `25.000`) with dry-run preview and one-click shift/rescale, previews Original (A) vs. Suggested (B) live in `PsychoFramePlayerView` with a ghost bar in `AudioWaveformStripView`, collapses motion-tracked runs under **Ignored Signs**, and applies safe snaps/gap closures via **Accept All High-Confidence Suggestions** (`⌘Z` undoable).
+Screens: timing-fixer
+Depends: S-049, S-058
+Acceptance:
+- [manual] Checkpoints `11B-Mini2` and `11C-1a` build cleanly (`swift build`) with `TimingFixerView.swift`, `AppModel+TimingFixer.swift`, `SubtitleTimingAuditEngine.swift`, and `⌘7` sidebar/menu navigation.
+Status: done
+
+### S-055 (11B-3) Searchable vector PDF diff exporter, `.ass` font inspector, preset bundles & crop-aware safe-area overlay
+As the user, I can export searchable vector `Sub Compare` diff reports using CoreGraphics + CoreText (`SubComparePDFExporter.swift`, never `ImageRenderer`) with `Full`/`Condensed` modes, `Dark`/`Light` palettes, `[Sign]` tags with collapsed motion-tracked runs, optional existing AI Translation and Romaji, a timing-divergence footnote, and clickable PDF outlines, plus run `.ass` font/glyph inspection (`ASSFontInspector.swift`), opt-in cleanup rules (`SubtitleCleanupEngine`), Export pre-flight, Show Preset `.json` bundles, and crop-aware safe-area guides.
+Screens: sub-compare, export-sheet, presets-glossary
+Depends: S-049
+Acceptance:
+- [manual] Checkpoints `11B-3` and `11B-4` compile cleanly on `arm64` with `SubComparePDFExporter.swift` and `ASSFontInspector.swift`.
+Status: done
+
+### S-056 Hybrid Spoiler-Free MKV Chapters
+As the user, inside `ExportSheetView` (`⌘E`) I get zero-AI structural chapter detection/renaming (`ChapterMetadataEngine.swift`) and optional single-shot AI scene chapters (`generate_chapters` in `chapter_generator.py`) with spoiler-free dynamic multi-part names and `Unsure` flags carrying a best guess, preview the first and last 30 seconds (or one clip under 30 seconds) via `PsychoFrame`, Confirm/Edit/Delete each chapter before `FFMETADATA1` escaping and non-destructive `-map_chapters` MKV muxing (`MKVMuxer.swift`), and see clear protection warnings when Ordered Chapters are detected.
+Screens: export-sheet
+Depends: S-042, S-058
+Acceptance:
+- [manual] Checkpoint `11C-2a` builds cleanly (`swift build` and `py_compile`) with `ChapterMetadataEngine.swift`, `chapter_generator.py`, `FFMETADATA1` escaping, Ordered-Chapter protection, and `PsychoFrame` range previews.
+Status: done
+
+### S-058 `PsychoFrame v0.1.0` video/subtitle engine integration & macOS 27 upgrade
+As the user, the app targets macOS 27+ (`arm64`) and replaces retired `libmpv` (`MPVLibraryLoader`, `MPVPlayerController`, `MPVPlayerView`) with native `PsychoFrame v0.1.0` (`PsychoFramePlayerController`, `PsychoFramePlayerView`) configured via explicit `enabledCapabilities` and `embeddedSubtitlePolicy = .off`, leaf `PlaybackClock` observation, deterministic `await controller.teardown()`, `audioOutputEnabled: false` in automated tests, PTS-aligned `AudioWaveformPeaks.startTime` vs. `probe.startTime`, dual live `.ass` A/B slots, in-memory font loading, MKV `PixelCrop*` geometry, GPU deinterlacing, and BT.601/709 QC controls.
+Screens: sub-compare, timing-fixer, ai-drafts, presets-glossary, export-sheet, kit-gallery
+Depends: S-036
+Acceptance:
+- [manual] Checkpoint `11C-0` removes `libmpv` and `disable-library-validation`, integrates `PsychoFrame v0.1.0` in `Package.swift`, and compiles cleanly (`swift build`).
+Status: done
+
+### S-059 Single-Line AI Dialogue Polisher (`⌘⇧P`)
+As the user, I can press `⌘⇧P` in `Flagged Review`, `STT Compare`, or `Sub Compare` to open `DialoguePolisherSheet` (`DialoguePolisherView.swift`, `AppModel+DialoguePolisher.swift`, `LinePolishRunner.swift`, `line_polish.py`) with tag-safe ASS override preservation and vector-drawing guards (`DialoguePolisherHelpers.swift`), context windows clipped at `> 5 s` silence gaps or `>= 0.30` major cuts, quick tone nudges, Show Preset per-character voice notes, and strict English + ASCII Modified Hepburn Romaji rewrites applied with `⌘Z` undo.
+Screens: flagged-review, stt-compare, sub-compare, presets-glossary
+Depends: S-034, S-051
+Acceptance:
+- [manual] Checkpoint `11C-1b` builds cleanly (`swift build` and `py_compile`) with `DialoguePolisherView.swift`, `AppModel+DialoguePolisher.swift`, `DialoguePolisherHelpers.swift`, and `line_polish.py`.
+Status: done
+
+### S-055 (11C-2b) Season-Wide Batch Consistency Dashboard
+As the user, after running or loading multiple episodes from a season, I can open a season-wide consistency dashboard to inspect cross-episode Show Glossary drift, honorifics mismatches, and recurring timing/QC warnings in one batch overview before final mastering.
+Note: Remaining `v1.1.0` Milestone 11 story (`11C-2b`); the `S-055` ID was also used in Checkpoint `11B-3` for the shipped Searchable Vector PDF Diff Exporter (`SubComparePDFExporter.swift`).
+Screens: capture-queue, sub-compare, presets-glossary
+Depends: S-039, S-051, S-055 (11B-3)
+Acceptance:
+- [unit] Cross-episode consistency aggregator surfaces glossary, honorifics, and QC drift across multiple jobs/sessions cleanly off `@MainActor`.
+- [snap] Season-Wide Batch Consistency Dashboard renders cleanly in light and dark mode on the 4 pt grid.
+Status: planned
+
+### S-057 (11C-3a) Bilingual `\k` / `\kf` Karaoke
+As the user, I can load an OP/ED song track, detect TV vs. Full lyrics, use ASR anchors to extract the TV cut from Full lyrics, sync optional Japanese and ASCII Modified Hepburn Romaji with `\k` or `\kf` timing tags, default to Classic Fansub (`Romaji Top / Japanese Bottom`), and optionally position Vertical Left or Right Japanese using an `@` vertical font, `\frz-90`, and safe `\pos`.
+Screens: sub-compare, ai-drafts, export-sheet
+Depends: S-053, S-058
+Acceptance:
+- [unit] TV-vs-Full lyric alignment, ASR-anchored TV-cut extraction, `\k`/`\kf` tag synthesis, and Vertical Left/Right `@`-font `\frz-90` + safe `\pos` layout pass Swift/Python unit tests.
+- [self] Live `PsychoFrame` preview renders Classic Fansub and Vertical Japanese karaoke cleanly with valid `.ass` export.
+Status: planned
 
 ---
 
 ## Seed Data
 
-Deterministic sample data in `SeedData.swift` (loaded in `APP_SNAPSHOT=1` and `APP_SELFTEST=1` modes) creates only attributes reachable through stories above:
-- 2 Show Presets (`Sample Anime — JPN`, `Broadcast Doc — ENG`) with Bottom/Top zones, 1 Exclusion Mask, 2 Style Sample thumbnails, and 6 Show Glossary terms.
-- 2 queued `ExtractionJob` records (one finished with cached stages + 2 probed audio tracks, one queued) and 8 realistic `SubtitleCue` records covering every flag state (`Verified`, `OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Unknown Term`, `STT Meaning Divergence`, `Translation QA`) paired with aligned `STTSegment` tracks (Japanese original, Romaji, English translation).
+Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `APP_STORE` overridden to a temporary store, never the user's real store) covers the current 8-tab workspace (`Capture & Queue` `⌘1`, `Bitmap Subs` `⌘2`, `Flagged Review` `⌘3`, `STT Compare` `⌘4`, `Presets & Glossary` `⌘5`, `Sub Compare` `⌘6`, `Timing Fixer` `⌘7`, `AI Drafts` `⌘8`):
+- 2 `ShowPreset` records (`Sample Anime — JPN`, `Broadcast Doc — ENG`) with Bottom/Top zones, Exclusion Masks, Style Sample thumbnails, and Show Glossary entries.
+- 4 `ExtractionJob` records: `Episode_01_1080p_HEVC.mkv` (`.completed` with 3 probed audio tracks, 8 `SubtitleCue` records covering `Verified`, `OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Typeset`, `Unknown Term`, `STT Meaning Divergence`, `Translation QA` + aligned `STTSegment` tracks and per-stage cache telemetry), `Episode_02_1080p_HEVC.mkv` (`.queued`), `Movie_BD_Remux_1080p.mkv` (`.completed` Blu-ray MKV-embedded PGS with 3 subtitle tracks and 2 PGS cues), and `OVA_Special_01_VobSub.idx` (`.queued` VobSub pair with companion `.mkv`).
+- Seeded local model/worker cache state (`kotoba-whisper` + `audio`/`romanize` worker extras) and a 3-track `Sub Compare` session (`Blu-ray`, `Fansub A`, `Streaming`) with embedded JP CC reference layers, scene cuts, `LinePolishSuggestion` previews, and `PsychoFramePlayerController` preview state (`Timing Fixer` `⌘7` and `AI Drafts` `⌘8` load from jobs or dropped files on demand).
 
 ## Dropped
 
-- User accounts, login flows, telemetry, and cloud subscription sync — single-user local Mac app.
-- Full waveform timeline / karaoke / vector ASS typesetting editor — out of scope for v1 (export `.ass` into Aegisub when needed).
-- Video re-encoding or burning/muxing subtitles back into media containers — extraction-only tool.
-- App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `uv`, and the Python worker spawn cleanly.
+- User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
+- Heavy Aegisub-native vector drawing (`\p` shapes), complex `\clip`/`\move` frame-by-frame animation, Lua Automation scripting, and full multi-track timeline editing — permanently out of scope (export `.ass` into Aegisub when needed; single-video `Timing Fixer` `⌘7`, `PsychoFrame` live `.ass` preview, and planned `v1.1.0` `S-057` Bilingual `\k` Karaoke cover review and song-sync workflows).
+- Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
+- Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS), Aegisub Round-Trip Sync, and Finder "Open With" associations — permanently excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
+- App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.
