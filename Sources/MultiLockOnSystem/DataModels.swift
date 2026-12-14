@@ -45,6 +45,7 @@ final class ExtractionJob {
     var probedAudioTracksJSON: String = "[]"
     var probedSubtitleTracksJSON: String = "[]"
     var probedChaptersJSON: String = "[]"
+    var hasOrderedChapters: Bool = false
     /// Zero-based subtitle stream ordinal (`ffmpeg -map 0:s:<idx>`) for MKV/M2TS embedded bitmap/softsub tracks.
     var selectedSubtitleTrackIndex: Int = 0
     /// Codec name of the selected embedded subtitle stream (e.g. `hdmv_pgs_subtitle` or `dvd_subtitle`).
@@ -241,7 +242,8 @@ final class ExtractionJob {
             durationSeconds: durationSeconds,
             audioTracks: probedAudioTracks,
             subtitleTracks: probedSubtitleTracks,
-            chapters: probedChapters
+            chapters: probedChapters,
+            hasOrderedChapters: hasOrderedChapters
         )
     }
 
@@ -257,6 +259,7 @@ final class ExtractionJob {
         probedAudioTracks = info.audioTracks
         probedSubtitleTracks = info.subtitleTracks
         probedChapters = info.chapters
+        hasOrderedChapters = info.hasOrderedChapters
 
         let bitmapSubs = info.bitmapSubtitleTracks
         if !bitmapSubs.isEmpty {

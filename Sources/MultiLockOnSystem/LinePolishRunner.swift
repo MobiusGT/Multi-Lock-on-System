@@ -296,4 +296,153 @@ enum LinePolishRunner {
             memoryReleased: result.memoryReleased
         )
     }
+
+    // MARK: - S-056 Hybrid Spoiler-Free Chapters (`generate_chapters`)
+
+    nonisolated static func runGenerateChapters(
+        request: ChapterGenerationRunRequest,
+        processBox: WorkerProcessBox,
+        onProgress: @escaping @Sendable (String) -> Void
+    ) async throws -> ChapterGenerationRunOutcome {
+        let effectiveEngine: String = {
+            if (request.target.engine == "openAICustom" || request.target.engine == "cloudLLM"),
+               request.target.model.lowercased().contains("claude")
+            {
+                return "anthropic"
+            }
+            return request.target.engine
+        }()
+
+        let payload = WorkerGenerateChaptersPayload(
+            engine: effectiveEngine,
+            model: request.target.model,
+            baseURL: request.target.baseURL,
+            temperature: 0.25,
+            mode: request.mode.rawValue,
+            sourceLanguage: request.sourceLanguage,
+            honorificsPolicy: request.honorificsPolicy,
+            episodeTitle: request.episodeTitle,
+            durationMs: request.durationMs,
+            existingChapters: request.existingChapters,
+            candidateChapters: request.candidateChapters,
+            sceneCutMs: request.sceneCutMs,
+            cues: request.cues,
+            glossary: request.glossary,
+            maxRateLimitWaitSeconds: request.maxRateLimitWaitSeconds,
+            mockResponses: request.mockResponses
+        )
+
+        let execution = try await WorkerProcessClient.execute(
+            request: .generateChapters(payload),
+            launch: request.launchConfiguration.scoped(to: .primary),
+            processBox: processBox,
+            deadline: .now() + .seconds(240)
+        ) { event in
+            if let message = event.message, !message.isEmpty {
+                onProgress(message)
+            }
+        }
+
+        guard let result = execution.terminalEvent.chaptersResult else {
+            throw ChapterGenerationRunnerError.missingChaptersResult
+        }
+
+        let drafts: [ChapterDraft] = result.chapters.enumerated().map { idx, out in
+            let existingOriginal = request.mode == .renameExisting && idx < request.existingChapters.count
+                ? request.existingChapters[idx].title
+                : nil
+            return ChapterDraft(
+                title: out.title,
+                startMs: out.startMs,
+                endMs: out.endMs,
+                kind: MediaChapterKind(rawValue: out.kind) ?? ChapterHelper.classify(title: out.title, durationMs: max(0, out.endMs - out.startMs)),
+                isConfirmed: !out.unsure,
+                isUnsure: out.unsure,
+                unsureReason: out.unsureReason.isEmpty ? nil : out.unsureReason,
+                originalTitle: existingOriginal,
+                sourceNote: request.mode == .renameExisting ? "AI Renamed" : "AI Spoiler-Free"
+            )
+        }
+
+        let normalized = ChapterMetadataEngine.normalizeChapters(
+            drafts,
+            durationMs: request.durationMs > 0 ? request.durationMs : nil
+        )
+
+        return ChapterGenerationRunOutcome(
+            chapters: normalized,
+            mode: request.mode,
+            provider: result.provider,
+            model: result.model,
+            memoryReleased: result.memoryReleased
+        )
+    }
+}
+
+struct ChapterGenerationRunRequest: Sendable {
+    let target: LinePolishProviderTarget
+    let mode: ChapterWorkflowMode
+    let sourceLanguage: String
+    let honorificsPolicy: String
+    let episodeTitle: String
+    let durationMs: Int
+    let existingChapters: [WorkerChapterInput]
+    let candidateChapters: [WorkerChapterInput]
+    let sceneCutMs: [Int]
+    let cues: [WorkerChapterCueInput]
+    let glossary: [WorkerGlossaryTerm]
+    let maxRateLimitWaitSeconds: Int
+    let launchConfiguration: WorkerLaunchConfiguration
+    let mockResponses: [String]?
+
+    init(
+        target: LinePolishProviderTarget,
+        mode: ChapterWorkflowMode,
+        sourceLanguage: String,
+        honorificsPolicy: String,
+        episodeTitle: String,
+        durationMs: Int,
+        existingChapters: [WorkerChapterInput] = [],
+        candidateChapters: [WorkerChapterInput] = [],
+        sceneCutMs: [Int] = [],
+        cues: [WorkerChapterCueInput] = [],
+        glossary: [WorkerGlossaryTerm] = [],
+        maxRateLimitWaitSeconds: Int = 60,
+        launchConfiguration: WorkerLaunchConfiguration,
+        mockResponses: [String]? = nil
+    ) {
+        self.target = target
+        self.mode = mode
+        self.sourceLanguage = sourceLanguage
+        self.honorificsPolicy = honorificsPolicy
+        self.episodeTitle = episodeTitle
+        self.durationMs = max(0, durationMs)
+        self.existingChapters = existingChapters
+        self.candidateChapters = candidateChapters
+        self.sceneCutMs = sceneCutMs
+        self.cues = cues
+        self.glossary = glossary
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+        self.launchConfiguration = launchConfiguration
+        self.mockResponses = mockResponses
+    }
+}
+
+struct ChapterGenerationRunOutcome: Equatable, Sendable {
+    let chapters: [ChapterDraft]
+    let mode: ChapterWorkflowMode
+    let provider: String
+    let model: String
+    let memoryReleased: Bool
+}
+
+enum ChapterGenerationRunnerError: Error, LocalizedError, Sendable {
+    case missingChaptersResult
+
+    var errorDescription: String? {
+        switch self {
+        case .missingChaptersResult:
+            "Python worker finished without returning generated chapters."
+        }
+    }
 }

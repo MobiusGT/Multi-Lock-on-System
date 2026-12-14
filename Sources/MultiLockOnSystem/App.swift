@@ -47,6 +47,7 @@ struct MultiLockOnSystemApp: App {
                         activeModel?.cancelAIDraftsBackgroundWork()
                         activeModel?.cancelGlossaryExtractBackgroundWork()
                         activeModel?.cancelDialoguePolisherBackgroundWork()
+                        activeModel?.chapterGenerationProcessBox.terminateTreeAndClear()
                         activeModel?.smartDropTask?.cancel()
                         activeModel?.extractionTask?.cancel()
                         activeModel?.workerProcessBox.terminateTreeAndClear()
@@ -61,6 +62,7 @@ struct MultiLockOnSystemApp: App {
                         await activeModel.timingFixerPlayer.teardown()
                         await activeModel.aiDraftsPlayer.teardown()
                         await activeModel.glossarySnippetPlayer.teardown()
+                        await activeModel.chapterPreviewPlayer.teardown()
                     }
                 }
         }

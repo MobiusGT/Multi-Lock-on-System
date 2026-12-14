@@ -14,13 +14,17 @@ public enum MKVMuxEngine: String, Equatable, Codable, Sendable {
     }
 }
 
-/// User-configured track flags, font attachments, and non-destructive destination URL for MKV muxing.
+/// User-configured track flags, font attachments, optional chapters, and non-destructive destination URL for MKV muxing.
 public struct MKVMuxOptions: Equatable, Sendable {
     public var trackTitle: String
     public var languageCode: String
     public var isDefaultTrack: Bool
     public var isForcedTrack: Bool
     public var fontAttachmentPaths: [String]
+    /// Optional edited/generated chapters written via a temporary `FFMETADATA1` file (`-map_chapters`).
+    public var chapters: [ChapterDraft]?
+    /// Explicit user unlock required before replacing chapters on an MKV with Matroska Ordered Chapters / linked segments.
+    public var allowOrderedChapterOverwrite: Bool
     public var outputURL: URL
 
     public init(
@@ -29,6 +33,8 @@ public struct MKVMuxOptions: Equatable, Sendable {
         isDefaultTrack: Bool = true,
         isForcedTrack: Bool = false,
         fontAttachmentPaths: [String] = [],
+        chapters: [ChapterDraft]? = nil,
+        allowOrderedChapterOverwrite: Bool = false,
         outputURL: URL
     ) {
         self.trackTitle = trackTitle
@@ -36,6 +42,8 @@ public struct MKVMuxOptions: Equatable, Sendable {
         self.isDefaultTrack = isDefaultTrack
         self.isForcedTrack = isForcedTrack
         self.fontAttachmentPaths = fontAttachmentPaths
+        self.chapters = chapters
+        self.allowOrderedChapterOverwrite = allowOrderedChapterOverwrite
         self.outputURL = outputURL
     }
 }
@@ -45,15 +53,18 @@ public struct MKVMuxResult: Equatable, Sendable {
     public var outputURL: URL
     public var engineUsed: MKVMuxEngine
     public var attachedFontCount: Int
+    public var muxedChapterCount: Int
 
     public init(
         outputURL: URL,
         engineUsed: MKVMuxEngine,
-        attachedFontCount: Int
+        attachedFontCount: Int,
+        muxedChapterCount: Int = 0
     ) {
         self.outputURL = outputURL
         self.engineUsed = engineUsed
         self.attachedFontCount = attachedFontCount
+        self.muxedChapterCount = muxedChapterCount
     }
 }
 
@@ -62,6 +73,7 @@ public enum MKVMuxError: Error, LocalizedError, Equatable, Sendable {
     case missingSourceVideo(String)
     case missingSubtitleFile(String)
     case inPlaceOverwriteRefused(String)
+    case orderedChaptersProtected
     case noMuxerAvailable
     case muxFailed(engine: MKVMuxEngine, exitCode: Int32, detail: String)
     case cancelled
@@ -74,6 +86,8 @@ public enum MKVMuxError: Error, LocalizedError, Equatable, Sendable {
             "Exported subtitle file not found at '\(path)'."
         case .inPlaceOverwriteRefused(let path):
             "Refused to overwrite the original video file '\(path)'. Multi Lock-on System always writes a separate non-destructive .mkv copy."
+        case .orderedChaptersProtected:
+            "This MKV uses Matroska Ordered Chapters or linked segments. Unlock chapter replacement explicitly in the Export sheet before overwriting its chapters."
         case .noMuxerAvailable:
             "Neither mkvmerge (mkvtoolnix) nor ffmpeg is installed. Install mkvtoolnix or ffmpeg in Settings > Dependencies."
         case .muxFailed(let engine, let code, let detail):
@@ -150,13 +164,15 @@ public enum MKVMuxer: Sendable {
         return args
     }
 
-    /// Builds deterministic `ffmpeg -c copy` fallback arguments when `mkvmerge` is not installed.
+    /// Builds deterministic `ffmpeg -c copy` arguments (used as fallback when `mkvmerge` is absent
+    /// or whenever custom `FFMETADATA1` chapters are supplied via `-map_chapters`).
     public static func buildFFmpegFallbackArguments(
         sourceVideoURL: URL,
         subtitleURL: URL,
         existingSubtitleStreamCount: Int = 0,
         existingAttachmentStreamCount: Int = 0,
         options: MKVMuxOptions,
+        chaptersMetadataPath: String? = nil,
         outputPathOverride: String? = nil
     ) -> [String] {
         let lang = normalizedLanguageCode(options.languageCode)
@@ -179,13 +195,34 @@ public enum MKVMuxer: Sendable {
             "-i", sourceVideoURL.path,
             "-nostdin", "-protocol_whitelist", "file",
             "-i", subtitleURL.path,
+        ]
+
+        var metadataInputIndex: Int?
+        if let metaPath = chaptersMetadataPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !metaPath.isEmpty
+        {
+            metadataInputIndex = 2
+            args.append(contentsOf: [
+                "-nostdin", "-protocol_whitelist", "file",
+                "-i", metaPath,
+            ])
+        }
+
+        args.append(contentsOf: [
             "-map", "0",
             "-map", "1:0",
+        ])
+
+        if let metadataInputIndex {
+            args.append(contentsOf: ["-map_chapters", "\(metadataInputIndex)"])
+        }
+
+        args.append(contentsOf: [
             "-c", "copy",
             "-metadata:s:s:\(subIndex)", "language=\(lang)",
             "-metadata:s:s:\(subIndex)", "title=\(title)",
             "-disposition:s:\(subIndex)", dispositionValue,
-        ]
+        ])
 
         for (offset, fontPath) in deduplicatedFontPaths(options.fontAttachmentPaths).enumerated() {
             args.append(contentsOf: [
@@ -200,6 +237,7 @@ public enum MKVMuxer: Sendable {
 
     /// Executes non-destructive MKV muxing off the main actor, writing to a temporary `.partial.mkv`
     /// and atomically promoting it to `options.outputURL` on success (or removing partial output on cancel/failure).
+    /// When `options.chapters` is supplied, writes a temporary `FFMETADATA1` file (`-map_chapters`) and cleans it up in `defer`.
     public static func mux(
         sourceVideoURL: URL,
         subtitleURL: URL,
@@ -208,7 +246,8 @@ public enum MKVMuxer: Sendable {
         ffmpegPath: String?,
         existingSubtitleStreamCount: Int = 0,
         existingAttachmentStreamCount: Int? = nil,
-        ffprobePath: String? = nil
+        ffprobePath: String? = nil,
+        sourceHasOrderedChapters: Bool = false
     ) async throws -> MKVMuxResult {
         try Task.checkCancellation()
 
@@ -221,18 +260,37 @@ public enum MKVMuxer: Sendable {
         }
         _ = try checkDestination(options.outputURL, source: sourceVideoURL)
 
+        let normalizedChapters: [ChapterDraft] = {
+            guard let supplied = options.chapters, !supplied.isEmpty else { return [] }
+            return ChapterMetadataEngine.normalizeChapters(supplied)
+        }()
+        let wantsChapterMux = !normalizedChapters.isEmpty
+
+        if wantsChapterMux && sourceHasOrderedChapters && !options.allowOrderedChapterOverwrite {
+            throw MKVMuxError.orderedChaptersProtected
+        }
+
+        let resolvedMkvmerge = mkvmergePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedFFmpeg = ffmpegPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+
         let chosenEngine: MKVMuxEngine
         let executablePath: String
-        if let mkv = mkvmergePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !mkv.isEmpty,
-           fm.isExecutableFile(atPath: mkv)
-        {
+        if wantsChapterMux {
+            // FFMETADATA1 chapter injection uses `ffmpeg -i <metadata> -map_chapters <idx>`.
+            if let ff = resolvedFFmpeg, !ff.isEmpty, fm.isExecutableFile(atPath: ff) {
+                chosenEngine = .ffmpegFallback
+                executablePath = ff
+            } else {
+                throw MKVMuxError.muxFailed(
+                    engine: .ffmpegFallback,
+                    exitCode: -1,
+                    detail: "ffmpeg is required to write FFMETADATA1 chapters into MKV. Install ffmpeg in Settings > Dependencies."
+                )
+            }
+        } else if let mkv = resolvedMkvmerge, !mkv.isEmpty, fm.isExecutableFile(atPath: mkv) {
             chosenEngine = .mkvmerge
             executablePath = mkv
-        } else if let ff = ffmpegPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !ff.isEmpty,
-                  fm.isExecutableFile(atPath: ff)
-        {
+        } else if let ff = resolvedFFmpeg, !ff.isEmpty, fm.isExecutableFile(atPath: ff) {
             chosenEngine = .ffmpegFallback
             executablePath = ff
         } else {
@@ -241,7 +299,7 @@ public enum MKVMuxer: Sendable {
 
         let candidates = options.fontAttachmentPaths.compactMap(validatedFont)
         var source: ProbedMediaInfo?
-        if !candidates.isEmpty {
+        if !candidates.isEmpty || wantsChapterMux {
             let sibling = URL(fileURLWithPath: executablePath).deletingLastPathComponent().appendingPathComponent("ffprobe")
             let probe = ffprobePath ?? sibling.path
             if fm.isExecutableFile(atPath: probe) {
@@ -251,11 +309,18 @@ public enum MKVMuxer: Sendable {
                 if result.status == 0 { source = try? FFprobeParser.parse(jsonData: result.stdout) }
                 try Task.checkCancellation()
             }
-            if chosenEngine == .ffmpegFallback, source == nil, existingAttachmentStreamCount == nil {
+            if !candidates.isEmpty, chosenEngine == .ffmpegFallback, source == nil, existingAttachmentStreamCount == nil {
                 throw MKVMuxError.muxFailed(engine: chosenEngine, exitCode: -1,
                     detail: "Couldn’t count existing attachments. Check ffprobe or remove the new fonts.")
             }
         }
+
+        if wantsChapterMux, (sourceHasOrderedChapters || source?.hasOrderedChapters == true),
+           !options.allowOrderedChapterOverwrite
+        {
+            throw MKVMuxError.orderedChaptersProtected
+        }
+
         let attachments = source?.attachmentFilenames ?? []
         let validFonts = deduplicatedFontPaths(candidates, excluding: attachments.compactMap { $0 })
         var cleanedOptions = options
@@ -267,6 +332,26 @@ public enum MKVMuxer: Sendable {
             path: ".\(cleanedOptions.outputURL.deletingPathExtension().lastPathComponent).\(UUID().uuidString).partial.mkv",
             directoryHint: .notDirectory
         )
+
+        var tempMetadataURL: URL?
+        defer {
+            if let tempMetadataURL {
+                try? fm.removeItem(at: tempMetadataURL)
+            }
+        }
+        if wantsChapterMux {
+            let durationMs = source.map { Int(($0.durationSeconds * 1_000).rounded()) }
+            let ffmetadata = ChapterMetadataEngine.serializeFFMetadata(
+                chapters: normalizedChapters,
+                durationMs: (durationMs ?? 0) > 0 ? durationMs : nil
+            )
+            let metaURL = outputDir.appending(
+                path: ".\(cleanedOptions.outputURL.deletingPathExtension().lastPathComponent).\(UUID().uuidString).ffmetadata.txt",
+                directoryHint: .notDirectory
+            )
+            try Data(ffmetadata.utf8).write(to: metaURL, options: .atomic)
+            tempMetadataURL = metaURL
+        }
 
         let arguments: [String]
         switch chosenEngine {
@@ -284,6 +369,7 @@ public enum MKVMuxer: Sendable {
                 existingSubtitleStreamCount: source?.subtitleTracks.count ?? existingSubtitleStreamCount,
                 existingAttachmentStreamCount: source == nil ? (existingAttachmentStreamCount ?? 0) : attachments.count,
                 options: cleanedOptions,
+                chaptersMetadataPath: tempMetadataURL?.path,
                 outputPathOverride: partialURL.path
             )
         }
@@ -315,7 +401,8 @@ public enum MKVMuxer: Sendable {
             return MKVMuxResult(
                 outputURL: cleanedOptions.outputURL,
                 engineUsed: chosenEngine,
-                attachedFontCount: validFonts.count
+                attachedFontCount: validFonts.count,
+                muxedChapterCount: normalizedChapters.count
             )
         } catch is CancellationError {
             try? fm.removeItem(at: partialURL)

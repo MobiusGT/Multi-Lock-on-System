@@ -1,5 +1,7 @@
+import CoreGraphics
 import Foundation
 import MultiLockOnSystemKit
+import PsychoFrame
 import SwiftData
 
 /// A dedicated read context is created off the main actor, after flushing the editor.
@@ -40,6 +42,7 @@ extension ExportableSubtitleCue {
 nonisolated struct ExportCueTable: Sendable {
     var cues: [ExportableSubtitleCue] = []
     var inputs: [SubtitleQCCueInput] = []
+    var chapterCues: [WorkerChapterCueInput] = []
     var exportable = 0
     var noise = 0
     var typeset = 0
@@ -47,6 +50,7 @@ nonisolated struct ExportCueTable: Sendable {
     init(_ records: [SubtitleCue]) {
         cues.reserveCapacity(records.count)
         inputs.reserveCapacity(records.count)
+        chapterCues.reserveCapacity(records.count)
         for cue in records {
             if Task.isCancelled { break }
             let value = ExportableSubtitleCue(record: cue)
@@ -54,7 +58,19 @@ nonisolated struct ExportCueTable: Sendable {
             inputs.append(SubtitleQCCueInput(id: cue.uid, exportable: value))
             if cue.isNoise { noise += 1; continue }
             if cue.isTypeset { typeset += 1 }
-            if !cue.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { exportable += 1 }
+            let trimmedText = cue.editedText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedText.isEmpty { exportable += 1 }
+            if !trimmedText.isEmpty || !cue.sttOriginal.isEmpty || !cue.sttRomanized.isEmpty {
+                chapterCues.append(
+                    WorkerChapterCueInput(
+                        startMs: cue.startMs,
+                        endMs: cue.endMs,
+                        text: trimmedText,
+                        sttOriginal: cue.sttOriginal,
+                        sttRomaji: cue.sttRomanized
+                    )
+                )
+            }
         }
     }
 
@@ -65,6 +81,17 @@ nonisolated struct ExportCueTable: Sendable {
             SubtitleQCCueInput(
                 id: row.id, index: row.rowIndex, startMs: row.masterStartMs, endMs: row.masterEndMs,
                 zone: row.masterIsTopZone ? .top : .bottom, text: row.masterText, isTypeset: false, isNoise: false
+            )
+        }
+        chapterCues = rows.compactMap { row in
+            let text = row.masterText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty || !row.originalCC.isEmpty || !row.romaji.isEmpty else { return nil }
+            return WorkerChapterCueInput(
+                startMs: row.masterStartMs,
+                endMs: row.masterEndMs,
+                text: text,
+                sttOriginal: row.originalCC,
+                sttRomaji: row.romaji
             )
         }
     }
@@ -78,15 +105,49 @@ nonisolated struct ExportContext: Sendable {
     let mediaPath: String
     let trackPath: String?
     let revisions: [TranslationRevisionEntry]
-    let chapters: [MediaChapter]
+    let chapters: [MultiLockOnSystemKit.MediaChapter]
+    let hasOrderedChapters: Bool
+    let durationMs: Int
+    let honorificsPolicy: String
+    let glossary: [WorkerGlossaryTerm]
+    let sceneBoundaries: [SceneCutBoundary]
+    let sceneCutsCacheDirectory: URL?
     let opening: String?
     let ending: String?
     var options: SubtitleExportOptions
     var table: ExportCueTable
+    var resolvedSceneBoundaries: [SceneCutBoundary] = []
     var templates: [MatchedChapterTemplate] = []
     var muxSource: URL?
     var writableParent: URL?
     var directory: URL?
+
+    var effectiveDurationMs: Int {
+        max(
+            durationMs,
+            chapters.map(\.endMs).max() ?? 0,
+            table.chapterCues.map(\.endMs).max() ?? 0
+        )
+    }
+
+    var chapterDetection: ChapterDetectionSummary {
+        ChapterMetadataEngine.analyze(chapters: chapters, hasOrderedChapters: hasOrderedChapters)
+    }
+
+    func proposeBaselineChapters() -> [ChapterDraft] {
+        let spans = table.chapterCues.map {
+            ChapterDialogueSpan(startMs: $0.startMs, endMs: $0.endMs, text: $0.text)
+        }
+        let boundaries = resolvedSceneBoundaries.isEmpty ? sceneBoundaries : resolvedSceneBoundaries
+        return ChapterMetadataEngine.proposeBaselineChapters(
+            existingChapters: chapters,
+            durationMs: effectiveDurationMs,
+            sceneBoundaries: boundaries,
+            dialogueSpans: spans,
+            hasOpeningTemplate: opening != nil,
+            hasEndingTemplate: ending != nil
+        )
+    }
 
     func stem(for format: SubtitleExportFormat) -> String {
         if isComparison {
@@ -114,7 +175,15 @@ nonisolated struct ExportContext: Sendable {
         )
         let fm = FileManager.default
         if !mediaPath.isEmpty, fm.fileExists(atPath: mediaPath) {
-            snapshot.muxSource = URL(fileURLWithPath: mediaPath)
+            let mediaURL = URL(fileURLWithPath: mediaPath)
+            snapshot.muxSource = mediaURL
+            if !sceneBoundaries.isEmpty {
+                snapshot.resolvedSceneBoundaries = sceneBoundaries
+            } else if let cacheDir = sceneCutsCacheDirectory,
+                      let cached = SceneCutDetector.loadCachedSceneBoundaries(in: cacheDir, videoURL: mediaURL)
+            {
+                snapshot.resolvedSceneBoundaries = cached
+            }
         }
         if !sourcePath.isEmpty {
             let parent = URL(fileURLWithPath: sourcePath).deletingLastPathComponent()
@@ -225,13 +294,30 @@ extension AppModel {
         guard flushPendingCueEdits() else {
             throw SubtitleExportError.writeFailed(fileName: "Subtitle edits", reason: extractionErrorMessage ?? "")
         }
+        let sceneCutsCacheDir = presetAssetsRootDirectory.appending(path: "cache/scene_cuts", directoryHint: .isDirectory)
         if comparison {
             let preset = resolvedSubComparePreset()
             let path = subCompareVideoURL?.path ?? ""
+            let durationMs: Int = {
+                if let probed = subComparePlayer.videoInfo, probed.durationSeconds > 0 {
+                    return Int((probed.durationSeconds * 1_000).rounded())
+                }
+                if subComparePlayer.durationMs > 0 {
+                    return subComparePlayer.durationMs
+                }
+                return subCompareChapters.map(\.endMs).max() ?? 0
+            }()
+            let glossaryTerms = (preset?.glossaryEntries ?? []).map {
+                WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
+            }
             return ExportContext(
                 id: subCompareSessionID, isComparison: true, sourcePath: path, mediaPath: path,
                 trackPath: subCompareTracks.compactMap(\.sourcePath).first,
                 revisions: makeSubCompareReleaseNoteEntries(), chapters: subCompareChapters,
+                hasOrderedChapters: subCompareHasOrderedChapters, durationMs: durationMs,
+                honorificsPolicy: preset?.honorificsPolicy.rawValue ?? HonorificsPolicy.flagMismatches.rawValue,
+                glossary: glossaryTerms, sceneBoundaries: subCompareBoundaries,
+                sceneCutsCacheDirectory: sceneCutsCacheDir,
                 opening: preset?.openingTemplateASSPath, ending: preset?.endingTemplateASSPath,
                 options: SubtitleExportOptions(
                     videoWidth: subCompareVideoWidth, videoHeight: subCompareVideoHeight,
@@ -245,9 +331,23 @@ extension AppModel {
         let target = if let jobUID { fetchJob(uid: jobUID) } else { activeExportJob() }
         guard let job = target else { throw SubtitleExportError.noExportableCues }
         let preset = resolvedPreset(for: job)
+        let glossaryTerms = (preset?.glossaryEntries ?? []).map {
+            WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
+        }
+        let matchingTimingBoundaries: [SceneCutBoundary] = {
+            if let tfURL = timingFixerVideoURL, tfURL.path == job.effectiveMediaPath {
+                return timingFixerSceneBoundaries
+            }
+            return []
+        }()
         return ExportContext(
             id: job.uid, isComparison: false, sourcePath: job.sourcePath, mediaPath: job.effectiveMediaPath,
             trackPath: nil, revisions: job.translationRevisions, chapters: job.probedChapters,
+            hasOrderedChapters: job.hasOrderedChapters,
+            durationMs: max(0, Int((job.durationSeconds * 1_000).rounded())),
+            honorificsPolicy: preset?.honorificsPolicy.rawValue ?? HonorificsPolicy.flagMismatches.rawValue,
+            glossary: glossaryTerms, sceneBoundaries: matchingTimingBoundaries,
+            sceneCutsCacheDirectory: sceneCutsCacheDir,
             opening: preset?.openingTemplateASSPath, ending: preset?.endingTemplateASSPath,
             options: SubtitleExportOptions(
                 videoWidth: job.videoWidth, videoHeight: job.videoHeight, title: job.title,
@@ -304,5 +404,110 @@ extension AppModel {
         context.options.assStyle = styleOverride ?? context.options.assStyle
         context.options.extraASSBundles = extraASSBundles
         return try context.write(to: directory, format: format)
+    }
+
+    // MARK: - S-056 Hybrid Spoiler-Free Chapters Helpers
+
+    /// Prepares a scoped `PRIMARY` worker request for opt-in `generate_chapters` execution.
+    func makeChapterGenerationRequest(
+        for context: ExportContext,
+        mode: ChapterWorkflowMode,
+        currentDrafts: [ChapterDraft],
+        mockResponses: [String]? = nil
+    ) throws -> ChapterGenerationRunRequest {
+        if mockResponses == nil {
+            workerSync.syncSourcesOnLaunch()
+        }
+        let uvPath = dependencies.probes[.uv]?.executablePath
+        guard var launch = workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+            throw LinePolishRunnerError.workerEnvironmentUnavailable
+        }
+        launch.clearEndpointCredentials()
+
+        let target = try LinePolishRunner.resolveTarget(
+            engines: engines.configuration,
+            remoteServers: engines.remoteServers
+        )
+
+        if mockResponses == nil {
+            let secrets = try LinePolishRunner.secretEnvironment(
+                for: target,
+                readSecret: { [weak self] account in
+                    (try? self?.engines.secretStore.read(account: account)) ?? nil
+                },
+                readRemoteToken: { [weak self] server in
+                    self?.engines.readRemoteServerToken(for: server)
+                }
+            )
+            try launch.setEndpointEnvironment(secrets, for: .primary)
+        }
+
+        let existingInputs: [WorkerChapterInput] = (mode == .renameExisting ? currentDrafts : []).map {
+            WorkerChapterInput(startMs: $0.startMs, endMs: $0.endMs, title: $0.title, kind: $0.kind.rawValue)
+        }
+        let candidateInputs: [WorkerChapterInput] = (mode == .generateNew ? currentDrafts : []).map {
+            WorkerChapterInput(startMs: $0.startMs, endMs: $0.endMs, title: $0.title, kind: $0.kind.rawValue)
+        }
+        let majorCuts = (context.resolvedSceneBoundaries.isEmpty ? context.sceneBoundaries : context.resolvedSceneBoundaries)
+            .filter { $0.visualChangeScore == nil || ($0.visualChangeScore ?? 0) >= ChapterMetadataEngine.defaultMajorSceneCutThreshold }
+            .map(\.timestampMs)
+
+        return ChapterGenerationRunRequest(
+            target: target,
+            mode: mode,
+            sourceLanguage: context.options.sourceLanguage,
+            honorificsPolicy: context.honorificsPolicy,
+            episodeTitle: context.options.title,
+            durationMs: context.effectiveDurationMs,
+            existingChapters: existingInputs,
+            candidateChapters: candidateInputs,
+            sceneCutMs: majorCuts,
+            cues: context.table.chapterCues,
+            glossary: context.glossary,
+            maxRateLimitWaitSeconds: engines.configuration.geminiMaxRateLimitWaitSeconds,
+            launchConfiguration: launch,
+            mockResponses: mockResponses
+        )
+    }
+
+    /// Captures a compact off-clock, video-only start-frame thumbnail via `PsychoFrameTools.captureFrame`
+    /// without disturbing any live playback clock or controller state.
+    @concurrent
+    nonisolated static func captureChapterThumbnail(
+        videoURL: URL,
+        atMs startMs: Int,
+        maxPixelWidth: Int = 192
+    ) async throws -> CGImage {
+        try Task.checkCancellation()
+        let fullFrame = try await PsychoFrameTools.captureFrame(
+            from: .file(videoURL),
+            at: RationalTime(milliseconds: Double(max(0, startMs))),
+            displayPolicy: .init(cropMode: .mkvPixelCrop, aspectMode: .displayDAR)
+        )
+        try Task.checkCancellation()
+        return downsampleCGImage(fullFrame, maxWidth: maxPixelWidth) ?? fullFrame
+    }
+
+    private nonisolated static func downsampleCGImage(_ image: CGImage, maxWidth: Int) -> CGImage? {
+        let srcW = image.width
+        let srcH = image.height
+        guard srcW > maxWidth, srcW > 0, srcH > 0, maxWidth > 0 else { return image }
+        let scale = Double(maxWidth) / Double(srcW)
+        let dstW = max(1, Int((Double(srcW) * scale).rounded()))
+        let dstH = max(1, Int((Double(srcH) * scale).rounded()))
+        guard let colorSpace = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: dstW,
+                  height: dstH,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+              )
+        else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
+        return ctx.makeImage()
     }
 }

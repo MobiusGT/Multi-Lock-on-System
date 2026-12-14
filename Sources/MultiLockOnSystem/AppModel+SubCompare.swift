@@ -975,6 +975,7 @@ extension AppModel {
         cancelSubCompareBackgroundWork()
         subCompareSceneCutMs = []
         subCompareChapters = []
+        subCompareHasOrderedChapters = false
         subCompareVideoWidth = 1920
         subCompareVideoHeight = 1080
         recomputeSubCompareTimingScores(reapplyMode: false)
@@ -1012,6 +1013,7 @@ extension AppModel {
                     self.subCompareVideoWidth = max(320, probed.width)
                     self.subCompareVideoHeight = max(240, probed.height)
                     self.subCompareChapters = probed.chapters
+                    self.subCompareHasOrderedChapters = probed.hasOrderedChapters
                     self.refreshSubCompareLiveSubtitles()
                     self.notifySubCompareMutated()
                     if self.subCompareOriginalCCCues.isEmpty, !self.isSubCompareBusy,
@@ -2173,6 +2175,7 @@ extension AppModel {
             Task { await player.teardown() }
         }
         subCompareChapters = []
+        subCompareHasOrderedChapters = false
         subCompareAudioTracks = []
         subCompareSTTLanguageOverride = nil
         subCompareSessionID = session.id
@@ -2240,6 +2243,7 @@ extension AppModel {
         subCompareAnchorSlot = 0
         subCompareMergeNonDialogueSlot = nil
         subCompareChapters = []
+        subCompareHasOrderedChapters = false
         subCompareAlignmentMode = .autoHybrid
         subCompareTimingMode = .recommendedTrack
         subComparePinnedTimingSlot = nil

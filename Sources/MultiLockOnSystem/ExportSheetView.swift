@@ -1,5 +1,7 @@
 import AppKit
+import CoreMedia
 import MultiLockOnSystemKit
+import PsychoFrame
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
@@ -69,6 +71,22 @@ struct ExportSheetView: View {
     @State private var lastResult: SubtitleExportResult? = nil
     @State private var errorMessage: String? = nil
 
+    // S-056 Hybrid Spoiler-Free MKV Chapters state
+    @State private var showChaptersSection: Bool = false
+    @State private var includeChaptersInMux: Bool = false
+    @State private var orderedChaptersUnlocked: Bool = false
+    @State private var chapterDrafts: [ChapterDraft] = []
+    @State private var showChapterThumbnails: Bool = false
+    @State private var chapterThumbnails: [ChapterThumbnailKey: NSImage] = [:]
+    @State private var chapterThumbnailTask: Task<Void, Never>?
+    @State private var isGeneratingChaptersAI: Bool = false
+    @State private var chapterAIProgressText: String = ""
+    @State private var chapterAIStatusMessage: String? = nil
+    @State private var chapterAIErrorMessage: String? = nil
+    @State private var chapterAITask: Task<Void, Never>?
+    @State private var activeChapterPreview: ActiveChapterPreview? = nil
+    @State private var chapterPreviewLoadTask: Task<Void, Never>?
+
     private var isSubCompareExport: Bool {
         model.sidebar == .subCompare && !model.subCompareRows.isEmpty
     }
@@ -118,6 +136,7 @@ struct ExportSheetView: View {
                         styleOverrideSection
                         if !format.isStandalone && muxSourceVideoURL != nil {
                             muxMKVSection
+                            mkvChaptersSection
                         }
                         destinationSection
 
@@ -154,7 +173,7 @@ struct ExportSheetView: View {
             Divider()
             footerBar
         }
-        .frame(width: 600, height: 544) // grid: ok modal sheet proportion
+        .frame(width: LayoutMetric.sheetWide, height: 584) // grid: ok modal sheet proportion
         .onAppear { model.flushPendingCueEdits() }
         .task(id: model.exportRevision) { await loadContext() }
         .task(id: PreflightKey(revision: loadedRevision, style: styleDraft, cleanup: cleanup,
@@ -183,7 +202,10 @@ struct ExportSheetView: View {
             await refreshQCReport()
         }
         .interactiveDismissDisabled(exportTask != nil)
-        .onDisappear { exportTask?.cancel() }
+        .onDisappear {
+            exportTask?.cancel()
+            cancelChapterBackgroundWork(teardownPlayer: true)
+        }
     }
 
     private struct PreflightKey: Equatable {
@@ -331,6 +353,14 @@ struct ExportSheetView: View {
                 destinationURL = prepared.directory ?? FileManager.default.temporaryDirectory
                 includeReleaseNotes = !prepared.revisions.isEmpty
                 styleDraft = prepared.options.assStyle
+                cancelChapterBackgroundWork(teardownPlayer: false)
+                chapterDrafts = prepared.proposeBaselineChapters()
+                orderedChaptersUnlocked = false
+                includeChaptersInMux = false
+                chapterThumbnails.removeAll()
+                chapterAIStatusMessage = nil
+                chapterAIErrorMessage = nil
+                activeChapterPreview = nil
             }
             if context == nil { errorMessage = nil }
             context = prepared
@@ -943,6 +973,496 @@ struct ExportSheetView: View {
         }
     }
 
+    // MARK: - Hybrid Spoiler-Free MKV Chapters (S-056)
+
+    private var chapterDetectionSummary: ChapterDetectionSummary {
+        context?.chapterDetection ?? ChapterDetectionSummary(
+            mode: .generateNew,
+            existingChapterCount: 0,
+            genericChapterCount: 0,
+            hasOrderedChapters: false
+        )
+    }
+
+    private var isOrderedChapterLocked: Bool {
+        chapterDetectionSummary.hasOrderedChapters && !orderedChaptersUnlocked
+    }
+
+    private var mkvChaptersSection: some View {
+        let summary = chapterDetectionSummary
+        let countLabel = chapterDrafts.isEmpty ? "0 chapters" : "\(chapterDrafts.count) chapter\(chapterDrafts.count == 1 ? "" : "s")"
+        let statusTag: String = {
+            if isOrderedChapterLocked { return "Ordered Chapters Protected" }
+            if includeChaptersInMux { return "Muxing \(countLabel)" }
+            return "\(summary.badgeTitle) · \(countLabel)"
+        }()
+
+        return VStack(alignment: .leading, spacing: Space.sm) {
+            FullRowDisclosure(
+                "MKV Chapters (S-056)",
+                collapsedTitle: "MKV Chapters (\(statusTag))",
+                help: "Click anywhere on this row to inspect, rename, generate, preview, and mux spoiler-free MKV chapters",
+                isExpanded: $showChaptersSection
+            ) {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    // Status badges + contextual help
+                    HStack(spacing: Space.sm) {
+                        StatusBadge(
+                            title: summary.badgeTitle,
+                            symbol: summary.mode == .renameExisting ? "list.bullet.rectangle" : "sparkles.rectangle.stack",
+                            tone: summary.mode == .renameExisting ? .info : .neutral
+                        )
+                        if summary.hasOrderedChapters {
+                            StatusBadge(
+                                title: orderedChaptersUnlocked ? "Ordered Chapters Unlocked" : "Ordered Chapters Protected",
+                                symbol: orderedChaptersUnlocked ? "lock.open.fill" : "lock.shield.fill",
+                                tone: .warning
+                            )
+                        }
+                        Spacer(minLength: Space.xs)
+                        InfoPopoverButton(
+                            title: "Hybrid Spoiler-Free MKV Chapters",
+                            message: "Detects generic chapter titles (Chapter 1, Part A, timestamps) to choose Rename vs. Generate mode automatically.\n\nPropose Baseline uses zero-AI OP/ED gaps, major scene cuts (>= 0.30), and dialogue gaps. Opt-in AI Rename/Generate creates spoiler-free titles with Unsure flags and best guesses.\n\nVerify any chapter via targeted PsychoFrame previews (First 30s / Last 30s for >= 30 s chapters, or single Preview under 30 s) before FFMETADATA1 muxing."
+                        )
+                    }
+
+                    Text(summary.detailText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    // Ordered-chapter / linked-segment safety warning
+                    if summary.hasOrderedChapters {
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            HStack(alignment: .top, spacing: Space.sm) {
+                                Image(systemName: "lock.shield.fill")
+                                    .foregroundStyle(Surface.warning)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Matroska Ordered Chapters / Linked Segments Detected")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Surface.warning)
+                                    Text("Chapter replacement is locked by default so linked-segment OP/ED editions are never overwritten silently.")
+                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            Toggle("Unlock chapter replacement for this export", isOn: $orderedChaptersUnlocked)
+                                .toggleStyle(.checkbox)
+                                .font(.caption)
+                                .help("Allow writing custom FFMETADATA1 chapters onto a copy of this ordered-chapter MKV")
+                                .onChange(of: orderedChaptersUnlocked) { _, unlocked in
+                                    if !unlocked { includeChaptersInMux = false }
+                                }
+                        }
+                        .padding(Space.sm)
+                        .background(Surface.warningFill, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                                .strokeBorder(Surface.warning.opacity(0.45), lineWidth: 1)
+                        )
+                    }
+
+                    // Include in MKV remux toggle
+                    HStack(spacing: Space.sm) {
+                        Toggle("Include edited chapters in muxed .mkv (FFMETADATA1)", isOn: $includeChaptersInMux)
+                            .toggleStyle(.checkbox)
+                            .disabled(isOrderedChapterLocked || chapterDrafts.isEmpty)
+                            .help("Write the verified chapter list via a temporary FFMETADATA1 file (-map_chapters) into the non-destructive .muxed.mkv copy")
+                            .onChange(of: includeChaptersInMux) { _, enabled in
+                                if enabled {
+                                    alsoMuxMKV = true
+                                }
+                            }
+                        Spacer(minLength: 0)
+                    }
+
+                    // Action bar (Zero-AI baseline + Opt-In AI + Add + Thumbnails)
+                    HStack(spacing: Space.sm) {
+                        Button("Propose Baseline", systemImage: "wand.and.rays") {
+                            proposeBaselineChapters()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isGeneratingChaptersAI)
+                        .help("Recompute zero-AI structural chapters from container OP/ED metadata, major scene cuts (>= 0.30), and dialogue gaps")
+
+                        if isGeneratingChaptersAI {
+                            HStack(spacing: Space.xs) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text(chapterAIProgressText.isEmpty ? "Generating…" : chapterAIProgressText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Button("Cancel") {
+                                    cancelChapterAIGeneration()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .help("Cancel spoiler-free AI chapter generation")
+                            }
+                        } else {
+                            let aiTitle = summary.mode == .renameExisting
+                                ? "AI Rename Spoiler-Free"
+                                : "AI Generate Spoiler-Free"
+                            Button(aiTitle, systemImage: "sparkles") {
+                                runAIChapterGeneration()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(context == nil)
+                            .help("Opt-in single-shot AI chapter naming with strict spoiler-free guardrails and Unsure flags")
+                        }
+
+                        Button("Add Chapter", systemImage: "plus") {
+                            appendChapterRow()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isGeneratingChaptersAI)
+                        .help("Add a new editable chapter row")
+
+                        Spacer(minLength: Space.xs)
+
+                        Toggle("Thumbnails", isOn: $showChapterThumbnails)
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+                            .help("Lazily capture off-clock video-only start-frame thumbnails via PsychoFrameTools without disturbing active playback")
+                            .onChange(of: showChapterThumbnails) { _, enabled in
+                                if enabled {
+                                    scheduleChapterThumbnailCapture()
+                                } else {
+                                    chapterThumbnailTask?.cancel()
+                                    chapterThumbnailTask = nil
+                                }
+                            }
+                    }
+
+                    if let chapterAIStatusMessage, !chapterAIStatusMessage.isEmpty {
+                        HStack(spacing: Space.xs) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(Surface.success)
+                            Text(chapterAIStatusMessage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    if let chapterAIErrorMessage, !chapterAIErrorMessage.isEmpty {
+                        HStack(alignment: .top, spacing: Space.xs) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(Surface.warning)
+                            Text(chapterAIErrorMessage)
+                                .font(.caption)
+                                .foregroundStyle(Surface.warning)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(Space.sm)
+                        .background(Surface.warningFill, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+                    }
+
+                    // Compact inline PsychoFrame chapter preview strip (active only while previewing a chapter)
+                    if let active = activeChapterPreview {
+                        ChapterPreviewStrip(
+                            player: model.chapterPreviewPlayer,
+                            preview: active,
+                            onStop: { stopChapterPreview() }
+                        )
+                    }
+
+                    // Editable chapter list
+                    if chapterDrafts.isEmpty {
+                        Text("No chapters yet. Click Propose Baseline, AI Generate Spoiler-Free, or Add Chapter.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, Space.xs)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                ForEach($chapterDrafts) { $chapter in
+                                    let thumbKey = ChapterThumbnailKey(chapterID: chapter.id, startMs: chapter.startMs)
+                                    ChapterEditorRow(
+                                        chapter: $chapter,
+                                        showThumbnail: showChapterThumbnails,
+                                        thumbnail: chapterThumbnails[thumbKey],
+                                        activePreview: activeChapterPreview,
+                                        maxDurationMs: context?.effectiveDurationMs ?? 0,
+                                        onTimestampCommitted: {
+                                            normalizeDraftsInPlace()
+                                            if showChapterThumbnails {
+                                                scheduleChapterThumbnailCapture()
+                                            }
+                                        },
+                                        onPreviewFirst: { playChapterPreview(chapter, segment: .first30s) },
+                                        onPreviewLast: { playChapterPreview(chapter, segment: .last30s) },
+                                        onPreviewFull: { playChapterPreview(chapter, segment: .fullClip) },
+                                        onDelete: { deleteChapterRow(id: chapter.id) }
+                                    )
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 260)
+                    }
+                }
+            }
+            .padding(Space.md)
+            .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                    .strokeBorder(
+                        isOrderedChapterLocked ? Surface.warning.opacity(0.45) : Surface.hairline,
+                        lineWidth: 1
+                    )
+            )
+        }
+    }
+
+    private func proposeBaselineChapters() {
+        guard let context else { return }
+        stopChapterPreview()
+        chapterDrafts = context.proposeBaselineChapters()
+        chapterAIErrorMessage = nil
+        chapterAIStatusMessage = "Proposed \(chapterDrafts.count) zero-AI baseline chapter\(chapterDrafts.count == 1 ? "" : "s")."
+        if showChapterThumbnails {
+            scheduleChapterThumbnailCapture()
+        }
+    }
+
+    private func appendChapterRow() {
+        let maxDur = max(context?.effectiveDurationMs ?? 0, chapterDrafts.map(\.endMs).max() ?? 0)
+        let startMs: Int
+        let endMs: Int
+        if let last = chapterDrafts.last {
+            if maxDur > last.endMs + 1_000 {
+                startMs = last.endMs
+                endMs = maxDur
+            } else {
+                let midpoint = last.startMs + max(1_000, last.durationMs / 2)
+                if chapterDrafts.indices.contains(chapterDrafts.count - 1) && midpoint < last.endMs {
+                    chapterDrafts[chapterDrafts.count - 1].endMs = midpoint
+                    startMs = midpoint
+                    endMs = last.endMs
+                } else {
+                    startMs = last.endMs
+                    endMs = last.endMs + 30_000
+                }
+            }
+        } else {
+            startMs = 0
+            endMs = max(30_000, maxDur)
+        }
+        chapterDrafts.append(
+            ChapterDraft(
+                title: "Chapter \(chapterDrafts.count + 1)",
+                startMs: startMs,
+                endMs: endMs,
+                isConfirmed: true,
+                sourceNote: "Manual"
+            )
+        )
+        normalizeDraftsInPlace()
+        if showChapterThumbnails {
+            scheduleChapterThumbnailCapture()
+        }
+    }
+
+    private func deleteChapterRow(id: UUID) {
+        if activeChapterPreview?.chapterID == id {
+            stopChapterPreview()
+        }
+        chapterDrafts.removeAll { $0.id == id }
+        if chapterDrafts.isEmpty {
+            includeChaptersInMux = false
+        }
+    }
+
+    private func normalizeDraftsInPlace() {
+        let maxDur = context?.effectiveDurationMs ?? 0
+        chapterDrafts = ChapterMetadataEngine.normalizeChapters(
+            chapterDrafts,
+            durationMs: maxDur > 0 ? maxDur : nil
+        )
+    }
+
+    private func runAIChapterGeneration() {
+        guard let context, !isGeneratingChaptersAI else { return }
+        let mode = context.chapterDetection.mode
+        let seedDrafts = chapterDrafts.isEmpty ? context.proposeBaselineChapters() : chapterDrafts
+        let request: ChapterGenerationRunRequest
+        do {
+            request = try model.makeChapterGenerationRequest(
+                for: context,
+                mode: mode,
+                currentDrafts: seedDrafts
+            )
+        } catch {
+            chapterAIErrorMessage = error.localizedDescription
+            return
+        }
+
+        let procBox = WorkerProcessBox()
+        model.chapterGenerationProcessBox = procBox
+        isGeneratingChaptersAI = true
+        chapterAIErrorMessage = nil
+        chapterAIStatusMessage = nil
+        chapterAIProgressText = mode == .renameExisting ? "Renaming chapters…" : "Generating chapters…"
+
+        chapterAITask?.cancel()
+        chapterAITask = Task {
+            defer {
+                if model.chapterGenerationProcessBox === procBox {
+                    isGeneratingChaptersAI = false
+                    chapterAIProgressText = ""
+                    chapterAITask = nil
+                }
+            }
+            do {
+                let outcome = try await LinePolishRunner.runGenerateChapters(
+                    request: request,
+                    processBox: procBox
+                ) { message in
+                    Task { @MainActor in
+                        if model.chapterGenerationProcessBox === procBox, isGeneratingChaptersAI {
+                            chapterAIProgressText = message
+                        }
+                    }
+                }
+                guard !Task.isCancelled, model.chapterGenerationProcessBox === procBox else { return }
+                stopChapterPreview()
+                chapterDrafts = outcome.chapters
+                let unsureCount = outcome.chapters.filter(\.isUnsure).count
+                let unsureNote = unsureCount > 0 ? " (\(unsureCount) flagged Unsure)" : ""
+                chapterAIStatusMessage = "Prepared \(outcome.chapters.count) spoiler-free chapter\(outcome.chapters.count == 1 ? "" : "s") with \(outcome.model)\(unsureNote)."
+                if showChapterThumbnails {
+                    scheduleChapterThumbnailCapture()
+                }
+            } catch is CancellationError {
+                guard model.chapterGenerationProcessBox === procBox else { return }
+                chapterAIStatusMessage = "AI chapter generation cancelled."
+            } catch {
+                guard !Task.isCancelled, model.chapterGenerationProcessBox === procBox else { return }
+                chapterAIErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func cancelChapterAIGeneration() {
+        chapterAITask?.cancel()
+        chapterAITask = nil
+        model.chapterGenerationProcessBox.terminateTreeAndClear()
+        isGeneratingChaptersAI = false
+        chapterAIProgressText = ""
+    }
+
+    private func playChapterPreview(_ chapter: ChapterDraft, segment: ChapterPreviewSegment) {
+        guard let videoURL = muxSourceVideoURL else { return }
+        let range: (startMs: Int, endMs: Int) = {
+            switch segment {
+            case .first30s: chapter.firstPreviewRangeMs
+            case .last30s: chapter.lastPreviewRangeMs
+            case .fullClip: (chapter.startMs, max(chapter.startMs + 100, chapter.endMs))
+            }
+        }()
+
+        let preview = ActiveChapterPreview(
+            chapterID: chapter.id,
+            chapterTitle: chapter.title,
+            segment: segment,
+            startMs: range.startMs,
+            endMs: range.endMs
+        )
+        if activeChapterPreview == preview && model.chapterPreviewPlayer.isPlaying {
+            stopChapterPreview()
+            return
+        }
+
+        activeChapterPreview = preview
+        chapterPreviewLoadTask?.cancel()
+
+        let player = model.chapterPreviewPlayer
+        if player.loadedVideoURL == videoURL && player.isFileLoaded {
+            player.playRange(startMs: range.startMs, endMs: range.endMs, preRollMs: 0, loop: false)
+            return
+        }
+
+        if player.loadedVideoURL != videoURL {
+            player.openVideo(url: videoURL, initialSeekMs: range.startMs)
+        }
+        chapterPreviewLoadTask = Task {
+            for _ in 0..<40 {
+                if Task.isCancelled { return }
+                if player.loadedVideoURL == videoURL && player.isFileLoaded {
+                    if activeChapterPreview == preview {
+                        player.playRange(startMs: range.startMs, endMs: range.endMs, preRollMs: 0, loop: false)
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    private func stopChapterPreview() {
+        chapterPreviewLoadTask?.cancel()
+        chapterPreviewLoadTask = nil
+        activeChapterPreview = nil
+        model.chapterPreviewPlayer.pause()
+    }
+
+    private func scheduleChapterThumbnailCapture() {
+        chapterThumbnailTask?.cancel()
+        guard showChapterThumbnails, let videoURL = muxSourceVideoURL, !chapterDrafts.isEmpty else { return }
+        let targets: [(key: ChapterThumbnailKey, startMs: Int)] = chapterDrafts.compactMap { chapter in
+            let key = ChapterThumbnailKey(chapterID: chapter.id, startMs: chapter.startMs)
+            return chapterThumbnails[key] == nil ? (key, chapter.startMs) : nil
+        }
+        guard !targets.isEmpty else { return }
+
+        chapterThumbnailTask = Task {
+            for target in targets {
+                if Task.isCancelled { return }
+                do {
+                    let cgImage = try await AppModel.captureChapterThumbnail(
+                        videoURL: videoURL,
+                        atMs: target.startMs
+                    )
+                    if Task.isCancelled { return }
+                    let nsImage = NSImage(
+                        cgImage: cgImage,
+                        size: NSSize(width: cgImage.width, height: cgImage.height)
+                    )
+                    chapterThumbnails[target.key] = nsImage
+                } catch is CancellationError {
+                    return
+                } catch {
+                    // Best-effort lazy thumbnail; skip failed seek cleanly without interrupting remaining rows.
+                    continue
+                }
+            }
+        }
+    }
+
+    private func cancelChapterBackgroundWork(teardownPlayer: Bool) {
+        chapterAITask?.cancel()
+        chapterAITask = nil
+        model.chapterGenerationProcessBox.terminateTreeAndClear()
+        isGeneratingChaptersAI = false
+        chapterAIProgressText = ""
+        chapterThumbnailTask?.cancel()
+        chapterThumbnailTask = nil
+        chapterPreviewLoadTask?.cancel()
+        chapterPreviewLoadTask = nil
+        activeChapterPreview = nil
+        if teardownPlayer {
+            let player = model.chapterPreviewPlayer
+            Task { await player.teardown() }
+        }
+    }
+
     private var muxingProgressBanner: some View {
         HStack(spacing: Space.sm) {
             ProgressView()
@@ -999,6 +1519,7 @@ struct ExportSheetView: View {
                 Text(
                     "Created non-destructively via \(result.engineUsed.displayLabel)"
                         + (result.attachedFontCount > 0 ? " · \(result.attachedFontCount) font\(result.attachedFontCount == 1 ? "" : "s") attached" : "")
+                        + (result.muxedChapterCount > 0 ? " · \(result.muxedChapterCount) chapter\(result.muxedChapterCount == 1 ? "" : "s") written" : "")
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -1289,6 +1810,14 @@ struct ExportSheetView: View {
         let mkvmerge = resolvedMkvmergePath
         let ffmpeg = resolvedFFmpegPath
         let ffprobe = model.dependencies.probes[.ffprobe]?.executablePath
+        let hasOrdered = request.hasOrderedChapters
+        let allowOrderedOverwrite = orderedChaptersUnlocked
+        let chaptersForMux: [ChapterDraft]? = (includeChaptersInMux && !chapterDrafts.isEmpty && (!hasOrdered || allowOrderedOverwrite))
+            ? ChapterMetadataEngine.normalizeChapters(
+                chapterDrafts,
+                durationMs: request.effectiveDurationMs > 0 ? request.effectiveDurationMs : nil
+            )
+            : nil
         exportTask = Task { [request] in
             defer {
                 isMuxing = false
@@ -1311,11 +1840,14 @@ struct ExportSheetView: View {
                 )
                 let options = MKVMuxOptions(
                     trackTitle: title, languageCode: language, isDefaultTrack: defaultTrack,
-                    isForcedTrack: forced, fontAttachmentPaths: fonts, outputURL: output
+                    isForcedTrack: forced, fontAttachmentPaths: fonts,
+                    chapters: chaptersForMux, allowOrderedChapterOverwrite: allowOrderedOverwrite,
+                    outputURL: output
                 )
                 let muxed = try await MKVMuxer.mux(
                     sourceVideoURL: source, subtitleURL: subtitle, options: options,
-                    mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe
+                    mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+                    sourceHasOrderedChapters: hasOrdered
                 )
                 try Task.checkCancellation()
                 muxedResult = muxed
@@ -1330,6 +1862,318 @@ struct ExportSheetView: View {
                     errorMessage = error.localizedDescription
                 }
             }
+        }
+    }
+}
+
+// MARK: - S-056 Chapter Editor & PsychoFrame Preview Subviews
+
+private struct ChapterThumbnailKey: Hashable, Sendable {
+    let chapterID: UUID
+    let startMs: Int
+}
+
+private enum ChapterPreviewSegment: String, Equatable, Sendable {
+    case first30s
+    case last30s
+    case fullClip
+
+    var badgeLabel: String {
+        switch self {
+        case .first30s: "First 30s"
+        case .last30s: "Last 30s"
+        case .fullClip: "Preview"
+        }
+    }
+}
+
+private struct ActiveChapterPreview: Equatable, Sendable {
+    let chapterID: UUID
+    let chapterTitle: String
+    let segment: ChapterPreviewSegment
+    let startMs: Int
+    let endMs: Int
+}
+
+/// Leaf-only clock observer keeping `PlaybackClock` ticks strictly out of `ExportSheetView`.
+private struct ChapterPreviewTimecodeLeaf: View {
+    let clock: PlaybackClock
+    let startMs: Int
+    let endMs: Int
+    @State private var currentMs: Int = 0
+
+    var body: some View {
+        Text("\(ChapterMetadataEngine.formatTimestampMs(currentMs)) / \(ChapterMetadataEngine.formatTimestampMs(endMs))")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .task(id: ObjectIdentifier(clock)) {
+                currentMs = startMs
+                for await time in clock.times(every: .milliseconds(50)) {
+                    let sec = time.seconds
+                    if sec.isFinite, sec >= 0 {
+                        currentMs = Int((sec * 1_000).rounded())
+                    }
+                }
+            }
+    }
+}
+
+/// Compact embedded `PsychoFrame` range preview stage inside the MKV Chapters disclosure.
+private struct ChapterPreviewStrip: View {
+    let player: PsychoFramePlayerController
+    let preview: ActiveChapterPreview
+    let onStop: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.sm) {
+                StatusBadge(title: preview.segment.badgeLabel, symbol: "play.rectangle.fill", tone: .info)
+                Text(preview.chapterTitle)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: Space.xs)
+                ChapterPreviewTimecodeLeaf(
+                    clock: player.clock,
+                    startMs: preview.startMs,
+                    endMs: preview.endMs
+                )
+                Button("Stop", systemImage: "stop.fill", action: onStop)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Stop chapter preview playback")
+            }
+
+            ZStack {
+                Surface.videoCanvas
+                PsychoFrameViewport(controller: player.engine, onVideoRectChange: nil)
+                if player.isLoadingMedia {
+                    ProgressView("Loading preview…")
+                        .controlSize(.small)
+                        .padding(.horizontal, Space.md)
+                        .padding(.vertical, Space.xs)
+                        .kitGlassPill()
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 148)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                    .strokeBorder(Surface.hairline, lineWidth: 1)
+            )
+        }
+        .padding(Space.sm)
+        .background(Surface.cardHover, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                .strokeBorder(Surface.hairline, lineWidth: 1)
+        )
+    }
+}
+
+/// Inline editable chapter row with optional lazy off-clock thumbnail, timestamp fields,
+/// Unsure indicator, Confirm toggle, targeted `PsychoFrame` preview buttons, and Delete.
+private struct ChapterEditorRow: View {
+    @Binding var chapter: ChapterDraft
+    let showThumbnail: Bool
+    let thumbnail: NSImage?
+    let activePreview: ActiveChapterPreview?
+    let maxDurationMs: Int
+    let onTimestampCommitted: () -> Void
+    let onPreviewFirst: () -> Void
+    let onPreviewLast: () -> Void
+    let onPreviewFull: () -> Void
+    let onDelete: () -> Void
+
+    private var isPreviewingFirst: Bool {
+        activePreview?.chapterID == chapter.id && activePreview?.segment == .first30s
+    }
+
+    private var isPreviewingLast: Bool {
+        activePreview?.chapterID == chapter.id && activePreview?.segment == .last30s
+    }
+
+    private var isPreviewingFull: Bool {
+        activePreview?.chapterID == chapter.id && activePreview?.segment == .fullClip
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: Space.sm) {
+            if showThumbnail {
+                ZStack {
+                    Surface.videoCanvas
+                    if let thumbnail {
+                        Image(nsImage: thumbnail)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Image(systemName: "film")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 64, height: 36)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.xs, style: .continuous)
+                        .strokeBorder(Surface.hairline, lineWidth: 1)
+                )
+                .accessibilityLabel("Start frame thumbnail for \(chapter.title)")
+            }
+
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(spacing: Space.xs) {
+                    TextField("Chapter title", text: Binding(
+                        get: { chapter.title },
+                        set: { newValue in
+                            chapter.title = newValue
+                            chapter.isUnsure = false
+                            chapter.unsureReason = nil
+                            chapter.isConfirmed = true
+                        }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .accessibilityLabel("Chapter Title")
+                    .help("Edit chapter title inline (automatically marks chapter confirmed)")
+
+                    if chapter.isUnsure {
+                        StatusBadge(title: "Unsure", symbol: "questionmark.circle.fill", tone: .warning)
+                            .help(chapter.unsureReason ?? "AI marked this title as a best guess; preview and confirm or edit.")
+                    }
+                }
+
+                HStack(spacing: Space.xs) {
+                    ChapterTimestampField(
+                        label: "Start",
+                        milliseconds: chapter.startMs,
+                        maxDurationMs: maxDurationMs
+                    ) { parsed in
+                        chapter.startMs = parsed
+                        if chapter.endMs < parsed { chapter.endMs = parsed }
+                        onTimestampCommitted()
+                    }
+                    Text("→")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    ChapterTimestampField(
+                        label: "End",
+                        milliseconds: chapter.endMs,
+                        maxDurationMs: maxDurationMs
+                    ) { parsed in
+                        chapter.endMs = max(chapter.startMs, parsed)
+                        onTimestampCommitted()
+                    }
+                    Text("(\(chapter.formattedDuration))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: Space.xs)
+                }
+            }
+
+            // Targeted PsychoFrame preview buttons (>= 30s: First 30s + Last 30s; < 30s: single Preview)
+            HStack(spacing: Space.xs) {
+                if chapter.usesSplitPreview {
+                    Button(isPreviewingFirst ? "Stop" : "First 30s", systemImage: isPreviewingFirst ? "stop.fill" : "play.fill") {
+                        onPreviewFirst()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Preview first 30 seconds of this chapter (\(ChapterMetadataEngine.formatTimestampMs(chapter.firstPreviewRangeMs.startMs))–\(ChapterMetadataEngine.formatTimestampMs(chapter.firstPreviewRangeMs.endMs)))")
+
+                    Button(isPreviewingLast ? "Stop" : "Last 30s", systemImage: isPreviewingLast ? "stop.fill" : "play.fill") {
+                        onPreviewLast()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Preview last 30 seconds of this chapter (\(ChapterMetadataEngine.formatTimestampMs(chapter.lastPreviewRangeMs.startMs))–\(ChapterMetadataEngine.formatTimestampMs(chapter.lastPreviewRangeMs.endMs)))")
+                } else {
+                    Button(isPreviewingFull ? "Stop" : "Preview", systemImage: isPreviewingFull ? "stop.fill" : "play.fill") {
+                        onPreviewFull()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Preview this chapter (\(chapter.formattedStart)–\(chapter.formattedEnd))")
+                }
+
+                Button {
+                    chapter.isConfirmed.toggle()
+                    if chapter.isConfirmed {
+                        chapter.isUnsure = false
+                        chapter.unsureReason = nil
+                    }
+                } label: {
+                    Image(systemName: chapter.isConfirmed ? "checkmark.circle.fill" : "checkmark.circle")
+                        .foregroundStyle(chapter.isConfirmed ? Surface.success : .secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(chapter.isConfirmed ? "Confirmed chapter \(chapter.title)" : "Confirm chapter \(chapter.title)")
+                .help(chapter.isConfirmed ? "Chapter confirmed — click to mark unconfirmed" : "Confirm chapter title and boundaries")
+
+                Button(action: onDelete) {
+                    Image(systemName: "trash")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Delete chapter \(chapter.title)")
+                .help("Delete this chapter")
+            }
+        }
+        .padding(.horizontal, Space.sm)
+        .padding(.vertical, Space.xs)
+        .background(
+            chapter.isUnsure ? Surface.warningFill.opacity(0.6) : Surface.cardHover,
+            in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.xs, style: .continuous)
+                .strokeBorder(chapter.isUnsure ? Surface.warning.opacity(0.45) : Surface.hairline, lineWidth: 1)
+        )
+    }
+}
+
+/// Compact monospaced timestamp editor committing `MM:SS.mmm` or `HH:MM:SS.mmm` on submit.
+private struct ChapterTimestampField: View {
+    let label: String
+    let milliseconds: Int
+    let maxDurationMs: Int
+    let onCommit: (Int) -> Void
+
+    @State private var draftText: String = ""
+
+    var body: some View {
+        TextField(label, text: $draftText)
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.mini)
+            .font(.caption2.monospacedDigit())
+            .frame(width: 76)
+            .accessibilityLabel("\(label) Timestamp")
+            .help("Edit \(label.lowercased()) timestamp (MM:SS.mmm or HH:MM:SS.mmm) and press Return")
+            .onAppear {
+                draftText = ChapterMetadataEngine.formatTimestampMs(milliseconds)
+            }
+            .onChange(of: milliseconds) { _, updated in
+                let formatted = ChapterMetadataEngine.formatTimestampMs(updated)
+                if draftText != formatted {
+                    draftText = formatted
+                }
+            }
+            .onSubmit {
+                commitDraft()
+            }
+    }
+
+    private func commitDraft() {
+        guard let parsed = ChapterMetadataEngine.parseTimestampMs(draftText) else {
+            draftText = ChapterMetadataEngine.formatTimestampMs(milliseconds)
+            return
+        }
+        let clamped = maxDurationMs > 0 ? min(max(0, parsed), maxDurationMs) : max(0, parsed)
+        draftText = ChapterMetadataEngine.formatTimestampMs(clamped)
+        if clamped != milliseconds {
+            onCommit(clamped)
         }
     }
 }

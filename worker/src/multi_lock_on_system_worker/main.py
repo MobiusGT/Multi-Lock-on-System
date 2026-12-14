@@ -14,6 +14,7 @@ from typing import Any, TextIO
 
 from multi_lock_on_system_worker import __version__
 from multi_lock_on_system_worker.ai_draft import AIDraftError, run_generate_ai_draft
+from multi_lock_on_system_worker.chapter_generator import ChapterGenerationError, run_generate_chapters
 from multi_lock_on_system_worker.conflict_judge import run_judge_conflicts
 from multi_lock_on_system_worker.glossary_extractor import GlossaryExtractError, run_extract_glossary
 from multi_lock_on_system_worker.dvd_bitmap import (
@@ -125,6 +126,12 @@ def handle_request(
         return _handle_extract_glossary(
             request_id,
             request.get("extractGlossary") or {},
+            out_stream=out_stream,
+        )
+    if command == "generate_chapters":
+        return _handle_generate_chapters(
+            request_id,
+            request.get("generateChapters") or {},
             out_stream=out_stream,
         )
 
@@ -777,6 +784,45 @@ def _handle_extract_glossary(
         "result",
         message=f"Extracted {len(result.get('candidates') or [])} Show Glossary candidates.",
         glossary_extract_result=result,
+    )
+
+
+def _handle_generate_chapters(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    def emit(kind: str, **kwargs: Any) -> dict[str, Any]:
+        return emit_event(request_id=request_id, command="generate_chapters", kind=kind, stream=out_stream, **kwargs)
+
+    try:
+        result = run_generate_chapters(
+            payload,
+            on_progress=lambda fraction, current, total, message: emit(
+                "progress", fraction=fraction, current=current, total=total, message=message
+            ),
+            on_memory=lambda report: emit(
+                "memory",
+                memory_action=", ".join(report.actions),
+                message=f"Released unified memory after {report.stage_label}",
+            ),
+            on_rate_limited=lambda event: emit(
+                "rate_limited",
+                retry_after_seconds=event.retry_after_seconds,
+                completed_batches=event.completed_batches,
+                total_batches=event.total_batches,
+                quota_scope=event.quota_scope,
+                message=event.message,
+            ),
+        )
+    except ChapterGenerationError as exc:
+        return emit("error", error_code="generate_chapters_error", message=redact(exc))
+
+    return emit(
+        "result",
+        message=f"Prepared {len(result.get('chapters') or [])} spoiler-free chapters.",
+        chapters_result=result,
     )
 
 

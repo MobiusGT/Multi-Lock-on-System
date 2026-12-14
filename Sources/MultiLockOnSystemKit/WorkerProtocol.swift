@@ -14,6 +14,7 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case judgeConflicts = "judge_conflicts"
     case generateAIDraft = "generate_ai_draft"
     case extractGlossary = "extract_glossary"
+    case generateChapters = "generate_chapters"
 }
 
 // MARK: - Shared Input Data Types
@@ -1015,6 +1016,159 @@ public struct WorkerExtractGlossaryResult: Equatable, Codable, Sendable {
     }
 }
 
+// MARK: - S-056 Hybrid Spoiler-Free MKV Chapters Payloads
+
+public struct WorkerChapterInput: Equatable, Codable, Sendable {
+    public var startMs: Int
+    public var endMs: Int
+    public var title: String
+    public var kind: String
+
+    public init(startMs: Int, endMs: Int, title: String = "", kind: String = "other") {
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.title = title
+        self.kind = kind
+    }
+}
+
+public struct WorkerChapterCueInput: Equatable, Codable, Sendable {
+    public var startMs: Int
+    public var endMs: Int
+    public var text: String
+    public var sttOriginal: String
+    public var sttRomaji: String
+
+    public init(
+        startMs: Int,
+        endMs: Int,
+        text: String,
+        sttOriginal: String = "",
+        sttRomaji: String = ""
+    ) {
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.text = text
+        self.sttOriginal = sttOriginal
+        self.sttRomaji = sttRomaji
+    }
+}
+
+public struct WorkerGenerateChaptersPayload: Equatable, Codable, Sendable {
+    public var engine: String
+    public var model: String
+    public var baseURL: String?
+    public var temperature: Double
+    public var mode: String
+    public var sourceLanguage: String
+    public var honorificsPolicy: String
+    public var episodeTitle: String
+    public var durationMs: Int
+    public var existingChapters: [WorkerChapterInput]
+    public var candidateChapters: [WorkerChapterInput]
+    public var sceneCutMs: [Int]
+    public var cues: [WorkerChapterCueInput]
+    public var glossary: [WorkerGlossaryTerm]
+    public var maxRateLimitWaitSeconds: Int?
+    public var mockResponses: [String]?
+
+    public init(
+        engine: String,
+        model: String,
+        baseURL: String? = nil,
+        temperature: Double = 0.25,
+        mode: String = "rename",
+        sourceLanguage: String = "jpn",
+        honorificsPolicy: String = "flag_mismatches",
+        episodeTitle: String = "",
+        durationMs: Int = 0,
+        existingChapters: [WorkerChapterInput] = [],
+        candidateChapters: [WorkerChapterInput] = [],
+        sceneCutMs: [Int] = [],
+        cues: [WorkerChapterCueInput] = [],
+        glossary: [WorkerGlossaryTerm] = [],
+        maxRateLimitWaitSeconds: Int? = 60,
+        mockResponses: [String]? = nil
+    ) {
+        self.engine = engine
+        self.model = model
+        self.baseURL = baseURL
+        self.temperature = temperature
+        self.mode = mode
+        self.sourceLanguage = sourceLanguage
+        self.honorificsPolicy = honorificsPolicy
+        self.episodeTitle = episodeTitle
+        self.durationMs = max(0, durationMs)
+        self.existingChapters = existingChapters
+        self.candidateChapters = candidateChapters
+        self.sceneCutMs = sceneCutMs
+        self.cues = cues
+        self.glossary = glossary
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+        self.mockResponses = mockResponses
+    }
+}
+
+public struct WorkerGeneratedChapterOutput: Equatable, Codable, Sendable {
+    public var startMs: Int
+    public var endMs: Int
+    public var title: String
+    public var kind: String
+    public var unsure: Bool
+    public var unsureReason: String
+
+    public init(
+        startMs: Int,
+        endMs: Int,
+        title: String,
+        kind: String = "other",
+        unsure: Bool = false,
+        unsureReason: String = ""
+    ) {
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.title = title
+        self.kind = kind
+        self.unsure = unsure
+        self.unsureReason = unsureReason
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        startMs = max(0, try c.decodeIfPresent(Int.self, forKey: .startMs) ?? 0)
+        endMs = max(startMs, try c.decodeIfPresent(Int.self, forKey: .endMs) ?? startMs)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "other"
+        unsure = try c.decodeIfPresent(Bool.self, forKey: .unsure) ?? false
+        unsureReason = try c.decodeIfPresent(String.self, forKey: .unsureReason) ?? ""
+    }
+}
+
+public struct WorkerGenerateChaptersResult: Equatable, Codable, Sendable {
+    public var chapters: [WorkerGeneratedChapterOutput]
+    public var mode: String
+    public var provider: String
+    public var model: String
+    public var memoryReleased: Bool
+    public var usage: StageTokenUsage?
+
+    public init(
+        chapters: [WorkerGeneratedChapterOutput],
+        mode: String = "rename",
+        provider: String,
+        model: String,
+        memoryReleased: Bool = false,
+        usage: StageTokenUsage? = nil
+    ) {
+        self.chapters = chapters
+        self.mode = mode
+        self.provider = provider
+        self.model = model
+        self.memoryReleased = memoryReleased
+        self.usage = usage
+    }
+}
+
 // MARK: - S-045 Conflict Judge (track numbers on the wire are one-based)
 
 public struct WorkerConflictCandidate: Equatable, Codable, Sendable {
@@ -1120,6 +1274,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var judgeConflicts: WorkerJudgeConflictsPayload?
     public var generateAIDraft: WorkerGenerateAIDraftPayload?
     public var extractGlossary: WorkerExtractGlossaryPayload?
+    public var generateChapters: WorkerGenerateChaptersPayload?
 
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
@@ -1136,7 +1291,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         polishLine: WorkerPolishLinePayload? = nil,
         judgeConflicts: WorkerJudgeConflictsPayload? = nil,
         generateAIDraft: WorkerGenerateAIDraftPayload? = nil,
-        extractGlossary: WorkerExtractGlossaryPayload? = nil
+        extractGlossary: WorkerExtractGlossaryPayload? = nil,
+        generateChapters: WorkerGenerateChaptersPayload? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.requestID = requestID
@@ -1153,6 +1309,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         self.judgeConflicts = judgeConflicts
         self.generateAIDraft = generateAIDraft
         self.extractGlossary = extractGlossary
+        self.generateChapters = generateChapters
     }
 
     public static func testEngine(_ payload: WorkerTestEnginePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
@@ -1201,6 +1358,10 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
 
     public static func extractGlossary(_ payload: WorkerExtractGlossaryPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
         WorkerRequest(requestID: requestID, command: .extractGlossary, extractGlossary: payload)
+    }
+
+    public static func generateChapters(_ payload: WorkerGenerateChaptersPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .generateChapters, generateChapters: payload)
     }
 }
 
@@ -1826,6 +1987,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var judgeConflictsResult: WorkerJudgeConflictsResult?
     public var aiDraftResult: WorkerGenerateAIDraftResult?
     public var glossaryExtractResult: WorkerExtractGlossaryResult?
+    public var chaptersResult: WorkerGenerateChaptersResult?
     public var genericResult: WorkerGenericStageResult?
 
     public init(
@@ -1854,6 +2016,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         judgeConflictsResult: WorkerJudgeConflictsResult? = nil,
         aiDraftResult: WorkerGenerateAIDraftResult? = nil,
         glossaryExtractResult: WorkerExtractGlossaryResult? = nil,
+        chaptersResult: WorkerGenerateChaptersResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -1881,6 +2044,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.judgeConflictsResult = judgeConflictsResult
         self.aiDraftResult = aiDraftResult
         self.glossaryExtractResult = glossaryExtractResult
+        self.chaptersResult = chaptersResult
         self.genericResult = genericResult
     }
 }

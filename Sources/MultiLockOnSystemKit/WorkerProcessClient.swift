@@ -165,6 +165,8 @@ public struct WorkerLaunchConfiguration: Equatable, Sendable {
             if payload.fallbackEngine != nil { try bind(.fallback, payload.fallbackBaseURL) }
         } else if let payload = request.polishLine {
             try bind(role, payload.baseURL)
+        } else if let payload = request.generateChapters {
+            try bind(.primary, payload.baseURL)
         } else if let base = request.testEngine?.baseURL {
             _ = try RemoteServerDiscovery.validatedBaseURL(base)
         }

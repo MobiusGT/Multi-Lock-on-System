@@ -198,6 +198,7 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
     public var audioTracks: [AudioTrackInfo]
     public var subtitleTracks: [SubtitleTrackInfo]
     public var chapters: [MediaChapter]
+    public var hasOrderedChapters: Bool
 
     public var isVariableFrameRate: Bool {
         guard let avgFrameRate, let rFrameRate, avgFrameRate > 0, rFrameRate > 0 else { return false }
@@ -267,6 +268,7 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         audioTracks: [AudioTrackInfo] = [],
         subtitleTracks: [SubtitleTrackInfo] = [],
         chapters: [MediaChapter] = [],
+        hasOrderedChapters: Bool = false,
         codedWidth: Int? = nil, codedHeight: Int? = nil,
         pixelCropLeft: Int = 0, pixelCropRight: Int = 0, pixelCropTop: Int = 0, pixelCropBottom: Int = 0,
         avgFrameRate: Double? = nil, rFrameRate: Double? = nil, attachmentFilenames: [String?] = []
@@ -290,6 +292,7 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         self.audioTracks = audioTracks
         self.subtitleTracks = subtitleTracks
         self.chapters = chapters
+        self.hasOrderedChapters = hasOrderedChapters
     }
 
     public init(from decoder: Decoder) throws {
@@ -313,6 +316,7 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         self.audioTracks = try c.decodeIfPresent([AudioTrackInfo].self, forKey: .audioTracks) ?? []
         self.subtitleTracks = try c.decodeIfPresent([SubtitleTrackInfo].self, forKey: .subtitleTracks) ?? []
         self.chapters = try c.decodeIfPresent([MediaChapter].self, forKey: .chapters) ?? []
+        self.hasOrderedChapters = try c.decodeIfPresent(Bool.self, forKey: .hasOrderedChapters) ?? false
     }
 }
 
@@ -406,6 +410,7 @@ public enum FFprobeParser: Sendable {
         struct Root: Decodable {
             struct Format: Decodable {
                 var duration: String?
+                var tags: [String: String]?
             }
             struct StreamRecord: Decodable {
                 let fields: Stream
@@ -615,6 +620,11 @@ public enum FFprobeParser: Sendable {
             return lhs.endMs < rhs.endMs
         }
 
+        let hasOrderedChapters = detectOrderedChapters(
+            formatTags: root.format?.tags,
+            chapterTags: (root.chapters ?? []).map(\.tags)
+        )
+
         return ProbedMediaInfo(
             videoCodec: video.codecName ?? "unknown",
             width: width,
@@ -625,7 +635,7 @@ public enum FFprobeParser: Sendable {
             durationSeconds: duration,
             audioTracks: audioTracks,
             subtitleTracks: subtitleTracks,
-            chapters: parsedChapters, codedWidth: codedWidth, codedHeight: codedHeight,
+            chapters: parsedChapters, hasOrderedChapters: hasOrderedChapters, codedWidth: codedWidth, codedHeight: codedHeight,
             pixelCropLeft: record.crop["cropleft"] ?? 0, pixelCropRight: record.crop["cropright"] ?? 0,
             pixelCropTop: record.crop["croptop"] ?? 0, pixelCropBottom: record.crop["cropbottom"] ?? 0,
             avgFrameRate: avgFrameRate, rFrameRate: rFrameRate, attachmentFilenames: attachments
@@ -698,6 +708,64 @@ public enum FFprobeParser: Sendable {
             (tags ?? [:]).map { ($0.key.lowercased(), $0.value) },
             uniquingKeysWith: { first, _ in first }
         )
+    }
+
+    /// Detects Matroska Ordered Chapters and linked-segment signals (`EditionFlagOrdered`, `SegmentUID`,
+    /// `NextSegmentUID`, `PrevSegmentUID`, `ChapterSegmentUID`, `SegmentFamily`, or multi-edition chapter UIDs)
+    /// from `ffprobe` container and chapter metadata tags.
+    private static func detectOrderedChapters(
+        formatTags: [String: String]?,
+        chapterTags: [[String: String]?]
+    ) -> Bool {
+        func normalizeKey(_ key: String) -> String {
+            key.lowercased()
+                .replacingOccurrences(of: "_", with: "")
+                .replacingOccurrences(of: "-", with: "")
+                .replacingOccurrences(of: " ", with: "")
+        }
+        func isTruthy(_ raw: String) -> Bool {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return trimmed == "1" || trimmed == "true" || trimmed == "yes"
+        }
+        func hasLinkedTag(in tags: [String: String]?) -> Bool {
+            guard let tags, !tags.isEmpty else { return false }
+            let orderedFlagKeys: Set<String> = ["editionflagordered", "orderedchapters", "ordered"]
+            let linkedUIDKeys: Set<String> = [
+                "segmentuid", "chaptersegmentuid", "nextsegmentuid", "prevsegmentuid",
+                "nextuid", "prevuid", "segmentfamily",
+            ]
+            for (rawKey, rawValue) in tags {
+                let key = normalizeKey(rawKey)
+                let val = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if orderedFlagKeys.contains(key), isTruthy(val) {
+                    return true
+                }
+                if linkedUIDKeys.contains(key), !val.isEmpty {
+                    return true
+                }
+            }
+            return false
+        }
+
+        if hasLinkedTag(in: formatTags) {
+            return true
+        }
+
+        var distinctEditionUIDs: Set<String> = []
+        for tags in chapterTags {
+            if hasLinkedTag(in: tags) {
+                return true
+            }
+            if let tags {
+                for (rawKey, rawValue) in tags where normalizeKey(rawKey) == "editionuid" {
+                    let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        distinctEditionUIDs.insert(trimmed)
+                    }
+                }
+            }
+        }
+        return distinctEditionUIDs.count > 1
     }
 
     private static func parseSeconds(_ raw: String?) -> Double? {

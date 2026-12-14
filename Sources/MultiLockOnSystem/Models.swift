@@ -29,6 +29,7 @@ final class AppModel {
     let timingFixerPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
     let aiDraftsPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
     let glossarySnippetPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
+    let chapterPreviewPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
 
     @ObservationIgnored var didRunLaunchTasks = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -110,6 +111,7 @@ final class AppModel {
     }
     var subCompareBoundaries: [SceneCutBoundary] = []
     var subCompareChapters: [MultiLockOnSystemKit.MediaChapter] = [] { didSet { exportRevision &+= 1 } }
+    var subCompareHasOrderedChapters: Bool = false { didSet { exportRevision &+= 1 } }
     var subCompareShowOriginalCC: Bool = true
     var subCompareShowRomaji: Bool = true
     var subCompareShowAITranslation: Bool = true
@@ -155,6 +157,9 @@ final class AppModel {
 
     @ObservationIgnored
     var subComparePolishProcessBox = WorkerProcessBox()
+
+    @ObservationIgnored
+    var chapterGenerationProcessBox = WorkerProcessBox()
 
     @ObservationIgnored
     var subCompareOnSessionMutated: (() -> Void)? = nil

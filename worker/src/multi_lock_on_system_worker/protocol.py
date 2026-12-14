@@ -25,6 +25,7 @@ VALID_COMMANDS = frozenset(
         "judge_conflicts",
         "generate_ai_draft",
         "extract_glossary",
+        "generate_chapters",
     }
 )
 
@@ -95,6 +96,13 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
         if str(payload.get("geminiTranscribeMode", "verbatim")).lower() not in ("verbatim", "smart"):
             raise ProtocolError("invalid_stt", "Invalid Gemini transcription mode.")
 
+    if command == "generate_chapters":
+        payload = obj.get("generateChapters")
+        if not isinstance(payload, dict):
+            raise ProtocolError("invalid_chapters", "Expected a generateChapters payload object.")
+        if str(payload.get("mode", "rename")).strip().lower() not in ("rename", "generate"):
+            raise ProtocolError("invalid_chapters", "Chapter generation mode must be 'rename' or 'generate'.")
+
     return obj
 
 
@@ -125,6 +133,7 @@ def emit_event(
     judge_conflicts_result: dict[str, Any] | None = None,
     ai_draft_result: dict[str, Any] | None = None,
     glossary_extract_result: dict[str, Any] | None = None,
+    chapters_result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
@@ -178,6 +187,8 @@ def emit_event(
         payload["aiDraftResult"] = ai_draft_result
     if glossary_extract_result is not None:
         payload["glossaryExtractResult"] = glossary_extract_result
+    if chapters_result is not None:
+        payload["chaptersResult"] = chapters_result
     if generic_result is not None:
         payload["genericResult"] = generic_result
 
