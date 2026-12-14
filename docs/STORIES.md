@@ -588,6 +588,7 @@ Depends: S-035
 Acceptance:
 - [unit] `SubCompareSessionStore` and `SubCompareConsensusEngine` pass save/load/list/delete, punctuation-tolerant consensus auto-fill, and conflict stepping tests.
 - [self] Live `SelfTest` verifies Consensus Auto-Fill atomic `⌘Z` undo, Next Conflict stepping, and atomic JSON session persistence.
+Note: Conflict stepping now seeks native `PsychoFrame` (`S-058`) rather than retired `libmpv`.
 Status: done
 
 ---
@@ -633,6 +634,7 @@ Depends: S-040
 Acceptance:
 - [unit] `AudioWaveformExtractor` unit tests (added in M10) verify 8–10 s window clamping, zero-subprocess WAV header/PCM byte-offset extraction, Int16 peak downsampling, and 24-window LRU eviction.
 - [snap] `KitGallery` Control #5 (`AudioWaveformStripView`) and `Sub Compare` waveform strip render cleanly in light and dark mode.
+Note: Seeking and audio peak slicing were migrated in Milestone 11 (`S-058`, Checkpoint `11C-0`) from retired `libmpv` / FFmpeg slices to native `PsychoFrame` (`PsychoFramePlayerView` and `PsychoFrameWaveformSlicer` with PTS-aligned `AudioWaveformPeaks`).
 Status: done
 
 ### S-042 1-click non-destructive MKV muxing with font attachment (`mkvmerge` + `ffmpeg` fallback)
@@ -784,23 +786,53 @@ Acceptance:
 Status: done
 
 ### S-055 (11C-2b) Season-Wide Batch Consistency Dashboard
-As the user, after running or loading multiple episodes from a season, I can open a season-wide consistency dashboard to inspect cross-episode Show Glossary drift, honorifics mismatches, and recurring timing/QC warnings in one batch overview before final mastering.
+As the user, after running or loading multiple episodes from a season, I can toggle a Season Consistency panel inside `Capture & Queue` (`⌘1`) to inspect cross-episode Show Glossary drift, honorifics policy mismatches, font/style inconsistencies, and recurring timing/QC warnings in one batch overview before final mastering, with 1-click navigation to affected episodes/cues or batch glossary fixes.
 Note: Remaining `v1.1.0` Milestone 11 story (`11C-2b`); the `S-055` ID was also used in Checkpoint `11B-3` for the shipped Searchable Vector PDF Diff Exporter (`SubComparePDFExporter.swift`).
-Screens: capture-queue, sub-compare, presets-glossary
+Screens: capture-queue
 Depends: S-039, S-051, S-055 (11B-3)
 Acceptance:
-- [unit] Cross-episode consistency aggregator surfaces glossary, honorifics, and QC drift across multiple jobs/sessions cleanly off `@MainActor`.
-- [snap] Season-Wide Batch Consistency Dashboard renders cleanly in light and dark mode on the 4 pt grid.
+- [unit] Cross-episode consistency aggregator surfaces glossary, honorifics, font/style, and QC drift across multiple jobs/sessions cleanly off `@MainActor`.
+- [snap] Season-Wide Batch Consistency Dashboard renders cleanly inside `Capture & Queue` in light and dark mode on the 4 pt grid.
 Status: planned
 
-### S-057 (11C-3a) Bilingual `\k` / `\kf` Karaoke
-As the user, I can load an OP/ED song track, detect TV vs. Full lyrics, use ASR anchors to extract the TV cut from Full lyrics, sync optional Japanese and ASCII Modified Hepburn Romaji with `\k` or `\kf` timing tags, default to Classic Fansub (`Romaji Top / Japanese Bottom`), and optionally position Vertical Left or Right Japanese using an `@` vertical font, `\frz-90`, and safe `\pos`.
-Screens: sub-compare, ai-drafts, export-sheet
+### S-057 (11C-3a) Dedicated `Karaoke` (`⌘9`) workspace for Bilingual `\k` / `\kf` Karaoke
+As the user, I have a dedicated 9th sidebar tab (`Karaoke`, `⌘9`) where I can load an OP/ED song track, detect TV vs. Full lyrics, use ASR anchors to extract the TV cut from Full lyrics, sync optional Japanese and ASCII Modified Hepburn Romaji with `\k` or `\kf` timing tags, default to Classic Fansub (`Romaji Top / Japanese Bottom`), and optionally position Vertical Left or Right Japanese using an `@` vertical font, `\frz-90`, `PlayRes`/`LayoutRes`, vertical punctuation, ruby *ateji*, and safe `\pos` with live `PsychoFrame` preview registered in app teardown.
+Screens: karaoke, export-sheet
 Depends: S-053, S-058
 Acceptance:
 - [unit] TV-vs-Full lyric alignment, ASR-anchored TV-cut extraction, `\k`/`\kf` tag synthesis, and Vertical Left/Right `@`-font `\frz-90` + safe `\pos` layout pass Swift/Python unit tests.
 - [self] Live `PsychoFrame` preview renders Classic Fansub and Vertical Japanese karaoke cleanly with valid `.ass` export.
 Status: planned
+
+---
+
+## Planned Features (Post-`v1.1.0` Roadmap)
+
+> Scoped for two balanced post-`v1.1.0` releases. Formal story IDs (`S-060+`) and `UX:` blocks will be assigned when each release opens. Upstream permissive references (`TypesettingTools/Aegisub` BSD-3-Clause, `SubtitleEdit/subtitleedit` MIT) will be attributed in `THIRD_PARTY_NOTICES.md`.
+
+### `v1.2.0` — Craft, Speed & Zero-Friction
+- **Zero-Config macOS 27 Native Backends:** Built-in Apple `Foundation Models` (`SystemLanguageModel`) tier for Dialogue Polisher, Spoiler-Free Chapters, and Glossary Extraction, plus native `SpeechAnalyzer` (`SpeechTranscriber` + `SpeechDetector`) as a zero-download Stage 1.5 STT option.
+- **1-Click Dependency Install & Update:** Painless in-Settings installer/updater for `ffmpeg`, `ffprobe`, `uv`, and Python worker extras.
+- **Adaptive Workspace Focus & Language Auto-Cascade:** Lightweight Welcome/Drop launcher paired with a contextual sidebar surfacing active workspaces for the dropped media, plus automatic `track → .idx → filename ISO-639` language priority resolution.
+- **`.zgmfx` Project Bundles, Autosave & Named Snapshots:** Finder-native `.zgmfx` package format with crash-safe atomic background autosave and named restore points (*Post-OCR*, *Post-Timing*, *QC Round 2*).
+- **Full Multi-Lane Magnetic Timeline:** Zoomable filmstrip (`PsychoFrameTools.generateThumbnailStrip`), amplitude + Voice-Scaled Spectrogram (`vDSP`/Metal) + Speech-Only Waveform toggles, `>= 0.30` scene-cut ticks, Dialogue/Signs/Karaoke lanes, Aegisub 3-stage timing post-processor + 4-threshold keyframe snapping, Guess Start / Guess End, and Force Touch snap haptics (`NSHapticFeedbackManager`).
+- **Hover Filmstrip Scrubbing & Detached Reference Window:** Instant cursor-scrub thumbnails and a pop-out full-screen HDR/EDR `PsychoFrame` viewport for a second monitor.
+- **Review Ergonomics & Command Palette (`⌘K`):** Spotlight-style `⌘K` palette, remappable keymaps (with Aegisub preset and multi-step macro shortcuts), and sentence-aware Assisted Split / Move.
+- **macOS 27 ("Golden Gate") Craft Pass:** Liquid Glass Clear/Default/Tinted + Reduce Transparency/Increase Contrast audit, plus isolated verification of the Standby/Active dock icon swap so nothing regresses.
+- **Bulletproof Fault Tolerance:** Atomic writes, graceful SMB/NAS disconnect recovery, and an optional Diagnostics HUD.
+
+### `v1.3.0` — Mastering, Studio QC & Disc Ingestion
+- **Lightweight Last-Mile `.ass` Tools & Aegisub Round-Trip:** Structured `.ass` override-block parser powering a 60 fps Live Style Inspector, simple on-video `\pos(X,Y)` drag + color eyedropper with coalesced undo, and 1-click **Open in Aegisub** live file-watch round-trip into `.zgmfx`.
+- **Fansub-Grade MKV Mastering:**
+  - 1-click `.ass` font subsetting (`fontTools`) stripping unused glyphs and safely remapping internal font names before muxing.
+  - Post-mux `PsychoFrameTools.probe` integrity check + Show Preset `[CRC32]` release naming template.
+  - **Export as `.srt` if lossless** toggle (emits `.srt` only when no positioning/colors/multi-styles/karaoke/rotations/vector drawings would be lost; otherwise preserves `.ass` and reports why).
+  - Smart Track Identity (auto-detect untagged language/Forced/Commentary/SDH) + 1-click **Strip SDH**.
+  - Reusable Season Assets (OP/ED karaoke tracks, eyecatches, headers) saved in Show Presets and stamped onto new episodes snapped to chapter markers.
+- **Forced Word-Level Alignment:** Local `stable-ts` / CTC (`wav2vec2`) forced alignment against single-file audio to lock drifted scripts (`S-054`) and `\k` karaoke syllables (`S-057`) directly to speech onsets.
+- **VobSub & Bitmap OCR Upgrade:** Palette-aware color isolation + adaptive luminance midpoint binarization + clean margin/upscale, perceptual-hash duplicate bitmap caching, and per-word bitmap slant italic verification.
+- **One-Click Release QC Scorecard & Two-Pass Cleanup:** Unified pass/fail pre-flight scanning `PsychoFrame`'s actual `renderedSubtitleRects` (true visual collisions), `YCbCr Matrix` mismatches with 1-click Auto-Fix, shot bleed, missing glyphs/fonts, season drift, bundled MIT `OCRFixReplaceList` rules protected by Show Glossary allowlist, and two-pass cleanup previews.
+- **Direct Blu-ray (`BDMV` / `.mpls` / `.iso`) Ingestion:** Full playlist, PGS, and chapter ingestion powered by `PsychoFrame v0.2.0`.
 
 ---
 
@@ -814,7 +846,7 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
-- Heavy Aegisub-native vector drawing (`\p` shapes), complex `\clip`/`\move` frame-by-frame animation, Lua Automation scripting, and full multi-track timeline editing — permanently out of scope (export `.ass` into Aegisub when needed; single-video `Timing Fixer` `⌘7`, `PsychoFrame` live `.ass` preview, and planned `v1.1.0` `S-057` Bilingual `\k` Karaoke cover review and song-sync workflows).
+- Heavy Aegisub-native vector drawing (`\p` shapes), complex `\clip`/`\move` frame-by-frame animation, and Lua Automation scripting — out of scope (export `.ass` into Aegisub when needed).
 - Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
-- Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS), Aegisub Round-Trip Sync, and Finder "Open With" associations — permanently excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
+- Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS) and Finder "Open With" associations — excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
 - App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.
