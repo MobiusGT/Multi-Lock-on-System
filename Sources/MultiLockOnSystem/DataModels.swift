@@ -786,7 +786,7 @@ final class ShowPreset {
     }
 }
 
-/// Six top-level sidebar pages. Snapshot mode walks through every case.
+/// Top-level sidebar pages. Snapshot mode walks through every case.
 enum SidebarItem: String, CaseIterable, Identifiable {
     case captureQueue = "capture-queue"
     case bitmapSubs = "bitmap-subs"
@@ -794,6 +794,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     case sttCompare = "stt-compare"
     case presetsGlossary = "presets-glossary"
     case subCompare = "sub-compare"
+    case timingFixer = "timing-fixer"
 
     var id: String { rawValue }
 
@@ -805,6 +806,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .sttCompare: "STT Compare"
         case .presetsGlossary: "Presets & Glossary"
         case .subCompare: "Sub Compare"
+        case .timingFixer: "Timing Fixer"
         }
     }
 
@@ -816,6 +818,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .sttCompare: "captions.bubble"
         case .presetsGlossary: "slider.horizontal.3"
         case .subCompare: "square.split.2x2"
+        case .timingFixer: "timer"
         }
     }
 }

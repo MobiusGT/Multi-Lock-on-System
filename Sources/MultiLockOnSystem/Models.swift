@@ -26,6 +26,7 @@ final class AppModel {
     let frameScrubber = FrameScrubberController()
     let audioClipPlayer = AudioClipPlayerService()
     let subComparePlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
+    let timingFixerPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
 
     @ObservationIgnored var didRunLaunchTasks = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -155,6 +156,45 @@ final class AppModel {
 
     @ObservationIgnored
     var subCompareOnSessionMutated: (() -> Void)? = nil
+
+    // MARK: - Timing Fixer State (S-054)
+    var timingFixerSessionID: UUID = UUID()
+    var timingFixerSourceLabel: String = ""
+    var timingFixerSubtitleURL: URL? = nil
+    var timingFixerSourceJobUID: UUID? = nil
+    var timingFixerVideoURL: URL? = nil
+    var timingFixerVideoInfo: ProbedMediaInfo? = nil
+    var timingFixerCues: [TimingFixerCueState] = []
+    var timingFixerAuditResults: [TimingAuditResult] = []
+    var timingFixerSelectedCueID: UUID? = nil
+    var timingFixerReadingPreset: ReadingSpeedPreset = .standard
+    var timingFixerFilter: TimingFixerFilterMode = .issuesOnly
+    var timingFixerPreviewSlot: TimingFixerPreviewSlot = .original
+    var timingFixerPreRollMs: Int = 1_500
+    var timingFixerFrameSnapEnabled: Bool = true
+    var timingFixerSceneBoundaries: [SceneCutBoundary] = []
+    var timingFixerSpeechIntervals: [SubtitleTimingAuditEngine.SpeechInterval] = []
+    var timingFixerDetectedDrift: GlobalTimingDriftRecommendation? = nil
+    var timingFixerGlobalOffsetMs: Int = 0
+    var timingFixerFPSPreset: TimingFixerFPSPreset = .none
+    var timingFixerCustomFPSScale: Double? = nil
+    var timingFixerVFRRescaleAcknowledged: Bool = false
+    var timingFixerWaveformWindow: AudioWaveformWindow? = nil
+    var isLoadingTimingFixerWaveform: Bool = false
+    var timingFixerWaveformError: String? = nil
+    var isTimingFixerBusy: Bool = false
+    var timingFixerStatusMessage: String? = nil
+    var timingFixerErrorMessage: String? = nil
+
+    @ObservationIgnored var timingFixerUndoEpoch: UInt64 = 0
+    @ObservationIgnored var timingFixerLoadTask: Task<Void, Never>? = nil
+    @ObservationIgnored var timingFixerAuditTask: Task<Void, Never>? = nil
+    @ObservationIgnored var timingFixerAttachTask: Task<Void, Never>? = nil
+    @ObservationIgnored var timingFixerAttachProcessBox = LocalProcessBox()
+    @ObservationIgnored var timingFixerWaveformTask: Task<Void, Never>? = nil
+    @ObservationIgnored var timingFixerWaveformCache = AudioWaveformWindowCache(capacity: 24)
+    @ObservationIgnored var timingFixerExtractedPeaksCache: (key: String, peaks: AudioWaveformPeaks, probeStartTime: RationalTime?, durationMs: Int?)? = nil
+    @ObservationIgnored var smartDropTask: Task<Void, Never>? = nil
 
     var exportTriggerCount: Int = 0
     var selectedJobUID: UUID? {
@@ -385,6 +425,8 @@ final class AppModel {
                 self.sessionLoadTask?.cancel()
                 self.cancelSubCompareImports()
                 self.cancelSubCompareBackgroundWork()
+                self.cancelTimingFixerBackgroundWork()
+                self.smartDropTask?.cancel()
                 // Finish already submitted atomic writes before the application exits.
                 self.sessionFiles.sync {}
                 self.cacheFiles.sync {}
@@ -422,6 +464,11 @@ final class AppModel {
         subComparePolishTask?.cancel()
         subCompareWaveformTask?.cancel()
         subCompareAudioCheckTask?.cancel()
+        timingFixerLoadTask?.cancel()
+        timingFixerAuditTask?.cancel()
+        timingFixerAttachTask?.cancel()
+        timingFixerWaveformTask?.cancel()
+        smartDropTask?.cancel()
     }
 
     /// Evaluates live workspace readiness for the active Pipeline Preset across external tools

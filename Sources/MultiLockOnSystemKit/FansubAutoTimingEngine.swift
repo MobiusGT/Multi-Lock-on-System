@@ -16,6 +16,56 @@ public struct SceneCutBoundary: Equatable, Sendable, Codable {
     }
 }
 
+/// Reading-speed presets feeding overlap-free reading leeway (capped at +1,000 ms,
+/// blocked by `>= 0.30` major scene cuts and dialogue overlaps) and CPS audit thresholds.
+public enum ReadingSpeedPreset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case relaxed = "relaxed_17"
+    case standard = "standard_20"
+    case fast = "fast_24"
+
+    public var id: String { rawValue }
+
+    public var targetCPS: Int {
+        switch self {
+        case .relaxed: 17
+        case .standard: 20
+        case .fast: 24
+        }
+    }
+
+    public var warningCPS: Double {
+        switch self {
+        case .relaxed: 19
+        case .standard: 22
+        case .fast: 26
+        }
+    }
+
+    public var poorCPS: Double {
+        switch self {
+        case .relaxed: 22
+        case .standard: 25
+        case .fast: 29
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .relaxed: "Relaxed (17 CPS)"
+        case .standard: "Standard (20 CPS)"
+        case .fast: "Fast (24 CPS)"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .relaxed: "17 CPS"
+        case .standard: "20 CPS"
+        case .fast: "24 CPS"
+        }
+    }
+}
+
 /// Opt-in timing pass over one dialogue track. Split cues retain the source index
 /// so callers can associate every piece with its original review record.
 public struct FansubAutoTimingEngine: Sendable {
@@ -24,10 +74,12 @@ public struct FansubAutoTimingEngine: Sendable {
     public let snapToleranceMs: Int
     public let closeGapBelowMs: Int
     public let majorSceneCutScoreThreshold: Double
+    public let readingSpeedPreset: ReadingSpeedPreset
 
     public init(
         leadInMs: Int = 100, leadOutMs: Int = 200, snapToleranceMs: Int = 300,
-        closeGapBelowMs: Int = 200, majorSceneCutScoreThreshold: Double = 0.30
+        closeGapBelowMs: Int = 200, majorSceneCutScoreThreshold: Double = 0.30,
+        readingSpeedPreset: ReadingSpeedPreset = .standard
     ) {
         self.majorSceneCutScoreThreshold = majorSceneCutScoreThreshold.isFinite
             ? min(1, max(0, majorSceneCutScoreThreshold)) : 0.30
@@ -35,6 +87,7 @@ public struct FansubAutoTimingEngine: Sendable {
         self.leadOutMs = max(0, SubtitleTime.clamp(leadOutMs))
         self.snapToleranceMs = max(0, SubtitleTime.clamp(snapToleranceMs))
         self.closeGapBelowMs = max(0, SubtitleTime.clamp(closeGapBelowMs))
+        self.readingSpeedPreset = readingSpeedPreset
     }
 
     /// Padding and snapping apply only to outer turn boundaries. Internal splits
@@ -91,7 +144,7 @@ public struct FansubAutoTimingEngine: Sendable {
                 ?? min(ceiling, end + leadOutMs)
 
             let visible = cue.text.contains("\\") ? TimingAuditCueInput(cue).text : cue.text
-            let extra = Self.readingLeewayMs(text: visible, durationMs: end - start)
+            let extra = Self.readingLeewayMs(text: visible, durationMs: end - start, preset: readingSpeedPreset)
             let limit = extra > 0 ? min(ceiling, end + 1000) : ceiling
             if extra > 0, canExtend {
                 cue.endMs = min(limit, max(cue.endMs, end + extra))
@@ -144,8 +197,8 @@ public struct FansubAutoTimingEngine: Sendable {
             let reason: String?
             if duration < 500 {
                 reason = "This line appears for less than 500 ms."
-            } else if Self.exceedsCPS(25, text: cue.text, duration: duration) {
-                reason = "Reading speed exceeds 25 characters per second."
+            } else if Self.exceedsCPS(Int(readingSpeedPreset.poorCPS), text: cue.text, duration: duration) {
+                reason = "Reading speed exceeds \(Int(readingSpeedPreset.poorCPS)) characters per second."
             } else if cuts.crosses(start: cue.startMs, end: cue.endMs) {
                 reason = "This line crosses a scene cut."
             } else {
@@ -166,12 +219,18 @@ public struct FansubAutoTimingEngine: Sendable {
         }
     }
 
-    /// Visible dialogue only. Aim for 20 CPS and reserve an extra beat for
-    /// long or multi-line text even when its average speed is already low.
-    public static func readingLeewayMs(text: String, durationMs: Int) -> Int {
+    /// Visible dialogue only. Aim for the target reading speed preset (default 20 CPS) and reserve
+    /// an extra beat for long or multi-line text, capped strictly at +1,000 ms.
+    public static func readingLeewayMs(
+        text: String,
+        durationMs: Int,
+        preset: ReadingSpeedPreset = .standard
+    ) -> Int {
         let visible = text.lazy.filter { !$0.isNewline }.count
         let long = visible >= 50 || text.contains(where: \.isNewline)
-        let deficit = visible * 50 - max(0, durationMs)
+        let msPerChar = 1000.0 / Double(max(1, preset.targetCPS))
+        let targetDurationMs = Int((Double(visible) * msPerChar).rounded())
+        let deficit = targetDurationMs - max(0, durationMs)
         return min(1000, max(long ? 400 : 0, deficit))
     }
 

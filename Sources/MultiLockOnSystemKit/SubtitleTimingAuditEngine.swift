@@ -471,7 +471,9 @@ extension SubtitleTimingAuditEngine {
         // Isolate real snaps and gap closures from speculative lead-in/out changes.
         let snaps = FansubAutoTimingEngine(
             leadInMs: 0, leadOutMs: 0, snapToleranceMs: timing.snapToleranceMs,
-            closeGapBelowMs: timing.closeGapBelowMs
+            closeGapBelowMs: timing.closeGapBelowMs,
+            majorSceneCutScoreThreshold: options.majorSceneCutScoreThreshold,
+            readingSpeedPreset: timing.readingSpeedPreset
         )
         let snapped = try await snaps.polish(dialogue, sceneCutsMs: cuts.times)
         var anchored = dialogue
@@ -498,7 +500,11 @@ extension SubtitleTimingAuditEngine {
             let hasSnap = TimingAuditResult.isSignificant(cue, start: snap.startMs, end: snap.endMs)
             var proposal = hasSnap ? snap : (padByIndex[line.index] ?? line)
             let originalOverlap = line.startMs < neighbors.previousEnd[i] || line.endMs > neighbors.nextStart[i]
-            let extra = FansubAutoTimingEngine.readingLeewayMs(text: cue.text, durationMs: line.endMs - line.startMs)
+            let extra = FansubAutoTimingEngine.readingLeewayMs(
+                text: cue.text,
+                durationMs: line.endMs - line.startMs,
+                preset: timing.readingSpeedPreset
+            )
             proposal.startMs = max(proposal.startMs, priorEnd)
             let firstCut = cuts.lowerBound(proposal.startMs + 1)
             let limit = min(neighbors.nextStart[i], firstCut < cuts.times.count ? cuts.times[firstCut] : SubtitleTime.limit)
@@ -516,7 +522,8 @@ extension SubtitleTimingAuditEngine {
             let assessment = Assessment(
                 cue: cue, start: line.startMs, end: line.endMs, cuts: cuts, speech: speech,
                 tolerance: options.speechToleranceMs, overlap: originalOverlap,
-                flicker: neighbors.flickers.contains(i)
+                flicker: neighbors.flickers.contains(i),
+                readingSpeedPreset: timing.readingSpeedPreset
             )
 
             // Check both original and accepted neighbors. A batch may include any
@@ -526,7 +533,8 @@ extension SubtitleTimingAuditEngine {
                 || (i + 1 < dialogue.count && (1..<200).contains(neighbors.nextStart[i] - proposal.endMs))
             let review = Assessment(
                 cue: cue, start: proposal.startMs, end: proposal.endMs, cuts: cuts, speech: speech,
-                tolerance: options.speechToleranceMs, overlap: overlapRisk, flicker: flickerRisk
+                tolerance: options.speechToleranceMs, overlap: overlapRisk, flicker: flickerRisk,
+                readingSpeedPreset: timing.readingSpeedPreset
             )
             let confidence: TimingSuggestionConfidence
             let safe = !overlapRisk && !cuts.crosses(proposal.startMs, proposal.endMs)
@@ -592,21 +600,24 @@ private struct Assessment {
 
     init(
         cue: TimingAuditCueInput, start: Int, end: Int, cuts: Timeline, speech: Timeline,
-        tolerance: Int, overlap: Bool, flicker: Bool
+        tolerance: Int, overlap: Bool, flicker: Bool,
+        readingSpeedPreset: ReadingSpeedPreset = .standard
     ) {
         let duration = end - start
         if duration < 500 { issues.append("Flash under 500 ms.") }
         let bleed = cuts.crosses(start, end)
         let allowance = overlap || bleed ? 0 : FansubAutoTimingEngine.readingLeewayMs(
-            text: cue.text, durationMs: duration
+            text: cue.text, durationMs: duration, preset: readingSpeedPreset
         )
         let cps = Double(cue.text.lazy.filter { !$0.isNewline }.count) * 1000 / Double(duration + allowance)
-        if cps > 25 { issues.append("Reading speed above 25 CPS.") }
+        let poorLimit = readingSpeedPreset.poorCPS
+        let warnLimit = readingSpeedPreset.warningCPS
+        if cps > poorLimit { issues.append("Reading speed above \(Int(poorLimit)) CPS.") }
         if overlap { issues.append("Dialogue overlaps another cue.") }
         if bleed { issues.append("Dialogue crosses a scene cut.") }
         if !issues.isEmpty { status = .poor }
 
-        if cps > 22 && cps <= 25 { issues.append("Reading speed above 22 CPS.") }
+        if cps > warnLimit && cps <= poorLimit { issues.append("Reading speed above \(Int(warnLimit)) CPS.") }
         if flicker { issues.append("Flicker gap under 200 ms.") }
         if let onset = speech.nearest(start), abs(onset - start) > tolerance && abs(onset - start) - tolerance > allowance {
             issues.append("Speech starts \(abs(onset - start)) ms \(onset < start ? "earlier" : "later").")

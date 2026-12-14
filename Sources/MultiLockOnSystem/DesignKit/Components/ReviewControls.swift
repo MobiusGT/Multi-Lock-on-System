@@ -4,9 +4,10 @@ import Observation
 import SwiftUI
 
 enum ReviewKey {
-    case step(Int), play, text, timing, bookmark, edit, track(Int), verify, conflict(Int)
+    case step(Int), play, text, timing, bookmark, edit, track(Int), verify, conflict(Int), toggleAB
 
     static let legend = "J/K next or previous · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. Shortcuts pause while typing."
+    static let timingFixerLegend = "J/K next or previous issue · Space preview with 1.5 s pre-roll · A toggle Original/Suggested A/B · M approve timing · B bookmark. Shortcuts pause while typing."
 
     init?(code: UInt16, key: String, flags: NSEvent.ModifierFlags) {
         if flags == [.command] || flags == [.command, .option] {
@@ -23,6 +24,7 @@ enum ReviewKey {
         switch key {
         case "j": self = .step(1)
         case "k": self = .step(-1)
+        case "a": self = .toggleAB
         case "t": self = .text
         case "m": self = .timing
         case "b": self = .bookmark

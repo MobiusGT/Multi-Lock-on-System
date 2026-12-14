@@ -288,10 +288,10 @@ struct PsychoFramePlayerView: View {
                     ),
                     help: "Switch embedded audio stream and refresh the waveform strip"
                 ) { streamIndex in
-                    controller.audioTracks.first(where: { $0.id == streamIndex })?.displayLabel ?? "Audio #\(streamIndex)"
+                    controller.audioTracks.first(where: { $0.id == streamIndex })?.displayLabel ?? "Track \(streamIndex + 1)"
                 }
                 .labelsHidden()
-                .frame(maxWidth: 168)
+                .frame(maxWidth: 224)
             }
 
             Toggle(isOn: $showSafeAreaOverlay) {

@@ -43,6 +43,8 @@ struct MultiLockOnSystemApp: App {
                     let activeModel = model
                     delegate.onTerminate = { [weak activeModel] in
                         activeModel?.cancelSubCompareBackgroundWork()
+                        activeModel?.cancelTimingFixerBackgroundWork()
+                        activeModel?.smartDropTask?.cancel()
                         activeModel?.extractionTask?.cancel()
                         activeModel?.workerProcessBox.terminateTreeAndClear()
                         activeModel?.extractionProcessBox.terminateAndClear()
@@ -53,6 +55,7 @@ struct MultiLockOnSystemApp: App {
                     delegate.onTerminateAsync = { [weak activeModel] in
                         guard let activeModel else { return }
                         await activeModel.subComparePlayer.teardown()
+                        await activeModel.timingFixerPlayer.teardown()
                     }
                 }
         }
@@ -71,6 +74,16 @@ struct MultiLockOnSystemApp: App {
                 .preferredColorScheme(preferredScheme)
         }
         .windowResizability(.contentSize)
+
+        MenuBarExtra {
+            MenuBarMonitorView(model: model)
+                .modelContainer(model.container)
+                .themed()
+                .preferredColorScheme(preferredScheme)
+        } label: {
+            MenuBarMonitorLabel(model: model)
+        }
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -328,6 +341,11 @@ struct AppViewHelpCommandSet: Commands {
                 model.sidebar = .subCompare
             }
             .keyboardShortcut("6", modifiers: [.command])
+
+            Button("Timing Fixer") {
+                model.sidebar = .timingFixer
+            }
+            .keyboardShortcut("7", modifiers: [.command])
         }
 
         CommandGroup(after: .toolbar) {

@@ -109,7 +109,11 @@ struct SubComparePage: View {
                     .allowsHitTesting(false)
             }
         }
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleFileDrop)
+        .dropDestination(for: URL.self) { items, _ in
+            model.handleSmartDrop(urls: items, from: .subCompare, undoManager: undoManager)
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
+        }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 PipelinePresetToolbarMenu()
@@ -1019,34 +1023,6 @@ struct SubComparePage: View {
         }
     }
 
-    private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
-        let videoExts: Set<String> = ["mkv", "mp4", "m4v", "mov", "m2ts", "ts", "vob", "webm"]
-        var accepted = false
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            accepted = true
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let resolvedURL: URL?
-                if let data = item as? Data {
-                    resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
-                } else if let url = item as? URL {
-                    resolvedURL = url
-                } else {
-                    resolvedURL = nil
-                }
-                guard let url = resolvedURL else { return }
-                let ext = url.pathExtension.lowercased()
-                Task { @MainActor in
-                    if SubtitleFileParser.supportedExtensions.contains(ext) {
-                        _ = model.addSubCompareTrack(from: url)
-                    } else if videoExts.contains(ext) {
-                        model.attachVideoToSubCompare(url: url)
-                    }
-                }
-            }
-        }
-        return accepted
-    }
-
     private func restoreLiveTiming() {
         guard showingSuggested else { return }
         showingSuggested = false
@@ -1096,7 +1072,7 @@ struct SubComparePage: View {
             guard row.cells[digit - 1] != nil else { return false }
             model.selectTrackForSubCompareRow(rowID: row.id, slot: digit - 1, undoManager: undoManager)
         case .edit: focusedRowID = row.id
-        case .verify: return false
+        case .verify, .toggleAB: return false
         }
         return true
     }

@@ -4,6 +4,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.undoManager) private var undoManager
     @SceneStorage("sidebar.selection") private var storedSidebarRaw: String = SidebarItem.captureQueue.rawValue
     @State private var showExportSheet: Bool = false
 
@@ -58,8 +59,15 @@ struct ContentView: View {
             }
         }
         .onDisappear {
-            let player = model.subComparePlayer
-            Task { await player.teardown() }
+            let subComparePlayer = model.subComparePlayer
+            let timingFixerPlayer = model.timingFixerPlayer
+            Task {
+                await subComparePlayer.teardown()
+                await timingFixerPlayer.teardown()
+            }
+        }
+        .dropDestination(for: URL.self) { items, _ in
+            model.handleSmartDrop(urls: items, from: model.sidebar, undoManager: undoManager)
         }
         .onChange(of: model.sidebar) { _, newValue in
             if let newValue {
@@ -121,6 +129,8 @@ struct ContentView: View {
             PresetsGlossaryPage()
         case .subCompare:
             SubComparePage()
+        case .timingFixer:
+            TimingFixerPage()
         }
     }
 }

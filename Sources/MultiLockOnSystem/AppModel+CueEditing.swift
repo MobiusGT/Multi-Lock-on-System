@@ -213,4 +213,67 @@ extension AppModel {
         }
         undoManager?.setActionName("Approve Timing")
     }
+
+    /// Atomically updates start/end timestamps across one or more SwiftData cues with full `⌘Z` undo/redo.
+    func applyBatchCueTimings(
+        _ updates: [(uid: UUID, startMs: Int, endMs: Int)],
+        actionName: String,
+        undoManager: UndoManager? = nil
+    ) {
+        guard !updates.isEmpty, flushPendingCueEdits() else { return }
+        var previousSnapshots: [(uid: UUID, startMs: Int, endMs: Int, modified: Bool)] = []
+        previousSnapshots.reserveCapacity(updates.count)
+
+        for item in updates {
+            guard let cue = fetchCue(uid: item.uid) else { continue }
+            let clampedStart = max(0, min(359_999_999, item.startMs))
+            let clampedEnd = max(clampedStart + 100, min(360_000_000, item.endMs))
+            guard cue.startMs != clampedStart || cue.endMs != clampedEnd else { continue }
+            previousSnapshots.append((cue.uid, cue.startMs, cue.endMs, cue.userModifiedTiming))
+            cue.startMs = clampedStart
+            cue.endMs = clampedEnd
+            cue.userModifiedTiming = true
+        }
+        guard !previousSnapshots.isEmpty else { return }
+
+        do {
+            try container.mainContext.save()
+        } catch {
+            for snap in previousSnapshots {
+                if let cue = fetchCue(uid: snap.uid) {
+                    cue.startMs = snap.startMs
+                    cue.endMs = snap.endMs
+                    cue.userModifiedTiming = snap.modified
+                }
+            }
+            extractionErrorMessage = error.localizedDescription
+            return
+        }
+
+        registerBatchCueTimingUndo(previousSnapshots, actionName: actionName, undoManager: undoManager)
+    }
+
+    private func registerBatchCueTimingUndo(
+        _ snapshots: [(uid: UUID, startMs: Int, endMs: Int, modified: Bool)],
+        actionName: String,
+        undoManager: UndoManager?
+    ) {
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            guard model.flushPendingCueEdits() else { return }
+            var redoSnapshots: [(uid: UUID, startMs: Int, endMs: Int, modified: Bool)] = []
+            for snap in snapshots {
+                guard let cue = model.fetchCue(uid: snap.uid) else { continue }
+                redoSnapshots.append((cue.uid, cue.startMs, cue.endMs, cue.userModifiedTiming))
+                cue.startMs = snap.startMs
+                cue.endMs = snap.endMs
+                cue.userModifiedTiming = snap.modified
+            }
+            try? model.container.mainContext.save()
+            model.syncTimingFixerFromLinkedJobIfNeeded()
+            if !redoSnapshots.isEmpty {
+                model.registerBatchCueTimingUndo(redoSnapshots, actionName: actionName, undoManager: undoManager)
+            }
+        }
+        undoManager?.setActionName(actionName)
+    }
 }

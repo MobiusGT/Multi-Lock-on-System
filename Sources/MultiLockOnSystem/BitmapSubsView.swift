@@ -105,8 +105,10 @@ struct BitmapSubsPage: View {
                     .allowsHitTesting(false)
             }
         }
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleDroppedProviders(providers)
+        .dropDestination(for: URL.self) { items, _ in
+            model.handleSmartDrop(urls: items, from: .bitmapSubs, undoManager: undoManager)
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
         }
         .sheet(
             isPresented: Binding(
@@ -742,37 +744,6 @@ struct BitmapSubsPage: View {
         if panel.runModal() == .OK, let url = panel.url {
             Task {
                 await model.attachCompanionMedia(url: url, to: jobUID, undoManager: undoManager)
-            }
-        }
-    }
-
-    private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
-        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard !fileProviders.isEmpty else { return false }
-
-        Task {
-            var urls: [URL] = []
-            for provider in fileProviders {
-                if let url = await loadFileURL(from: provider) {
-                    urls.append(url)
-                }
-            }
-            guard !urls.isEmpty else { return }
-            _ = await model.importBitmapSources(urls: urls, undoManager: undoManager)
-        }
-        return true
-    }
-
-    private func loadFileURL(from provider: NSItemProvider) async -> URL? {
-        await withCheckedContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
-                    continuation.resume(returning: url)
-                } else if let url = item as? URL {
-                    continuation.resume(returning: url)
-                } else {
-                    continuation.resume(returning: nil)
-                }
             }
         }
     }

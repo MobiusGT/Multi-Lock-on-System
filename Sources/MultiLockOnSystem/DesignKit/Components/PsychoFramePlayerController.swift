@@ -13,14 +13,81 @@ nonisolated struct PlayerAudioTrack: Identifiable, Equatable, Sendable {
     let title: String
     let language: String
     let codec: String
+    let channels: Int?
+    let channelLayout: String?
     let isSelected: Bool
 
+    init(
+        id: Int,
+        orderIndex: Int,
+        title: String,
+        language: String,
+        codec: String,
+        channels: Int? = nil,
+        channelLayout: String? = nil,
+        isSelected: Bool
+    ) {
+        self.id = id
+        self.orderIndex = orderIndex
+        self.title = title
+        self.language = language
+        self.codec = codec
+        self.channels = channels
+        self.channelLayout = channelLayout
+        self.isSelected = isSelected
+    }
+
     var displayLabel: String {
-        let lang = language.isEmpty ? "und" : language
-        if title.isEmpty {
-            return codec.isEmpty ? "Audio \(orderIndex + 1) (\(lang))" : "Audio \(orderIndex + 1) (\(lang) · \(codec))"
+        let trimmedLang = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        let languageLabel: String? = {
+            guard !trimmedLang.isEmpty, trimmedLang.lowercased() != "und" else { return nil }
+            return ISO639Language.displayName(for: trimmedLang)
+        }()
+
+        let channelBadge: String? = {
+            if let rawLayout = channelLayout?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLayout.isEmpty {
+                let lower = rawLayout.lowercased()
+                if lower.contains("mono") || lower == "1.0" { return "Mono" }
+                if lower.contains("stereo") || lower == "2.0" { return "Stereo" }
+                if lower.contains("5.1") { return "5.1" }
+                if lower.contains("7.1") { return "7.1" }
+                return rawLayout
+            }
+            if let channels, channels > 0 {
+                switch channels {
+                case 1: return "Mono"
+                case 2: return "Stereo"
+                case 6: return "5.1"
+                case 8: return "7.1"
+                default: return "\(channels)ch"
+                }
+            }
+            return codec.isEmpty ? nil : codec.uppercased()
+        }()
+
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var headParts: [String] = ["Track \(orderIndex + 1)"]
+        if let languageLabel {
+            headParts.append(languageLabel)
         }
-        return "Audio \(orderIndex + 1) — \(title) (\(lang))"
+        if !trimmedTitle.isEmpty {
+            let redundantWithLang = languageLabel.map {
+                trimmedTitle.caseInsensitiveCompare($0) == .orderedSame
+            } ?? false
+            if !redundantWithLang {
+                headParts.append(trimmedTitle)
+            }
+        }
+        let head = headParts.joined(separator: " · ")
+        if let channelBadge {
+            return "\(head) (\(channelBadge))"
+        }
+        return head
+    }
+
+    var isLikelyCommentary: Bool {
+        let lower = title.lowercased()
+        return lower.contains("commentary") || lower.contains("director") || lower.contains("cast")
     }
 }
 
@@ -364,8 +431,8 @@ final class PsychoFramePlayerController {
         statusNote = nil
         audioTracks = videoTitle != nil
             ? [
-                PlayerAudioTrack(id: 1, orderIndex: 0, title: "Japanese Original", language: "jpn", codec: "flac", isSelected: true),
-                PlayerAudioTrack(id: 2, orderIndex: 1, title: "English Dub", language: "eng", codec: "aac", isSelected: false),
+                PlayerAudioTrack(id: 1, orderIndex: 0, title: "Original", language: "jpn", codec: "flac", channels: 2, channelLayout: "stereo", isSelected: true),
+                PlayerAudioTrack(id: 2, orderIndex: 1, title: "English Dub", language: "eng", codec: "aac", channels: 2, channelLayout: "stereo", isSelected: false),
             ]
             : []
         selectedAudioTrackID = videoTitle != nil ? 1 : nil
@@ -424,6 +491,20 @@ final class PsychoFramePlayerController {
                 self.probeResult = probed
                 self.isFileLoaded = true
                 self.syncAudioTracks(from: probed)
+
+                // Default dual-audio anime MKVs to Japanese (`jpn`/`ja`) when track 0 is non-Japanese
+                // so dialogue playback and `engine.audioPeaks` reflect Japanese audio automatically.
+                if let jpnStreamID = Self.preferredJapaneseAudioStreamIndex(
+                    in: self.audioTracks,
+                    currentSelectedStreamID: self.selectedAudioTrackID
+                ) {
+                    try Task.checkCancellation()
+                    guard self.loadGeneration == generation else { return }
+                    try? await self.engine.selectAudioTrack(jpnStreamID)
+                    try Task.checkCancellation()
+                    guard self.loadGeneration == generation else { return }
+                    self.applySelectedAudioTrackState(streamIndex: jpnStreamID)
+                }
 
                 // Keep embeddedSubtitlePolicy == .off explicit; MLS owns subtitle layer visibility.
                 await self.engine.setSubtitleVisibility(
@@ -648,6 +729,19 @@ final class PsychoFramePlayerController {
     // MARK: - Audio & Subtitle Track Selection
 
     func selectAudioTrack(streamIndex: Int) {
+        applySelectedAudioTrackState(streamIndex: streamIndex)
+        if isPreviewMode {
+            audioTrackChangeRevision &+= 1
+            return
+        }
+        guard isFileLoaded else { return }
+        runTransport { [weak self, engine] in
+            try await engine.selectAudioTrack(streamIndex)
+            self?.audioTrackChangeRevision &+= 1
+        }
+    }
+
+    private func applySelectedAudioTrackState(streamIndex: Int) {
         if let idx = audioTracks.firstIndex(where: { $0.id == streamIndex }) {
             selectedAudioTrackID = streamIndex
             selectedAudioTrackOrdinal = audioTracks[idx].orderIndex
@@ -658,19 +752,42 @@ final class PsychoFramePlayerController {
                     title: $0.title,
                     language: $0.language,
                     codec: $0.codec,
+                    channels: $0.channels,
+                    channelLayout: $0.channelLayout,
                     isSelected: $0.id == streamIndex
                 )
             }
         }
-        if isPreviewMode {
-            audioTrackChangeRevision &+= 1
-            return
+    }
+
+    /// Snaps a normalized millisecond timestamp to the nearest presentation-order video frame when
+    /// `PsychoFrameController.packetIndex` is ready, falling back cleanly to `ms` while indexing.
+    func snapMsToNearestVideoFrame(_ ms: Int) -> Int {
+        guard !isPreviewMode,
+              let index = engine.packetIndex,
+              let entry = index.snapToNearestFrame(ms: Double(ms))
+        else { return ms }
+        let snappedMs = index.rationalTime(for: entry).milliseconds
+        guard snappedMs.isFinite, snappedMs >= 0 else { return ms }
+        return Int(snappedMs.rounded())
+    }
+
+    /// Returns the container stream index of the first Japanese (`jpn`/`ja`) audio track when
+    /// multiple audio tracks exist and the currently selected (or first) track is not Japanese.
+    nonisolated static func preferredJapaneseAudioStreamIndex(
+        in tracks: [PlayerAudioTrack],
+        currentSelectedStreamID: Int?
+    ) -> Int? {
+        guard tracks.count > 1 else { return nil }
+        let activeTrack = currentSelectedStreamID.flatMap { id in tracks.first(where: { $0.id == id }) } ?? tracks.first
+        if let activeTrack, ISO639Language.matches(activeTrack.language, "jpn") {
+            return nil
         }
-        guard isFileLoaded else { return }
-        runTransport { [weak self, engine] in
-            try await engine.selectAudioTrack(streamIndex)
-            self?.audioTrackChangeRevision &+= 1
+        let japaneseTracks = tracks.filter { ISO639Language.matches($0.language, "jpn") }
+        guard let target = japaneseTracks.first(where: { !$0.isLikelyCommentary }) ?? japaneseTracks.first else {
+            return nil
         }
+        return target.id == currentSelectedStreamID ? nil : target.id
     }
 
     func selectSubtitleTrack(_ streamIndex: Int?) {
@@ -826,25 +943,42 @@ final class PsychoFramePlayerController {
 
     private func syncAudioTracks(from probe: MediaProbeResult) {
         let selectedStream = engine.tracks?.selectedAudio ?? probe.audioTracks.first?.streamIndex
-        let langByStreamID: [Int: String] = Dictionary(
-            (engine.tracks?.audio ?? []).compactMap { track in
-                track.language.map { (track.id, $0) }
-            },
+        let controllerAudioByID = Dictionary(
+            (engine.tracks?.audio ?? []).map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
         let mapped: [PlayerAudioTrack] = probe.audioTracks.enumerated().map { ordinal, track in
-            PlayerAudioTrack(
+            let liveTrack = controllerAudioByID[track.streamIndex]
+            let resolvedLanguage = Self.nonEmptyTrimmed(liveTrack?.language)
+                ?? Self.nonEmptyTrimmed(track.languageCode)
+                ?? ""
+            let resolvedTitle = Self.nonEmptyTrimmed(liveTrack?.title)
+                ?? Self.nonEmptyTrimmed(track.title)
+                ?? ""
+            let resolvedChannels = liveTrack?.channels ?? track.channels
+            let resolvedLayout = Self.nonEmptyTrimmed(liveTrack?.channelLayout)
+                ?? Self.nonEmptyTrimmed(track.channelLayout)
+            return PlayerAudioTrack(
                 id: track.streamIndex,
                 orderIndex: ordinal,
-                title: track.title ?? "",
-                language: langByStreamID[track.streamIndex] ?? "",
+                title: resolvedTitle,
+                language: resolvedLanguage,
                 codec: track.codec,
+                channels: resolvedChannels,
+                channelLayout: resolvedLayout,
                 isSelected: track.streamIndex == selectedStream
             )
         }
         audioTracks = mapped
         selectedAudioTrackID = selectedStream
         selectedAudioTrackOrdinal = mapped.first(where: { $0.id == selectedStream })?.orderIndex ?? 0
+    }
+
+    private nonisolated static func nonEmptyTrimmed(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     private func scheduleFontRegistration(assText: String, generation: UInt64) {

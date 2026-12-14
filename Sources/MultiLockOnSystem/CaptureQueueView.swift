@@ -354,8 +354,10 @@ struct CaptureQueuePage: View {
                     .allowsHitTesting(false)
             }
         }
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleDroppedProviders(providers)
+        .dropDestination(for: URL.self) { items, _ in
+            model.handleSmartDrop(urls: items, from: .captureQueue, undoManager: undoManager)
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
         }
         .onChange(of: model.addVideoTriggerCount) { _, _ in
             presentAddVideoPanel()
@@ -565,23 +567,11 @@ struct CaptureQueuePage: View {
         }
     }
 
-    private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
-        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard !fileProviders.isEmpty else { return false }
-
-        startImport(providers: fileProviders)
-        return true
-    }
-
-    private func startImport(urls: [URL] = [], providers: [NSItemProvider] = []) {
+    private func startImport(urls: [URL]) {
         importTask?.cancel()
         importTask = Task { @MainActor [model, undoManager] in
             defer { if !Task.isCancelled { importTask = nil } }
-            var files = urls
-            for provider in providers {
-                guard !Task.isCancelled else { return }
-                if let url = await Self.loadFileURL(from: provider) { files.append(url) }
-            }
+            let files = urls
             guard !files.isEmpty, !Task.isCancelled else { return }
             if files.count == 1, let url = files.first {
                 let isFolder = await BackgroundIO.run {
@@ -604,22 +594,6 @@ struct CaptureQueuePage: View {
                 _ = await model.importVideos(urls: files, undoManager: undoManager)
             }
         }
-    }
-
-    private static func loadFileURL(from provider: NSItemProvider) async -> URL? {
-        // AsyncStream stops waiting immediately if a new drop replaces this import,
-        // even if a provider is still resolving a URL on another volume.
-        let (urls, continuation) = AsyncStream<URL>.makeStream()
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { @Sendable item, _ in
-            defer { continuation.finish() }
-            if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
-                continuation.yield(url)
-            } else if let url = item as? URL {
-                continuation.yield(url)
-            }
-        }
-        for await url in urls { return url }
-        return nil
     }
 }
 
