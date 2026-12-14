@@ -23,7 +23,7 @@ fi
 
 host_arch=$(uname -m)
 if [[ "$host_arch" != "arm64" ]]; then
-  echo "error: Multi Lock-on System requires Apple Silicon (arm64) and macOS 26.0 or later (detected: $host_arch)" >&2
+  echo "error: Multi Lock-on System requires Apple Silicon (arm64) and macOS 27.0 or later (detected: $host_arch)" >&2
   exit 1
 fi
 
@@ -65,7 +65,7 @@ if [[ "$built_archs" != "arm64" ]]; then
   exit 1
 fi
 
-# Remove build-machine search paths before signing. Preserve libmpv lookup paths.
+# Remove build-machine search paths before signing.
 rpaths=$(otool -l "$exe" | awk '
   $1 == "cmd" { in_rpath = ($2 == "LC_RPATH") }
   in_rpath && $1 == "path" {
@@ -76,7 +76,7 @@ rpaths=$(otool -l "$exe" | awk '
 ')
 while IFS= read -r rpath; do
   case "$rpath" in
-    /opt/homebrew/lib|/Applications/IINA.app/Contents/Frameworks|@executable_path/../Frameworks) continue ;;
+    @executable_path/../Frameworks) continue ;;
     "$scratch"|"$scratch"/*|"$HOME"|"$HOME"/*|/tmp|/tmp/*|/private/tmp|/private/tmp/*)
       install_name_tool -delete_rpath "$rpath" "$exe"
       ;;

@@ -6,22 +6,21 @@ import SwiftUI
 struct KitGalleryView: View {
     @State private var sampleSelection: OverlayRegionSelection = .bottomZone
     @State private var sampleCompareText: String = "We're not retreating this time."
-    @State private var sampleReadyPlayer: MPVPlayerController = {
-        let c = MPVPlayerController(autoInitialize: false)
+    @State private var sampleLoadedPlayer: PsychoFramePlayerController = {
+        let c = PsychoFramePlayerController(audioOutputEnabled: false)
         c.setPreviewState(
-            probe: MPVLibraryProbeResult(
-                sourceKind: .iina,
-                dylibPath: MPVLibraryResolver.iinaDylibPath,
-                hostAppVersion: "1.5.1",
-                runtimeVersion: "mpv v0.40.0"
-            ),
-            videoTitle: nil
+            videoTitle: "Episode_01_1080p_HEVC.mkv",
+            currentMs: 72_400,
+            durationMs: 1_440_000,
+            isPlaying: false,
+            isInterlaced: true,
+            colorMismatch: ASSMatrixMismatch(scriptMatrix: "BT.709", videoMatrix: "BT.601")
         )
         return c
     }()
-    @State private var sampleMissingPlayer: MPVPlayerController = {
-        let c = MPVPlayerController(autoInitialize: false)
-        c.setPreviewState(probe: MPVLibraryProbeResult(sourceKind: .missing))
+    @State private var sampleEmptyPlayer: PsychoFramePlayerController = {
+        let c = PsychoFramePlayerController(audioOutputEnabled: false)
+        c.setPreviewState(videoTitle: nil)
         return c
     }()
     private let sampleFrame: CGImage? = SyntheticFrameRenderer.render(
@@ -193,21 +192,21 @@ struct KitGalleryView: View {
                 SectionCard {
                     VStack(alignment: .leading, spacing: Space.md) {
                         HStack(alignment: .firstTextBaseline) {
-                            Label("4. MPVPlayerView", systemImage: "play.tv")
+                            Label("4. PsychoFramePlayerView", systemImage: "play.tv")
                                 .font(.headline)
                             Spacer()
-                            Text("Embedded-Only libmpv • IINA Auto-Reuse + Homebrew mpv Fallback")
+                            Text("Embedded PsychoFrame Metal Viewport • Floating Liquid Glass Chrome")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
 
                         HStack(alignment: .top, spacing: Space.md) {
                             VStack(alignment: .leading, spacing: Space.xs) {
-                                Text("Engine Ready (IINA libmpv)")
+                                Text("Loaded Preview (Deinterlace + Matrix QC)")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(.secondary)
-                                MPVPlayerView(
-                                    controller: sampleReadyPlayer,
+                                PsychoFramePlayerView(
+                                    controller: sampleLoadedPlayer,
                                     activeCueStartMs: 72_400,
                                     activeCueEndMs: 75_100,
                                     onSetStartFromPlayhead: { _ in },
@@ -217,20 +216,18 @@ struct KitGalleryView: View {
                             }
 
                             VStack(alignment: .leading, spacing: Space.xs) {
-                                Text("Missing Engine Setup Fallback")
+                                Text("No Video Attached")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(.secondary)
-                                MPVPlayerView(
-                                    controller: sampleMissingPlayer,
-                                    canInstallHomebrewMPV: true,
-                                    onInstallHomebrewMPV: {},
-                                    onOpenDependenciesSettings: {}
+                                PsychoFramePlayerView(
+                                    controller: sampleEmptyPlayer,
+                                    onAttachVideo: {}
                                 )
                             }
                         }
                     }
                 }
-                .gridProbe("gallery-mpv-player", area: "gallery")
+                .gridProbe("gallery-psychoframe-player", area: "gallery")
 
                 SectionCard {
                     VStack(alignment: .leading, spacing: Space.md) {

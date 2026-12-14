@@ -1319,7 +1319,7 @@ enum SelfTest {
             // 21. Milestone 7 (v1.0.0): Bitmap Subs (⌘2), Blu-ray PGS (.sup), ASS Styling/Timing, Sleep Guard, Cache Manager, Softsubs, Find & Replace (⌥⌘F), Glossary Apply-All & Batch Recovery
             await runMilestone7Checks(model: model)
 
-            // 22. Milestone 8 (v1.1.0): Sub Compare (⌘6), Dynamic Embedded libmpv (IINA / Homebrew), 4-Track Aligner, Timing Scorer, JP CC Direct Stage 2.5, English+Romaji AI Polish, Sessions & Consensus Auto-Fill
+            // 22. Milestone 8 (v1.1.0): Sub Compare (⌘6), Embedded PsychoFrame, 4-Track Aligner, Timing Scorer, JP CC Direct Stage 2.5, English+Romaji AI Polish, Sessions & Consensus Auto-Fill
             await runMilestone8Checks(model: model)
 
             // 23. Settings tab switch
@@ -2144,22 +2144,15 @@ enum SelfTest {
         let hasSubCompareMenuItem = viewMenu?.items.contains(where: { $0.title == "Sub Compare" && $0.keyEquivalent == "6" }) == true
         check("M8 View menu exposes Sub Compare (⌘6)", hasSubCompareMenuItem)
 
-        // 2. S-031 Dynamic libmpv loader (live dlopen of IINA / Homebrew if present + graceful missing fallback)
-        let (liveLib, liveProbe) = MPVDynamicLibrary.loadBestAvailable(preference: .auto)
-        if let liveLib {
-            let ctx = liveLib.create()
-            let initCode = ctx.map { liveLib.initialize($0) } ?? -1
-            if let ctx { liveLib.terminateDestroy(ctx) }
-            check(
-                "M8 Dynamic libmpv loads \(liveProbe.displayTitle) and creates/destroys mpv handle cleanly",
-                liveProbe.isAvailable && ctx != nil && initCode >= 0 && !(liveProbe.runtimeVersion ?? "").isEmpty,
-                "source=\(liveProbe.sourceKind.rawValue), ver=\(liveProbe.runtimeVersion ?? "nil"), init=\(initCode)"
-            )
-        } else {
-            check("M8 Dynamic libmpv reports clean missing state when neither IINA nor Homebrew mpv is installed", liveProbe.sourceKind == .missing)
-        }
-        let (missingLib, missingProbe) = MPVDynamicLibrary.loadBestAvailable(preference: .custom, customPath: "/tmp/nonexistent-libmpv-\(UUID().uuidString).dylib")
-        check("M8 Missing custom libmpv path fails gracefully without crashing", missingLib == nil && !missingProbe.isAvailable)
+        // 2. S-058 Embedded PsychoFrame silent controller initialization & deterministic teardown
+        let testPlayer = PsychoFramePlayerController(audioOutputEnabled: false)
+        let config = testPlayer.engine.configuration
+        await testPlayer.teardown()
+        check(
+            "M8 PsychoFrame silent controller configures explicit MLS capabilities and tears down cleanly",
+            !config.audioOutputEnabled && config.embeddedSubtitlePolicy == .off
+                && config.isEnabled(.inMemoryLibassHotReload) && config.isEnabled(.exactPTSAudioPeaks)
+        )
 
         // 3. S-032 + S-033: 3-track file parsing, hybrid alignment, timing quality scoring, Auto-Timing & per-line override with ⌘Z undo
         let m8Tmp = FileManager.default.temporaryDirectory

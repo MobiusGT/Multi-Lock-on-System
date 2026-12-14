@@ -1,5 +1,7 @@
 import AppKit
+import CoreMedia
 import MultiLockOnSystemKit
+import PsychoFrame
 import SwiftUI
 
 /// Neighbor cue timing interval displayed dimmed inside `AudioWaveformStripView` to prevent accidental overlaps.
@@ -12,7 +14,7 @@ struct WaveformNeighborSpan: Identifiable, Equatable, Sendable {
 
 /// Custom DesignKit Component #5 (`design/KIT.md`):
 /// Interactive mini audio waveform strip (~64 pt tall) displaying an 8–10 s audio envelope around the
-/// active subtitle cue, dimmed neighbor bounds, dashed FFmpeg shot-cut markers, live `libmpv` playhead,
+/// active subtitle cue, dimmed neighbor bounds, dashed FFmpeg shot-cut markers, live `PsychoFrame` playhead,
 /// clickable scrub-to-seek, and draggable start/end handles with magnetic `±120 ms` shot-cut snapping
 /// (hold Option to bypass snapping).
 struct AudioWaveformStripView: View {
@@ -30,7 +32,7 @@ struct AudioWaveformStripView: View {
     let onSeek: (Int) -> Void
     let onCommitTiming: (Int, Int) -> Void
 
-    var playbackController: MPVPlayerController? = nil
+    var playbackController: PsychoFramePlayerController? = nil
     var suggestedRangeMs: ClosedRange<Int>? = nil
     var onPreviewWindow: ((ClosedRange<Int>, Bool) -> Void)? = nil
 
@@ -87,8 +89,13 @@ struct AudioWaveformStripView: View {
                         waveformCanvas(window: window, size: size)
                             .overlay {
                                 WaveformPlayhead(
-                                    controller: playbackController, fallback: playheadMs,
-                                    start: window.windowStartMs, end: window.windowEndMs
+                                    clock: playbackController?.clock,
+                                    isPreviewMode: playbackController?.isPreviewMode ?? true,
+                                    fallback: playbackController?.isPreviewMode == true
+                                        ? (playbackController?.currentPlayheadMs() ?? playheadMs)
+                                        : playheadMs,
+                                    start: window.windowStartMs,
+                                    end: window.windowEndMs
                                 )
                                 .allowsHitTesting(false)
                             }
@@ -458,15 +465,18 @@ struct AudioWaveformStripView: View {
     }
 }
 
-/// Keep the expensive envelope and gesture state independent of playback ticks.
+/// Leaf-isolated playhead view: only this hairline subscribes to `PlaybackClock` ticks.
 private struct WaveformPlayhead: View {
-    let controller: MPVPlayerController?
+    let clock: PlaybackClock?
+    let isPreviewMode: Bool
     let fallback: Int
     let start: Int
     let end: Int
 
+    @State private var liveMs: Int? = nil
+
     var body: some View {
-        let position = controller?.currentTimeMs ?? fallback
+        let position = (!isPreviewMode ? liveMs : nil) ?? fallback
         Canvas { context, size in
             guard position >= start, position <= end, end > start else { return }
             let x = size.width * CGFloat(position - start) / CGFloat(end - start)
@@ -474,6 +484,17 @@ private struct WaveformPlayhead: View {
             rail.move(to: CGPoint(x: x, y: 0))
             rail.addLine(to: CGPoint(x: x, y: size.height))
             context.stroke(rail, with: .color(Surface.warning), lineWidth: 1.5)
+        }
+        .task(id: clock.map(ObjectIdentifier.init)) {
+            guard !isPreviewMode, let clock else {
+                liveMs = nil
+                return
+            }
+            for await time in clock.times(every: .milliseconds(33)) {
+                if time.seconds.isFinite, time.seconds >= 0 {
+                    liveMs = Int((time.seconds * 1000.0).rounded())
+                }
+            }
         }
     }
 }
@@ -487,6 +508,10 @@ struct CueWaveformPanel: View {
     @State private var window: AudioWaveformWindow?
     @State private var failure: String?
     @State private var cache = AudioWaveformWindowCache(capacity: 8)
+    @State private var cachedPeaksKey: String?
+    @State private var cachedPeaks: AudioWaveformPeaks?
+    @State private var cachedProbeStartTime: RationalTime?
+    @State private var cachedDurationMs: Int?
 
     var body: some View {
         let start = cue.startMs
@@ -510,10 +535,10 @@ struct CueWaveformPanel: View {
         .task(id: Request(id: cue.uid, start: start, end: end, revision: model.cacheRevision)) {
             window = nil
             failure = nil
+            let range = AudioWaveformExtractor.computeWindowRange(
+                cueStartMs: start, cueEndMs: end, mediaDurationMs: cachedDurationMs
+            )
             if Store.isOverridden {
-                let range = AudioWaveformExtractor.computeWindowRange(
-                    cueStartMs: start, cueEndMs: end, mediaDurationMs: nil
-                )
                 window = AudioWaveformWindow.syntheticPreview(windowStartMs: range.startMs, windowEndMs: range.endMs)
                 return
             }
@@ -523,13 +548,60 @@ struct CueWaveformPanel: View {
                 let cached = await BackgroundIO.run { AudioTrackExtractor.isValidWaveFile(at: wav) }
                 try Task.checkCancellation()
                 let video: URL? = job.flatMap { $0.sourcePath.isEmpty ? nil : URL(fileURLWithPath: $0.sourcePath) }
+                let audioOrdinal = max(0, job?.selectedAudioTrackIndex ?? 0)
+
+                if !cached, let video {
+                    let key = "\(video.path)#\(audioOrdinal)"
+                    if cachedPeaksKey == key, let peaks = cachedPeaks {
+                        window = PsychoFrameWaveformSlicer.sliceWindow(
+                            from: peaks,
+                            probeStartTime: cachedProbeStartTime,
+                            mediaDurationMs: cachedDurationMs,
+                            windowStartMs: range.startMs,
+                            windowEndMs: range.endMs
+                        )
+                        return
+                    }
+                    let probe = try await PsychoFrameTools.probe(.file(video))
+                    try Task.checkCancellation()
+                    if let targetStream = probe.audioTracks.dropFirst(audioOrdinal).first?.streamIndex
+                        ?? probe.audioTracks.first?.streamIndex
+                    {
+                        let peaks = try await PsychoFrameTools.extractWaveformPeaks(
+                            from: .file(video),
+                            trackIndex: targetStream,
+                            bucketCount: 2_400
+                        )
+                        try Task.checkCancellation()
+                        let durationSec = probe.duration.map { PsychoFrameWaveformSlicer.seconds(from: $0) } ?? 0
+                        let durMs = durationSec > 0 ? Int((durationSec * 1000.0).rounded()) : nil
+                        cachedPeaksKey = key
+                        cachedPeaks = peaks
+                        cachedProbeStartTime = probe.startTime
+                        cachedDurationMs = durMs
+                        let bounded = AudioWaveformExtractor.computeWindowRange(
+                            cueStartMs: start, cueEndMs: end, mediaDurationMs: durMs
+                        )
+                        window = PsychoFrameWaveformSlicer.sliceWindow(
+                            from: peaks,
+                            probeStartTime: probe.startTime,
+                            mediaDurationMs: durMs,
+                            windowStartMs: bounded.startMs,
+                            windowEndMs: bounded.endMs
+                        )
+                        return
+                    }
+                }
+
                 let loaded = try await cache.loadWindow(
                     cachedWavURL: cached ? wav : nil, videoURL: video,
-                    audioTrackIndex: job?.selectedAudioTrackIndex ?? 0,
+                    audioTrackIndex: audioOrdinal,
                     ffmpegPath: model.dependencies.probes[.ffmpeg]?.executablePath,
                     cueStartMs: start, cueEndMs: end, mediaDurationMs: nil
                 )
                 if !Task.isCancelled { window = loaded }
+            } catch is CancellationError {
+                return
             } catch {
                 if !Task.isCancelled { failure = error.localizedDescription }
             }

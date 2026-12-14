@@ -4,6 +4,7 @@ import Foundation
 public enum AudioWaveformSourceKind: String, Codable, Equatable, Sendable {
     case cachedWAV = "cached_wav"
     case ffmpegSlice = "ffmpeg_slice"
+    case psychoFramePeaks = "psychoframe_peaks"
     case synthetic = "synthetic"
 }
 

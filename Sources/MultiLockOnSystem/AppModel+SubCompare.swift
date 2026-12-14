@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import MultiLockOnSystemKit
+import PsychoFrame
 import SwiftData
 import UniformTypeIdentifiers
 
@@ -36,7 +37,7 @@ enum SubComparePolishToneHint: String, CaseIterable, Identifiable, Sendable {
 
 /// Complete `Sub Compare` (`⌘6`) model controller: 4-track loading/alignment, timing quality scoring &
 /// overrides, local Original-Language CC, optional JP Audio STT and enrichment,
-/// embedded `libmpv` playback with live Master `.ass` reload, AI English+Romaji-only polish, and Master export.
+/// embedded `PsychoFrame` playback with dual-slot live Master `.ass` swap, AI English+Romaji-only polish, and Master export.
 extension AppModel {
     /// ASS annotations belong to source cues. Only rebuild the lookup after
     /// changing tracks, never on an edit to the master text or on playback.
@@ -202,6 +203,7 @@ extension AppModel {
         subCompareWaveformError = nil
         isLoadingSubCompareWaveform = false
         subCompareWaveformCache = AudioWaveformWindowCache(capacity: 24)
+        subCompareExtractedPeaksCache = nil
         subCompareAudioCheckTask?.cancel()
         subCompareAudioCheckTask = nil
         subCompareWavSources = nil
@@ -895,62 +897,78 @@ extension AppModel {
         }
     }
 
-    // MARK: - Embedded libmpv Video Playback & Live Master .ass Reload
+    // MARK: - Embedded PsychoFrame Video Playback & Dual-Slot Live Master .ass Swap
 
-    func ensureSubComparePlayerReady() {
-        if !subComparePlayer.probe.isAvailable {
-            subComparePlayer.reloadEngine(
-                preference: dependencies.mpvSourcePreference,
-                customPath: dependencies.mpvCustomDylibPath
-            )
+    private func subCompareProjectFontDirectories() -> [URL] {
+        var dirs: [URL] = []
+        if let videoURL = subCompareVideoURL {
+            dirs.append(videoURL.deletingLastPathComponent())
         }
-    }
-
-    func reloadSubComparePlayerEngine() {
-        subComparePlayer.reloadEngine(
-            preference: dependencies.mpvSourcePreference,
-            customPath: dependencies.mpvCustomDylibPath
-        )
-        refreshSubCompareLiveSubtitles()
+        for track in subCompareTracks {
+            if let path = track.sourcePath, !path.isEmpty {
+                dirs.append(URL(fileURLWithPath: path).deletingLastPathComponent())
+            }
+        }
+        return dirs
     }
 
     func seekSubComparePlayer(toRowID rowID: UUID, autoPlay: Bool? = nil) {
         subCompareSelectedRowID = rowID
         guard let row = subCompareRows.first(where: { $0.id == rowID }) else { return }
-        guard subComparePlayer.probe.isAvailable, subComparePlayer.loadedVideoURL != nil else { return }
-        subComparePlayer.seek(toMs: row.masterStartMs, exact: true)
+        guard subComparePlayer.loadedVideoURL != nil else { return }
         if subComparePlayer.abLoopEnabled {
             subComparePlayer.setABLoop(startMs: row.masterStartMs, endMs: row.masterEndMs)
+            return
         }
+        subComparePlayer.seek(toMs: row.masterStartMs, exact: true)
         if autoPlay ?? subCompareAutoPlayOnSelect {
             subComparePlayer.play()
         }
     }
 
     func refreshSubCompareLiveSubtitles(preview: (rowID: UUID, range: ClosedRange<Int>)? = nil) {
-        guard subComparePlayer.probe.isAvailable, subComparePlayer.loadedVideoURL != nil else { return }
+        guard subComparePlayer.loadedVideoURL != nil else { return }
         var exportables = makeSubCompareExportableCues()
         guard !exportables.isEmpty else { return }
+        let slot: LiveASSSlot
         if let preview, let offset = subCompareRows.firstIndex(where: { $0.id == preview.rowID }),
            let index = exportables.firstIndex(where: { $0.index == offset + 1 }) {
             exportables[index].startMs = preview.range.lowerBound
             exportables[index].endMs = preview.range.upperBound
+            slot = .secondary
+        } else {
+            slot = .primary
         }
         let presetStyle = resolvedSubComparePreset()?.assStyleOptions ?? .default
         subComparePlayer.updateLiveMasterSubtitles(
             cues: exportables,
             videoWidth: subCompareVideoWidth,
             videoHeight: subCompareVideoHeight,
-            style: presetStyle
+            style: presetStyle,
+            slot: slot,
+            activate: true,
+            projectFontDirectories: subCompareProjectFontDirectories()
         )
     }
 
+    /// Restores the `.primary` Master live `.ass` slot with zero reparsing after a `.secondary` Suggested preview.
+    func activateSubCompareMasterSubtitleSlot() {
+        guard subComparePlayer.loadedVideoURL != nil else { return }
+        subComparePlayer.switchLiveASSSlot(.primary)
+    }
+
     var subCompareAudioLanguageTag: String? {
-        let selected = subComparePlayer.selectedAudioTrackID
-        if let track = subCompareAudioTracks.first(where: { $0.audioIndex == max(0, selected - 1) }) {
+        let ordinal = subComparePlayer.selectedAudioTrackOrdinal
+        if let track = subCompareAudioTracks.first(where: { $0.audioIndex == ordinal }) {
             return track.languageCode
         }
-        return subComparePlayer.audioTracks.first { $0.id == selected }?.language
+        if let selectedID = subComparePlayer.selectedAudioTrackID,
+           let track = subComparePlayer.audioTracks.first(where: { $0.id == selectedID }),
+           !track.language.isEmpty
+        {
+            return track.language
+        }
+        return nil
     }
 
     func attachVideoToSubCompare(url: URL) {
@@ -964,10 +982,10 @@ extension AppModel {
         subCompareSTTLanguageOverride = nil
         subCompareVideoURL = url
         subCompareErrorMessage = nil
-        ensureSubComparePlayerReady()
         subComparePlayer.openVideo(
             url: url,
-            initialSeekMs: subCompareSelectedRow?.masterStartMs
+            initialSeekMs: subCompareSelectedRow?.masterStartMs,
+            projectFontDirectories: subCompareProjectFontDirectories()
         )
         refreshSubCompareLiveSubtitles()
         notifySubCompareMutated()
@@ -1050,7 +1068,7 @@ extension AppModel {
 
     @concurrent
     private nonisolated static func readEmbeddedCC(
-        video: URL, track: SubtitleTrackInfo, ffmpeg: String, box: LocalProcessBox
+        video: URL, track: MultiLockOnSystemKit.SubtitleTrackInfo, ffmpeg: String, box: LocalProcessBox
     ) async throws -> [SubCompareCue] {
         let output = FileManager.default.temporaryDirectory
             .appending(path: "\(UUID().uuidString).\(track.preferredTextExtension)")
@@ -1198,7 +1216,7 @@ extension AppModel {
         let sessionUID = subCompareSessionID
         let ffmpegPath = dependencies.probes[.ffmpeg]?.executablePath
         let cacheRoot = presetAssetsRootDirectory
-        let audioIndex = max(0, subComparePlayer.selectedAudioTrackID - 1)
+        let audioIndex = subComparePlayer.selectedAudioTrackOrdinal
         let inputs = StageCacheInputs(
             sourcePath: videoURL.path, videoWidth: subCompareVideoWidth, videoHeight: subCompareVideoHeight,
             durationSeconds: 0, selectedAudioTrackIndex: audioIndex, audioLanguageTag: subCompareAudioLanguageTag,
@@ -1911,13 +1929,44 @@ extension AppModel {
             return
         }
 
+        // Fast path: slice directly from PsychoFrame's active-track exact-PTS peaks (zero subprocess).
+        if let liveWindow = subComparePlayer.sliceActiveAudioPeaks(
+            windowStartMs: range.startMs,
+            windowEndMs: range.endMs
+        ) {
+            subCompareWaveformWindow = liveWindow
+            isLoadingSubCompareWaveform = false
+            subCompareWaveformError = nil
+            return
+        }
+
         let cachedWav = subCompareCachedAudioWavURL
         let videoURL = subCompareVideoURL
-        let audioTrackIdx = max(0, subComparePlayer.selectedAudioTrackID - 1)
+        let audioTrackOrdinal = subComparePlayer.selectedAudioTrackOrdinal
+        let audioTrackStreamID = subComparePlayer.selectedAudioTrackID
+        let probeStartTime = subComparePlayer.probeResult?.startTime
         let ffmpegPath = dependencies.probes[.ffmpeg]?.executablePath
         let cache = subCompareWaveformCache
         let cueStart = row.masterStartMs
         let cueEnd = row.masterEndMs
+
+        // If we already extracted full PsychoFrame peaks for this exact (video, audio stream), slice immediately.
+        if let videoURL,
+           let streamIndex = audioTrackStreamID,
+           let cached = subCompareExtractedPeaksCache,
+           cached.key == "\(videoURL.path)#\(streamIndex)"
+        {
+            subCompareWaveformWindow = PsychoFrameWaveformSlicer.sliceWindow(
+                from: cached.peaks,
+                probeStartTime: cached.probeStartTime,
+                mediaDurationMs: mediaDurationMs ?? cached.durationMs,
+                windowStartMs: range.startMs,
+                windowEndMs: range.endMs
+            )
+            isLoadingSubCompareWaveform = false
+            subCompareWaveformError = nil
+            return
+        }
 
         subCompareWaveformWindow = nil
         isLoadingSubCompareWaveform = true
@@ -1927,10 +1976,56 @@ extension AppModel {
         subCompareWaveformTask = Task { @MainActor [weak self] in
             defer { if !Task.isCancelled { self?.subCompareWaveformTask = nil } }
             do {
+                if let videoURL {
+                    // Use PsychoFrameTools exact-PTS waveform extractor whenever video is attached
+                    // (especially when switching dual-audio MKV tracks where cached Stage 1.5 WAV only holds track 0).
+                    let useCachedWAVFirst = cachedWav != nil && audioTrackOrdinal == 0
+                    if !useCachedWAVFirst {
+                        let resolvedProbe = self?.subComparePlayer.probeResult
+                        let probe: MediaProbeResult
+                        if let resolvedProbe {
+                            probe = resolvedProbe
+                        } else {
+                            probe = try await PsychoFrameTools.probe(.file(videoURL))
+                        }
+                        try Task.checkCancellation()
+                        let targetStream = audioTrackStreamID
+                            ?? probe.audioTracks.dropFirst(audioTrackOrdinal).first?.streamIndex
+                            ?? probe.audioTracks.first?.streamIndex
+                        if let targetStream {
+                            let peaks = try await PsychoFrameTools.extractWaveformPeaks(
+                                from: .file(videoURL),
+                                trackIndex: targetStream,
+                                bucketCount: 2_400
+                            )
+                            try Task.checkCancellation()
+                            guard let self, self.subCompareSessionID == sessionID, !Task.isCancelled else { return }
+                            let effectiveStart = probeStartTime ?? probe.startTime
+                            let effectiveDurationMs = mediaDurationMs ?? (self.subComparePlayer.durationMs > 0 ? self.subComparePlayer.durationMs : nil)
+                            self.subCompareExtractedPeaksCache = (
+                                key: "\(videoURL.path)#\(targetStream)",
+                                peaks: peaks,
+                                probeStartTime: effectiveStart,
+                                durationMs: effectiveDurationMs
+                            )
+                            self.subCompareWaveformWindow = PsychoFrameWaveformSlicer.sliceWindow(
+                                from: peaks,
+                                probeStartTime: effectiveStart,
+                                mediaDurationMs: effectiveDurationMs,
+                                windowStartMs: range.startMs,
+                                windowEndMs: range.endMs
+                            )
+                            self.isLoadingSubCompareWaveform = false
+                            self.subCompareWaveformError = nil
+                            return
+                        }
+                    }
+                }
+
                 let extracted = try await cache.loadWindow(
                     cachedWavURL: cachedWav,
                     videoURL: videoURL,
-                    audioTrackIndex: audioTrackIdx,
+                    audioTrackIndex: audioTrackOrdinal,
                     ffmpegPath: ffmpegPath,
                     cueStartMs: cueStart,
                     cueEndMs: cueEnd,
@@ -2072,7 +2167,11 @@ extension AppModel {
     func applySubCompareSession(_ session: SubCompareSession) {
         cancelSubCompareImports()
         cancelSubCompareBackgroundWork()
-        subComparePlayer.teardown()
+        let willReopenVideo = (session.attachedVideoPath?.isEmpty == false) && !Store.isOverridden
+        if !willReopenVideo {
+            let player = subComparePlayer
+            Task { await player.teardown() }
+        }
         subCompareChapters = []
         subCompareAudioTracks = []
         subCompareSTTLanguageOverride = nil
@@ -2108,8 +2207,11 @@ extension AppModel {
             let url = URL(fileURLWithPath: path)
             subCompareVideoURL = url
             if !Store.isOverridden {
-                ensureSubComparePlayerReady()
-                subComparePlayer.openVideo(url: url, initialSeekMs: subCompareSelectedRow?.masterStartMs)
+                subComparePlayer.openVideo(
+                    url: url,
+                    initialSeekMs: subCompareSelectedRow?.masterStartMs,
+                    projectFontDirectories: subCompareProjectFontDirectories()
+                )
                 refreshSubCompareLiveSubtitles()
             }
         } else {
@@ -2127,7 +2229,8 @@ extension AppModel {
         sessionLoadTask = nil
         cancelSubCompareImports()
         cancelSubCompareBackgroundWork()
-        subComparePlayer.teardown()
+        let player = subComparePlayer
+        Task { await player.teardown() }
         subCompareAudioTracks = []
         subCompareSTTLanguageOverride = nil
         subCompareVerdicts.removeAll()
@@ -2234,7 +2337,7 @@ extension AppModel {
         return filledCount
     }
 
-    /// Jumps strictly to the next (`direction >= 0`) or previous (`direction < 0`) conflict row and seeks embedded mpv.
+    /// Jumps strictly to the next (`direction >= 0`) or previous (`direction < 0`) conflict row and seeks embedded playback.
     @discardableResult
     func jumpToSubCompareConflict(direction: Int) -> UUID? {
         guard let nextID = SubCompareConsensusEngine.stepConflictRowID(

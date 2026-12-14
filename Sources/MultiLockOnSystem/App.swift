@@ -50,6 +50,10 @@ struct MultiLockOnSystemApp: App {
                         activeModel?.frameScrubber.cancelAll()
                         activeModel?.releaseSleepPreventionActivity()
                     }
+                    delegate.onTerminateAsync = { [weak activeModel] in
+                        guard let activeModel else { return }
+                        await activeModel.subComparePlayer.teardown()
+                    }
                 }
         }
         .modelContainer(model.container)
@@ -366,7 +370,7 @@ enum AboutPanel {
             .paragraphStyle: paragraph,
         ]
         let text = NSMutableAttributedString(
-            string: "Native macOS burned-in subtitle extraction with Vision OCR & Audio STT cross-checking.\nRequires Apple Silicon and macOS 26.0 or later.\n\n",
+            string: "Native macOS burned-in subtitle extraction with Vision OCR & Audio STT cross-checking.\nRequires Apple Silicon and macOS 27.0 or later.\n\n",
             attributes: baseAttributes
         )
         let linkAttributes: [NSAttributedString.Key: Any] = [
@@ -387,6 +391,8 @@ enum AboutPanel {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (() -> Void)? = nil
+    var onTerminateAsync: (() async -> Void)? = nil
+    private var didCompleteAsyncTeardown: Bool = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let benchPath = BenchmarkRunner.requestedVideoPath {
@@ -400,6 +406,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !didCompleteAsyncTeardown, let asyncCleanup = onTerminateAsync else {
+            return .terminateNow
+        }
+        didCompleteAsyncTeardown = true
+        Task { @MainActor in
+            await asyncCleanup()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         WorkerProcessBox.terminateAll()

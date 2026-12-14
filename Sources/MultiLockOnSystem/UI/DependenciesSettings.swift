@@ -12,7 +12,6 @@ struct DependenciesSettings: View {
     @State private var showAddCustomModelSheet = false
     @State private var modelPendingDeletion: LocalModelSpec?
     @State private var totalCacheBytes: Int64 = 0
-    @State private var hasBrewMPV = false
     @State private var cacheTask: Task<Void, Never>?
     @State private var purgeTask: Task<Void, Never>?
     @State private var cacheErrors: [String: String] = [:]
@@ -73,136 +72,6 @@ struct DependenciesSettings: View {
             Text("External Tools")
         } footer: {
             Text("Checks /opt/homebrew/bin, ~/.local/bin, PATH, and Application Support automatically.")
-        }
-
-        Section {
-            let mpv = deps.mpvProbe
-            HStack(spacing: Space.sm) {
-                StatusBadge(
-                    title: mpv.displayTitle,
-                    symbol: mpv.isAvailable ? "play.rectangle.fill" : "exclamationmark.triangle.fill",
-                    tone: mpv.isAvailable ? .ready : .warning
-                )
-
-                if let runtime = mpv.runtimeVersion, !runtime.isEmpty {
-                    Text(runtime)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                Spacer()
-
-                if let latest = mpv.outdatedLatestVersion {
-                    StatusBadge(
-                        title: "Update \(latest)",
-                        symbol: "arrow.up.circle.fill",
-                        tone: .info
-                    )
-                }
-            }
-
-            if let path = mpv.dylibPath {
-                Text(path)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-            }
-
-            AdaptiveOptionPicker(
-                "Player Library Source",
-                options: MPVLibrarySourcePreference.allCases,
-                selection: Binding(
-                    get: { deps.mpvSourcePreference },
-                    set: { deps.setMPVSourcePreference($0, undoManager: undoManager) }
-                ),
-                help: "Choose whether the embedded Sub Compare video player loads IINA's bundled libmpv.2.dylib, Homebrew mpv, or a custom dylib path"
-            ) { $0.title }
-
-            if deps.mpvSourcePreference == .custom {
-                HStack(spacing: Space.sm) {
-                    Text(deps.mpvCustomDylibPath ?? "No custom libmpv.2.dylib selected")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(deps.mpvCustomDylibPath == nil ? .secondary : .primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    Button("Locate .dylib…") {
-                        locateMPVDylib()
-                    }
-                    .controlSize(.small)
-                    .help("Choose a local libmpv.2.dylib file")
-
-                    if deps.mpvCustomDylibPath != nil {
-                        Button("Clear") {
-                            deps.setMPVCustomDylibPath(nil, undoManager: undoManager)
-                        }
-                        .controlSize(.small)
-                        .help("Clear custom libmpv path override")
-                    }
-                }
-            }
-
-            if let mpvError = deps.mpvError {
-                HStack(spacing: Space.xs) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(Surface.danger)
-                    Text(mpvError)
-                        .font(.caption)
-                        .foregroundStyle(Surface.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            HStack(spacing: Space.sm) {
-                Button(hasBrewMPV ? "Update mpv" : "Install mpv") {
-                    deps.installOrUpdateMPV()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .task(id: deps.isBusy) {
-                    let installed = await BackgroundIO.run {
-                        FileManager.default.fileExists(atPath: MPVLibraryResolver.homebrewDylibPath)
-                            || FileManager.default.fileExists(atPath: MPVLibraryResolver.homebrewOptDylibPath)
-                    }
-                    if !Task.isCancelled { hasBrewMPV = installed }
-                }
-                .disabled(deps.isBusy || deps.homebrewPath == nil)
-                .help(
-                    deps.homebrewPath != nil
-                        ? (hasBrewMPV ? "Run brew upgrade mpv to update Homebrew libmpv without rebuilding the app" : "Run brew install mpv via Homebrew to enable embedded video playback")
-                        : "Install Apple Silicon Homebrew (/opt/homebrew/bin/brew) or install IINA"
-                )
-
-                Button(deps.isCheckingMPVUpdate ? "Checking…" : "Check Updates") {
-                    Task { await deps.checkMPVOutdated() }
-                }
-                .controlSize(.small)
-                .disabled(deps.isBusy || deps.isCheckingMPVUpdate || deps.homebrewPath == nil)
-                .help("Check brew outdated mpv for newer libmpv releases")
-
-                Spacer()
-
-                Button("Reload Engine") {
-                    Task { await deps.reloadMPVEngine() }
-                }
-                .controlSize(.small)
-                .disabled(deps.isBusy)
-                .help("Re-probe and reload the embedded libmpv player engine immediately")
-            }
-        } header: {
-            HStack(spacing: Space.xs) {
-                Text("Embedded Video Engine (libmpv)")
-                InfoPopoverButton(
-                    title: "Embedded-Only libmpv Player",
-                    message: "Sub Compare embeds libmpv directly inside Multi Lock-on System — it never opens external player windows or bundles static libraries. By default (Auto), it automatically reuses IINA's bundled libmpv.2.dylib if IINA is installed in /Applications, or falls back to updatable Homebrew mpv (/opt/homebrew/lib/libmpv.2.dylib)."
-                )
-            }
-        } footer: {
-            Text("Install or update Homebrew mpv anytime without rebuilding Multi Lock-on System.")
         }
 
         Section {
@@ -612,21 +481,6 @@ struct DependenciesSettings: View {
         case .mlxVLM: "Install mlx-vlm for Stage 2 & Stage 2.5 local Apple Silicon Vision LLMs"
         case .paddle: "Install RapidOCR for Stage 1 and Stage 2 local PaddleOCR"
         case .romanize: "Install deterministic local Japanese, Chinese, and Korean romanizers"
-        }
-    }
-
-    private func locateMPVDylib() {
-        let panel = NSOpenPanel()
-        panel.title = "Locate libmpv.2.dylib"
-        panel.message = "Choose a local libmpv.2.dylib dynamic library for embedded playback."
-        panel.prompt = "Locate"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.showsHiddenFiles = true
-        panel.directoryURL = URL(fileURLWithPath: "/opt/homebrew/lib")
-        if panel.runModal() == .OK, let url = panel.url {
-            model.dependencies.setMPVCustomDylibPath(url.path, undoManager: undoManager)
         }
     }
 

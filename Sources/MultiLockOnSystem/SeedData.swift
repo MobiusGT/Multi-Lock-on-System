@@ -586,7 +586,6 @@ enum SeedData {
             ]
         }
         model.subComparePlayer.setPreviewState(
-            probe: MPVLibraryResolver.resolve(preference: .auto),
             videoTitle: "Episode_01_1080p_HEVC.mkv",
             currentMs: 76_100,
             durationMs: 1_440_000,

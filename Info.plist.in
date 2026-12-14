@@ -10,7 +10,7 @@
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.1.0</string>
 <key>CFBundleVersion</key><string>__BUILD__</string>
-<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>LSMinimumSystemVersion</key><string>27.0</string>
 <key>LSArchitecturePriority</key><array><string>arm64</string></array>
 <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
 <key>NSLocalNetworkUsageDescription</key><string>Connects to local network AI and media servers (such as 192.168.x.x) configured in Settings.</string>

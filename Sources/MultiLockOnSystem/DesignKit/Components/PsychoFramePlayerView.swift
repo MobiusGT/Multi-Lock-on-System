@@ -1,0 +1,653 @@
+import AppKit
+import CoreMedia
+import MultiLockOnSystemKit
+import PsychoFrame
+import SwiftUI
+
+/// Reusable embedded `PsychoFrame` player (`DesignKit` Control #4) hosting the chromeless
+/// `PsychoFrameViewport` with MLS-owned Liquid Glass floating chrome, pixel-aligned Safe-Area
+/// and subtitle Collision Box overlays, and Deinterlace / YCbCr Matrix QC controls.
+struct PsychoFramePlayerView: View {
+    let controller: PsychoFramePlayerController
+    var activeCueStartMs: Int? = nil
+    var activeCueEndMs: Int? = nil
+    var onSetStartFromPlayhead: ((Int) -> Void)? = nil
+    var onSetEndFromPlayhead: ((Int) -> Void)? = nil
+    var onAttachVideo: (() -> Void)? = nil
+
+    @State private var videoContentRect: CGRect = .zero
+    @State private var showSafeAreaOverlay: Bool = false
+    @State private var showCollisionBoxOverlay: Bool = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+
+        VStack(alignment: .leading, spacing: Space.sm) {
+            ZStack {
+                Surface.videoCanvas
+
+                if controller.loadedVideoURL != nil {
+                    if controller.isPreviewMode {
+                        previewStage
+                    } else {
+                        PsychoFrameViewport(controller: controller.engine) { rect in
+                            videoContentRect = rect
+                        }
+                        .overlay {
+                            if showSafeAreaOverlay {
+                                SafeAreaGuides(videoContentRect: videoContentRect)
+                            }
+                        }
+                        .overlay {
+                            if showCollisionBoxOverlay {
+                                SubtitleCollisionOverlay(
+                                    engine: controller.engine,
+                                    videoContentRect: videoContentRect
+                                )
+                            }
+                        }
+                    }
+
+                    if controller.isLoadingMedia {
+                        ProgressView("Loading media…")
+                            .controlSize(.small)
+                            .padding(.horizontal, Space.md)
+                            .padding(.vertical, Space.sm)
+                            .kitGlassPill()
+                            .allowsHitTesting(false)
+                    }
+                } else {
+                    noVideoOverlay
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 224)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                    .strokeBorder(Surface.hairline, lineWidth: 1)
+            }
+
+            if let note = controller.statusNote, !note.isEmpty {
+                HStack(spacing: Space.xs) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Surface.warning)
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+
+            // Leaf-isolated scrubber + timecode readout (60 Hz ticks stay strictly inside this leaf).
+            PsychoFrameTimelineScrubber(
+                clock: controller.clock,
+                durationSeconds: controller.durationSeconds,
+                packetIndex: controller.isPreviewMode ? nil : controller.engine.packetIndex,
+                isPreviewMode: controller.isPreviewMode,
+                previewCurrentMs: controller.currentPlayheadMs(),
+                isEnabled: controller.loadedVideoURL != nil && !controller.isLoadingMedia,
+                onScrub: { seconds in
+                    controller.seekCoalesced(toSeconds: seconds, exact: false)
+                },
+                onCommit: { seconds in
+                    controller.seekCoalesced(toSeconds: seconds, exact: true)
+                }
+            )
+
+            // Floating MLS-owned Liquid Glass transport & QC chrome.
+            GlassEffectContainer(spacing: Space.sm) {
+                HStack(spacing: Space.sm) {
+                    transportPill
+                    qcAndAudioPill
+                }
+            }
+        }
+        .padding(Space.md)
+        .background(Surface.card, in: shape)
+        .overlay {
+            shape.strokeBorder(Surface.hairline, lineWidth: 1)
+        }
+    }
+
+    // MARK: - Preview / Empty Stage
+
+    private var previewStage: some View {
+        GeometryReader { proxy in
+            let fitted = Self.fittedAspectRect(in: proxy.size, aspect: 16.0 / 9.0)
+            ZStack {
+                Surface.videoCanvas
+                VStack(spacing: Space.xs) {
+                    Image(systemName: "play.tv")
+                        .font(.title2)
+                        .foregroundStyle(KitInk.scrimText.opacity(0.75))
+                        .accessibilityHidden(true)
+                    Text(controller.loadedVideoURL?.lastPathComponent ?? "PsychoFrame Preview")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(KitInk.scrimText.opacity(0.88))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                if showSafeAreaOverlay {
+                    SafeAreaGuides(videoContentRect: fitted)
+                }
+            }
+        }
+    }
+
+    private var noVideoOverlay: some View {
+        VStack(spacing: Space.sm) {
+            Image(systemName: "film")
+                .font(.title)
+                .foregroundStyle(KitInk.scrimText.opacity(0.65))
+                .accessibilityHidden(true)
+            Text("Attach a Video to Preview Lines In-App")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(KitInk.scrimText.opacity(0.92))
+            Text("PsychoFrame Metal viewport ready — click any row to seek, step frames, or preview live ASS.")
+                .font(.caption)
+                .foregroundStyle(KitInk.scrimText.opacity(0.68))
+
+            if let onAttachVideo {
+                Button("Attach Video…", systemImage: "plus.circle") {
+                    onAttachVideo()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .padding(.top, Space.xs)
+                .help("Attach an MKV, MP4, TS, VOB, or M2TS video to the embedded PsychoFrame player")
+            }
+        }
+        .padding(Space.lg)
+    }
+
+    // MARK: - Floating Liquid Glass Chrome
+
+    private var isTransportDisabled: Bool {
+        controller.loadedVideoURL == nil || controller.isLoadingMedia
+    }
+
+    private var transportPill: some View {
+        HStack(spacing: Space.xs) {
+            Button {
+                controller.seekToKeyframe(direction: .backward)
+            } label: {
+                Image(systemName: "backward.end.fill")
+                    .frame(width: Space.lg)
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .accessibilityLabel("Previous keyframe")
+            .help("Jump to previous keyframe")
+
+            Button {
+                controller.stepFrame(by: -1)
+            } label: {
+                Image(systemName: "backward.frame.fill")
+                    .frame(width: Space.lg)
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .accessibilityLabel("Step back one frame")
+            .help("Step backward 1 frame (with 60 ms audio burst)")
+
+            Button {
+                controller.togglePlayPause()
+            } label: {
+                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                    .frame(width: Space.lg)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .accessibilityLabel(controller.isPlaying ? "Pause video" : "Play video")
+            .help("Play or pause embedded video (Space)")
+
+            Button {
+                controller.stepFrame(by: 1)
+            } label: {
+                Image(systemName: "forward.frame.fill")
+                    .frame(width: Space.lg)
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .accessibilityLabel("Step forward one frame")
+            .help("Step forward 1 frame (with 60 ms audio burst)")
+
+            Button {
+                controller.seekToKeyframe(direction: .forward)
+            } label: {
+                Image(systemName: "forward.end.fill")
+                    .frame(width: Space.lg)
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .accessibilityLabel("Next keyframe")
+            .help("Jump to next keyframe")
+
+            Divider()
+                .frame(height: 16)
+
+            Button {
+                if controller.abLoopEnabled {
+                    controller.clearABLoop()
+                } else if let start = activeCueStartMs, let end = activeCueEndMs {
+                    controller.setABLoop(startMs: start, endMs: end)
+                }
+            } label: {
+                Label("A-B", systemImage: "repeat")
+                    .font(.caption.weight(controller.abLoopEnabled ? .semibold : .regular))
+            }
+            .buttonStyle(.bordered)
+            .tint(controller.abLoopEnabled ? Palette.accent : nil)
+            .controlSize(.small)
+            .disabled(isTransportDisabled || activeCueStartMs == nil)
+            .help("Loop the active row with ±250 ms pre-roll and tail padding")
+
+            AdaptiveOptionPicker(
+                "Speed",
+                options: PsychoFramePlayerController.speedOptions,
+                selection: Binding(
+                    get: {
+                        PsychoFramePlayerController.speedOptions.min {
+                            abs($0 - controller.playbackSpeed) < abs($1 - controller.playbackSpeed)
+                        } ?? 1.0
+                    },
+                    set: { controller.setSpeed($0) }
+                ),
+                help: "Change embedded playback speed (0.5× to 2.0×)"
+            ) { speed in
+                String(format: "%.2g×", speed)
+            }
+            .labelsHidden()
+            .frame(width: 68)
+            .disabled(isTransportDisabled)
+
+            PsychoFrameVolumeControl(controller: controller, isDisabled: isTransportDisabled)
+        }
+        .padding(.horizontal, Space.md)
+        .padding(.vertical, Space.xs)
+        .kitGlassPill()
+    }
+
+    private var qcAndAudioPill: some View {
+        HStack(spacing: Space.xs) {
+            if !controller.audioTracks.isEmpty {
+                AdaptiveOptionPicker(
+                    "Audio Track",
+                    options: controller.audioTracks.map(\.id),
+                    selection: Binding(
+                        get: { controller.selectedAudioTrackID ?? controller.audioTracks[0].id },
+                        set: { controller.selectAudioTrack(streamIndex: $0) }
+                    ),
+                    help: "Switch embedded audio stream and refresh the waveform strip"
+                ) { streamIndex in
+                    controller.audioTracks.first(where: { $0.id == streamIndex })?.displayLabel ?? "Audio #\(streamIndex)"
+                }
+                .labelsHidden()
+                .frame(maxWidth: 168)
+            }
+
+            Toggle(isOn: $showSafeAreaOverlay) {
+                Label("Safe Areas", systemImage: "rectangle.inset.filled")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .help("Show pixel-aligned action-safe (solid, 93%) and title-safe (dashed, 90%) guides")
+
+            Toggle(isOn: $showCollisionBoxOverlay) {
+                Label("Collision Boxes", systemImage: "square.on.square.intersection.dashed")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .help("Draw rendered libass subtitle bounding boxes and highlight overlapping collisions")
+
+            // Compact Deinterlace QC pill (reads MediaProbeResult.fieldOrder, keeps decoderPolicy .automatic).
+            if controller.isSourceInterlaced || controller.deinterlaceMode == .automatic {
+                let deintOn = controller.deinterlaceMode == .automatic
+                Button {
+                    controller.setDeinterlaceEnabled(!deintOn)
+                } label: {
+                    Label(
+                        deintOn ? "Deint On" : "Deint",
+                        systemImage: deintOn ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal"
+                    )
+                    .font(.caption2.weight(deintOn ? .semibold : .regular))
+                }
+                .buttonStyle(.bordered)
+                .tint(deintOn ? Palette.accent : Surface.warning)
+                .controlSize(.small)
+                .disabled(isTransportDisabled)
+                .help(
+                    "Source field order: \(controller.sourceFieldOrderLabel ?? "Interlaced"). Toggle automatic GPU deinterlacing (.automatic / .off) while keeping hardware-automatic decode."
+                )
+            }
+
+            // Compact YCbCr Matrix mismatch flag + optional live BT.601 ColorOverride preview toggle.
+            if let mismatch = controller.colorMatrixMismatch {
+                Button {
+                    controller.toggleBT601MatrixPreview()
+                } label: {
+                    Label(
+                        controller.isBT601PreviewEnabled ? "BT.601 On" : "601",
+                        systemImage: "paintpalette.fill"
+                    )
+                    .font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .tint(controller.isBT601PreviewEnabled ? Palette.accent : Surface.warning)
+                .controlSize(.small)
+                .disabled(isTransportDisabled)
+                .help("\(mismatch.detailMessage)")
+            } else if controller.isBT601PreviewEnabled {
+                Button {
+                    controller.toggleBT601MatrixPreview()
+                } label: {
+                    Label("BT.601 On", systemImage: "paintpalette.fill")
+                        .font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .tint(Palette.accent)
+                .controlSize(.small)
+                .disabled(isTransportDisabled)
+                .help("Disable live BT.601 YCbCr matrix preview override")
+            }
+
+            if let onSetStartFromPlayhead {
+                Button("Set Start") {
+                    onSetStartFromPlayhead(controller.currentPlayheadMs())
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isTransportDisabled)
+                .help("Set the selected row's start timestamp to the current video playhead")
+            }
+
+            if let onSetEndFromPlayhead {
+                Button("Set End") {
+                    onSetEndFromPlayhead(controller.currentPlayheadMs())
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isTransportDisabled)
+                .help("Set the selected row's end timestamp to the current video playhead")
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.md)
+        .padding(.vertical, Space.xs)
+        .kitGlassPill()
+    }
+
+    private static func fittedAspectRect(in size: CGSize, aspect: Double) -> CGRect {
+        guard aspect.isFinite, aspect > 0, size.width > 0, size.height > 0 else { return .zero }
+        let width = min(size.width, size.height * aspect)
+        let height = min(size.height, size.width / aspect)
+        return CGRect(
+            x: (size.width - width) / 2,
+            y: (size.height - height) / 2,
+            width: width,
+            height: height
+        )
+    }
+}
+
+// MARK: - Volume Control
+
+private struct PsychoFrameVolumeControl: View {
+    let controller: PsychoFramePlayerController
+    let isDisabled: Bool
+
+    var body: some View {
+        let muted = controller.isMuted || controller.volume <= 0.001
+        let iconName: String = if muted {
+            "speaker.slash.fill"
+        } else if controller.volume < 0.34 {
+            "speaker.wave.1.fill"
+        } else if controller.volume < 0.67 {
+            "speaker.wave.2.fill"
+        } else {
+            "speaker.wave.3.fill"
+        }
+
+        HStack(spacing: Space.xs) {
+            Button {
+                controller.isMuted.toggle()
+            } label: {
+                Image(systemName: iconName)
+                    .frame(width: Space.lg)
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .disabled(isDisabled)
+            .accessibilityLabel(muted ? "Unmute audio" : "Mute audio")
+            .help(muted ? "Unmute embedded player audio" : "Mute embedded player audio")
+
+            Slider(
+                value: Binding(
+                    get: { Double(controller.volume) },
+                    set: { newValue in
+                        controller.volume = Float(newValue)
+                        if newValue > 0, controller.isMuted {
+                            controller.isMuted = false
+                        }
+                    }
+                ),
+                in: 0...1
+            )
+            .controlSize(.small)
+            .frame(width: 64)
+            .disabled(isDisabled)
+            .accessibilityLabel("Player volume")
+            .help("Adjust embedded player output volume")
+        }
+    }
+}
+
+// MARK: - Leaf-Isolated Scrubber & Timecode Readout (Only Place Reading PlaybackClock in Player)
+
+private struct PsychoFrameTimelineScrubber: View {
+    let clock: PlaybackClock
+    let durationSeconds: Double
+    let packetIndex: VideoPacketIndex?
+    let isPreviewMode: Bool
+    let previewCurrentMs: Int
+    let isEnabled: Bool
+    let onScrub: (Double) -> Void
+    let onCommit: (Double) -> Void
+
+    @State private var currentSeconds: Double = 0
+    @State private var isDragging: Bool = false
+    @State private var dragSeconds: Double = 0
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        let total = max(0, durationSeconds)
+        let displayed = isPreviewMode
+            ? Double(previewCurrentMs) / 1000.0
+            : (isDragging ? dragSeconds : currentSeconds)
+        let progress = total > 0 ? min(1, max(0, displayed / total)) : 0
+        let displayedMs = max(0, Int((displayed * 1000.0).rounded()))
+        let totalMs = max(0, Int((total * 1000.0).rounded()))
+        let frameLabel: String? = if isPreviewMode {
+            nil
+        } else if let idx = packetIndex?.snapToNearestFrame(ms: displayed * 1_000.0)?.frameIndex {
+            "F \(idx)"
+        } else {
+            nil
+        }
+
+        HStack(spacing: Space.sm) {
+            Text(SubtitleCue.formatMs(displayedMs))
+                .font(.caption.monospacedDigit().weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            if let frameLabel {
+                Text(frameLabel)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let thumbDiameter: CGFloat = (isDragging || isHovering) ? 12 : 10
+                let fillWidth = max(0, min(width, width * progress))
+                let thumbX = min(max(thumbDiameter / 2, fillWidth), width - thumbDiameter / 2)
+
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(Surface.hairline)
+                        .frame(height: Space.xs)
+                    Capsule(style: .continuous)
+                        .fill(Palette.accent)
+                        .frame(width: fillWidth, height: Space.xs)
+                    Circle()
+                        .fill(KitInk.handleFill)
+                        .overlay {
+                            Circle().strokeBorder(Palette.accent, lineWidth: 1)
+                        }
+                        .frame(width: thumbDiameter, height: thumbDiameter)
+                        .position(x: thumbX, y: geo.size.height / 2)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onHover { isHovering = $0 }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard isEnabled, total > 0 else { return }
+                            let fraction = min(1, max(0, value.location.x / width))
+                            let target = fraction * total
+                            isDragging = true
+                            dragSeconds = target
+                            onScrub(target)
+                        }
+                        .onEnded { value in
+                            guard isEnabled, total > 0 else {
+                                isDragging = false
+                                return
+                            }
+                            let fraction = min(1, max(0, value.location.x / width))
+                            let target = fraction * total
+                            currentSeconds = target
+                            dragSeconds = target
+                            isDragging = false
+                            onCommit(target)
+                        }
+                )
+            }
+            .frame(height: Space.lg)
+            .accessibilityLabel("Video timeline scrubber")
+            .help("Drag to scrub video; release for frame-exact seek")
+
+            Text(SubtitleCue.formatMs(totalMs))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .task(id: ObjectIdentifier(clock)) {
+            guard !isPreviewMode else { return }
+            for await time in clock.times(every: .milliseconds(33)) {
+                if !isDragging, time.seconds.isFinite {
+                    currentSeconds = max(0, time.seconds)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Pixel-Aligned Safe-Area Overlay (Driven Directly by PsychoFrameViewport.videoContentRect)
+
+private struct SafeAreaGuides: View {
+    let videoContentRect: CGRect
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Canvas { [scale] context, _ in
+            guard !videoContentRect.isEmpty, videoContentRect.width > 0, videoContentRect.height > 0 else { return }
+            func aligned(_ edge: CGFloat) -> CGFloat { (edge * scale).rounded() / scale }
+            func guide(_ margin: CGFloat) -> Path {
+                let inset = videoContentRect.insetBy(
+                    dx: videoContentRect.width * margin,
+                    dy: videoContentRect.height * margin
+                )
+                let x = aligned(inset.minX)
+                let y = aligned(inset.minY)
+                return Path(CGRect(x: x, y: y, width: aligned(inset.maxX) - x, height: aligned(inset.maxY) - y))
+            }
+            context.stroke(guide(0.035), with: .color(KitInk.bottomZone), lineWidth: 2 / scale)
+            context.stroke(
+                guide(0.05),
+                with: .color(KitInk.topZone),
+                style: StrokeStyle(lineWidth: 2 / scale, dash: [Space.sm, Space.xs])
+            )
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Subtitle Collision Box Overlay (Reads renderedSubtitleRects Aligned to videoContentRect)
+
+private struct SubtitleCollisionOverlay: View {
+    let engine: PsychoFrameController
+    let videoContentRect: CGRect
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        let geometry = engine.viewportGeometry
+        let rawRects = engine.renderedSubtitleRects
+
+        Canvas { [scale] context, size in
+            guard !videoContentRect.isEmpty, !rawRects.isEmpty else { return }
+            let boxes: [CGRect] = rawRects.map { rect in
+                if let geometry {
+                    return geometry.viewRect(for: rect, in: size)
+                }
+                return rect.normalizedRect
+                    .applying(CGAffineTransform(scaleX: videoContentRect.width, y: videoContentRect.height))
+                    .offsetBy(dx: videoContentRect.minX, dy: videoContentRect.minY)
+            }
+            let safeTitle = videoContentRect.insetBy(
+                dx: videoContentRect.width * 0.05,
+                dy: videoContentRect.height * 0.05
+            )
+            func align(_ area: CGRect) -> CGRect {
+                let pixel = area.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+                return pixel.insetBy(dx: 0.5, dy: 0.5).applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+            }
+
+            for (idx, box) in boxes.enumerated() {
+                let intersectsPeer = boxes.indices.contains { j in
+                    j != idx && boxes[j].intersects(box)
+                }
+                let outsideSafe = !safeTitle.contains(box)
+                let aligned = align(box)
+                let path = Path(aligned)
+                if intersectsPeer {
+                    context.fill(path, with: .color(KitInk.exclusionMaskFill))
+                    context.stroke(path, with: .color(KitInk.exclusionMask), lineWidth: 2 / scale)
+                } else if outsideSafe {
+                    context.stroke(path, with: .color(Surface.warning), lineWidth: 1.5 / scale)
+                } else {
+                    context.stroke(path, with: .color(KitInk.topZone), lineWidth: 1.5 / scale)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}

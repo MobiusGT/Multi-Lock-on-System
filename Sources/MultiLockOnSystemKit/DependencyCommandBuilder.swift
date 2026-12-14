@@ -197,25 +197,6 @@ public enum DependencyCommandBuilder: Sendable {
         return plans
     }
 
-    /// Builds a deterministic Homebrew command plan to install or upgrade `mpv` (providing `libmpv.2.dylib`).
-    public static func planMPV(
-        action: DependencyAction,
-        homebrewPath: String?
-    ) -> DependencyCommandPlan? {
-        guard let brew = homebrewPath, !brew.isEmpty else { return nil }
-        let subcommand: String
-        switch action {
-        case .install: subcommand = "install"
-        case .update: subcommand = "upgrade"
-        case .reinstall: subcommand = "reinstall"
-        }
-        return DependencyCommandPlan(
-            summary: "\(action.buttonTitle) mpv via Homebrew",
-            executable: brew,
-            arguments: [subcommand, "mpv"]
-        )
-    }
-
     private static func planMKVToolNix(
         action: DependencyAction,
         probe: DependencyProbeResult,

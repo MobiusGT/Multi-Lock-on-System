@@ -1,0 +1,986 @@
+import CoreMedia
+import Foundation
+import MultiLockOnSystemKit
+import Observation
+import PsychoFrame
+
+/// Audio track reported by an active embedded `PsychoFrame` playback session.
+nonisolated struct PlayerAudioTrack: Identifiable, Equatable, Sendable {
+    /// Container stream index used with `PsychoFrameController.selectAudioTrack(_:)`.
+    let id: Int
+    /// Zero-based audio-stream ordinal (`0`, `1`, ...) for FFmpeg / Stage 1.5 mapping.
+    let orderIndex: Int
+    let title: String
+    let language: String
+    let codec: String
+    let isSelected: Bool
+
+    var displayLabel: String {
+        let lang = language.isEmpty ? "und" : language
+        if title.isEmpty {
+            return codec.isEmpty ? "Audio \(orderIndex + 1) (\(lang))" : "Audio \(orderIndex + 1) (\(lang) · \(codec))"
+        }
+        return "Audio \(orderIndex + 1) — \(title) (\(lang))"
+    }
+}
+
+/// Detected mismatch between the loaded `.ass` script's `YCbCr Matrix` header and the video stream's color metadata.
+nonisolated struct ASSMatrixMismatch: Equatable, Sendable {
+    let scriptMatrix: String
+    let videoMatrix: String
+
+    var shortLabel: String {
+        "Matrix \(scriptMatrix) ≠ \(videoMatrix)"
+    }
+
+    var detailMessage: String {
+        "ASS header specifies YCbCr Matrix \(scriptMatrix), while the video stream reports \(videoMatrix). Toggle BT.601 Preview to check color alignment."
+    }
+}
+
+/// PTS-offset-aware waveform window slicing bridging `PsychoFrame` `AudioWaveformPeaks`
+/// onto MLS's normalized zero-based video timeline and `.ass` cue timestamps.
+enum PsychoFrameWaveformSlicer {
+    /// Converts a `RationalTime` (`rawPTS` * `timebase.num` / `timebase.den`) to seconds.
+    nonisolated static func seconds(from time: RationalTime) -> Double {
+        let den = Double(time.timebase.den)
+        guard den > 0 else { return 0 }
+        return (Double(time.rawPTS) * Double(time.timebase.num)) / den
+    }
+
+    /// Computes audio lead/lag offset in milliseconds relative to `probe.startTime`.
+    /// Positive means audio starts after normalized video t=0; negative means audio leads video t=0.
+    nonisolated static func audioOffsetMs(
+        peaksStartTime: RationalTime,
+        probeStartTime: RationalTime?
+    ) -> Int {
+        let audioStartSec = seconds(from: peaksStartTime)
+        let videoStartSec = probeStartTime.map { seconds(from: $0) } ?? 0
+        guard audioStartSec.isFinite, videoStartSec.isFinite else { return 0 }
+        return Int(((audioStartSec - videoStartSec) * 1000.0).rounded())
+    }
+
+    /// Slices `[windowStartMs, windowEndMs]` (normalized zero-based video timeline) out of
+    /// `AudioWaveformPeaks`, honoring non-zero `peaks.startTime` vs. `probeStartTime`.
+    nonisolated static func sliceWindow(
+        from peaks: AudioWaveformPeaks,
+        probeStartTime: RationalTime?,
+        mediaDurationMs: Int?,
+        windowStartMs: Int,
+        windowEndMs: Int,
+        bucketCount: Int = AudioWaveformExtractor.defaultBucketCount
+    ) -> AudioWaveformWindow {
+        let safeStart = max(0, windowStartMs)
+        let safeEnd = max(safeStart + 1, windowEndMs)
+        let outCount = max(16, bucketCount)
+        let winDurMs = Double(safeEnd - safeStart)
+
+        let sourceBuckets = peaks.buckets
+        guard !sourceBuckets.isEmpty else {
+            return AudioWaveformWindow(
+                windowStartMs: safeStart,
+                windowEndMs: safeEnd,
+                peaks: Array(repeating: 0, count: outCount),
+                bucketDurationMs: winDurMs / Double(outCount),
+                sourceKind: .psychoFramePeaks
+            )
+        }
+
+        let offsetMs = Double(audioOffsetMs(peaksStartTime: peaks.startTime, probeStartTime: probeStartTime))
+        let totalPeaksDurationMs: Double
+        if let bucketMs = bucketDurationMs(for: peaks, fallbackMediaDurationMs: mediaDurationMs) {
+            totalPeaksDurationMs = bucketMs * Double(sourceBuckets.count)
+        } else {
+            totalPeaksDurationMs = max(winDurMs, Double(mediaDurationMs ?? safeEnd))
+        }
+        guard totalPeaksDurationMs > 0 else {
+            return AudioWaveformWindow(
+                windowStartMs: safeStart,
+                windowEndMs: safeEnd,
+                peaks: Array(repeating: 0, count: outCount),
+                bucketDurationMs: winDurMs / Double(outCount),
+                sourceKind: .psychoFramePeaks
+            )
+        }
+
+        let msPerSourceBucket = totalPeaksDurationMs / Double(sourceBuckets.count)
+        var outPeaks = Array(repeating: Float(0), count: outCount)
+
+        for i in 0..<outCount {
+            let t0Norm = Double(safeStart) + (Double(i) / Double(outCount)) * winDurMs
+            let t1Norm = Double(safeStart) + (Double(i + 1) / Double(outCount)) * winDurMs
+            // Convert normalized video timeline into audio peaks timeline (relative to peaks.startTime).
+            let p0 = t0Norm - offsetMs
+            let p1 = t1Norm - offsetMs
+            if p1 <= 0 || p0 >= totalPeaksDurationMs {
+                outPeaks[i] = 0
+                continue
+            }
+            let idx0 = max(0, Int((p0 / msPerSourceBucket).rounded(.down)))
+            let idx1 = min(sourceBuckets.count, max(idx0 + 1, Int((p1 / msPerSourceBucket).rounded(.up))))
+            var peakVal: Float = 0
+            for srcIdx in idx0..<idx1 {
+                let bucket = sourceBuckets[srcIdx]
+                let amplitude = max(abs(bucket.max), abs(bucket.min), bucket.rms)
+                if amplitude > peakVal {
+                    peakVal = amplitude
+                }
+            }
+            outPeaks[i] = min(1.0, max(0.0, peakVal))
+        }
+
+        // Gently normalize quiet dialogue envelopes while keeping pure silence flat.
+        let globalMax = outPeaks.max() ?? 0
+        if globalMax > 0.025 && globalMax < 0.85 {
+            let gain = min(4.0, 0.92 / globalMax)
+            for idx in outPeaks.indices {
+                outPeaks[idx] = min(1.0, outPeaks[idx] * gain)
+            }
+        }
+
+        return AudioWaveformWindow(
+            windowStartMs: safeStart,
+            windowEndMs: safeEnd,
+            peaks: outPeaks,
+            bucketDurationMs: winDurMs / Double(outCount),
+            sourceKind: .psychoFramePeaks
+        )
+    }
+
+    nonisolated private static func bucketDurationMs(
+        for peaks: AudioWaveformPeaks,
+        fallbackMediaDurationMs: Int?
+    ) -> Double? {
+        let durationSec = seconds(from: peaks.duration)
+        if durationSec.isFinite, durationSec > 0, !peaks.buckets.isEmpty {
+            return (durationSec * 1000.0) / Double(peaks.buckets.count)
+        }
+        if let fallbackMediaDurationMs, fallbackMediaDurationMs > 0, !peaks.buckets.isEmpty {
+            return Double(fallbackMediaDurationMs) / Double(peaks.buckets.count)
+        }
+        return nil
+    }
+}
+
+/// Manages a single embedded `PsychoFrame` playback session for Multi Lock-on System with
+/// explicit MLS capability opt-in, `.off` embedded subtitle policy, dual-slot live `.ass` A/B swap,
+/// in-memory font loading, leaf-isolated `PlaybackClock`, and deterministic `async teardown()`.
+@MainActor
+@Observable
+final class PsychoFramePlayerController {
+    static let speedOptions: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+
+    static func makeConfiguration(audioOutputEnabled: Bool) -> PsychoFrameConfiguration {
+        PsychoFrameConfiguration(
+            enabledCapabilities: [
+                .inMemoryLibassHotReload,
+                .subtitleBoundingRects,
+                .boundedRangePlayback,
+                .frameStepAudioBurst,
+                .packetIndex,
+                .gopRingBuffer,
+                .exactPTSAudioPeaks,
+                .offClockFrameCapture,
+            ],
+            decoderPolicy: .automatic,
+            audioOutputEnabled: audioOutputEnabled,
+            frameStepAudioBurstDuration: .milliseconds(60),
+            viewportDisplayPolicy: .init(cropMode: .mkvPixelCrop, aspectMode: .displayDAR),
+            embeddedSubtitlePolicy: .off
+        )
+    }
+
+    let engine: PsychoFrameController
+    let audioOutputEnabled: Bool
+
+    /// Preserved for FFprobe / export inspection alongside `PsychoFrame`'s own `probeResult`.
+    var videoInfo: ProbedMediaInfo?
+
+    private(set) var loadedVideoURL: URL? = nil {
+        didSet {
+            if loadedVideoURL != oldValue {
+                videoInfo = nil
+            }
+        }
+    }
+    private(set) var probeResult: MediaProbeResult? = nil
+    private(set) var isFileLoaded: Bool = false
+    private(set) var isLoadingMedia: Bool = false
+    private(set) var abLoopEnabled: Bool = false
+    private(set) var abLoopStartMs: Int? = nil
+    private(set) var abLoopEndMs: Int? = nil
+    private(set) var audioTracks: [PlayerAudioTrack] = []
+    /// Container stream index selected in `PsychoFrameController` (`nil` when none loaded).
+    private(set) var selectedAudioTrackID: Int? = nil
+    /// Zero-based audio-track ordinal (`0`, `1`, ...) for FFmpeg / Stage 1.5.
+    private(set) var selectedAudioTrackOrdinal: Int = 0
+    /// Increments whenever the active audio track changes so waveform strips refresh cleanly.
+    private(set) var audioTrackChangeRevision: Int = 0
+    private(set) var statusNote: String? = nil
+    private(set) var activeASSMatrixHeader: String? = nil
+    private(set) var isPreviewMode: Bool = false
+
+    @ObservationIgnored private var previewCurrentMs: Int = 0
+    private(set) var previewDurationMs: Int = 0
+    private(set) var previewIsPlaying: Bool = false
+    private(set) var previewInterlaced: Bool = false
+    private(set) var previewFieldOrderLabel: String? = nil
+    private(set) var previewColorMismatch: ASSMatrixMismatch? = nil
+
+    @ObservationIgnored private var loadTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var transportTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var subtitleTasks: [LiveASSSlot: Task<Void, Never>] = [:]
+    @ObservationIgnored private var fontTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var pendingScripts: [LiveASSSlot: String] = [:]
+    @ObservationIgnored private var pendingFontDirectories: [URL] = []
+    @ObservationIgnored private var registeredFontURLs: Set<URL> = []
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
+
+    init(audioOutputEnabled: Bool = !Store.isOverridden) {
+        self.audioOutputEnabled = audioOutputEnabled
+        self.engine = PsychoFrameController(
+            configuration: Self.makeConfiguration(audioOutputEnabled: audioOutputEnabled)
+        )
+    }
+
+    // MARK: - Leaf-Isolated Playback Clock & Reactive State
+
+    /// Observe ONLY inside tiny leaf SwiftUI views (timecode readout, scrubber, waveform playhead).
+    var clock: PlaybackClock { engine.clock }
+
+    var isPlaying: Bool {
+        isPreviewMode ? previewIsPlaying : engine.playbackState == .playing
+    }
+
+    var durationSeconds: Double {
+        if isPreviewMode {
+            return Double(previewDurationMs) / 1000.0
+        }
+        return engine.durationSeconds ?? 0
+    }
+
+    var durationMs: Int {
+        max(0, Int((durationSeconds * 1000.0).rounded()))
+    }
+
+    var playbackSpeed: Double {
+        engine.rate
+    }
+
+    var volume: Float {
+        get { engine.volume }
+        set { engine.volume = newValue }
+    }
+
+    var isMuted: Bool {
+        get { engine.isMuted }
+        set { engine.isMuted = newValue }
+    }
+
+    var deinterlaceMode: DeinterlaceMode {
+        engine.deinterlaceMode
+    }
+
+    var isSourceInterlaced: Bool {
+        if isPreviewMode { return previewInterlaced }
+        if let fieldOrder = probeResult?.fieldOrder {
+            if fieldOrder == .progressive { return false }
+            let name = String(describing: fieldOrder).lowercased()
+            if name == "unknown" || name == "unspecified" { return engine.isSourceInterlaced }
+            return true
+        }
+        return engine.isSourceInterlaced
+    }
+
+    var sourceFieldOrderLabel: String? {
+        if isPreviewMode { return previewFieldOrderLabel }
+        guard let fieldOrder = probeResult?.fieldOrder, fieldOrder != .progressive else { return nil }
+        let name = String(describing: fieldOrder)
+        if name.lowercased() == "unknown" || name.lowercased() == "unspecified" { return nil }
+        return name.uppercased()
+    }
+
+    var isBT601PreviewEnabled: Bool {
+        engine.colorOverride?.matrix == .bt601
+    }
+
+    var colorMatrixMismatch: ASSMatrixMismatch? {
+        if isPreviewMode { return previewColorMismatch }
+        return Self.detectMatrixMismatch(
+            assMatrixHeader: activeASSMatrixHeader,
+            videoColor: probeResult?.color
+        )
+    }
+
+    var audioPeaks: AudioWaveformPeaks? {
+        engine.audioPeaks
+    }
+
+    var activeLiveASSSlot: LiveASSSlot {
+        engine.activeLiveASSSlot
+    }
+
+    var embeddedSubtitlesVisible: Bool {
+        engine.embeddedSubtitlesVisible
+    }
+
+    var liveASSOverrideVisible: Bool {
+        engine.liveASSOverrideVisible
+    }
+
+    var selectedSubtitleTrackID: Int? {
+        engine.selectedSubtitleTrackID
+    }
+
+    /// Synchronous, non-reactive playhead snapshot in milliseconds for one-shot actions
+    /// ("Set Start" / "Set End") without subscribing parent views to 60 Hz clock ticks.
+    func currentPlayheadMs() -> Int {
+        if isPreviewMode { return previewCurrentMs }
+        let seconds = engine.clock.currentTime.seconds
+        guard seconds.isFinite, seconds >= 0 else { return 0 }
+        return Int((seconds * 1000.0).rounded())
+    }
+
+    // MARK: - Preview / Snapshot State (Silent, Zero Media I/O)
+
+    func setPreviewState(
+        videoTitle: String? = nil,
+        currentMs: Int = 72_400,
+        durationMs: Int = 1_440_000,
+        isPlaying: Bool = false,
+        isInterlaced: Bool = false,
+        colorMismatch: ASSMatrixMismatch? = nil
+    ) {
+        isPreviewMode = true
+        previewCurrentMs = max(0, currentMs)
+        previewDurationMs = max(0, durationMs)
+        previewIsPlaying = isPlaying
+        previewInterlaced = isInterlaced
+        previewFieldOrderLabel = isInterlaced ? "TFF" : nil
+        previewColorMismatch = colorMismatch
+        loadedVideoURL = videoTitle.map { URL(fileURLWithPath: "/tmp/\($0)") }
+        isFileLoaded = videoTitle != nil
+        isLoadingMedia = false
+        statusNote = nil
+        audioTracks = videoTitle != nil
+            ? [
+                PlayerAudioTrack(id: 1, orderIndex: 0, title: "Japanese Original", language: "jpn", codec: "flac", isSelected: true),
+                PlayerAudioTrack(id: 2, orderIndex: 1, title: "English Dub", language: "eng", codec: "aac", isSelected: false),
+            ]
+            : []
+        selectedAudioTrackID = videoTitle != nil ? 1 : nil
+        selectedAudioTrackOrdinal = 0
+    }
+
+    // MARK: - Media Loading & Deterministic Teardown
+
+    func openVideo(
+        url: URL,
+        initialSeekMs: Int? = nil,
+        projectFontDirectories: [URL] = []
+    ) {
+        isPreviewMode = false
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        cancelInFlightTasks()
+
+        let previousURL = loadedVideoURL
+        loadedVideoURL = url
+        pendingFontDirectories = projectFontDirectories
+        isFileLoaded = false
+        isLoadingMedia = true
+        statusNote = nil
+        probeResult = nil
+        audioTracks = []
+        selectedAudioTrackID = nil
+        selectedAudioTrackOrdinal = 0
+        registeredFontURLs.removeAll()
+        abLoopEnabled = false
+        abLoopStartMs = nil
+        abLoopEndMs = nil
+
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.loadGeneration == generation {
+                    self.isLoadingMedia = false
+                }
+            }
+            do {
+                if previousURL != nil {
+                    await self.engine.teardown()
+                }
+                try Task.checkCancellation()
+                guard self.loadGeneration == generation else { return }
+
+                try await self.engine.open(.file(url))
+                try Task.checkCancellation()
+                guard self.loadGeneration == generation else { return }
+
+                let probed = try await PsychoFrameTools.probe(.file(url))
+                try Task.checkCancellation()
+                guard self.loadGeneration == generation else { return }
+
+                self.probeResult = probed
+                self.isFileLoaded = true
+                self.syncAudioTracks(from: probed)
+
+                // Keep embeddedSubtitlePolicy == .off explicit; MLS owns subtitle layer visibility.
+                await self.engine.setSubtitleVisibility(
+                    embedded: false,
+                    liveOverride: !self.pendingScripts.isEmpty
+                )
+
+                // Register validated project fonts before loading live ASS scripts.
+                let directoryFonts = await Self.discoverValidatedProjectFonts(
+                    videoURL: url,
+                    extraDirectories: self.pendingFontDirectories
+                )
+                try Task.checkCancellation()
+                guard self.loadGeneration == generation else { return }
+                if !directoryFonts.isEmpty {
+                    try? await self.registerFontsInternal(urls: directoryFonts)
+                }
+
+                // Reapply any pending live ASS slots without temp files.
+                for (slot, script) in self.pendingScripts {
+                    try Task.checkCancellation()
+                    guard self.loadGeneration == generation else { return }
+                    try? await self.engine.setLiveASSOverride(script, slot: slot)
+                }
+                if !self.pendingScripts.isEmpty {
+                    await self.engine.setActiveLiveASSSlot(.primary)
+                    await self.engine.setSubtitleVisibility(embedded: false, liveOverride: true)
+                }
+
+                if let initialSeekMs, initialSeekMs > 0 {
+                    let target = CMTime(seconds: Double(initialSeekMs) / 1000.0, preferredTimescale: 1_000_000)
+                    try? await self.engine.seek(target)
+                }
+
+                self.audioTrackChangeRevision &+= 1
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.loadGeneration == generation else { return }
+                self.statusNote = error.localizedDescription
+            }
+        }
+    }
+
+    /// Deterministically releases FFmpeg, `libass`, and `CVPixelBufferPool` resources.
+    func teardown(keepVideoReference: Bool = false) async {
+        loadGeneration &+= 1
+        cancelInFlightTasks()
+        engine.cancelActiveRange()
+        await engine.teardown()
+        isFileLoaded = false
+        isLoadingMedia = false
+        abLoopEnabled = false
+        abLoopStartMs = nil
+        abLoopEndMs = nil
+        registeredFontURLs.removeAll()
+        if !keepVideoReference {
+            loadedVideoURL = nil
+            probeResult = nil
+            audioTracks = []
+            selectedAudioTrackID = nil
+            selectedAudioTrackOrdinal = 0
+            pendingScripts.removeAll()
+            pendingFontDirectories.removeAll()
+            activeASSMatrixHeader = nil
+            statusNote = nil
+        }
+    }
+
+    private func cancelInFlightTasks() {
+        loadTask?.cancel()
+        loadTask = nil
+        transportTask?.cancel()
+        transportTask = nil
+        for task in subtitleTasks.values { task.cancel() }
+        subtitleTasks.removeAll()
+        fontTask?.cancel()
+        fontTask = nil
+    }
+
+    // MARK: - Transport, Scrubbing, Frame Step, Keyframe Jump & Bounded Pre-Roll
+
+    func play() {
+        if isPreviewMode {
+            previewIsPlaying = true
+            return
+        }
+        guard isFileLoaded else { return }
+        runTransport { [engine] in
+            await engine.play()
+        }
+    }
+
+    func pause() {
+        if isPreviewMode {
+            previewIsPlaying = false
+            return
+        }
+        engine.cancelActiveRange()
+        abLoopEnabled = false
+        runTransport { [engine] in
+            await engine.pause()
+        }
+    }
+
+    func togglePlayPause() {
+        if isPlaying {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    func stepFrame(by delta: Int) {
+        guard !isPreviewMode, isFileLoaded, delta != 0 else { return }
+        engine.cancelActiveRange()
+        abLoopEnabled = false
+        runTransport { [engine] in
+            await engine.pause()
+            _ = try await engine.stepFrame(by: delta)
+        }
+    }
+
+    func seekToKeyframe(direction: KeyframeSearchDirection) {
+        guard !isPreviewMode, isFileLoaded else { return }
+        engine.cancelActiveRange()
+        abLoopEnabled = false
+        runTransport { [engine] in
+            try await engine.seekToKeyframe(direction: direction)
+        }
+    }
+
+    func seek(toMs ms: Int, exact: Bool = true) {
+        let clamped = max(0, ms)
+        if isPreviewMode {
+            previewCurrentMs = clamped
+            return
+        }
+        guard isFileLoaded else { return }
+        seekCoalesced(toSeconds: Double(clamped) / 1000.0, exact: exact)
+    }
+
+    func seekCoalesced(toSeconds seconds: Double, exact: Bool) {
+        let clamped = max(0, seconds)
+        if isPreviewMode {
+            previewCurrentMs = Int((clamped * 1000.0).rounded())
+            return
+        }
+        guard isFileLoaded else { return }
+        transportTask?.cancel()
+        transportTask = nil
+        engine.seekCoalesced(
+            to: CMTime(seconds: clamped, preferredTimescale: 1_000_000),
+            exact: exact
+        )
+    }
+
+    /// Plays `[startMs, endMs]` with a clamped `preRollMs` (typically 1.0–2.0 s) via `PsychoFrameController.playRange`.
+    func playRange(
+        startMs: Int,
+        endMs: Int,
+        preRollMs: Int = 1_500,
+        loop: Bool = false
+    ) {
+        let safeStart = max(0, startMs)
+        let safeEnd = max(safeStart + 100, endMs)
+        let clampedPreRoll = min(max(0, preRollMs), safeStart)
+        if isPreviewMode {
+            previewCurrentMs = max(0, safeStart - clampedPreRoll)
+            previewIsPlaying = true
+            abLoopEnabled = loop
+            abLoopStartMs = loop ? safeStart : nil
+            abLoopEndMs = loop ? safeEnd : nil
+            return
+        }
+        guard isFileLoaded else { return }
+        abLoopEnabled = loop
+        abLoopStartMs = loop ? safeStart : nil
+        abLoopEndMs = loop ? safeEnd : nil
+        runTransport { [engine] in
+            engine.cancelActiveRange()
+            try await engine.playRange(
+                PlaybackRange(startMs: Double(safeStart), endMs: Double(safeEnd)),
+                preRoll: .milliseconds(clampedPreRoll),
+                loop: loop
+            )
+        }
+    }
+
+    func cancelActiveRange() {
+        abLoopEnabled = false
+        abLoopStartMs = nil
+        abLoopEndMs = nil
+        if !isPreviewMode {
+            engine.cancelActiveRange()
+        }
+    }
+
+    /// Configures or clears an A-B Cue Loop (`±250 ms` pre-roll/pad around the active cue).
+    func setABLoop(startMs: Int?, endMs: Int?) {
+        guard let startMs, let endMs, endMs > startMs else {
+            clearABLoop()
+            return
+        }
+        let safeStart = max(0, startMs)
+        let paddedEnd = endMs + 250
+        playRange(startMs: safeStart, endMs: paddedEnd, preRollMs: 250, loop: true)
+    }
+
+    func clearABLoop() {
+        cancelActiveRange()
+    }
+
+    func setSpeed(_ speed: Double) {
+        let clamped = min(max(0.5, speed), 2.0)
+        guard !isPreviewMode else { return }
+        runTransport { [engine] in
+            await engine.setRate(clamped)
+        }
+    }
+
+    // MARK: - Audio & Subtitle Track Selection
+
+    func selectAudioTrack(streamIndex: Int) {
+        if let idx = audioTracks.firstIndex(where: { $0.id == streamIndex }) {
+            selectedAudioTrackID = streamIndex
+            selectedAudioTrackOrdinal = audioTracks[idx].orderIndex
+            audioTracks = audioTracks.map {
+                PlayerAudioTrack(
+                    id: $0.id,
+                    orderIndex: $0.orderIndex,
+                    title: $0.title,
+                    language: $0.language,
+                    codec: $0.codec,
+                    isSelected: $0.id == streamIndex
+                )
+            }
+        }
+        if isPreviewMode {
+            audioTrackChangeRevision &+= 1
+            return
+        }
+        guard isFileLoaded else { return }
+        runTransport { [weak self, engine] in
+            try await engine.selectAudioTrack(streamIndex)
+            self?.audioTrackChangeRevision &+= 1
+        }
+    }
+
+    func selectSubtitleTrack(_ streamIndex: Int?) {
+        guard !isPreviewMode, isFileLoaded else { return }
+        runTransport { [engine] in
+            try await engine.selectSubtitleTrack(streamIndex)
+        }
+    }
+
+    func setSubtitleVisibility(embedded: Bool, liveOverride: Bool) {
+        guard !isPreviewMode, isFileLoaded else { return }
+        runTransport { [engine] in
+            await engine.setSubtitleVisibility(embedded: embedded, liveOverride: liveOverride)
+        }
+    }
+
+    // MARK: - QC Controls (Deinterlace & Color Matrix Preview)
+
+    func setDeinterlaceEnabled(_ enabled: Bool) {
+        guard !isPreviewMode, isFileLoaded else { return }
+        runTransport { [engine] in
+            await engine.setDeinterlaceMode(enabled ? .automatic : .off)
+        }
+    }
+
+    func toggleBT601MatrixPreview() {
+        if isBT601PreviewEnabled {
+            engine.colorOverride = nil
+        } else {
+            engine.colorOverride = ColorOverride(matrix: .bt601)
+        }
+    }
+
+    // MARK: - Dual-Slot Live .ass Override & In-Memory Font Registration
+
+    func updateLiveMasterSubtitles(
+        cues: [ExportableSubtitleCue],
+        videoWidth: Int = 1920,
+        videoHeight: Int = 1080,
+        style: ASSStyleOptions = .default,
+        slot: LiveASSSlot = .primary,
+        activate: Bool = true,
+        projectFontDirectories: [URL] = []
+    ) {
+        let assText = ASSExporter.render(
+            cues,
+            options: SubtitleExportOptions(
+                exportSRT: false,
+                exportASS: true,
+                exportReleaseNotes: false,
+                videoWidth: videoWidth,
+                videoHeight: videoHeight,
+                title: "Sub Compare Live Preview",
+                assStyle: style
+            )
+        )
+        if slot == .primary {
+            activeASSMatrixHeader = Self.parseASSYCbCrMatrix(from: assText)
+        }
+        pendingScripts[slot] = assText
+        if !projectFontDirectories.isEmpty {
+            pendingFontDirectories = projectFontDirectories
+        }
+
+        guard !isPreviewMode, isFileLoaded else { return }
+        let generation = loadGeneration
+
+        subtitleTasks[slot]?.cancel()
+        subtitleTasks[slot] = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.engine.setLiveASSOverride(assText, slot: slot)
+                try Task.checkCancellation()
+                guard self.loadGeneration == generation else { return }
+                if activate {
+                    await self.engine.setActiveLiveASSSlot(slot)
+                }
+                await self.engine.setSubtitleVisibility(
+                    embedded: self.engine.embeddedSubtitlesVisible,
+                    liveOverride: true
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.loadGeneration == generation else { return }
+                self.statusNote = error.localizedDescription
+            }
+        }
+
+        // Inspect ASS fonts and register validated local/project font URLs in-memory.
+        if slot == .primary {
+            scheduleFontRegistration(assText: assText, generation: generation)
+        }
+    }
+
+    /// Switches between `.primary` (Master) and `.secondary` (Suggested) slots with zero reparsing.
+    func switchLiveASSSlot(_ slot: LiveASSSlot) {
+        guard !isPreviewMode, isFileLoaded else { return }
+        runTransport { [engine] in
+            await engine.setActiveLiveASSSlot(slot)
+            await engine.setSubtitleVisibility(
+                embedded: engine.embeddedSubtitlesVisible,
+                liveOverride: true
+            )
+        }
+    }
+
+    func registerFonts(urls: [URL]) {
+        guard !isPreviewMode, isFileLoaded, !urls.isEmpty else { return }
+        let generation = loadGeneration
+        Task { [weak self] in
+            guard let self, self.loadGeneration == generation else { return }
+            try? await self.registerFontsInternal(urls: urls)
+        }
+    }
+
+    /// Slices the requested normalized `[windowStartMs, windowEndMs]` window from `engine.audioPeaks`
+    /// if peaks are already ready for the active audio stream, honoring non-zero `startTime` PTS offset.
+    func sliceActiveAudioPeaks(
+        windowStartMs: Int,
+        windowEndMs: Int,
+        bucketCount: Int = AudioWaveformExtractor.defaultBucketCount
+    ) -> AudioWaveformWindow? {
+        guard !isPreviewMode, let peaks = engine.audioPeaks, !peaks.buckets.isEmpty else { return nil }
+        if let selectedID = selectedAudioTrackID, peaks.trackIndex != selectedID, peaks.trackIndex != selectedAudioTrackOrdinal {
+            return nil
+        }
+        return PsychoFrameWaveformSlicer.sliceWindow(
+            from: peaks,
+            probeStartTime: probeResult?.startTime,
+            mediaDurationMs: durationMs > 0 ? durationMs : nil,
+            windowStartMs: windowStartMs,
+            windowEndMs: windowEndMs,
+            bucketCount: bucketCount
+        )
+    }
+
+    // MARK: - Internal Helpers
+
+    private func runTransport(_ action: @escaping @MainActor () async throws -> Void) {
+        transportTask?.cancel()
+        transportTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await action()
+            } catch is CancellationError {
+                return
+            } catch {
+                self.statusNote = error.localizedDescription
+            }
+        }
+    }
+
+    private func syncAudioTracks(from probe: MediaProbeResult) {
+        let selectedStream = engine.tracks?.selectedAudio ?? probe.audioTracks.first?.streamIndex
+        let langByStreamID: [Int: String] = Dictionary(
+            (engine.tracks?.audio ?? []).compactMap { track in
+                track.language.map { (track.id, $0) }
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let mapped: [PlayerAudioTrack] = probe.audioTracks.enumerated().map { ordinal, track in
+            PlayerAudioTrack(
+                id: track.streamIndex,
+                orderIndex: ordinal,
+                title: track.title ?? "",
+                language: langByStreamID[track.streamIndex] ?? "",
+                codec: track.codec,
+                isSelected: track.streamIndex == selectedStream
+            )
+        }
+        audioTracks = mapped
+        selectedAudioTrackID = selectedStream
+        selectedAudioTrackOrdinal = mapped.first(where: { $0.id == selectedStream })?.orderIndex ?? 0
+    }
+
+    private func scheduleFontRegistration(assText: String, generation: UInt64) {
+        fontTask?.cancel()
+        let videoURL = loadedVideoURL
+        let extraDirs = pendingFontDirectories
+        fontTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let inspected = try await ASSFontInspector.inspect(ass: assText)
+                try Task.checkCancellation()
+                var candidateURLs = inspected.compactMap(\.fileURL)
+                if let videoURL {
+                    let projectFonts = await Self.discoverValidatedProjectFonts(
+                        videoURL: videoURL,
+                        extraDirectories: extraDirs
+                    )
+                    candidateURLs.append(contentsOf: projectFonts)
+                }
+                try Task.checkCancellation()
+                guard self.loadGeneration == generation else { return }
+                try await self.registerFontsInternal(urls: candidateURLs)
+            } catch is CancellationError {
+                return
+            } catch {
+                // Non-fatal: playback still renders with fallback fonts.
+            }
+        }
+    }
+
+    private func registerFontsInternal(urls: [URL]) async throws {
+        var newURLs: [URL] = []
+        for url in urls {
+            let standardized = url.standardizedFileURL
+            guard !registeredFontURLs.contains(standardized),
+                  MKVMuxer.validatedFont(standardized.path) != nil
+            else { continue }
+            registeredFontURLs.insert(standardized)
+            newURLs.append(standardized)
+        }
+        guard !newURLs.isEmpty else { return }
+        try await engine.registerFonts(newURLs.map { .fileURL($0) })
+    }
+
+    @concurrent
+    private nonisolated static func discoverValidatedProjectFonts(
+        videoURL: URL,
+        extraDirectories: [URL]
+    ) async -> [URL] {
+        var searchDirs: [URL] = [videoURL.deletingLastPathComponent()]
+        searchDirs.append(contentsOf: extraDirectories)
+
+        var seenDirs: Set<String> = []
+        var fontURLs: [URL] = []
+        let fm = FileManager.default
+
+        func scan(_ directory: URL) {
+            let key = directory.standardizedFileURL.path
+            guard seenDirs.insert(key).inserted else { return }
+            guard let items = try? fm.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            for item in items {
+                if Task.isCancelled { return }
+                let ext = item.pathExtension.lowercased()
+                if ["ttf", "otf", "ttc", "woff", "woff2"].contains(ext),
+                   let validPath = MKVMuxer.validatedFont(item.path)
+                {
+                    fontURLs.append(URL(fileURLWithPath: validPath))
+                }
+            }
+        }
+
+        for dir in searchDirs {
+            if Task.isCancelled { break }
+            scan(dir)
+            for sub in ["fonts", "Fonts"] {
+                let candidate = dir.appending(path: sub, directoryHint: .isDirectory)
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue {
+                    scan(candidate)
+                }
+            }
+        }
+        return fontURLs
+    }
+
+    // MARK: - Color Matrix Analysis
+
+    nonisolated static func parseASSYCbCrMatrix(from assText: String) -> String? {
+        var inScriptInfo = false
+        for rawLine in assText.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("[") {
+                inScriptInfo = line.lowercased() == "[script info]"
+                continue
+            }
+            guard inScriptInfo else { continue }
+            if line.lowercased().hasPrefix("ycbcr matrix:") {
+                let value = line.dropFirst("ycbcr matrix:".count).trimmingCharacters(in: .whitespaces)
+                return value.isEmpty ? nil : value
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func detectMatrixMismatch(
+        assMatrixHeader: String?,
+        videoColor: ColorMetadata?
+    ) -> ASSMatrixMismatch? {
+        guard let assMatrixHeader, let videoColor else { return nil }
+        let assNorm = normalizeMatrixFamily(assMatrixHeader)
+        let videoNorm = normalizeMatrixFamily(videoColor.yCbCrMatrix ?? "")
+        guard let assNorm, let videoNorm, assNorm != videoNorm else { return nil }
+        return ASSMatrixMismatch(scriptMatrix: assNorm, videoMatrix: videoNorm)
+    }
+
+    private nonisolated static func normalizeMatrixFamily(_ raw: String) -> String? {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty, lower != "none", lower != "unknown", lower != "unspecified" else {
+            return nil
+        }
+        if lower.contains("601") || lower.contains("170m") || lower.contains("470bg") {
+            return "BT.601"
+        }
+        if lower.contains("709") {
+            return "BT.709"
+        }
+        if lower.contains("2020") {
+            return "BT.2020"
+        }
+        if lower.contains("240m") {
+            return "SMPTE 240M"
+        }
+        return nil
+    }
+}

@@ -229,7 +229,7 @@ public struct ProbedMediaInfo: Equatable, Codable, Sendable {
         FFprobeParser.parseRatio(sampleAspectRatio) ?? 1.0
     }
 
-    /// mpv aspect-fits the visible image, centering it after applying container cropping.
+    /// Video viewport aspect-fits the visible image, centering it after applying container cropping.
     public var visibleAspectRatio: Double {
         let w = max(1, codedWidth), h = max(1, codedHeight)
         let left = min(max(0, pixelCropLeft), w - 1)

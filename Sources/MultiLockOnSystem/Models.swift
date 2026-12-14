@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import MultiLockOnSystemKit
+import PsychoFrame
 import SwiftData
 
 /// Keep synchronous work off the UI executor without creating an unstructured task.
@@ -24,7 +25,7 @@ final class AppModel {
     let engines = EngineManager()
     let frameScrubber = FrameScrubberController()
     let audioClipPlayer = AudioClipPlayerService()
-    let subComparePlayer = MPVPlayerController()
+    let subComparePlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
 
     @ObservationIgnored var didRunLaunchTasks = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -95,7 +96,7 @@ final class AppModel {
     var subCompareTrackScores: [TrackTimingScore] = []
     var subCompareRecommendedSlot: Int = 0
     var subCompareVideoURL: URL? = nil { didSet { exportRevision &+= 1 } }
-    var subCompareAudioTracks: [AudioTrackInfo] = []
+    var subCompareAudioTracks: [MultiLockOnSystemKit.AudioTrackInfo] = []
     var subCompareSTTLanguageOverride: String?
     var subCompareVideoWidth: Int = 1920 { didSet { exportRevision &+= 1 } }
     var subCompareVideoHeight: Int = 1080 { didSet { exportRevision &+= 1 } }
@@ -105,7 +106,7 @@ final class AppModel {
         didSet { subCompareBoundaries = subCompareSceneCutMs.map { SceneCutBoundary(timestampMs: $0) } }
     }
     var subCompareBoundaries: [SceneCutBoundary] = []
-    var subCompareChapters: [MediaChapter] = [] { didSet { exportRevision &+= 1 } }
+    var subCompareChapters: [MultiLockOnSystemKit.MediaChapter] = [] { didSet { exportRevision &+= 1 } }
     var subCompareShowOriginalCC: Bool = true
     var subCompareShowRomaji: Bool = true
     var subCompareShowAITranslation: Bool = true
@@ -142,6 +143,9 @@ final class AppModel {
 
     @ObservationIgnored
     var subCompareWaveformCache = AudioWaveformWindowCache(capacity: 24)
+
+    @ObservationIgnored
+    var subCompareExtractedPeaksCache: (key: String, peaks: AudioWaveformPeaks, probeStartTime: RationalTime?, durationMs: Int?)? = nil
 
     @ObservationIgnored
     var subCompareWaveformTask: Task<Void, Never>? = nil

@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 /// S-035 Dedicated `Sub Compare` (`⌘6`) workspace tab:
 /// - Compare up to 4 subtitle tracks (`.srt`, `.ass`/`.ssa`, `.vtt`, or active OCR job)
-/// - Watch any line in the embedded-only `libmpv` player (`MPVPlayerView`) with live Master `.ass` preview
+/// - Watch any line in the embedded `PsychoFrame` player (`PsychoFramePlayerView`) with dual-slot live Master `.ass` preview
 /// - Intelligent track timing quality scorer, Master Timing Modes, and per-line timing overrides
 /// - Local Original-Language CC with optional transcription, translation, Romanization and AI Conflict Judge
 /// - Side-by-side inline word diffs + Master Track editor with English+Romaji-only `Ask AI to Polish` (`⇧⌘P`)
@@ -20,7 +20,6 @@ struct SubComparePage: View {
     @State private var visibleRows: [SubCompareRow] = []
     @State private var positions: [UUID: Int] = [:]
     @State private var consistencyIssues: [MasterConsistencyIssue] = []
-    @State private var previewEnd: Int?
     @State private var showingSuggested = false
     @FocusState private var focusedRowID: UUID?
     @State private var isDropTargeted: Bool = false
@@ -161,7 +160,7 @@ struct SubComparePage: View {
                 Button("Attach Video…", systemImage: "film") {
                     pickVideoFile()
                 }
-                .help("Attach an MKV, MP4, M2TS, or VOB video to the embedded libmpv player")
+                .help("Attach an MKV, MP4, M2TS, TS, or VOB video to the embedded PsychoFrame player")
 
                 Button("Export Diff PDF…", systemImage: "doc.richtext") {
                     showPDFExport = true
@@ -183,15 +182,8 @@ struct SubComparePage: View {
             await model.refreshComparisonDiff(ignoreNoise: ignorePunctuationAndCasingNoise)
         }
         .onAppear {
-            if !Store.isOverridden, model.subCompareVideoURL != nil {
-                model.ensureSubComparePlayerReady()
-            } else if Store.isOverridden, !model.subComparePlayer.probe.isAvailable {
-                // Lightweight probe only in snapshot/test mode
+            if Store.isOverridden, !model.subComparePlayer.isPreviewMode {
                 model.subComparePlayer.setPreviewState(
-                    probe: MPVLibraryResolver.resolve(
-                        preference: model.dependencies.mpvSourcePreference,
-                        customPath: model.dependencies.mpvCustomDylibPath
-                    ),
                     videoTitle: model.subCompareVideoURL?.lastPathComponent,
                     currentMs: selectedRow?.masterStartMs ?? 72_400,
                     durationMs: 1_440_000,
@@ -200,27 +192,22 @@ struct SubComparePage: View {
             }
         }
         .onDisappear {
-            previewEnd = nil
             restoreLiveTiming()
             model.subCompareWaveformTask?.cancel()
             model.subComparePlayer.pause()
         }
         .background {
             ReviewKeyMonitor(tab: .subCompare, handle: triage)
-            PreviewStopObserver(player: model.subComparePlayer, end: $previewEnd)
         }
         .kitMotion(.smooth, value: model.subCompareShowVideoPane)
         .kitMotion(.smooth, value: model.subCompareShowWaveformStrip)
-        .onChange(of: previewEnd) { _, end in
-            if end == nil { restoreLiveTiming() }
-        }
         .onChange(of: model.subComparePlayer.isPlaying) { _, playing in
-            if !playing { previewEnd = nil }
+            if !playing { restoreLiveTiming() }
         }
         .onChange(of: model.subCompareSessionID) {
             showAIAssist = false
             chip = nil
-            previewEnd = nil
+            restoreLiveTiming()
             consistencyIssues = []
         }
         .onChange(of: model.exportRevision, initial: true) { refreshRows() }
@@ -242,13 +229,7 @@ struct SubComparePage: View {
         }
         .task(id: WaveformRequest(model: model)) {
             guard !Task.isCancelled else { return }
-            previewEnd = nil
             model.loadSubCompareWaveformForSelectedRow()
-        }
-        .onChange(of: model.dependencies.mpvReloadRevision) { _, _ in
-            if !Store.isOverridden {
-                model.reloadSubComparePlayerEngine()
-            }
         }
     }
 
@@ -396,7 +377,7 @@ struct SubComparePage: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help("Show or hide the embedded libmpv video player pane")
+                    .help("Show or hide the embedded PsychoFrame video player pane")
                 }
             }
 
@@ -814,7 +795,7 @@ struct SubComparePage: View {
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.md) {
                 Label(
-                    model.subCompareVideoURL?.lastPathComponent ?? "Embedded Video Preview (libmpv)",
+                    model.subCompareVideoURL?.lastPathComponent ?? "Embedded Video Preview (PsychoFrame)",
                     systemImage: "play.rectangle.fill"
                 )
                 .font(.callout.weight(.medium))
@@ -854,27 +835,16 @@ struct SubComparePage: View {
 
                         InfoPopoverButton(
                             title: "Interactive Audio Waveform & Shot-Cut Snapping",
-                            message: "Displays an 8–10 second audio envelope centered on the active cue with dimmed neighbor spans, red dashed FFmpeg shot-cut lines, and the live libmpv playhead.\n\n• Drag the left/right handles to re-time the cue (commits as a single ⌘Z-undoable manual override).\n• Handles magnetically snap to shot-cut markers within ±120 ms — hold Option while dragging to bypass snapping.\n• Click anywhere on the waveform to seek embedded video."
+                            message: "Displays an 8–10 second audio envelope centered on the active cue with dimmed neighbor spans, red dashed FFmpeg shot-cut lines, and the live PsychoFrame playhead.\n\n• Drag the left/right handles to re-time the cue (commits as a single ⌘Z-undoable manual override).\n• Handles magnetically snap to shot-cut markers within ±120 ms — hold Option while dragging to bypass snapping.\n• Click anywhere on the waveform to seek embedded video."
                         )
                     }
                 }
             }
 
-            MPVPlayerView(
+            PsychoFramePlayerView(
                 controller: model.subComparePlayer,
-                ffprobePath: model.dependencies.probes[.ffprobe]?.executablePath,
-                fallbackAspect: Double(model.subCompareVideoWidth) / Double(max(1, model.subCompareVideoHeight)),
                 activeCueStartMs: selectedRow?.masterStartMs,
                 activeCueEndMs: selectedRow?.masterEndMs,
-                canInstallHomebrewMPV: model.dependencies.homebrewPath != nil,
-                isInstallingMPV: model.dependencies.isBusy,
-                onInstallHomebrewMPV: {
-                    model.dependencies.installOrUpdateMPV()
-                },
-                onOpenDependenciesSettings: {
-                    model.settingsTab = .dependencies
-                    openSettings()
-                },
                 onSetStartFromPlayhead: { ms in
                     model.setSubCompareRowStartFromPlayhead(ms, undoManager: undoManager)
                 },
@@ -1080,10 +1050,10 @@ struct SubComparePage: View {
     private func restoreLiveTiming() {
         guard showingSuggested else { return }
         showingSuggested = false
-        model.refreshSubCompareLiveSubtitles()
+        model.activateSubCompareMasterSubtitleSlot()
     }
 
-    private func preview(_ window: ClosedRange<Int>, suggestion: ClosedRange<Int>?) {
+    private func preview(_ cueRange: ClosedRange<Int>, suggestion: ClosedRange<Int>?) {
         let player = model.subComparePlayer
         guard player.loadedVideoURL != nil else { return }
         if let suggestion, let row = selectedRow {
@@ -1092,10 +1062,13 @@ struct SubComparePage: View {
         } else {
             restoreLiveTiming()
         }
-        if player.abLoopEnabled { player.clearABLoop() }
-        player.seek(toMs: window.lowerBound, exact: true)
-        previewEnd = window.upperBound
-        player.play()
+        let target = suggestion ?? cueRange
+        player.playRange(
+            startMs: target.lowerBound,
+            endMs: max(target.lowerBound + 100, target.upperBound),
+            preRollMs: 1_500,
+            loop: false
+        )
     }
 
     private func triage(_ key: ReviewKey) -> Bool {
@@ -1110,12 +1083,9 @@ struct SubComparePage: View {
         case .play:
             if model.subComparePlayer.isPlaying {
                 model.subComparePlayer.pause()
-                previewEnd = nil
+                restoreLiveTiming()
             } else {
-                let window = SubtitleTimingAuditEngine.previewWindow(
-                    rangeMs: row.masterStartMs...max(row.masterStartMs, row.masterEndMs)
-                )
-                preview(window.startMs...window.endMs, suggestion: nil)
+                preview(row.masterStartMs...max(row.masterStartMs, row.masterEndMs), suggestion: nil)
             }
         case .text:
             if !row.userApprovedText { model.toggleSubCompareTextApproval(rowID: row.id, undoManager: undoManager) }
@@ -1143,7 +1113,10 @@ private struct WaveformRequest: Equatable {
     let end: Int?
     let video: URL?
     let enabled: Bool
-    let audio: Int
+    let audioTrackID: Int?
+    let audioTrackRevision: Int
+    let peaksTrackIndex: Int?
+    let peaksCount: Int
 
     init(model: AppModel) {
         let selected = model.subCompareSelectedRow
@@ -1153,21 +1126,10 @@ private struct WaveformRequest: Equatable {
         end = selected?.masterEndMs
         video = model.subCompareVideoURL
         enabled = model.subCompareShowWaveformStrip
-        audio = model.subComparePlayer.selectedAudioTrackID
-    }
-}
-
-private struct PreviewStopObserver: View {
-    let player: MPVPlayerController
-    @Binding var end: Int?
-
-    var body: some View {
-        Rectangle().hidden()
-            .onChange(of: end == nil ? nil : player.currentTimeMs) { _, time in
-                guard let time, let end, time >= end else { return }
-                player.pause()
-                self.end = nil
-            }
+        audioTrackID = model.subComparePlayer.selectedAudioTrackID
+        audioTrackRevision = model.subComparePlayer.audioTrackChangeRevision
+        peaksTrackIndex = model.subComparePlayer.audioPeaks?.trackIndex
+        peaksCount = model.subComparePlayer.audioPeaks?.buckets.count ?? 0
     }
 }
 
@@ -1194,7 +1156,10 @@ private struct WaveformStripHost: View {
             },
             playbackController: model.subComparePlayer,
             suggestedRangeMs: suggestions[row.id],
-            onPreviewWindow: { window, suggested in preview(window, suggested ? suggestions[row.id] : nil) }
+            onPreviewWindow: { _, suggested in
+                let original = row.masterStartMs...max(row.masterStartMs, row.masterEndMs)
+                preview(original, suggested ? suggestions[row.id] : nil)
+            }
         )
         .id(row.id)
         .task(id: AuditRequest(revision: model.exportRevision, cuts: model.subCompareBoundaries)) {
@@ -1613,7 +1578,7 @@ private struct SubCompareRowCard: View {
             .buttonStyle(.bordered)
             .controlSize(.mini)
             .disabled(model.subCompareVideoURL == nil)
-            .help("Jump embedded libmpv player to this line and play (⌥Space)")
+            .help("Jump embedded PsychoFrame player to this line and play (⌥Space)")
 
             Spacer(minLength: Space.sm)
 
@@ -1910,7 +1875,7 @@ private struct SubCompareRowCard: View {
             .font(.body)
             .lineLimit(1...4)
             .focused(focusedRowID, equals: row.id)
-            .help("Edit the final Master subtitle text directly — updates live preview in embedded libmpv")
+            .help("Edit the final Master subtitle text directly — updates live preview in embedded PsychoFrame")
 
             KitCueReviewControls(
                 confidence: confidence,
@@ -2066,19 +2031,19 @@ private struct SubCompareTimingOverridePopover: View {
                 HStack(spacing: Space.sm) {
                     Button("Set Start from Playhead") {
                         model.subCompareSelectedRowID = row.id
-                        model.setSubCompareRowStartFromPlayhead(model.subComparePlayer.currentTimeMs, undoManager: undoManager)
+                        model.setSubCompareRowStartFromPlayhead(model.subComparePlayer.currentPlayheadMs(), undoManager: undoManager)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help("Set start time to current embedded libmpv playhead")
+                    .help("Set start time to current embedded PsychoFrame playhead")
 
                     Button("Set End from Playhead") {
                         model.subCompareSelectedRowID = row.id
-                        model.setSubCompareRowEndFromPlayhead(model.subComparePlayer.currentTimeMs, undoManager: undoManager)
+                        model.setSubCompareRowEndFromPlayhead(model.subComparePlayer.currentPlayheadMs(), undoManager: undoManager)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help("Set end time to current embedded libmpv playhead")
+                    .help("Set end time to current embedded PsychoFrame playhead")
                 }
             }
 

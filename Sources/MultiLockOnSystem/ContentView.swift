@@ -57,6 +57,10 @@ struct ContentView: View {
                 model.sidebar = restored
             }
         }
+        .onDisappear {
+            let player = model.subComparePlayer
+            Task { await player.teardown() }
+        }
         .onChange(of: model.sidebar) { _, newValue in
             if let newValue {
                 storedSidebarRaw = newValue.rawValue
