@@ -57,6 +57,7 @@ struct SeasonConsistencyPanel: View {
                 content(report: model.seasonConsistencyReport)
             }
         }
+        .gridArea("season-consistency", inset: Space.lg)
         .onAppear { model.refreshSeasonConsistency() }
         .onChange(of: auditKey) { _, _ in model.refreshSeasonConsistency() }
         .kitMotion(.gentle, value: model.isAuditingSeason)

@@ -211,9 +211,9 @@ struct AIDraftsPage: View {
             .foregroundStyle(.secondary)
             .monospacedDigit()
         }
-        .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.md)
         .gridProbe("ai-drafts-controls", area: "page")
+        .padding(.horizontal, Space.margin)
     }
 
     // MARK: - Embedded PsychoFrame Player Preview
@@ -342,8 +342,8 @@ struct AIDraftsPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(Space.margin)
         .gridProbe("empty", area: "page")
+        .padding(Space.margin)
     }
 
     private func statusStrip(message: String, isError: Bool, onDismiss: @escaping () -> Void) -> some View {

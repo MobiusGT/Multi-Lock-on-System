@@ -166,9 +166,9 @@ struct KaraokePage: View {
             .foregroundStyle(.secondary)
             .monospacedDigit()
         }
-        .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.md)
         .gridProbe("karaoke-controls", area: "page")
+        .padding(.horizontal, Space.margin)
     }
 
     // MARK: - Lyrics & Timing

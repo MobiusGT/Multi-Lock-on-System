@@ -12,7 +12,7 @@ enum Snapshot {
         guard let dir = env["APP_SNAPSHOT"], !dir.isEmpty else { return }
         guard Store.isOverridden else {
             print("SNAPSHOT refused: set APP_STORE to a file in /tmp")
-            NSApp.terminate(nil)
+            terminateFromRunLoop()
             return
         }
         let only = env["APP_SNAPSHOT_PAGES"].map { Set($0.split(separator: ",").map(String.init)) }
@@ -205,8 +205,14 @@ enum Snapshot {
             for window in NSApp.windows {
                 if let sheet = window.attachedSheet { window.endSheet(sheet) }
             }
-            NSApp.terminate(nil)
+            terminateFromRunLoop()
         }
+    }
+
+    /// Terminate from a run-loop timer, not from inside this MainActor task job: the `.terminateLater`
+    /// reply comes from a MainActor task that a nested terminate loop cannot run while we hold the main queue.
+    private static func terminateFromRunLoop() {
+        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
     }
 
     private static func capture(to path: String, window: NSWindow? = nil) {
