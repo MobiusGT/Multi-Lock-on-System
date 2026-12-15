@@ -72,10 +72,12 @@ struct ASRModelCapabilitiesTests {
         #expect(moss.supportsNativeDiarization)
     }
 
-    @Test("EngineConfiguration defaults to kotoba-whisper-v2.2 with backward-compatible Kotoba silence padding")
+    @Test("EngineConfiguration defaults to gemini-transcribe-1, kotoba-whisper-v2.2 offline, with backward-compatible Kotoba silence padding")
     func engineConfigDefaultsAndMigration() throws {
         let fresh = EngineConfiguration()
-        #expect(fresh.stage15Model == ASRModelCapabilities.kotobaV22RepoID)
+        #expect(fresh.stage15Engine == .cloudSTT)
+        #expect(fresh.stage15Model == GeminiModelCatalog.defaultCloudSTTModelID)
+        #expect(EngineRegistry.configuration(for: .localOffline).stage15Model == ASRModelCapabilities.kotobaV22RepoID)
         #expect(fresh.stage15KotobaSilencePadding)
 
         let legacyJSON = Data(#"{"stage15Engine":"mlxWhisper","stage15Model":"litagin/anime-whisper"}"#.utf8)

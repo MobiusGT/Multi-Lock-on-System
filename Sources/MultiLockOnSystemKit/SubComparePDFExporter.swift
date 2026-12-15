@@ -258,7 +258,7 @@ private extension SubComparePDFExporter {
             for (rect, color) in pills {
                 context.setFillColor(color)
                 let box = CGRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height)
-                context.addPath(CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: nil))
+                context.addPath(CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: nil)) // grid: ok PDF diff-pill radius in page points
                 context.fillPath()
             }
             for item in lines {

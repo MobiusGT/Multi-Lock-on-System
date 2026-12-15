@@ -483,7 +483,7 @@ private struct WaveformPlayhead: View {
             var rail = Path()
             rail.move(to: CGPoint(x: x, y: 0))
             rail.addLine(to: CGPoint(x: x, y: size.height))
-            context.stroke(rail, with: .color(Surface.warning), lineWidth: 1.5)
+            context.stroke(rail, with: .color(Surface.warning), lineWidth: 1.5) // grid: ok Canvas stroke weight, not spacing
         }
         .task(id: clock.map(ObjectIdentifier.init)) {
             guard !isPreviewMode, let clock else {

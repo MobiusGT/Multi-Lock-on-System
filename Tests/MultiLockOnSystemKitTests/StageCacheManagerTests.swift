@@ -6,10 +6,12 @@ import Testing
 struct StageCacheManagerTests {
     private func makeInputs(
         stage2Model: String = "gemini-4-hydrogen",
-        glossaryTerms: [String] = ["Lockon Stratos", "Ptolemaios"]
+        glossaryTerms: [String] = ["Lockon Stratos", "Ptolemaios"],
+        includeGlossaryInSTTVocabulary: Bool = true
     ) -> StageCacheInputs {
         var config = EngineRegistry.configuration(for: .maxAccuracy)
         config.stage2Model = stage2Model
+        config.sttIncludeGlossaryInVocabulary = includeGlossaryInSTTVocabulary
         let preset = ShowPresetSnapshot(
             sourceLanguage: "jpn",
             bottomZone: .defaultBottomZone,
@@ -31,7 +33,7 @@ struct StageCacheManagerTests {
         )
     }
 
-    @Test("Changing Stage 2 VLM or Show Glossary invalidates Stage 2/2.5/3.5 while keeping Stage 1 and 1.5 valid")
+    @Test("Changing Stage 2 VLM or Show Glossary invalidates only dependent stages (Stage 1.5 only via STT vocabulary)")
     func dependencyFingerprintInvalidationGraph() throws {
         let tmpRoot = FileManager.default.temporaryDirectory
             .appending(path: "mlos-cache-test-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -72,14 +74,25 @@ struct StageCacheManagerTests {
         #expect(vlmStates[.stage25Enrichment] == .cached)
         #expect(vlmStates[.stage35TranslationQA] == .stale)
 
-        // 2. Edit Show Glossary -> Stage 2, 2.5, and 3.5 become Stale; Stage 1 and 1.5 remain Cached!
-        let glossaryChangedInputs = makeInputs(glossaryTerms: ["Lockon Stratos", "Ptolemaios", "Celestial Being"])
+        // 2. Edit Show Glossary -> Stage 2, 2.5, and 3.5 become Stale. Stage 1.5 is Stale too because Max Accuracy
+        // (gemini-transcribe-1) feeds Show Glossary terms into its STT custom vocabulary by default (S-050).
+        let glossaryTerms = ["Lockon Stratos", "Ptolemaios", "Celestial Being"]
+        let glossaryChangedInputs = makeInputs(glossaryTerms: glossaryTerms)
         let glossaryStates = manager.evaluateStates(jobUID: jobUID, inputs: glossaryChangedInputs)
         #expect(glossaryStates[.stage1CueDetection] == .cached)
-        #expect(glossaryStates[.stage15AudioSTT] == .cached)
+        #expect(glossaryStates[.stage15AudioSTT] == .stale)
         #expect(glossaryStates[.stage2VisionOCR] == .stale)
         #expect(glossaryStates[.stage25Enrichment] == .stale)
         #expect(glossaryStates[.stage35TranslationQA] == .stale)
+
+        // 3. With Show Glossary kept out of STT vocabulary, a glossary edit leaves Stage 1 and 1.5 valid.
+        let noVocabBase = StageCacheManager.computeFingerprints(inputs: makeInputs(includeGlossaryInSTTVocabulary: false))
+        let noVocabEdited = StageCacheManager.computeFingerprints(
+            inputs: makeInputs(glossaryTerms: glossaryTerms, includeGlossaryInSTTVocabulary: false)
+        )
+        #expect(noVocabEdited.stage1 == noVocabBase.stage1)
+        #expect(noVocabEdited.stage15 == noVocabBase.stage15)
+        #expect(noVocabEdited.stage2 != noVocabBase.stage2)
     }
 
     @Test("Reopening a job reloads cached stage1/cues.json and stage15/stt.json cleanly without ffmpeg")

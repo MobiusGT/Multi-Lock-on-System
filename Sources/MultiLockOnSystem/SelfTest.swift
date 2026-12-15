@@ -49,7 +49,7 @@ enum SelfTest {
             check("Help menu exposes View on GitHub…", hasGitHubMenuItem)
             let credits = AboutPanel.makeCredits().string
             check("About credits include GitHub URL", credits.contains(AppConstants.repositoryURLString))
-            check("About credits state Apple Silicon and macOS 26.0+", credits.contains("Requires Apple Silicon and macOS 26.0 or later"))
+            check("About credits state Apple Silicon and macOS 27.0+", credits.contains("Requires Apple Silicon and macOS 27.0 or later"))
 
             // 4. Simplified Extraction-Only Dock icon switching & masked asset integrity
             let iconController = AppIconController.shared
@@ -201,10 +201,11 @@ enum SelfTest {
 
             // 11. Pre-M3 & Pre-M5 Polish: RAM+Storage specs, custom Model Cache Directory, LAN servers, Gemini 4 defaults
             check(
-                "Stage 2 defaults to gemini-4-hydrogen (low thinking) and Stage 3.5 to gemini-4-neon (medium thinking)",
+                "Stage 2 defaults to gemini-4-hydrogen (low thinking) and Stage 3.5 to gemini-4-hydrogen (medium thinking)",
                 model.engines.configuration.stage2Model == "gemini-4-hydrogen"
                     && model.engines.configuration.stage2GeminiThinkingLevel == .low
-                    && model.engines.configuration.stage35Model == "gemini-4-neon"
+                    && model.engines.configuration.stage35Model == GeminiModelCatalog.defaultQAModelID
+                    && GeminiModelCatalog.defaultQAModelID == "gemini-4-hydrogen"
                     && model.engines.configuration.stage35GeminiThinkingLevel == .medium
             )
             let customCacheDir = FileManager.default.temporaryDirectory
@@ -682,7 +683,8 @@ enum SelfTest {
                             check(
                                 "Stage 1 Apple Vision detects burned-in subtitle cues off the main actor",
                                 detected.count >= 2 && joinedTexts.contains("RELAYS"),
-                                "count=\(detected.count), text=\(joinedTexts)"
+                                "count=\(detected.count), text=\(joinedTexts), status=\(job.status), "
+                                    + "summary=\(job.activeStageSummary), error=\(model.extractionErrorMessage ?? "nil")"
                             )
                             check(
                                 "Stage 1 EdgeClipDetector flags oversized cue touching crop boundary",
@@ -1322,7 +1324,10 @@ enum SelfTest {
             // 22. Milestone 8 (v1.1.0): Sub Compare (⌘6), Embedded PsychoFrame, 4-Track Aligner, Timing Scorer, JP CC Direct Stage 2.5, English+Romaji AI Polish, Sessions & Consensus Auto-Fill
             await runMilestone8Checks(model: model)
 
-            // 23. Settings tab switch
+            // 23. v1.1.0 (12A): all nine workspaces (⌘1–⌘9) incl. Timing Fixer, AI Drafts & Karaoke, plus S-055 Season Consistency
+            await runV110WorkspaceChecks(model: model)
+
+            // 24. Settings tab switch
             model.settingsTab = .appearance
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)
@@ -1772,10 +1777,10 @@ enum SelfTest {
     }
 
     private static func runMilestone7Checks(model: AppModel) async {
-        // 1. Six sidebar workspaces with Bitmap Subs as ⌘2, Sub Compare as ⌘6 & Edit > Find and Replace… (⌥⌘F)
+        // 1. Bitmap Subs stays ⌘2 among the nine sidebar workspaces & Edit > Find and Replace… (⌥⌘F)
         check(
             "M7 SidebarItem exposes Bitmap Subs at index 1 (⌘2)",
-            SidebarItem.allCases.count == 6
+            SidebarItem.allCases.count == 9
                 && SidebarItem.allCases[0] == .captureQueue
                 && SidebarItem.allCases[1] == .bitmapSubs
         )
@@ -2139,7 +2144,7 @@ enum SelfTest {
 
     private static func runMilestone8Checks(model: AppModel) async {
         // 1. Sidebar 6th tab (Sub Compare ⌘6) & View menu command
-        check("M8 SidebarItem exposes 6 top-level pages including Sub Compare", SidebarItem.allCases.count == 6 && SidebarItem.allCases.last == .subCompare)
+        check("M8 SidebarItem keeps Sub Compare as the 6th of 9 pages (⌘6)", SidebarItem.allCases.count == 9 && SidebarItem.allCases[5] == .subCompare)
         let viewMenu = NSApp.mainMenu?.items.first(where: { $0.title == "View" })?.submenu
         let hasSubCompareMenuItem = viewMenu?.items.contains(where: { $0.title == "Sub Compare" && $0.keyEquivalent == "6" }) == true
         check("M8 View menu exposes Sub Compare (⌘6)", hasSubCompareMenuItem)
@@ -2271,21 +2276,20 @@ enum SelfTest {
                 )
                 : nil)
         if let workerLaunch {
-            let mockEnrichItems: [[String: Any]] = [
-                ["romanized": "", "english_translation": "Lockon Stratos, sniping the targets!"],
-                ["romanized": "", "english_translation": "Ptolemaios entering combat sector."],
-                ["romanized": "", "english_translation": "All GN Drives at maximum output."],
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: ["segments": mockEnrichItems]),
+            // Stage 2.5 requires every response segment to echo its explicit cue id, so load the CC first.
+            model.loadOriginalCCReference(from: jpCCSRT, label: "JP CC")
+            let ccIDs = model.subCompareOriginalCCCues.map(\.id.uuidString)
+            let mockEnrichItems: [[String: Any]] = zip(ccIDs, [
+                "Lockon Stratos, sniping the targets!",
+                "Ptolemaios entering combat sector.",
+                "All GN Drives at maximum output.",
+            ]).map { id, english in ["id": id, "romanized": "", "english_translation": english] }
+            if ccIDs.count == 3,
+               let data = try? JSONSerialization.data(withJSONObject: ["segments": mockEnrichItems]),
                let enrichJSON = String(data: data, encoding: .utf8)
             {
-                model.loadOriginalCCReference(
-                    from: jpCCSRT,
-                    label: "JP CC",
-                    launchOverride: workerLaunch,
-                    mockBatchResponses: [enrichJSON]
-                )
-                for _ in 0..<40 {
+                model.enrichSubCompareReference(launchOverride: workerLaunch, mockBatchResponses: [enrichJSON])
+                for _ in 0..<100 {
                     if !model.isSubCompareBusy { break }
                     try? await Task.sleep(for: .milliseconds(100))
                 }
@@ -2294,7 +2298,9 @@ enum SelfTest {
                     !model.subCompareRows[0].originalCC.isEmpty
                         && !model.subCompareRows[0].romaji.isEmpty
                         && model.subCompareRows[0].aiTranslation == "Lockon Stratos, sniping the targets!",
-                    "orig=\(model.subCompareRows[0].originalCC), rom=\(model.subCompareRows[0].romaji), en=\(model.subCompareRows[0].aiTranslation)"
+                    "orig=\(model.subCompareRows[0].originalCC), rom=\(model.subCompareRows[0].romaji), "
+                        + "en=\(model.subCompareRows[0].aiTranslation), busy=\(model.isSubCompareBusy), "
+                        + "error=\(model.subCompareErrorMessage ?? "nil")"
                 )
             }
 
@@ -2380,6 +2386,123 @@ enum SelfTest {
         }
 
         model.deleteSubCompareSession(id: savedID)
+    }
+
+    private static func runV110WorkspaceChecks(model: AppModel) async {
+        // 1. Nine sidebar workspaces in ⌘1–⌘9 order; each View menu command opens and renders its page
+        let expectedPages: [SidebarItem] = [
+            .captureQueue, .bitmapSubs, .flaggedReview, .sttCompare, .presetsGlossary,
+            .subCompare, .timingFixer, .aiDrafts, .karaoke,
+        ]
+        check("v1.1.0 SidebarItem exposes 9 workspaces in ⌘1–⌘9 order", SidebarItem.allCases == expectedPages)
+        let viewMenu = NSApp.mainMenu?.items.first(where: { $0.title == "View" })?.submenu
+        for (offset, page) in SidebarItem.allCases.enumerated() {
+            let key = "\(offset + 1)"
+            guard let viewMenu,
+                  let index = viewMenu.items.firstIndex(where: { $0.title == page.title }),
+                  viewMenu.items[index].keyEquivalent == key,
+                  viewMenu.items[index].keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask) == .command
+            else {
+                check("View menu exposes \(page.title) (⌘\(key))", false)
+                continue
+            }
+            // Start on another page so the menu command itself must switch, then let the page render live.
+            model.sidebar = page == .captureQueue ? .karaoke : .captureQueue
+            viewMenu.performActionForItem(at: index)
+            try? await Task.sleep(for: .seconds(0.3))
+            check("View menu ⌘\(key) opens and renders \(page.title)", model.sidebar == page)
+        }
+        model.sidebar = .captureQueue
+
+        // 2. S-055 (11C-2b): the Capture & Queue Season Consistency toggle audits the seeded season off the
+        // main actor, applies a batch glossary fix with ⌘Z undo, and leaves no audit running when hidden.
+        let context = model.container.mainContext
+        let seasonPreset = ShowPreset(
+            name: "SelfTest Season — JPN",
+            glossaryEntries: [
+                ShowGlossaryEntry(term: "Lockon Stratos", readingOrAlias: "ロックオン・ストラトス", category: "Name"),
+                ShowGlossaryEntry(term: "Ptolemaios", readingOrAlias: "プトレマイオス", category: "Place"),
+                ShowGlossaryEntry(term: "Celestial Being", readingOrAlias: "ソレスタルビーイング", category: "Organization"),
+                ShowGlossaryEntry(term: "Veda", readingOrAlias: "ヴェーダ", category: "Term"),
+                ShowGlossaryEntry(term: "Haro", readingOrAlias: "ハロ", category: "Name"),
+            ]
+        )
+        context.insert(seasonPreset)
+        let seeded = SeedData.insertSeasonConsistencySamples(into: context, animePreset: seasonPreset)
+        try? context.save()
+        let seededJobs = Set(seeded.jobUIDs)
+
+        func waitForSeasonAudit() async {
+            for _ in 0..<50 where model.seasonConsistencyReport == nil || model.isAuditingSeason {
+                try? await Task.sleep(for: .seconds(0.1))
+            }
+        }
+        func seededCueTexts() -> [String] {
+            seeded.jobUIDs.flatMap { model.fetchCues(for: $0).map(\.editedText) }
+        }
+
+        let scopes = model.seasonScopeChoices(jobs: model.orderedQueueJobs(), presets: model.fetchPresets())
+        check(
+            "S-055 presets sharing a Show Glossary term form one season scope",
+            scopes.contains { $0.memberIDs.isSuperset(of: [seasonPreset.uid, seeded.fansubPreset.uid]) }
+        )
+
+        model.sidebar = .captureQueue
+        model.seasonConsistencyAnchorPresetUID = seasonPreset.uid
+        model.seasonConsistencyReport = nil
+        model.showSeasonConsistency = true // the panel's onAppear starts the audit
+        await waitForSeasonAudit()
+        let report = model.seasonConsistencyReport
+        check(
+            "S-055 Season Consistency toggle audits both seeded episodes off the main actor",
+            !model.isAuditingSeason && model.seasonConsistencyErrorMessage == nil
+                && seededJobs.isSubset(of: Set(report?.episodes.map(\.id) ?? []))
+        )
+        let missingCategories = SeasonFindingCategory.allCases.filter { category in
+            !(report?.findings(in: category).contains { seededJobs.contains($0.episodeID) } ?? false)
+        }
+        check(
+            "S-055 seeded season surfaces glossary, honorifics, timing/QC and font drift",
+            missingCategories.isEmpty,
+            missingCategories.map(\.title).joined(separator: ", ")
+        )
+
+        let originalTexts = seededCueTexts()
+        let glossaryFixes = report?.findings(in: .glossary).filter { seededJobs.contains($0.episodeID) && $0.isFixable } ?? []
+        let seasonUndo = UndoManager()
+        seasonUndo.groupsByEvent = false
+        seasonUndo.beginUndoGrouping()
+        model.applySeasonFixes(glossaryFixes, actionName: "Fix Season Glossary", undoManager: seasonUndo)
+        seasonUndo.endUndoGrouping()
+        let fixedTexts = seededCueTexts()
+        check(
+            "S-055 batch glossary fix rewrites Ptolemaeos drift to canonical Ptolemaios",
+            !glossaryFixes.isEmpty
+                && !fixedTexts.contains { $0.contains("Ptolemaeos") }
+                && fixedTexts.contains { $0.contains("Ptolemaios") }
+        )
+        await waitForSeasonAudit()
+        seasonUndo.undo()
+        check("S-055 ⌘Z undo restores every seeded season cue exactly", seededCueTexts() == originalTexts)
+        await waitForSeasonAudit()
+
+        model.showSeasonConsistency = false
+        model.cancelSeasonConsistencyAudit()
+        check(
+            "S-055 hiding Season Consistency leaves no audit running",
+            !model.showSeasonConsistency && !model.isAuditingSeason && model.seasonConsistencyTask == nil
+        )
+
+        for uid in seeded.jobUIDs {
+            for cue in model.fetchCues(for: uid) {
+                context.delete(cue)
+            }
+            model.deleteJob(uid: uid)
+        }
+        model.deletePreset(uid: seeded.fansubPreset.uid)
+        model.deletePreset(uid: seasonPreset.uid)
+        model.seasonConsistencyAnchorPresetUID = nil
+        model.seasonConsistencyReport = nil
     }
 
     private static func check(_ name: String, _ ok: Bool, _ detail: String = "") {
@@ -2581,6 +2704,8 @@ enum SelfTest {
         for window in NSApp.windows {
             if let sheet = window.attachedSheet { window.endSheet(sheet) }
         }
-        NSApp.terminate(nil)
+        // Terminate from a run-loop timer, not from inside this main-queue job: the `.terminateLater`
+        // reply comes from a MainActor task that a nested terminate loop cannot run while we hold the main queue.
+        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
     }
 }

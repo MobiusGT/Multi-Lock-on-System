@@ -6,6 +6,7 @@ import types
 import wave
 from pathlib import Path
 
+from multi_lock_on_system_worker import stage15_stt
 from multi_lock_on_system_worker.rate_limit import RateLimitError
 from multi_lock_on_system_worker.stage15_stt import (
     JAPANESE_DEFAULT_MLX_MODEL,
@@ -34,7 +35,7 @@ def test_resolve_stt_model_defaults_to_kotoba_for_japanese_and_turbo_otherwise()
     assert resolve_stt_model("mlxWhisper", "auto", "ja") == JAPANESE_DEFAULT_MLX_MODEL
     assert resolve_stt_model("mlxWhisper", "", "eng") == MULTILINGUAL_FALLBACK_MLX_MODEL
     assert resolve_stt_model("mlxWhisper", "", "kor") == MULTILINGUAL_FALLBACK_MLX_MODEL
-    assert resolve_stt_model("cloudSTT", "", "jpn") == "gemini-3.5-transcribe"
+    assert resolve_stt_model("cloudSTT", "", "jpn") == "gemini-transcribe-1"
 
 
 def test_normalize_stt_segments_unifies_all_provider_formats() -> None:
@@ -103,8 +104,17 @@ def test_wav_chunk_split_and_drift_free_overlap_merge(tmp_path: Path) -> None:
     assert merged[-1]["endMs"] == 120_000
 
 
-def test_cloud_stt_checkpoints_chunks_and_resumes_after_daily_quota_pause(tmp_path: Path) -> None:
+def test_cloud_stt_checkpoints_chunks_and_resumes_after_daily_quota_pause(tmp_path: Path, monkeypatch) -> None:
     wav_path = _write_pcm_wav(tmp_path / "episode.wav", duration_seconds=125)
+    # Gemini uploads audio whole until it exceeds 14 min (diarized) or 8 h; pin a 3-chunk schedule so the
+    # per-chunk checkpoint and resume path stays covered without writing a 30-minute WAV.
+    monkeypatch.setattr(
+        stage15_stt,
+        "_gemini_chunks",
+        lambda path, directory, _diarization: split_wav_chunks(
+            path, directory, chunk_duration_seconds=50, overlap_seconds=0
+        ),
+    )
     out_dir = tmp_path / "stage15"
     calls: list[int] = []
 
@@ -120,7 +130,7 @@ def test_cloud_stt_checkpoints_chunks_and_resumes_after_daily_quota_pause(tmp_pa
             "audioWavPath": str(wav_path),
             "sourceLanguage": "jpn",
             "engine": "cloudSTT",
-            "model": "gemini-3.5-transcribe",
+            "model": "gemini-transcribe-1",
             "chunkDurationSeconds": 60,
             "chunkOverlapSeconds": 5,
             "outputDir": str(out_dir),
@@ -148,7 +158,7 @@ def test_cloud_stt_checkpoints_chunks_and_resumes_after_daily_quota_pause(tmp_pa
             "audioWavPath": str(wav_path),
             "sourceLanguage": "jpn",
             "engine": "cloudSTT",
-            "model": "gemini-3.5-transcribe",
+            "model": "gemini-transcribe-1",
             "chunkDurationSeconds": 60,
             "chunkOverlapSeconds": 5,
             "outputDir": str(out_dir),

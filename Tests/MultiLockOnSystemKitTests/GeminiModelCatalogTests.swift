@@ -66,8 +66,8 @@ struct GeminiModelCatalogTests {
     @Test("Curated defaults use official Gemini 4 slugs and exclude deprecated gemini-4-argon")
     func curatedGemini4Defaults() {
         #expect(GeminiModelCatalog.defaultVisionModelID == "gemini-4-hydrogen")
-        #expect(GeminiModelCatalog.defaultQAModelID == "gemini-4-neon")
-        #expect(GeminiModelCatalog.defaultCloudSTTModelID == "gemini-3.5-transcribe")
+        #expect(GeminiModelCatalog.defaultQAModelID == "gemini-4-hydrogen")
+        #expect(GeminiModelCatalog.defaultCloudSTTModelID == "gemini-transcribe-1")
         #expect(GeminiModelCatalog.fallbackModels == [
             "gemini-4-hydrogen",
             "gemini-4-neon",
@@ -76,7 +76,8 @@ struct GeminiModelCatalogTests {
             "gemini-3.5-flash-lite",
         ])
         #expect(!GeminiModelCatalog.fallbackModels.contains("gemini-4-argon"))
-        #expect(Stage15STTEngine.cloudSTT.recommendedModels.contains("gemini-3.5-transcribe"))
+        #expect(Stage15STTEngine.cloudSTT.recommendedModels.contains("gemini-transcribe-1"))
+        #expect(!Stage15STTEngine.cloudSTT.recommendedModels.contains("gemini-3.5-transcribe"))
     }
 
     @Test("Gemini 4 thinking_level never includes minimal and clamps xhigh on gemini-4-carbon")
@@ -92,7 +93,7 @@ struct GeminiModelCatalogTests {
         let maxAcc = EngineRegistry.configuration(for: .maxAccuracy)
         #expect(maxAcc.stage2Model == "gemini-4-hydrogen")
         #expect(maxAcc.stage2GeminiThinkingLevel == .low)
-        #expect(maxAcc.stage35Model == "gemini-4-neon")
+        #expect(maxAcc.stage35Model == "gemini-4-hydrogen")
         #expect(maxAcc.stage35GeminiThinkingLevel == .medium)
     }
 }

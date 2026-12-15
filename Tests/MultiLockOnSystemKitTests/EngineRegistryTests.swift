@@ -48,11 +48,12 @@ struct EngineRegistryTests {
     func presetMappingAndCustomDetection() {
         let maxAcc = EngineRegistry.configuration(for: .maxAccuracy)
         #expect(maxAcc.stage1Engine == .appleVision)
-        #expect(maxAcc.stage15Engine == .mlxWhisper)
+        #expect(maxAcc.stage15Engine == .cloudSTT)
+        #expect(maxAcc.stage15Model == "gemini-transcribe-1")
         #expect(maxAcc.stage2Engine == .geminiAPI)
         #expect(maxAcc.stage2Model == "gemini-4-hydrogen")
         #expect(maxAcc.stage2GeminiThinkingLevel == .low)
-        #expect(maxAcc.stage35Model == "gemini-4-neon")
+        #expect(maxAcc.stage35Model == "gemini-4-hydrogen")
         #expect(maxAcc.stage35GeminiThinkingLevel == .medium)
         #expect(maxAcc.stage2MediaResolution == .high)
         #expect(EngineRegistry.matchingPreset(for: maxAcc) == .maxAccuracy)
@@ -99,6 +100,15 @@ struct EngineRegistryTests {
             EngineRegistry.readiness(
                 for: .stage15AudioSTT,
                 config: maxAcc,
+                hasAPIKey: { _ in false },
+                isLocalModelDownloaded: { _ in true }
+            ) == .apiKeyMissing
+        )
+        let localOffline = EngineRegistry.configuration(for: .localOffline)
+        #expect(
+            EngineRegistry.readiness(
+                for: .stage15AudioSTT,
+                config: localOffline,
                 hasAPIKey: { _ in true },
                 isLocalModelDownloaded: { _ in false }
             ) == .notDownloaded
@@ -106,7 +116,7 @@ struct EngineRegistryTests {
         #expect(
             EngineRegistry.readiness(
                 for: .stage15AudioSTT,
-                config: maxAcc,
+                config: localOffline,
                 hasAPIKey: { _ in true },
                 isLocalModelDownloaded: { _ in true },
                 loadedStages: [.stage15AudioSTT]

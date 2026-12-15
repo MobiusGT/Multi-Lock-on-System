@@ -391,8 +391,8 @@ public enum ASSExporter: Sendable {
                 }
                 let prefix = tags.isEmpty ? "" : "{\(tags.joined())}"
                 let text = escapeASSText(cue.text)
-                let name = actorName.isEmpty ? categoryName : actorName
-                lines.append("Dialogue: 1,\(start),\(end),Typeset,\(name),0,0,0,,\(prefix)\(text)")
+                // S-038: signs are not spoken, so the speaker label never overwrites the Typeset category in Name.
+                lines.append("Dialogue: 1,\(start),\(end),Typeset,\(categoryName),0,0,0,,\(prefix)\(text)")
                 continue
             }
 

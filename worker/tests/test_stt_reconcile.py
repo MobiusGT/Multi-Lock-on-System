@@ -171,7 +171,7 @@ def test_run_stage15_stt_releases_pass1_memory_before_loading_moss_second_pass(t
         return "[00:00.950][[S01]]ヴェーダに繋げ！[00:03.100]"
 
     def on_memory(report: Any) -> None:
-        events.append(f"memory:{report.stage}")
+        events.append(f"memory:{report.stage_label}")
 
     result = run_stage15_stt(
         {

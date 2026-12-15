@@ -520,7 +520,7 @@ private struct PsychoFrameTimelineScrubber: View {
                             Circle().strokeBorder(Palette.accent, lineWidth: 1)
                         }
                         .frame(width: thumbDiameter, height: thumbDiameter)
-                        .position(x: thumbX, y: geo.size.height / 2)
+                        .position(x: thumbX, y: geo.size.height / 2) // grid: ok scrubber thumb tracks the playhead fraction
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -661,9 +661,9 @@ struct SubtitleCollisionOverlay: View {
                     context.fill(path, with: .color(KitInk.exclusionMaskFill))
                     context.stroke(path, with: .color(KitInk.exclusionMask), lineWidth: 2 / scale)
                 } else if outsideSafe {
-                    context.stroke(path, with: .color(Surface.warning), lineWidth: 1.5 / scale)
+                    context.stroke(path, with: .color(Surface.warning), lineWidth: 1.5 / scale) // grid: ok Canvas stroke weight, not spacing
                 } else {
-                    context.stroke(path, with: .color(KitInk.topZone), lineWidth: 1.5 / scale)
+                    context.stroke(path, with: .color(KitInk.topZone), lineWidth: 1.5 / scale) // grid: ok Canvas stroke weight, not spacing
                 }
             }
         }

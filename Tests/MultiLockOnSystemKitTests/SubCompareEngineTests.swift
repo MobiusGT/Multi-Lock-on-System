@@ -40,12 +40,14 @@ struct SubCompareEngineTests {
         Dialogue: 0,0:00:09.00,0:00:10.00,Default,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}
         """
         let assCues = SubtitleFileParser.parse(content: ass, formatHint: "ass")
-        #expect(assCues.count == 2) // Comment and vector drawing skipped
+        // Comment skipped; the vector drawing stays as a placeholder row so Sub Compare can align and coalesce it.
+        #expect(assCues.count == 3)
         #expect(assCues[0].startMs == 2_100 && assCues[0].endMs == 4_850)
         #expect(assCues[0].isItalic == true)
         #expect(assCues[0].text == "Target locked.\nReady to fire.")
         #expect(assCues[1].isTopZone == true)
         #expect(assCues[1].text == "ORBITAL ELEVATOR")
+        #expect(assCues[2].startMs == 9_000 && assCues[2].text == "[Vector Drawing]")
 
         let vtt = """
         WEBVTT

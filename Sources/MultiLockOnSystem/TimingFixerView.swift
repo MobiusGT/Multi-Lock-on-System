@@ -455,7 +455,7 @@ struct TimingFixerPage: View {
                         }
 
                         Divider()
-                            .frame(height: 18)
+                            .frame(height: 16)
 
                         AdaptiveOptionPicker(
                             "FPS Rescale",

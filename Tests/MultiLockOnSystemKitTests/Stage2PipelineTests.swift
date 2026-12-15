@@ -48,7 +48,9 @@ struct Stage2PipelineTests {
         let cropsDir = cache.stage1CropsDirectory(for: jobUID)
         let crop1URL = cropsDir.appending(path: "cue_0001.png")
         let crop2URL = cropsDir.appending(path: "cue_0002.png")
-        let sampleURL = tmpRoot.appending(path: "sample_regular.png")
+        // Stage 2 reads style samples only from the store's Show Preset sample folders (10C path confinement).
+        let sampleURL = StyleSampleStorage.samplesDirectory(rootDirectory: tmpRoot, presetUID: UUID())
+            .appending(path: "sample_regular.png")
         try makeSolidPNG(at: crop1URL, width: 640, height: 80, rgb: (18, 28, 44))
         try makeSolidPNG(at: crop2URL, width: 420, height: 60, rgb: (28, 20, 42))
         try makeSolidPNG(at: sampleURL, width: 480, height: 64, rgb: (16, 22, 34))

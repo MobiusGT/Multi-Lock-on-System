@@ -154,7 +154,7 @@ def test_vobsub_idx_sub_rle_decoding_timing_and_spatial_classification(tmp_path:
     crop1 = Path(cues[0]["cropPath"])
     assert crop1.is_file()
     with Image.open(crop1) as img:
-        assert img.mode == "RGB"
+        assert img.mode == "P"  # save_indexed_png writes compact palette PNGs
         assert img.width > 120 and img.height >= 48
         extrema = img.convert("L").getextrema()
         assert extrema[1] > 230  # crisp white glyph pixels rendered cleanly

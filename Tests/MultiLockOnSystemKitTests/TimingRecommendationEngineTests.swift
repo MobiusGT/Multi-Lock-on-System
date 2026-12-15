@@ -179,8 +179,13 @@ struct TimingRecommendationEngineTests {
         let cuts = SceneCutDetector.parseShowinfoOutput(stderr)
         #expect(cuts == [500, 12_513, 30_030])
 
+        // Detection samples every cut at 0.20 and prints lavfi.scene_score; majors are classified later
+        // against FansubAutoTimingEngine.majorSceneCutScoreThreshold (0.30).
         let args = SceneCutDetector.ffmpegArguments(videoURL: URL(fileURLWithPath: "/tmp/ep01.mkv"))
         #expect(args.contains("-vf"))
-        #expect(args.contains("select='gt(scene,0.35)',showinfo"))
+        #expect(args.contains("select='gte(scene,0.20)',showinfo,metadata=mode=print:key=lavfi.scene_score"))
+        #expect(args.contains("-protocol_whitelist"))
+        let strict = SceneCutDetector.ffmpegArguments(videoURL: URL(fileURLWithPath: "/tmp/ep01.mkv"), threshold: 0.30)
+        #expect(strict.contains("select='gte(scene,0.30)',showinfo,metadata=mode=print:key=lavfi.scene_score"))
     }
 }

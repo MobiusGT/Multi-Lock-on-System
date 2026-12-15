@@ -791,7 +791,8 @@ Note: Remaining `v1.1.0` Milestone 11 story (`11C-2b`); the `S-055` ID was also 
 Screens: capture-queue
 Depends: S-039, S-051, S-055 (11B-3)
 Acceptance:
-- [unit] Cross-episode consistency aggregator surfaces glossary, honorifics, font/style, and QC drift across multiple jobs/sessions cleanly off `@MainActor`.
+- [unit] Cross-episode consistency aggregator surfaces glossary, honorifics, font/style, and QC drift across multiple jobs/sessions cleanly off `@MainActor`. Verified in `12A` (`SeasonConsistencyAggregatorTests`).
+- [self] Verified in `12A`: the `Capture & Queue` Season Consistency toggle audits the seeded season off the main actor, applies batch glossary fixes with exact `⌘Z` undo, and leaves no audit running when hidden.
 - [snap] Season-Wide Batch Consistency Dashboard renders cleanly inside `Capture & Queue` in light and dark mode on the 4 pt grid.
 Status: done
 
@@ -800,7 +801,7 @@ As the user, I have a dedicated 9th sidebar tab (`Karaoke`, `⌘9`) where I can 
 Screens: karaoke, export-sheet
 Depends: S-053, S-058
 Acceptance:
-- [unit] TV-vs-Full lyric alignment, ASR-anchored TV-cut extraction, `\k`/`\kf` tag synthesis, and Vertical Left/Right `@`-font `\frz-90` + safe `\pos` layout pass Swift/Python unit tests.
+- [unit] TV-vs-Full lyric alignment, ASR-anchored TV-cut extraction, `\k`/`\kf` tag synthesis, and Vertical Left/Right `@`-font `\frz-90` + safe `\pos` layout pass Swift/Python unit tests. Verified in `12A` (`KaraokeEngineTests`, `worker/tests/test_karaoke.py`, `worker/tests/test_hepburn.py`).
 - [self] Live `PsychoFrame` preview renders Classic Fansub and Vertical Japanese karaoke cleanly with valid `.ass` export.
 Status: done
 
@@ -811,7 +812,7 @@ Screens: stt-compare, sub-compare
 Depends: S-038, S-050
 Acceptance:
 - [manual] Checkpoint `11C-3b` builds cleanly (`swift build` with 0 warnings and `py_compile`) with `speaker_stitcher.py`, the `diarization` worker extra, and `WorkerSpeakerStitchingReport` decoding in `WorkerStage15STTResult`.
-- [unit] Deferred to `12A`: one-to-one per-chunk matching never merges two speakers from one chunk, new characters under the `0.86` WavLM threshold get fresh IDs, labels are canonical by first appearance (`S01…` for MOSS, `SPEAKER_00…` otherwise), single-chunk runs are a no-op, and missing `transformers`/`torch`/weights fall back to spectral, overlap or passthrough tiers with structured warnings.
+- [unit] Verified in `12A` (`worker/tests/test_speaker_stitcher.py`, offline with `HF_HUB_OFFLINE=1`): one-to-one per-chunk matching never merges two speakers from one chunk, new characters under the `0.86` WavLM threshold get fresh IDs, labels are canonical by first appearance (`S01…` for MOSS, `SPEAKER_00…` otherwise), single-chunk runs are a no-op, and missing `transformers`/`torch`/weights fall back to spectral, overlap or passthrough tiers with structured warnings.
 Status: done
 
 ---
@@ -848,10 +849,10 @@ Status: done
 
 ## Seed Data
 
-Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `APP_STORE` overridden to a temporary store, never the user's real store) covers the current 8-tab workspace (`Capture & Queue` `⌘1`, `Bitmap Subs` `⌘2`, `Flagged Review` `⌘3`, `STT Compare` `⌘4`, `Presets & Glossary` `⌘5`, `Sub Compare` `⌘6`, `Timing Fixer` `⌘7`, `AI Drafts` `⌘8`):
+Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `APP_STORE` overridden to a temporary store, never the user's real store) covers the current 9-tab workspace (`Capture & Queue` `⌘1`, `Bitmap Subs` `⌘2`, `Flagged Review` `⌘3`, `STT Compare` `⌘4`, `Presets & Glossary` `⌘5`, `Sub Compare` `⌘6`, `Timing Fixer` `⌘7`, `AI Drafts` `⌘8`, `Karaoke` `⌘9`):
 - 3 `ShowPreset` records (`Sample Anime — JPN`, `Broadcast Doc — ENG`, and the `11C-2b` `Sample Anime — JPN (Fansub B)` preset with a shared Show Glossary, `Drop Honorifics` and `Trebuchet MS` styles) with Bottom/Top zones, Exclusion Masks, Style Sample thumbnails, and Show Glossary entries.
 - 6 `ExtractionJob` records: `Episode_01_1080p_HEVC.mkv` (`.completed` with 3 probed audio tracks, 8 `SubtitleCue` records covering `Verified`, `OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Typeset`, `Unknown Term`, `STT Meaning Divergence`, `Translation QA` + aligned `STTSegment` tracks and per-stage cache telemetry), `Episode_02_1080p_HEVC.mkv` (`.queued`), `Movie_BD_Remux_1080p.mkv` (`.completed` Blu-ray MKV-embedded PGS with 3 subtitle tracks and 2 PGS cues), `OVA_Special_01_VobSub.idx` (`.queued` VobSub pair with companion `.mkv`), and the `11C-2b` S-055 Season Consistency episodes `Episode_03_1080p_HEVC.mkv` (`.completed`, 8 cues on `Sample Anime — JPN`) and `Episode_04_1080p_HEVC.mkv` (`.completed`, 3 cues on `Fansub B`) with deterministic glossary, honorifics, QC and font drift.
-- Seeded local model/worker cache state (`kotoba-whisper` + `audio`/`romanize` worker extras) and a 3-track `Sub Compare` session (`Blu-ray`, `Fansub A`, `Streaming`) with embedded JP CC reference layers, scene cuts, `LinePolishSuggestion` previews, and `PsychoFramePlayerController` preview state (`Timing Fixer` `⌘7` and `AI Drafts` `⌘8` load from jobs or dropped files on demand).
+- Seeded local model/worker cache state (`kotoba-whisper` + `audio`/`romanize` worker extras) and a 3-track `Sub Compare` session (`Blu-ray`, `Fansub A`, `Streaming`) with embedded JP CC reference layers, scene cuts, `LinePolishSuggestion` previews, `PsychoFramePlayerController` preview state, and a `Karaoke` `⌘9` session with original Full-size lyrics and a 4-line TV cut on `Episode_01`'s OP span (`Timing Fixer` `⌘7` and `AI Drafts` `⌘8` load from jobs or dropped files on demand).
 
 ## Dropped
 

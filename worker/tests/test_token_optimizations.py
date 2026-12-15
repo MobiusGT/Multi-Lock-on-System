@@ -212,10 +212,13 @@ def test_tight_contact_sheet_dark_trim_two_column_packing_and_crop_dedup(tmp_pat
     assert len(sheet.entries) == 24
 
     # 3. Crop deduplication OCRs repeated OP/ED frames once and clones result across duplicates
-    op_crop = _make_distinct_crop(tmp_path / "op_line.png", text_seed=7, size=(520, 64))
-    op_crop_copy = tmp_path / "op_line_copy.png"
+    # Stage 2 only reads crops inside its output directory (or the job's stage1/crops).
+    dedup_dir = tmp_path / "stage2_dedup"
+    dedup_dir.mkdir()
+    op_crop = _make_distinct_crop(dedup_dir / "op_line.png", text_seed=7, size=(520, 64))
+    op_crop_copy = dedup_dir / "op_line_copy.png"
     op_crop_copy.write_bytes(Path(op_crop).read_bytes())
-    unique_crop = _make_distinct_crop(tmp_path / "unique.png", text_seed=19, size=(520, 64))
+    unique_crop = _make_distinct_crop(dedup_dir / "unique.png", text_seed=19, size=(520, 64))
 
     provider = MockSequenceProvider(
         [
@@ -235,7 +238,7 @@ def test_tight_contact_sheet_dark_trim_two_column_packing_and_crop_dedup(tmp_pat
             "jobID": "job-dedup",
             "engine": "geminiAPI",
             "model": "gemini-4-hydrogen",
-            "outputDir": str(tmp_path / "stage2_dedup"),
+            "outputDir": str(dedup_dir),
             "cues": [
                 {"id": "c1", "index": 1, "startMs": 1000, "endMs": 3000, "zone": "top", "cropPath": op_crop},
                 {"id": "c2", "index": 2, "startMs": 5000, "endMs": 7000, "zone": "bottom", "cropPath": unique_crop},

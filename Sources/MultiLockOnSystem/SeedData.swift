@@ -707,7 +707,11 @@ enum SeedData {
 
     /// S-055 (11C-2b): two more completed episodes, one on a second fansub Show Preset that shares the
     /// Show Glossary, so Season Consistency shows deterministic glossary, honorifics, QC and font drift.
-    private static func insertSeasonConsistencySamples(into context: ModelContext, animePreset: ShowPreset) {
+    /// `SelfTest` audits this same season and uses the returned records to clean up.
+    @discardableResult
+    static func insertSeasonConsistencySamples(
+        into context: ModelContext, animePreset: ShowPreset
+    ) -> (fansubPreset: ShowPreset, jobUIDs: [UUID]) {
         let fansubPreset = ShowPreset(
             name: "Sample Anime — JPN (Fansub B)",
             sourceLanguage: "jpn",
@@ -727,6 +731,7 @@ enum SeedData {
         fansubPreset.assFontName = "Trebuchet MS"
         context.insert(fansubPreset)
 
+        var jobUIDs: [UUID] = []
         func episode(_ number: Int, preset: ShowPreset, queueOrder: Int, lines: [(Int, Int, String)]) {
             let job = ExtractionJob(
                 title: String(format: "Episode_%02d_1080p_HEVC.mkv", number),
@@ -746,6 +751,7 @@ enum SeedData {
             )
             job.queueOrder = queueOrder
             context.insert(job)
+            jobUIDs.append(job.uid)
             for (offset, line) in lines.enumerated() {
                 context.insert(SubtitleCue(
                     jobUID: job.uid,
@@ -777,5 +783,6 @@ enum SeedData {
             (14_000, 17_500, "Setsuna-san, Veda confirms the window."),
             (18_500, 21_500, "Lockon Stratos is lining up the shot."),
         ])
+        return (fansubPreset, jobUIDs)
     }
 }

@@ -79,7 +79,8 @@ def test_stage25_llm_batches_include_show_glossary_and_checkpoint_across_daily_q
     # Batch size 2 -> 2 batches ([s1, s2], [s3]); batch 2 hits daily quota first time
     def flaky_llm(prompt: str, _engine: str, _model: str) -> str:
         seen_prompts.append(prompt)
-        if "s3" in prompt:
+        targets = prompt.split("FOLLOWING DIALOGUE")[0]
+        if '"s3"' in targets:
             raise RateLimitError("Daily quota exceeded (RPD)", quota_scope="daily")
         return json.dumps(
             {
