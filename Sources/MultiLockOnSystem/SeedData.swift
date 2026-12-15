@@ -592,6 +592,117 @@ enum SeedData {
             durationMs: 1_440_000,
             isPlaying: false
         )
+        insertKaraokeSample(into: model, job: completedJob)
+    }
+
+    /// S-057 (11C-3a-2): original Full-size lyrics with a 4-line TV cut on Episode_01's media and OP span.
+    /// Lives only in Karaoke workspace state, so Episode_01's 8 cues and probed chapters stay unchanged.
+    private static func insertKaraokeSample(into model: AppModel, job: ExtractionJob) {
+        typealias Mora = (text: String, romaji: String, space: Bool)
+        func line(
+            _ index: Int, source: Int, stanza: Int, startMs: Int, endMs: Int, text: String, japanese: String,
+            translation: String, timing: KaraokeTimingSource, anchor: Double?,
+            morae: [Mora], ruby: [(base: String, reading: String, kind: KaraokeRubyKind, first: Int, count: Int)]
+        ) -> KaraokeLine {
+            var syllables = morae.map { KaraokeSyllable(text: $0.text, romaji: $0.romaji, spaceBefore: $0.space) }
+            for (r, span) in ruby.enumerated() {
+                for k in span.first..<(span.first + span.count) { syllables[k].rubyIndex = r }
+            }
+            let total = KaraokeEngine.centiseconds(endMs) - KaraokeEngine.centiseconds(startMs)
+            for (k, cs) in KaraokeEngine.fittedDurations(syllables, totalCs: total).enumerated() {
+                syllables[k].durationCs = cs
+            }
+            return KaraokeLine(
+                index: index, sourceIndex: source, stanza: stanza, startMs: startMs, endMs: endMs,
+                text: text, japanese: japanese, romaji: AppModel.joinedKaraokeRomaji(syllables),
+                translation: translation, syllables: syllables,
+                rubySpans: ruby.map {
+                    KaraokeRubySpan(base: $0.base, reading: $0.reading, kind: $0.kind, firstSyllable: $0.first, syllableCount: $0.count)
+                },
+                timingSource: timing, anchorScore: anchor
+            )
+        }
+
+        let lines = [
+            line(0, source: 0, stanza: 0, startMs: 12_000, endMs: 15_200,
+                 text: "夜明け(よあけ)の空に", japanese: "夜明けの空に", translation: "Into the sky at dawn",
+                 timing: .asrWords, anchor: 0.92,
+                 morae: [("よ", "yo", false), ("あ", "a", false), ("け", "ke", false), ("の", "no", true),
+                         ("そ", "so", true), ("ら", "ra", false), ("に", "ni", true)],
+                 ruby: [("夜明け", "よあけ", .ruby, 0, 3), ("空", "そら", .reading, 4, 2)]),
+            line(1, source: 1, stanza: 0, startMs: 15_400, endMs: 18_600,
+                 text: "君の声が響く", japanese: "君の声が響く", translation: "Your voice rings out",
+                 timing: .asrWords, anchor: 0.88,
+                 morae: [("き", "ki", false), ("み", "mi", false), ("の", "no", true), ("こ", "ko", true),
+                         ("え", "e", false), ("が", "ga", true), ("ひ", "hi", true), ("び", "bi", false), ("く", "ku", false)],
+                 ruby: [("君", "きみ", .reading, 0, 2), ("声", "こえ", .reading, 3, 2), ("響", "ひび", .reading, 6, 2)]),
+            line(2, source: 4, stanza: 1, startMs: 18_800, endMs: 22_000,
+                 text: "光を追いかけて", japanese: "光を追いかけて", translation: "Chasing after the light",
+                 timing: .asrSegment, anchor: 0.74,
+                 morae: [("ひ", "hi", false), ("か", "ka", false), ("り", "ri", false), ("を", "o", true),
+                         ("お", "o", true), ("い", "i", false), ("か", "ka", false), ("け", "ke", false), ("て", "te", false)],
+                 ruby: [("光", "ひかり", .reading, 0, 3), ("追", "お", .reading, 4, 1)]),
+            line(3, source: 5, stanza: 1, startMs: 22_200, endMs: 26_000,
+                 text: "未来(あした)へ行こう", japanese: "未来へ行こう", translation: "Let's head toward tomorrow",
+                 timing: .estimated, anchor: nil,
+                 morae: [("あ", "a", false), ("し", "shi", false), ("た", "ta", false), ("へ", "e", true),
+                         ("い", "i", true), ("こ", "ko", false), ("う", "u", false)],
+                 ruby: [("未来", "あした", .ateji, 0, 3), ("行", "い", .reading, 4, 1)]),
+        ]
+        let document = KaraokeDocument(
+            requestedCutMode: .auto,
+            detectedCutMode: .tvSize,
+            resolvedCutMode: .tvSize,
+            lyricsCoverage: .fullSize,
+            detectionConfidence: 0.86,
+            detectionReason: "Song span is 90 s and transcript anchors cover 4 of 6 lyric lines",
+            songStartMs: 0,
+            songEndMs: 90_000,
+            sourceLineCount: 6,
+            selectedLineIndices: [0, 1, 4, 5],
+            asrAnchoredLineCount: 3,
+            romanizationBackend: "cutlet",
+            warnings: ["Lyric 6 had no transcript anchor, so its timing was estimated from the surrounding lines."],
+            lines: lines
+        )
+
+        model.karaokeJobUID = job.uid
+        model.karaokeVideoURL = URL(fileURLWithPath: job.sourcePath)
+        model.karaokeMediaTitle = job.title
+        model.karaokeVideoWidth = job.videoWidth
+        model.karaokeVideoHeight = job.videoHeight
+        model.karaokeChapters = [
+            MultiLockOnSystemKit.MediaChapter(id: 0, title: "Opening", startMs: 0, endMs: 90_000, kind: .opening),
+            MultiLockOnSystemKit.MediaChapter(id: 1, title: "Part A", startMs: 90_000, endMs: 690_000, kind: .other),
+            MultiLockOnSystemKit.MediaChapter(id: 2, title: "Ending", startMs: 1_350_000, endMs: 1_440_000, kind: .ending),
+        ]
+        model.setKaraokeSongSpan(startMs: 0, endMs: 90_000)
+        model.karaokeLyricsText = """
+        夜明け(よあけ)の空に
+        君の声が響く
+        風が歌う
+        星を数えて
+
+        光を追いかけて
+        未来(あした)へ行こう
+        """
+        model.karaokeTranslationText = """
+        Into the sky at dawn
+        Your voice rings out
+        The wind sings
+        Counting the stars
+        Chasing after the light
+        Let's head toward tomorrow
+        """
+        model.karaokePreviewPlayer.setPreviewState(
+            videoTitle: job.title,
+            currentMs: 15_400,
+            durationMs: 1_440_000,
+            isPlaying: false
+        )
+        model.applyKaraokeDocument(document, mediaPath: job.effectiveMediaPath)
+        model.karaokeSelectedLineIndex = 1
+        model.karaokeStatusMessage = nil
     }
 
     /// S-055 (11C-2b): two more completed episodes, one on a second fansub Show Preset that shares the

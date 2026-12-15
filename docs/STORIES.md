@@ -802,7 +802,7 @@ Depends: S-053, S-058
 Acceptance:
 - [unit] TV-vs-Full lyric alignment, ASR-anchored TV-cut extraction, `\k`/`\kf` tag synthesis, and Vertical Left/Right `@`-font `\frz-90` + safe `\pos` layout pass Swift/Python unit tests.
 - [self] Live `PsychoFrame` preview renders Classic Fansub and Vertical Japanese karaoke cleanly with valid `.ass` export.
-Status: planned
+Status: done
 
 ---
 

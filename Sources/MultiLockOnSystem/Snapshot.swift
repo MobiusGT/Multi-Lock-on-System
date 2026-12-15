@@ -144,6 +144,15 @@ enum Snapshot {
                     capture(to: "\(dir)/stt-compare-table-\(mode).png")
                     model.sttCompareLayout = .cards
                 }
+                // `karaoke` (Classic Fansub) is captured by the page loop; this adds Vertical Right.
+                if only == nil || only?.contains("karaoke-vertical") == true {
+                    model.sidebar = .karaoke
+                    let originalLayout = model.karaokeRenderConfig.layout
+                    model.karaokeRenderConfig.layout = .verticalRight
+                    try? await Task.sleep(for: .seconds(0.8))
+                    capture(to: "\(dir)/karaoke-vertical-\(mode).png")
+                    model.karaokeRenderConfig.layout = originalLayout
+                }
                 if only == nil || only?.contains("capture-queue-season") == true {
                     model.sidebar = .captureQueue
                     model.showInspector = false

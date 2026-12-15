@@ -844,6 +844,17 @@ final class PsychoFramePlayerController {
                 assStyle: style
             )
         )
+        setLiveASSScript(assText, slot: slot, activate: activate, projectFontDirectories: projectFontDirectories)
+    }
+
+    /// Installs a complete `.ass` script (for example a standalone S-057 karaoke script) into a live
+    /// slot via `setLiveASSOverride`. Scripts set before media loads are applied once it opens.
+    func setLiveASSScript(
+        _ assText: String,
+        slot: LiveASSSlot = .primary,
+        activate: Bool = true,
+        projectFontDirectories: [URL] = []
+    ) {
         if slot == .primary {
             activeASSMatrixHeader = Self.parseASSYCbCrMatrix(from: assText)
         }
@@ -880,6 +891,34 @@ final class PsychoFramePlayerController {
         // Inspect ASS fonts and register validated local/project font URLs in-memory.
         if slot == .primary {
             scheduleFontRegistration(assText: assText, generation: generation)
+        }
+    }
+
+    /// Removes a live slot's script (`setLiveASSOverride(nil, slot:)`) and hides the live layer when
+    /// no slot remains.
+    func clearLiveASSScript(slot: LiveASSSlot = .primary) {
+        guard pendingScripts.removeValue(forKey: slot) != nil else { return }
+        if slot == .primary { activeASSMatrixHeader = nil }
+        subtitleTasks[slot]?.cancel()
+        subtitleTasks[slot] = nil
+        guard !isPreviewMode, isFileLoaded else { return }
+        let generation = loadGeneration
+        subtitleTasks[slot] = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.engine.setLiveASSOverride(nil, slot: slot)
+                try Task.checkCancellation()
+                guard self.loadGeneration == generation, self.pendingScripts.isEmpty else { return }
+                await self.engine.setSubtitleVisibility(
+                    embedded: self.engine.embeddedSubtitlesVisible,
+                    liveOverride: false
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.loadGeneration == generation else { return }
+                self.statusNote = error.localizedDescription
+            }
         }
     }
 

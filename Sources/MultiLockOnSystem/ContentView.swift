@@ -141,6 +141,8 @@ struct ContentView: View {
             TimingFixerPage()
         case .aiDrafts:
             AIDraftsPage()
+        case .karaoke:
+            KaraokePage()
         }
     }
 }

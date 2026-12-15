@@ -45,6 +45,7 @@ struct ExportSheetView: View {
     @State private var includeASS: Bool = true
     @State private var includeReleaseNotes: Bool = false
     @State private var injectOPEDTemplates: Bool = true
+    @State private var includeKaraoke: Bool = true
     @State private var destinationURL: URL = FileManager.default.temporaryDirectory
     @State private var styleDraft: ASSStyleOptions = .default
     @State private var showStyleOverride: Bool = false
@@ -114,6 +115,9 @@ struct ExportSheetView: View {
 
     private var matchedOPEDTemplates: [MatchedChapterTemplate] { context?.templates ?? [] }
 
+    /// S-057 karaoke merges into the exported `.ass` through `extraASSBundles`.
+    private var includesKaraoke: Bool { exportsASS && includeKaraoke && context?.karaoke != nil }
+
     private var opedTemplatesPopoverMessage: String {
         let items = matchedOPEDTemplates.map { match in
             "• \(match.chapter.kind.displayTitle) (\(match.chapter.formattedRange)) ← \(match.filename)"
@@ -180,14 +184,14 @@ struct ExportSheetView: View {
         .onAppear { model.flushPendingCueEdits() }
         .task(id: model.exportRevision) { await loadContext() }
         .task(id: PreflightKey(revision: loadedRevision, style: styleDraft, cleanup: cleanup,
-                               ass: exportsASS, inject: injectOPEDTemplates)) {
+                               ass: exportsASS, inject: injectOPEDTemplates, karaoke: includesKaraoke)) {
             preflight = nil
             copiedSummary = false
             guard let context else { return }
             do {
                 try await Task.sleep(for: .milliseconds(200))
                 let result = try await context.preflight(style: styleDraft, cleanup: exportCleanup, includeASS: exportsASS,
-                                                         injectTemplates: injectOPEDTemplates)
+                                                         injectTemplates: injectOPEDTemplates, includeKaraoke: includesKaraoke)
                 try Task.checkCancellation()
                 preflight = result
             } catch is CancellationError {
@@ -217,6 +221,7 @@ struct ExportSheetView: View {
         let cleanup: SubtitleCleanupOptions
         let ass: Bool
         let inject: Bool
+        let karaoke: Bool
     }
 
     private var preflightSection: some View {
@@ -351,7 +356,9 @@ struct ExportSheetView: View {
                 )
             }
             guard !Task.isCancelled, revision == model.exportRevision else { return }
+            prepared.karaoke = model.karaokeMergeSnapshot()
             if context?.id != prepared.id || context?.isComparison != prepared.isComparison {
+                includeKaraoke = prepared.karaoke?.matches(mediaPath: prepared.mediaPath) ?? false
                 muxFontPaths.removeAll()
                 destinationURL = prepared.directory ?? FileManager.default.temporaryDirectory
                 includeReleaseNotes = !prepared.revisions.isEmpty
@@ -525,6 +532,10 @@ struct ExportSheetView: View {
                     .padding(.leading, Space.xl)
                 }
 
+                if exportsASS, let karaoke = context?.karaoke {
+                    karaokeMergeRow(karaoke)
+                }
+
                 if !format.isStandalone {
                     Divider()
 
@@ -546,6 +557,34 @@ struct ExportSheetView: View {
                     .strokeBorder(Surface.hairline, lineWidth: 1)
             )
         }
+    }
+
+    private func karaokeMergeRow(_ karaoke: KaraokeMergeSnapshot) -> some View {
+        let matchesMedia = karaoke.matches(mediaPath: context?.mediaPath ?? "")
+        let layout = karaoke.config.layout.title
+        let tag = karaoke.config.tagStyle.title
+        return VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.xs) {
+                Toggle("Include Karaoke (S-057) · \(karaoke.lineCount) lines · \(layout) · \(tag)", isOn: $includeKaraoke)
+                    .toggleStyle(.checkbox)
+                    .help("Merge the karaoke styles and \\k events from the Karaoke workspace into the exported .ass at \(exportWidth)×\(exportHeight)")
+                InfoPopoverButton(
+                    title: "Include Karaoke",
+                    message: "Adds the Karaoke-Romaji, Karaoke-Japanese, Karaoke-Ruby and Karaoke-Translation styles and every karaoke event to the exported .ass. Positions are rendered at this export's PlayRes, and LayoutResX and LayoutResY stay equal to PlayRes so vertical columns and \\pos scale the same in every player."
+                )
+                Spacer()
+            }
+            if !matchesMedia {
+                Label(
+                    "Karaoke was timed against \(karaoke.mediaTitle.isEmpty ? "other media" : karaoke.mediaTitle). Check the timing before including it.",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(Surface.warning)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.leading, Space.xl)
     }
 
     private func formatToggleRow(
@@ -1810,6 +1849,7 @@ struct ExportSheetView: View {
         let destination = destinationURL
         let selectedFormat = format
         let inject = exportsASS && injectOPEDTemplates
+        let karaoke = includesKaraoke
         let cache = !request.isComparison && model.autoPurgeHeavyCacheAfterExport ? model.stageCache : nil
         let muxSource = !format.isStandalone && (format == .mkv || alsoMuxMKV) ? request.muxSource : nil
         let title = muxTrackTitle
@@ -1835,7 +1875,8 @@ struct ExportSheetView: View {
             }
             do {
                 let result = try await request.export(
-                    to: destination, format: selectedFormat, injectTemplates: inject, purgeCache: cache
+                    to: destination, format: selectedFormat, injectTemplates: inject,
+                    includeKaraoke: karaoke, purgeCache: cache
                 )
                 try Task.checkCancellation()
                 if cache != nil { model.cacheRevision &+= 1 }

@@ -1,0 +1,933 @@
+import AppKit
+import MultiLockOnSystemKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Text fields on the Karaoke page. Return commits the focused field; leaving a field commits it too.
+private enum KaraokeField: Hashable {
+    case songStart
+    case songEnd
+    case lineStart(Int)
+    case lineEnd(Int)
+    case translation(Int)
+    case syllableRomaji(Int, Int)
+    case syllableDuration(Int, Int)
+}
+
+/// S-057 Dedicated `Karaoke` (`⌘9`) workspace: zero-AI lyric alignment, `\k` / `\kf` synthesis in
+/// Classic Fansub or Vertical layouts, and live `PsychoFrame` preview of the standalone `.ass` script.
+struct KaraokePage: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    @FocusState private var focusedField: KaraokeField?
+    @State private var showRenderSettings = false
+    @State private var showExcludedLines = false
+
+    private var selectedLine: KaraokeLine? {
+        model.karaokeLine(withIndex: model.karaokeSelectedLineIndex)
+    }
+
+    private var hasPreviewVideo: Bool {
+        model.karaokePreviewPlayer.loadedVideoURL != nil
+    }
+
+    private var subtitleText: String {
+        guard let document = model.karaokeDocument else {
+            return "Bilingual \\k and \\kf karaoke with no AI"
+        }
+        let config = model.karaokeRenderConfig
+        return "\(document.lines.count) karaoke lines • \(config.layout.title) • \(config.tagStyle.title)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            controlsBar
+                .overlay(alignment: .bottom) { Divider() }
+
+            if let error = model.karaokeErrorMessage {
+                statusStrip(message: error, isError: true) { model.karaokeErrorMessage = nil }
+                    .overlay(alignment: .bottom) { Divider() }
+            } else if let status = model.karaokeStatusMessage {
+                statusStrip(message: status, isError: false) { model.karaokeStatusMessage = nil }
+                    .overlay(alignment: .bottom) { Divider() }
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.lg) {
+                    lyricsCard
+                    previewCard
+                    if model.karaokeIsAligning {
+                        alignmentProgressCard
+                    }
+                    linesSection
+                }
+                .padding(Space.margin)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .gridArea("page")
+        .noInitialFocus()
+        .task { model.prepareKaraokeWorkspace() }
+        .onDisappear {
+            // Leaving the page pauses playback; `teardownAllPlaybackControllers()` releases media on close and quit.
+            model.karaokePreviewPlayer.pause()
+        }
+        .navigationTitle(SidebarItem.karaoke.title)
+        .navigationSubtitle(subtitleText)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                PipelinePresetToolbarMenu()
+            }
+            ToolbarSpacer(.flexible)
+            ToolbarItemGroup {
+                Button("Attach Video…", systemImage: "film") {
+                    pickVideoFile()
+                }
+                .help("Attach a video file for karaoke alignment and live PsychoFrame preview")
+
+                Button("Export Karaoke .ass…", systemImage: "square.and.arrow.up") {
+                    model.exportKaraokeASS()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .option])
+                .disabled(model.karaokeDocument == nil || model.karaokeIsAligning)
+                .help("Export the standalone karaoke .ass script (⌥⌘E)")
+            }
+        }
+    }
+
+    // MARK: - Controls Bar
+
+    private var controlsBar: some View {
+        let jobs = model.karaokeMediaJobs()
+        let titles = Dictionary(jobs.map { ($0.uid, $0.title) }, uniquingKeysWith: { first, _ in first })
+        var options: [UUID?] = [nil]
+        options += jobs.map { Optional($0.uid) }
+        let attachedTitle = model.karaokeVideoURL == nil ? "None" : "Attached: \(model.karaokeMediaTitle)"
+        let lyricCount = AppModel.karaokeLyricInputs(lyrics: model.karaokeLyricsText, translations: "").count
+
+        return VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.md) {
+                AdaptiveOptionPicker(
+                    "Media",
+                    options: options,
+                    selection: Binding(
+                        get: { model.karaokeJobUID },
+                        set: { model.selectKaraokeJob($0) }
+                    ),
+                    help: "Choose the queued job whose video and Stage 1.5 transcript drive karaoke alignment"
+                ) { uid in
+                    uid.flatMap { titles[$0] } ?? attachedTitle
+                }
+                .frame(maxWidth: 320)
+
+                StatusBadge(title: "No AI", symbol: "lock.shield", tone: .ready)
+                    .help("Karaoke alignment runs locally with no cloud AI and no credentials")
+
+                Spacer(minLength: Space.sm)
+
+                if model.karaokeIsAligning {
+                    Button("Stop", systemImage: "stop.fill", role: .destructive) {
+                        model.cancelKaraokeAlignment()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Stop the karaoke alignment")
+                } else {
+                    Button {
+                        focusedField = nil
+                        model.alignAndSynthesizeKaraoke()
+                    } label: {
+                        Label("Align & Synthesize", systemImage: "music.note.list")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .keyboardShortcut(.return, modifiers: [.command])
+                    .disabled(lyricCount == 0)
+                    .help("Detect TV or Full lyrics, anchor lines to the transcript and synthesize \\k or \\kf karaoke (⌘Return)")
+                }
+            }
+
+            HStack(spacing: Space.sm) {
+                Label(
+                    "\(ChapterMetadataEngine.formatTimestampMs(model.karaokeSongStartMs)) → \(ChapterMetadataEngine.formatTimestampMs(model.karaokeSongEndMs))",
+                    systemImage: "music.note"
+                )
+                Text("•").foregroundStyle(.tertiary)
+                Label("\(model.karaokeVideoWidth)×\(model.karaokeVideoHeight)", systemImage: "rectangle.on.rectangle")
+                Text("•").foregroundStyle(.tertiary)
+                Label("\(lyricCount) lyric \(lyricCount == 1 ? "line" : "lines")", systemImage: "text.alignleft")
+                InfoPopoverButton(
+                    title: "Bilingual Karaoke",
+                    message: "Paste the Japanese lyrics, one sung line per row. Mark ruby as 漢字(かな) or ｜base《reading》. Align & Synthesize detects TV or Full lyrics, uses the job's Stage 1.5 transcript as timing anchors to extract the TV cut, and times each syllable with \\k or \\kf.\n\nRomaji follows ASCII Modified Hepburn without macrons (shi, chi, tsu, fu, j, particles wa/e/o, ou/uu/ei, n' before vowels or y, tch). Nothing is sent to a cloud service."
+                )
+                Spacer()
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+        }
+        .padding(.horizontal, Space.margin)
+        .padding(.vertical, Space.md)
+        .gridProbe("karaoke-controls", area: "page")
+    }
+
+    // MARK: - Lyrics & Timing
+
+    private var lyricsCard: some View {
+        @Bindable var model = model
+        let config = model.karaokeRenderConfig
+
+        return SectionCard {
+            VStack(alignment: .leading, spacing: Space.md) {
+                Label("Lyrics & Timing", systemImage: "music.note.list")
+                    .font(.headline)
+
+                songSpanRow
+
+                HStack(alignment: .top, spacing: Space.md) {
+                    lyricEditor(
+                        title: "Japanese Lyrics",
+                        text: $model.karaokeLyricsText,
+                        placeholder: "夜明け(よあけ)の空に\n君の声が響く",
+                        help: "Paste Japanese lyrics, one sung line per row. Blank rows separate verses."
+                    )
+                    lyricEditor(
+                        title: "English Translation (Optional)",
+                        text: $model.karaokeTranslationText,
+                        placeholder: "Into the sky at dawn\nYour voice rings out",
+                        help: "One translation row per lyric row, in the same order. Blank rows are ignored."
+                    )
+                }
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.lg) { modePickers }
+                    VStack(alignment: .leading, spacing: Space.sm) { modePickers }
+                }
+
+                FullRowDisclosure(
+                    "Fonts & Rendering",
+                    collapsedTitle: "Fonts & Rendering · \(config.japaneseFontName) / \(config.romajiFontName)",
+                    help: "Choose karaoke fonts, sizes and which layers to show",
+                    isExpanded: $showRenderSettings
+                ) {
+                    renderSettings
+                }
+            }
+        }
+        .gridProbe("karaoke-lyrics", area: "page")
+    }
+
+    private var songSpanRow: some View {
+        let spanMs = max(0, model.karaokeSongEndMs - model.karaokeSongStartMs)
+
+        return HStack(spacing: Space.sm) {
+            Text("Song Span")
+                .font(.callout.weight(.medium))
+
+            ForEach(model.karaokeSongChapterPresets) { chapter in
+                let short = chapter.kind == .opening ? "OP" : "ED"
+                Button("\(short) \(chapter.formattedRange)") {
+                    focusedField = nil
+                    model.setKaraokeSongSpan(startMs: chapter.startMs, endMs: chapter.endMs)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Use the \(chapter.kind.displayTitle) chapter (\(chapter.formattedRange)) as the song span")
+            }
+
+            KaraokeTimestampField(
+                label: "Song Start",
+                milliseconds: model.karaokeSongStartMs,
+                focus: $focusedField,
+                field: .songStart
+            ) { parsed in
+                model.setKaraokeSongSpan(startMs: parsed, endMs: max(model.karaokeSongEndMs, parsed + 1_000))
+            }
+            Text("→")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            KaraokeTimestampField(
+                label: "Song End",
+                milliseconds: model.karaokeSongEndMs,
+                focus: $focusedField,
+                field: .songEnd
+            ) { parsed in
+                model.setKaraokeSongSpan(startMs: model.karaokeSongStartMs, endMs: parsed)
+            }
+            Text(String(format: "%.1f s", Double(spanMs) / 1_000))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: Space.sm)
+
+            Button("Play Song", systemImage: "play.fill") {
+                model.playKaraokeSongSpan()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!hasPreviewVideo)
+            .help(hasPreviewVideo ? "Play the whole song span in the preview" : "Attach a video to play the song span")
+
+            InfoPopoverButton(
+                title: "Song Span",
+                message: "The song span limits alignment to one Opening or Ending. Detected OP and ED chapters appear as one-click presets. Edit Start and End as MM:SS.mmm or HH:MM:SS.mmm and press Return."
+            )
+        }
+    }
+
+    private func lyricEditor(title: String, text: Binding<String>, placeholder: String, help: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        let rows = text.wrappedValue.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }.count
+
+        return VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.sm) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(rows) \(rows == 1 ? "row" : "rows")")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            TextEditor(text: text)
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(Space.xs)
+                .frame(height: 132)
+                .background(Surface.logBackground, in: shape)
+                .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
+                .overlay(alignment: .topLeading) {
+                    if text.wrappedValue.isEmpty {
+                        Text(placeholder)
+                            .font(.body)
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, Space.sm)
+                            .padding(.vertical, Space.xs)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .accessibilityLabel(title)
+                .help(help)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var modePickers: some View {
+        @Bindable var model = model
+        AdaptiveOptionPicker(
+            "Cut Mode",
+            options: KaraokeCutMode.allCases,
+            selection: $model.karaokeCutMode,
+            help: "Auto Detect classifies TV or Full lyrics. TV Size extracts the TV cut from Full lyrics with transcript anchors."
+        ) { $0.title }
+        .fixedSize()
+
+        AdaptiveOptionPicker(
+            "Tag Style",
+            options: KaraokeTagStyle.allCases,
+            selection: $model.karaokeRenderConfig.tagStyle,
+            help: "\\k highlights each syllable at once. \\kf sweeps the highlight across each syllable."
+        ) { $0.title }
+        .fixedSize()
+
+        AdaptiveOptionPicker(
+            "Layout",
+            options: KaraokeLayoutMode.allCases,
+            selection: $model.karaokeRenderConfig.layout,
+            help: "Classic Fansub puts Romaji on top and Japanese at the bottom. Vertical Left or Right sets Japanese columns with an @ vertical font and \\frz-90."
+        ) { $0.title }
+        .fixedSize()
+    }
+
+    private var renderSettings: some View {
+        @Bindable var model = model
+        let config = model.karaokeRenderConfig
+        let resolved = model.karaokeResolvedConfig
+
+        return VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.md) {
+                AdaptiveOptionPicker(
+                    "Japanese Font",
+                    options: KaraokeFontCatalog.options(KaraokeFontCatalog.japanese, current: config.japaneseFontName),
+                    selection: $model.karaokeRenderConfig.japaneseFontName,
+                    help: "Font for Japanese and ruby. Vertical layouts use its @ vertical form."
+                ) { $0 }
+                .frame(maxWidth: 300)
+                Stepper(value: $model.karaokeRenderConfig.japaneseFontSize, in: 24...120, step: 2) {
+                    Text("Size \(Int(config.japaneseFontSize))").monospacedDigit()
+                }
+                .help("Japanese font size at 1080p. Other video sizes scale it.")
+            }
+
+            HStack(spacing: Space.md) {
+                AdaptiveOptionPicker(
+                    "Romaji Font",
+                    options: KaraokeFontCatalog.options(KaraokeFontCatalog.latin, current: config.romajiFontName),
+                    selection: $model.karaokeRenderConfig.romajiFontName,
+                    help: "Font for Romaji and the English translation"
+                ) { $0 }
+                .frame(maxWidth: 300)
+                Stepper(value: $model.karaokeRenderConfig.romajiFontSize, in: 20...120, step: 2) {
+                    Text("Size \(Int(config.romajiFontSize))").monospacedDigit()
+                }
+                .help("Romaji font size at 1080p. Other video sizes scale it.")
+                Stepper(value: $model.karaokeRenderConfig.translationFontSize, in: 20...96, step: 2) {
+                    Text("Translation \(Int(config.translationFontSize))").monospacedDigit()
+                }
+                .help("English translation font size at 1080p. Long lines shrink to stay within two rows.")
+            }
+
+            HStack(spacing: Space.lg) {
+                Toggle("Romaji", isOn: $model.karaokeRenderConfig.showRomaji)
+                    .help("Show the ASCII Modified Hepburn Romaji line")
+                Toggle("Japanese", isOn: $model.karaokeRenderConfig.showJapanese)
+                    .help("Show the Japanese line")
+                Toggle("Translation", isOn: $model.karaokeRenderConfig.showTranslation)
+                    .help("Show the English translation when lines have one")
+                Toggle("Ruby", isOn: $model.karaokeRenderConfig.showRuby)
+                    .help("Show ruby and ateji readings marked in the lyrics")
+                Toggle("Furigana on All Kanji", isOn: $model.karaokeRenderConfig.showReadingRuby)
+                    .disabled(!config.showRuby)
+                    .help("Also show dictionary readings over every kanji, not only marked ruby")
+            }
+            .toggleStyle(.checkbox)
+
+            HStack(spacing: Space.sm) {
+                Label(
+                    resolved.map {
+                        String(format: "Measured advance: Japanese %.2f× · Latin %.2f×", $0.japaneseAdvanceRatio, $0.latinAdvanceRatio)
+                    } ?? "Advance ratios are measured on the next render",
+                    systemImage: "textformat.size"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                InfoPopoverButton(
+                    title: "Core Text Font Metrics",
+                    message: "Each render measures the chosen fonts with Core Text, the same cell libass and VSFilter size fonts by, so ruby, column breaks and vertical positions follow real glyph widths. Fonts that are not installed fall back to 0.81× for Japanese and 0.90× for Latin."
+                )
+            }
+        }
+    }
+
+    // MARK: - Live PsychoFrame Preview
+
+    private var previewCard: some View {
+        let config = model.karaokeRenderConfig
+
+        return SectionCard {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                HStack(spacing: Space.sm) {
+                    Label("Live Karaoke Preview", systemImage: "play.rectangle.on.rectangle")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    StatusBadge(
+                        title: config.layout.title,
+                        symbol: config.layout.isVertical ? "text.alignright" : "text.aligncenter",
+                        tone: .info
+                    )
+                    .help(config.layout.isVertical
+                        ? "Japanese columns use \(KaraokeEngine.verticalFontName(config.japaneseFontName)) with \\frz-90 inside the title-safe area"
+                        : "Romaji on top, Japanese at the bottom")
+                    StatusBadge(title: config.tagStyle.title, symbol: "timer", tone: .neutral)
+                        .help("Karaoke timing tag used for every syllable")
+                    Spacer()
+                    if let line = selectedLine {
+                        Button {
+                            model.previewKaraokeLine(line.index)
+                        } label: {
+                            Label("Preview Line", systemImage: "play.fill")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!hasPreviewVideo)
+                        .help(hasPreviewVideo ? "Play the selected line with 1.5 s pre-roll" : "Attach a video to preview karaoke on video")
+                    }
+                }
+
+                PsychoFramePlayerView(
+                    controller: model.karaokePreviewPlayer,
+                    activeCueStartMs: selectedLine?.startMs,
+                    activeCueEndMs: selectedLine?.endMs,
+                    onAttachVideo: { pickVideoFile() }
+                )
+
+                if model.karaokeDocument == nil {
+                    Text("Click Align & Synthesize to show the karaoke script on the video.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .gridProbe("karaoke-preview", area: "page")
+    }
+
+    private var alignmentProgressCard: some View {
+        SectionCard {
+            HStack(spacing: Space.sm) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(model.karaokeProgressText.isEmpty ? "Aligning lyrics…" : model.karaokeProgressText)
+                    .font(.callout.weight(.medium))
+                Spacer()
+            }
+        }
+    }
+
+    // MARK: - Line & Syllable Inspector
+
+    @ViewBuilder
+    private var linesSection: some View {
+        if let document = model.karaokeDocument {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                linesHeader(document)
+
+                ForEach(model.karaokeWarnings, id: \.self) { warning in
+                    warningRow(warning)
+                }
+
+                excludedLines(document)
+
+                LazyVStack(alignment: .leading, spacing: Space.sm) {
+                    ForEach(document.lines) { line in
+                        KaraokeLineRow(
+                            line: line,
+                            isSelected: model.karaokeSelectedLineIndex == line.index,
+                            hasVideo: hasPreviewVideo,
+                            focus: $focusedField,
+                            onSelect: { model.selectKaraokeLine(line.index) },
+                            onPreview: { model.previewKaraokeLine(line.index) },
+                            onCommitTranslation: { model.updateKaraokeLineTranslation(line.index, text: $0, undoManager: undoManager) },
+                            onCommitStart: { model.updateKaraokeLineTiming(line.index, startMs: $0, undoManager: undoManager) },
+                            onCommitEnd: { model.updateKaraokeLineTiming(line.index, endMs: $0, undoManager: undoManager) },
+                            onNudge: { model.nudgeKaraokeLine(line.index, byMs: $0, undoManager: undoManager) },
+                            onCommitRomaji: { syllable, text in
+                                model.updateKaraokeSyllableRomaji(line.index, syllable: syllable, romaji: text, undoManager: undoManager)
+                            },
+                            onCommitDuration: { syllable, cs in
+                                model.updateKaraokeSyllableDuration(line.index, syllable: syllable, durationCs: cs, undoManager: undoManager)
+                            }
+                        )
+                    }
+                }
+            }
+            .gridProbe("karaoke-lines", area: "page")
+        } else if !model.karaokeIsAligning {
+            SectionCard {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Label("No Karaoke Synthesized Yet", systemImage: SidebarItem.karaoke.symbol)
+                        .font(.headline)
+                    Text("Paste the Japanese lyrics, choose the OP or ED song span, then click Align & Synthesize. Lines and syllables appear here for review and fine timing.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .gridProbe("karaoke-lines", area: "page")
+        }
+    }
+
+    private func linesHeader(_ document: KaraokeDocument) -> some View {
+        HStack(spacing: Space.sm) {
+            Text("Lines & Syllables")
+                .font(.headline)
+            StatusBadge(title: document.resolvedCutMode.title, symbol: "scissors", tone: .info)
+                .help(document.detectionReason.isEmpty
+                    ? "Resolved song cut"
+                    : "\(document.detectionReason) (\(Int((document.detectionConfidence * 100).rounded()))% confidence)")
+            StatusBadge(
+                title: "\(document.lines.count) of \(document.sourceLineCount) lyric lines",
+                symbol: "text.line.first.and.arrowtriangle.forward",
+                tone: .neutral
+            )
+            .help("Lyric lines included in the \(document.resolvedCutMode.title) cut. Pasted lyrics look \(document.lyricsCoverage.title).")
+            StatusBadge(
+                title: "\(document.asrAnchoredLineCount) ASR-anchored",
+                symbol: "waveform",
+                tone: document.asrAnchoredLineCount == 0 ? .warning : .ready
+            )
+            .help("Lines timed from Stage 1.5 transcript anchors")
+            if !document.romanizationBackend.isEmpty {
+                StatusBadge(
+                    title: "Readings: \(document.romanizationBackend)",
+                    symbol: "character.textbox",
+                    tone: document.romanizationBackend == "kana" ? .warning : .neutral
+                )
+                .help("Reading source for ASCII Modified Hepburn Romaji")
+            }
+            Spacer(minLength: Space.sm)
+            Button("Clear", systemImage: "xmark.circle") {
+                model.clearKaraokeDocument()
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .help("Remove the synthesized karaoke. Your lyrics stay in the editors.")
+        }
+    }
+
+    private func warningRow(_ warning: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Surface.warning)
+                .accessibilityHidden(true)
+            Text(warning)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.md)
+        .padding(.vertical, Space.sm)
+        .background(Surface.warningFill, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Warning: \(warning)")
+    }
+
+    @ViewBuilder
+    private func excludedLines(_ document: KaraokeDocument) -> some View {
+        let included = Set(document.selectedLineIndices)
+        let sourceLines = model.karaokeLyricSourceLines
+        let excluded = sourceLines.indices.filter { !included.contains($0) }
+        if !excluded.isEmpty {
+            FullRowDisclosure(
+                "Left Out of the \(document.resolvedCutMode.title) Cut (\(excluded.count))",
+                help: "Lyric lines the song cut does not include",
+                isExpanded: $showExcludedLines
+            ) {
+                ForEach(excluded, id: \.self) { index in
+                    HStack(spacing: Space.sm) {
+                        Text("Lyric \(index + 1)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                        Text(sourceLines[index])
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func statusStrip(message: String, isError: Bool, onDismiss: @escaping () -> Void) -> some View {
+        HStack(spacing: Space.sm) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(isError ? Surface.danger : Surface.success)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer()
+            Button("Dismiss", action: onDismiss)
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Dismiss this message")
+        }
+        .padding(.horizontal, Space.margin)
+        .padding(.vertical, Space.sm)
+        .background(isError ? Surface.dangerFill : Surface.successFill)
+    }
+
+    private func pickVideoFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Attach Video for Karaoke"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie, UTType(filenameExtension: "mkv")].compactMap { $0 }
+        if panel.runModal() == .OK, let url = panel.url {
+            model.attachKaraokeVideo(url: url)
+        }
+    }
+}
+
+// MARK: - Font Catalog
+
+/// Installed fonts offered for karaoke. A custom font already in the config stays selectable.
+private enum KaraokeFontCatalog {
+    static let japanese = [
+        "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Hiragino Maru Gothic ProN", "Hiragino Mincho ProN",
+        "YuGothic", "YuMincho", "Klee", "Tsukushi A Round Gothic", "Toppan Bunkyu Gothic", "BIZ UDPGothic", "Osaka",
+    ]
+    static let latin = [
+        "Arial", "Helvetica Neue", "Avenir Next", "Futura", "Gill Sans", "Trebuchet MS", "Verdana", "Georgia",
+    ]
+    static let installed = Set(NSFontManager.shared.availableFontFamilies)
+
+    static func options(_ candidates: [String], current: String) -> [String] {
+        var list = candidates.filter(installed.contains)
+        if !current.isEmpty, !list.contains(current) { list.insert(current, at: 0) }
+        return list
+    }
+}
+
+// MARK: - Line Row
+
+private struct KaraokeLineRow: View {
+    @Environment(\.appearsActive) private var appearsActive
+
+    let line: KaraokeLine
+    let isSelected: Bool
+    let hasVideo: Bool
+    let focus: FocusState<KaraokeField?>.Binding
+    let onSelect: () -> Void
+    let onPreview: () -> Void
+    let onCommitTranslation: (String) -> Void
+    let onCommitStart: (Int) -> Void
+    let onCommitEnd: (Int) -> Void
+    let onNudge: (Int) -> Void
+    let onCommitRomaji: (Int, String) -> Void
+    let onCommitDuration: (Int, Int) -> Void
+
+    @State private var showSyllables = false
+
+    private var timedSyllables: [Int] {
+        line.syllables.indices.filter { line.syllables[$0].moraCount > 0 }
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+        let highlighted = isSelected && appearsActive
+
+        VStack(alignment: .leading, spacing: Space.sm) {
+            header
+
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text(line.japanese)
+                    .font(.title3)
+                    .textSelection(.enabled)
+                if !line.rubySpans.isEmpty {
+                    rubyChips
+                }
+                Text(line.romaji)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+
+            timingRow
+
+            KaraokeCommitField(
+                label: "Translation",
+                value: line.translation,
+                prompt: "English translation (optional)",
+                help: "Edit this line's English translation and press Return (⌘Z to undo)",
+                focus: focus,
+                field: .translation(line.index),
+                onCommit: onCommitTranslation
+            )
+
+            if isSelected, !timedSyllables.isEmpty {
+                FullRowDisclosure(
+                    "Syllables (\(timedSyllables.count))",
+                    help: "Edit each syllable's Romaji and karaoke duration",
+                    isExpanded: $showSyllables
+                ) {
+                    syllableGrid
+                }
+            }
+        }
+        .padding(Space.md)
+        .background(highlighted ? Palette.accentSoft : Surface.card, in: shape)
+        .overlay(shape.strokeBorder(highlighted ? Palette.accent : Surface.hairline, lineWidth: 1))
+        .contentShape(shape)
+        .onTapGesture(perform: onSelect)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Karaoke line \(line.index + 1): \(line.japanese)")
+    }
+
+    private var header: some View {
+        HStack(spacing: Space.sm) {
+            Text("#\(String(format: "%02d", line.index + 1))")
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+            StatusBadge(title: "Lyric \(line.sourceIndex + 1)", symbol: "scissors", tone: .info)
+                .help("Lyric line \(line.sourceIndex + 1) of your pasted lyrics, included in the song cut")
+            StatusBadge(
+                title: line.timingSource.title,
+                symbol: line.timingSource == .estimated ? "questionmark.circle" : "waveform",
+                tone: line.timingSource == .estimated ? .warning : .neutral
+            )
+            .help(line.timingSource == .estimated
+                ? "No transcript anchor matched this line, so its timing was estimated. Check it in the preview."
+                : "Line timing source")
+            if let score = line.anchorScore {
+                Text("Anchor \(Int((score * 100).rounded()))%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .help("How closely the transcript anchor matched this lyric line")
+            }
+            Spacer(minLength: Space.sm)
+            Button(action: onPreview) {
+                Label("Preview", systemImage: "play.fill")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!hasVideo)
+            .help(hasVideo ? "Play this line with 1.5 s pre-roll" : "Attach a video to preview karaoke on video")
+        }
+    }
+
+    private var rubyChips: some View {
+        HStack(spacing: Space.xs) {
+            ForEach(Array(line.rubySpans.enumerated()), id: \.offset) { _, span in
+                Text("\(span.base) → \(span.reading) · \(span.kind.title)")
+                    .font(.caption)
+                    .foregroundStyle(span.kind == .ateji ? Palette.accentText : .secondary)
+                    .padding(.horizontal, Space.sm)
+                    .padding(.vertical, 2)
+                    .background(Surface.logBackground, in: Capsule())
+                    .help(span.kind == .ateji
+                        ? "Ateji: the lyric reads \(span.base) as \(span.reading)"
+                        : "\(span.kind.title) reading for \(span.base)")
+            }
+        }
+    }
+
+    private var timingRow: some View {
+        HStack(spacing: Space.sm) {
+            KaraokeTimestampField(label: "Line Start", milliseconds: line.startMs, focus: focus, field: .lineStart(line.index), onCommit: onCommitStart)
+            Text("→")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            KaraokeTimestampField(label: "Line End", milliseconds: line.endMs, focus: focus, field: .lineEnd(line.index), onCommit: onCommitEnd)
+            Text("\(max(0, line.endMs - line.startMs)) ms")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Spacer(minLength: Space.sm)
+            Button("−50 ms") { onNudge(-50) }
+                .controlSize(.small)
+                .help("Move this line 50 ms earlier")
+            Button("+50 ms") { onNudge(50) }
+                .controlSize(.small)
+                .help("Move this line 50 ms later")
+        }
+    }
+
+    private var syllableGrid: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: Space.sm)], alignment: .leading, spacing: Space.sm) {
+            ForEach(timedSyllables, id: \.self) { k in
+                let syllable = line.syllables[k]
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    HStack(spacing: Space.xs) {
+                        Text(syllable.text)
+                            .font(.body)
+                        if syllable.rubyIndex != nil {
+                            Image(systemName: "textformat.superscript")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .help("Reading of a ruby base")
+                                .accessibilityLabel("Ruby reading")
+                        }
+                    }
+                    KaraokeCommitField(
+                        label: "Romaji",
+                        value: syllable.romaji,
+                        prompt: "romaji",
+                        help: "Edit this syllable's ASCII Modified Hepburn Romaji and press Return",
+                        focus: focus,
+                        field: .syllableRomaji(line.index, k),
+                        onCommit: { onCommitRomaji(k, $0) }
+                    )
+                    .font(.callout.monospaced())
+                    KaraokeCommitField(
+                        label: "Duration",
+                        value: String(syllable.durationCs),
+                        prompt: "cs",
+                        help: "Karaoke duration in centiseconds. The next syllable gives or takes the difference.",
+                        focus: focus,
+                        field: .syllableDuration(line.index, k),
+                        onCommit: { text in
+                            if let cs = Int(text.trimmingCharacters(in: .whitespaces)) { onCommitDuration(k, cs) }
+                        }
+                    )
+                    .font(.caption.monospacedDigit())
+                }
+                .padding(Space.sm)
+                .background(Surface.logBackground, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            }
+        }
+    }
+}
+
+// MARK: - Commit Fields
+
+/// Text field that commits on Return or when focus leaves, so each edit is one undo step.
+private struct KaraokeCommitField: View {
+    let label: String
+    let value: String
+    let prompt: String
+    let help: String
+    let focus: FocusState<KaraokeField?>.Binding
+    let field: KaraokeField
+    let onCommit: (String) -> Void
+
+    @State private var draft = ""
+
+    var body: some View {
+        TextField(label, text: $draft, prompt: Text(prompt))
+            .textFieldStyle(.roundedBorder)
+            .focused(focus, equals: field)
+            .accessibilityLabel(label)
+            .help(help)
+            .onAppear { draft = value }
+            .onChange(of: value) { _, updated in
+                if focus.wrappedValue != field { draft = updated }
+            }
+            .onChange(of: focus.wrappedValue) { previous, current in
+                if previous == field, current != field { commit() }
+            }
+            .onSubmit(commit)
+    }
+
+    private func commit() {
+        guard draft != value else { return }
+        onCommit(draft)
+    }
+}
+
+/// `MM:SS.mmm` or `HH:MM:SS.mmm` field that commits a parsed millisecond value on Return.
+private struct KaraokeTimestampField: View {
+    let label: String
+    let milliseconds: Int
+    let focus: FocusState<KaraokeField?>.Binding
+    let field: KaraokeField
+    let onCommit: (Int) -> Void
+
+    @State private var draft = ""
+
+    var body: some View {
+        TextField(label, text: $draft)
+            .textFieldStyle(.roundedBorder)
+            .focused(focus, equals: field)
+            .controlSize(.small)
+            .font(.caption.monospacedDigit())
+            .frame(width: 96)
+            .accessibilityLabel(label)
+            .help("Edit \(label.lowercased()) (MM:SS.mmm or HH:MM:SS.mmm) and press Return")
+            .onAppear { draft = ChapterMetadataEngine.formatTimestampMs(milliseconds) }
+            .onChange(of: milliseconds) { _, updated in
+                draft = ChapterMetadataEngine.formatTimestampMs(updated)
+            }
+            .onChange(of: focus.wrappedValue) { previous, current in
+                if previous == field, current != field { commit() }
+            }
+            .onSubmit(commit)
+    }
+
+    private func commit() {
+        guard let parsed = ChapterMetadataEngine.parseTimestampMs(draft) else {
+            draft = ChapterMetadataEngine.formatTimestampMs(milliseconds)
+            return
+        }
+        let clamped = max(0, parsed)
+        draft = ChapterMetadataEngine.formatTimestampMs(clamped)
+        if clamped != milliseconds { onCommit(clamped) }
+    }
+}

@@ -121,6 +121,8 @@ nonisolated struct ExportContext: Sendable {
     var muxSource: URL?
     var writableParent: URL?
     var directory: URL?
+    /// S-057 karaoke synthesized in the Karaoke workspace, merged via `extraASSBundles` when included.
+    var karaoke: KaraokeMergeSnapshot?
 
     var effectiveDurationMs: Int {
         max(
@@ -217,13 +219,18 @@ nonisolated struct ExportContext: Sendable {
 
     @concurrent
     func export(to directory: URL, format: SubtitleExportFormat, injectTemplates: Bool,
-                purgeCache: StageCacheManager?) async throws -> SubtitleExportResult {
+                includeKaraoke: Bool = false, purgeCache: StageCacheManager?) async throws -> SubtitleExportResult {
         try Task.checkCancellation()
         var request = self
         if injectTemplates {
             request.options.extraASSBundles = templates.compactMap {
                 ChapterHelper.loadTemplateBundle(fromPath: $0.templatePath, offsetMs: $0.chapter.startMs)
             }
+        }
+        if includeKaraoke, let karaoke {
+            request.options.extraASSBundles.append(
+                await karaoke.package(videoWidth: options.videoWidth, videoHeight: options.videoHeight)
+            )
         }
         let result = try request.write(to: directory, format: format)
         if let purgeCache, !isComparison, !Task.isCancelled { _ = purgeCache.purgeHeavyCache(for: id) }
@@ -243,7 +250,7 @@ nonisolated struct ExportPreflight: Sendable {
 extension ExportContext {
     @concurrent
     func preflight(style: ASSStyleOptions, cleanup: SubtitleCleanupOptions, includeASS: Bool,
-                   injectTemplates: Bool) async throws -> ExportPreflight {
+                   injectTemplates: Bool, includeKaraoke: Bool = false) async throws -> ExportPreflight {
         var report = ExportPreflight()
         try Task.checkCancellation()
         let prepared = SubtitleExporter.preparedCues(table.cues, cleanup: cleanup)
@@ -283,6 +290,12 @@ extension ExportContext {
         let op = load(.opening, configured: opening != nil)
         let ed = load(.ending, configured: ending != nil)
         report.templateStatus = "OP \(op) · ED \(ed)"
+        if includeKaraoke, let karaoke {
+            draft.extraASSBundles.append(
+                await karaoke.package(videoWidth: options.videoWidth, videoHeight: options.videoHeight)
+            )
+            report.templateStatus += " · Karaoke \(karaoke.lineCount) lines"
+        }
         try Task.checkCancellation()
         report.fonts = try await ASSFontInspector.inspect(ass: ASSExporter.render(prepared, options: draft))
         return report

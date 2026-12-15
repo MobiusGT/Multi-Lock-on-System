@@ -42,10 +42,11 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `App.swift` | `MultiLockOnSystemApp`, `AppDelegate` (`.terminateLater` teardown), `AppCommandSet` menus |
 | `Models.swift`, `DataModels.swift` | `AppModel`, `playbackControllers`, `BackgroundIO`; SwiftData `ExtractionJob`, `ShowPreset`, `SidebarItem` |
 | `ContentView.swift`, `WorkspacePages.swift` | Root split view (`onDisappear` teardown); `InspectorPanel`, `PipelinePresetToolbarMenu` |
-| `AppModel+Export.swift`, `ExportSheetView.swift` | `ExportContext`, `ExportPreflight`, `extraASSBundles` wiring; export sheet + chapter editor |
+| `AppModel+Export.swift`, `ExportSheetView.swift` | `ExportContext` (`karaoke` snapshot), `ExportPreflight`, `extraASSBundles` wiring; export sheet, Include Karaoke toggle + chapter editor |
 | `AppModel+SubCompare.swift`, `SubCompareView.swift` | Sub Compare state, consensus, polish; `SubComparePage`, `SubCompareDiffText`, `DiffPill` |
 | `AppModel+TimingFixer.swift`, `TimingFixerView.swift` | S-054 `TimingFixerCueState`, dry-run preview, ignored signs; `TimingFixerPage` |
 | `AppModel+AIDrafts.swift`, `AIDraftsView.swift` | S-053 `AIDraftCueRow`; `AIDraftsPage`, `AIDraftRowCard` |
+| `AppModel+Karaoke.swift`, `KaraokeView.swift` | S-057 `alignAndSynthesizeKaraoke`, `refreshKaraokeRender`, `KaraokeRenderJob`, `KaraokeMergeSnapshot`, `exportKaraokeASS`; `KaraokePage` (`⌘9`), `KaraokeLineRow`, commit/timestamp fields |
 | `AppModel+Review.swift`, `AppModel+CueEditing.swift`, `FlaggedReviewView.swift`, `FindReplaceBarView.swift` | Review/undo snapshots, `PendingCueEdit`; `FlaggedReviewPage`; find & replace |
 | `AppModel+SeasonConsistency.swift`, `SeasonConsistencyPanel.swift` | `SeasonScopeChoice`, `SeasonTextChange`; `SeasonConsistencyPanel` |
 | `AppModel+Presets.swift`, `PresetsGlossaryView.swift`, `StyleSampleStripView.swift` | `ShowPresetBundle`, glossary extraction; `PresetsGlossaryPage`; style sample strip |
@@ -62,7 +63,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `UI/Grid.swift`, `UI/Layout.swift`, `UI/Motion.swift`, `UI/Radius.swift`, `UI/Surfaces.swift`, `UI/Theme.swift` | Tokens: `Space`, `GridProbes`, `LayoutMetric`, `Motion`, `Radius`, `Surface`, `Theme`/`Palette` |
 | `UI/Components.swift`, `UI/WindowBehavior.swift` | `StatusBadge`, `InlineBanner`, `SectionCard`, `AdaptiveOptionPicker`, `InfoPopoverButton`; window hooks |
 | `DesignKit/KitTokens.swift`, `KitMotion.swift`, `KitGlass.swift`, `KitConfidence.swift`, `KitGallery.swift` | `KitInk`, `KitMetric`, `KitMotion`, `KitGlassPill`, confidence colors, `KitGalleryView` |
-| `DesignKit/Components/PsychoFramePlayerController.swift`, `PsychoFramePlayerView.swift` | PsychoFrame wrapper, `ASSMatrixMismatch`, waveform slicer; player view, scrubber, safe-area guides |
+| `DesignKit/Components/PsychoFramePlayerController.swift`, `PsychoFramePlayerView.swift` | PsychoFrame wrapper (`setLiveASSScript`/`clearLiveASSScript`), `ASSMatrixMismatch`, waveform slicer; player view, scrubber, safe-area guides |
 | `DesignKit/Components/AudioWaveformStripView.swift`, `ReviewControls.swift` | `AudioWaveformStripView` (ghost bar), `CueWaveformPanel`; `ReviewKeyMonitor` (J/K/Space/T/M/B/1–4) |
 | `DesignKit/Components/STTCompareCard.swift`, `OCRDiffStrip.swift`, `CachedCropImage.swift`, `DesignKit/VideoCropOverlay.swift` | STT compare card, OCR diff strip, `CropImageCache`, crop overlay |
 

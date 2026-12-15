@@ -799,6 +799,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     case subCompare = "sub-compare"
     case timingFixer = "timing-fixer"
     case aiDrafts = "ai-drafts"
+    case karaoke = "karaoke"
 
     var id: String { rawValue }
 
@@ -812,6 +813,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .subCompare: "Sub Compare"
         case .timingFixer: "Timing Fixer"
         case .aiDrafts: "AI Drafts"
+        case .karaoke: "Karaoke"
         }
     }
 
@@ -825,6 +827,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .subCompare: "square.split.2x2"
         case .timingFixer: "timer"
         case .aiDrafts: "sparkles.rectangle.stack"
+        case .karaoke: "music.mic"
         }
     }
 }

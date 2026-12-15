@@ -30,11 +30,12 @@ final class AppModel {
     let aiDraftsPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
     let glossarySnippetPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
     let chapterPreviewPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
+    let karaokePreviewPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
 
     /// Centralized teardown registry. Every app-owned `PsychoFramePlayerController` must be listed here
     /// so window close (`ContentView.onDisappear`) and quit (`.terminateLater`) release libmpv for all of them.
     var playbackControllers: [PsychoFramePlayerController] {
-        [subComparePlayer, timingFixerPlayer, aiDraftsPlayer, glossarySnippetPlayer, chapterPreviewPlayer]
+        [subComparePlayer, timingFixerPlayer, aiDraftsPlayer, glossarySnippetPlayer, chapterPreviewPlayer, karaokePreviewPlayer]
     }
 
     func teardownAllPlaybackControllers() async {
@@ -240,6 +241,52 @@ final class AppModel {
     @ObservationIgnored var aiDraftsUndoEpoch: UInt64 = 0
     @ObservationIgnored var aiDraftsTask: Task<Void, Never>? = nil
     @ObservationIgnored var aiDraftsProcessBox = WorkerProcessBox()
+
+    // MARK: - Karaoke State (S-057)
+    var karaokeJobUID: UUID? = nil
+    var karaokeVideoURL: URL? = nil
+    var karaokeMediaTitle: String = ""
+    var karaokeVideoWidth: Int = 1920
+    var karaokeVideoHeight: Int = 1080
+    var karaokeChapters: [MultiLockOnSystemKit.MediaChapter] = []
+    var karaokeSongStartMs: Int = 0
+    var karaokeSongEndMs: Int = 90_000
+    var karaokeLyricsText: String = ""
+    var karaokeTranslationText: String = ""
+    var karaokeCutMode: KaraokeCutMode = .auto
+    /// Layout, tag style, fonts and visibility. Video size and measured advance ratios are applied per render.
+    var karaokeRenderConfig = KaraokeRenderConfig() {
+        didSet {
+            guard karaokeRenderConfig != oldValue else { return }
+            exportRevision &+= 1
+            refreshKaraokeRender()
+        }
+    }
+    var karaokeDocument: KaraokeDocument? = nil {
+        didSet {
+            guard karaokeDocument != oldValue else { return }
+            exportRevision &+= 1
+            refreshKaraokeRender()
+        }
+    }
+    /// Media path the current `karaokeDocument` was timed against.
+    var karaokeDocumentMediaPath: String? = nil
+    var karaokeWarnings: [String] = []
+    var karaokePreviewScript: String = ""
+    /// Last rendered config, including Core Text measured advance ratios.
+    var karaokeResolvedConfig: KaraokeRenderConfig? = nil
+    var karaokeSelectedLineIndex: Int? = nil
+    var karaokeIsAligning: Bool = false
+    var karaokeProgressText: String = ""
+    var karaokeStatusMessage: String? = nil
+    var karaokeErrorMessage: String? = nil
+    @ObservationIgnored var karaokeUndoEpoch: UInt64 = 0
+    @ObservationIgnored var karaokeTask: Task<Void, Never>? = nil
+    @ObservationIgnored var karaokeProcessBox = WorkerProcessBox()
+    @ObservationIgnored var karaokeRenderTask: Task<Void, Never>? = nil
+    @ObservationIgnored var karaokeRenderGeneration: UInt64 = 0
+    @ObservationIgnored var karaokeProbeTask: Task<Void, Never>? = nil
+    @ObservationIgnored var karaokeProbeProcessBox = LocalProcessBox()
 
     // MARK: - Glossary Auto-Extractor State (S-051)
     var glossaryExtractCandidates: [ExtractedGlossaryCandidate] = []

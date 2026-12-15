@@ -352,6 +352,11 @@ struct AppViewHelpCommandSet: Commands {
                 model.sidebar = .aiDrafts
             }
             .keyboardShortcut("8", modifiers: [.command])
+
+            Button("Karaoke") {
+                model.sidebar = .karaoke
+            }
+            .keyboardShortcut("9", modifiers: [.command])
         }
 
         CommandGroup(after: .toolbar) {
