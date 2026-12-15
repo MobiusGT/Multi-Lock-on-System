@@ -27,7 +27,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `StageCacheManager.swift`, `Stage2EscalationHelper.swift` | `StageCacheRecord`, `StageFingerprintSet`, cached cues; `Stage2EscalationHelper` tiers |
 | `Stage25EnrichmentEngine.swift`, `Stage35TranslationQAEngine.swift` | `STTTimestampAligner`; `ReleaseNotesBuilder`, `TranslationRevisionEntry` |
 | `EngineRegistry.swift`, `GeminiModelCatalog.swift`, `ASRModelCapabilities.swift` | `PipelineStage`, `Stage1Engine`, `Stage15STTEngine`, hosted tiers; `GeminiModelCatalog`; `ASRModelCapabilities` |
-| `WorkerProtocol.swift` | `WorkerCommand` and every worker payload/response type |
+| `WorkerProtocol.swift` | `WorkerCommand` and every worker payload/response type; 11C-3b `WorkerSpeakerStitchingReport` (`WorkerStage15STTResult.speakerStitching`) |
 | `WorkerProcessClient.swift`, `WorkerSyncPlan.swift` | `WorkerLaunchConfiguration.validated(for:)` credential binding, `WorkerProcessClient`; `WorkerManifest` |
 | `DependencyResolver.swift`, `DependencyCommandBuilder.swift` | `DependencyTool`, `DependencyResolver`, `ReadinessSummary`, install command plans |
 | `ModelCacheScanner.swift`, `MemoryBudgetPolicy.swift` | `ModelCacheScanner`, `LocalModelSpec`; `MemoryBudgetPolicy`, `ModelFitRating` |
@@ -54,7 +54,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `AppModel+BatchQueue.swift`, `BatchQueuePanel.swift`, `BatchFolderImportSheet.swift` | `ImportProbe`, batch queue UI, folder import |
 | `AppModel+BitmapSources.swift`, `BitmapSubsView.swift`, `DVDTitlePickerSheet.swift`, `Stage1BitmapRunner.swift` | DVD/PGS bitmap sources, `BitmapSubsPage`, title picker, bitmap Stage 1 |
 | `AppModel+Stage1Extraction/Stage2AndQA/AudioEnrichment/StagePreparation/Jobs.swift` | Pipeline orchestration on `AppModel`; `StagePreparation`, cache inspection |
-| `Stage1Runner.swift`, `Stage15Runner.swift`, `Stage2Runner.swift`, `Stage25Runner.swift`, `Stage35Runner.swift`, `StreamingProcessRunner.swift` | Off-main stage runners (`*RunRequest`/`*RunOutcome`/`*ProgressUpdate`), Vision OCR, process streaming |
+| `Stage1Runner.swift`, `Stage15Runner.swift`, `Stage2Runner.swift`, `Stage25Runner.swift`, `Stage35Runner.swift`, `StreamingProcessRunner.swift` | Off-main stage runners (`*RunRequest`/`*RunOutcome`/`*ProgressUpdate`, `Stage15RunOutcome.speakerStitching`), Vision OCR, process streaming |
 | `CaptureQueueView.swift`, `FrameScrubberService.swift`, `STTCompareView.swift` | `CaptureQueuePage`, `FrameScrubberController`; `STTComparePage` |
 | `EngineManager.swift`, `DependencyManager.swift`, `ModelCacheManager.swift`, `WorkerSyncService.swift`, `MediaProbeService.swift` | Engine config, dependency/model state, worker venv sync, ffprobe facade |
 | `MenuBarMonitorView.swift`, `AppIconController.swift`, `NotificationService.swift`, `AudioClipPlayerService.swift` | Menu bar monitor leaves, standby/active Dock icon, notifications, audio clips |
@@ -74,7 +74,8 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `main.py`, `protocol.py` | `handle_request()` command dispatch, `health_payload()`; `parse_request_line()`, `emit_event()` |
 | `credentials.py`, `provider_http.py`, `safety.py` | `resolve_api_key()`, `validate_base_url()`; bounded HTTP `post()`; `bounded_json()`, `redact()`, atomic writes |
 | `rate_limit.py`, `telemetry.py`, `memory.py` | `classify_rate_limit_error()`, `BatchCheckpointStore`; `TokenUsageAccumulator`; MLX/PyTorch memory release |
-| `stage15_stt.py`, `stt_reconcile.py` | Stage 1.5 STT (`sanitize_initial_prompt()`, MOSS, Whisper); dual-dialogue reconcile + speaker stitching |
+| `stage15_stt.py`, `stt_reconcile.py` | Stage 1.5 STT (`sanitize_initial_prompt()`, MOSS, Whisper, `_stitch_and_merge_chunks()`); dual-dialogue reconcile, S-038 overlap stitching (`remap_chunk_speakers_by_overlap()`, `merge_stitched_chunk_segments()`) |
+| `speaker_stitcher.py` | 11C-3b Level 3 `stitch_speakers_across_chunks()`: `wavlm-base-plus-sv` x-vectors → spectral → overlap → passthrough tiers, one-to-one Hungarian matching, canonical first-appearance labels, `SpeakerStitchReport` |
 | `stage2_ocr.py`, `prompts.py`, `contact_sheet.py` | Stage 2 Vision OCR providers + schema validation; prefix-cached prompts; numbered contact sheets |
 | `stage25_enrich.py`, `stage35_qa.py` | Stage 2.5 romanization/enrichment batches; Stage 3.5 translation QA |
 | `line_polish.py`, `ai_draft.py`, `glossary_extractor.py`, `chapter_generator.py`, `conflict_judge.py` | LLM commands: `polishLine`, `generateAIDraft` (S-053), `extractGlossary`, `generateChapters` (S-056), conflict judge |

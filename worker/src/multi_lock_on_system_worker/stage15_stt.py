@@ -30,8 +30,10 @@ from multi_lock_on_system_worker.rate_limit import (
     RateLimitEvent,
     execute_with_rate_limit_guard,
 )
+from multi_lock_on_system_worker.speaker_stitcher import STITCHING_MODES, stitch_speakers_across_chunks
 from multi_lock_on_system_worker.stt_reconcile import (
     build_tie_breaker_prompt,
+    merge_stitched_chunk_segments,
     parse_tie_breaker_response,
     reconcile_dialogue_turns,
     stitch_chunk_speakers,
@@ -1545,6 +1547,39 @@ def _invoke_tie_breaker_llm(
     return parse_tie_breaker_response(raw)
 
 
+ChunkMerge = Callable[[list[tuple[AudioChunkSpec, list[dict[str, Any]]]]], list[dict[str, Any]]]
+
+
+def _stitch_and_merge_chunks(
+    chunk_results: list[tuple[AudioChunkSpec, list[dict[str, Any]]]],
+    *,
+    legacy_merge: ChunkMerge,
+    stitched_merge: ChunkMerge,
+    wav_file: Path | None,
+    mode: str,
+    source: str,
+    on_status: Callable[[str], None] | None,
+    on_memory: Callable[[MemoryReleaseReport], None] | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """11C-3b Level 3: stitches multi-chunk diarized speaker labels into episode-wide IDs, then merges.
+
+    Single-chunk, unlabeled, or `speakerStitchingMode: off` runs keep the caller's pre-11C-3b merge exactly.
+    """
+    labeled = len(chunk_results) > 1 and any(seg.get("speakerLabel") for _spec, segs in chunk_results for seg in segs)
+    if not labeled or mode == "off":
+        return legacy_merge(chunk_results), None
+
+    stitched = stitch_speakers_across_chunks(
+        chunk_results,
+        wav_path=wav_file if wav_file is not None and wav_file.is_file() else None,
+        mode=mode,
+        source=source,
+        on_progress=on_status,
+        on_memory=on_memory,
+    )
+    return stitched_merge(stitched.chunk_results), stitched.report.to_payload()
+
+
 def run_stage15_stt(
     payload: dict[str, Any],
     *,
@@ -1608,6 +1643,10 @@ def _run_stage15_stt(
     tie_breaker_base_url = optional_base_url(payload.get("tieBreakerBaseURL"))
     mock_moss_responses: list[str] | None = payload.get("mockMossChunkResponses")
     mock_tie_breaker_response: str | None = payload.get("mockTieBreakerResponse")
+    stitching_mode = str(payload.get("speakerStitchingMode") or "auto").strip().lower()
+    if stitching_mode not in STITCHING_MODES:
+        stitching_mode = "auto"
+    speaker_stitching: dict[str, Any] | None = None
 
     if engine == "disabled":
         if on_progress:
@@ -1906,10 +1945,6 @@ def _run_stage15_stt(
                     f"Transcribed chunk {idx + 1} / {total_chunks} ({len(segs)} segments)…",
                 )
 
-        if is_moss and len(chunk_results) > 1:
-            merged_segments = stitch_chunk_speakers(chunk_results, overlap_seconds=overlap_seconds)
-        else:
-            merged_segments = merge_chunk_segments(chunk_results, overlap_seconds=overlap_seconds)
         checkpoint_store.write_manifest(
             status="completed",
             completed_batches=list(range(total_chunks)),
@@ -1921,6 +1956,48 @@ def _run_stage15_stt(
             memory_released = report.released_any
             if on_memory:
                 on_memory(report)
+
+    def _stitch_status(fraction: float) -> Callable[[str], None] | None:
+        if on_progress is None:
+            return None
+        return lambda message: on_progress(fraction, len(chunks), len(chunks), message)
+
+    def _on_stitch_memory(report: MemoryReleaseReport) -> None:
+        nonlocal memory_released
+        memory_released = memory_released or report.released_any
+        if on_memory:
+            on_memory(report)
+
+    def _report_stitch_warnings(report: dict[str, Any] | None, fraction: float) -> None:
+        for item in (report or {}).get("warnings") or []:
+            if on_progress:
+                on_progress(fraction, len(chunks), len(chunks), f"Warning ({item['code']}): {redact(item['message'])}")
+
+    # Level 3 speaker stitching runs strictly after Pass 1 unload so WavLM never stacks on ASR weights.
+    def _plain_merge(results: list[tuple[AudioChunkSpec, list[dict[str, Any]]]]) -> list[dict[str, Any]]:
+        return merge_chunk_segments(results, overlap_seconds=overlap_seconds)
+
+    def _pass1_legacy_merge(results: list[tuple[AudioChunkSpec, list[dict[str, Any]]]]) -> list[dict[str, Any]]:
+        if is_moss and len(results) > 1:
+            return stitch_chunk_speakers(results, overlap_seconds=overlap_seconds)
+        return _plain_merge(results)
+
+    def _pass1_stitched_merge(results: list[tuple[AudioChunkSpec, list[dict[str, Any]]]]) -> list[dict[str, Any]]:
+        if is_moss:
+            return merge_stitched_chunk_segments(results, overlap_seconds=overlap_seconds)
+        return _plain_merge(results)
+
+    merged_segments, speaker_stitching = _stitch_and_merge_chunks(
+        chunk_results,
+        legacy_merge=_pass1_legacy_merge,
+        stitched_merge=_pass1_stitched_merge,
+        wav_file=wav_file,
+        mode=stitching_mode,
+        source="primary",
+        on_status=_stitch_status(1.0),
+        on_memory=_on_stitch_memory,
+    )
+    _report_stitch_warnings(speaker_stitching, 1.0)
 
     # Optional S-038 Pass 2: MOSS-Transcribe-Diarize-JA-Anime (strictly AFTER Pass 1 memory unload!)
     if enable_moss_second_pass and not native_speakers:
@@ -2011,7 +2088,18 @@ def _run_stage15_stt(
                     on_memory(moss_report)
 
         if moss_results:
-            stitched_moss = stitch_chunk_speakers(moss_results, overlap_seconds=moss_overlap_seconds)
+            stitched_moss, moss_stitching = _stitch_and_merge_chunks(
+                moss_results,
+                legacy_merge=lambda results: stitch_chunk_speakers(results, overlap_seconds=moss_overlap_seconds),
+                stitched_merge=lambda results: merge_stitched_chunk_segments(results, overlap_seconds=moss_overlap_seconds),
+                wav_file=wav_file,
+                mode=stitching_mode,
+                source="mossSecondPass",
+                on_status=_stitch_status(0.92),
+                on_memory=_on_stitch_memory,
+            )
+            _report_stitch_warnings(moss_stitching, 0.92)
+            speaker_stitching = moss_stitching or speaker_stitching
             if on_progress:
                 on_progress(0.94, len(moss_chunks), len(moss_chunks), "Reconciling Primary ASR & MOSS speaker turns…")
 
@@ -2041,7 +2129,7 @@ def _run_stage15_stt(
 
     atomic_write_json(output_dir / "stt.json", merged_segments)
 
-    return {
+    result: dict[str, Any] = {
         "segments": merged_segments,
         "provider": active_engine,
         "model": active_model,
@@ -2052,3 +2140,6 @@ def _run_stage15_stt(
         "memoryReleased": memory_released,
         "pausedRateLimited": False,
     }
+    if speaker_stitching is not None:
+        result["speakerStitching"] = speaker_stitching
+    return result

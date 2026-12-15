@@ -804,6 +804,16 @@ Acceptance:
 - [self] Live `PsychoFrame` preview renders Classic Fansub and Vertical Japanese karaoke cleanly with valid `.ass` export.
 Status: done
 
+### S-038 (11C-3b) Level 3 Cross-Chunk Speaker Stitching
+As the user, when Stage 1.5 diarizes a long episode in several audio chunks (MOSS primary or 2nd pass, Gemini Transcribe diarization), the same character keeps one speaker badge and ASS `Name` (Actor) across the whole episode because chunk-local labels are matched by voice with `microsoft/wavlm-base-plus-sv` embeddings (`speaker_stitcher.py`), with no LLM involved.
+Note: Final `v1.1.0` feature checkpoint (`11C-3b`). Extends the S-038 overlap-window stitcher, which remains the no-audio fallback tier.
+Screens: stt-compare, sub-compare
+Depends: S-038, S-050
+Acceptance:
+- [manual] Checkpoint `11C-3b` builds cleanly (`swift build` with 0 warnings and `py_compile`) with `speaker_stitcher.py`, the `diarization` worker extra, and `WorkerSpeakerStitchingReport` decoding in `WorkerStage15STTResult`.
+- [unit] Deferred to `12A`: one-to-one per-chunk matching never merges two speakers from one chunk, new characters under the `0.86` WavLM threshold get fresh IDs, labels are canonical by first appearance (`S01…` for MOSS, `SPEAKER_00…` otherwise), single-chunk runs are a no-op, and missing `transformers`/`torch`/weights fall back to spectral, overlap or passthrough tiers with structured warnings.
+Status: done
+
 ---
 
 ## Planned Features (Post-`v1.1.0` Roadmap)

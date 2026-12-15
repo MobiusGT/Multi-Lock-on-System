@@ -108,6 +108,8 @@ struct Stage15RunOutcome: Sendable {
     let quotaScope: String?
     let usedCache: Bool
     let wasCancelled: Bool
+    /// Level 3 cross-chunk speaker stitching report (11C-3b), present only for multi-chunk diarized runs.
+    var speakerStitching: WorkerSpeakerStitchingReport? = nil
 }
 
 enum Stage15RunnerError: Error, LocalizedError, Sendable {
@@ -403,10 +405,11 @@ enum Stage15Runner {
                 fingerprint: request.stage15Fingerprint,
                 jobUID: request.jobUID
             )
+            let stitchingNote = s15.speakerStitching.map { " · \($0.summaryText)" } ?? ""
             onProgress(
                 Stage15ProgressUpdate(
                     fraction: 1.0,
-                    message: "Stage 1.5 complete (\(cachedSegments.count) segments)"
+                    message: "Stage 1.5 complete (\(cachedSegments.count) segments)\(stitchingNote)"
                 )
             )
         } else {
@@ -431,7 +434,8 @@ enum Stage15Runner {
             retryAfterSeconds: s15.retryAfterSeconds,
             quotaScope: s15.quotaScope,
             usedCache: false,
-            wasCancelled: false
+            wasCancelled: false,
+            speakerStitching: s15.speakerStitching
         )
     }
 }

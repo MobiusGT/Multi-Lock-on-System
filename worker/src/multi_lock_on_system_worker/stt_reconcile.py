@@ -127,7 +127,17 @@ def stitch_chunk_speakers(
     60–180 s audio chunk boundaries and merges overlapping duplicate segments cleanly."""
     if not chunk_results:
         return []
+    return merge_stitched_chunk_segments(
+        remap_chunk_speakers_by_overlap(chunk_results),
+        overlap_seconds=overlap_seconds,
+    )
 
+
+def remap_chunk_speakers_by_overlap(
+    chunk_results: list[tuple[Any, list[dict[str, Any]]]],
+) -> list[tuple[Any, list[dict[str, Any]]]]:
+    """S-038 text/time voting inside overlap windows: returns per-chunk segment copies relabeled with
+    stitched speaker IDs (the 11C-3b `speaker_stitcher` uses this as its no-audio fallback tier)."""
     global_counter = 0
     seen_global: set[str] = set()
 
@@ -219,8 +229,15 @@ def stitch_chunk_speakers(
                 cloned["speakerLabel"] = local_to_global[loc]
             updated.append(cloned)
         remapped_chunks.append((spec, updated))
+    return remapped_chunks
 
-    # Merge across chunk overlap midpoints with near-duplicate suppression
+
+def merge_stitched_chunk_segments(
+    remapped_chunks: list[tuple[Any, list[dict[str, Any]]]],
+    *,
+    overlap_seconds: int = 5,
+) -> list[dict[str, Any]]:
+    """Merges speaker-stitched chunks across overlap midpoints with near-duplicate suppression."""
     merged: list[dict[str, Any]] = []
     overlap_ms = max(0, overlap_seconds * 1000)
 

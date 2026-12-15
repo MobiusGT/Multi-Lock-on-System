@@ -250,7 +250,8 @@ extension AppModel {
                 remainingStale.remove(.stage15AudioSTT)
                 job.staleStages = remainingStale
                 job.status = .completed
-                job.activeStageSummary = "Stage 1.5 STT complete (\(outcome.segments.count) segments)"
+                let stitchingNote = outcome.speakerStitching.map { " · \($0.summaryText)" } ?? ""
+                job.activeStageSummary = "Stage 1.5 STT complete (\(outcome.segments.count) segments)\(stitchingNote)"
             }
         }
         try? container.mainContext.save()

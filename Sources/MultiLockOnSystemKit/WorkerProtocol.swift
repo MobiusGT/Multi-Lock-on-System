@@ -1514,6 +1514,106 @@ public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
     }
 }
 
+/// One chunk-local diarization speaker mapped to its episode-wide label by Level 3 stitching (11C-3b).
+public struct WorkerSpeakerStitchMapping: Equatable, Codable, Sendable {
+    public var chunkIndex: Int
+    public var localLabel: String
+    public var globalLabel: String
+    /// `embedding`, `embedding_anchor`, `overlap_anchor`, `new_speaker`, `insufficient_audio`, `overlap`, `passthrough` or `unchanged`.
+    public var method: String
+    /// Cosine similarity against the matched global centroid, when both sides had voice embeddings.
+    public var similarity: Double?
+    public var voicedMs: Int
+
+    public init(
+        chunkIndex: Int,
+        localLabel: String,
+        globalLabel: String,
+        method: String,
+        similarity: Double? = nil,
+        voicedMs: Int = 0
+    ) {
+        self.chunkIndex = chunkIndex
+        self.localLabel = localLabel
+        self.globalLabel = globalLabel
+        self.method = method
+        self.similarity = similarity
+        self.voicedMs = voicedMs
+    }
+}
+
+/// Structured, non-fatal speaker stitching warning (for example a missing WavLM backend).
+public struct WorkerSpeakerStitchingWarning: Equatable, Codable, Sendable {
+    public var code: String
+    public var message: String
+
+    public init(code: String, message: String) {
+        self.code = code
+        self.message = message
+    }
+}
+
+/// Level 3 cross-chunk speaker stitching metadata returned with multi-chunk diarized Stage 1.5 runs (11C-3b).
+public struct WorkerSpeakerStitchingReport: Equatable, Codable, Sendable {
+    /// `wavlm`, `spectral`, `overlap`, `passthrough` or `none`.
+    public var backend: String
+    public var model: String?
+    /// `primary` or `mossSecondPass`.
+    public var source: String?
+    public var chunkCount: Int
+    public var localSpeakerCount: Int
+    public var globalSpeakerCount: Int
+    public var mapping: [WorkerSpeakerStitchMapping]
+    public var warnings: [WorkerSpeakerStitchingWarning]
+
+    public init(
+        backend: String,
+        model: String? = nil,
+        source: String? = nil,
+        chunkCount: Int,
+        localSpeakerCount: Int = 0,
+        globalSpeakerCount: Int,
+        mapping: [WorkerSpeakerStitchMapping] = [],
+        warnings: [WorkerSpeakerStitchingWarning] = []
+    ) {
+        self.backend = backend
+        self.model = model
+        self.source = source
+        self.chunkCount = chunkCount
+        self.localSpeakerCount = localSpeakerCount
+        self.globalSpeakerCount = globalSpeakerCount
+        self.mapping = mapping
+        self.warnings = warnings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        backend = try c.decode(String.self, forKey: .backend)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        chunkCount = try c.decodeIfPresent(Int.self, forKey: .chunkCount) ?? 0
+        localSpeakerCount = try c.decodeIfPresent(Int.self, forKey: .localSpeakerCount) ?? 0
+        globalSpeakerCount = try c.decodeIfPresent(Int.self, forKey: .globalSpeakerCount) ?? 0
+        mapping = try c.decodeIfPresent([WorkerSpeakerStitchMapping].self, forKey: .mapping) ?? []
+        warnings = try c.decodeIfPresent([WorkerSpeakerStitchingWarning].self, forKey: .warnings) ?? []
+    }
+
+    /// True when WavLM voice embeddings were unavailable and a fallback matcher ran instead.
+    public var usedFallback: Bool { backend != "wavlm" && backend != "none" }
+
+    /// Concise job status copy, e.g. `4 speakers matched across 12 audio chunks (WavLM)`.
+    public var summaryText: String {
+        let speakers = globalSpeakerCount == 1 ? "1 speaker" : "\(globalSpeakerCount) speakers"
+        let matched = "\(speakers) matched across \(chunkCount) audio chunks"
+        switch backend {
+        case "wavlm": return "\(matched) (WavLM)"
+        case "spectral": return "\(matched) (spectral fallback)"
+        case "overlap": return "\(matched) (overlap fallback)"
+        default: return "speaker labels kept per audio chunk"
+        }
+    }
+}
+
 public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
     public var segments: [WorkerStage15STTSegmentOutput]
     public var provider: String
@@ -1526,6 +1626,8 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
     public var pausedRateLimited: Bool?
     public var retryAfterSeconds: Double?
     public var quotaScope: String?
+    /// Present only when a multi-chunk diarized run went through Level 3 speaker stitching (11C-3b).
+    public var speakerStitching: WorkerSpeakerStitchingReport?
 
     public init(
         segments: [WorkerStage15STTSegmentOutput],
@@ -1538,7 +1640,8 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
         memoryReleased: Bool = false,
         pausedRateLimited: Bool? = nil,
         retryAfterSeconds: Double? = nil,
-        quotaScope: String? = nil
+        quotaScope: String? = nil,
+        speakerStitching: WorkerSpeakerStitchingReport? = nil
     ) {
         self.segments = segments
         self.provider = provider
@@ -1551,6 +1654,7 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
         self.pausedRateLimited = pausedRateLimited
         self.retryAfterSeconds = retryAfterSeconds
         self.quotaScope = quotaScope
+        self.speakerStitching = speakerStitching
     }
 }
 

@@ -96,6 +96,9 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
             raise ProtocolError("invalid_stt", "Invalid language hint mode.")
         if str(payload.get("geminiTranscribeMode", "verbatim")).lower() not in ("verbatim", "smart"):
             raise ProtocolError("invalid_stt", "Invalid Gemini transcription mode.")
+        # 11C-3b Level 3 speaker stitching override (auto = WavLM with fallbacks; result ships as `speakerStitching`).
+        if str(payload.get("speakerStitchingMode") or "auto").strip().lower() not in ("auto", "spectral", "off"):
+            raise ProtocolError("invalid_stt", "Speaker stitching mode must be auto, spectral or off.")
 
     if command == "generate_chapters":
         payload = obj.get("generateChapters")

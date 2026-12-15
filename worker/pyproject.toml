@@ -29,6 +29,12 @@ audio-hf = [
     "accelerate>=1.2.0",
     "torch>=2.15,<3",
 ]
+# 11C-3b Level 3 cross-chunk speaker stitching: `microsoft/wavlm-base-plus-sv` x-vectors.
+# Without it, `speaker_stitcher.py` falls back to numpy spectral matching with a structured warning.
+diarization = [
+    "transformers>=5.26,<6",
+    "torch>=2.15,<3",
+]
 audio-haas = [
     "haas-mlx==0.1.0; python_version >= '3.12'",
 ]
