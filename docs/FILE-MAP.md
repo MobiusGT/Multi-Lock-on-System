@@ -1,0 +1,81 @@
+# File Map
+
+Symbol and file lookup for agents. Read this before broad repo greps, then open only the files you need. Sibling files share a row; `+Type` is an extension. Refresh a row when a file gains or loses a top-level type.
+
+## Swift Kit — `Sources/MultiLockOnSystemKit/` (pure Swift, no SwiftUI)
+
+| File | Owns / Key Symbols |
+| --- | --- |
+| `SubtitleExporter.swift` | `SRTExporter`, `ASSExporter` (`[Script Info]` PlayRes + LayoutRes, styles, merge hooks), `SubtitleExportOptions.extraASSBundles`, `SubtitleExporter` |
+| `MasterConsistencyAndASSMerge.swift` | `MasterConsistencyLinter`, `ASSNonDialoguePackage`, `ASSMergeInput`, `ASSStyleMerger.merge` (styles + non-dialogue events) |
+| `KaraokeEngine.swift` | S-057 `KaraokeDocument`, `KaraokeRenderConfig`, `KaraokeEngine.render/script/mergePackage`, `measuredJapanese/LatinAdvanceRatio` |
+| `ASSFontInspector.swift`, `ASSEffectDescriptor.swift` | Core Text style-face/glyph checks; plain-English override-tag descriptions for Sub Compare hover |
+| `SubCompareEngine.swift` | `SubCompareTrack`, `SubCompareCue`, word diff, `SubCompareTimestampMatch` (50 ms), track parsing |
+| `SubCompareSessionStore.swift`, `SubComparePDFExporter.swift` | `SubCompareSessionStore`, `SubCompareConsensusEngine`; S-055 CoreGraphics/CoreText vector PDF |
+| `SubtitleTimingAuditEngine.swift` | S-054 `SubtitleTimingAuditEngine`, `GlobalTimingDriftRecommendation`, `SignDetector`, `Timeline` |
+| `TimingRecommendationEngine.swift`, `FansubAutoTimingEngine.swift` | `SceneCutDetector`, `SpeechInterval`, `TimingRecommendationEngine`; `SceneCuts`, `ReadingSpeedPreset` |
+| `SeasonConsistencyAggregator.swift`, `ShowPresetFingerprint.swift` | `SeasonConsistencyReport`/findings; `ShowPresetSnapshot`, `ShowGlossaryEntry`, `TimingCleanupRules` |
+| `SubtitleCleanupEngine.swift`, `SubtitleQCLinter.swift` | `SubtitleCleanupEngine`, `CueFlagReason`, `FindReplaceEngine`; `SubtitleQCLinter`, `SubtitleQCIssue` |
+| `ChapterHelper.swift`, `ChapterMetadataEngine.swift` | S-056 `MediaChapter`, `ChapterHelper` (FFMETADATA1), `ChapterDraft`, `ChapterMetadataEngine` |
+| `DialoguePolisherHelpers.swift`, `OriginalCCReferenceHelper.swift` | `ASSTagPreserver`, `DialogueContextClipper`, `GlossaryConsensusPrePass`; S-034 CC reference layers |
+| `MissingLineDetector.swift`, `TypesetSweepEngine.swift` | STT-vs-OCR `MissingLineGap`; `TypesetSweepClusterer`, `TypesetSweepFFmpeg` |
+| `CueClusterer.swift`, `BoundaryRefiner.swift`, `TemporalMedianCompositor.swift` | Stage 1 `PerceptualHash`, `ClusteredCue`, `BoundaryRefiner`, crop compositing |
+| `CropGeometry.swift`, `BitmapRoutingPolicy.swift` | `NormalizedRect`, `ExclusionMask`, `EdgeClipDetector`; `BitmapPipelinePlan` |
+| `FFprobeParser.swift`, `FFmpegFrameCommand.swift`, `FFmpegStage1Pipeline.swift` | `ProbedMediaInfo`, `SubtitleTrackInfo`, `FFmpegFrameCommand`, `FFmpegStage1Pipeline` |
+| `AudioTrackExtractor.swift`, `AudioWaveformExtractor.swift`, `SoftsubExtractor.swift` | Audio extraction, `AudioWaveformExtractor`, `AudioWaveformWindowCache`, `SoftsubExtractor` |
+| `MKVMuxer.swift`, `LocalProcessBox.swift` | `MKVMuxer`, `MKVMuxOptions`; cancellable local tool process scope |
+| `StageCacheManager.swift`, `Stage2EscalationHelper.swift` | `StageCacheRecord`, `StageFingerprintSet`, cached cues; `Stage2EscalationHelper` tiers |
+| `Stage25EnrichmentEngine.swift`, `Stage35TranslationQAEngine.swift` | `STTTimestampAligner`; `ReleaseNotesBuilder`, `TranslationRevisionEntry` |
+| `EngineRegistry.swift`, `GeminiModelCatalog.swift`, `ASRModelCapabilities.swift` | `PipelineStage`, `Stage1Engine`, `Stage15STTEngine`, hosted tiers; `GeminiModelCatalog`; `ASRModelCapabilities` |
+| `WorkerProtocol.swift` | `WorkerCommand` and every worker payload/response type |
+| `WorkerProcessClient.swift`, `WorkerSyncPlan.swift` | `WorkerLaunchConfiguration.validated(for:)` credential binding, `WorkerProcessClient`; `WorkerManifest` |
+| `DependencyResolver.swift`, `DependencyCommandBuilder.swift` | `DependencyTool`, `DependencyResolver`, `ReadinessSummary`, install command plans |
+| `ModelCacheScanner.swift`, `MemoryBudgetPolicy.swift` | `ModelCacheScanner`, `LocalModelSpec`; `MemoryBudgetPolicy`, `ModelFitRating` |
+| `KeychainStore.swift`, `RemoteServerProfile.swift`, `BoundedHTTP.swift` | `SecretStoring`, `MacOSKeychainStore`; `RemoteServerProfile`/discovery; `RejectProviderRedirects` |
+| `BatchFolderScanner.swift`, `SmartDropRouter.swift`, `STTLanguageHintHelper.swift` | `BatchFolderScanner`; `SmartDropRouter`; `STTLanguageHintHelper` |
+| `StyleSampleStorage.swift`, `SafeFiles.swift`, `SubtitleTime.swift`, `AppConstants.swift`, `DockIconPolicy.swift` | Style samples; `SafeFiles`, `CropPathResolver`; time helpers; constants; `DockIconPolicy` |
+
+## Swift App & UI — `Sources/MultiLockOnSystem/` (SwiftUI, MainActor default)
+
+| File | Owns / Key Symbols |
+| --- | --- |
+| `App.swift` | `MultiLockOnSystemApp`, `AppDelegate` (`.terminateLater` teardown), `AppCommandSet` menus |
+| `Models.swift`, `DataModels.swift` | `AppModel`, `playbackControllers`, `BackgroundIO`; SwiftData `ExtractionJob`, `ShowPreset`, `SidebarItem` |
+| `ContentView.swift`, `WorkspacePages.swift` | Root split view (`onDisappear` teardown); `InspectorPanel`, `PipelinePresetToolbarMenu` |
+| `AppModel+Export.swift`, `ExportSheetView.swift` | `ExportContext`, `ExportPreflight`, `extraASSBundles` wiring; export sheet + chapter editor |
+| `AppModel+SubCompare.swift`, `SubCompareView.swift` | Sub Compare state, consensus, polish; `SubComparePage`, `SubCompareDiffText`, `DiffPill` |
+| `AppModel+TimingFixer.swift`, `TimingFixerView.swift` | S-054 `TimingFixerCueState`, dry-run preview, ignored signs; `TimingFixerPage` |
+| `AppModel+AIDrafts.swift`, `AIDraftsView.swift` | S-053 `AIDraftCueRow`; `AIDraftsPage`, `AIDraftRowCard` |
+| `AppModel+Review.swift`, `AppModel+CueEditing.swift`, `FlaggedReviewView.swift`, `FindReplaceBarView.swift` | Review/undo snapshots, `PendingCueEdit`; `FlaggedReviewPage`; find & replace |
+| `AppModel+SeasonConsistency.swift`, `SeasonConsistencyPanel.swift` | `SeasonScopeChoice`, `SeasonTextChange`; `SeasonConsistencyPanel` |
+| `AppModel+Presets.swift`, `PresetsGlossaryView.swift`, `StyleSampleStripView.swift` | `ShowPresetBundle`, glossary extraction; `PresetsGlossaryPage`; style sample strip |
+| `AppModel+DialoguePolisher.swift`, `DialoguePolisherView.swift`, `LinePolishRunner.swift`, `ConflictJudgeRunner.swift` | Polish sessions/sheet; `LinePolishRunner` (+ chapter generation); AI Conflict Judge |
+| `AppModel+BatchQueue.swift`, `BatchQueuePanel.swift`, `BatchFolderImportSheet.swift` | `ImportProbe`, batch queue UI, folder import |
+| `AppModel+BitmapSources.swift`, `BitmapSubsView.swift`, `DVDTitlePickerSheet.swift`, `Stage1BitmapRunner.swift` | DVD/PGS bitmap sources, `BitmapSubsPage`, title picker, bitmap Stage 1 |
+| `AppModel+Stage1Extraction/Stage2AndQA/AudioEnrichment/StagePreparation/Jobs.swift` | Pipeline orchestration on `AppModel`; `StagePreparation`, cache inspection |
+| `Stage1Runner.swift`, `Stage15Runner.swift`, `Stage2Runner.swift`, `Stage25Runner.swift`, `Stage35Runner.swift`, `StreamingProcessRunner.swift` | Off-main stage runners (`*RunRequest`/`*RunOutcome`/`*ProgressUpdate`), Vision OCR, process streaming |
+| `CaptureQueueView.swift`, `FrameScrubberService.swift`, `STTCompareView.swift` | `CaptureQueuePage`, `FrameScrubberController`; `STTComparePage` |
+| `EngineManager.swift`, `DependencyManager.swift`, `ModelCacheManager.swift`, `WorkerSyncService.swift`, `MediaProbeService.swift` | Engine config, dependency/model state, worker venv sync, ffprobe facade |
+| `MenuBarMonitorView.swift`, `AppIconController.swift`, `NotificationService.swift`, `AudioClipPlayerService.swift` | Menu bar monitor leaves, standby/active Dock icon, notifications, audio clips |
+| `SelfTest.swift`, `Snapshot.swift`, `SeedData.swift`, `Benchmark.swift` | `SelfTest` checks, `tools/snap.sh` snapshots, seeded mock data, `BenchmarkRunner` |
+| `SettingsView.swift`, `UI/EnginesSettings.swift`, `UI/DependenciesSettings.swift`, `UI/RemoteServersSettingsSection.swift`, `UI/AppearanceSettings.swift` | Settings tabs, stage cards, model rows, remote servers, accent picker |
+| `UI/Grid.swift`, `UI/Layout.swift`, `UI/Motion.swift`, `UI/Radius.swift`, `UI/Surfaces.swift`, `UI/Theme.swift` | Tokens: `Space`, `GridProbes`, `LayoutMetric`, `Motion`, `Radius`, `Surface`, `Theme`/`Palette` |
+| `UI/Components.swift`, `UI/WindowBehavior.swift` | `StatusBadge`, `InlineBanner`, `SectionCard`, `AdaptiveOptionPicker`, `InfoPopoverButton`; window hooks |
+| `DesignKit/KitTokens.swift`, `KitMotion.swift`, `KitGlass.swift`, `KitConfidence.swift`, `KitGallery.swift` | `KitInk`, `KitMetric`, `KitMotion`, `KitGlassPill`, confidence colors, `KitGalleryView` |
+| `DesignKit/Components/PsychoFramePlayerController.swift`, `PsychoFramePlayerView.swift` | PsychoFrame wrapper, `ASSMatrixMismatch`, waveform slicer; player view, scrubber, safe-area guides |
+| `DesignKit/Components/AudioWaveformStripView.swift`, `ReviewControls.swift` | `AudioWaveformStripView` (ghost bar), `CueWaveformPanel`; `ReviewKeyMonitor` (J/K/Space/T/M/B/1–4) |
+| `DesignKit/Components/STTCompareCard.swift`, `OCRDiffStrip.swift`, `CachedCropImage.swift`, `DesignKit/VideoCropOverlay.swift` | STT compare card, OCR diff strip, `CropImageCache`, crop overlay |
+
+## Python Worker — `worker/src/multi_lock_on_system_worker/`
+
+| File | Owns / Key Symbols |
+| --- | --- |
+| `main.py`, `protocol.py` | `handle_request()` command dispatch, `health_payload()`; `parse_request_line()`, `emit_event()` |
+| `credentials.py`, `provider_http.py`, `safety.py` | `resolve_api_key()`, `validate_base_url()`; bounded HTTP `post()`; `bounded_json()`, `redact()`, atomic writes |
+| `rate_limit.py`, `telemetry.py`, `memory.py` | `classify_rate_limit_error()`, `BatchCheckpointStore`; `TokenUsageAccumulator`; MLX/PyTorch memory release |
+| `stage15_stt.py`, `stt_reconcile.py` | Stage 1.5 STT (`sanitize_initial_prompt()`, MOSS, Whisper); dual-dialogue reconcile + speaker stitching |
+| `stage2_ocr.py`, `prompts.py`, `contact_sheet.py` | Stage 2 Vision OCR providers + schema validation; prefix-cached prompts; numbered contact sheets |
+| `stage25_enrich.py`, `stage35_qa.py` | Stage 2.5 romanization/enrichment batches; Stage 3.5 translation QA |
+| `line_polish.py`, `ai_draft.py`, `glossary_extractor.py`, `chapter_generator.py`, `conflict_judge.py` | LLM commands: `polishLine`, `generateAIDraft` (S-053), `extractGlossary`, `generateChapters` (S-056), conflict judge |
+| `hepburn.py`, `karaoke.py` | Canonical ASCII Modified Hepburn; S-057 `align_karaoke` zero-AI TV/Full lyric alignment |
+| `dvd_bitmap.py`, `pgs_bitmap.py` | VobSub/SPU + IFO parsing; PGS RLE decode/encode and display cues |

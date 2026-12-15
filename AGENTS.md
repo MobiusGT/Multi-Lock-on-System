@@ -1,5 +1,7 @@
 # Multi Lock-on System
 
+Read `docs/FILE-MAP.md` first for symbol and file lookup instead of broad repo greps.
+
 Build a native Swift + SwiftUI subtitle extraction and review app for macOS 27+ on Apple Silicon (arm64 only). Keep the UI in `Sources/MultiLockOnSystem/` and reusable Swift logic in `Sources/MultiLockOnSystemKit/` without SwiftUI. The app target defaults to MainActor isolation. Keep process, decoding and model work away from UI updates. Respect task cancellation and transfer Sendable values across isolation boundaries.
 
 The local uv-managed Python package `multi_lock_on_system_worker` lives under `worker/src/` and ships in `Resources/worker/`. Keep secrets in Keychain and scope worker credentials to the selected role and endpoint. Every LLM worker command (`polishLine`, `generateAIDraft`, `extractGlossary`, `generateChapters`) needs an explicit `PRIMARY` credential-binding branch in `WorkerLaunchConfiguration.validated(for:)`; a missing branch silently clears its credentials. Preserve loopback and LAN servers and the nil initial prompt required by anime-whisper. Never overwrite source media.

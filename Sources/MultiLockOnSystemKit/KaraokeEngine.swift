@@ -1,3 +1,5 @@
+import CoreGraphics
+import CoreText
 import Foundation
 
 // MARK: - S-057 Bilingual Karaoke Models
@@ -409,6 +411,89 @@ public enum KaraokeEngine: Sendable {
         let rendered = render(document, config: config)
         return ASSNonDialoguePackage(playResX: rendered.playResX, playResY: rendered.playResY,
                                      rawStyleLines: rendered.styleLines, events: rendered.events)
+    }
+}
+
+// MARK: - Measured font metrics
+
+extension KaraokeEngine {
+    /// Estimated ratios `KaraokeRenderConfig` defaults to and Core Text measurement falls back to.
+    public static let fallbackJapaneseAdvanceRatio = 0.81
+    public static let fallbackLatinAdvanceRatio = 0.9
+
+    /// Full-width hiragana, katakana and common lyric kanji, one UTF-16 unit each.
+    static let japaneseAdvanceSample = "あいうえおかきくさしすたちつなにのはまやゆよらりるをんアイウカキクサシスタチツナニ日本語愛夢心空光君歌声"
+
+    /// Average full-width Japanese advance as a fraction of the ASS `\fs`, the meaning of
+    /// `KaraokeRenderConfig.japaneseAdvanceRatio`. Core Text advances are divided by the cell libass
+    /// sizes fonts by, so Hiragino Sans measures about 0.81. Falls back to `fallbackJapaneseAdvanceRatio`
+    /// when `fontName` (a leading vertical `@` is ignored) is not installed or lacks any sample glyph.
+    public static func measuredJapaneseAdvanceRatio(fontName: String, fontSize: Double) -> Double {
+        measuredAdvanceRatio(fontName: fontName, fontSize: fontSize, sample: japaneseAdvanceSample)
+            ?? fallbackJapaneseAdvanceRatio
+    }
+
+    /// One em as a fraction of the ASS `\fs`, the scale the em estimates of `advance(_:)` need for Romaji
+    /// and translation text (`KaraokeRenderConfig.latinAdvanceRatio`). Arial measures about 0.9. Falls
+    /// back to `fallbackLatinAdvanceRatio` when `fontName` is not installed.
+    public static func measuredLatinAdvanceRatio(fontName: String, fontSize: Double) -> Double {
+        measuredAdvanceRatio(fontName: fontName, fontSize: fontSize, sample: nil) ?? fallbackLatinAdvanceRatio
+    }
+
+    /// Core Text objects stay inside one call, so only the `Double` crosses isolation boundaries.
+    /// `fontSize` only selects the optical size; the ratio is otherwise size-independent.
+    static func measuredAdvanceRatio(fontName: String, fontSize: Double, sample: String?) -> Double? {
+        let requested = String(fontName.trimmingCharacters(in: .whitespaces).drop { $0 == "@" })
+            .trimmingCharacters(in: .whitespaces)
+        guard !requested.isEmpty else { return nil }
+        let font = CTFontCreateWithName(requested as CFString, CGFloat(fontSize.isFinite && fontSize > 0 ? fontSize : 100), nil)
+        // `CTFontCreateWithName` silently substitutes a default face for an unknown name.
+        let names = [CTFontCopyFamilyName(font), CTFontCopyPostScriptName(font), CTFontCopyFullName(font), CTFontCopyDisplayName(font)]
+        guard names.contains(where: { ($0 as String).caseInsensitiveCompare(requested) == .orderedSame }),
+              let cell = libassCellEm(font)
+        else { return nil }
+
+        var advanceEm = 1.0
+        if let sample {
+            let characters = Array(sample.utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: characters.count)
+            guard !characters.isEmpty,
+                  CTFontGetGlyphsForCharacters(font, characters, &glyphs, characters.count),
+                  !glyphs.contains(0)
+            else { return nil }
+            let total = Double(CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, nil, glyphs.count))
+            advanceEm = total / Double(glyphs.count) / Double(CTFontGetSize(font))
+        }
+        let ratio = advanceEm / cell
+        return ratio.isFinite && (0.5...1.2).contains(ratio) ? ratio : nil
+    }
+
+    /// Height in em of the cell libass sizes `\fs` by: OS/2 `usWinAscent + usWinDescent` read as signed
+    /// shorts, as libass `set_font_metrics` does, else Core Text's ascent + descent.
+    static func libassCellEm(_ font: CTFont) -> Double? {
+        let unitsPerEm = Double(CTFontGetUnitsPerEm(font))
+        if unitsPerEm > 0, let table = CTFontCopyTable(font, CTFontTableTag(kCTFontTableOS2), []) {
+            let bytes = [UInt8](table as Data)
+            if bytes.count >= 78 {
+                func short(_ offset: Int) -> Int {
+                    Int(Int16(bitPattern: UInt16(bytes[offset]) << 8 | UInt16(bytes[offset + 1])))
+                }
+                let units = short(74) + short(76)
+                if units > 0 { return Double(units) / unitsPerEm }
+            }
+        }
+        let size = Double(CTFontGetSize(font))
+        let cell = (Double(CTFontGetAscent(font)) + Double(CTFontGetDescent(font))) / size
+        return size > 0 && cell.isFinite && cell > 0 ? cell : nil
+    }
+}
+
+extension KaraokeRenderConfig {
+    /// Opt-in: replaces the estimated advance ratios with Core Text measurements of the chosen fonts,
+    /// keeping 0.81 / 0.9 for any font that cannot be measured.
+    public mutating func applyMeasuredAdvanceRatios() {
+        japaneseAdvanceRatio = KaraokeEngine.measuredJapaneseAdvanceRatio(fontName: japaneseFontName, fontSize: japaneseFontSize)
+        latinAdvanceRatio = KaraokeEngine.measuredLatinAdvanceRatio(fontName: romajiFontName, fontSize: romajiFontSize)
     }
 }
 
