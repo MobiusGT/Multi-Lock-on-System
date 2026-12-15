@@ -65,14 +65,6 @@ Nine sidebar workspaces, each one keystroke away:
 
 Settings (`⌘,`) holds Dependencies, Engines, and Keychain-backed API keys.
 
-### New in `v1.1.0`
-
-- **`PsychoFrame` Native Playback:** Embedded VideoToolbox player with live `.ass` overlay (`libass`), frame-accurate scrubbing, and A/B subtitle preview across review, timing and karaoke workspaces.
-- **Dialogue Polisher (`⇧⌘P`):** Single-line English + Romaji rewrites with context windows, tag-safe ASS override preservation, and `⌘Z` undo.
-- **Export Chapters:** Hybrid spoiler-free MKV chapters—zero-AI structural detection plus opt-in AI scene names—with Confirm, Edit and Delete before muxing.
-- **App-Wide ASCII Modified Hepburn:** One romanizer (`hepburn.py` via `cutlet` + `fugashi`) for Sub Compare, Glossary, AI Drafts and Karaoke—no macrons, `ou`/`uu`/`ei` long vowels.
-- **Level 3 Cross-Chunk Speaker Stitching:** Diarized chunks keep one speaker label per character across the episode using `microsoft/wavlm-base-plus-sv` embeddings (optional `diarization` extra), falling back offline to spectral and overlap matching.
-
 ---
 
 ## Supported Formats
