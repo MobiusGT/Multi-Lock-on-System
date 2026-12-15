@@ -15,6 +15,7 @@ import unicodedata
 from typing import Any, Callable
 
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
+from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.provider_http import post
 from multi_lock_on_system_worker.rate_limit import (
@@ -41,42 +42,11 @@ ENGLISH_AND_ROMAJI_ONLY_RULE = (
     "Hepburn Romanized form and English meaning only."
 )
 
-_MACRON_TRANSLATION = str.maketrans(
-    {
-        "ā": "aa",
-        "ī": "ii",
-        "ū": "uu",
-        "ē": "ei",
-        "ō": "ou",
-        "Ā": "Aa",
-        "Ī": "Ii",
-        "Ū": "Uu",
-        "Ē": "Ei",
-        "Ō": "Ou",
-        "â": "aa",
-        "î": "ii",
-        "û": "uu",
-        "ê": "ei",
-        "ô": "ou",
-    }
-)
-
 _ASS_OVERRIDE_BLOCK_RE = re.compile(r"\{[^{}]*\}")
 
 
 class LinePolishError(RuntimeError):
     """Raised when AI line polish fails or violates the English + Romanization-only guard."""
-
-
-def normalize_ascii_hepburn(text: str) -> str:
-    """Normalizes Romanized text to strict ASCII Modified Hepburn without macrons."""
-    if not text:
-        return ""
-    normalized = unicodedata.normalize("NFKC", text).translate(_MACRON_TRANSLATION)
-    # Remove any combining macron/circumflex marks left after decomposition
-    decomposed = unicodedata.normalize("NFD", normalized)
-    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-    return unicodedata.normalize("NFKC", stripped).strip()
 
 
 def contains_disallowed_script(text: str) -> list[str]:
@@ -372,7 +342,8 @@ def parse_and_validate_polish_response(raw_text: str) -> tuple[list[dict[str, st
         text = strip_ass_override_tags(str(entry.get("text") or ""))
         tone = str(entry.get("tone") or "Natural / Spoken").strip() or "Natural / Spoken"
         note = str(entry.get("note") or "").strip()
-        text, tone, note = (unicodedata.normalize("NFKC", s) for s in (text, tone, note))
+        text, tone = (unicodedata.normalize("NFKC", s) for s in (text, tone))
+        note = normalize_ascii_hepburn(note)  # nuance notes quote ASCII Modified Hepburn Romaji
         if not text:
             continue
 

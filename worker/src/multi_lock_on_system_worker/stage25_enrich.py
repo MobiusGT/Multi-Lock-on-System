@@ -13,6 +13,7 @@ from typing import Any, Callable, Sequence
 
 from .provider_http import gemini_client, post
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
+from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn, romanize_japanese
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import (
     BatchCheckpointStore,
@@ -27,9 +28,6 @@ from multi_lock_on_system_worker.telemetry import (
     extract_gemini_usage,
     extract_openai_usage,
 )
-
-_CUTLET_INSTANCE: Any = None
-_KAKASI_INSTANCE: Any = None
 
 LOCAL_MEMORY_HEAVY_TRANSLATORS = frozenset({"localLLM"})
 LARGE_CONTEXT_CLOUD_ENGINES = frozenset({"cloudLLM", "geminiAPI", "openAICustom"})
@@ -122,48 +120,19 @@ def build_text_batches(
 
 
 def romanize_deterministic(text: str, source_language: str) -> str:
-    """Offline phonetic romanizer: cutlet/pykakasi for Japanese, pypinyin for Chinese, korean-romanizer for Korean."""
+    """Offline phonetic romanizer: canonical ASCII Modified Hepburn for Japanese (`hepburn.py`),
+    pypinyin for Chinese, korean-romanizer for Korean."""
     stripped = (text or "").strip()
     if not stripped:
         return ""
 
     lang = canonical_iso639_2(source_language)
     if lang == "jpn":
-        return _romanize_japanese(stripped)
+        return romanize_japanese(stripped)
     if lang == "zho":
         return _romanize_chinese(stripped)
     if lang == "kor":
         return _romanize_korean(stripped)
-    return ""
-
-
-def _romanize_japanese(text: str) -> str:
-    global _CUTLET_INSTANCE, _KAKASI_INSTANCE
-    try:
-        if _CUTLET_INSTANCE is None:
-            import cutlet  # type: ignore[import-not-found]
-
-            katsu = cutlet.Cutlet()
-            katsu.use_foreign_spelling = False
-            _CUTLET_INSTANCE = katsu
-        out = str(_CUTLET_INSTANCE.romaji(text)).strip()
-        if out:
-            return out
-    except Exception:
-        pass
-
-    try:
-        if _KAKASI_INSTANCE is None:
-            import pykakasi  # type: ignore[import-not-found]
-
-            _KAKASI_INSTANCE = pykakasi.kakasi()
-        tokens = _KAKASI_INSTANCE.convert(text)
-        joined = " ".join(str(tok.get("hepburn") or "").strip() for tok in tokens if str(tok.get("hepburn") or "").strip())
-        if joined:
-            return re.sub(r"\s+([,.!?])", r"\1", joined)
-    except Exception:
-        pass
-
     return ""
 
 
@@ -744,7 +713,8 @@ def run_stage25_enrich(
                 if not entry:
                     continue
                 if needs_llm_romanize and entry.get("romanized"):
-                    seg["romanized"] = entry["romanized"]
+                    rom = entry["romanized"]
+                    seg["romanized"] = normalize_ascii_hepburn(rom) if seg["language"] == "jpn" else rom
                 if needs_translate and entry.get("english_translation"):
                     seg["englishTranslation"] = entry["english_translation"]
 

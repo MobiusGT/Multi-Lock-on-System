@@ -131,7 +131,12 @@ public struct WorkerLaunchConfiguration: Equatable, Sendable {
             }
             try result.setEndpointEnvironment(binding, for: role)
         }
-        if request.command == .judgeConflicts {
+        if request.command == .alignKaraoke {
+            // S-057 karaoke is zero-AI: credentials stay cleared even if other payloads ride along.
+            guard request.alignKaraoke != nil else {
+                throw WorkerProtocolError.processLaunchFailed("Missing karaoke alignment request.")
+            }
+        } else if request.command == .judgeConflicts {
             guard let payload = request.judgeConflicts else {
                 throw WorkerProtocolError.processLaunchFailed("Missing conflict judge request.")
             }
@@ -328,6 +333,23 @@ public enum WorkerProcessClient: Sendable {
         } onCancel: {
             processBox.terminateTreeAndClear()
         }
+    }
+
+    /// Runs the zero-AI S-057 `align_karaoke` command and returns its timed bilingual document.
+    public static func alignKaraoke(
+        _ payload: WorkerAlignKaraokePayload,
+        launch: WorkerLaunchConfiguration,
+        processBox: WorkerProcessBox = WorkerProcessBox(),
+        deadline: DispatchTime? = nil,
+        onEvent: (@Sendable (WorkerEvent) -> Void)? = nil
+    ) async throws -> KaraokeDocument {
+        let execution = try await execute(
+            request: .alignKaraoke(payload), launch: launch, processBox: processBox, deadline: deadline, onEvent: onEvent
+        )
+        guard let document = execution.terminalEvent.karaokeResult else {
+            throw WorkerProtocolError.missingTerminalEvent
+        }
+        return document
     }
 
     /// Recursively discovers all descendant PIDs of `rootPID` using macOS `libproc` (`proc_listchildpids`).

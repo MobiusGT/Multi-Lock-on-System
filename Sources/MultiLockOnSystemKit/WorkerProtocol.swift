@@ -15,6 +15,7 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case generateAIDraft = "generate_ai_draft"
     case extractGlossary = "extract_glossary"
     case generateChapters = "generate_chapters"
+    case alignKaraoke = "align_karaoke"
 }
 
 // MARK: - Shared Input Data Types
@@ -1169,6 +1170,70 @@ public struct WorkerGenerateChaptersResult: Equatable, Codable, Sendable {
     }
 }
 
+// MARK: - S-057 Bilingual Karaoke Payloads (zero-AI)
+
+/// One pasted lyric line. Ruby markup (`漢字(かな)`, `｜base《reading》`) stays in `text`.
+/// Pre-timed lines (`startMs`/`endMs`) keep their timing instead of ASR anchors.
+public struct WorkerKaraokeLyricInput: Equatable, Codable, Sendable {
+    public var text: String
+    public var translation: String
+    public var stanza: Int?
+    public var startMs: Int?
+    public var endMs: Int?
+
+    public init(text: String, translation: String = "", stanza: Int? = nil, startMs: Int? = nil, endMs: Int? = nil) {
+        self.text = text
+        self.translation = translation
+        self.stanza = stanza
+        self.startMs = startMs.map { max(0, $0) }
+        self.endMs = endMs
+    }
+}
+
+/// An existing Stage 1.5 STT segment reused as a timing anchor. Karaoke never runs transcription itself.
+public struct WorkerKaraokeASRSegment: Equatable, Codable, Sendable {
+    public var startMs: Int
+    public var endMs: Int
+    public var text: String
+    public var words: [STTWordTimestamp]?
+
+    public init(startMs: Int, endMs: Int, text: String, words: [STTWordTimestamp]? = nil) {
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.text = text
+        self.words = words
+    }
+
+    public init(_ segment: CachedSTTSegment) {
+        self.init(startMs: segment.startMs, endMs: segment.endMs, text: segment.text, words: segment.words)
+    }
+}
+
+public struct WorkerAlignKaraokePayload: Equatable, Codable, Sendable {
+    public var lyrics: [WorkerKaraokeLyricInput]
+    public var asrSegments: [WorkerKaraokeASRSegment]
+    /// Song span inside the media (OP/ED range). Both nil means the ASR or lyric extent.
+    public var songStartMs: Int?
+    public var songEndMs: Int?
+    public var cutMode: KaraokeCutMode
+
+    public init(
+        lyrics: [WorkerKaraokeLyricInput],
+        asrSegments: [WorkerKaraokeASRSegment] = [],
+        songStartMs: Int? = nil,
+        songEndMs: Int? = nil,
+        cutMode: KaraokeCutMode = .auto
+    ) {
+        self.lyrics = lyrics
+        self.asrSegments = asrSegments
+        self.songStartMs = songStartMs.map { max(0, $0) }
+        self.songEndMs = songEndMs
+        self.cutMode = cutMode
+    }
+}
+
+public typealias WorkerAlignKaraokeResult = KaraokeDocument
+
 // MARK: - S-045 Conflict Judge (track numbers on the wire are one-based)
 
 public struct WorkerConflictCandidate: Equatable, Codable, Sendable {
@@ -1275,6 +1340,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var generateAIDraft: WorkerGenerateAIDraftPayload?
     public var extractGlossary: WorkerExtractGlossaryPayload?
     public var generateChapters: WorkerGenerateChaptersPayload?
+    public var alignKaraoke: WorkerAlignKaraokePayload?
 
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
@@ -1292,7 +1358,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         judgeConflicts: WorkerJudgeConflictsPayload? = nil,
         generateAIDraft: WorkerGenerateAIDraftPayload? = nil,
         extractGlossary: WorkerExtractGlossaryPayload? = nil,
-        generateChapters: WorkerGenerateChaptersPayload? = nil
+        generateChapters: WorkerGenerateChaptersPayload? = nil,
+        alignKaraoke: WorkerAlignKaraokePayload? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.requestID = requestID
@@ -1310,6 +1377,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         self.generateAIDraft = generateAIDraft
         self.extractGlossary = extractGlossary
         self.generateChapters = generateChapters
+        self.alignKaraoke = alignKaraoke
     }
 
     public static func testEngine(_ payload: WorkerTestEnginePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
@@ -1362,6 +1430,10 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
 
     public static func generateChapters(_ payload: WorkerGenerateChaptersPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
         WorkerRequest(requestID: requestID, command: .generateChapters, generateChapters: payload)
+    }
+
+    public static func alignKaraoke(_ payload: WorkerAlignKaraokePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .alignKaraoke, alignKaraoke: payload)
     }
 }
 
@@ -1988,6 +2060,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var aiDraftResult: WorkerGenerateAIDraftResult?
     public var glossaryExtractResult: WorkerExtractGlossaryResult?
     public var chaptersResult: WorkerGenerateChaptersResult?
+    public var karaokeResult: WorkerAlignKaraokeResult?
     public var genericResult: WorkerGenericStageResult?
 
     public init(
@@ -2017,6 +2090,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         aiDraftResult: WorkerGenerateAIDraftResult? = nil,
         glossaryExtractResult: WorkerExtractGlossaryResult? = nil,
         chaptersResult: WorkerGenerateChaptersResult? = nil,
+        karaokeResult: WorkerAlignKaraokeResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -2045,6 +2119,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.aiDraftResult = aiDraftResult
         self.glossaryExtractResult = glossaryExtractResult
         self.chaptersResult = chaptersResult
+        self.karaokeResult = karaokeResult
         self.genericResult = genericResult
     }
 }

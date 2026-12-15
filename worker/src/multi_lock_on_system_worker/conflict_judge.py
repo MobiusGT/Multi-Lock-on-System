@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from typing import Any, Callable
 
 from multi_lock_on_system_worker.credentials import resolve_api_key, validate_base_url
+from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn
 from multi_lock_on_system_worker.line_polish import validate_english_romaji_only
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.provider_http import gemini_client, post
@@ -77,7 +77,7 @@ def _parse(raw: str, batch: list[dict]) -> tuple[list[dict], bool]:
         if invalid:
             retry = True
             rationale = "Review this choice against the original dialogue."
-        rationale = " ".join(unicodedata.normalize("NFKC", rationale).split())[:320]
+        rationale = " ".join(normalize_ascii_hepburn(rationale).split())[:320]
         track = item.get("recommended_track")
         confidence = item.get("confidence")
         if uid in results or type(track) is not int or confidence not in ("high", "medium", "low"):

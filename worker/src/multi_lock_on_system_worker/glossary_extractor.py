@@ -9,10 +9,10 @@ import unicodedata
 from typing import Any, Callable
 
 from multi_lock_on_system_worker.credentials import optional_base_url
+from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn
 from multi_lock_on_system_worker.line_polish import (
     LOCAL_MEMORY_HEAVY_POLISH_ENGINES,
     dispatch_structured_llm,
-    normalize_ascii_hepburn,
 )
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import (

@@ -1,0 +1,790 @@
+import Foundation
+
+// MARK: - S-057 Bilingual Karaoke Models
+
+/// Song cut for karaoke alignment. `auto` lets the worker classify TV vs. Full size.
+public enum KaraokeCutMode: String, CaseIterable, Codable, Sendable {
+    case auto, tvSize, fullSize
+}
+
+/// Karaoke timing tag: `\k` highlights each syllable at once, `\kf` sweeps it left to right.
+public enum KaraokeTagStyle: String, CaseIterable, Codable, Sendable {
+    case k, kf
+
+    public var tag: String { "\\" + rawValue }
+}
+
+/// Classic Fansub (Romaji top, Japanese bottom) or vertical Japanese columns at the left or right edge.
+public enum KaraokeLayoutMode: String, CaseIterable, Codable, Sendable {
+    case classicFansub, verticalLeft, verticalRight
+
+    public var isVertical: Bool { self != .classicFansub }
+}
+
+/// `ruby` and `ateji` come from lyric markup (`漢字(かな)`, `｜base《reading》`); `ateji` differs from
+/// the dictionary reading. `reading` is an implicit dictionary reading for a kanji word.
+public enum KaraokeRubyKind: String, CaseIterable, Codable, Sendable {
+    case ruby, ateji, reading
+}
+
+public enum KaraokeTimingSource: String, CaseIterable, Codable, Sendable {
+    case provided, asrWords, asrSegment, estimated
+}
+
+/// One timed karaoke unit: a mora (or a `っ` geminate pair) with its ASCII Modified Hepburn Romaji.
+/// Punctuation and spaces have `moraCount == 0` and attach to the neighboring syllable.
+public struct KaraokeSyllable: Equatable, Codable, Sendable {
+    public var text: String
+    public var romaji: String
+    public var moraCount: Int
+    public var durationCs: Int
+    public var rubyIndex: Int?
+    public var spaceBefore: Bool
+
+    public init(
+        text: String,
+        romaji: String,
+        moraCount: Int = 1,
+        durationCs: Int = 0,
+        rubyIndex: Int? = nil,
+        spaceBefore: Bool = false
+    ) {
+        self.text = text
+        self.romaji = romaji
+        self.moraCount = max(0, moraCount)
+        self.durationCs = max(0, durationCs)
+        self.rubyIndex = rubyIndex
+        self.spaceBefore = spaceBefore
+    }
+
+    /// Untimed punctuation or spacing that renders inside the neighboring `\k` block.
+    var attaches: Bool { moraCount == 0 && durationCs == 0 }
+}
+
+/// A base that renders once on the Japanese line while its reading syllables carry timing and Romaji.
+public struct KaraokeRubySpan: Equatable, Codable, Sendable {
+    public var base: String
+    public var reading: String
+    public var kind: KaraokeRubyKind
+    public var firstSyllable: Int
+    public var syllableCount: Int
+
+    public init(base: String, reading: String, kind: KaraokeRubyKind = .ruby, firstSyllable: Int, syllableCount: Int) {
+        self.base = base
+        self.reading = reading
+        self.kind = kind
+        self.firstSyllable = max(0, firstSyllable)
+        self.syllableCount = max(0, syllableCount)
+    }
+}
+
+public struct KaraokeLine: Identifiable, Equatable, Codable, Sendable {
+    public var id: Int { index }
+    public var index: Int
+    public var sourceIndex: Int
+    public var stanza: Int
+    public var startMs: Int
+    public var endMs: Int
+    /// Lyric line as entered, including ruby markup.
+    public var text: String
+    /// Display text with ruby markup removed.
+    public var japanese: String
+    public var romaji: String
+    public var translation: String
+    public var syllables: [KaraokeSyllable]
+    public var rubySpans: [KaraokeRubySpan]
+    public var timingSource: KaraokeTimingSource
+    public var anchorScore: Double?
+
+    public init(
+        index: Int,
+        sourceIndex: Int? = nil,
+        stanza: Int = 0,
+        startMs: Int,
+        endMs: Int,
+        text: String,
+        japanese: String? = nil,
+        romaji: String,
+        translation: String = "",
+        syllables: [KaraokeSyllable],
+        rubySpans: [KaraokeRubySpan] = [],
+        timingSource: KaraokeTimingSource = .provided,
+        anchorScore: Double? = nil
+    ) {
+        self.index = index
+        self.sourceIndex = sourceIndex ?? index
+        self.stanza = stanza
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.text = text
+        self.japanese = japanese ?? text
+        self.romaji = romaji
+        self.translation = translation
+        self.syllables = syllables
+        self.rubySpans = rubySpans
+        self.timingSource = timingSource
+        self.anchorScore = anchorScore
+    }
+}
+
+/// Result of the zero-AI `align_karaoke` worker command and the input to `KaraokeEngine`.
+public struct KaraokeDocument: Equatable, Codable, Sendable {
+    public var requestedCutMode: KaraokeCutMode
+    public var detectedCutMode: KaraokeCutMode
+    public var resolvedCutMode: KaraokeCutMode
+    /// Whether the pasted lyrics look like TV-size or Full-size lyrics.
+    public var lyricsCoverage: KaraokeCutMode
+    public var detectionConfidence: Double
+    public var detectionReason: String
+    public var songStartMs: Int
+    public var songEndMs: Int
+    public var sourceLineCount: Int
+    public var selectedLineIndices: [Int]
+    public var asrAnchoredLineCount: Int
+    public var romanizationBackend: String
+    public var warnings: [String]
+    public var lines: [KaraokeLine]
+
+    public init(
+        requestedCutMode: KaraokeCutMode = .auto,
+        detectedCutMode: KaraokeCutMode = .tvSize,
+        resolvedCutMode: KaraokeCutMode = .tvSize,
+        lyricsCoverage: KaraokeCutMode = .tvSize,
+        detectionConfidence: Double = 0,
+        detectionReason: String = "",
+        songStartMs: Int = 0,
+        songEndMs: Int = 0,
+        sourceLineCount: Int? = nil,
+        selectedLineIndices: [Int]? = nil,
+        asrAnchoredLineCount: Int = 0,
+        romanizationBackend: String = "",
+        warnings: [String] = [],
+        lines: [KaraokeLine]
+    ) {
+        self.requestedCutMode = requestedCutMode
+        self.detectedCutMode = detectedCutMode
+        self.resolvedCutMode = resolvedCutMode
+        self.lyricsCoverage = lyricsCoverage
+        self.detectionConfidence = detectionConfidence
+        self.detectionReason = detectionReason
+        self.songStartMs = songStartMs
+        self.songEndMs = songEndMs
+        self.sourceLineCount = sourceLineCount ?? lines.count
+        self.selectedLineIndices = selectedLineIndices ?? lines.map(\.sourceIndex)
+        self.asrAnchoredLineCount = asrAnchoredLineCount
+        self.romanizationBackend = romanizationBackend
+        self.warnings = warnings
+        self.lines = lines
+    }
+}
+
+/// Presentation for `KaraokeEngine`. Font sizes are in 1080p reference pixels and scale with `videoHeight`.
+public struct KaraokeRenderConfig: Equatable, Codable, Sendable {
+    public var layout: KaraokeLayoutMode = .classicFansub
+    public var tagStyle: KaraokeTagStyle = .k
+    public var videoWidth: Int = 1920
+    public var videoHeight: Int = 1080
+    public var romajiFontName: String = "Arial"
+    public var japaneseFontName: String = "Hiragino Sans"
+    public var romajiFontSize: Double = 52
+    public var japaneseFontSize: Double = 60
+    public var translationFontSize: Double = 46
+    public var rubyScale: Double = 0.5
+    public var showRomaji = true
+    public var showJapanese = true
+    public var showTranslation = true
+    public var showRuby = true
+    /// Also show implicit dictionary readings (furigana) over every kanji, not just lyric ruby.
+    public var showReadingRuby = false
+    /// Sung (highlighted) and unsung syllable colors, `#RRGGBB`.
+    public var highlightColorHex = "#5EC8FF"
+    public var baseColorHex = "#FFFFFF"
+    public var outlineColorHex = "#141414"
+    /// Advance of one full-width glyph as a fraction of the ASS font size. libass and VSFilter size
+    /// fonts by their OS/2 win cell, so Hiragino Sans draws at 0.81× `\fs` and Arial at about 0.9×.
+    public var japaneseAdvanceRatio: Double = 0.81
+    public var latinAdvanceRatio: Double = 0.9
+    /// Title-safe inset on every edge, as a fraction of the frame.
+    public var safeAreaFraction: Double = 0.05
+    public var title = ""
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = KaraokeRenderConfig()
+        layout = try c.decodeIfPresent(KaraokeLayoutMode.self, forKey: .layout) ?? d.layout
+        tagStyle = try c.decodeIfPresent(KaraokeTagStyle.self, forKey: .tagStyle) ?? d.tagStyle
+        videoWidth = try c.decodeIfPresent(Int.self, forKey: .videoWidth) ?? d.videoWidth
+        videoHeight = try c.decodeIfPresent(Int.self, forKey: .videoHeight) ?? d.videoHeight
+        romajiFontName = try c.decodeIfPresent(String.self, forKey: .romajiFontName) ?? d.romajiFontName
+        japaneseFontName = try c.decodeIfPresent(String.self, forKey: .japaneseFontName) ?? d.japaneseFontName
+        romajiFontSize = try c.decodeIfPresent(Double.self, forKey: .romajiFontSize) ?? d.romajiFontSize
+        japaneseFontSize = try c.decodeIfPresent(Double.self, forKey: .japaneseFontSize) ?? d.japaneseFontSize
+        translationFontSize = try c.decodeIfPresent(Double.self, forKey: .translationFontSize) ?? d.translationFontSize
+        rubyScale = try c.decodeIfPresent(Double.self, forKey: .rubyScale) ?? d.rubyScale
+        showRomaji = try c.decodeIfPresent(Bool.self, forKey: .showRomaji) ?? d.showRomaji
+        showJapanese = try c.decodeIfPresent(Bool.self, forKey: .showJapanese) ?? d.showJapanese
+        showTranslation = try c.decodeIfPresent(Bool.self, forKey: .showTranslation) ?? d.showTranslation
+        showRuby = try c.decodeIfPresent(Bool.self, forKey: .showRuby) ?? d.showRuby
+        showReadingRuby = try c.decodeIfPresent(Bool.self, forKey: .showReadingRuby) ?? d.showReadingRuby
+        highlightColorHex = try c.decodeIfPresent(String.self, forKey: .highlightColorHex) ?? d.highlightColorHex
+        baseColorHex = try c.decodeIfPresent(String.self, forKey: .baseColorHex) ?? d.baseColorHex
+        outlineColorHex = try c.decodeIfPresent(String.self, forKey: .outlineColorHex) ?? d.outlineColorHex
+        japaneseAdvanceRatio = try c.decodeIfPresent(Double.self, forKey: .japaneseAdvanceRatio) ?? d.japaneseAdvanceRatio
+        latinAdvanceRatio = try c.decodeIfPresent(Double.self, forKey: .latinAdvanceRatio) ?? d.latinAdvanceRatio
+        safeAreaFraction = try c.decodeIfPresent(Double.self, forKey: .safeAreaFraction) ?? d.safeAreaFraction
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? d.title
+    }
+}
+
+/// Styles and events for one karaoke render; `KaraokeEngine.script` and `mergePackage` share it.
+public struct KaraokeRender: Equatable, Sendable {
+    public var playResX: Int
+    public var playResY: Int
+    public var styleLines: [String]
+    public var events: [ASSNonDialogueEvent]
+}
+
+// MARK: - Engine
+
+/// Deterministic `.ass` rendering for S-057 Bilingual Karaoke. Pure values in and out, so it runs
+/// off the main actor for both `PsychoFrame` live preview and export.
+public enum KaraokeEngine: Sendable {
+    // Style names contain "Karaoke" so `ASSStyleMerger` keeps them as non-dialogue on re-import.
+    public static let romajiStyle = "Karaoke-Romaji"
+    public static let japaneseStyle = "Karaoke-Japanese"
+    public static let rubyStyle = "Karaoke-Ruby"
+    public static let translationStyle = "Karaoke-Translation"
+
+    /// Centiseconds as `ASSExporter.formatTimestamp` rounds them, so `\k` sums match each event.
+    public static func centiseconds(_ ms: Int) -> Int {
+        (max(0, SubtitleTime.clamp(ms)) + 5) / 10
+    }
+
+    /// Durations that sum to `totalCs` exactly: unchanged when they already do, otherwise rescaled
+    /// with cumulative rounding (by duration, or by mora when untimed). Untimed punctuation stays zero.
+    public static func fittedDurations(_ syllables: [KaraokeSyllable], totalCs: Int) -> [Int] {
+        guard !syllables.isEmpty else { return [] }
+        let total = max(0, totalCs)
+        let current = syllables.map { max(0, $0.durationCs) }
+        if current.reduce(0, +) == total { return current }
+        var weights = current
+        if weights.allSatisfy({ $0 == 0 }) { weights = syllables.map { max(0, $0.moraCount) } }
+        let sum = weights.reduce(0, +)
+        guard sum > 0 else { return syllables.indices.map { $0 == syllables.count - 1 ? total : 0 } }
+        var result: [Int] = []
+        var accumulated = 0
+        var previous = 0
+        for weight in weights {
+            accumulated += weight
+            let bound = (accumulated * total + sum / 2) / sum
+            result.append(bound - previous)
+            previous = bound
+        }
+        return result
+    }
+
+    /// `@`-prefixed vertical font family (never `@@`).
+    public static func verticalFontName(_ name: String) -> String {
+        var family = fontField(name)
+        while family.hasPrefix("@") { family.removeFirst() }
+        family = family.trimmingCharacters(in: .whitespaces)
+        return "@" + (family.isEmpty ? KaraokeRenderConfig().japaneseFontName : family)
+    }
+
+    /// Vertical-safe forms for `@`-font text rotated by `\frz-90`: punctuation, brackets, dashes and
+    /// ellipses map to vertical presentation forms; ASCII becomes upright full-width.
+    public static func verticalForms(_ text: String) -> String {
+        String(text.map { ch -> Character in
+            if let mapped = verticalMap[ch] { return mapped }
+            guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1,
+                  (0x21...0x7E).contains(scalar.value),
+                  let wide = Unicode.Scalar(scalar.value + 0xFEE0) else { return ch }
+            return Character(wide)
+        })
+    }
+
+    public static func render(_ document: KaraokeDocument, config: KaraokeRenderConfig = KaraokeRenderConfig()) -> KaraokeRender {
+        let m = Metrics(config)
+        let prepared = document.lines.map { line -> (durations: [Int], blocks: [Block]) in
+            let durations = fittedDurations(line.syllables, totalCs: centiseconds(eventEnd(line)) - centiseconds(line.startMs))
+            return (durations, japaneseBlocks(line, durations: durations, vertical: config.layout.isVertical))
+        }
+        let drawsJapanese = config.showJapanese && prepared.contains { !$0.blocks.isEmpty }
+        let rubyLane = drawsJapanese && document.lines.contains { $0.rubySpans.contains { displaysRuby($0, config) } }
+
+        // Lanes are document-wide so Romaji and translation never jump between lines.
+        var frame: VerticalFrame?
+        var region = (left: m.marginX, right: m.marginX)
+        if drawsJapanese, config.layout.isVertical {
+            let columns = prepared.map { columnCount($0.blocks, metrics: m) }.max() ?? 1
+            let built = VerticalFrame(layout: config.layout, columns: columns, rubyLane: rubyLane, metrics: m)
+            region = built.textRegion
+            frame = built
+        }
+        let available = Double(m.width - region.left - region.right)
+        let translations = document.lines.map { line -> (text: String, lines: Int, size: Int) in
+            let text = config.showTranslation ? assText(line.translation) : ""
+            return text.isEmpty ? ("", 0, m.translationSize) : fitTranslation(text, available: available, metrics: m)
+        }
+        let translationLines = translations.map(\.lines).max() ?? 0
+
+        var events: [(order: Int, event: ASSNonDialogueEvent)] = []
+        for (n, line) in document.lines.enumerated() {
+            let start = line.startMs
+            let end = eventEnd(line)
+            let (durations, blocks) = prepared[n]
+            func emit(_ layer: Int, _ style: String, _ text: String, _ margins: (left: Int, right: Int)? = nil) {
+                let event = ASSNonDialogueEvent(
+                    layer: layer, startMs: start, endMs: end, style: style,
+                    marginL: String(margins?.left ?? 0), marginR: String(margins?.right ?? 0), rawText: text
+                )
+                events.append((events.count, event))
+            }
+
+            if drawsJapanese, !blocks.isEmpty {
+                if let frame {
+                    appendVertical(line, blocks: blocks, durations: durations, frame: frame,
+                                   config: config, metrics: m, emit: { emit($0, $1, $2) })
+                } else {
+                    let lane = translationLines == 0 ? 0 : translationLines * m.translationSize + m.gap
+                    appendClassic(line, blocks: blocks, durations: durations, bottom: m.height - m.marginY - lane,
+                                  config: config, metrics: m, emit: { emit($0, $1, $2) })
+                }
+            }
+            let margins = frame == nil ? nil : region
+            if config.showRomaji {
+                let romaji = romajiBlocks(line, durations: durations)
+                if romaji.contains(where: { !$0.display.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                    emit(1, romajiStyle, karaokeText(romaji, config.tagStyle), margins)
+                }
+            }
+            let translation = translations[n]
+            if !translation.text.isEmpty {
+                let fs = translation.size == m.translationSize ? "" : "{\\fs\(translation.size)}"
+                emit(0, translationStyle, fs + translation.text, margins)
+            }
+        }
+
+        let ordered = events.sorted { ($0.event.startMs, $0.order) < ($1.event.startMs, $1.order) }
+        return KaraokeRender(playResX: m.width, playResY: m.height,
+                             styleLines: styleLines(config, metrics: m), events: ordered.map(\.event))
+    }
+
+    /// Standalone `.ass` karaoke script for `PsychoFrame` preview and direct export. `LayoutResX/Y`
+    /// match `PlayResX/Y` so libass scales positions and vertical columns identically at any video size.
+    public static func script(_ document: KaraokeDocument, config: KaraokeRenderConfig = KaraokeRenderConfig()) -> String {
+        let rendered = render(document, config: config)
+        let title = fontField(config.title).isEmpty ? "Karaoke" : fontField(config.title)
+        var lines = [
+            "[Script Info]",
+            "; Script generated by Multi Lock-on System (S-057 Bilingual Karaoke)",
+            "Title: \(title)",
+            "ScriptType: v4.00+",
+            "WrapStyle: 0",
+            "ScaledBorderAndShadow: yes",
+            "YCbCr Matrix: TV.709",
+            "PlayResX: \(rendered.playResX)",
+            "PlayResY: \(rendered.playResY)",
+            "LayoutResX: \(rendered.playResX)",
+            "LayoutResY: \(rendered.playResY)",
+            "",
+            "[V4+ Styles]",
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        ]
+        lines += rendered.styleLines
+        lines += ["", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+        for event in rendered.events {
+            let start = ASSExporter.formatTimestamp(event.startMs)
+            let end = ASSExporter.formatTimestamp(event.endMs)
+            lines.append("Dialogue: \(event.layer),\(start),\(end),\(event.style),\(event.name),\(event.marginL),\(event.marginR),\(event.marginV),\(event.effect),\(event.rawText)")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Merge-ready `[V4+ Styles]` and `Dialogue:` blocks for `SubtitleExportOptions.extraASSBundles`.
+    /// Render with the export's video size so positions share the master script's `PlayRes`.
+    public static func mergePackage(_ document: KaraokeDocument, config: KaraokeRenderConfig = KaraokeRenderConfig()) -> ASSNonDialoguePackage {
+        let rendered = render(document, config: config)
+        return ASSNonDialoguePackage(playResX: rendered.playResX, playResY: rendered.playResY,
+                                     rawStyleLines: rendered.styleLines, events: rendered.events)
+    }
+}
+
+// MARK: - Layout
+
+extension KaraokeEngine {
+    struct Metrics {
+        let width: Int
+        let height: Int
+        let romajiSize: Int
+        let japaneseSize: Int
+        let translationSize: Int
+        let rubySize: Int
+        let japaneseRatio: Double
+        let latinRatio: Double
+        let marginX: Int
+        let marginY: Int
+        let gap: Int
+        let outline: Double
+        let shadow: Double
+
+        init(_ config: KaraokeRenderConfig) {
+            width = max(320, config.videoWidth)
+            height = max(240, config.videoHeight)
+            let scale = Double(height) / 1080
+            func size(_ value: Double, _ fallback: Double) -> Int {
+                max(8, Int(((value.isFinite && value > 0 ? value : fallback) * scale).rounded()))
+            }
+            func clamped(_ value: Double, _ range: ClosedRange<Double>, _ fallback: Double) -> Double {
+                value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
+            }
+            romajiSize = size(config.romajiFontSize, 52)
+            japaneseSize = size(config.japaneseFontSize, 60)
+            translationSize = size(config.translationFontSize, 46)
+            rubySize = max(8, Int((Double(japaneseSize) * clamped(config.rubyScale, 0.3...0.8, 0.5)).rounded()))
+            japaneseRatio = clamped(config.japaneseAdvanceRatio, 0.5...1.2, 0.81)
+            latinRatio = clamped(config.latinAdvanceRatio, 0.5...1.2, 0.9)
+            let safe = clamped(config.safeAreaFraction, 0...0.2, 0.05)
+            marginX = Int((Double(width) * safe).rounded())
+            marginY = Int((Double(height) * safe).rounded())
+            gap = max(2, Int((6 * scale).rounded()))
+            outline = 2.5 * scale
+            shadow = 1.0 * scale
+        }
+
+        /// Pixels per em of Japanese text at an ASS font size.
+        func unit(_ size: Int) -> Double { Double(size) * japaneseRatio }
+        var columnLength: Double { Double(height - 2 * marginY) }
+    }
+
+    /// Document-wide vertical column block: columns read right to left, each with a ruby lane on its right.
+    struct VerticalFrame {
+        let layout: KaraokeLayoutMode
+        let laneWidth: Int
+        let pitch: Int
+        let columnGap: Int
+        let blockWidth: Int
+        let metrics: Metrics
+
+        init(layout: KaraokeLayoutMode, columns: Int, rubyLane: Bool, metrics m: Metrics) {
+            self.layout = layout
+            metrics = m
+            laneWidth = rubyLane ? m.rubySize + m.gap : 0
+            columnGap = Int(Double(m.japaneseSize) * 0.35)
+            pitch = m.japaneseSize + laneWidth + columnGap
+            blockWidth = max(1, columns) * pitch - columnGap
+        }
+
+        /// Right edge of a line's first column; left placement hugs the safe edge for short lines.
+        func blockRight(columns: Int) -> Int {
+            layout == .verticalRight
+                ? metrics.width - metrics.marginX
+                : metrics.marginX + max(1, columns) * pitch - columnGap
+        }
+
+        /// Horizontal margins that keep Romaji and translation clear of the widest column block.
+        var textRegion: (left: Int, right: Int) {
+            layout == .verticalRight
+                ? (metrics.marginX, metrics.marginX + blockWidth + metrics.gap)
+                : (metrics.marginX + blockWidth + metrics.gap, metrics.marginX)
+        }
+    }
+
+    /// One `\k` block: `lead` and `trail` hold attached punctuation or spacing, `span` marks a ruby base.
+    struct Block {
+        var cs: Int
+        var lead = ""
+        var body: String
+        var trail = ""
+        var span: Int?
+        /// Starts a Hepburn word, so a vertical column may begin here.
+        var wordStart = false
+
+        var display: String { lead + body + trail }
+    }
+
+    static func eventEnd(_ line: KaraokeLine) -> Int { max(line.endMs, line.startMs + 10) }
+
+    static func displaysRuby(_ span: KaraokeRubySpan, _ config: KaraokeRenderConfig) -> Bool {
+        config.showRuby && span.syllableCount > 0 && span.base != span.reading
+            && (span.kind != .reading || config.showReadingRuby)
+    }
+
+    static func romajiBlocks(_ line: KaraokeLine, durations: [Int]) -> [Block] {
+        var blocks: [Block] = []
+        var lead = ""
+        for (k, syllable) in line.syllables.enumerated() {
+            let text = assText(syllable.romaji)
+            let space = syllable.spaceBefore ? " " : ""
+            if syllable.attaches {
+                if blocks.isEmpty { lead += (lead.isEmpty ? "" : space) + text } else { blocks[blocks.count - 1].trail += space + text }
+                continue
+            }
+            if !space.isEmpty, !blocks.isEmpty { blocks[blocks.count - 1].trail += space }
+            blocks.append(Block(cs: durations[k], lead: lead, body: text))
+            lead = ""
+        }
+        if !lead.isEmpty { blocks.append(Block(cs: 0, body: lead)) }
+        return blocks
+    }
+
+    static func japaneseBlocks(_ line: KaraokeLine, durations: [Int], vertical: Bool) -> [Block] {
+        let shape: (String) -> String = vertical ? { verticalForms(assText($0)) } : { assText($0) }
+        var blocks: [Block] = []
+        var lead = ""
+        var k = 0
+        while k < line.syllables.count {
+            let syllable = line.syllables[k]
+            let wordStart = syllable.spaceBefore || !lead.isEmpty || !(blocks.last?.trail.isEmpty ?? true)
+            if let r = syllable.rubyIndex, line.rubySpans.indices.contains(r),
+               line.rubySpans[r].firstSyllable == k, line.rubySpans[r].syllableCount > 0 {
+                let end = min(line.syllables.count, k + line.rubySpans[r].syllableCount)
+                blocks.append(Block(cs: durations[k..<end].reduce(0, +), lead: lead,
+                                    body: shape(line.rubySpans[r].base), span: r, wordStart: wordStart))
+                lead = ""
+                k = end
+                continue
+            }
+            if syllable.attaches {
+                if blocks.isEmpty { lead += shape(syllable.text) } else { blocks[blocks.count - 1].trail += shape(syllable.text) }
+            } else {
+                blocks.append(Block(cs: durations[k], lead: lead, body: shape(syllable.text), wordStart: wordStart))
+                lead = ""
+            }
+            k += 1
+        }
+        if !lead.isEmpty { blocks.append(Block(cs: 0, body: lead)) }
+        return blocks
+    }
+
+    static func karaokeText(_ blocks: [Block], _ style: KaraokeTagStyle, delayCs: Int = 0) -> String {
+        let delay = delayCs > 0 ? "{\(style.tag)\(delayCs)}" : ""
+        return delay + blocks.map { "{\(style.tag)\($0.cs)}\($0.display)" }.joined()
+    }
+
+    /// Estimated advance in em: full-width CJK and kana are 1, ASCII a little over half (conservative).
+    static func advance(_ text: String) -> Double {
+        text.unicodeScalars.reduce(0) { total, scalar in
+            let v = scalar.value
+            if scalar.properties.generalCategory == .nonspacingMark { return total }
+            if v < 0x80 { return total + (v == 0x20 ? 0.33 : 0.58) }
+            if (0xFF61...0xFFDC).contains(v) { return total + 0.5 }
+            return total + (v >= 0x1100 ? 1.0 : 0.6)
+        }
+    }
+
+    static func advance(_ blocks: [Block]) -> Double { blocks.reduce(0) { $0 + advance($1.display) } }
+
+    /// Translation stays within two lines, shrinking down to half size before it would wrap a third time.
+    static func fitTranslation(_ text: String, available: Double, metrics m: Metrics) -> (text: String, lines: Int, size: Int) {
+        let width = advance(text) * Double(m.translationSize) * m.latinRatio
+        guard available > 0, width > available else { return (text, 1, m.translationSize) }
+        guard width > 2 * available else { return (text, 2, m.translationSize) }
+        let size = max(m.translationSize / 2, Int(Double(m.translationSize) * 1.9 * available / width))
+        return (text, 2, size)
+    }
+
+    static func columnCount(_ blocks: [Block], metrics m: Metrics) -> Int {
+        let capacity = m.columnLength / m.unit(m.japaneseSize)
+        return min(3, max(1, Int((advance(blocks) / capacity).rounded(.up))))
+    }
+
+    /// Balanced column breaks that prefer word starts and never start a column with a small kana,
+    /// `ー`, an iteration mark or closing punctuation (kinsoku).
+    static func splitColumns(_ blocks: [Block], count: Int) -> [[Block]] {
+        guard count > 1, blocks.count > 1 else { return [blocks] }
+        var offsets = [0.0]
+        for block in blocks { offsets.append(offsets[offsets.count - 1] + advance(block.display)) }
+        let column = offsets[offsets.count - 1] / Double(count)
+        func cost(_ index: Int, _ ideal: Double) -> Double {
+            let block = blocks[index]
+            let penalty = block.wordStart ? 0 : (block.display.first.map(kinsokuStart.contains) ?? false) ? column : column / 4
+            return abs(offsets[index] - ideal) + penalty
+        }
+        var cuts: [Int] = []
+        for k in 1..<count {
+            let first = (cuts.last ?? 0) + 1
+            let last = blocks.count - (count - k)  // leave at least one block per remaining column
+            guard first <= last else { break }
+            let ideal = column * Double(k)
+            cuts.append((first...last).min { cost($0, ideal) < cost($1, ideal) } ?? first)
+        }
+        return zip([0] + cuts, cuts + [blocks.count]).map { Array(blocks[$0..<$1]) }
+    }
+
+    static let kinsokuStart: Set<Character> = Set("ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶーｰ々ゝゞヽヾ、。，．・：；！？）」』】〕〉》｝︑︒︐︓︔︕︖︶﹂﹄︼︺︾﹀︸﹈")
+
+    /// Japanese bottom-center with `\pos` and no wrapping, so ruby can sit exactly over each base.
+    static func appendClassic(
+        _ line: KaraokeLine,
+        blocks: [Block],
+        durations: [Int],
+        bottom: Int,
+        config: KaraokeRenderConfig,
+        metrics m: Metrics,
+        emit: (Int, String, String) -> Void
+    ) {
+        let em = advance(blocks)
+        let available = Double(m.width - 2 * m.marginX)
+        let natural = em * m.unit(m.japaneseSize)
+        let size = natural > available
+            ? max(m.japaneseSize / 2, Int(Double(m.japaneseSize) * available / natural))
+            : m.japaneseSize
+        let fs = size == m.japaneseSize ? "" : "\\fs\(size)"
+        let centerX = m.width / 2
+        emit(1, japaneseStyle, "{\\an2\\pos(\(centerX),\(bottom))\\q2\(fs)}" + karaokeText(blocks, config.tagStyle))
+
+        let rubySize = max(8, size * m.rubySize / m.japaneseSize)
+        let rubyFs = rubySize == m.rubySize ? "" : "\\fs\(rubySize)"
+        let rubyBottom = bottom - size  // top of the base line's cell; the ruby's own descent is the gap
+        let unit = m.unit(size)
+        let rubyUnit = m.unit(rubySize)
+        var cursor = Double(centerX) - em * unit / 2
+        var lastRight = -Double.infinity
+        for block in blocks {
+            defer { cursor += advance(block.display) * unit }
+            guard let r = block.span, displaysRuby(line.rubySpans[r], config) else { continue }
+            let span = line.rubySpans[r]
+            let reading = rubySyllables(line, span: span, durations: durations, vertical: false)
+            let half = advance(reading) * rubyUnit / 2
+            var x = cursor + advance(block.lead) * unit + advance(block.body) * unit / 2
+            x = max(x, lastRight + Double(m.gap) + half)  // never overlap the previous ruby
+            x = min(max(x, Double(m.marginX) + half), Double(m.width - m.marginX) - half)
+            lastRight = x + half
+            let delay = durations[..<min(durations.count, span.firstSyllable)].reduce(0, +)
+            emit(2, rubyStyle, "{\\an2\\pos(\(Int(x.rounded())),\(rubyBottom))\\q2\(rubyFs)}"
+                 + karaokeText(reading, config.tagStyle, delayCs: delay))
+        }
+    }
+
+    /// Vertical Japanese columns inside the safe area. Each column starts at the safe top with
+    /// `\an4\pos` + `\frz-90`; later columns carry a leading `\k` delay so the sweep runs in reading order.
+    static func appendVertical(
+        _ line: KaraokeLine,
+        blocks: [Block],
+        durations: [Int],
+        frame: VerticalFrame,
+        config: KaraokeRenderConfig,
+        metrics m: Metrics,
+        emit: (Int, String, String) -> Void
+    ) {
+        let columns = splitColumns(blocks, count: columnCount(blocks, metrics: m))
+        let natural = (columns.map { advance($0) }.max() ?? 0) * m.unit(m.japaneseSize)
+        let size = natural > m.columnLength
+            ? max(8, Int(Double(m.japaneseSize) * m.columnLength / natural))
+            : m.japaneseSize
+        let fs = size == m.japaneseSize ? "" : "\\fs\(size)"
+        let rubySize = max(8, size * m.rubySize / m.japaneseSize)
+        let rubyFs = rubySize == m.rubySize ? "" : "\\fs\(rubySize)"
+        let unit = m.unit(size)
+        let rubyUnit = m.unit(rubySize)
+        let top = Double(m.marginY)
+        let bottom = Double(m.height - m.marginY)
+        let blockRight = frame.blockRight(columns: columns.count)
+
+        var delay = 0
+        for (c, column) in columns.enumerated() {
+            let laneRight = blockRight - c * frame.pitch
+            let columnX = laneRight - frame.laneWidth - m.japaneseSize / 2
+            emit(1, japaneseStyle, "{\\an4\\pos(\(columnX),\(m.marginY))\\frz-90\\q2\(fs)}"
+                 + karaokeText(column, config.tagStyle, delayCs: delay))
+
+            if frame.laneWidth > 0 {
+                var cursor = top
+                var lastBottom = -Double.infinity
+                for block in column {
+                    defer { cursor += advance(block.display) * unit }
+                    guard let r = block.span, displaysRuby(line.rubySpans[r], config) else { continue }
+                    let span = line.rubySpans[r]
+                    let reading = rubySyllables(line, span: span, durations: durations, vertical: true)
+                    let half = advance(reading) * rubyUnit / 2
+                    var y = cursor + advance(block.lead) * unit + advance(block.body) * unit / 2
+                    y = max(y, lastBottom + Double(m.gap) + half)  // never overlap the previous ruby
+                    y = min(max(y, top + half), bottom - half)
+                    lastBottom = y + half
+                    let lead = durations[..<min(durations.count, span.firstSyllable)].reduce(0, +)
+                    emit(2, rubyStyle, "{\\an5\\pos(\(laneRight - m.rubySize / 2),\(Int(y.rounded())))\\frz-90\\q2\(rubyFs)}"
+                         + karaokeText(reading, config.tagStyle, delayCs: lead))
+                }
+            }
+            delay += column.reduce(0) { $0 + $1.cs }
+        }
+    }
+
+    static func rubySyllables(_ line: KaraokeLine, span: KaraokeRubySpan, durations: [Int], vertical: Bool) -> [Block] {
+        let end = min(line.syllables.count, span.firstSyllable + span.syllableCount)
+        guard span.firstSyllable < end else { return [] }
+        return (span.firstSyllable..<end).map { k in
+            let text = assText(line.syllables[k].text)
+            return Block(cs: durations[k], body: vertical ? verticalForms(text) : text)
+        }
+    }
+
+    // MARK: Styles and text safety
+
+    static func styleLines(_ config: KaraokeRenderConfig, metrics m: Metrics) -> [String] {
+        let highlight = styleColor(config.highlightColorHex, fallback: "&H00FFC85E")
+        let base = styleColor(config.baseColorHex, fallback: "&H00FFFFFF")
+        let outlineColor = styleColor(config.outlineColorHex, fallback: "&H00141414")
+        let outline = String(format: "%.1f", m.outline)
+        let shadow = String(format: "%.1f", m.shadow)
+        let romajiFont = fontField(config.romajiFontName).isEmpty ? "Arial" : fontField(config.romajiFontName)
+        let japaneseFont = config.layout.isVertical
+            ? verticalFontName(config.japaneseFontName)
+            : (fontField(config.japaneseFontName).isEmpty ? KaraokeRenderConfig().japaneseFontName : fontField(config.japaneseFontName))
+        func style(_ name: String, _ font: String, _ size: Int, _ primary: String, _ alignment: Int) -> String {
+            // PrimaryColour fills sung syllables; SecondaryColour shows them before the \k reaches them.
+            "Style: \(name),\(font),\(size),\(primary),\(base),\(outlineColor),&H80000000,0,0,0,0,100,100,0,0,1,"
+                + "\(outline),\(shadow),\(alignment),\(m.marginX),\(m.marginX),\(m.marginY),1"
+        }
+        return [
+            style(romajiStyle, romajiFont, m.romajiSize, highlight, 8),
+            style(japaneseStyle, japaneseFont, m.japaneseSize, highlight, 2),
+            style(rubyStyle, japaneseFont, m.rubySize, highlight, 2),
+            style(translationStyle, romajiFont, m.translationSize, base, 2),
+        ]
+    }
+
+    static func styleColor(_ hex: String, fallback: String) -> String {
+        guard let code = ASSExporter.assColorCode(fromHex: hex) else { return fallback }
+        return "&H00" + code.dropFirst(2).dropLast()
+    }
+
+    /// Single line with control characters as spaces.
+    static func singleLine(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: scalars.append(" ")
+            default: scalars.append(scalar)
+            }
+        }
+        return String(scalars)
+    }
+
+    static func fontField(_ text: String) -> String {
+        singleLine(text).replacingOccurrences(of: ",", with: " ").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Lyric text can never open an override block or a line break.
+    static func assText(_ text: String) -> String {
+        singleLine(text)
+            .replacingOccurrences(of: "\\", with: "＼")
+            .replacingOccurrences(of: "{", with: "｛")
+            .replacingOccurrences(of: "}", with: "｝")
+    }
+
+    /// Punctuation and brackets map to Unicode vertical presentation forms. `ー` and `〜` stay as they
+    /// are: libass and VSFilter apply the font's `vert` substitution to `@` fonts.
+    static let verticalMap: [Character: Character] = [
+        "、": "︑", "。": "︒", "，": "︐", ",": "︐", "．": "︒", ".": "︒", "：": "︓", ":": "︓",
+        "；": "︔", ";": "︔", "！": "︕", "!": "︕", "？": "︖", "?": "︖", "〖": "︗", "〗": "︘",
+        "…": "︙", "‥": "︰", "—": "︱", "―": "︱", "–": "︲", "‐": "︲", "-": "︲", "＿": "︳", "_": "︳",
+        "（": "︵", "(": "︵", "）": "︶", ")": "︶", "｛": "︷", "｝": "︸", "〔": "︹", "〕": "︺",
+        "【": "︻", "】": "︼", "《": "︽", "》": "︾", "〈": "︿", "〉": "﹀", "「": "﹁", "」": "﹂",
+        "『": "﹃", "』": "﹄", "［": "﹇", "[": "﹇", "］": "﹈", "]": "﹈", "“": "﹁", "”": "﹂",
+        "‘": "﹃", "’": "﹄", " ": "　",
+    ]
+}

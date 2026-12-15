@@ -17,6 +17,7 @@ from multi_lock_on_system_worker.ai_draft import AIDraftError, run_generate_ai_d
 from multi_lock_on_system_worker.chapter_generator import ChapterGenerationError, run_generate_chapters
 from multi_lock_on_system_worker.conflict_judge import run_judge_conflicts
 from multi_lock_on_system_worker.glossary_extractor import GlossaryExtractError, run_extract_glossary
+from multi_lock_on_system_worker.karaoke import KaraokeError, run_align_karaoke
 from multi_lock_on_system_worker.dvd_bitmap import (
     DVDBitmapError,
     decode_bitmap_subtitles,
@@ -134,6 +135,8 @@ def handle_request(
             request.get("generateChapters") or {},
             out_stream=out_stream,
         )
+    if command == "align_karaoke":
+        return _handle_align_karaoke(request_id, request["alignKaraoke"], out_stream=out_stream)
 
     return emit_event(
         request_id=request_id,
@@ -823,6 +826,34 @@ def _handle_generate_chapters(
         "result",
         message=f"Prepared {len(result.get('chapters') or [])} spoiler-free chapters.",
         chapters_result=result,
+    )
+
+
+def _handle_align_karaoke(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    """S-057 zero-AI karaoke alignment: no provider credentials, no network, no accelerator memory."""
+
+    def emit(kind: str, **kwargs: Any) -> dict[str, Any]:
+        return emit_event(request_id=request_id, command="align_karaoke", kind=kind, stream=out_stream, **kwargs)
+
+    try:
+        result = run_align_karaoke(
+            payload,
+            on_progress=lambda fraction, current, total, message: emit(
+                "progress", fraction=fraction, current=current, total=total, message=message
+            ),
+        )
+    except KaraokeError as exc:
+        return emit("error", error_code="align_karaoke_error", message=redact(exc))
+
+    return emit(
+        "result",
+        message=f"Aligned {len(result.get('lines') or [])} karaoke lines.",
+        karaoke_result=result,
     )
 
 

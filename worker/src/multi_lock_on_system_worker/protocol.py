@@ -26,6 +26,7 @@ VALID_COMMANDS = frozenset(
         "generate_ai_draft",
         "extract_glossary",
         "generate_chapters",
+        "align_karaoke",
     }
 )
 
@@ -103,6 +104,14 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
         if str(payload.get("mode", "rename")).strip().lower() not in ("rename", "generate"):
             raise ProtocolError("invalid_chapters", "Chapter generation mode must be 'rename' or 'generate'.")
 
+    if command == "align_karaoke":
+        payload = obj.get("alignKaraoke")
+        if (not isinstance(payload, dict) or not isinstance(payload.get("lyrics"), list)
+                or not isinstance(payload.get("asrSegments", []), list)):
+            raise ProtocolError("invalid_karaoke", "Expected karaoke lyrics and ASR segment lists.")
+        if payload.get("cutMode", "auto") not in ("auto", "tvSize", "fullSize"):
+            raise ProtocolError("invalid_karaoke", "Karaoke cut mode must be auto, tvSize or fullSize.")
+
     return obj
 
 
@@ -134,6 +143,7 @@ def emit_event(
     ai_draft_result: dict[str, Any] | None = None,
     glossary_extract_result: dict[str, Any] | None = None,
     chapters_result: dict[str, Any] | None = None,
+    karaoke_result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
@@ -189,6 +199,8 @@ def emit_event(
         payload["glossaryExtractResult"] = glossary_extract_result
     if chapters_result is not None:
         payload["chaptersResult"] = chapters_result
+    if karaoke_result is not None:
+        payload["karaokeResult"] = karaoke_result
     if generic_result is not None:
         payload["genericResult"] = generic_result
 
