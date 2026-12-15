@@ -48,7 +48,8 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `AppModel+SubCompare.swift`, `SubCompareView.swift` | Sub Compare state, consensus, polish; `SubComparePage`, `SubCompareDiffText`, `DiffPill` |
 | `AppModel+TimingFixer.swift`, `TimingFixerView.swift` | S-054 `TimingFixerCueState`, dry-run preview, ignored signs; `TimingFixerPage` |
 | `AppModel+AIDrafts.swift`, `AIDraftsView.swift` | S-053 `AIDraftCueRow`; `AIDraftsPage`, `AIDraftRowCard` |
-| `AppModel+Karaoke.swift`, `KaraokeView.swift` | S-057 `alignAndSynthesizeKaraoke`, `refreshKaraokeRender`, `KaraokeRenderJob`, `KaraokeMergeSnapshot`, `exportKaraokeASS`; `KaraokePage` (`⌘9`), `KaraokeLineRow`, commit/timestamp fields |
+| `AppModel+Karaoke.swift`, `KaraokeView.swift` | S-057 `alignAndSynthesizeKaraoke`, `refreshKaraokeRender`, `KaraokeRenderJob`, `KaraokeMergeSnapshot`, `exportKaraokeASS`, relaunch persistence (`currentKaraokeState`, `applyKaraokeState`, `persistKaraokeState`); `KaraokePage` (`⌘9`), `KaraokeLineRow`, commit/timestamp fields |
+| `AppModel+ZGMFX.swift` | v1.2.0 `UTType.zgmfxBundle`; `ZGMFXLocalStore` (karaoke states, theme signatures, restored templates), `KaraokeStateWriteQueue`, `ZGMFXMediaWork` (16 kHz `f32le` ffmpeg PCM, media fingerprint); `exportZGMFXBundle`, `inspectZGMFXBundle`, `applyZGMFXBundle`, `createThemeSignature`, `detectThemeSpans` |
 | `AppModel+Review.swift`, `AppModel+CueEditing.swift`, `FlaggedReviewView.swift`, `FindReplaceBarView.swift` | Review/undo snapshots, `PendingCueEdit`; `FlaggedReviewPage`; find & replace |
 | `AppModel+SeasonConsistency.swift`, `SeasonConsistencyPanel.swift` | `SeasonScopeChoice`, `SeasonTextChange`; `SeasonConsistencyPanel` |
 | `AppModel+Presets.swift`, `PresetsGlossaryView.swift`, `StyleSampleStripView.swift` | `ShowPresetBundle`, glossary extraction; `PresetsGlossaryPage`; style sample strip |

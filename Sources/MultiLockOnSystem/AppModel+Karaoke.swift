@@ -121,22 +121,46 @@ extension AppModel {
         Self.karaokeLyricInputs(lyrics: karaokeLyricsText, translations: "").map(\.text)
     }
 
-    /// Defaults to the selected job when the page opens with no media chosen.
+    /// Reopens the last active karaoke job after relaunch (outside `APP_STORE` runs), then defaults to
+    /// the selected job when the page opens with no media chosen.
     func prepareKaraokeWorkspace() {
-        if karaokeJobUID == nil, karaokeVideoURL == nil,
-           let job = selectedJobUID.flatMap({ fetchJob(uid: $0) }) ?? activeExportJob(),
-           job.hasAudioMedia
-        {
-            selectKaraokeJob(job.uid)
-        } else {
+        guard karaokeJobUID == nil, karaokeVideoURL == nil else {
             ensureKaraokeVideoLoaded()
+            return
+        }
+        guard !Store.isOverridden else {
+            selectDefaultKaraokeJob()
+            return
+        }
+        let store = zgmfxStore
+        karaokeStateRestoreTask?.cancel()
+        karaokeStateRestoreTask = Task { [weak self] in
+            let lastUID = await BackgroundIO.run { store.lastActiveKaraokeJobUID() }
+            guard let self, !Task.isCancelled, self.karaokeJobUID == nil, self.karaokeVideoURL == nil else { return }
+            self.karaokeStateRestoreTask = nil
+            if let lastUID, self.fetchJob(uid: lastUID)?.hasAudioMedia == true {
+                self.selectKaraokeJob(lastUID)
+            } else {
+                self.selectDefaultKaraokeJob()
+            }
         }
     }
 
+    private func selectDefaultKaraokeJob() {
+        if let job = selectedJobUID.flatMap({ fetchJob(uid: $0) }) ?? activeExportJob(), job.hasAudioMedia {
+            selectKaraokeJob(job.uid)
+        }
+    }
+
+    /// Switches media and reloads that job's persisted `ZGMFXKaraokeState` off the main actor. Saves are
+    /// suspended until the load lands so the previous job's lyrics are never written under the new job.
     func selectKaraokeJob(_ uid: UUID?) {
+        karaokeStateRestoreTask?.cancel()
+        isKaraokePersistenceSuspended = true
         karaokeJobUID = uid
         guard let uid, let job = fetchJob(uid: uid), job.hasAudioMedia else {
             configureKaraokeMedia(url: nil, title: "", width: 1920, height: 1080, chapters: [])
+            isKaraokePersistenceSuspended = false
             return
         }
         configureKaraokeMedia(
@@ -146,10 +170,70 @@ extension AppModel {
             height: job.videoHeight,
             chapters: job.probedChapters
         )
+        let store = zgmfxStore
+        let title = job.title
+        karaokeStateRestoreTask = Task { [weak self] in
+            let state = await BackgroundIO.run { store.loadKaraokeState(jobUID: uid) }
+            guard let self, !Task.isCancelled, self.karaokeJobUID == uid else { return }
+            self.karaokeStateRestoreTask = nil
+            self.isKaraokePersistenceSuspended = false
+            if let state {
+                self.applyKaraokeState(state)
+                self.karaokeStatusMessage = "Restored the saved karaoke session for \(title)."
+            }
+        }
+    }
+
+    // MARK: Relaunch Persistence
+
+    /// Everything the Karaoke page needs to restore: lyrics, translation, cut mode, song span, render
+    /// config (layout, `\k`/`\kf`, fonts) and the synthesized document.
+    func currentKaraokeState() -> ZGMFXKaraokeState {
+        ZGMFXKaraokeState(
+            rawLyrics: karaokeLyricsText,
+            rawTranslation: karaokeTranslationText,
+            requestedCutMode: karaokeCutMode,
+            songStartMs: karaokeSongStartMs,
+            songEndMs: karaokeSongEndMs,
+            renderConfig: karaokeRenderConfig,
+            document: karaokeDocument
+        )
+    }
+
+    func applyKaraokeState(_ state: ZGMFXKaraokeState) {
+        isKaraokePersistenceSuspended = true
+        defer { isKaraokePersistenceSuspended = false }
+        karaokeLyricsText = state.rawLyrics
+        karaokeTranslationText = state.rawTranslation
+        karaokeCutMode = state.requestedCutMode
+        setKaraokeSongSpan(startMs: state.songStartMs, endMs: state.songEndMs)
+        karaokeRenderConfig = state.renderConfig
+        if let document = state.document {
+            applyKaraokeDocument(document, mediaPath: karaokeVideoURL?.path)
+        } else {
+            clearKaraokeDocument()
+        }
+    }
+
+    /// Saves the active job's karaoke state on `sessionFiles`. `APP_STORE` runs write synchronously into
+    /// their `/tmp`-isolated asset root, mirroring Sub Compare session saves.
+    func persistKaraokeState() {
+        guard !isKaraokePersistenceSuspended, let jobUID = karaokeJobUID else { return }
+        let state = currentKaraokeState()
+        let store = zgmfxStore
+        if Store.isOverridden {
+            do { try store.saveKaraokeState(state, jobUID: jobUID) } catch {
+                karaokeErrorMessage = error.localizedDescription
+            }
+            return
+        }
+        karaokeStateWrites.enqueue(state, jobUID: jobUID, store: store, on: sessionFiles)
     }
 
     /// Attaches any video file, then probes its size and chapters off the main actor.
     func attachKaraokeVideo(url: URL) {
+        karaokeStateRestoreTask?.cancel()
+        isKaraokePersistenceSuspended = false
         karaokeJobUID = nil
         configureKaraokeMedia(url: url, title: url.lastPathComponent, width: 1920, height: 1080, chapters: [])
 

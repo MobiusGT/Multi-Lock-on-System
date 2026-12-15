@@ -19,4 +19,13 @@
 </dict>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
+<key>UTExportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>com.mobiusgt.multi-lock-on-system.zgmfx</string>
+<key>UTTypeDescription</key><string>Multi Lock-on System Episode Bundle</string>
+<key>UTTypeConformsTo</key><array><string>com.apple.package</string><string>public.composite-content</string></array>
+<key>UTTypeIconName</key><string>AppIcon</string>
+<key>UTTypeTagSpecification</key><dict>
+<key>public.filename-extension</key><array><string>zgmfx</string></array>
+</dict>
+</dict></array>
 </dict></plist>

@@ -249,17 +249,18 @@ final class AppModel {
     var karaokeVideoWidth: Int = 1920
     var karaokeVideoHeight: Int = 1080
     var karaokeChapters: [MultiLockOnSystemKit.MediaChapter] = []
-    var karaokeSongStartMs: Int = 0
-    var karaokeSongEndMs: Int = 90_000
-    var karaokeLyricsText: String = ""
-    var karaokeTranslationText: String = ""
-    var karaokeCutMode: KaraokeCutMode = .auto
+    var karaokeSongStartMs: Int = 0 { didSet { if karaokeSongStartMs != oldValue { persistKaraokeState() } } }
+    var karaokeSongEndMs: Int = 90_000 { didSet { if karaokeSongEndMs != oldValue { persistKaraokeState() } } }
+    var karaokeLyricsText: String = "" { didSet { if karaokeLyricsText != oldValue { persistKaraokeState() } } }
+    var karaokeTranslationText: String = "" { didSet { if karaokeTranslationText != oldValue { persistKaraokeState() } } }
+    var karaokeCutMode: KaraokeCutMode = .auto { didSet { if karaokeCutMode != oldValue { persistKaraokeState() } } }
     /// Layout, tag style, fonts and visibility. Video size and measured advance ratios are applied per render.
     var karaokeRenderConfig = KaraokeRenderConfig() {
         didSet {
             guard karaokeRenderConfig != oldValue else { return }
             exportRevision &+= 1
             refreshKaraokeRender()
+            persistKaraokeState()
         }
     }
     var karaokeDocument: KaraokeDocument? = nil {
@@ -267,6 +268,7 @@ final class AppModel {
             guard karaokeDocument != oldValue else { return }
             exportRevision &+= 1
             refreshKaraokeRender()
+            persistKaraokeState()
         }
     }
     /// Media path the current `karaokeDocument` was timed against.
@@ -287,6 +289,10 @@ final class AppModel {
     @ObservationIgnored var karaokeRenderGeneration: UInt64 = 0
     @ObservationIgnored var karaokeProbeTask: Task<Void, Never>? = nil
     @ObservationIgnored var karaokeProbeProcessBox = LocalProcessBox()
+    /// Per-job `ZGMFXKaraokeState` relaunch persistence (`AppModel+Karaoke.swift`).
+    @ObservationIgnored let karaokeStateWrites = KaraokeStateWriteQueue()
+    @ObservationIgnored var karaokeStateRestoreTask: Task<Void, Never>? = nil
+    @ObservationIgnored var isKaraokePersistenceSuspended = false
 
     // MARK: - Glossary Auto-Extractor State (S-051)
     var glossaryExtractCandidates: [ExtractedGlossaryCandidate] = []

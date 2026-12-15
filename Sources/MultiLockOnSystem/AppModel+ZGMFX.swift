@@ -1,0 +1,492 @@
+import Foundation
+import MultiLockOnSystemKit
+import os
+import UniformTypeIdentifiers
+
+// MARK: - Uniform Type
+
+extension UTType {
+    /// v1.2.0 one-episode `.zgmfx` project package (declared in `Info.plist.in` `UTExportedTypeDeclarations`).
+    static let zgmfxBundle = UTType(exportedAs: "com.mobiusgt.multi-lock-on-system.zgmfx", conformingTo: .package)
+}
+
+// MARK: - Local Persistence
+
+/// JSON files under the asset root (`/tmp`-isolated whenever `APP_STORE` is set): per-job karaoke state,
+/// per-preset OP/ED theme signatures, and OP/ED templates restored from `.zgmfx` bundles.
+nonisolated struct ZGMFXLocalStore: Sendable {
+    static let byteLimit = 64 * 1024 * 1024
+    let rootDirectory: URL
+
+    private var karaokeDirectory: URL { rootDirectory.appending(path: "karaoke_states", directoryHint: .isDirectory) }
+    private var lastActiveKaraokeURL: URL { karaokeDirectory.appending(path: "last_active_job.json") }
+
+    func karaokeStateURL(jobUID: UUID) -> URL { karaokeDirectory.appending(path: "\(jobUID.uuidString).json") }
+    func signaturesURL(presetUID: UUID) -> URL {
+        rootDirectory.appending(path: "theme_signatures/\(presetUID.uuidString).json")
+    }
+    func templatesDirectory(presetUID: UUID) -> URL {
+        rootDirectory.appending(path: "zgmfx_templates/\(presetUID.uuidString)", directoryHint: .isDirectory)
+    }
+
+    func read<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Self.readRegularFile(url, limit: Self.byteLimit)
+        else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    /// Reads a regular file no larger than `limit` bytes.
+    static func readRegularFile(_ url: URL, limit: Int) throws -> Data {
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, (values.fileSize ?? 0) <= limit else {
+            throw CocoaError(.fileReadTooLarge, userInfo: [NSFilePathErrorKey: url.path])
+        }
+        return try Data(contentsOf: url, options: .mappedIfSafe)
+    }
+
+    /// Atomic, owner-only write. A nil value removes the file.
+    func write<T: Encodable>(_ value: T?, to url: URL) throws {
+        guard let value else {
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            return
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(value).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    private struct LastActivePointer: Codable { var jobUID: UUID }
+
+    /// Saves (or, when empty, removes) one job's karaoke state and marks the job as last active.
+    func saveKaraokeState(_ state: ZGMFXKaraokeState?, jobUID: UUID) throws {
+        let isEmpty = state.map { $0.rawLyrics.isEmpty && $0.rawTranslation.isEmpty && $0.document == nil } ?? true
+        try write(isEmpty ? nil : state, to: karaokeStateURL(jobUID: jobUID))
+        if !isEmpty { try write(LastActivePointer(jobUID: jobUID), to: lastActiveKaraokeURL) }
+    }
+
+    func loadKaraokeState(jobUID: UUID) -> ZGMFXKaraokeState? {
+        read(ZGMFXKaraokeState.self, from: karaokeStateURL(jobUID: jobUID))
+    }
+
+    func lastActiveKaraokeJobUID() -> UUID? {
+        read(LastActivePointer.self, from: lastActiveKaraokeURL)?.jobUID
+    }
+
+    func loadSignatures(presetUID: UUID) -> [AcousticThemeSignature] {
+        read([AcousticThemeSignature].self, from: signaturesURL(presetUID: presetUID)) ?? []
+    }
+
+    /// Replaces signatures with the same label (case-insensitive) and appends the rest.
+    @discardableResult
+    func mergeSignatures(_ incoming: [AcousticThemeSignature], presetUID: UUID) throws -> [AcousticThemeSignature] {
+        var merged = loadSignatures(presetUID: presetUID)
+        for signature in incoming {
+            merged.removeAll { $0.label.caseInsensitiveCompare(signature.label) == .orderedSame }
+            merged.append(signature)
+        }
+        try write(merged.isEmpty ? nil : merged, to: signaturesURL(presetUID: presetUID))
+        return merged
+    }
+}
+
+/// Coalesces karaoke state writes on `AppModel.sessionFiles` so typing never blocks the main actor and
+/// at most one drain is queued; the termination path's `sessionFiles.sync {}` flushes it.
+nonisolated final class KaraokeStateWriteQueue: Sendable {
+    private let pending = OSAllocatedUnfairLock<[UUID: ZGMFXKaraokeState?]>(initialState: [:])
+
+    func enqueue(_ state: ZGMFXKaraokeState?, jobUID: UUID, store: ZGMFXLocalStore, on queue: DispatchQueue) {
+        let needsDrain = pending.withLock { pending in
+            defer { pending[jobUID] = .some(state) }
+            return pending.isEmpty
+        }
+        guard needsDrain else { return }
+        queue.async { [self] in
+            let batch = pending.withLock { pending in
+                defer { pending.removeAll() }
+                return pending
+            }
+            for (jobUID, state) in batch {
+                try? store.saveKaraokeState(state, jobUID: jobUID)
+            }
+        }
+    }
+}
+
+// MARK: - Off-Main Media Work
+
+nonisolated enum ZGMFXMediaWork {
+    /// Decodes `[startMs, endMs)` (or the whole file) of one audio track as 16 kHz mono `Float` PCM.
+    @concurrent
+    static func extractPCM(
+        ffmpegPath: String,
+        mediaURL: URL,
+        audioTrackIndex: Int,
+        startMs: Int? = nil,
+        endMs: Int? = nil
+    ) async throws -> [Float] {
+        guard FileManager.default.isExecutableFile(atPath: ffmpegPath) else { throw ZGMFXError.missingFFmpeg }
+        guard FileManager.default.fileExists(atPath: mediaURL.path) else { throw ZGMFXError.missingMedia }
+        var args = ["-hide_banner", "-loglevel", "error", "-nostdin", "-protocol_whitelist", "file,pipe"]
+        if let startMs { args += ["-ss", String(format: "%.3f", Double(max(0, startMs)) / 1000)] }
+        if let startMs, let endMs { args += ["-t", String(format: "%.3f", Double(max(1, endMs - startMs)) / 1000)] }
+        args += [
+            "-i", mediaURL.path,
+            "-map", "0:a:\(max(0, audioTrackIndex))?",
+            "-vn", "-sn", "-dn",
+            "-ac", "1", "-ar", String(AcousticThemeFingerprint.sampleRate),
+            "-f", "f32le", "pipe:1",
+        ]
+        // 4 hours of 16 kHz mono Float32.
+        let limit = 4 * 3_600 * AcousticThemeFingerprint.sampleRate * MemoryLayout<Float>.size
+        let output = try await LocalProcessBox().run(executable: ffmpegPath, arguments: args, stdoutLimit: limit)
+        guard output.status == 0, !output.stdout.isEmpty else { throw ZGMFXError.ffmpegFailed(output.detail) }
+        try Task.checkCancellation()
+        let data = output.stdout
+        let count = data.count / MemoryLayout<Float>.size
+        return [Float](unsafeUninitializedCapacity: count) { buffer, initialized in
+            initialized = data.copyBytes(to: buffer) / MemoryLayout<Float>.size
+        }
+    }
+
+    @concurrent
+    static func mediaFingerprint(path: String, durationMs: Int) async -> ZGMFXMediaFingerprint? {
+        guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return nil }
+        return try? ZGMFXMediaFingerprint.make(fileURL: URL(fileURLWithPath: path), durationMs: durationMs)
+    }
+}
+
+nonisolated enum ZGMFXError: LocalizedError, Equatable {
+    case incompatible
+    case missingFFmpeg
+    case missingMedia
+    case ffmpegFailed(String)
+    case invalidSpan
+    case noSignatures
+
+    var errorDescription: String? {
+        switch self {
+        case .incompatible: "This .zgmfx bundle belongs to a different show and can't be applied to this episode."
+        case .missingFFmpeg: "FFmpeg is required to fingerprint OP/ED themes. Install it in Settings → Dependencies."
+        case .missingMedia: "The episode's media file is missing."
+        case .ffmpegFailed(let detail): "FFmpeg couldn't decode the audio. \(detail)"
+        case .invalidSpan: "Choose a theme span between 5 seconds and 5 minutes long."
+        case .noSignatures: "Create an OP or ED theme signature before detecting themes."
+        }
+    }
+}
+
+// MARK: - .zgmfx Import / Export / Sync / Theme Match
+
+extension AppModel {
+    var zgmfxStore: ZGMFXLocalStore { ZGMFXLocalStore(rootDirectory: presetAssetsRootDirectory) }
+
+    private func preset(uid: UUID?) -> ShowPreset? {
+        guard let uid else { return nil }
+        return fetchPresets().first { $0.uid == uid }
+    }
+
+    private var appVersionString: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
+    }
+
+    // MARK: Export
+
+    /// Snapshots the job's preset, cues, chapters, flags, karaoke state, OP/ED templates and theme
+    /// signatures on the main actor, then reads templates and writes the bundle off the main actor.
+    func exportZGMFXBundle(for job: ExtractionJob, to url: URL) async throws {
+        let preset = preset(uid: job.presetUID)
+        let cueSheet = ZGMFXCueSheet(cues: fetchCues(for: job.uid).map(ZGMFXCue.init(record:)), chapters: job.probedChapters)
+        let zgmfxPreset = preset.map {
+            ZGMFXPreset(
+                name: $0.name, honorificsPolicy: $0.honorificsPolicy,
+                snapshot: $0.snapshot, characterVoiceNotes: $0.characterVoiceNotes
+            )
+        }
+        let liveKaraoke = karaokeJobUID == job.uid ? currentKaraokeState() : nil
+        let templatePaths = [("opening", preset?.openingTemplateASSPath), ("ending", preset?.endingTemplateASSPath)]
+        let store = zgmfxStore
+        let jobUID = job.uid
+        let presetUID = preset?.uid
+        let mediaPath = job.effectiveMediaPath
+        let durationMs = Int((job.durationSeconds * 1000).rounded())
+        let createdAt = job.createdAt
+        let appVersion = appVersionString
+
+        let fingerprint = await ZGMFXMediaWork.mediaFingerprint(path: mediaPath, durationMs: durationMs)
+        try await BackgroundIO.run {
+            let templates = templatePaths.compactMap { role, path -> ZGMFXTemplateFile? in
+                guard let path, !path.isEmpty else { return nil }
+                let ext = (path as NSString).pathExtension.lowercased()
+                guard ["ass", "ssa"].contains(ext),
+                      let data = try? ZGMFXLocalStore.readRegularFile(URL(fileURLWithPath: path), limit: ZGMFXBundle.maxFileBytes)
+                else { return nil }
+                return ZGMFXTemplateFile(filename: "\(role).\(ext)", contents: data)
+            }
+            let bundle = ZGMFXBundle(
+                manifest: ZGMFXManifest(
+                    episodeID: jobUID, showID: presetUID, createdAt: createdAt, updatedAt: .now,
+                    sourceMediaFingerprint: fingerprint, appVersion: appVersion
+                ),
+                preset: zgmfxPreset,
+                cueSheet: cueSheet,
+                karaoke: liveKaraoke ?? store.loadKaraokeState(jobUID: jobUID),
+                templates: templates,
+                signatures: presetUID.map(store.loadSignatures(presetUID:)) ?? []
+            )
+            try bundle.write(to: url)
+        }
+    }
+
+    // MARK: Inspect
+
+    /// Reads and validates a bundle off the main actor and detects how it applies to `targetJob`.
+    /// A target with no show assigned yet defaults to `.seasonCarryover`.
+    func inspectZGMFXBundle(at url: URL, for targetJob: ExtractionJob) async throws -> (ZGMFXBundle, ZGMFXSyncMode) {
+        let mediaPath = targetJob.effectiveMediaPath
+        let durationMs = Int((targetJob.durationSeconds * 1000).rounded())
+        let episodeID = targetJob.uid
+        let showID = targetJob.presetUID
+        let bundle = try await BackgroundIO.run { try ZGMFXBundle.read(from: url) }
+        let fingerprint = await ZGMFXMediaWork.mediaFingerprint(path: mediaPath, durationMs: durationMs)
+        let target = ZGMFXSyncTarget(episodeID: episodeID, showID: showID, sourceMediaFingerprint: fingerprint)
+        var mode = ZGMFXSyncDetector.detect(manifest: bundle.manifest, target: target)
+        if mode == .incompatible, showID == nil,
+           (1...ZGMFXManifest.currentSchemaVersion).contains(bundle.manifest.schemaVersion)
+        {
+            mode = .seasonCarryover
+        }
+        return (bundle, mode)
+    }
+
+    // MARK: Apply
+
+    /// `.sameEpisodeFullImport` restores cues, chapters, karaoke, preset, glossary and templates (cue
+    /// replacement is undoable). `.seasonCarryover` merges glossary, custom honorifics, templates and
+    /// signatures into the show preset without touching episode cues, assigning it when the job had none.
+    func applyZGMFXBundle(
+        _ bundle: ZGMFXBundle,
+        mode: ZGMFXSyncMode,
+        to job: ExtractionJob,
+        undoManager: UndoManager? = nil
+    ) async throws {
+        guard mode != .incompatible else { throw ZGMFXError.incompatible }
+        let payload = mode.payload
+        let presetRecord = resolveZGMFXPreset(bundle: bundle, job: job, fullRestore: payload.contains(.preset))
+        let store = zgmfxStore
+
+        if let presetRecord {
+            let presetUID = presetRecord.uid
+            let templates = payload.contains(.templates) ? bundle.templates : []
+            let signatures = payload.contains(.signatures) ? bundle.signatures : []
+            let written: [String: String] = try await BackgroundIO.run {
+                if !signatures.isEmpty { try store.mergeSignatures(signatures, presetUID: presetUID) }
+                guard !templates.isEmpty else { return [:] }
+                let directory = store.templatesDirectory(presetUID: presetUID)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                var roles: [String: String] = [:]
+                for template in templates {
+                    let destination = directory.appending(path: template.filename)
+                    try template.contents.write(to: destination, options: .atomic)
+                    let stem = (template.filename as NSString).deletingPathExtension.lowercased()
+                    if ["opening", "ending"].contains(stem), ["ass", "ssa"].contains(destination.pathExtension.lowercased()) {
+                        roles[stem] = destination.path
+                    }
+                }
+                return roles
+            }
+            try Task.checkCancellation()
+            if let opening = written["opening"] { presetRecord.openingTemplateASSPath = opening }
+            if let ending = written["ending"] { presetRecord.endingTemplateASSPath = ending }
+            if job.presetUID == nil || payload.contains(.preset) {
+                job.presetUID = presetRecord.uid
+                job.presetName = presetRecord.name
+            }
+        }
+
+        if payload.contains(.cues) {
+            replaceZGMFXCues(bundle.cueSheet, for: job.uid, undoManager: undoManager)
+        }
+        try container.mainContext.save()
+
+        if payload.contains(.karaoke), let karaoke = bundle.karaoke {
+            let jobUID = job.uid
+            try await BackgroundIO.run { try store.saveKaraokeState(karaoke, jobUID: jobUID) }
+            if karaokeJobUID == jobUID { applyKaraokeState(karaoke) }
+        }
+    }
+
+    /// Finds the bundle's show preset locally, else the job's preset, else creates one from the bundle.
+    /// Full restore overwrites preset fields; carryover only merges glossary and custom honorifics.
+    private func resolveZGMFXPreset(bundle: ZGMFXBundle, job: ExtractionJob, fullRestore: Bool) -> ShowPreset? {
+        guard let incoming = bundle.preset else { return preset(uid: bundle.manifest.showID) ?? preset(uid: job.presetUID) }
+        let snapshot = incoming.snapshot
+        if let existing = preset(uid: bundle.manifest.showID) ?? preset(uid: job.presetUID) {
+            if fullRestore {
+                existing.sourceLanguage = snapshot.sourceLanguage
+                existing.bottomZone = snapshot.bottomZone
+                existing.hasTopZone = snapshot.hasTopZone
+                existing.topZone = snapshot.topZone
+                existing.exclusionMasks = snapshot.exclusionMasks
+                existing.timingRules = snapshot.timingRules
+                existing.skipOPEDChaptersInOCR = snapshot.skipOPEDChaptersInOCR
+                existing.glossaryEntries = snapshot.glossaryEntries
+                existing.customHonorifics = snapshot.customHonorifics
+                existing.honorificsPolicy = incoming.honorificsPolicy
+                existing.characterVoiceNotes = incoming.characterVoiceNotes
+            } else {
+                existing.glossaryEntries = Self.mergedByKey(existing.glossaryEntries, snapshot.glossaryEntries) {
+                    $0.term.lowercased()
+                }
+                existing.customHonorifics = Self.mergedByKey(existing.customHonorifics, snapshot.customHonorifics) {
+                    $0.suffix.lowercased()
+                }
+                existing.characterVoiceNotes = existing.characterVoiceNotes.merging(incoming.characterVoiceNotes) { local, _ in local }
+            }
+            return existing
+        }
+        let existingNames = Set(fetchPresets().map { $0.name.lowercased() })
+        var name = incoming.name
+        var suffix = 2
+        while existingNames.contains(name.lowercased()) {
+            name = "\(incoming.name) (\(suffix))"
+            suffix += 1
+        }
+        let created = ShowPreset(
+            uid: bundle.manifest.showID ?? UUID(), name: name, sourceLanguage: snapshot.sourceLanguage,
+            hasTopZone: snapshot.hasTopZone, bottomZone: snapshot.bottomZone, topZone: snapshot.topZone,
+            exclusionMasks: snapshot.exclusionMasks, timingRules: snapshot.timingRules,
+            glossaryEntries: snapshot.glossaryEntries
+        )
+        created.skipOPEDChaptersInOCR = snapshot.skipOPEDChaptersInOCR
+        created.customHonorifics = snapshot.customHonorifics
+        created.honorificsPolicy = incoming.honorificsPolicy
+        container.mainContext.insert(created)
+        created.characterVoiceNotes = incoming.characterVoiceNotes
+        return created
+    }
+
+    /// Keeps local entries and appends incoming ones whose key is new.
+    private nonisolated static func mergedByKey<T>(_ local: [T], _ incoming: [T], key: (T) -> String) -> [T] {
+        var seen = Set(local.map(key))
+        return local + incoming.filter { seen.insert(key($0)).inserted }
+    }
+
+    /// Replaces the job's cues and chapters; undo restores the previous cue sheet the same way.
+    private func replaceZGMFXCues(_ sheet: ZGMFXCueSheet, for jobUID: UUID, undoManager: UndoManager?) {
+        guard let job = fetchJob(uid: jobUID) else { return }
+        let context = container.mainContext
+        let existing = fetchCues(for: jobUID)
+        let previous = ZGMFXCueSheet(cues: existing.map(ZGMFXCue.init(record:)), chapters: job.probedChapters)
+        existing.forEach(context.delete)
+        let records = sheet.cues.map { SubtitleCue(zgmfx: $0, jobUID: jobUID) }
+        records.forEach(context.insert)
+        job.probedChapters = sheet.chapters
+        job.cueCount = records.count
+        job.flaggedCount = records.count(where: \.isFlagged)
+        try? context.save()
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.replaceZGMFXCues(previous, for: jobUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Import .zgmfx Episode")
+    }
+
+    // MARK: Acoustic Theme Fingerprints
+
+    func storedThemeSignatures(for job: ExtractionJob) async -> [AcousticThemeSignature] {
+        guard let presetUID = job.presetUID else { return [] }
+        let store = zgmfxStore
+        return await BackgroundIO.run { store.loadSignatures(presetUID: presetUID) }
+    }
+
+    /// Fingerprints `[startMs, endMs)` of the job's selected audio track and stores the signature on
+    /// the job's show preset (replacing one with the same label).
+    func createThemeSignature(
+        for job: ExtractionJob,
+        label: String,
+        startMs: Int,
+        endMs: Int
+    ) async throws -> AcousticThemeSignature {
+        guard endMs - startMs >= 5_000, endMs - startMs <= 300_000 else { throw ZGMFXError.invalidSpan }
+        let samples = try await ZGMFXMediaWork.extractPCM(
+            ffmpegPath: try resolvedFFmpegPath(),
+            mediaURL: URL(fileURLWithPath: job.effectiveMediaPath),
+            audioTrackIndex: job.selectedAudioTrackIndex,
+            startMs: startMs,
+            endMs: endMs
+        )
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let signature = try await AcousticThemeFingerprint.makeSignature(
+            label: trimmed.isEmpty ? "Theme" : trimmed, samples: samples
+        )
+        if let presetUID = job.presetUID {
+            let store = zgmfxStore
+            _ = try await BackgroundIO.run { try store.mergeSignatures([signature], presetUID: presetUID) }
+        }
+        return signature
+    }
+
+    /// Decodes the episode audio once and matches each signature (defaults to the preset's stored ones),
+    /// returning hits at or above `threshold`, ordered by start time.
+    func detectThemeSpans(
+        for job: ExtractionJob,
+        signatures: [AcousticThemeSignature]? = nil,
+        threshold: Double = AcousticThemeFingerprint.defaultThreshold
+    ) async throws -> [AcousticThemeMatch] {
+        let resolved: [AcousticThemeSignature]
+        if let signatures { resolved = signatures } else { resolved = await storedThemeSignatures(for: job) }
+        guard !resolved.isEmpty else { throw ZGMFXError.noSignatures }
+        let samples = try await ZGMFXMediaWork.extractPCM(
+            ffmpegPath: try resolvedFFmpegPath(),
+            mediaURL: URL(fileURLWithPath: job.effectiveMediaPath),
+            audioTrackIndex: job.selectedAudioTrackIndex
+        )
+        var matches: [AcousticThemeMatch] = []
+        for signature in resolved {
+            try Task.checkCancellation()
+            if let match = try await AcousticThemeFingerprint.match(signature: signature, in: samples, threshold: threshold) {
+                matches.append(match)
+            }
+        }
+        return matches.sorted { $0.startMs < $1.startMs }
+    }
+
+    private func resolvedFFmpegPath() throws -> String {
+        guard let path = dependencies.probes[.ffmpeg]?.executablePath, !path.isEmpty else { throw ZGMFXError.missingFFmpeg }
+        return path
+    }
+}
+
+// MARK: - Cue Mapping
+
+extension ZGMFXCue {
+    init(record cue: SubtitleCue) {
+        self.init(
+            id: cue.uid, index: cue.index, startMs: cue.startMs, endMs: cue.endMs, zone: cue.zoneRaw,
+            text: cue.editedText, secondaryText: cue.secondaryText, speakerLabel: cue.sttSpeakerLabel,
+            isItalic: cue.isItalic, isDualSpeaker: cue.isDualSpeaker, isNoise: cue.isNoise,
+            isTypeset: cue.isTypeset, typesetCategory: cue.typesetCategory, flagReasons: cue.flagReasons,
+            isVerified: cue.isVerified, isBookmarked: cue.isBookmarked,
+            userApprovedText: cue.userApprovedText, userApprovedTiming: cue.userApprovedTiming
+        )
+    }
+}
+
+extension SubtitleCue {
+    convenience init(zgmfx cue: ZGMFXCue, jobUID: UUID) {
+        self.init(
+            uid: cue.id, jobUID: jobUID, index: cue.index, startMs: cue.startMs, endMs: cue.endMs,
+            zoneRaw: cue.zone, engineAText: cue.text, engineBText: "", editedText: cue.text,
+            isItalic: cue.isItalic, isDualSpeaker: cue.isDualSpeaker, secondaryText: cue.secondaryText,
+            isNoise: cue.isNoise, isVerified: cue.isVerified, flagReasons: cue.flagReasons
+        )
+        sttSpeakerLabel = cue.speakerLabel
+        isTypeset = cue.isTypeset
+        typesetCategory = cue.typesetCategory
+        isBookmarked = cue.isBookmarked
+        userApprovedText = cue.userApprovedText
+        userApprovedTiming = cue.userApprovedTiming
+    }
+}
