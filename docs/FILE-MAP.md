@@ -14,7 +14,9 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `SubCompareSessionStore.swift`, `SubComparePDFExporter.swift` | `SubCompareSessionStore`, `SubCompareConsensusEngine`; S-055 CoreGraphics/CoreText vector PDF |
 | `SubtitleTimingAuditEngine.swift` | S-054 `SubtitleTimingAuditEngine`, `GlobalTimingDriftRecommendation`, `SignDetector`, `Timeline` |
 | `TimingRecommendationEngine.swift`, `FansubAutoTimingEngine.swift` | `SceneCutDetector`, `SpeechInterval`, `TimingRecommendationEngine`; `SceneCuts`, `ReadingSpeedPreset` |
-| `SeasonConsistencyAggregator.swift`, `ShowPresetFingerprint.swift` | `SeasonConsistencyReport`/findings; `ShowPresetSnapshot`, `ShowGlossaryEntry`, `TimingCleanupRules` |
+| `SeasonConsistencyAggregator.swift`, `ShowPresetFingerprint.swift` | `SeasonConsistencyReport`/findings; `ShowPresetSnapshot` (`customHonorifics`), `ShowGlossaryEntry`, `CustomHonorificRule`/`CustomHonorificAction`, `TimingCleanupRules` |
+| `ZGMFXBundle.swift` | v1.2.0 `.zgmfx` one-episode directory bundle: `ZGMFXManifest`, `ZGMFXMediaFingerprint`, `ZGMFXPreset`, `ZGMFXCueSheet`/`ZGMFXCue`, `ZGMFXKaraokeState`, `ZGMFXTemplateFile`, `ZGMFXBundle.write/read` (atomic staging, path guards), `ZGMFXSyncDetector`/`ZGMFXSyncMode`/`ZGMFXPayload` |
+| `AcousticThemeFingerprint.swift` | `vDSP` OP/ED theme matching: `AcousticThemeSignature`, `AcousticThemeMatch`, `AcousticThemeFingerprint.makeSignature/match` |
 | `SubtitleCleanupEngine.swift`, `SubtitleQCLinter.swift` | `SubtitleCleanupEngine`, `CueFlagReason`, `FindReplaceEngine`; `SubtitleQCLinter`, `SubtitleQCIssue` |
 | `ChapterHelper.swift`, `ChapterMetadataEngine.swift` | S-056 `MediaChapter`, `ChapterHelper` (FFMETADATA1), `ChapterDraft`, `ChapterMetadataEngine` |
 | `DialoguePolisherHelpers.swift`, `OriginalCCReferenceHelper.swift` | `ASSTagPreserver`, `DialogueContextClipper`, `GlossaryConsensusPrePass`; S-034 CC reference layers |

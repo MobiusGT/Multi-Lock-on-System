@@ -151,6 +151,7 @@ extension AppModel {
         duplicate.portableStyles = source.portableStyles
         duplicate.characterVoiceNotes = source.characterVoiceNotes
         duplicate.honorificsPolicy = source.honorificsPolicy
+        duplicate.customHonorifics = source.customHonorifics
         duplicate.skipOPEDChaptersInOCR = source.skipOPEDChaptersInOCR
         duplicate.openingTemplateASSPath = source.openingTemplateASSPath
         duplicate.endingTemplateASSPath = source.endingTemplateASSPath
@@ -713,11 +714,12 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
     var openingStyles: [String]
     var endingStyles: [String]
     var characterVoiceNotes: [String: String] = [:]
+    var customHonorifics: [CustomHonorificRule] = []
 
     enum CodingKeys: String, CodingKey {
         case version, name, sourceLanguage, hasTopZone, bottomZone, topZone, exclusionMasks
         case timingRules, assStyle, glossaryEntries, honorificsPolicy, skipOPEDChaptersInOCR
-        case ignoredSignStyles, openingStyles, endingStyles, characterVoiceNotes
+        case ignoredSignStyles, openingStyles, endingStyles, characterVoiceNotes, customHonorifics
     }
 
     init(
@@ -736,7 +738,8 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         ignoredSignStyles: [String],
         openingStyles: [String],
         endingStyles: [String],
-        characterVoiceNotes: [String: String] = [:]
+        characterVoiceNotes: [String: String] = [:],
+        customHonorifics: [CustomHonorificRule] = []
     ) {
         self.version = version
         self.name = name
@@ -754,6 +757,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         self.openingStyles = openingStyles
         self.endingStyles = endingStyles
         self.characterVoiceNotes = characterVoiceNotes
+        self.customHonorifics = customHonorifics
     }
 
     init(from decoder: Decoder) throws {
@@ -774,6 +778,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         openingStyles = try c.decode([String].self, forKey: .openingStyles)
         endingStyles = try c.decode([String].self, forKey: .endingStyles)
         characterVoiceNotes = try c.decodeIfPresent([String: String].self, forKey: .characterVoiceNotes) ?? [:]
+        customHonorifics = try c.decodeIfPresent([CustomHonorificRule].self, forKey: .customHonorifics) ?? []
     }
 
     nonisolated enum BundleError: LocalizedError {
@@ -806,6 +811,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         strings += ignoredSignStyles + openingStyles + endingStyles
         for (character, note) in characterVoiceNotes { strings += [character, note] }
         for entry in glossaryEntries { strings += [entry.term, entry.readingOrAlias, entry.category] }
+        for rule in customHonorifics { strings += [rule.suffix, rule.replacement, rule.notes] }
         for value in strings {
             try Task.checkCancellation()
             guard !value.contains("\0"), !value.contains("\n"), !value.contains("\r") else { throw BundleError.invalid }
@@ -883,7 +889,7 @@ extension ShowPreset {
             topZone: topZone, exclusionMasks: exclusionMasks, timingRules: timingRules, assStyle: assStyleOptions,
             glossaryEntries: glossaryEntries, honorificsPolicy: honorificsPolicy, skipOPEDChaptersInOCR: skipOPEDChaptersInOCR,
             ignoredSignStyles: styles["ignored"] ?? [], openingStyles: styles["opening"] ?? [], endingStyles: styles["ending"] ?? [],
-            characterVoiceNotes: characterVoiceNotes
+            characterVoiceNotes: characterVoiceNotes, customHonorifics: customHonorifics
         )
     }
 }
@@ -907,6 +913,7 @@ extension AppModel {
         )
         preset.honorificsPolicy = bundle.honorificsPolicy
         preset.skipOPEDChaptersInOCR = bundle.skipOPEDChaptersInOCR
+        preset.customHonorifics = bundle.customHonorifics
         let context = container.mainContext
         context.insert(preset)
         do { try context.save() } catch {

@@ -548,6 +548,8 @@ final class ShowPreset {
     var glossaryEntriesJSON: String = ""
     var glossaryTermsRaw: String = ""
     var honorificsPolicyRaw: String = "flag_mismatches"
+    /// JSON `[CustomHonorificRule]`; the `"[]"` default keeps existing stores migrating lightly.
+    var customHonorificsJSON: String = "[]"
     var skipOPEDChaptersInOCR: Bool = false
     var openingTemplateASSPath: String? = nil
     var endingTemplateASSPath: String? = nil
@@ -678,6 +680,22 @@ final class ShowPreset {
         set { honorificsPolicyRaw = newValue.rawValue }
     }
 
+    var customHonorifics: [CustomHonorificRule] {
+        get {
+            guard let data = customHonorificsJSON.data(using: .utf8),
+                  let rules = try? JSONDecoder().decode([CustomHonorificRule].self, from: data)
+            else { return [] }
+            return rules
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue),
+               let json = String(data: data, encoding: .utf8)
+            {
+                customHonorificsJSON = json
+            }
+        }
+    }
+
     var assStyleOptions: ASSStyleOptions {
         get {
             ASSStyleOptions(
@@ -709,7 +727,8 @@ final class ShowPreset {
             styleSampleFilenames: styleSamples.map(\.filename),
             timingRules: timingRules,
             glossaryEntries: glossaryEntries,
-            skipOPEDChaptersInOCR: skipOPEDChaptersInOCR
+            skipOPEDChaptersInOCR: skipOPEDChaptersInOCR,
+            customHonorifics: customHonorifics
         )
     }
 

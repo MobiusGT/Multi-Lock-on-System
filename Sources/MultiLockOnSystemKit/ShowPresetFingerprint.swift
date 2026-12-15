@@ -24,6 +24,54 @@ public struct ShowGlossaryEntry: Identifiable, Equatable, Hashable, Codable, Sen
     }
 }
 
+/// What a per-show honorific rule does to a matching suffix (e.g. `-dono`, `-sama`).
+public enum CustomHonorificAction: String, CaseIterable, Codable, Hashable, Sendable {
+    case strip
+    case keep
+    case replaceWith
+}
+
+/// A per-show honorific override that refines the series-level `HonorificsPolicy`.
+public struct CustomHonorificRule: Identifiable, Hashable, Codable, Sendable {
+    public var id: UUID
+    /// Suffix without the leading hyphen, e.g. `dono`.
+    public var suffix: String
+    public var action: CustomHonorificAction
+    /// Used only by `.replaceWith`, e.g. `Lord` or `Master`.
+    public var replacement: String
+    public var notes: String
+
+    public init(
+        id: UUID = UUID(),
+        suffix: String,
+        action: CustomHonorificAction,
+        replacement: String = "",
+        notes: String = ""
+    ) {
+        self.id = id
+        self.suffix = Self.normalizedSuffix(suffix)
+        self.action = action
+        self.replacement = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.notes = notes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID(),
+            suffix: try c.decode(String.self, forKey: .suffix),
+            action: try c.decode(CustomHonorificAction.self, forKey: .action),
+            replacement: try c.decodeIfPresent(String.self, forKey: .replacement) ?? "",
+            notes: try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        )
+    }
+
+    /// Trims whitespace and leading hyphens so `-dono`, ` dono` and `dono` collapse to one key.
+    public static func normalizedSuffix(_ raw: String) -> String {
+        String(raw.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "-" || $0 == "‐" }))
+    }
+}
+
 /// Subtitle timing and OCR cleanup rules stored per Show Preset.
 public struct TimingCleanupRules: Equatable, Hashable, Codable, Sendable {
     public var minDisplayDurationMs: Int
@@ -66,6 +114,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
     public var timingRules: TimingCleanupRules
     public var glossaryEntries: [ShowGlossaryEntry]
     public var skipOPEDChaptersInOCR: Bool
+    public var customHonorifics: [CustomHonorificRule]
 
     public init(
         sourceLanguage: String,
@@ -76,7 +125,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         styleSampleFilenames: [String],
         timingRules: TimingCleanupRules,
         glossaryEntries: [ShowGlossaryEntry],
-        skipOPEDChaptersInOCR: Bool = false
+        skipOPEDChaptersInOCR: Bool = false,
+        customHonorifics: [CustomHonorificRule] = []
     ) {
         self.sourceLanguage = sourceLanguage
         self.bottomZone = bottomZone
@@ -87,6 +137,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         self.timingRules = timingRules
         self.glossaryEntries = glossaryEntries
         self.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
+        self.customHonorifics = customHonorifics
     }
 
     public init(from decoder: Decoder) throws {
@@ -100,6 +151,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         timingRules = try c.decode(TimingCleanupRules.self, forKey: .timingRules)
         glossaryEntries = try c.decode([ShowGlossaryEntry].self, forKey: .glossaryEntries)
         skipOPEDChaptersInOCR = try c.decodeIfPresent(Bool.self, forKey: .skipOPEDChaptersInOCR) ?? false
+        customHonorifics = try c.decodeIfPresent([CustomHonorificRule].self, forKey: .customHonorifics) ?? []
     }
 }
 
@@ -167,14 +219,23 @@ public enum ShowPresetFingerprint: Sendable {
         ].joined(separator: ":")
         let glossary = glossaryHash(entries: snapshot.glossaryEntries)
 
-        let payload = [
+        var lines = [
             "lang=\(lang)",
             "zones=\(zones)",
             "samples=\(samples)",
             snapshot.skipOPEDChaptersInOCR ? "skipOPED=1" : "skipOPED=0",
             "timing=\(timing)",
             "glossary=\(glossary)",
-        ].joined(separator: "\n")
+        ]
+        // Appended only when present so hashes of presets without custom honorifics stay stable.
+        if !snapshot.customHonorifics.isEmpty {
+            let rules = snapshot.customHonorifics
+                .map { "\($0.suffix.lowercased())\u{1F}\($0.action.rawValue)\u{1F}\($0.replacement)" }
+                .sorted()
+                .joined(separator: "\n")
+            lines.append("honorifics=\(sha256Hex(rules))")
+        }
+        let payload = lines.joined(separator: "\n")
 
         return sha256Hex(payload)
     }
