@@ -58,6 +58,8 @@ struct ExportSheetView: View {
     @State private var muxIsForced: Bool = false
     @State private var cleanup = SubtitleCleanupOptions()
     @State private var showCleanup = false
+    /// Return commits the focused field instead of triggering Export while a text field is being edited.
+    @FocusState private var focusedField: ExportSheetField?
     @State private var preflight: ExportPreflight?
     @State private var copiedSummary = false
     @State private var muxFontPaths: [String] = []
@@ -174,6 +176,7 @@ struct ExportSheetView: View {
             footerBar
         }
         .frame(width: LayoutMetric.sheetWide, height: 584) // grid: ok modal sheet proportion
+        .noInitialFocus()
         .onAppear { model.flushPendingCueEdits() }
         .task(id: model.exportRevision) { await loadContext() }
         .task(id: PreflightKey(revision: loadedRevision, style: styleDraft, cleanup: cleanup,
@@ -753,6 +756,7 @@ struct ExportSheetView: View {
                                 .foregroundStyle(.secondary)
                             TextField("Arial", text: $styleDraft.assFontName)
                                 .textFieldStyle(.roundedBorder)
+                                .focused($focusedField, equals: .fontName)
                                 .accessibilityLabel("Export ASS Font Name")
                                 .help("Font family name written to the exported ASS v4+ script")
                         }
@@ -879,6 +883,8 @@ struct ExportSheetView: View {
                                     .foregroundStyle(.secondary)
                                 TextField("English (Multi Lock-on)", text: $muxTrackTitle)
                                     .textFieldStyle(.roundedBorder)
+                                    .focused($focusedField, equals: .muxTrackTitle)
+                                    .accessibilityLabel("MKV Track Title")
                                     .help("Matroska track name shown in media players (e.g. IINA, VLC, Plex)")
                             }
 
@@ -889,6 +895,8 @@ struct ExportSheetView: View {
                                 HStack(spacing: Space.md) {
                                     TextField("eng", text: $muxLanguageCode)
                                         .textFieldStyle(.roundedBorder)
+                                        .focused($focusedField, equals: .muxLanguage)
+                                        .accessibilityLabel("MKV Track Language Code")
                                         .frame(width: 84)
                                         .help("ISO 639-2 language code (e.g. eng, jpn, spa)")
 
@@ -947,6 +955,7 @@ struct ExportSheetView: View {
                                                     }
                                                     .buttonStyle(.plain)
                                                     .help("Remove \(URL(fileURLWithPath: fontPath).lastPathComponent)")
+                                                    .accessibilityLabel("Remove \(URL(fileURLWithPath: fontPath).lastPathComponent)")
                                                 }
                                                 .padding(.horizontal, Space.sm)
                                                 .padding(.vertical, 2)
@@ -1191,6 +1200,7 @@ struct ExportSheetView: View {
                                         thumbnail: chapterThumbnails[thumbKey],
                                         activePreview: activeChapterPreview,
                                         maxDurationMs: context?.effectiveDurationMs ?? 0,
+                                        focus: $focusedField,
                                         onTimestampCommitted: {
                                             normalizeDraftsInPlace()
                                             if showChapterThumbnails {
@@ -1745,7 +1755,7 @@ struct ExportSheetView: View {
             }
             .disabled(exportTask != nil)
             .keyboardShortcut(.cancelAction)
-            .help("Close the Export sheet")
+            .help("Close the Export sheet (Escape)")
 
             Spacer()
 
@@ -1753,9 +1763,9 @@ struct ExportSheetView: View {
                 performExport()
             }
             .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(focusedField == nil ? .defaultAction : nil)
             .disabled(exportTask != nil || loadedRevision != model.exportRevision || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && (!includeReleaseNotes || alsoMuxMKV)))
-            .help("Write selected subtitle files to the destination folder")
+            .help("Write selected subtitle files to the destination folder (Return)")
         }
         .padding(.horizontal, Space.xl)
         .padding(.vertical, Space.md)
@@ -1868,12 +1878,22 @@ struct ExportSheetView: View {
 
 // MARK: - S-056 Chapter Editor & PsychoFrame Preview Subviews
 
+/// Text fields in the Export sheet. While one is focused, Return commits it instead of triggering Export.
+private enum ExportSheetField: Hashable {
+    case fontName
+    case muxTrackTitle
+    case muxLanguage
+    case chapterTitle(UUID)
+    case chapterStart(UUID)
+    case chapterEnd(UUID)
+}
+
 private struct ChapterThumbnailKey: Hashable, Sendable {
     let chapterID: UUID
     let startMs: Int
 }
 
-private enum ChapterPreviewSegment: String, Equatable, Sendable {
+enum ChapterPreviewSegment: String, Equatable, Sendable {
     case first30s
     case last30s
     case fullClip
@@ -1887,7 +1907,7 @@ private enum ChapterPreviewSegment: String, Equatable, Sendable {
     }
 }
 
-private struct ActiveChapterPreview: Equatable, Sendable {
+struct ActiveChapterPreview: Equatable, Sendable {
     let chapterID: UUID
     let chapterTitle: String
     let segment: ChapterPreviewSegment
@@ -1919,9 +1939,11 @@ private struct ChapterPreviewTimecodeLeaf: View {
 }
 
 /// Compact embedded `PsychoFrame` range preview stage inside the MKV Chapters disclosure.
-private struct ChapterPreviewStrip: View {
+/// A controller in preview mode (DesignKit gallery) shows `previewFrame` instead of mounting a viewport or clock.
+struct ChapterPreviewStrip: View {
     let player: PsychoFramePlayerController
     let preview: ActiveChapterPreview
+    var previewFrame: CGImage? = nil
     let onStop: () -> Void
 
     var body: some View {
@@ -1933,11 +1955,17 @@ private struct ChapterPreviewStrip: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: Space.xs)
-                ChapterPreviewTimecodeLeaf(
-                    clock: player.clock,
-                    startMs: preview.startMs,
-                    endMs: preview.endMs
-                )
+                if player.isPreviewMode {
+                    Text("\(ChapterMetadataEngine.formatTimestampMs(preview.startMs)) / \(ChapterMetadataEngine.formatTimestampMs(preview.endMs))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else {
+                    ChapterPreviewTimecodeLeaf(
+                        clock: player.clock,
+                        startMs: preview.startMs,
+                        endMs: preview.endMs
+                    )
+                }
                 Button("Stop", systemImage: "stop.fill", action: onStop)
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
@@ -1946,7 +1974,15 @@ private struct ChapterPreviewStrip: View {
 
             ZStack {
                 Surface.videoCanvas
-                PsychoFrameViewport(controller: player.engine, onVideoRectChange: nil)
+                if player.isPreviewMode {
+                    if let previewFrame {
+                        Image(decorative: previewFrame, scale: 1.0)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                    }
+                } else {
+                    PsychoFrameViewport(controller: player.engine, onVideoRectChange: nil)
+                }
                 if player.isLoadingMedia {
                     ProgressView("Loading preview…")
                         .controlSize(.small)
@@ -1981,6 +2017,7 @@ private struct ChapterEditorRow: View {
     let thumbnail: NSImage?
     let activePreview: ActiveChapterPreview?
     let maxDurationMs: Int
+    let focus: FocusState<ExportSheetField?>.Binding
     let onTimestampCommitted: () -> Void
     let onPreviewFirst: () -> Void
     let onPreviewLast: () -> Void
@@ -2036,6 +2073,7 @@ private struct ChapterEditorRow: View {
                     ))
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
+                    .focused(focus, equals: .chapterTitle(chapter.id))
                     .accessibilityLabel("Chapter Title")
                     .help("Edit chapter title inline (automatically marks chapter confirmed)")
 
@@ -2049,7 +2087,9 @@ private struct ChapterEditorRow: View {
                     ChapterTimestampField(
                         label: "Start",
                         milliseconds: chapter.startMs,
-                        maxDurationMs: maxDurationMs
+                        maxDurationMs: maxDurationMs,
+                        focus: focus,
+                        field: .chapterStart(chapter.id)
                     ) { parsed in
                         chapter.startMs = parsed
                         if chapter.endMs < parsed { chapter.endMs = parsed }
@@ -2061,7 +2101,9 @@ private struct ChapterEditorRow: View {
                     ChapterTimestampField(
                         label: "End",
                         milliseconds: chapter.endMs,
-                        maxDurationMs: maxDurationMs
+                        maxDurationMs: maxDurationMs,
+                        focus: focus,
+                        field: .chapterEnd(chapter.id)
                     ) { parsed in
                         chapter.endMs = max(chapter.startMs, parsed)
                         onTimestampCommitted()
@@ -2139,6 +2181,8 @@ private struct ChapterTimestampField: View {
     let label: String
     let milliseconds: Int
     let maxDurationMs: Int
+    let focus: FocusState<ExportSheetField?>.Binding
+    let field: ExportSheetField
     let onCommit: (Int) -> Void
 
     @State private var draftText: String = ""
@@ -2146,6 +2190,7 @@ private struct ChapterTimestampField: View {
     var body: some View {
         TextField(label, text: $draftText)
             .textFieldStyle(.roundedBorder)
+            .focused(focus, equals: field)
             .controlSize(.mini)
             .font(.caption2.monospacedDigit())
             .frame(width: 76)

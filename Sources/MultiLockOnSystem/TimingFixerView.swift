@@ -164,9 +164,11 @@ struct TimingFixerPage: View {
                     Button("Export Fixed .ass…", systemImage: "doc.badge.gearshape") {
                         model.exportTimingFixerSubtitles(asASS: true)
                     }
+                    .help("Save the fixed cues as a new ASS v4+ script")
                     Button("Export Fixed .srt…", systemImage: "doc.plaintext") {
                         model.exportTimingFixerSubtitles(asASS: false)
                     }
+                    .help("Save the fixed cues as a new SubRip file")
                 } label: {
                     Label("Export Fixed…", systemImage: "square.and.arrow.up")
                 }
@@ -404,6 +406,7 @@ struct TimingFixerPage: View {
                             HStack(spacing: Space.sm) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundStyle(Surface.warning)
+                                    .accessibilityHidden(true)
                                 Text("Variable Frame Rate (VFR) Video Detected")
                                     .font(.callout.weight(.semibold))
                                 Spacer()
@@ -420,6 +423,7 @@ struct TimingFixerPage: View {
                                 )
                                 .toggleStyle(.checkbox)
                                 .controlSize(.small)
+                                .help("Allow FPS rescaling on a Variable Frame Rate source; a constant millisecond shift stays safe either way")
                             }
                         }
                         .padding(Space.md)
@@ -477,6 +481,7 @@ struct TimingFixerPage: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(!dryRun.hasChanges && model.timingFixerGlobalOffsetMs == 0 && !isRescaling)
+                        .help("Clear the global ms shift and FPS rescale before applying")
 
                         Button("Apply Shift / Rescale") {
                             model.applyTimingFixerGlobalTransform(undoManager: undoManager)
@@ -605,6 +610,7 @@ struct TimingFixerPage: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.title3)
                             .foregroundStyle(Surface.success)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(
                                 model.timingFixerFilter == .issuesOnly
@@ -623,6 +629,7 @@ struct TimingFixerPage: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .help("Clear the triage filter and list every dialogue cue")
                         }
                     }
                 }
@@ -703,12 +710,14 @@ struct TimingFixerPage: View {
                         pickSubtitleFile()
                     }
                     .buttonStyle(.borderedProminent)
+                    .help("Load an .ass, .ssa, .srt, or .vtt file into Timing Fixer")
 
                     if model.activeExportJob() != nil {
                         Button("Import Active Job", systemImage: "tray.and.arrow.down") {
                             _ = model.loadTimingFixerFromActiveJob()
                         }
                         .buttonStyle(.bordered)
+                        .help("Load cues and video from the active extraction job into Timing Fixer")
                     }
                 }
             }
@@ -720,6 +729,7 @@ struct TimingFixerPage: View {
         HStack(spacing: Space.sm) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
                 .foregroundStyle(isError ? Surface.danger : Surface.info)
+                .accessibilityHidden(true)
             Text(message)
                 .font(.callout)
                 .foregroundStyle(.primary)
@@ -728,6 +738,7 @@ struct TimingFixerPage: View {
             Button("Dismiss", action: dismiss)
                 .buttonStyle(.borderless)
                 .controlSize(.small)
+                .help("Hide this message")
         }
         .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.sm)
@@ -941,6 +952,7 @@ private struct TimingFixerCueRow: View {
                     Image(systemName: "arrow.right.circle.fill")
                         .font(.caption)
                         .foregroundStyle(Surface.success)
+                        .accessibilityHidden(true)
                     Text("Suggested: \(SubtitleCue.formatMs(snappedSuggestion.startMs)) → \(SubtitleCue.formatMs(snappedSuggestion.endMs))")
                         .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(Surface.success)

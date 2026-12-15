@@ -31,6 +31,16 @@ final class AppModel {
     let glossarySnippetPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
     let chapterPreviewPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
 
+    /// Centralized teardown registry. Every app-owned `PsychoFramePlayerController` must be listed here
+    /// so window close (`ContentView.onDisappear`) and quit (`.terminateLater`) release libmpv for all of them.
+    var playbackControllers: [PsychoFramePlayerController] {
+        [subComparePlayer, timingFixerPlayer, aiDraftsPlayer, glossarySnippetPlayer, chapterPreviewPlayer]
+    }
+
+    func teardownAllPlaybackControllers() async {
+        for player in playbackControllers { await player.teardown() }
+    }
+
     @ObservationIgnored var didRunLaunchTasks = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored var cueSaveTask: Task<Void, Never>?
@@ -48,6 +58,15 @@ final class AppModel {
         }
     }
     var showKitGallery: Bool = ProcessInfo.processInfo.environment["APP_KIT_GALLERY"] == "1"
+
+    // S-055 Season Consistency (Capture & Queue panel). Audits run off the main actor.
+    var showSeasonConsistency = false
+    var seasonConsistencyReport: SeasonConsistencyReport?
+    var seasonConsistencyAnchorPresetUID: UUID?
+    var seasonConsistencyErrorMessage: String?
+    var isAuditingSeason = false
+    @ObservationIgnored var seasonConsistencyTask: Task<Void, Never>?
+    @ObservationIgnored var seasonConsistencyGeneration: UInt64 = 0
     var reviewFilter: ReviewFilter = .flaggedOnly
     var sttCompareLayout: STTCompareLayoutMode = .cards
     var showSTTOriginal: Bool = true
@@ -471,6 +490,7 @@ final class AppModel {
                 self.cancelAIDraftsBackgroundWork()
                 self.cancelGlossaryExtractBackgroundWork()
                 self.cancelDialoguePolisherBackgroundWork()
+                self.cancelSeasonConsistencyAudit()
                 self.smartDropTask?.cancel()
                 // Finish already submitted atomic writes before the application exits.
                 self.sessionFiles.sync {}
@@ -508,6 +528,7 @@ final class AppModel {
         subCompareJudgeTask?.cancel()
         subComparePolishTask?.cancel()
         subCompareWaveformTask?.cancel()
+        seasonConsistencyTask?.cancel()
         subCompareAudioCheckTask?.cancel()
         timingFixerLoadTask?.cancel()
         timingFixerAuditTask?.cancel()

@@ -602,25 +602,45 @@ private struct SafeAreaGuides: View {
 
 // MARK: - Subtitle Collision Box Overlay (Reads renderedSubtitleRects Aligned to videoContentRect)
 
-private struct SubtitleCollisionOverlay: View {
-    let engine: PsychoFrameController
+struct SubtitleCollisionOverlay: View {
+    private let engine: PsychoFrameController?
+    private let previewBoxes: [CGRect]
     let videoContentRect: CGRect
     @Environment(\.displayScale) private var scale
 
+    /// Live: reads libass `renderedSubtitleRects` from the engine, aligned to the fitted video rect.
+    init(engine: PsychoFrameController, videoContentRect: CGRect) {
+        self.engine = engine
+        self.previewBoxes = []
+        self.videoContentRect = videoContentRect
+    }
+
+    /// Preview (DesignKit gallery): fixed boxes normalized to the video frame (0...1). No engine or media.
+    init(previewBoxes: [CGRect], videoContentRect: CGRect) {
+        self.engine = nil
+        self.previewBoxes = previewBoxes
+        self.videoContentRect = videoContentRect
+    }
+
     var body: some View {
-        let geometry = engine.viewportGeometry
-        let rawRects = engine.renderedSubtitleRects
+        let geometry = engine?.viewportGeometry
+        let rawRects = engine?.renderedSubtitleRects ?? []
+        let isPreview = engine == nil
+        let previewBoxes = previewBoxes
 
         Canvas { [scale] context, size in
-            guard !videoContentRect.isEmpty, !rawRects.isEmpty else { return }
-            let boxes: [CGRect] = rawRects.map { rect in
-                if let geometry {
-                    return geometry.viewRect(for: rect, in: size)
+            let toView = CGAffineTransform(scaleX: videoContentRect.width, y: videoContentRect.height)
+            let boxes: [CGRect] = isPreview
+                ? previewBoxes.map { $0.applying(toView).offsetBy(dx: videoContentRect.minX, dy: videoContentRect.minY) }
+                : rawRects.map { rect in
+                    if let geometry {
+                        return geometry.viewRect(for: rect, in: size)
+                    }
+                    return rect.normalizedRect
+                        .applying(toView)
+                        .offsetBy(dx: videoContentRect.minX, dy: videoContentRect.minY)
                 }
-                return rect.normalizedRect
-                    .applying(CGAffineTransform(scaleX: videoContentRect.width, y: videoContentRect.height))
-                    .offsetBy(dx: videoContentRect.minX, dy: videoContentRect.minY)
-            }
+            guard !videoContentRect.isEmpty, !boxes.isEmpty else { return }
             let safeTitle = videoContentRect.insetBy(
                 dx: videoContentRect.width * 0.05,
                 dy: videoContentRect.height * 0.05

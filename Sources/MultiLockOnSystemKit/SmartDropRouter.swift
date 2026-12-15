@@ -32,7 +32,6 @@ public enum SmartDropRouter: Sendable {
     public static let defaultMaxExpandedFiles: Int = 64
 
     public static let videoExtensions: Set<String> = BatchFolderScanner.videoExtensions
-    public static let dvdISOExtensions: Set<String> = ["iso"]
     public static let bitmapSubtitleExtensions: Set<String> = ["sup", "idx", "sub", "vob", "ifo", "iso"]
     public static let textSubtitleExtensions: Set<String> = SubtitleFileParser.supportedExtensions
 

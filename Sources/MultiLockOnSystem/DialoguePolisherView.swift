@@ -322,7 +322,8 @@ struct DialoguePolisherSheet: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-                        .help("Generate 3–4 structured English rewrite options with the current context, voice note, and nudge")
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .help("Generate 3–4 structured English rewrite options with the current context, voice note, and nudge (Command-Return)")
                     }
                 }
 
@@ -367,6 +368,7 @@ struct DialoguePolisherSheet: View {
                 HStack(spacing: Space.sm) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(Surface.danger)
+                        .accessibilityHidden(true)
                     Text(error)
                         .font(.callout)
                         .foregroundStyle(.primary)
@@ -390,7 +392,7 @@ struct DialoguePolisherSheet: View {
     }
 }
 
-private struct DialoguePolishOptionCard: View {
+struct DialoguePolishOptionCard: View {
     let option: LinePolishSuggestion
     let durationMs: Int
     let hasPreservedTags: Bool

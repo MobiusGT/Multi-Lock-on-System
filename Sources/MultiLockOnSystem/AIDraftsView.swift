@@ -96,6 +96,10 @@ struct AIDraftsPage: View {
         .gridArea("page")
         .kitMotion(.smooth, value: model.aiDraftsWarningDismissed)
         .kitMotion(.smooth, value: showVideoPreview)
+        .onDisappear {
+            // Leaving the page pauses playback; `teardownAllPlaybackControllers()` releases media on close and quit.
+            model.aiDraftsPlayer.pause()
+        }
         .navigationTitle(SidebarItem.aiDrafts.title)
         .navigationSubtitle(subtitleText)
         .toolbar {
@@ -346,6 +350,7 @@ struct AIDraftsPage: View {
         HStack(spacing: Space.sm) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .foregroundStyle(isError ? Surface.danger : Surface.success)
+                .accessibilityHidden(true)
             Text(message)
                 .font(.callout)
                 .foregroundStyle(.primary)

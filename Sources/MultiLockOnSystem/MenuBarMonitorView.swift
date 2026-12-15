@@ -36,31 +36,91 @@ struct MenuBarMonitorLabel: View {
 
 /// Lightweight `MenuBarExtra` popover monitoring active extraction and batch queue progress (`S-052`).
 /// Progress ticks are strictly isolated inside `MenuBarProgressLeaf` and never steal app focus.
+/// `init(preview:)` renders the same content from fixed values for the DesignKit gallery, without reading `AppModel`.
 struct MenuBarMonitorView: View {
-    let model: AppModel
+    private let model: AppModel?
+    private let preview: MenuBarMonitorPreview?
     @Environment(\.openWindow) private var openWindow
+
+    init(model: AppModel) {
+        self.model = model
+        self.preview = nil
+    }
+
+    init(preview: MenuBarMonitorPreview) {
+        self.model = nil
+        self.preview = preview
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            MenuBarHeaderLeaf(model: model)
-
-            Divider()
-
-            MenuBarProgressLeaf(model: model)
-
-            Divider()
-
-            MenuBarActionsLeaf(model: model) {
-                openWindow(id: "main")
-                NSApp.activate()
-                for window in NSApp.windows where window.canBecomeMain {
-                    window.makeKeyAndOrderFront(nil)
+            if let model {
+                MenuBarHeaderLeaf(model: model)
+                Divider()
+                MenuBarProgressLeaf(model: model)
+                Divider()
+                MenuBarActionsLeaf(model: model) {
+                    openWindow(id: "main")
+                    NSApp.activate()
+                    for window in NSApp.windows where window.canBecomeMain {
+                        window.makeKeyAndOrderFront(nil)
+                    }
                 }
+            } else if let preview {
+                MenuBarHeaderContent(totalJobs: preview.totalJobs, pendingJobs: preview.pendingJobs, run: preview.run)
+                Divider()
+                MenuBarProgressContent(
+                    run: preview.run, fraction: preview.fraction, episodeTitle: preview.episodeTitle,
+                    stageSummary: preview.stageSummary, batchLabel: preview.batchLabel, detail: preview.detail,
+                    detailIsWarning: preview.run.isRateLimited && !preview.detail.isEmpty
+                )
+                Divider()
+                MenuBarActionsContent(run: preview.run, onShowMainWindow: {}, onCancel: {})
             }
         }
         .padding(Space.lg)
         .frame(width: 320)
     }
+}
+
+/// Run state shared by the menu bar header, progress, and action rows.
+struct MenuBarRunState: Equatable {
+    var isActive: Bool
+    var isBatchRunning: Bool
+    var isRateLimited: Bool
+
+    static let idle = MenuBarRunState(isActive: false, isBatchRunning: false, isRateLimited: false)
+
+    var title: String {
+        if isRateLimited { return "Paused" }
+        if isBatchRunning { return "Batch" }
+        if isActive { return "Extracting" }
+        return "Ready"
+    }
+
+    var symbol: String {
+        if isRateLimited { return "pause.circle.fill" }
+        if isActive { return "arrow.trianglehead.2.clockwise" }
+        return "checkmark.circle.fill"
+    }
+
+    var tone: StatusTone {
+        if isRateLimited { return .warning }
+        if isActive { return .info }
+        return .ready
+    }
+}
+
+/// Fixed values for a menu bar monitor preview (DesignKit gallery). No live model or media.
+struct MenuBarMonitorPreview {
+    var totalJobs: Int
+    var pendingJobs: Int
+    var run: MenuBarRunState
+    var fraction: Double = 0
+    var episodeTitle: String = ""
+    var stageSummary: String = ""
+    var batchLabel: String?
+    var detail: String = ""
 }
 
 // MARK: - Leaf Subviews (Strict Observation Isolation)
@@ -70,15 +130,30 @@ private struct MenuBarHeaderLeaf: View {
     @Query(sort: \ExtractionJob.createdAt, order: .reverse) private var jobs: [ExtractionJob]
 
     var body: some View {
-        let queuedCount = jobs.filter { $0.status == .queued || $0.status == .pausedRateLimited }.count
-        let active = model.isExtracting || model.isBatchRunning
+        MenuBarHeaderContent(
+            totalJobs: jobs.count,
+            pendingJobs: jobs.filter { $0.status == .queued || $0.status == .pausedRateLimited }.count,
+            run: MenuBarRunState(
+                isActive: model.isExtracting || model.isBatchRunning,
+                isBatchRunning: model.isBatchRunning,
+                isRateLimited: model.isRateLimitWaiting
+            )
+        )
+    }
+}
 
+private struct MenuBarHeaderContent: View {
+    let totalJobs: Int
+    let pendingJobs: Int
+    let run: MenuBarRunState
+
+    var body: some View {
         HStack(alignment: .center, spacing: Space.sm) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(AppConstants.displayName)
                     .font(.headline)
                     .lineLimit(1)
-                Text(queueSubtitle(total: jobs.count, pending: queuedCount))
+                Text(queueSubtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -86,41 +161,18 @@ private struct MenuBarHeaderLeaf: View {
 
             Spacer(minLength: Space.xs)
 
-            StatusBadge(
-                title: statusTitle(active: active),
-                symbol: statusBadgeSymbol(active: active),
-                tone: statusTone(active: active)
-            )
+            StatusBadge(title: run.title, symbol: run.symbol, tone: run.tone)
         }
     }
 
-    private func queueSubtitle(total: Int, pending: Int) -> String {
-        if total == 0 {
+    private var queueSubtitle: String {
+        if totalJobs == 0 {
             return "Queue empty"
         }
-        if pending == 0 {
-            return "\(total) \(total == 1 ? "job" : "jobs") in Queue"
+        if pendingJobs == 0 {
+            return "\(totalJobs) \(totalJobs == 1 ? "job" : "jobs") in Queue"
         }
-        return "\(pending) pending · \(total) total in Queue"
-    }
-
-    private func statusTitle(active: Bool) -> String {
-        if model.isRateLimitWaiting { return "Paused" }
-        if model.isBatchRunning { return "Batch" }
-        if active { return "Extracting" }
-        return "Ready"
-    }
-
-    private func statusBadgeSymbol(active: Bool) -> String {
-        if model.isRateLimitWaiting { return "pause.circle.fill" }
-        if active { return "arrow.trianglehead.2.clockwise" }
-        return "checkmark.circle.fill"
-    }
-
-    private func statusTone(active: Bool) -> StatusTone {
-        if model.isRateLimitWaiting { return .warning }
-        if active { return .info }
-        return .ready
+        return "\(pendingJobs) pending · \(totalJobs) total in Queue"
     }
 }
 
@@ -129,74 +181,26 @@ private struct MenuBarProgressLeaf: View {
     let model: AppModel
 
     var body: some View {
-        let active = model.isExtracting || model.isBatchRunning
-        let clamped = min(1.0, max(0.0, model.extractionProgressFraction))
-        let percent = Int((clamped * 100.0).rounded())
-
-        VStack(alignment: .leading, spacing: Space.sm) {
-            if active {
-                HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-                    Text(activeEpisodeTitle)
-                        .font(.callout.weight(.medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: Space.xs)
-                    Text("\(percent)%")
-                        .font(.callout.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Palette.accentText)
-                }
-
-                ProgressView(value: clamped, total: 1.0)
-                    .progressViewStyle(.linear)
-                    .tint(model.isRateLimitWaiting ? Surface.warning : Palette.accent)
-
-                HStack(spacing: Space.sm) {
-                    Text(stageSummary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    Spacer(minLength: Space.xs)
-
-                    if model.isBatchRunning && model.batchTotalCount > 0 {
-                        let current = min(model.batchTotalCount, max(1, model.batchCurrentIndex + 1))
-                        Text("Job \(current) of \(model.batchTotalCount)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if model.isRateLimitWaiting, let rateNote = model.rateLimitStatusMessage, !rateNote.isEmpty {
-                    Text(rateNote)
-                        .font(.caption2)
-                        .foregroundStyle(Surface.warning)
-                        .lineLimit(2)
-                } else if !model.extractionProgressText.isEmpty {
-                    Text(model.extractionProgressText)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                }
-            } else {
-                HStack(spacing: Space.sm) {
-                    Image(systemName: "checkmark.circle")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("No Active Extraction")
-                            .font(.callout.weight(.medium))
-                        Text("Queue a video or drop files onto the main window to start.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
+        let batchLabel: String? = if model.isBatchRunning && model.batchTotalCount > 0 {
+            "Job \(min(model.batchTotalCount, max(1, model.batchCurrentIndex + 1))) of \(model.batchTotalCount)"
+        } else {
+            nil
         }
-        .kitMotion(.smooth, value: active)
+        let rateNote = model.isRateLimitWaiting ? (model.rateLimitStatusMessage ?? "") : ""
+
+        MenuBarProgressContent(
+            run: MenuBarRunState(
+                isActive: model.isExtracting || model.isBatchRunning,
+                isBatchRunning: model.isBatchRunning,
+                isRateLimited: model.isRateLimitWaiting
+            ),
+            fraction: model.extractionProgressFraction,
+            episodeTitle: activeEpisodeTitle,
+            stageSummary: stageSummary,
+            batchLabel: batchLabel,
+            detail: rateNote.isEmpty ? model.extractionProgressText : rateNote,
+            detailIsWarning: !rateNote.isEmpty
+        )
     }
 
     private var activeEpisodeTitle: String {
@@ -217,13 +221,108 @@ private struct MenuBarProgressLeaf: View {
     }
 }
 
+private struct MenuBarProgressContent: View {
+    let run: MenuBarRunState
+    let fraction: Double
+    let episodeTitle: String
+    let stageSummary: String
+    let batchLabel: String?
+    let detail: String
+    var detailIsWarning = false
+
+    var body: some View {
+        let clamped = min(1.0, max(0.0, fraction))
+        let percent = Int((clamped * 100.0).rounded())
+
+        VStack(alignment: .leading, spacing: Space.sm) {
+            if run.isActive {
+                HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                    Text(episodeTitle)
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: Space.xs)
+                    Text("\(percent)%")
+                        .font(.callout.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Palette.accentText)
+                }
+
+                ProgressView(value: clamped, total: 1.0)
+                    .progressViewStyle(.linear)
+                    .tint(run.isRateLimited ? Surface.warning : Palette.accent)
+
+                HStack(spacing: Space.sm) {
+                    Text(stageSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Spacer(minLength: Space.xs)
+
+                    if let batchLabel {
+                        Text(batchLabel)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(detailIsWarning ? Surface.warning : .secondary)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                }
+            } else {
+                HStack(spacing: Space.sm) {
+                    Image(systemName: "checkmark.circle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("No Active Extraction")
+                            .font(.callout.weight(.medium))
+                        Text("Queue a video or drop files onto the main window to start.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .kitMotion(.smooth, value: run.isActive)
+    }
+}
+
 private struct MenuBarActionsLeaf: View {
     let model: AppModel
     let onShowMainWindow: () -> Void
 
     var body: some View {
-        let active = model.isExtracting || model.isBatchRunning
+        MenuBarActionsContent(
+            run: MenuBarRunState(
+                isActive: model.isExtracting || model.isBatchRunning,
+                isBatchRunning: model.isBatchRunning,
+                isRateLimited: false
+            ),
+            onShowMainWindow: onShowMainWindow
+        ) {
+            if model.isBatchRunning {
+                model.stopBatchQueue()
+            } else {
+                model.stopExtraction()
+            }
+        }
+    }
+}
 
+private struct MenuBarActionsContent: View {
+    let run: MenuBarRunState
+    let onShowMainWindow: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
         HStack(spacing: Space.sm) {
             Button {
                 onShowMainWindow()
@@ -235,19 +334,13 @@ private struct MenuBarActionsLeaf: View {
             .controlSize(.small)
             .help("Bring the Multi Lock-on System window to the front")
 
-            Button(role: .destructive) {
-                if model.isBatchRunning {
-                    model.stopBatchQueue()
-                } else {
-                    model.stopExtraction()
-                }
-            } label: {
+            Button(role: .destructive, action: onCancel) {
                 Label("Cancel Active Job", systemImage: "stop.circle")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(!active)
-            .help(model.isBatchRunning ? "Stop the active job and cancel the running batch queue" : "Cancel the active extraction job cleanly")
+            .disabled(!run.isActive)
+            .help(run.isBatchRunning ? "Stop the active job and cancel the running batch queue" : "Cancel the active extraction job cleanly")
         }
     }
 }

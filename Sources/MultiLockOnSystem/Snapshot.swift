@@ -144,6 +144,18 @@ enum Snapshot {
                     capture(to: "\(dir)/stt-compare-table-\(mode).png")
                     model.sttCompareLayout = .cards
                 }
+                if only == nil || only?.contains("capture-queue-season") == true {
+                    model.sidebar = .captureQueue
+                    model.showInspector = false
+                    model.showSeasonConsistency = true
+                    // The audit runs off the main actor; wait for the seeded multi-episode report.
+                    for _ in 0..<20 where model.seasonConsistencyReport == nil || model.isAuditingSeason {
+                        try? await Task.sleep(for: .seconds(0.2))
+                    }
+                    try? await Task.sleep(for: .seconds(0.6))
+                    capture(to: "\(dir)/capture-queue-season-\(mode).png")
+                    model.showSeasonConsistency = false
+                }
                 if only == nil || only?.contains("kit-gallery") == true {
                     model.showKitGallery = true
                     try? await Task.sleep(for: .seconds(0.7))

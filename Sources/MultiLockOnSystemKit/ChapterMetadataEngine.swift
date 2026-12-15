@@ -122,10 +122,6 @@ public struct ChapterDetectionSummary: Equatable, Sendable {
     public var genericChapterCount: Int
     public var hasOrderedChapters: Bool
 
-    public var hasGenericPlaceholders: Bool {
-        genericChapterCount > 0
-    }
-
     public var badgeTitle: String {
         switch mode {
         case .renameExisting:

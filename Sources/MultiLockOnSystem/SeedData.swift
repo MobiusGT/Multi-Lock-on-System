@@ -359,6 +359,7 @@ enum SeedData {
         for cue in cues {
             context.insert(cue)
         }
+        insertSeasonConsistencySamples(into: context, animePreset: animePreset)
 
         try? context.save()
         model.selectedJobUID = completedJob.uid
@@ -591,5 +592,79 @@ enum SeedData {
             durationMs: 1_440_000,
             isPlaying: false
         )
+    }
+
+    /// S-055 (11C-2b): two more completed episodes, one on a second fansub Show Preset that shares the
+    /// Show Glossary, so Season Consistency shows deterministic glossary, honorifics, QC and font drift.
+    private static func insertSeasonConsistencySamples(into context: ModelContext, animePreset: ShowPreset) {
+        let fansubPreset = ShowPreset(
+            name: "Sample Anime — JPN (Fansub B)",
+            sourceLanguage: "jpn",
+            hasTopZone: false,
+            bottomZone: .defaultBottomZone,
+            topZone: .defaultTopZone,
+            exclusionMasks: [],
+            glossaryEntries: [
+                ShowGlossaryEntry(term: "Lockon Stratos", readingOrAlias: "ロックオン・ストラトス", category: "Name"),
+                ShowGlossaryEntry(term: "Ptolemaios", readingOrAlias: "プトレマイオス", category: "Place"),
+                ShowGlossaryEntry(term: "Celestial Being", readingOrAlias: "ソレスタルビーイング", category: "Organization"),
+                ShowGlossaryEntry(term: "Veda", readingOrAlias: "ヴェーダ", category: "Term"),
+                ShowGlossaryEntry(term: "Haro", readingOrAlias: "ハロ", category: "Name"),
+            ]
+        )
+        fansubPreset.honorificsPolicy = .drop
+        fansubPreset.assFontName = "Trebuchet MS"
+        context.insert(fansubPreset)
+
+        func episode(_ number: Int, preset: ShowPreset, queueOrder: Int, lines: [(Int, Int, String)]) {
+            let job = ExtractionJob(
+                title: String(format: "Episode_%02d_1080p_HEVC.mkv", number),
+                sourcePath: String(format: "/Volumes/Media/SampleAnime/Episode_%02d_1080p_HEVC.mkv", number),
+                status: .completed,
+                presetUID: preset.uid,
+                presetName: preset.name,
+                cueCount: lines.count,
+                flaggedCount: 0,
+                durationSeconds: 1440,
+                videoCodec: "hevc",
+                videoWidth: 1920,
+                videoHeight: 1080,
+                sampleAspectRatio: "1:1",
+                displayAspectRatio: "16:9",
+                frameRate: 23.976
+            )
+            job.queueOrder = queueOrder
+            context.insert(job)
+            for (offset, line) in lines.enumerated() {
+                context.insert(SubtitleCue(
+                    jobUID: job.uid,
+                    index: offset + 1,
+                    startMs: line.0,
+                    endMs: line.1,
+                    engineAText: line.2,
+                    engineBText: line.2,
+                    editedText: line.2,
+                    isVerified: true
+                ))
+            }
+        }
+
+        // Ptolemaeos drift, casing drift, a mixed honorific, a too-fast line and two flash cues.
+        episode(3, preset: animePreset, queueOrder: 5, lines: [
+            (10_000, 13_200, "Setsuna-san, the Ptolemaeos is changing course."),
+            (14_000, 17_000, "Setsuna-san, hold position near Veda's relay."),
+            (18_000, 21_000, "celestial being will not back down."),
+            (22_000, 23_400, "Haro says every GN condenser is overloading, so reroute the output through the backup array right now!"),
+            (24_000, 24_300, "Go!"),
+            (25_000, 25_350, "Now!"),
+            (26_000, 29_000, "The Ptolemaeos crew is standing by."),
+            (30_000, 33_000, "Setsuna, fall back to the hangar."),
+        ])
+        // Drop Honorifics policy and Trebuchet MS styles differ from the rest of the season.
+        episode(4, preset: fansubPreset, queueOrder: 6, lines: [
+            (10_000, 13_000, "Setsuna, the Ptolemaeos needs cover fire."),
+            (14_000, 17_500, "Setsuna-san, Veda confirms the window."),
+            (18_500, 21_500, "Lockon Stratos is lining up the shot."),
+        ])
     }
 }

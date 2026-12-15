@@ -232,7 +232,10 @@ struct CaptureQueuePage: View {
                             .gridProbe("jobs", area: "page")
                         }
 
-                        if let job = selectedJob {
+                        if model.showSeasonConsistency {
+                            SeasonConsistencyPanel(jobs: jobs, presets: presets)
+                                .gridProbe("season-consistency", area: "page")
+                        } else if let job = selectedJob {
                             let activePreset = presets.first(where: { $0.uid == job.presetUID || $0.name == job.presetName }) ?? presets.first
                             SelectedJobMetadataCard(
                                 job: job,
@@ -425,6 +428,18 @@ struct CaptureQueuePage: View {
             }
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
+                Toggle(
+                    "Season Consistency",
+                    systemImage: "rectangle.stack.badge.person.crop",
+                    isOn: Binding(
+                        get: { model.showSeasonConsistency },
+                        set: { model.showSeasonConsistency = $0 }
+                    )
+                )
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(jobs.isEmpty)
+                .help("Show or hide cross-episode glossary, honorifics, font, and timing drift for the season (Shift-Command-L)")
+
                 Button("Add Video…", systemImage: "plus") {
                     presentAddVideoPanel()
                 }

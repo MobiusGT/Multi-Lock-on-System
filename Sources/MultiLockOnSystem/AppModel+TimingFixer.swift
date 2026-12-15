@@ -286,32 +286,6 @@ extension AppModel {
         isTimingFixerBusy = false
     }
 
-    func resetTimingFixerSession() {
-        cancelTimingFixerBackgroundWork()
-        timingFixerUndoEpoch &+= 1
-        timingFixerSessionID = UUID()
-        timingFixerSourceLabel = ""
-        timingFixerSubtitleURL = nil
-        timingFixerSourceJobUID = nil
-        timingFixerVideoURL = nil
-        timingFixerVideoInfo = nil
-        timingFixerCues = []
-        timingFixerAuditResults = []
-        timingFixerSelectedCueID = nil
-        timingFixerPreviewSlot = .original
-        timingFixerSceneBoundaries = []
-        timingFixerSpeechIntervals = []
-        timingFixerDetectedDrift = nil
-        timingFixerGlobalOffsetMs = 0
-        timingFixerFPSPreset = .none
-        timingFixerCustomFPSScale = nil
-        timingFixerVFRRescaleAcknowledged = false
-        timingFixerStatusMessage = nil
-        timingFixerErrorMessage = nil
-        let player = timingFixerPlayer
-        Task { await player.teardown() }
-    }
-
     // MARK: - Loading Subtitle Script / Active Job & Attaching Single Video
 
     func loadTimingFixerSession(subtitleURL: URL, videoURL: URL? = nil) {

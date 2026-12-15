@@ -47,6 +47,7 @@ struct MultiLockOnSystemApp: App {
                         activeModel?.cancelAIDraftsBackgroundWork()
                         activeModel?.cancelGlossaryExtractBackgroundWork()
                         activeModel?.cancelDialoguePolisherBackgroundWork()
+                        activeModel?.cancelSeasonConsistencyAudit()
                         activeModel?.chapterGenerationProcessBox.terminateTreeAndClear()
                         activeModel?.smartDropTask?.cancel()
                         activeModel?.extractionTask?.cancel()
@@ -57,12 +58,7 @@ struct MultiLockOnSystemApp: App {
                         activeModel?.releaseSleepPreventionActivity()
                     }
                     delegate.onTerminateAsync = { [weak activeModel] in
-                        guard let activeModel else { return }
-                        await activeModel.subComparePlayer.teardown()
-                        await activeModel.timingFixerPlayer.teardown()
-                        await activeModel.aiDraftsPlayer.teardown()
-                        await activeModel.glossarySnippetPlayer.teardown()
-                        await activeModel.chapterPreviewPlayer.teardown()
+                        await activeModel?.teardownAllPlaybackControllers()
                     }
                 }
         }

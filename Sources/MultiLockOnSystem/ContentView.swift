@@ -59,16 +59,9 @@ struct ContentView: View {
             }
         }
         .onDisappear {
-            let subComparePlayer = model.subComparePlayer
-            let timingFixerPlayer = model.timingFixerPlayer
-            let aiDraftsPlayer = model.aiDraftsPlayer
-            let glossarySnippetPlayer = model.glossarySnippetPlayer
-            Task {
-                await subComparePlayer.teardown()
-                await timingFixerPlayer.teardown()
-                await aiDraftsPlayer.teardown()
-                await glossarySnippetPlayer.teardown()
-            }
+            // Registry teardown covers every controller, including the chapter preview player.
+            let activeModel = model
+            Task { await activeModel.teardownAllPlaybackControllers() }
         }
         .dropDestination(for: URL.self) { items, _ in
             model.handleSmartDrop(urls: items, from: model.sidebar, undoManager: undoManager)

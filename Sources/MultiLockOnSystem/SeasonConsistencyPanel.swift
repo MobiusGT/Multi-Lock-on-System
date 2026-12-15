@@ -1,0 +1,348 @@
+import MultiLockOnSystemKit
+import SwiftUI
+
+/// S-055 (11C-2b) Season Consistency panel inside Capture & Queue. The audit runs off the main actor
+/// (`AppModel.refreshSeasonConsistency`); this view only reads the finished `SeasonConsistencyReport`.
+struct SeasonConsistencyPanel: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let jobs: [ExtractionJob]
+    let presets: [ShowPreset]
+
+    @State private var showFixGroups = true
+    @State private var collapsedCategories: Set<SeasonFindingCategory> = []
+
+    /// Re-audit when the queue's settled episodes or their Show Presets change.
+    private var auditKey: [String] {
+        jobs.map { "\($0.uid)|\($0.cueCount)|\($0.statusRaw)|\($0.presetUID?.uuidString ?? $0.presetName)" }
+    }
+
+    var body: some View {
+        let choices = model.seasonScopeChoices(jobs: jobs, presets: presets)
+        let scope = model.resolvedSeasonScope(in: choices, jobs: jobs, presets: presets)
+
+        SectionCard {
+            VStack(alignment: .leading, spacing: Space.md) {
+                header(report: model.seasonConsistencyReport)
+
+                if choices.count > 1, let scope {
+                    AdaptiveOptionPicker(
+                        "Season",
+                        options: choices,
+                        selection: Binding(
+                            get: { scope },
+                            set: { choice in
+                                model.seasonConsistencyAnchorPresetUID = choice.id
+                                model.refreshSeasonConsistency()
+                            }
+                        ),
+                        help: "Show Presets that share a Show Glossary term are audited together as one season"
+                    ) { $0.title }
+                    .gridProbe("season-scope", area: "season-consistency")
+                }
+
+                if let message = model.seasonConsistencyErrorMessage {
+                    InlineBanner(
+                        symbol: "exclamationmark.triangle.fill",
+                        title: "Season Audit Issue",
+                        detail: message,
+                        tone: .error,
+                        actionTitle: "Re-run Audit",
+                        actionHelp: "Audit every episode in this season again"
+                    ) {
+                        model.refreshSeasonConsistency()
+                    }
+                }
+
+                content(report: model.seasonConsistencyReport)
+            }
+        }
+        .onAppear { model.refreshSeasonConsistency() }
+        .onChange(of: auditKey) { _, _ in model.refreshSeasonConsistency() }
+        .kitMotion(.gentle, value: model.isAuditingSeason)
+    }
+
+    // MARK: Header
+
+    private func header(report: SeasonConsistencyReport?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+            Label("Season Consistency", systemImage: "rectangle.stack.badge.person.crop")
+                .font(.headline)
+            InfoPopoverButton(
+                title: "Season Consistency",
+                message: "Audits every completed episode that shares a Show Glossary: glossary spelling drift, Honorifics Policy mismatches, timing and QC outliers, and .ass font or style drift. Fixes apply to every episode at once and undo in one step (Command-Z)."
+            )
+            if model.isAuditingSeason {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Auditing season")
+            } else if let report {
+                Text(summary(report))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: Space.sm)
+            Button("Re-run Audit", systemImage: "arrow.clockwise") {
+                model.refreshSeasonConsistency()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(model.isAuditingSeason)
+            .help("Audit every episode in this season again")
+
+            if let report, !report.glossaryFixGroups.isEmpty {
+                let fixes = report.findings(in: .glossary).filter(\.isFixable)
+                Button("Fix All Glossary Drift (\(fixes.count))") {
+                    model.applySeasonFixes(fixes, actionName: "Batch Glossary Fix", undoManager: undoManager)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(model.isAuditingSeason)
+                .help("Replace every drifted glossary spelling with its canonical Show Glossary term across all episodes in one undoable step (Command-Z)")
+            }
+        }
+        .gridProbe("season-header", area: "season-consistency")
+    }
+
+    private func summary(_ report: SeasonConsistencyReport) -> String {
+        let episodes = "\(report.episodes.count) \(report.episodes.count == 1 ? "episode" : "episodes")"
+        guard !report.isClean else { return "\(episodes) · no drift found" }
+        return "\(episodes) · \(report.findings.count) \(report.findings.count == 1 ? "finding" : "findings")"
+    }
+
+    // MARK: Content
+
+    @ViewBuilder
+    private func content(report: SeasonConsistencyReport?) -> some View {
+        if let report {
+            if report.episodes.isEmpty {
+                Label("Complete at least one extraction or open a Sub Compare session to audit the season.", systemImage: "tray")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                episodeOverview(report)
+                if !report.glossaryFixGroups.isEmpty {
+                    fixGroups(report)
+                }
+                if report.isClean {
+                    StatusBadge(title: "Consistent across the season", symbol: "checkmark.seal.fill", tone: .ready)
+                } else {
+                    ForEach(SeasonFindingCategory.allCases) { category in
+                        let findings = report.findings(in: category)
+                        if !findings.isEmpty {
+                            categorySection(category, findings: findings)
+                        }
+                    }
+                }
+            }
+        } else {
+            HStack(spacing: Space.sm) {
+                ProgressView().controlSize(.small)
+                Text("Auditing season…")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: Episode overview
+
+    private func episodeOverview(_ report: SeasonConsistencyReport) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+            GridRow {
+                Text("Episode")
+                Text("Show Preset")
+                Text("Median CPS")
+                ForEach(SeasonFindingCategory.allCases) { category in
+                    Image(systemName: category.symbol)
+                        .help(category.title)
+                        .accessibilityLabel(category.title)
+                        .gridColumnAlignment(.trailing)
+                }
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+
+            Divider().gridCellUnsizedAxes(.horizontal)
+
+            ForEach(report.episodes) { episode in
+                GridRow {
+                    Label(episode.title, systemImage: episode.source == .comparisonSession ? SidebarItem.subCompare.symbol : "film")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("\(episode.presetName) · \(episode.honorificsPolicy.shortTitle)")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(episode.medianCPS.map { String(format: "%.1f", $0) } ?? "—")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    ForEach(SeasonFindingCategory.allCases) { category in
+                        let count = episode.count(category)
+                        Text("\(count)")
+                            .monospacedDigit()
+                            .foregroundStyle(count == 0 ? StatusTone.neutral.foreground : StatusTone.warning.foreground)
+                            .gridColumnAlignment(.trailing)
+                            .accessibilityLabel("\(category.title): \(count)")
+                    }
+                    Button("Jump to Episode", systemImage: "arrow.right.circle") {
+                        model.jumpToSeasonEpisode(episode.id, source: episode.source)
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Open \(episode.title) in \(episode.source == .comparisonSession ? "Sub Compare" : "STT Compare")")
+                    .accessibilityLabel("Jump to \(episode.title)")
+                }
+                .font(.callout)
+            }
+        }
+        .gridProbe("season-episodes", area: "season-consistency")
+    }
+
+    // MARK: Batch Glossary Fix
+
+    private func fixGroups(_ report: SeasonConsistencyReport) -> some View {
+        FullRowDisclosure(
+            "Batch Glossary Fix",
+            collapsedTitle: "Batch Glossary Fix (\(report.glossaryFixGroups.count))",
+            help: "Fix one drifted spelling everywhere it appears this season",
+            isExpanded: $showFixGroups
+        ) {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                ForEach(report.glossaryFixGroups) { group in
+                    let findings = report.findings.filter { group.findingIDs.contains($0.id) }
+                    HStack(spacing: Space.sm) {
+                        Text("\(group.variant) → \(group.canonical)")
+                            .font(.callout.weight(.medium))
+                        Text("\(group.findingIDs.count) \(group.findingIDs.count == 1 ? "line" : "lines") in \(group.episodeIDs.count) \(group.episodeIDs.count == 1 ? "episode" : "episodes")")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: Space.sm)
+                        Button("Fix") {
+                            model.applySeasonFixes(findings, actionName: "Batch Glossary Fix", undoManager: undoManager)
+                        }
+                        .controlSize(.small)
+                        .disabled(model.isAuditingSeason)
+                        .help("Replace \(group.variant) with \(group.canonical) in every episode in one undoable step (Command-Z)")
+                    }
+                }
+            }
+            .padding(.top, Space.xs)
+        }
+        .gridProbe("season-fix-groups", area: "season-consistency")
+    }
+
+    // MARK: Findings
+
+    private func categorySection(_ category: SeasonFindingCategory, findings: [SeasonConsistencyFinding]) -> some View {
+        FullRowDisclosure(
+            category.title,
+            collapsedTitle: "\(category.title) (\(findings.count))",
+            help: "Show or hide \(category.title) findings",
+            isExpanded: Binding(
+                get: { !collapsedCategories.contains(category) },
+                set: { expanded in
+                    if expanded { collapsedCategories.remove(category) } else { collapsedCategories.insert(category) }
+                }
+            )
+        ) {
+            LazyVStack(alignment: .leading, spacing: Space.sm) {
+                ForEach(findings) { finding in
+                    SeasonFindingRow(
+                        finding: finding,
+                        isBusy: model.isAuditingSeason,
+                        onJump: { model.jumpToSeasonFinding(finding) },
+                        onFix: {
+                            model.applySeasonFixes(
+                                [finding],
+                                actionName: category == .glossary ? "Batch Glossary Fix" : "Apply Canonical Fix",
+                                undoManager: undoManager
+                            )
+                        },
+                        onOpenPreset: { model.openSeasonFindingPreset(finding) }
+                    )
+                }
+            }
+            .padding(.top, Space.xs)
+        }
+        .gridProbe("season-\(category.rawValue)", area: "season-consistency")
+    }
+}
+
+/// One finding: severity, episode and cue, explanation, and its 1-click actions.
+private struct SeasonFindingRow: View {
+    let finding: SeasonConsistencyFinding
+    let isBusy: Bool
+    let onJump: () -> Void
+    let onFix: () -> Void
+    let onOpenPreset: () -> Void
+
+    private var tone: StatusTone { finding.severity == .error ? .error : .warning }
+
+    private var location: String {
+        var parts = [finding.episodeTitle]
+        if let index = finding.cueIndex { parts.append("Cue \(index)") }
+        if let start = finding.startMs { parts.append(SubtitleCue.formatMs(start)) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var opensPreset: Bool {
+        finding.category == .fontStyle || (finding.category == .honorifics && finding.cueID == nil)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
+        HStack(alignment: .top, spacing: Space.sm) {
+            Image(systemName: finding.severity == .error ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(tone.foreground)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text(finding.title)
+                    .font(.callout.weight(.medium))
+                Text(location)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(finding.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let suggested = finding.suggestedText, finding.isFixable {
+                    Text(suggested)
+                        .font(.caption)
+                        .foregroundStyle(StatusTone.ready.foreground)
+                        .lineLimit(2)
+                        .accessibilityLabel("Suggested text: \(suggested)")
+                }
+            }
+
+            Spacer(minLength: Space.sm)
+
+            HStack(spacing: Space.xs) {
+                if finding.isFixable {
+                    Button("Apply Fix", action: onFix)
+                        .controlSize(.small)
+                        .disabled(isBusy)
+                        .help("Replace \(finding.offendingSnippet) with \(finding.canonicalLabel) in this cue (Command-Z to undo)")
+                }
+                if opensPreset {
+                    Button("Open Show Preset", action: onOpenPreset)
+                        .controlSize(.small)
+                        .help("Open this episode's Show Preset in Presets & Glossary")
+                }
+                Button(finding.cueID == nil ? "Jump to Episode" : "Jump to Cue", action: onJump)
+                    .controlSize(.small)
+                    .help(finding.source == .comparisonSession
+                        ? "Select this line in Sub Compare"
+                        : "Select this cue in STT Compare")
+            }
+        }
+        .padding(Space.sm)
+        .background(Surface.card, in: shape)
+        .accessibilityElement(children: .contain)
+    }
+}

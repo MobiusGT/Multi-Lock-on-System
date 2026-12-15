@@ -793,7 +793,7 @@ Depends: S-039, S-051, S-055 (11B-3)
 Acceptance:
 - [unit] Cross-episode consistency aggregator surfaces glossary, honorifics, font/style, and QC drift across multiple jobs/sessions cleanly off `@MainActor`.
 - [snap] Season-Wide Batch Consistency Dashboard renders cleanly inside `Capture & Queue` in light and dark mode on the 4 pt grid.
-Status: planned
+Status: done
 
 ### S-057 (11C-3a) Dedicated `Karaoke` (`⌘9`) workspace for Bilingual `\k` / `\kf` Karaoke
 As the user, I have a dedicated 9th sidebar tab (`Karaoke`, `⌘9`) where I can load an OP/ED song track, detect TV vs. Full lyrics, use ASR anchors to extract the TV cut from Full lyrics, sync optional Japanese and ASCII Modified Hepburn Romaji with `\k` or `\kf` timing tags, default to Classic Fansub (`Romaji Top / Japanese Bottom`), and optionally position Vertical Left or Right Japanese using an `@` vertical font, `\frz-90`, `PlayRes`/`LayoutRes`, vertical punctuation, ruby *ateji*, and safe `\pos` with live `PsychoFrame` preview registered in app teardown.

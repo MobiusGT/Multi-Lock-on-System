@@ -171,7 +171,12 @@ struct PresetsGlossaryPage: View {
                 .gridArea("page")
             }
         }
-        .onDisappear { bundleTask?.cancel() }
+        .onDisappear {
+            bundleTask?.cancel()
+            // Stop the glossary snippet when leaving; `teardownAllPlaybackControllers()` releases media on close and quit.
+            model.activeGlossarySnippetTimestampMs = nil
+            model.glossarySnippetPlayer.pause()
+        }
         .alert("Show Preset Transfer Failed", isPresented: Binding(
             get: { bundleError != nil }, set: { if !$0 { bundleError = nil } }
         )) {
