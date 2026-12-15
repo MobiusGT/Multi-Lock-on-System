@@ -43,7 +43,7 @@ As the user, I install, update, reinstall, or locate `uv` and `ffmpeg`/`ffprobe`
 Screens: settings-dependencies
 Depends: S-002
 Acceptance:
-- [unit] Update command builder chooses `uv self update` for standalone `uv`, `brew upgrade uv` for Homebrew `uv`, `brew install/upgrade ffmpeg` when Homebrew is present, and static arm64 download + `chmod +x` + `xattr -dr com.apple.quarantine` into `~/Library/Application Support/Multi Lock-on System/bin` when Homebrew is absent.
+- [unit] `DependencyCommandBuilder` chooses `brew install/upgrade/reinstall uv` and `brew install/upgrade/reinstall ffmpeg` when Homebrew is present; otherwise it runs the `10C` verified installer that downloads the pinned arm64 `uv` tarball and static `ffmpeg`/`ffprobe` over HTTPS-only `curl`, checks each against a pinned SHA-256 (`shasum -a 256 -c`), ad-hoc re-signs with `codesign --force -s -` + `codesign --verify --strict`, and atomically moves it into `~/Library/Application Support/Multi Lock-on System/bin` (no `uv self update`).
 - [snap] `Settings > Dependencies` shows version badges, detected paths, source tags (`Homebrew`, `Standalone`, `App-Managed`), per-row action button, `Locate…` button, top-level `Install / Update All`, and collapsible command log in light and dark mode.
 - [self] Selecting a custom path via `Locate…` updates the stored override, re-probes version immediately, and registers an undoable change (`⌘Z`).
 - [manual] Clicking `Install` / `Update` streams live command output and updates the row badge to `Ready` with no Terminal commands.
@@ -817,33 +817,15 @@ Status: done
 
 ---
 
-## Planned Features (Post-`v1.1.0` Roadmap)
+## Unified `v1.2.0` Roadmap
 
-> Scoped for two balanced post-`v1.1.0` releases. Formal story IDs (`S-060+`) and `UX:` blocks will be assigned when each release opens. Upstream permissive references (`TypesettingTools/Aegisub` BSD-3-Clause, `SubtitleEdit/subtitleedit` MIT) will be attributed in `THIRD_PARTY_NOTICES.md`.
+> Locked architecture for the next release. Formal story IDs (`S-060+`) and `UX:` blocks are assigned when each wave opens. Upstream permissive references will be attributed in `THIRD_PARTY_NOTICES.md`.
 
-### `v1.2.0` — Craft, Speed & Zero-Friction
-- **Zero-Config macOS 27 Native Backends:** Built-in Apple `Foundation Models` (`SystemLanguageModel`) tier for Dialogue Polisher, Spoiler-Free Chapters, and Glossary Extraction, plus native `SpeechAnalyzer` (`SpeechTranscriber` + `SpeechDetector`) as a zero-download Stage 1.5 STT option.
-- **1-Click Dependency Install & Update:** Painless in-Settings installer/updater for `ffmpeg`, `ffprobe`, `uv`, and Python worker extras.
-- **Adaptive Workspace Focus & Language Auto-Cascade:** Lightweight Welcome/Drop launcher paired with a contextual sidebar surfacing active workspaces for the dropped media, plus automatic `track → .idx → filename ISO-639` language priority resolution.
-- **`.zgmfx` Project Bundles, Autosave & Named Snapshots:** Finder-native `.zgmfx` package format with crash-safe atomic background autosave and named restore points (*Post-OCR*, *Post-Timing*, *QC Round 2*).
-- **Full Multi-Lane Magnetic Timeline:** Zoomable filmstrip (`PsychoFrameTools.generateThumbnailStrip`), amplitude + Voice-Scaled Spectrogram (`vDSP`/Metal) + Speech-Only Waveform toggles, `>= 0.30` scene-cut ticks, Dialogue/Signs/Karaoke lanes, Aegisub 3-stage timing post-processor + 4-threshold keyframe snapping, Guess Start / Guess End, and Force Touch snap haptics (`NSHapticFeedbackManager`).
-- **Hover Filmstrip Scrubbing & Detached Reference Window:** Instant cursor-scrub thumbnails and a pop-out full-screen HDR/EDR `PsychoFrame` viewport for a second monitor.
-- **Review Ergonomics & Command Palette (`⌘K`):** Spotlight-style `⌘K` palette, remappable keymaps (with Aegisub preset and multi-step macro shortcuts), and sentence-aware Assisted Split / Move.
-- **macOS 27 ("Golden Gate") Craft Pass:** Liquid Glass Clear/Default/Tinted + Reduce Transparency/Increase Contrast audit, plus isolated verification of the Standby/Active dock icon swap so nothing regresses.
-- **Bulletproof Fault Tolerance:** Atomic writes, graceful SMB/NAS disconnect recovery, and an optional Diagnostics HUD.
-
-### `v1.3.0` — Mastering, Studio QC & Disc Ingestion
-- **Lightweight Last-Mile `.ass` Tools & Aegisub Round-Trip:** Structured `.ass` override-block parser powering a 60 fps Live Style Inspector, simple on-video `\pos(X,Y)` drag + color eyedropper with coalesced undo, and 1-click **Open in Aegisub** live file-watch round-trip into `.zgmfx`.
-- **Fansub-Grade MKV Mastering:**
-  - 1-click `.ass` font subsetting (`fontTools`) stripping unused glyphs and safely remapping internal font names before muxing.
-  - Post-mux `PsychoFrameTools.probe` integrity check + Show Preset `[CRC32]` release naming template.
-  - **Export as `.srt` if lossless** toggle (emits `.srt` only when no positioning/colors/multi-styles/karaoke/rotations/vector drawings would be lost; otherwise preserves `.ass` and reports why).
-  - Smart Track Identity (auto-detect untagged language/Forced/Commentary/SDH) + 1-click **Strip SDH**.
-  - Reusable Season Assets (OP/ED karaoke tracks, eyecatches, headers) saved in Show Presets and stamped onto new episodes snapped to chapter markers.
-- **Forced Word-Level Alignment:** Local `stable-ts` / CTC (`wav2vec2`) forced alignment against single-file audio to lock drifted scripts (`S-054`) and `\k` karaoke syllables (`S-057`) directly to speech onsets.
-- **VobSub & Bitmap OCR Upgrade:** Palette-aware color isolation + adaptive luminance midpoint binarization + clean margin/upscale, perceptual-hash duplicate bitmap caching, and per-word bitmap slant italic verification.
-- **One-Click Release QC Scorecard & Two-Pass Cleanup:** Unified pass/fail pre-flight scanning `PsychoFrame`'s actual `renderedSubtitleRects` (true visual collisions), `YCbCr Matrix` mismatches with 1-click Auto-Fix, shot bleed, missing glyphs/fonts, season drift, bundled MIT `OCRFixReplaceList` rules protected by Show Glossary allowlist, and two-pass cleanup previews.
-- **Direct Blu-ray (`BDMV` / `.mpls` / `.iso`) Ingestion:** Full playlist, PGS, and chapter ingestion powered by `PsychoFrame v0.2.0`.
+- **Single Consolidated Audit Pass:** One opposite-provider audit of everything since `v1.1.0` runs before `v1.2.0` ships (work-log rows record `Deferred (pre-v1.2.0)` until then).
+- **`.zgmfx` Project Bundles:** Directory bundles scoped to one episode each, with persisted Karaoke state and per-show `ShowPreset.customHonorifics` (`strip` | `keep` | `replaceWith`). Auto-detected Sync offers **Same Episode** (full import) or **Season Carryover** (glossary and templates only). `vDSP` acoustic signatures match OP/ED themes across multi-cour seasons.
+- **1-Click Dependencies & Model Catalog Polish:** Expose the `diarization` optional extra and the `wavlm-base-plus-sv` download in `Settings > Dependencies`.
+- **FOSS Worker Integration & Honorifics Engine:** Thin worker wrappers around `FontCollector`, `muxtools` and `video_timestamps`, each distilled into a `docs/reference/` brief first. A 3-tier curated honorifics lexicon (`Standard`, `Role/Kinship`, `Anime Slang/Diminutives`) plus Stage 2.5 retention of honorific-bearing variants for `.drop` runs.
+- **Mastering & Dual `eng` / `enm` Honorifics Export:** Analysis-gated dual-track export (`eng` without honorifics, `enm` titled `English (Honorifics)`) with `default-track` routing and `.eng.ass` / `.enm.ass` sidecars; zero-AI `<Name>-<unknownSuffix>` honorific auto-discovery; remaining layout polish (STT Compare `62 pt` gap, Season Consistency table right edge).
 
 ---
 

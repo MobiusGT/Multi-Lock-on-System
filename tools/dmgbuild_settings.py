@@ -12,7 +12,6 @@ files = [str(app.absolute())]
 symlinks = {"Applications": "/Applications"}
 
 format = "UDZO"
-compression_level = 9
 
 window_rect = ((200, 120), (660, 400))
 background = str(settings_dir / "dmg-background.png")

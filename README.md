@@ -47,6 +47,34 @@ Extracting and polishing subtitles on macOS usually means juggling fragile scrip
 
 ---
 
+## Workspaces
+
+Nine sidebar workspaces, each one keystroke away:
+
+| Shortcut | Workspace | What It Does |
+| :---: | :--- | :--- |
+| `⌘1` | **Capture & Queue** | Add media, draw crop zones and exclusion masks, run the batch queue, and toggle the embedded **Season Consistency** dashboard (`⇧⌘L`) for cross-episode glossary, honorifics, font and QC drift. |
+| `⌘2` | **Bitmap Subs** | Decode Blu-ray PGS, MKV-embedded PGS/VobSub, and DVD VobSub with exact timestamps and positioning. |
+| `⌘3` | **Flagged Review** | Triage anomaly-flagged cues with J/K stepping, Space preview, separate Approve Text / Approve Timing, and bookmarks. |
+| `⌘4` | **STT Compare** | Cross-check OCR against audio transcripts with speaker badges and inline editing. |
+| `⌘5` | **Presets & Glossary** | Manage Show Presets, Show Glossaries, the Glossary Auto-Extractor, and preset bundles. |
+| `⌘6` | **Sub Compare** | Zero-AI word diff across up to 4 subtitle tracks, 50 ms Start/End timing diff, and searchable vector diff PDFs; AI Conflict Judge is opt-in. |
+| `⌘7` | **Timing Fixer** | Zero-AI timing audit against scene cuts and speech envelopes, with global offset/FPS drift detection and one-click shift or rescale. |
+| `⌘8` | **AI Drafts** | Opt-in `.ass` drafts with confidence-scored cue cards before export. |
+| `⌘9` | **Karaoke** | Bilingual `\k` / `\kf` OP/ED karaoke: TV-vs-Full lyric detection, ASR-anchored TV-cut extraction, Classic Fansub layout, and vertical Japanese. |
+
+Settings (`⌘,`) holds Dependencies, Engines, and Keychain-backed API keys.
+
+### New in `v1.1.0`
+
+- **`PsychoFrame` Native Playback:** Embedded VideoToolbox player with live `.ass` overlay (`libass`), frame-accurate scrubbing, and A/B subtitle preview across review, timing and karaoke workspaces.
+- **Dialogue Polisher (`⇧⌘P`):** Single-line English + Romaji rewrites with context windows, tag-safe ASS override preservation, and `⌘Z` undo.
+- **Export Chapters:** Hybrid spoiler-free MKV chapters—zero-AI structural detection plus opt-in AI scene names—with Confirm, Edit and Delete before muxing.
+- **App-Wide ASCII Modified Hepburn:** One romanizer (`hepburn.py` via `cutlet` + `fugashi`) for Sub Compare, Glossary, AI Drafts and Karaoke—no macrons, `ou`/`uu`/`ei` long vowels.
+- **Level 3 Cross-Chunk Speaker Stitching:** Diarized chunks keep one speaker label per character across the episode using `microsoft/wavlm-base-plus-sv` embeddings (optional `diarization` extra), falling back offline to spectral and overlap matching.
+
+---
+
 ## Supported Formats
 
 | Category | Formats |
@@ -84,7 +112,7 @@ Extracting and polishing subtitles on macOS usually means juggling fragile scrip
 ### Build from Source
 
 ```zsh
-git clone [https://github.com/MobiusGT/Multi-Lock-on-System.git](https://github.com/MobiusGT/Multi-Lock-on-System.git)
+git clone https://github.com/MobiusGT/Multi-Lock-on-System.git
 cd Multi-Lock-on-System
 ./build.sh --open
 ```
@@ -102,13 +130,14 @@ cd Multi-Lock-on-System
 | **Native OCR, PDF & Media** | Apple Vision, CoreText, CoreGraphics, `ffmpeg`, `ffprobe` | Stage 1 cue scanning (`VNRecognizeTextRequest`), `.ass` font & glyph inspection, searchable diff PDF rendering, stream probing, and MKV remuxing. |
 | **Worker Runtime** | Python 3.11+, `uv`, Pillow, NumPy, `pysubs2`, `httpx` | Local NDJSON stdio worker with SHA-256 stage caching, checkpointed batching, and unified memory cleanup. |
 | **Pluggable Local & Cloud AI** | Apple Silicon MLX, ONNX/RapidOCR, Local & Cloud STT / LLM APIs | Modular Speech-to-Text, Vision OCR, Translation QA, AI Drafts, Glossary Extraction, Dialogue Polishing, and Spoiler-Free Chapter Generation—fully offline or hybrid. |
-| **Romanization** | `cutlet`, `pykakasi`, `pypinyin`, `korean-romanizer` | Offline phonetic romanization (Japanese ASCII Modified Hepburn, Chinese, Korean). |
+| **Romanization** | `cutlet`, `fugashi`, `pykakasi`, `pypinyin`, `korean-romanizer` | Offline phonetic romanization (Japanese ASCII Modified Hepburn without macrons, Chinese, Korean). |
+| **Speaker Stitching** | `microsoft/wavlm-base-plus-sv`, `transformers`, `torch` (optional `diarization` extra) | Cross-chunk speaker matching with offline spectral/overlap fallback when the extra or weights are absent. |
 
 ---
 
 ## Visuals
 
-*Screenshots not yet committed—run `tools/snap.sh` to generate light and dark window captures.*
+*Screenshots not yet committed—dark-mode captures from seeded mock data will be added once native `screencapture` output is available.*
 
 <!--
 | Capture & Queue | Flagged Review |
@@ -128,7 +157,7 @@ This app was made with Gemini 4 Neon, ChatGPT 6.3 Astra and Claude 5.5 Opus.
 
 ## Acknowledgements
 
-Built with [`PsychoFrame`](https://github.com/MobiusGT/Psycho-Frame), [FFmpeg](https://ffmpeg.org/), [`libass`](https://github.com/libass/libass), [uv](https://github.com/astral-sh/uv), [MLX](https://github.com/ml-explore/mlx), [RapidOCR](https://github.com/RapidAI/RapidOCR), [`pysubs2`](https://github.com/tkarabela/pysubs2), [Pillow](https://python-pillow.org/), [NumPy](https://numpy.org/), [`cutlet`](https://github.com/polm/cutlet), [`pykakasi`](https://github.com/miurahr/pykakasi), [`pypinyin`](https://github.com/mozillazg/python-pinyin), and [`korean-romanizer`](https://github.com/osori/korean-romanizer).
+Built with [`PsychoFrame`](https://github.com/MobiusGT/Psycho-Frame), [FFmpeg](https://ffmpeg.org/), [`libass`](https://github.com/libass/libass), [uv](https://github.com/astral-sh/uv), [MLX](https://github.com/ml-explore/mlx), [RapidOCR](https://github.com/RapidAI/RapidOCR), [`pysubs2`](https://github.com/tkarabela/pysubs2), [Pillow](https://python-pillow.org/), [NumPy](https://numpy.org/), [`cutlet`](https://github.com/polm/cutlet), [`fugashi`](https://github.com/polm/fugashi), [`pykakasi`](https://github.com/miurahr/pykakasi), [`pypinyin`](https://github.com/mozillazg/python-pinyin), and [`korean-romanizer`](https://github.com/osori/korean-romanizer).
 
 ---
 
