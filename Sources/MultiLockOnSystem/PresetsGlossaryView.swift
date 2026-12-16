@@ -311,6 +311,8 @@ private struct PresetDetailEditor: View {
             }
             glossaryCard
                 .gridProbe("glossary", area: "page", edge: "editor")
+            CustomHonorificsCard(preset: preset)
+                .gridProbe("custom-honorifics", area: "page", edge: "editor")
         }
         .onAppear {
             nameDraft = preset.name
@@ -1378,6 +1380,251 @@ private struct GlossaryEntryRow: View {
         var updated = entry
         updated.term = trimmedTerm
         updated.readingOrAlias = trimmedReading
+        onCommit(updated)
+    }
+}
+
+// MARK: - v1.2.0 Per-Show Custom Honorifics
+
+private extension CustomHonorificAction {
+    var title: String {
+        switch self {
+        case .strip: "Strip"
+        case .keep: "Keep"
+        case .replaceWith: "Replace With"
+        }
+    }
+}
+
+/// Per-show `ShowPreset.customHonorifics` editor. Every add, edit and delete is one `⌘Z` step.
+private struct CustomHonorificsCard: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+
+    let preset: ShowPreset
+
+    @State private var isExpanded = false
+    @State private var newSuffix = ""
+    @State private var newAction: CustomHonorificAction = .strip
+    @State private var newReplacement = ""
+
+    private var normalizedNewSuffix: String {
+        CustomHonorificRule.normalizedSuffix(newSuffix)
+    }
+
+    private var isDuplicate: Bool {
+        let key = normalizedNewSuffix.lowercased()
+        return !key.isEmpty && preset.customHonorifics.contains { $0.suffix.lowercased() == key }
+    }
+
+    var body: some View {
+        let rules = preset.customHonorifics
+        SectionCard {
+            FullRowDisclosure(
+                "Custom Honorifics (\(rules.count))",
+                collapsedTitle: rules.isEmpty
+                    ? "Custom Honorifics"
+                    : "Custom Honorifics (\(rules.count)) · \(rules.prefix(3).map { "-\($0.suffix)" }.joined(separator: ", "))",
+                help: "Add, edit or remove show-specific honorific suffixes and how export handles them",
+                isExpanded: $isExpanded
+            ) {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    HStack(spacing: Space.xs) {
+                        Text("Add anime-specific suffixes like -paisen, -swan or -waka for dual eng/enm export.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        InfoPopoverButton(
+                            title: "Custom Honorifics",
+                            message: "Custom honorifics refine the Honorifics Policy for this show. Strip removes the suffix in the English track, Keep leaves it in place, and Replace With swaps it for your wording (for example -dono → Lord). A leading hyphen is optional: -paisen is stored as paisen. Rules travel with .zgmfx bundles and Season Carryover."
+                        )
+                        Spacer(minLength: 0)
+                    }
+
+                    addRow
+
+                    if rules.isEmpty {
+                        Text("No custom honorifics yet.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            columnHeader
+                            Divider()
+                            ForEach(rules) { rule in
+                                CustomHonorificRow(
+                                    rule: rule,
+                                    onCommit: { update($0) },
+                                    onDelete: { delete(rule) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var addRow: some View {
+        HStack(spacing: Space.sm) {
+            TextField("Suffix", text: $newSuffix, prompt: Text("-paisen"))
+                .textFieldStyle(.roundedBorder)
+                .frame(width: LayoutMetric.glossaryCategoryWidth)
+                .onSubmit(add)
+                .accessibilityLabel("New honorific suffix")
+                .help("Type a suffix with or without its leading hyphen and press Return")
+
+            AdaptiveOptionPicker(
+                "Action",
+                options: CustomHonorificAction.allCases,
+                selection: $newAction,
+                help: "Choose whether export strips, keeps or replaces this suffix"
+            ) { $0.title }
+            .labelsHidden()
+            .frame(width: LayoutMetric.glossaryCategoryWidth)
+
+            TextField("Replacement", text: $newReplacement, prompt: Text("Replacement, e.g. Lord"))
+                .textFieldStyle(.roundedBorder)
+                .disabled(newAction != .replaceWith)
+                .onSubmit(add)
+                .accessibilityLabel("Replacement for the new honorific")
+                .help(newAction == .replaceWith ? "Wording that replaces the suffix in the English track" : "Choose Replace With to enter a replacement")
+
+            Button("Add Honorific", action: add)
+                .controlSize(.small)
+                .disabled(normalizedNewSuffix.isEmpty || isDuplicate)
+                .help(isDuplicate
+                    ? "-\(normalizedNewSuffix) already has a rule. Edit it below."
+                    : "Add this custom honorific to the show preset (⌘Z to undo)")
+        }
+    }
+
+    private var columnHeader: some View {
+        HStack(spacing: Space.sm) {
+            Text("Suffix")
+                .frame(width: LayoutMetric.glossaryCategoryWidth, alignment: .leading)
+            Text("Action")
+                .frame(width: LayoutMetric.glossaryCategoryWidth, alignment: .leading)
+            Text("Replacement")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("Notes")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer()
+                .frame(width: Space.xxl)
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+    }
+
+    private func add() {
+        let suffix = normalizedNewSuffix
+        guard !suffix.isEmpty, !isDuplicate else { return }
+        let rule = CustomHonorificRule(
+            suffix: suffix,
+            action: newAction,
+            replacement: newAction == .replaceWith ? newReplacement : ""
+        )
+        model.replaceCustomHonorifics(
+            preset.customHonorifics + [rule], for: preset.uid,
+            actionName: "Add Custom Honorific", undoManager: undoManager
+        )
+        newSuffix = ""
+        newReplacement = ""
+    }
+
+    private func update(_ rule: CustomHonorificRule) {
+        let updated = preset.customHonorifics.map { $0.id == rule.id ? rule : $0 }
+        model.replaceCustomHonorifics(updated, for: preset.uid, actionName: "Edit Custom Honorific", undoManager: undoManager)
+    }
+
+    private func delete(_ rule: CustomHonorificRule) {
+        let remaining = preset.customHonorifics.filter { $0.id != rule.id }
+        model.replaceCustomHonorifics(remaining, for: preset.uid, actionName: "Delete Custom Honorific", undoManager: undoManager)
+    }
+}
+
+private struct CustomHonorificRow: View {
+    let rule: CustomHonorificRule
+    let onCommit: (CustomHonorificRule) -> Void
+    let onDelete: () -> Void
+
+    @State private var replacementDraft = ""
+    @State private var notesDraft = ""
+    @FocusState private var isFieldFocused: Bool
+
+    var body: some View {
+        HStack(spacing: Space.sm) {
+            Text("-\(rule.suffix)")
+                .font(.body.monospaced())
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: LayoutMetric.glossaryCategoryWidth, alignment: .leading)
+                .textSelection(.enabled)
+                .help("Honorific suffix -\(rule.suffix)")
+
+            AdaptiveOptionPicker(
+                "Action",
+                options: CustomHonorificAction.allCases,
+                selection: Binding(
+                    get: { rule.action },
+                    set: { action in
+                        var updated = rule
+                        updated.action = action
+                        updated.replacement = action == .replaceWith
+                            ? replacementDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            : rule.replacement
+                        onCommit(updated)
+                    }
+                ),
+                help: "Change how export handles -\(rule.suffix) (⌘Z to undo)"
+            ) { $0.title }
+            .labelsHidden()
+            .frame(width: LayoutMetric.glossaryCategoryWidth)
+
+            TextField("Replacement", text: $replacementDraft, prompt: Text("Replacement"))
+                .textFieldStyle(.roundedBorder)
+                .focused($isFieldFocused)
+                .disabled(rule.action != .replaceWith)
+                .onSubmit(commitTextEdits)
+                .accessibilityLabel("Replacement for -\(rule.suffix)")
+                .help(rule.action == .replaceWith
+                    ? "Edit the wording that replaces -\(rule.suffix) and press Return (⌘Z to undo)"
+                    : "Choose Replace With to enter a replacement")
+
+            TextField("Notes", text: $notesDraft, prompt: Text("Notes (optional)"))
+                .textFieldStyle(.roundedBorder)
+                .focused($isFieldFocused)
+                .onSubmit(commitTextEdits)
+                .accessibilityLabel("Notes for -\(rule.suffix)")
+                .help("Optional note on who uses -\(rule.suffix) or why. Press Return to save.")
+
+            Button(role: .destructive, action: onDelete) {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .frame(width: Space.xxl)
+            .accessibilityLabel("Delete honorific -\(rule.suffix)")
+            .help("Remove -\(rule.suffix) from this show's custom honorifics (⌘Z to undo)")
+        }
+        .onAppear {
+            replacementDraft = rule.replacement
+            notesDraft = rule.notes
+        }
+        .onChange(of: rule) { _, updated in
+            if replacementDraft != updated.replacement { replacementDraft = updated.replacement }
+            if notesDraft != updated.notes { notesDraft = updated.notes }
+        }
+        .onChange(of: isFieldFocused) { _, focused in
+            if !focused { commitTextEdits() }
+        }
+    }
+
+    private func commitTextEdits() {
+        let replacement = replacementDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notes = notesDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard replacement != rule.replacement || notes != rule.notes else { return }
+        var updated = rule
+        updated.replacement = replacement
+        updated.notes = notes
         onCommit(updated)
     }
 }

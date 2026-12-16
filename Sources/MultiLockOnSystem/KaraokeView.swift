@@ -22,6 +22,7 @@ struct KaraokePage: View {
     @FocusState private var focusedField: KaraokeField?
     @State private var showRenderSettings = false
     @State private var showExcludedLines = false
+    @State private var showThemeSignatures = false
 
     private var selectedLine: KaraokeLine? {
         model.karaokeLine(withIndex: model.karaokeSelectedLineIndex)
@@ -211,6 +212,14 @@ struct KaraokePage: View {
                     isExpanded: $showRenderSettings
                 ) {
                     renderSettings
+                }
+
+                FullRowDisclosure(
+                    "Theme Signatures (vDSP)",
+                    help: "Save OP/ED acoustic signatures for this show and auto-detect their spans in this episode",
+                    isExpanded: $showThemeSignatures
+                ) {
+                    KaraokeThemeSignaturesPanel()
                 }
             }
         }
@@ -642,6 +651,268 @@ struct KaraokePage: View {
         panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie, UTType(filenameExtension: "mkv")].compactMap { $0 }
         if panel.runModal() == .OK, let url = panel.url {
             model.attachKaraokeVideo(url: url)
+        }
+    }
+}
+
+// MARK: - OP/ED Theme Signatures
+
+/// Saves `vDSP` acoustic OP/ED signatures from the song span onto the job's show preset and matches
+/// them against the whole episode off the main actor, offering each hit as a one-click song span.
+private struct KaraokeThemeSignaturesPanel: View {
+    @Environment(AppModel.self) private var model
+
+    @State private var label = "OP1"
+    @State private var signatures: [AcousticThemeSignature] = []
+    @State private var matches: [AcousticThemeMatch] = []
+    @State private var hasDetected = false
+    @State private var isSaving = false
+    @State private var isDetecting = false
+    @State private var notice: ZGMFXNotice?
+    @State private var work: Task<Void, Never>?
+
+    private static let labelPresets = ["OP1", "OP2", "ED1", "ED2"]
+    private static let spanRange = 5_000...300_000
+
+    private struct LoadKey: Equatable {
+        var jobUID: UUID?
+        var presetUID: UUID?
+    }
+
+    var body: some View {
+        let job = model.karaokeJobUID.flatMap { model.fetchJob(uid: $0) }
+        let spanMs = model.karaokeSongEndMs - model.karaokeSongStartMs
+        let isBusy = isSaving || isDetecting
+
+        VStack(alignment: .leading, spacing: Space.sm) {
+            if let job {
+                saveRow(job: job, spanMs: spanMs, isBusy: isBusy)
+                signatureChips(job: job)
+                detectRow(job: job, isBusy: isBusy)
+                matchList
+            } else {
+                Text("Choose a queued job as Media to fingerprint its OP and ED.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let notice {
+                HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                    Image(systemName: notice.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(notice.isError ? Surface.danger : Surface.success)
+                        .accessibilityHidden(true)
+                    Text(notice.message)
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .task(id: LoadKey(jobUID: job?.uid, presetUID: job?.presetUID)) {
+            work?.cancel()
+            matches = []
+            hasDetected = false
+            notice = nil
+            signatures = if let job { await model.storedThemeSignatures(for: job) } else { [] }
+        }
+        .onDisappear {
+            work?.cancel()
+            work = nil
+        }
+    }
+
+    private func saveRow(job: ExtractionJob, spanMs: Int, isBusy: Bool) -> some View {
+        let validSpan = Self.spanRange.contains(spanMs)
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return HStack(spacing: Space.sm) {
+            TextField("Signature Label", text: $label, prompt: Text("OP1"))
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .frame(width: 96)
+                .onSubmit { if validSpan, !isBusy { save(job: job) } }
+                .accessibilityLabel("Theme signature label")
+                .help("Name this theme, for example OP1 or ED1. Saving the same label again replaces it.")
+
+            Menu("Label Presets", systemImage: "tag") {
+                ForEach(Self.labelPresets, id: \.self) { preset in
+                    Button(preset) { label = preset }
+                        .help("Use \(preset) as the signature label")
+                }
+            }
+            .labelStyle(.iconOnly)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("Label presets")
+            .help("Pick OP1, OP2, ED1 or ED2 as the label")
+
+            Button {
+                save(job: job)
+            } label: {
+                Label("Save Theme Signature", systemImage: "waveform.badge.plus")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!validSpan || trimmed.isEmpty || isBusy)
+            .help(validSpan
+                ? "Fingerprint the song span (\(ChapterMetadataEngine.formatTimestampMs(model.karaokeSongStartMs)) → \(ChapterMetadataEngine.formatTimestampMs(model.karaokeSongEndMs))) as \(trimmed.isEmpty ? "a theme" : trimmed)"
+                : "Set a song span between 5 seconds and 5 minutes to save a theme signature")
+
+            if isSaving {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Fingerprinting…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: Space.sm)
+            InfoPopoverButton(
+                title: "Theme Signatures",
+                message: "A theme signature is a compact vDSP band-energy fingerprint of one OP or ED, taken from the song span. Signatures are saved on the job's show preset, so Auto-Detect finds the same theme in every episode of the season. Everything runs locally with no AI."
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func signatureChips(job: ExtractionJob) -> some View {
+        HStack(spacing: Space.xs) {
+            Text(signatures.isEmpty
+                ? "No saved signatures"
+                : "\(signatures.count) saved\(job.presetName.isEmpty ? "" : " for \(job.presetName)")")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(signatures, id: \.self) { signature in
+                Text("\(signature.label) · \(String(format: "%.0f s", Double(signature.durationMs) / 1_000))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Space.sm)
+                    .padding(.vertical, 2)
+                    .background(Surface.logBackground, in: Capsule())
+                    .help("\(signature.label): \(signature.frameCount) frames, \(signature.durationMs / 1_000) s")
+            }
+        }
+        if job.presetUID == nil {
+            Text("Assign a show preset to this job to keep signatures for the whole season.")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    private func detectRow(job: ExtractionJob, isBusy: Bool) -> some View {
+        HStack(spacing: Space.sm) {
+            Button {
+                detect(job: job)
+            } label: {
+                Label("Auto-Detect OP/ED", systemImage: "waveform.badge.magnifyingglass")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(signatures.isEmpty || isBusy)
+            .help(signatures.isEmpty
+                ? "Save a theme signature first"
+                : "Match \(signatures.count) saved \(signatures.count == 1 ? "signature" : "signatures") against this episode's audio")
+
+            if isDetecting {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Matching themes…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Stop", systemImage: "stop.fill") {
+                    work?.cancel()
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Stop theme detection")
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private var matchList: some View {
+        if hasDetected, matches.isEmpty {
+            Text("No theme matched above \(Int(AcousticThemeFingerprint.defaultThreshold * 100))% confidence.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        ForEach(matches, id: \.self) { match in
+            let percent = Int((min(max(match.confidence, 0), 1) * 100).rounded())
+            let range = "\(ChapterMetadataEngine.formatTimestampMs(match.startMs)) → \(ChapterMetadataEngine.formatTimestampMs(match.endMs))"
+            HStack(spacing: Space.sm) {
+                StatusBadge(title: match.label, symbol: "music.note", tone: .info)
+                Text(range)
+                    .font(.caption.monospacedDigit())
+                    .textSelection(.enabled)
+                StatusBadge(
+                    title: "\(percent)%",
+                    symbol: percent >= 75 ? "checkmark.seal" : "questionmark.circle",
+                    tone: percent >= 75 ? .ready : (percent >= 60 ? .warning : .error)
+                )
+                .help("Match confidence for \(match.label)")
+                Spacer(minLength: Space.sm)
+                Button("Apply Span") {
+                    model.setKaraokeSongSpan(startMs: match.startMs, endMs: match.endMs)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Use \(range) as the song span")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("\(match.label) at \(range), \(percent)% confidence")
+        }
+    }
+
+    private func save(job: ExtractionJob) {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSaving, !isDetecting else { return }
+        let start = model.karaokeSongStartMs
+        let end = model.karaokeSongEndMs
+        isSaving = true
+        notice = nil
+        work = Task {
+            defer { isSaving = false }
+            do {
+                let signature = try await model.createThemeSignature(for: job, label: trimmed, startMs: start, endMs: end)
+                signatures.removeAll { $0.label.caseInsensitiveCompare(signature.label) == .orderedSame }
+                signatures.append(signature)
+                notice = ZGMFXNotice(message: "Saved \(signature.label) theme signature.", isError: false)
+            } catch is CancellationError {
+                return
+            } catch {
+                notice = ZGMFXNotice(message: Self.describe(error), isError: true)
+            }
+        }
+    }
+
+    private func detect(job: ExtractionJob) {
+        guard !signatures.isEmpty, !isSaving, !isDetecting else { return }
+        let current = signatures
+        isDetecting = true
+        notice = nil
+        matches = []
+        hasDetected = false
+        work = Task {
+            defer { isDetecting = false }
+            do {
+                matches = try await model.detectThemeSpans(for: job, signatures: current)
+                hasDetected = true
+            } catch is CancellationError {
+                return
+            } catch {
+                notice = ZGMFXNotice(message: Self.describe(error), isError: true)
+            }
+        }
+    }
+
+    private static func describe(_ error: any Error) -> String {
+        guard let fingerprintError = error as? AcousticThemeFingerprint.FingerprintError else {
+            return error.localizedDescription
+        }
+        return switch fingerprintError {
+        case .tooShort: "The span is too short to fingerprint."
+        case .silent: "The span is silent. Choose the OP or ED span."
+        case .incompatibleSignature: "A saved signature was made by an incompatible version. Save it again."
+        case .unsupportedSampleRate, .transformUnavailable: "The audio couldn't be analyzed."
         }
     }
 }

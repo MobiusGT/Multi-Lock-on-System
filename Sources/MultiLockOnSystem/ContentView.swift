@@ -84,6 +84,18 @@ struct ContentView: View {
                 .environment(model)
         }
         .sheet(
+            item: Binding(
+                get: { model.zgmfxImportSession },
+                set: { session in
+                    if session == nil { model.zgmfxImportSession?.task?.cancel() }
+                    model.zgmfxImportSession = session
+                }
+            )
+        ) { session in
+            ZGMFXSyncSheetView(session: session, undoManager: undoManager)
+                .environment(model)
+        }
+        .sheet(
             isPresented: Binding(
                 get: { model.dialoguePolisherSession != nil },
                 set: { presented in

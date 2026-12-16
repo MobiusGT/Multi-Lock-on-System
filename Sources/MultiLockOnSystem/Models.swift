@@ -341,6 +341,11 @@ final class AppModel {
     @ObservationIgnored var dialoguePolisherTask: Task<Void, Never>? = nil
     @ObservationIgnored var dialoguePolisherProcessBox = WorkerProcessBox()
 
+    // MARK: - v1.2.0 .zgmfx Import / Export (`ZGMFXSyncSheetView.swift`)
+    var zgmfxImportSession: ZGMFXImportSession? = nil
+    var zgmfxNotice: ZGMFXNotice? = nil
+    var isExportingZGMFX: Bool = false
+
     var exportTriggerCount: Int = 0
     var selectedJobUID: UUID? {
         didSet {

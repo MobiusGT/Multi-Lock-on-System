@@ -241,6 +241,26 @@ extension AppModel {
         undoManager?.setActionName("Change Honorifics Policy")
     }
 
+    /// Replaces the preset's per-show custom honorific rules as one undo step.
+    func replaceCustomHonorifics(
+        _ newRules: [CustomHonorificRule],
+        for presetUID: UUID,
+        actionName: String = "Edit Custom Honorifics",
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.customHonorifics
+        guard previous != newRules else { return }
+        preset.customHonorifics = newRules
+        try? container.mainContext.save()
+
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
+            model.replaceCustomHonorifics(previous, for: presetUID, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
+    }
+
     func updatePresetOPEDAutomation(
         skipOPEDChaptersInOCR: Bool,
         openingTemplateASSPath: String?,

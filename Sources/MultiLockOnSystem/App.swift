@@ -121,6 +121,20 @@ struct AppCommandSet: Commands {
             }
             .keyboardShortcut("e", modifiers: [.command])
             .disabled(!menuState.hasAnyCues && !menuState.hasSubCompareRows)
+
+            Divider()
+
+            Button("Export .zgmfx Project Bundle…") {
+                model.sidebar = .captureQueue
+                ZGMFXBundlePanels.presentExport(model: model)
+            }
+            .disabled(!menuState.hasSelectedJob)
+
+            Button("Import .zgmfx Project Bundle…") {
+                model.sidebar = .captureQueue
+                ZGMFXBundlePanels.presentImport(model: model)
+            }
+            .disabled(!menuState.hasSelectedJob)
         }
 
         CommandGroup(after: .textEditing) {

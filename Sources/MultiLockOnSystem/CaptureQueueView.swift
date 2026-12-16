@@ -141,6 +141,23 @@ struct CaptureQueuePage: View {
         }
     }
 
+    @ViewBuilder
+    private var zgmfxNoticeBanner: some View {
+        if let notice = model.zgmfxNotice {
+            InlineBanner(
+                symbol: notice.isError ? "exclamationmark.triangle.fill" : "shippingbox.fill",
+                title: notice.isError ? ".zgmfx Bundle Failed" : ".zgmfx Project Bundle",
+                detail: notice.message,
+                tone: notice.isError ? .error : .ready,
+                actionTitle: "Dismiss",
+                actionHelp: "Dismiss this message"
+            ) {
+                model.zgmfxNotice = nil
+            }
+            .gridProbe("zgmfx-banner", area: "page")
+        }
+    }
+
     var body: some View {
         Group {
             if jobs.isEmpty {
@@ -181,6 +198,7 @@ struct CaptureQueuePage: View {
                         extractionErrorBanner
                         rateLimitPausedBanner
                         interruptedBatchBanner
+                        zgmfxNoticeBanner
                         ExtractionProgressCard()
                             .kitMotion(.gentle, value: model.isExtracting)
 
@@ -439,6 +457,22 @@ struct CaptureQueuePage: View {
                 .keyboardShortcut("l", modifiers: [.command, .shift])
                 .disabled(jobs.isEmpty)
                 .help("Show or hide cross-episode glossary, honorifics, font, and timing drift for the season (Shift-Command-L)")
+
+                Menu("Project Bundle", systemImage: model.isExportingZGMFX ? "hourglass" : "shippingbox") {
+                    Button("Export .zgmfx Project Bundle…", systemImage: "square.and.arrow.up") {
+                        ZGMFXBundlePanels.presentExport(model: model)
+                    }
+                    .disabled(model.isExportingZGMFX)
+                    .help("Save the selected job's cues, karaoke state, show preset, glossary, OP/ED templates and theme signatures as a .zgmfx bundle")
+
+                    Button("Import .zgmfx Project Bundle…", systemImage: "square.and.arrow.down") {
+                        ZGMFXBundlePanels.presentImport(model: model)
+                    }
+                    .help("Review a .zgmfx bundle against the selected job, then apply it as a Same Episode import or a Season Carryover")
+                }
+                .disabled(selectedJob == nil)
+                .accessibilityLabel("Project Bundle")
+                .help("Export or import a .zgmfx project bundle for the selected job")
 
                 Button("Add Video…", systemImage: "plus") {
                     presentAddVideoPanel()
