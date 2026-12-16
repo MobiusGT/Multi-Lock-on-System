@@ -1,10 +1,38 @@
 import Foundation
+import FoundationModels
+
+/// Immutable evidence from a passive query. A language match alone cannot establish installation.
+public struct SpeechInventory: Sendable {
+    private let supported: Set<String>
+    private let installed: Set<String>
+
+    public init(supported: [Locale], installed: [Locale]) {
+        self.supported = Set(supported.map { $0.identifier(.bcp47) })
+        self.installed = Set(installed.map { $0.identifier(.bcp47) })
+    }
+
+    public func check(_ identifier: String) -> EngineCheck {
+        let locale = Locale(identifier: identifier).identifier(.bcp47)
+        guard supported.contains(locale) else {
+            return EngineCheck(.unsupportedLocale, "SpeechAnalyzer does not support \(identifier). Choose a different language hint or STT engine.")
+        }
+        guard installed.contains(locale) else {
+            return EngineCheck(.weightsNotDownloaded, "Choose Download Speech Model for \(locale) in Engines & Pipeline.",
+                               speechDownloadLocale: locale)
+        }
+        return EngineCheck(.ready(nil))
+    }
+}
 
 public struct EngineCheck: Equatable, Sendable {
     public let status: EngineReadinessStatus
     public let detail: String
 
-    public init(_ status: EngineReadinessStatus, _ detail: String = "") {
+    public let speechDownloadLocale: String?
+    public var needsDependencies: Bool { status.needsDependencies && speechDownloadLocale == nil }
+
+    public init(_ status: EngineReadinessStatus, _ detail: String = "", speechDownloadLocale: String? = nil) {
+        self.speechDownloadLocale = speechDownloadLocale
         self.status = status
         self.detail = detail
     }
@@ -51,7 +79,7 @@ public struct EngineEndpoint: Hashable, Sendable {
 }
 
 enum EngineRequirement: Sendable {
-    case native
+    case native, speech(String), foundationModels
     case local(WorkerExtra, model: String?, textLLM: Bool = false)
     case whisperCLI(String), fasterWhisper(String)
     case cloud(APIKeyAccount)
@@ -68,6 +96,9 @@ public struct EngineReadinessContext: Sendable {
     public var failedKeys: Set<APIKeyAccount> = []
     public var profiles: [RemoteServerProfile] = []
     public var probes: [EngineEndpoint: EngineEndpoint.Probe] = [:]
+    public var speechInventory: SpeechInventory?
+    public var audioLanguageTag: String?
+    public var foundationAvailability: SystemLanguageModel.Availability?
     public var sourceLanguage = "jpn"
     public var visionFallback = MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: 24)
     public var requireWavLM = false
@@ -120,6 +151,10 @@ public struct EngineReadinessContext: Sendable {
         }
         switch requirement {
         case .native: break
+        case .speech(let locale):
+            return speechInventory?.check(locale) ?? EngineCheck(.notVerified, "Test Engine to check the speech model for \(locale).")
+        case .foundationModels:
+            return Self.foundationCheck(foundationAvailability)
         case .configure(let detail): return EngineCheck(.notConfigured, detail)
         case .local(let extra, let model, let textLLM):
             guard worker.extras.contains(extra) else { return missing(extra.title) }
@@ -170,13 +205,32 @@ public struct EngineReadinessContext: Sendable {
         return .server(endpoint, model: model, local: !audio && endpoint.isLocalLLM)
     }
 
+    public static func foundationCheck(_ availability: SystemLanguageModel.Availability?) -> EngineCheck {
+        guard let availability else { return EngineCheck(.notVerified, "Test Engine to check Apple Intelligence.") }
+        switch availability {
+        case .available: return EngineCheck(.ready(nil))
+        case .unavailable(let reason):
+            switch reason {
+            case .appleIntelligenceNotEnabled:
+                return EngineCheck(.appleIntelligenceOff, "Enable Apple Intelligence in System Settings > Apple Intelligence & Siri.")
+            case .deviceNotEligible:
+                return EngineCheck(.deviceUnsupported, "This Mac cannot run Apple Intelligence. Choose another text engine.")
+            case .modelNotReady:
+                return EngineCheck(.modelDownloading, "Wait for macOS to finish preparing the on-device model, then test again.")
+            @unknown default:
+                return EngineCheck(.unavailable, "Apple Intelligence is unavailable (\(reason)). Check System Settings.")
+            }
+        }
+    }
+
     private func translator(_ c: EngineConfiguration, requiresLLM: Bool) -> EngineRequirement {
         switch c.translatorEngine {
+        case .appleFoundationModels: .foundationModels
         case .cloudLLM: .cloud(c.translatorKeyAccount)
         case .localLLM: .local(.mlxVLM, model: c.translatorModel, textLLM: true)
         case .remoteLAN: remote(c.stage25RemoteServerID, model: c.translatorModel)
         case .deepl where !requiresLLM: .cloud(.deepl)
-        case .disabled, .deepl: .configure("Choose a Cloud LLM, Local LLM or LAN server under STT Translator.")
+        case .disabled, .deepl: .configure("Choose Apple Foundation Models, a Cloud LLM, Local LLM or LAN server under STT Translator.")
         }
     }
 
@@ -229,6 +283,8 @@ public struct EngineReadinessContext: Sendable {
             let model = c.stage15Model.trimmingCharacters(in: .whitespacesAndNewlines)
             switch c.stage15Engine {
             case .disabled: return []
+            case .appleSpeechAnalyzer:
+                return [.speech(c.speechLocale(sourceLanguage: sourceLanguage, audioLanguageTag: audioLanguageTag))]
             case .cloudSTT: items.append(.cloud(c.stage15KeyAccount))
             case .mlxWhisper: items.append(audio(model.isEmpty || model.lowercased() == "auto" ? defaultAudio : model))
             case .fasterWhisper: items.append(.fasterWhisper(model))
@@ -240,7 +296,9 @@ public struct EngineReadinessContext: Sendable {
                 items.append(c.stage15MossExecutionMode == .remoteLAN
                     ? remote(c.stage15MossRemoteServerID, model: moss, audio: true) : audio(moss))
                 if c.stage15MossReconciliationMode == .autoPlusLLMTieBreaker {
-                    items.append(translator(c, requiresLLM: true))
+                    items.append(c.translatorEngine == .appleFoundationModels
+                        ? .configure("Choose automatic reconciliation without the LLM tie-breaker for MOSS with Apple Foundation Models.")
+                        : translator(c, requiresLLM: true))
                 }
             }
             if requireWavLM && (c.usesNativeDiarization || c.stage15EnableMossSecondPass) {
@@ -253,13 +311,14 @@ public struct EngineReadinessContext: Sendable {
                                     id: c.stage2EscalationRemoteServerID, base: c.stage2CustomBaseURL))
             }
         case .stage25Enrichment:
-            if c.romanizerEngine == .deterministic { items.append(.local(.romanize, model: nil)) }
+            if c.romanizerEngine == .deterministic && c.translatorEngine != .appleFoundationModels { items.append(.local(.romanize, model: nil)) }
             if c.translatorEngine != .disabled || c.romanizerEngine == .llm {
                 items.append(translator(c, requiresLLM: c.romanizerEngine == .llm))
             }
         case .stage35TranslationQA:
             switch c.stage35Engine {
             case .disabled: return []
+            case .appleFoundationModels: items.append(.foundationModels)
             case .geminiAPI: items.append(.cloud(.gemini))
             case .openAICustom: items.append(.cloud(.translationQA))
             case .localLLM: items.append(.local(.mlxVLM, model: c.stage35Model, textLLM: true))
@@ -291,6 +350,15 @@ public struct EngineReadinessContext: Sendable {
 }
 
 extension EngineConfiguration {
+    public func usesAppleEngine(for stage: PipelineStage) -> Bool {
+        switch stage {
+        case .stage15AudioSTT: stage15Engine == .appleSpeechAnalyzer
+        case .stage25Enrichment: translatorEngine == .appleFoundationModels
+        case .stage35TranslationQA: stage35Engine == .appleFoundationModels
+        case .stage1CueDetection, .stage2VisionOCR: false
+        }
+    }
+
     public var translatorKeyAccount: APIKeyAccount {
         translatorModel.isEmpty || translatorModel.lowercased().hasPrefix("gemini") ? .gemini : .openAICustom
     }

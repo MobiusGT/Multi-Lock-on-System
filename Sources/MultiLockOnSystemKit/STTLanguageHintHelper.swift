@@ -106,6 +106,23 @@ extension EngineConfiguration {
         return copy
     }
 
+    /// SpeechTranscriber requires one concrete locale. Keep unsupported tags distinct.
+    public func speechLocale(sourceLanguage: String, audioLanguageTag: String?) -> String {
+        let tag: String? = switch sttLanguageHintMode {
+        case .explicit: sttExplicitLanguageCodes.flatMap { $0.components(separatedBy: ",") }.first
+        case .autoFromMKV: audioLanguageTag
+        case .autoDetect: nil
+        }
+        let hint = (tag ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = hint.isEmpty || hint.lowercased() == "und" ? sourceLanguage : hint
+        let raw = source.isEmpty ? "jpn" : source
+        let short = raw.count == 3 ? Locale.LanguageCode(raw).identifier(.alpha2) : nil
+        guard let code = STTLanguageHintHelper.bcp47(raw) ?? STTLanguageHintHelper.bcp47(short) else { return raw }
+        guard code.count == 2 else { return code }
+        let language = Locale.Language(identifier: Locale.Language(identifier: code).maximalIdentifier)
+        return language.region.map { "\(code)-\($0.identifier)" } ?? code
+    }
+
     public func sttHints(audioLanguageTag: String?) -> [String] {
         STTLanguageHintHelper.resolveLanguageHints(
             mode: sttLanguageHintMode, audioLanguageTag: audioLanguageTag, explicitCodes: sttExplicitLanguageCodes

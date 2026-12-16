@@ -1127,43 +1127,13 @@ extension AppModel {
             existingGlossary: preset.glossaryEntries
         )
 
-        if launchOverride == nil {
-            workerSync.syncSourcesOnLaunch()
-        }
-        let uvPath = dependencies.probes[.uv]?.executablePath
-        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
-            glossaryExtractErrorMessage = LinePolishRunnerError.workerEnvironmentUnavailable.localizedDescription
-            return
-        }
-        launch.clearEndpointCredentials()
-
         let target: LinePolishProviderTarget
+        let launch: WorkerLaunchConfiguration?
         do {
-            target = try LinePolishRunner.resolveTarget(
-                engines: engines.configuration,
-                remoteServers: engines.remoteServers
-            )
+            (target, launch) = try textEngineLaunch(override: launchOverride, mocked: mockResponses != nil)
         } catch {
             glossaryExtractErrorMessage = error.localizedDescription
             return
-        }
-
-        if mockResponses == nil {
-            do {
-                let secrets = try LinePolishRunner.secretEnvironment(
-                    for: target,
-                    readSecret: { [weak self] account in
-                        (try? self?.engines.secretStore.read(account: account)) ?? nil
-                    },
-                    readRemoteToken: { [weak self] server in
-                        self?.engines.readRemoteServerToken(for: server)
-                    }
-                )
-                try launch.setEndpointEnvironment(secrets, for: .primary)
-            } catch {
-                glossaryExtractErrorMessage = error.localizedDescription
-                return
-            }
         }
 
         let effectiveEngine: String = {
@@ -1200,7 +1170,6 @@ extension AppModel {
         glossaryExtractStatusMessage = nil
         glossaryExtractProgressText = "Extracting glossary terms with \(target.model)…"
 
-        let scopedLaunch = launch.scoped(to: .primary)
         let procBox = WorkerProcessBox()
         glossaryExtractProcessBox = procBox
 
@@ -1216,24 +1185,30 @@ extension AppModel {
             }
 
             do {
-                let execution = try await WorkerProcessClient.execute(
-                    request: .extractGlossary(payload),
-                    launch: scopedLaunch,
-                    processBox: procBox,
-                    deadline: .now() + .seconds(330)
-                ) { [weak self] event in
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.glossaryExtractProcessBox === procBox, self.isExtractingGlossary else { return }
-                        if let msg = event.message, !msg.isEmpty {
-                            self.glossaryExtractProgressText = msg
+                let result: WorkerExtractGlossaryResult
+                if let launch {
+                    let execution = try await WorkerProcessClient.execute(
+                        request: .extractGlossary(payload),
+                        launch: launch,
+                        processBox: procBox,
+                        deadline: .now() + .seconds(330)
+                    ) { [weak self] event in
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.glossaryExtractProcessBox === procBox, self.isExtractingGlossary else { return }
+                            if let msg = event.message, !msg.isEmpty {
+                                self.glossaryExtractProgressText = msg
+                            }
                         }
                     }
+                    guard let response = execution.terminalEvent.glossaryExtractResult else {
+                        self.glossaryExtractErrorMessage = "Python worker finished without returning glossary candidates."
+                        return
+                    }
+                    result = response
+                } else {
+                    result = try await AppleFoundationModelsRunner().glossary(payload)
                 }
                 guard !Task.isCancelled, self.glossaryExtractProcessBox === procBox else { return }
-                guard let result = execution.terminalEvent.glossaryExtractResult else {
-                    self.glossaryExtractErrorMessage = "Python worker finished without returning glossary candidates."
-                    return
-                }
 
                 // Merge AI candidates with zero-AI consensus pre-pass so cross-track variants and timestamps stay intact
                 let consensusByKey = Dictionary(

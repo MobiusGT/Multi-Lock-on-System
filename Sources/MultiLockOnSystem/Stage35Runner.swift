@@ -34,7 +34,7 @@ struct Stage35RunRequest: Sendable {
     let fallbackEngine: String?
     let fallbackModel: String?
     let fallbackBaseURL: String?
-    let launchConfiguration: WorkerLaunchConfiguration
+    let launchConfiguration: WorkerLaunchConfiguration?
     let cacheRootDirectory: URL
     let stage35Fingerprint: String
     let mockBatchResponses: [String]?
@@ -75,7 +75,7 @@ enum Stage35RunnerError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Executes optional advisory-only Stage 3.5 Translation / Idiom QA off the main actor via `WorkerProcessClient`,
+/// Executes optional advisory-only Stage 3.5 Translation / Idiom QA off the main actor via Apple Intelligence or `WorkerProcessClient`,
 /// persisting `jobs/<jobID>/stage35/qa.json` and NEVER modifying user subtitle text directly.
 enum Stage35Runner {
     nonisolated static func secretEnvironment(
@@ -140,6 +140,11 @@ enum Stage35Runner {
             )
         }
 
+        if request.engines.stage35Engine == .appleFoundationModels {
+            return try await AppleFoundationModelsRunner().audit(request, progress: onProgress)
+        }
+        guard let launch = request.launchConfiguration else { throw Stage35RunnerError.workerEnvironmentUnavailable }
+
         let clampedThinking = GeminiModelCatalog.clampedThinkingLevel(
             request.engines.stage35GeminiThinkingLevel,
             for: request.engines.stage35Model
@@ -171,7 +176,7 @@ enum Stage35Runner {
 
         let execution = try await WorkerProcessClient.execute(
             request: .stage35QA(payload),
-            launch: request.launchConfiguration.scoped(to: .primary, including: payload.fallbackEngine == nil ? [] : [.fallback]),
+            launch: launch.scoped(to: .primary, including: payload.fallbackEngine == nil ? [] : [.fallback]),
             processBox: processBox
         ) { event in
             switch event.kind {

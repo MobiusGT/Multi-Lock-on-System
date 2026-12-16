@@ -301,7 +301,10 @@ private struct Stage15Card: View {
                 help: "Choose the speech-to-text engine used to cross-check audio and catch missed lines"
             ) { $0.title }
 
-            if activeEngine != .disabled {
+            if activeEngine == .appleSpeechAnalyzer {
+                AppleSpeechSettings()
+                    .task { await engines.refreshSpeechInventory() }
+            } else if activeEngine != .disabled {
                 if activeEngine == .remoteLAN {
                     RemoteServerSelectionRow(
                         compatibleServers: engines.remoteServersForAudioSTT,
@@ -1023,7 +1026,10 @@ private struct Stage25Card: View {
             ) { $0.title }
             .focused($configureTranslator)
 
-            if translator != .disabled {
+            if translator == .appleFoundationModels {
+                Text("Translation runs on this Mac in batches of up to six lines. Deterministic Local uses the macOS dictionary.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if translator != .disabled {
                 if translator == .remoteLAN {
                     RemoteServerSelectionRow(
                         compatibleServers: engines.remoteServersForVisionLLM,
@@ -1148,7 +1154,10 @@ private struct Stage35Card: View {
                 help: "Choose an optional independent LLM to audit verified subtitles against spoken audio"
             ) { $0.title }
 
-            if qaEngine != .disabled {
+            if qaEngine == .appleFoundationModels {
+                Text("Apple Intelligence checks translations and powers Dialogue Polisher, Glossary, AI Drafts and AI Chapters on this Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if qaEngine != .disabled {
                 if qaEngine == .remoteLAN {
                     RemoteServerSelectionRow(
                         compatibleServers: engines.remoteServersForVisionLLM,
@@ -1273,12 +1282,63 @@ private struct GeminiRefreshButton: View {
     }
 }
 
+private struct AppleSpeechSettings: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+
+    var body: some View {
+        let engines = model.engines
+        let config = engines.configuration
+        let locale = model.settingsSpeechLocale
+        let check = engines.check(for: .stage15AudioSTT, modelCache: model.modelCache, speechLocale: locale)
+        AdaptiveOptionPicker(
+            "Language Hint", options: [STTLanguageHintMode.autoFromMKV, .autoDetect, .explicit],
+            selection: Binding(get: { config.sttLanguageHintMode }, set: { mode in
+                engines.update(actionName: "Change Speech Language", undoManager: undoManager) {
+                    $0.sttLanguageHintMode = mode
+                }
+            }), help: "Episode overrides take priority. SpeechAnalyzer uses one language per run."
+        ) { $0 == .autoDetect ? "Show Preset" : $0.title }
+        if config.sttLanguageHintMode == .explicit {
+            TextField("Language code", text: Binding(get: { config.sttExplicitLanguageCodes.joined(separator: ",") },
+                set: { value in
+                    engines.update(actionName: "Change Speech Language", undoManager: undoManager) {
+                        $0.sttExplicitLanguageCodes = value.components(separatedBy: ",")
+                    }
+                }), prompt: Text("ja-JP"))
+                .help("Enter a BCP-47 language code. SpeechAnalyzer uses the first code.")
+        }
+        LabeledContent("Speech Model", value: locale)
+            .help("Uses the episode override, selected audio track or Show Preset. Includes word timing when available.")
+        if let downloading = engines.downloadingSpeechLocale {
+            HStack(spacing: Space.sm) {
+                if let progress = engines.speechProgress {
+                    ProgressView(progress).progressViewStyle(.linear)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                Text("Downloading \(downloading)")
+                Button("Cancel") { engines.cancelSpeechDownload() }
+                    .help("Cancel the speech model download")
+            }
+        } else if let missing = check.speechDownloadLocale {
+            Button("Download Speech Model") { engines.downloadSpeechModel(missing) }
+                .help("Ask macOS to download and install the speech model for \(missing)")
+        }
+        if let message = engines.speechMessage {
+            Text(message).font(.caption).foregroundStyle(Surface.warning)
+        }
+    }
+}
+
 private struct StageCardHeader: View {
     @Environment(AppModel.self) private var model
     let stage: PipelineStage
 
     var body: some View {
-        let check = model.engines.check(for: stage, modelCache: model.modelCache)
+        let locale = stage == .stage15AudioSTT && model.engines.configuration.stage15Engine == .appleSpeechAnalyzer
+            ? model.settingsSpeechLocale : nil
+        let check = model.engines.check(for: stage, modelCache: model.modelCache, speechLocale: locale)
         let status = check.status
         let isTesting = model.engines.testingStages.contains(stage)
 
@@ -1286,7 +1346,11 @@ private struct StageCardHeader: View {
             HStack(spacing: Space.sm) {
                 StatusBadge(title: status.badgeTitle, symbol: status.symbol, tone: status.tone)
 
-                if status.needsDependencies {
+                if status == .appleIntelligenceOff {
+                    Button("Open System Settings…") { model.engines.openAppleIntelligenceSettings() }
+                        .buttonStyle(.link)
+                        .help("Enable Apple Intelligence in Apple Intelligence & Siri")
+                } else if check.needsDependencies {
                     Button("Open Dependencies") {
                         model.settingsTab = .dependencies
                     }
@@ -1307,7 +1371,7 @@ private struct StageCardHeader: View {
                                 for: stage,
                                 dependencies: model.dependencies,
                                 modelCache: model.modelCache,
-                                workerSync: model.workerSync
+                                workerSync: model.workerSync, speechLocale: locale
                             )
                         }
                     }
@@ -1332,6 +1396,8 @@ extension EngineReadinessStatus {
         switch self {
         case .ready: .ready
         case .packageNotInstalled, .weightsNotDownloaded, .notVerified, .notTested, .modelNotPulled: .warning
+        case .modelDownloading, .appleIntelligenceOff, .unavailable: .warning
+        case .deviceUnsupported, .unsupportedLocale: .error
         case .notConfigured, .disabled: .neutral
         case .serverOffline, .unreachable, .authFailed, .apiKeyMissing: .error
         }
@@ -1580,11 +1646,13 @@ private struct STTHintSettings: View {
 }
 
 struct EpisodeLanguageHintPicker: View {
+    @Environment(AppModel.self) private var model
     let tag: String?
     @Binding var selection: String?
 
     var body: some View {
-        let mapped = STTLanguageHintHelper.bcp47(tag) ?? "Auto-Detect"
+        let automatic = model.engines.configuration.stage15Engine == .appleSpeechAnalyzer ? "Show Preset" : "Auto-Detect"
+        let mapped = STTLanguageHintHelper.bcp47(tag) ?? automatic
         let track = "MKV Track: \(tag ?? "und") → \(mapped)"
         let detect = STTLanguageHintMode.autoDetect.rawValue
         HStack(spacing: Space.xs) {
@@ -1594,7 +1662,7 @@ struct EpisodeLanguageHintPicker: View {
                 selection: Binding(get: { selection ?? "" }, set: { selection = $0.isEmpty ? nil : $0 }),
                 help: "Override speech recognition for this episode only. Settings restores your global preference."
             ) { value in
-                value.isEmpty ? "Settings" : (value == detect ? "Auto-Detect" : value)
+                value.isEmpty ? "Settings" : (value == detect ? automatic : value)
             }
             .labelsHidden()
             .controlSize(.small)

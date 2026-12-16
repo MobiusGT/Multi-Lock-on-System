@@ -1,7 +1,8 @@
 import Foundation
 
-/// Execution backend dispatched by `stage15_stt.py` for Stage 1.5 Audio Speech-to-Text.
+/// SpeechAnalyzer runs in Swift. The other backends are dispatched by the Stage 1.5 worker.
 public enum ASRWorkerBackend: String, CaseIterable, Codable, Sendable {
+    case appleSpeechAnalyzer
     case mlxWhisper = "mlx_whisper"
     case transformersWhisper = "transformers_whisper"
     case qwen3ASRHF = "qwen3_asr_hf"
@@ -15,6 +16,7 @@ public enum ASRWorkerBackend: String, CaseIterable, Codable, Sendable {
 
     public var displayLabel: String {
         switch self {
+        case .appleSpeechAnalyzer: "SpeechAnalyzer"
         case .mlxWhisper: "MLX Whisper"
         case .transformersWhisper: "Transformers Whisper (MPS)"
         case .qwen3ASRHF: "Transformers Qwen3-ASR (MPS)"
@@ -86,7 +88,7 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
     public var supportsDiarization: Bool { supportsNativeDiarization }
     public var supportsWordTimestamps: Bool {
         switch preferredBackend {
-        case .geminiTranscribe, .mlxWhisper, .fasterWhisper: true
+        case .appleSpeechAnalyzer, .geminiTranscribe, .mlxWhisper, .fasterWhisper: true
         case .remoteLAN: !supportsNativeDiarization && modelFamilyID != "gpt-transcribe" && !blocksInitialPrompt
         default: false
         }
@@ -163,6 +165,10 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
     ) -> ASRModelCapabilities {
         let lower = rawModelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
+        if engine == .appleSpeechAnalyzer {
+            return ASRModelCapabilities(modelFamilyID: engine.rawValue, preferredBackend: .appleSpeechAnalyzer,
+                                        blocksInitialPrompt: true)
+        }
         if engine == .cloudSTT || lower == "gpt-transcribe" || lower == GeminiModelCatalog.defaultCloudSTTModelID {
             let gemini = engine != .remoteLAN && (lower.isEmpty || lower.hasPrefix("gemini"))
             return ASRModelCapabilities(
@@ -294,6 +300,7 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
 
         // 6. Default / Multilingual Whisper or Cloud / Custom
         let defaultBackend: ASRWorkerBackend = switch engine {
+        case .appleSpeechAnalyzer: .appleSpeechAnalyzer
         case .mlxWhisper: .mlxWhisper
         case .whisperCpp: .whisperCpp
         case .fasterWhisper: .fasterWhisper

@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import FoundationModels
 import MultiLockOnSystemKit
 import Observation
 
@@ -42,6 +44,11 @@ final class EngineManager {
 
     private(set) var testingStages: Set<PipelineStage> = []
     @ObservationIgnored weak var workerSync: WorkerSyncService?
+    private var speechInventory: SpeechInventory?
+    private(set) var downloadingSpeechLocale: String?
+    private(set) var speechProgress: Progress?
+    private(set) var speechMessage: String?
+    @ObservationIgnored private var speechDownload: Task<Void, Never>?
     private var testLatency: [PipelineStage: String] = [:]
     private var probes: [EngineEndpoint: EngineEndpoint.Probe] = [:]
     @ObservationIgnored private var probeIDs: [EngineEndpoint: UUID] = [:]
@@ -131,6 +138,7 @@ final class EngineManager {
     }
 
     func cancelBackgroundWork() {
+        cancelSpeechDownload()
         presenceTask?.cancel()
         presenceTask = nil
         cancelGeminiRefresh()
@@ -687,6 +695,11 @@ final class EngineManager {
             if model.hasCTranslateWeights { context.cTranslateModels.insert(model.spec.repoID) }
         }
         context.sourceLanguage = language
+        context.speechInventory = speechInventory
+        // Availability is observable metadata. Read it live so Settings updates as macOS prepares the model.
+        if configuration.translatorEngine == .appleFoundationModels || configuration.stage35Engine == .appleFoundationModels {
+            context.foundationAvailability = SystemLanguageModel.default.availability
+        }
         context.visionFallback = modelCache.recommendedVisionModelID
         context.keys = Set(keyPresence.compactMap { $0.value ? $0.key : nil })
         context.failedKeys = rejectedKeys
@@ -695,8 +708,10 @@ final class EngineManager {
         return context
     }
 
-    func check(for stage: PipelineStage, modelCache: ModelCacheManager) -> EngineCheck {
-        let check = EngineRegistry.readiness(for: stage, config: configuration, context: readinessContext(modelCache))
+    func check(for stage: PipelineStage, modelCache: ModelCacheManager, speechLocale: String? = nil) -> EngineCheck {
+        let config = stage == .stage15AudioSTT && configuration.stage15Engine == .appleSpeechAnalyzer
+            ? configuration.forEpisode(languageOverride: speechLocale) : configuration
+        let check = EngineRegistry.readiness(for: stage, config: config, context: readinessContext(modelCache))
         return check.status.isReady ? EngineCheck(.ready(testLatency[stage])) : check
     }
 
@@ -704,10 +719,61 @@ final class EngineManager {
         check(for: stage, modelCache: modelCache).status
     }
 
+    func refreshSpeechInventory() async {
+        guard configuration.stage15Engine == .appleSpeechAnalyzer else {
+            speechInventory = nil
+            return
+        }
+        let inventory = await AppleSpeechAnalyzerRunner.inventory()
+        guard !Task.isCancelled, configuration.stage15Engine == .appleSpeechAnalyzer else { return }
+        speechInventory = inventory
+    }
+
+    func downloadSpeechModel(_ locale: String) {
+        guard speechDownload == nil, speechInventory?.check(locale).status == .weightsNotDownloaded else { return }
+        downloadingSpeechLocale = locale
+        speechMessage = nil
+        speechDownload = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                speechProgress = nil
+                downloadingSpeechLocale = nil
+                speechDownload = nil
+            }
+            do {
+                try await AppleSpeechAnalyzerRunner.download(locale) { progress in
+                    await MainActor.run { self.speechProgress = progress }
+                }
+                try Task.checkCancellation()
+                speechInventory = await AppleSpeechAnalyzerRunner.inventory()
+                if speechInventory?.check(locale).status.isReady != true {
+                    speechMessage = "macOS has not confirmed installation for \(locale). Test Engine again."
+                }
+            } catch {
+                speechMessage = Task.isCancelled ? "Download cancelled." : error.localizedDescription
+            }
+        }
+    }
+
+    func openAppleIntelligenceSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func cancelSpeechDownload() {
+        speechDownload?.cancel()
+        speechProgress?.cancel()
+    }
+
     func refreshReadiness(for stages: [PipelineStage], modelCache: ModelCacheManager) async {
         let config = configuration
         let endpoints = readinessContext(modelCache).endpoints(for: stages, config: config)
         for stage in stages { testLatency[stage] = nil }
+        if stages.contains(.stage15AudioSTT) { await refreshSpeechInventory() }
+        guard !Task.isCancelled else { return }
+        if stages.contains(where: { config.usesAppleEngine(for: $0) }),
+           !EngineRegistry.requiresWorker(for: stages, config: config) { return }
         refreshKeyPresence()
         async let servers: Void = probe(endpoints, discover: false)
         async let disk: Void = modelCache.refreshAsync()
@@ -718,13 +784,13 @@ final class EngineManager {
 
     func testEngine(
         for stage: PipelineStage, dependencies _: DependencyManager, modelCache: ModelCacheManager,
-        workerSync: WorkerSyncService
+        workerSync: WorkerSyncService, speechLocale: String? = nil
     ) async {
         guard testingStages.insert(stage).inserted else { return }
         defer { testingStages.remove(stage) }
         let config = configuration
         let start = ContinuousClock.now
-        workerSync.syncSourcesOnLaunch()
+        if !config.usesAppleEngine(for: stage) { workerSync.syncSourcesOnLaunch() }
         await refreshReadiness(for: [stage], modelCache: modelCache)
         guard !Task.isCancelled, config == configuration else { return }
         let requirements = readinessContext(modelCache)
@@ -734,7 +800,7 @@ final class EngineManager {
         }
         guard !Task.isCancelled, config == configuration else { return }
         let elapsed = (ContinuousClock.now - start).components
-        guard check(for: stage, modelCache: modelCache).status.isReady else { return }
+        guard check(for: stage, modelCache: modelCache, speechLocale: speechLocale).status.isReady else { return }
         testLatency[stage] = "\(max(1, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)) ms"
     }
 

@@ -41,7 +41,7 @@ struct Stage15RunRequest: Sendable {
     let tieBreakerEngine: String?
     let tieBreakerModel: String?
     let tieBreakerBaseURL: String?
-    let launchConfiguration: WorkerLaunchConfiguration
+    let launchConfiguration: WorkerLaunchConfiguration?
     let cacheRootDirectory: URL
     let stage15Fingerprint: String
     /// Optional scripted chunk responses used strictly in offline automated tests.
@@ -65,7 +65,7 @@ struct Stage15RunRequest: Sendable {
         tieBreakerEngine: String? = nil,
         tieBreakerModel: String? = nil,
         tieBreakerBaseURL: String? = nil,
-        launchConfiguration: WorkerLaunchConfiguration,
+        launchConfiguration: WorkerLaunchConfiguration?,
         cacheRootDirectory: URL,
         stage15Fingerprint: String,
         mockChunkResponses: [String]? = nil,
@@ -138,7 +138,7 @@ enum Stage15RunnerError: Error, LocalizedError, Sendable {
 /// Executes Stage 1.5 off the main actor:
 /// 1. Extracts `selectedAudioTrackIndex` via `ffmpeg -map 0:a:<idx>` into 16 kHz mono WAV under
 ///    `jobs/<jobID>/stage15/audio.wav` (reusing an existing valid WAV when present).
-/// 2. Streams the WAV into `multi_lock_on_system_worker` (`stage15_stt`), keeping API keys strictly in
+/// 2. Transcribes on-device using SpeechAnalyzer or streams the WAV into `multi_lock_on_system_worker` (`stage15_stt`), keeping API keys strictly in
 ///    subprocess environment variables, persisting canonical `jobs/<jobID>/stage15/stt.json`, and
 ///    enforcing explicit MLX Metal cache release on local STT exit.
 enum Stage15Runner {
@@ -203,7 +203,7 @@ enum Stage15Runner {
             )
         }
 
-        // Resolve model before extracting audio (Japanese defaults to kotoba-tech/kotoba-whisper-v2.2 for local Apple Silicon ASR).
+        // Resolve model (Japanese defaults to kotoba-tech/kotoba-whisper-v2.2 for local Apple Silicon ASR).
         let rawModel = request.engines.stage15Model.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedModel: String
         if request.engines.stage15Engine == .mlxWhisper && (rawModel.isEmpty || rawModel.lowercased() == "auto") {
@@ -272,6 +272,18 @@ enum Stage15Runner {
                 wasCancelled: true
             )
         }
+
+        if request.engines.stage15Engine == .appleSpeechAnalyzer {
+            let locale = request.engines.speechLocale(sourceLanguage: request.preset.sourceLanguage,
+                                                     audioLanguageTag: request.audioLanguageTag)
+            let segments = try await AppleSpeechAnalyzerRunner.transcribe(audioWavURL, locale: locale, progress: onProgress)
+            try Task.checkCancellation()
+            try cacheManager.saveStage15STT(segments, fingerprint: request.stage15Fingerprint, jobUID: request.jobUID)
+            return Stage15RunOutcome(segments: segments, audioWavURL: audioWavURL, chunksProcessed: 1, totalBatches: 1,
+                                     memoryReleased: true, pausedRateLimited: false, retryAfterSeconds: nil,
+                                     quotaScope: nil, usedCache: false, wasCancelled: false)
+        }
+        guard let launch = request.launchConfiguration else { throw Stage15RunnerError.workerEnvironmentUnavailable }
 
         let chunkDurationSeconds = capabilities.recommendedChunkSeconds ?? 300
         let silencePaddingSeconds: Double? =
@@ -342,7 +354,7 @@ enum Stage15Runner {
         if payload.tieBreakerEngine != nil { roles.insert(.tieBreaker) }
         let execution = try await WorkerProcessClient.execute(
             request: workerRequest,
-            launch: request.launchConfiguration.scoped(to: .primary, including: roles),
+            launch: launch.scoped(to: .primary, including: roles),
             processBox: processBox
         ) { event in
             switch event.kind {

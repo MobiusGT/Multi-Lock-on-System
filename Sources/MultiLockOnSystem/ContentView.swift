@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openSettings) private var openSettings
     @Environment(\.undoManager) private var undoManager
     @SceneStorage("sidebar.selection") private var storedSidebarRaw: String = SidebarItem.captureQueue.rawValue
@@ -79,9 +80,22 @@ struct ContentView: View {
             guard model.activeExportJob() != nil else { return }
             showExportSheet = true
         }
+        .task(id: scenePhase == .active && model.engines.configuration.stage15Engine == .appleSpeechAnalyzer) {
+            if scenePhase == .active { await model.engines.refreshSpeechInventory() }
+        }
         .alert("Check Pipeline Settings", isPresented: $model.showingPipelineIssue, presenting: model.pipelineIssue) { issue in
-            Button(issue.status.needsDependencies ? "Open Dependencies…" : "Open Engines Settings…") {
-                model.settingsTab = issue.status.needsDependencies ? .dependencies : .engines
+            if let locale = issue.speechDownloadLocale {
+                Button("Download Speech Model") {
+                    model.engines.downloadSpeechModel(locale)
+                    model.settingsTab = .engines
+                    openSettings()
+                }
+            }
+            if issue.status == .appleIntelligenceOff {
+                Button("Open System Settings…") { model.engines.openAppleIntelligenceSettings() }
+            }
+            Button(issue.needsDependencies ? "Open Dependencies…" : "Open Engines Settings…") {
+                model.settingsTab = issue.needsDependencies ? .dependencies : .engines
                 openSettings()
             }
             Button("Cancel", role: .cancel) {}

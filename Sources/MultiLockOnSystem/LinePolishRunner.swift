@@ -2,7 +2,10 @@ import Foundation
 import MultiLockOnSystemKit
 
 /// Resolved provider target for on-demand AI line polishing in `Sub Compare`.
-struct LinePolishProviderTarget: Equatable, Sendable {
+nonisolated struct LinePolishProviderTarget: Equatable, Sendable {
+    static let apple = Self(engine: TranslatorEngine.appleFoundationModels.rawValue,
+                            model: "SystemLanguageModel", baseURL: nil, remoteServer: nil, apiKeyAccount: nil)
+
     let engine: String
     let model: String
     let baseURL: String?
@@ -28,7 +31,7 @@ struct LinePolishRunRequest: Sendable {
     let honorificsPolicy: String?
     let userNudge: String?
     let maxRateLimitWaitSeconds: Int
-    let launchConfiguration: WorkerLaunchConfiguration
+    let launchConfiguration: WorkerLaunchConfiguration?
     let mockResponses: [String]?
 
     init(
@@ -49,7 +52,7 @@ struct LinePolishRunRequest: Sendable {
         honorificsPolicy: String? = nil,
         userNudge: String? = nil,
         maxRateLimitWaitSeconds: Int,
-        launchConfiguration: WorkerLaunchConfiguration,
+        launchConfiguration: WorkerLaunchConfiguration?,
         mockResponses: [String]? = nil
     ) {
         self.target = target
@@ -108,7 +111,7 @@ enum LinePolishRunnerError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Off-main runner invoking `polish_line` in the local Python worker with strict English + Romanization-only guard.
+/// Off-main runner using Apple Intelligence or invoking `polish_line` in the local Python worker with strict English + Romanization-only guard.
 enum LinePolishRunner {
     /// Picks the best configured text LLM from `EngineConfiguration` (preferring Stage 3.5 QA when enabled,
     /// else Stage 2.5 Translator when LLM-backed).
@@ -117,6 +120,7 @@ enum LinePolishRunner {
         remoteServers: [RemoteServerProfile]
     ) throws -> LinePolishProviderTarget {
         switch engines.stage35Engine {
+        case .appleFoundationModels: return .apple
         case .geminiAPI:
             return LinePolishProviderTarget(
                 engine: "geminiAPI",
@@ -158,6 +162,7 @@ enum LinePolishRunner {
 
         // Fall back cleanly to Stage 2.5 Translator LLM if configured
         switch engines.translatorEngine {
+        case .appleFoundationModels: return .apple
         case .cloudLLM:
             let model = engines.translatorModel.isEmpty ? GeminiModelCatalog.defaultVisionModelID : engines.translatorModel
             let isGemini = model.lowercased().hasPrefix("gemini")
@@ -250,6 +255,10 @@ enum LinePolishRunner {
             return request.target.engine
         }()
 
+        if request.target == .apple {
+            return try await AppleFoundationModelsRunner().polish(request)
+        }
+        guard let launch = request.launchConfiguration else { throw LinePolishRunnerError.workerEnvironmentUnavailable }
         let payload = WorkerPolishLinePayload(
             engine: effectiveEngine,
             model: request.target.model,
@@ -276,7 +285,7 @@ enum LinePolishRunner {
 
         let execution = try await WorkerProcessClient.execute(
             request: .polishLine(payload),
-            launch: request.launchConfiguration.scoped(to: .primary),
+            launch: launch.scoped(to: .primary),
             processBox: processBox
         ) { event in
             if let message = event.message, !message.isEmpty {
@@ -313,6 +322,10 @@ enum LinePolishRunner {
             return request.target.engine
         }()
 
+        if request.target == .apple {
+            return try await AppleFoundationModelsRunner().chapters(request)
+        }
+        guard let launch = request.launchConfiguration else { throw LinePolishRunnerError.workerEnvironmentUnavailable }
         let payload = WorkerGenerateChaptersPayload(
             engine: effectiveEngine,
             model: request.target.model,
@@ -334,7 +347,7 @@ enum LinePolishRunner {
 
         let execution = try await WorkerProcessClient.execute(
             request: .generateChapters(payload),
-            launch: request.launchConfiguration.scoped(to: .primary),
+            launch: launch.scoped(to: .primary),
             processBox: processBox,
             deadline: .now() + .seconds(240)
         ) { event in
@@ -392,7 +405,7 @@ struct ChapterGenerationRunRequest: Sendable {
     let cues: [WorkerChapterCueInput]
     let glossary: [WorkerGlossaryTerm]
     let maxRateLimitWaitSeconds: Int
-    let launchConfiguration: WorkerLaunchConfiguration
+    let launchConfiguration: WorkerLaunchConfiguration?
     let mockResponses: [String]?
 
     init(
@@ -408,7 +421,7 @@ struct ChapterGenerationRunRequest: Sendable {
         cues: [WorkerChapterCueInput] = [],
         glossary: [WorkerGlossaryTerm] = [],
         maxRateLimitWaitSeconds: Int = 60,
-        launchConfiguration: WorkerLaunchConfiguration,
+        launchConfiguration: WorkerLaunchConfiguration?,
         mockResponses: [String]? = nil
     ) {
         self.target = target
@@ -444,5 +457,25 @@ enum ChapterGenerationRunnerError: Error, LocalizedError, Sendable {
         case .missingChaptersResult:
             "Python worker finished without returning generated chapters."
         }
+    }
+}
+
+extension AppModel {
+    /// Resolve the text role before any worker setup or access to credentials.
+    func textEngineLaunch(override: WorkerLaunchConfiguration?, mocked: Bool) throws
+        -> (LinePolishProviderTarget, WorkerLaunchConfiguration?) {
+        let target = try LinePolishRunner.resolveTarget(engines: engines.configuration, remoteServers: engines.remoteServers)
+        if target == .apple { return (target, nil) }
+        guard var launch = stageWorkerLaunch(native: false, override: override) else {
+            throw LinePolishRunnerError.workerEnvironmentUnavailable
+        }
+        if !mocked {
+            let secrets = try LinePolishRunner.secretEnvironment(
+                for: target, readSecret: { try? engines.secretStore.read(account: $0) },
+                readRemoteToken: { [weak self] in self?.engines.readRemoteServerToken(for: $0) }
+            )
+            try launch.setEndpointEnvironment(secrets, for: .primary)
+        }
+        return (target, launch.scoped(to: .primary))
     }
 }

@@ -1319,24 +1319,21 @@ extension AppModel {
         }
         guard !isSubCompareBusy, subComparePolishTask == nil else { return }
 
-        if launchOverride == nil {
-            workerSync.syncSourcesOnLaunch()
-        }
-        let uvPath = dependencies.probes[.uv]?.executablePath
-        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+        let cfg = engines.configuration.forEpisode(languageOverride: subCompareSTTLanguageOverride)
+        let presetSnapshot = makeSubComparePresetSnapshot()
+        let native = cfg.usesAppleEngine(for: .stage15AudioSTT)
+        var launch = stageWorkerLaunch(native: native, override: launchOverride)
+        guard native || launch != nil else {
             subCompareErrorMessage = Stage15RunnerError.workerEnvironmentUnavailable.localizedDescription
             return
         }
-        launch.clearEndpointCredentials()
 
-        let cfg = engines.configuration.forEpisode(languageOverride: subCompareSTTLanguageOverride)
-        let presetSnapshot = makeSubComparePresetSnapshot()
         let remoteServer = cfg.stage15Engine == .remoteLAN
             ? engines.remoteServer(id: cfg.stage15RemoteServerID)
             : nil
         let resolvedBaseURL = remoteServer.map { RemoteServerDiscovery.inferenceBaseURL(for: $0) }
 
-        if mockSTTResponses == nil {
+        if !native && mockSTTResponses == nil {
             do {
                 let secrets = try Stage15Runner.secretEnvironment(
                     for: cfg.stage15Engine,
@@ -1349,7 +1346,7 @@ extension AppModel {
                         self?.engines.readRemoteServerToken(for: server)
                     }
                 )
-                try launch.setEndpointEnvironment(secrets, for: .primary)
+                try launch?.setEndpointEnvironment(secrets, for: .primary)
             } catch {
                 subCompareErrorMessage = error.localizedDescription
                 return
@@ -1358,9 +1355,12 @@ extension AppModel {
 
         let mossResolved: Stage15AuxiliaryTargets
         do {
-            mossResolved = mockSTTResponses == nil
-                ? try resolveStage15MossAndTieBreaker(for: cfg, launch: &launch)
-                : Stage15AuxiliaryTargets()
+            if var worker = launch, mockSTTResponses == nil {
+                mossResolved = try resolveStage15MossAndTieBreaker(for: cfg, launch: &worker)
+                launch = worker
+            } else {
+                mossResolved = Stage15AuxiliaryTargets()
+            }
         } catch {
             subCompareErrorMessage = error.localizedDescription
             return
@@ -1450,7 +1450,9 @@ extension AppModel {
                     )
                     return cue
                 }
-                self.subCompareOriginalCCSourceLabel = "\(cfg.stage15Model) (\(outcome.segments.count) lines)"
+                let engineLabel = native ? cfg.stage15Engine.title : cfg.stage15Model
+                self.subCompareOriginalCCSourceLabel = "\(engineLabel) (\(outcome.segments.count) lines)"
+                if native { self.refreshSubCompareWordTimings() }
                 self.subCompareOriginalCCIsTranscript = true
                 self.alignSubCompareReference()
                 self.recomputeSubCompareTimingScores(reapplyMode: false)
@@ -1478,25 +1480,22 @@ extension AppModel {
         mockBatchResponses: [String]? = nil
     ) {
         guard !segments.isEmpty, !isSubCompareBusy, subComparePolishTask == nil else { return }
-        if launchOverride == nil {
-            workerSync.syncSourcesOnLaunch()
-        }
-        let uvPath = dependencies.probes[.uv]?.executablePath
-        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+        let cfg = engines.configuration
+        let presetSnapshot = makeSubComparePresetSnapshot()
+        let native = cfg.usesAppleEngine(for: .stage25Enrichment)
+        var launch = stageWorkerLaunch(native: native, override: launchOverride)
+        guard native || launch != nil else {
             subCompareStatusMessage = "Loaded \(sourceLabel) (sync Python worker in Settings > Dependencies to generate Romaji & AI Translation)."
             return
         }
-        launch.clearEndpointCredentials()
 
-        let cfg = engines.configuration
-        let presetSnapshot = makeSubComparePresetSnapshot()
         let remoteServer = cfg.translatorEngine == .remoteLAN
             ? engines.remoteServer(id: cfg.stage25RemoteServerID)
             : nil
         let resolvedBaseURL = remoteServer.map { RemoteServerDiscovery.inferenceBaseURL(for: $0) }
 
         var effectiveEngines = cfg
-        if mockBatchResponses == nil {
+        if !native && mockBatchResponses == nil {
             do {
                 let secrets = try Stage25Runner.secretEnvironment(
                     for: cfg.translatorEngine,
@@ -1510,7 +1509,7 @@ extension AppModel {
                         self?.engines.readRemoteServerToken(for: server)
                     }
                 )
-                try launch.setEndpointEnvironment(secrets, for: .primary)
+                try launch?.setEndpointEnvironment(secrets, for: .primary)
             } catch {
                 // Still run offline deterministic Romaji even when cloud translation key isn't saved yet!
                 effectiveEngines.translatorEngine = .disabled
@@ -1599,17 +1598,20 @@ extension AppModel {
     func judgeSubCompareConflicts() {
         guard canJudgeSubCompareConflicts, !isSubCompareBusy, subComparePolishTask == nil,
               subCompareJudgeTask == nil else { return }
-        workerSync.syncSourcesOnLaunch()
-        guard let launch = workerSync.makeLaunchConfiguration(uvPath: dependencies.probes[.uv]?.executablePath) else {
-            subCompareErrorMessage = LinePolishRunnerError.workerEnvironmentUnavailable.localizedDescription
-            return
-        }
         let cfg = engines.configuration
         let target: LinePolishProviderTarget
         do {
             target = try ConflictJudgeRunner.target(engines: cfg, servers: engines.remoteServers)
         } catch {
             subCompareErrorMessage = error.localizedDescription
+            return
+        }
+        guard target != .apple else {
+            subCompareErrorMessage = "Select a worker-backed text engine for AI Conflict Judge."
+            return
+        }
+        guard let launch = stageWorkerLaunch(native: false, override: nil) else {
+            subCompareErrorMessage = LinePolishRunnerError.workerEnvironmentUnavailable.localizedDescription
             return
         }
         let glossary = makeSubComparePresetSnapshot().glossaryEntries.map {
@@ -1719,39 +1721,13 @@ extension AppModel {
         guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
         let row = subCompareRows[idx]
 
-        if launchOverride == nil {
-            workerSync.syncSourcesOnLaunch()
-        }
-        let uvPath = dependencies.probes[.uv]?.executablePath
-        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
-            subCompareErrorMessage = LinePolishRunnerError.workerEnvironmentUnavailable.localizedDescription
-            return
-        }
-        launch.clearEndpointCredentials()
-
         let target: LinePolishProviderTarget
+        let launch: WorkerLaunchConfiguration?
         do {
-            target = try LinePolishRunner.resolveTarget(engines: engines.configuration, remoteServers: engines.remoteServers)
+            (target, launch) = try textEngineLaunch(override: launchOverride, mocked: mockResponses != nil)
         } catch {
             subCompareErrorMessage = error.localizedDescription
             return
-        }
-        if mockResponses == nil {
-            do {
-                let secrets = try LinePolishRunner.secretEnvironment(
-                    for: target,
-                    readSecret: { [weak self] account in
-                        (try? self?.engines.secretStore.read(account: account)) ?? nil
-                    },
-                    readRemoteToken: { [weak self] server in
-                        self?.engines.readRemoteServerToken(for: server)
-                    }
-                )
-                try launch.setEndpointEnvironment(secrets, for: .primary)
-            } catch {
-                subCompareErrorMessage = error.localizedDescription
-                return
-            }
         }
 
         let candidates: [WorkerPolishCandidate] = subCompareTracks.compactMap { track in

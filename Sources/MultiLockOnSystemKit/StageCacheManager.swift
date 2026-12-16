@@ -493,7 +493,9 @@ public struct StageCacheManager: Sendable {
             "skipOPED=\(inputs.preset.skipOPEDChaptersInOCR ? 1 : 0)",
         ].joined(separator: "\n"))
 
-        let hints = e.sttHints(audioLanguageTag: inputs.audioLanguageTag)
+        let hints = e.stage15Engine == .appleSpeechAnalyzer
+            ? [e.speechLocale(sourceLanguage: inputs.preset.sourceLanguage, audioLanguageTag: inputs.audioLanguageTag)]
+            : e.sttHints(audioLanguageTag: inputs.audioLanguageTag)
         let vocabulary = e.sttVocabulary(preset: inputs.preset, model: e.stage15Model)
         let mossVocabulary = e.stage15EnableMossSecondPass
             ? e.sttVocabulary(preset: inputs.preset, model: ASRModelCapabilities.mossDiarizeRepoID) : []

@@ -4,6 +4,14 @@ import SwiftData
 
 /// Stage 1.5 Audio Speech-to-Text and Stage 2.5 STT Romanization / Translation Enrichment lifecycles.
 extension AppModel {
+    func stageWorkerLaunch(native: Bool, override: WorkerLaunchConfiguration?) -> WorkerLaunchConfiguration? {
+        guard !native else { return nil }
+        if override == nil { workerSync.syncSourcesOnLaunch() }
+        var launch = override ?? workerSync.makeLaunchConfiguration(uvPath: dependencies.probes[.uv]?.executablePath)
+        launch?.clearEndpointCredentials()
+        return launch
+    }
+
     // MARK: - S-019 Stage 1.5 Audio STT Lifecycle
 
     func startStage15Extraction(
@@ -51,23 +59,19 @@ extension AppModel {
             return
         }
 
-        if launchOverride == nil {
-            workerSync.syncSourcesOnLaunch()
-        }
-
-        let uvPath = dependencies.probes[.uv]?.executablePath
-        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+        let native = inputs.engines.usesAppleEngine(for: .stage15AudioSTT)
+        var launch = stageWorkerLaunch(native: native, override: launchOverride)
+        guard native || launch != nil else {
             extractionErrorMessage = Stage15RunnerError.workerEnvironmentUnavailable.localizedDescription
             return
         }
-        launch.clearEndpointCredentials()
 
         let remoteServer = inputs.engines.stage15Engine == .remoteLAN
             ? engines.remoteServer(id: inputs.engines.stage15RemoteServerID)
             : nil
         let resolvedBaseURL: String? = remoteServer.map { RemoteServerDiscovery.inferenceBaseURL(for: $0) }
 
-        if mockChunkResponses == nil {
+        if !native && mockChunkResponses == nil {
             do {
                 let secrets = try Stage15Runner.secretEnvironment(
                     for: inputs.engines.stage15Engine,
@@ -80,7 +84,7 @@ extension AppModel {
                         self?.engines.readRemoteServerToken(for: server)
                     }
                 )
-                try launch.setEndpointEnvironment(secrets, for: .primary)
+                try launch?.setEndpointEnvironment(secrets, for: .primary)
             } catch {
                 extractionErrorMessage = error.localizedDescription
                 return
@@ -100,7 +104,7 @@ extension AppModel {
                 fallbackBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: lan)
                 do {
                     let env = try WorkerEndpointRole.fallback.remoteEnvironment(lan, token: engines.readRemoteServerToken(for: lan))
-                    try launch.setEndpointEnvironment(env, for: .fallback)
+                    try launch?.setEndpointEnvironment(env, for: .fallback)
                 } catch {
                     extractionErrorMessage = error.localizedDescription
                     return
@@ -113,9 +117,12 @@ extension AppModel {
 
         let mossResolved: Stage15AuxiliaryTargets
         do {
-            mossResolved = mockChunkResponses == nil
-                ? try resolveStage15MossAndTieBreaker(for: inputs.engines, launch: &launch)
-                : Stage15AuxiliaryTargets()
+            if var worker = launch, mockChunkResponses == nil {
+                mossResolved = try resolveStage15MossAndTieBreaker(for: inputs.engines, launch: &worker)
+                launch = worker
+            } else {
+                mossResolved = Stage15AuxiliaryTargets()
+            }
         } catch {
             extractionErrorMessage = error.localizedDescription
             return
@@ -299,7 +306,7 @@ extension AppModel {
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
 
         if let cachedEnriched = prepared.enrichment {
-            applyStage25Enrichment(cachedEnriched, to: job)
+            applyStage25Enrichment(cachedEnriched, to: job, preserveVerified: inputs.engines.translatorEngine == .appleFoundationModels)
             job.status = .completed
             job.activeStageSummary = "Reused Stage 2.5 enrichment cache (\(cachedEnriched.count) segments)"
             try? container.mainContext.save()
@@ -312,23 +319,19 @@ extension AppModel {
             return
         }
 
-        if launchOverride == nil {
-            workerSync.syncSourcesOnLaunch()
-        }
-
-        let uvPath = dependencies.probes[.uv]?.executablePath
-        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+        let native = inputs.engines.usesAppleEngine(for: .stage25Enrichment)
+        var launch = stageWorkerLaunch(native: native, override: launchOverride)
+        guard native || launch != nil else {
             extractionErrorMessage = Stage25RunnerError.workerEnvironmentUnavailable.localizedDescription
             return
         }
-        launch.clearEndpointCredentials()
 
         let remoteServer = inputs.engines.translatorEngine == .remoteLAN
             ? engines.remoteServer(id: inputs.engines.stage25RemoteServerID)
             : nil
         let resolvedBaseURL: String? = remoteServer.map { RemoteServerDiscovery.inferenceBaseURL(for: $0) }
 
-        if mockBatchResponses == nil {
+        if !native && mockBatchResponses == nil {
             do {
                 let secrets = try Stage25Runner.secretEnvironment(
                     for: inputs.engines.translatorEngine,
@@ -342,7 +345,7 @@ extension AppModel {
                         self?.engines.readRemoteServerToken(for: server)
                     }
                 )
-                try launch.setEndpointEnvironment(secrets, for: .primary)
+                try launch?.setEndpointEnvironment(secrets, for: .primary)
             } catch {
                 extractionErrorMessage = error.localizedDescription
                 return
@@ -362,7 +365,7 @@ extension AppModel {
                 fallbackBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: lan)
                 do {
                     let env = try WorkerEndpointRole.fallback.remoteEnvironment(lan, token: engines.readRemoteServerToken(for: lan))
-                    try launch.setEndpointEnvironment(env, for: .fallback)
+                    try launch?.setEndpointEnvironment(env, for: .fallback)
                 } catch {
                     extractionErrorMessage = error.localizedDescription
                     return
@@ -430,7 +433,7 @@ extension AppModel {
                     processBox.terminateTreeAndClear()
                 }
                 guard let self, self.extractionRunToken == token else { return }
-                self.finishStage25Extraction(jobUID: jobUID, outcome: outcome, error: nil)
+                self.finishStage25Extraction(jobUID: jobUID, outcome: outcome, error: nil, preserveVerified: native)
             } catch is CancellationError {
                 guard let self, self.extractionRunToken == token else { return }
                 self.finishStage25Extraction(
@@ -460,7 +463,8 @@ extension AppModel {
     private func finishStage25Extraction(
         jobUID: UUID,
         outcome: Stage25RunOutcome?,
-        error: Error?
+        error: Error?,
+        preserveVerified: Bool = false
     ) {
         extractionTask = nil
         extractionJobUID = nil
@@ -485,7 +489,7 @@ extension AppModel {
                 job.activeStageSummary = "Stopped"
             } else if outcome.pausedRateLimited {
                 if !outcome.segments.isEmpty {
-                    applyStage25Enrichment(outcome.segments, to: job)
+                    applyStage25Enrichment(outcome.segments, to: job, preserveVerified: preserveVerified)
                 }
                 job.status = .pausedRateLimited
                 let savedMsg = "Paused after \(outcome.batchesProcessed) / \(outcome.totalBatches) enrichment batches (saved on disk). Resume whenever quota resets."
@@ -494,7 +498,7 @@ extension AppModel {
                 rateLimitPausedJobUID = job.uid
                 rateLimitPausedStage = .stage25Enrichment
             } else {
-                applyStage25Enrichment(outcome.segments, to: job)
+                applyStage25Enrichment(outcome.segments, to: job, preserveVerified: preserveVerified)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage25Enrichment)
                 job.staleStages = remainingStale
@@ -509,9 +513,9 @@ extension AppModel {
 
     /// Aligns enriched Stage 2.5 STT segments to every `SubtitleCue` by timestamp and flags obvious
     /// OCR-vs-STT meaning divergences with `"STT Meaning Divergence"`.
-    func applyStage25Enrichment(_ segments: [CachedEnrichedSTTSegment], to job: ExtractionJob) {
+    func applyStage25Enrichment(_ segments: [CachedEnrichedSTTSegment], to job: ExtractionJob, preserveVerified: Bool) {
         let cues = fetchCues(for: job.uid)
-        for cue in cues {
+        for cue in cues where !preserveVerified || !cue.isVerified {
             let aligned = STTTimestampAligner.align(
                 cueStartMs: cue.startMs,
                 cueEndMs: cue.endMs,
@@ -590,6 +594,8 @@ extension AppModel {
         case .localLLM:
             result.tieBreakerModel = modelCache.localReference(cfg.translatorModel.isEmpty ? modelCache.recommendedVisionModelID : cfg.translatorModel)
             env = [:]
+        case .appleFoundationModels:
+            throw Stage15RunnerError.unsupportedLocalModel("Choose automatic reconciliation without the MOSS LLM tie-breaker.")
         case .deepl, .disabled:
             return result
         }

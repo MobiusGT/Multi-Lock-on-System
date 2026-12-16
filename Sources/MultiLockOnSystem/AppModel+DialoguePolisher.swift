@@ -354,53 +354,21 @@ extension AppModel {
             .joined(separator: " ")
     }
 
-    /// Invokes `polish_line` in the local Python worker for the active `DialoguePolisherSession`.
+    /// Uses Apple Intelligence or invokes `polish_line` in the local Python worker for the active `DialoguePolisherSession`.
     func generateDialoguePolishOptions(
         launchOverride: WorkerLaunchConfiguration? = nil,
         mockResponses: [String]? = nil
     ) {
         guard var session = dialoguePolisherSession else { return }
 
-        if launchOverride == nil {
-            workerSync.syncSourcesOnLaunch()
-        }
-        let uvPath = dependencies.probes[.uv]?.executablePath
-        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
-            session.errorMessage = LinePolishRunnerError.workerEnvironmentUnavailable.localizedDescription
-            dialoguePolisherSession = session
-            return
-        }
-        launch.clearEndpointCredentials()
-
         let target: LinePolishProviderTarget
+        let launch: WorkerLaunchConfiguration?
         do {
-            target = try LinePolishRunner.resolveTarget(
-                engines: engines.configuration,
-                remoteServers: engines.remoteServers
-            )
+            (target, launch) = try textEngineLaunch(override: launchOverride, mocked: mockResponses != nil)
         } catch {
             session.errorMessage = error.localizedDescription
             dialoguePolisherSession = session
             return
-        }
-
-        if mockResponses == nil {
-            do {
-                let secrets = try LinePolishRunner.secretEnvironment(
-                    for: target,
-                    readSecret: { [weak self] account in
-                        (try? self?.engines.secretStore.read(account: account)) ?? nil
-                    },
-                    readRemoteToken: { [weak self] server in
-                        self?.engines.readRemoteServerToken(for: server)
-                    }
-                )
-                try launch.setEndpointEnvironment(secrets, for: .primary)
-            } catch {
-                session.errorMessage = error.localizedDescription
-                dialoguePolisherSession = session
-                return
-            }
         }
 
         let prevLines = session.beforeContext.map {

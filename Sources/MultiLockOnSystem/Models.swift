@@ -730,12 +730,30 @@ final class AppModel {
         return stages
     }
 
-    func firstPipelineIssue(stages: [PipelineStage], language: String = "jpn", bitmap: Bool = false) -> EngineCheck? {
-        let context = engines.readinessContext(modelCache, language: language)
-        if let issue = EngineRegistry.firstIssue(in: stages, config: engines.configuration, context: context) {
+    var settingsSpeechLocale: String {
+        if sidebar == .subCompare {
+            return engines.configuration.forEpisode(languageOverride: subCompareSTTLanguageOverride)
+                .speechLocale(sourceLanguage: resolvedSubComparePreset()?.sourceLanguage ?? "jpn",
+                              audioLanguageTag: subCompareAudioLanguageTag)
+        }
+        if let job = selectedJobUID.flatMap({ fetchJob(uid: $0) }) ?? firstJob() {
+            let inputs = stageCacheInputs(for: job)
+            return inputs.engines.speechLocale(sourceLanguage: inputs.preset.sourceLanguage, audioLanguageTag: inputs.audioLanguageTag)
+        }
+        let presets = fetchPresets()
+        let preset = presets.first { $0.uid == selectedPresetUID } ?? presets.first
+        return engines.configuration.speechLocale(sourceLanguage: preset?.sourceLanguage ?? "jpn", audioLanguageTag: nil)
+    }
+
+    func firstPipelineIssue(stages: [PipelineStage], language: String = "jpn", bitmap: Bool = false,
+                            inputs: StageCacheInputs? = nil) -> EngineCheck? {
+        let config = inputs?.engines ?? engines.configuration
+        var context = engines.readinessContext(modelCache, language: inputs?.preset.sourceLanguage ?? language)
+        context.audioLanguageTag = inputs?.audioLanguageTag
+        if let issue = EngineRegistry.firstIssue(in: stages, config: config, context: context) {
             return issue
         }
-        if (bitmap || stages.contains(where: { $0 != .stage1CueDetection })),
+        if EngineRegistry.requiresWorker(for: stages, config: config, bitmap: bitmap),
            workerSync.state == .syncing || !context.worker.hasInterpreter {
             return EngineCheck(.packageNotInstalled, "Install the Python worker in Dependencies.")
         }
@@ -747,10 +765,13 @@ final class AppModel {
     }
 
     func pipelineReadiness(for job: ExtractionJob?, language: String) -> (summary: ReadinessSummary, issue: EngineCheck?) {
-        var summary = dependencies.readinessSummary(presetName: engines.activePreset.title,
-                                                    requiredTools: EngineRegistry.requiredTools(for: engines.configuration))
-        let issue = firstPipelineIssue(stages: pipelineStages(for: job), language: language,
-                                       bitmap: job?.inputSourceKind.isBitmapSubtitle == true)
+        let stages = pipelineStages(for: job)
+        let bitmap = job?.inputSourceKind.isBitmapSubtitle == true
+        let config = engines.configuration
+        let tools = EngineRegistry.requiredTools(for: config, stages: stages, bitmap: bitmap)
+        var summary = dependencies.readinessSummary(presetName: engines.activePreset.title, requiredTools: tools)
+        let inputs = config.stage15Engine == .appleSpeechAnalyzer ? job.map(stageCacheInputs) : nil
+        let issue = firstPipelineIssue(stages: stages, language: language, bitmap: bitmap, inputs: inputs)
         if let issue { summary.missingItems.append(issue.detail) }
         return (summary, issue)
     }

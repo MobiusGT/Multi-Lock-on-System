@@ -231,7 +231,7 @@ extension AppModel {
         }
     }
 
-    /// Strictly opt-in: invokes `generate_ai_draft` in the Python worker using per-role credential isolation.
+    /// Strictly opt-in: uses Apple Intelligence or invokes `generate_ai_draft` in the Python worker using per-role credential isolation.
     func generateAIDraft(
         launchOverride: WorkerLaunchConfiguration? = nil,
         mockResponses: [String]? = nil
@@ -243,43 +243,13 @@ extension AppModel {
             return
         }
 
-        if launchOverride == nil {
-            workerSync.syncSourcesOnLaunch()
-        }
-        let uvPath = dependencies.probes[.uv]?.executablePath
-        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
-            aiDraftsErrorMessage = LinePolishRunnerError.workerEnvironmentUnavailable.localizedDescription
-            return
-        }
-        launch.clearEndpointCredentials()
-
         let target: LinePolishProviderTarget
+        let launch: WorkerLaunchConfiguration?
         do {
-            target = try LinePolishRunner.resolveTarget(
-                engines: engines.configuration,
-                remoteServers: engines.remoteServers
-            )
+            (target, launch) = try textEngineLaunch(override: launchOverride, mocked: mockResponses != nil)
         } catch {
             aiDraftsErrorMessage = error.localizedDescription
             return
-        }
-
-        if mockResponses == nil {
-            do {
-                let secrets = try LinePolishRunner.secretEnvironment(
-                    for: target,
-                    readSecret: { [weak self] account in
-                        (try? self?.engines.secretStore.read(account: account)) ?? nil
-                    },
-                    readRemoteToken: { [weak self] server in
-                        self?.engines.readRemoteServerToken(for: server)
-                    }
-                )
-                try launch.setEndpointEnvironment(secrets, for: .primary)
-            } catch {
-                aiDraftsErrorMessage = error.localizedDescription
-                return
-            }
         }
 
         let effectiveEngine: String = {
@@ -314,7 +284,6 @@ extension AppModel {
         aiDraftsProgressFraction = 0.05
         aiDraftsProgressText = "Starting AI Draft (\(collected.cues.count) cues) with \(target.model)…"
 
-        let scopedLaunch = launch.scoped(to: .primary)
         let procBox = WorkerProcessBox()
         aiDraftsProcessBox = procBox
 
@@ -330,27 +299,33 @@ extension AppModel {
 
             let timeoutSeconds = max(330, ((collected.cues.count + 24) / 25) * 90)
             do {
-                let execution = try await WorkerProcessClient.execute(
-                    request: .generateAIDraft(payload),
-                    launch: scopedLaunch,
-                    processBox: procBox,
-                    deadline: .now() + .seconds(timeoutSeconds)
-                ) { [weak self] event in
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.aiDraftsProcessBox === procBox, self.aiDraftsIsGenerating else { return }
-                        if let frac = event.fraction {
-                            self.aiDraftsProgressFraction = frac
-                        }
-                        if let msg = event.message, !msg.isEmpty {
-                            self.aiDraftsProgressText = msg
+                let result: WorkerGenerateAIDraftResult
+                if let launch {
+                    let execution = try await WorkerProcessClient.execute(
+                        request: .generateAIDraft(payload),
+                        launch: launch,
+                        processBox: procBox,
+                        deadline: .now() + .seconds(timeoutSeconds)
+                    ) { [weak self] event in
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.aiDraftsProcessBox === procBox, self.aiDraftsIsGenerating else { return }
+                            if let frac = event.fraction {
+                                self.aiDraftsProgressFraction = frac
+                            }
+                            if let msg = event.message, !msg.isEmpty {
+                                self.aiDraftsProgressText = msg
+                            }
                         }
                     }
+                    guard let response = execution.terminalEvent.aiDraftResult else {
+                        self.aiDraftsErrorMessage = "Python worker completed without returning AI Draft cues."
+                        return
+                    }
+                    result = response
+                } else {
+                    result = try await AppleFoundationModelsRunner().draft(payload)
                 }
                 guard !Task.isCancelled, self.aiDraftsProcessBox === procBox else { return }
-                guard let result = execution.terminalEvent.aiDraftResult else {
-                    self.aiDraftsErrorMessage = "Python worker completed without returning AI Draft cues."
-                    return
-                }
                 self.aiDraftsUndoEpoch &+= 1
                 self.aiDraftsRows = result.cues.map(AIDraftCueRow.init(output:))
                 self.aiDraftsSelectedRowID = self.aiDraftsRows.first?.id

@@ -64,7 +64,7 @@ extension AppModel {
 
         let dvdTitle = needsAudio && job.inputSourceKind == .dvdVideoTS ? job.dvdTitleNumber : nil
         let stages = stage == .stage1CueDetection ? pipelineStages(for: job) : [stage]
-        let bitmap = job.inputSourceKind.isBitmapSubtitle
+        let bitmap = stage == .stage1CueDetection && job.inputSourceKind.isBitmapSubtitle
         let stale = job.staleStages
         let prior = extractionTask
         extractionRunToken &+= 1
@@ -100,7 +100,7 @@ extension AppModel {
                 self.extractionErrorMessage = "The job changed while its cache was loading. Start extraction again."
                 return
             }
-            if let issue = self.firstPipelineIssue(stages: stages, language: snapshot.inputs.preset.sourceLanguage, bitmap: bitmap) {
+            if let issue = self.firstPipelineIssue(stages: stages, bitmap: bitmap, inputs: snapshot.inputs) {
                 self.pipelineIssue = issue
                 self.extractionErrorMessage = issue.detail
                 return

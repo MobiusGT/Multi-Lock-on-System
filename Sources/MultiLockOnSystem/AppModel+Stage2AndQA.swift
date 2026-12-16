@@ -491,7 +491,7 @@ extension AppModel {
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
 
         if let cachedQA = prepared.qa {
-            applyStage35QASuggestions(cachedQA, to: job)
+            applyStage35QASuggestions(cachedQA, to: job, preserveVerified: inputs.engines.stage35Engine == .appleFoundationModels)
             job.status = .completed
             job.activeStageSummary = "Reused Stage 3.5 QA cache (\(cachedQA.count) advisory notes)"
             try? container.mainContext.save()
@@ -506,23 +506,19 @@ extension AppModel {
             return
         }
 
-        if launchOverride == nil {
-            workerSync.syncSourcesOnLaunch()
-        }
-
-        let uvPath = dependencies.probes[.uv]?.executablePath
-        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
+        let native = inputs.engines.usesAppleEngine(for: .stage35TranslationQA)
+        var launch = stageWorkerLaunch(native: native, override: launchOverride)
+        guard native || launch != nil else {
             extractionErrorMessage = Stage35RunnerError.workerEnvironmentUnavailable.localizedDescription
             return
         }
-        launch.clearEndpointCredentials()
 
         let remoteServer = inputs.engines.stage35Engine == .remoteLAN
             ? engines.remoteServer(id: inputs.engines.stage35RemoteServerID)
             : nil
         let resolvedBaseURL: String? = remoteServer.map { RemoteServerDiscovery.inferenceBaseURL(for: $0) }
 
-        if mockBatchResponses == nil {
+        if !native && mockBatchResponses == nil {
             do {
                 let secrets = try Stage35Runner.secretEnvironment(
                     for: inputs.engines.stage35Engine,
@@ -534,7 +530,7 @@ extension AppModel {
                         self?.engines.readRemoteServerToken(for: server)
                     }
                 )
-                try launch.setEndpointEnvironment(secrets, for: .primary)
+                try launch?.setEndpointEnvironment(secrets, for: .primary)
             } catch {
                 extractionErrorMessage = error.localizedDescription
                 return
@@ -552,7 +548,7 @@ extension AppModel {
                 fallbackBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: lan)
                 do {
                     let env = try WorkerEndpointRole.fallback.remoteEnvironment(lan, token: engines.readRemoteServerToken(for: lan))
-                    try launch.setEndpointEnvironment(env, for: .fallback)
+                    try launch?.setEndpointEnvironment(env, for: .fallback)
                 } catch {
                     extractionErrorMessage = error.localizedDescription
                     return
@@ -632,7 +628,7 @@ extension AppModel {
                     processBox.terminateTreeAndClear()
                 }
                 guard let self, self.extractionRunToken == token else { return }
-                self.finishStage35Extraction(jobUID: jobUID, outcome: outcome, error: nil)
+                self.finishStage35Extraction(jobUID: jobUID, outcome: outcome, error: nil, preserveVerified: native)
             } catch is CancellationError {
                 guard let self, self.extractionRunToken == token else { return }
                 self.finishStage35Extraction(
@@ -662,7 +658,8 @@ extension AppModel {
     private func finishStage35Extraction(
         jobUID: UUID,
         outcome: Stage35RunOutcome?,
-        error: Error?
+        error: Error?,
+        preserveVerified: Bool = false
     ) {
         extractionTask = nil
         extractionJobUID = nil
@@ -687,7 +684,7 @@ extension AppModel {
                 job.activeStageSummary = "Stopped"
             } else if outcome.pausedRateLimited {
                 if !outcome.suggestions.isEmpty {
-                    applyStage35QASuggestions(outcome.suggestions, to: job)
+                    applyStage35QASuggestions(outcome.suggestions, to: job, preserveVerified: preserveVerified)
                 }
                 job.status = .pausedRateLimited
                 let savedMsg = "Paused after \(outcome.batchesProcessed) / \(outcome.totalBatches) QA batches (saved on disk). Resume whenever quota resets."
@@ -696,7 +693,7 @@ extension AppModel {
                 rateLimitPausedJobUID = job.uid
                 rateLimitPausedStage = .stage35TranslationQA
             } else {
-                applyStage35QASuggestions(outcome.suggestions, to: job)
+                applyStage35QASuggestions(outcome.suggestions, to: job, preserveVerified: preserveVerified)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage35TranslationQA)
                 job.staleStages = remainingStale
@@ -711,11 +708,11 @@ extension AppModel {
 
     /// Applies advisory-only Stage 3.5 Translation QA suggestions to cues.
     /// STRICT INVARIANT: NEVER mutates `cue.editedText` — only writes advisory QA fields marked as AI-generated.
-    func applyStage35QASuggestions(_ suggestions: [CachedStage35QASuggestion], to job: ExtractionJob) {
+    func applyStage35QASuggestions(_ suggestions: [CachedStage35QASuggestion], to job: ExtractionJob, preserveVerified: Bool) {
         let cues = fetchCues(for: job.uid)
         let byCueID = Dictionary(suggestions.map { ($0.cueID, $0) }, uniquingKeysWith: { first, _ in first })
 
-        for cue in cues {
+        for cue in cues where !preserveVerified || !cue.isVerified {
             if let suggestion = byCueID[cue.uid.uuidString] {
                 cue.qaFlagReason = suggestion.rationale
                 cue.qaSuggestion = suggestion.suggestedRevision

@@ -32,7 +32,8 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `MKVMuxer.swift`, `LocalProcessBox.swift` | `MKVMuxer`, `MKVMuxOptions`, `MKVSubtitleTrackInput` (single or paired subtitle streams); cancellable local tool process scope |
 | `StageCacheManager.swift`, `Stage2EscalationHelper.swift` | `StageCacheRecord`, `StageFingerprintSet`, cached cues; `Stage2EscalationHelper` tiers |
 | `Stage25EnrichmentEngine.swift`, `Stage35TranslationQAEngine.swift` | `CachedEnrichedSTTSegment` (12-9b `englishWithHonorifics`/`honorificSpans`), `AlignedSTTContext`, `STTTimestampAligner` (span-shifting join); `ReleaseNotesBuilder`, `TranslationRevisionEntry` |
-| `EngineReadiness.swift` | `EngineReadinessContext` (including `mastering()`), `EngineRequirement`, `EngineCheck`, `EngineEndpoint` and live probe evidence for Settings and preflight |
+| `AppleSubtitleText.swift` | 12-10 `AppleSubtitleText` (compact batches, script validation, dictionary readings), `AppleTextError` (macOS 27 generation errors) |
+| `EngineReadiness.swift` | `SpeechInventory`, `EngineReadinessContext` (including `foundationCheck` and `mastering()`), `EngineRequirement`, `EngineCheck`, `EngineEndpoint` and live probe evidence for Settings and preflight |
 | `EngineRegistry.swift`, `GeminiModelCatalog.swift`, `ASRModelCapabilities.swift` | `PipelineStage`, `Stage1Engine`, `Stage15STTEngine`, hosted tiers; `GeminiModelCatalog`; `ASRModelCapabilities` |
 | `WorkerProtocol.swift` | `WorkerCommand` and every worker payload/response type; 11C-3b `WorkerSpeakerStitchingReport` (`WorkerStage15STTResult.speakerStitching`); 12-4 `WorkerHonorificSpan`, Stage 2.5 `honorificsPolicy`/`customHonorifics`/`englishWithHonorifics`; 12-9a `WorkerCollectFontsPayload`/`WorkerFontCollectionResult`, `WorkerSnapFrameTimingPayload`/`WorkerFrameTimingResult`, `WorkerFrameRate`, `WorkerOutOfBoundsMode`, `WorkerHygieneASSPayload`/`WorkerASSHygieneResult` |
 | `WorkerProcessClient.swift`, `WorkerSyncPlan.swift` | `WorkerLaunchConfiguration.validated(for:)` credential binding, `WorkerProcessClient`; `WorkerManifest`, `WorkerExtra.mastering`, `WorkerSyncPlan`, `WorkerInstallation` |
@@ -64,12 +65,14 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `AppModel+BatchQueue.swift`, `BatchQueuePanel.swift`, `BatchFolderImportSheet.swift` | `ImportProbe`, batch queue UI, folder import |
 | `AppModel+BitmapSources.swift`, `BitmapSubsView.swift`, `DVDTitlePickerSheet.swift`, `Stage1BitmapRunner.swift` | DVD/PGS bitmap sources, `BitmapSubsPage`, title picker, bitmap Stage 1 |
 | `AppModel+Stage1Extraction/Stage2AndQA/AudioEnrichment/StagePreparation/Jobs.swift` | Pipeline orchestration on `AppModel`; `StagePreparation`, cache inspection |
+| `AppleSpeechAnalyzerRunner.swift` | 12-10 `AppleSpeechAnalyzerRunner` (passive inventory, explicit asset installation, timed WAV transcription) |
+| `AppleFoundationModelsRunner.swift` | 12-10 `AppleTextGenerating`, `OnDeviceGenerator`, `AppleFoundationModelsRunner` (enrichment, advisory QA, polish, glossary, drafts, chapters), `AppleTranslation`, `AppleRevision`, `AppleTerm`, `AppleChapter` |
 | `Stage1Runner.swift`, `Stage15Runner.swift`, `Stage2Runner.swift`, `Stage25Runner.swift`, `Stage35Runner.swift`, `StreamingProcessRunner.swift` | Off-main stage runners (`*RunRequest`/`*RunOutcome`/`*ProgressUpdate`, `Stage15RunOutcome.speakerStitching`), Vision OCR, process streaming |
 | `CaptureQueueView.swift`, `FrameScrubberService.swift`, `STTCompareView.swift` | `CaptureQueuePage`, `FrameScrubberController`; `STTComparePage` |
 | `EngineManager.swift`, `DependencyManager.swift`, `ModelCacheManager.swift`, `WorkerSyncService.swift`, `MediaProbeService.swift` | Engine config, dependency/model state, worker venv sync, ffprobe facade |
 | `MenuBarMonitorView.swift`, `AppIconController.swift`, `NotificationService.swift`, `AudioClipPlayerService.swift` | Menu bar monitor leaves, standby/active Dock icon, notifications, audio clips |
 | `SelfTest.swift`, `Snapshot.swift`, `SeedData.swift`, `Benchmark.swift` | `SelfTest` checks, `tools/snap.sh` snapshots, seeded mock data, `BenchmarkRunner` |
-| `SettingsView.swift`, `UI/EnginesSettings.swift`, `UI/DependenciesSettings.swift`, `UI/RemoteServersSettingsSection.swift`, `UI/AppearanceSettings.swift` | Settings tabs, stage cards, model rows, remote servers, accent picker |
+| `SettingsView.swift`, `UI/EnginesSettings.swift`, `UI/DependenciesSettings.swift`, `UI/RemoteServersSettingsSection.swift`, `UI/AppearanceSettings.swift` | Settings tabs, stage cards, `AppleSpeechSettings`, model rows, remote servers, accent picker |
 | `UI/Grid.swift`, `UI/Layout.swift`, `UI/Motion.swift`, `UI/Radius.swift`, `UI/Surfaces.swift`, `UI/Theme.swift` | Tokens: `Space`, `GridProbes`, `LayoutMetric`, `Motion`, `Radius`, `Surface`, `Theme`/`Palette` |
 | `UI/Components.swift`, `UI/WindowBehavior.swift` | `StatusBadge`, `InlineBanner`, `SectionCard`, `AdaptiveOptionPicker`, `InfoPopoverButton`; window hooks |
 | `DesignKit/KitTokens.swift`, `KitMotion.swift`, `KitGlass.swift`, `KitConfidence.swift`, `KitGallery.swift` | `KitInk`, `KitMetric`, `KitMotion`, `KitGlassPill`, confidence colors, `KitGalleryView` |
@@ -77,6 +80,12 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `DesignKit/Components/AudioWaveformStripView.swift`, `ReviewControls.swift` | `AudioWaveformStripView` (ghost bar; `.compact` default, 12-6b expanded Peak + RMS / spectrogram canvas, ruler, 4 pt drag threshold), `CueWaveformPanel`; `ReviewKeyMonitor` (J/K/Space/⇧Space/T/M/B/1–4), `CueReviewToolbar` (optional grid `probe`) |
 | `DesignKit/Components/AudioWaveformDetailViews.swift` | 12-6b `WaveformDetailContext`, `WaveformHeaderBar` (mode/style/script pickers, zoom, boost), `WaveformIntervalLaneView`, `WaveformHoverState`/`WaveformHoverReadout`, `WaveformScrollMonitor` (pan, ⌘-scroll/pinch zoom), `WaveformSpectrumPalette`, `SpectrogramTile`/`SpectrogramTileCache` |
 | `DesignKit/Components/STTCompareCard.swift`, `OCRDiffStrip.swift`, `CachedCropImage.swift`, `DesignKit/VideoCropOverlay.swift` | STT compare card, OCR diff strip, `CropImageCache`, crop overlay |
+
+## Apple engine tests
+
+| File | Owns / Key Symbols |
+| --- | --- |
+| `Tests/MultiLockOnSystemTests/AppleNativeEnginesTests.swift` | 12-10 offline `AppleNativeEnginesTests` (inventory and availability fixtures, timed runs, structured generation, fingerprints) |
 
 ## Python Worker — `worker/src/multi_lock_on_system_worker/`
 

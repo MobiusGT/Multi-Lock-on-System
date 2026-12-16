@@ -36,7 +36,7 @@ struct Stage25RunRequest: Sendable {
     let fallbackEngine: String?
     let fallbackModel: String?
     let fallbackBaseURL: String?
-    let launchConfiguration: WorkerLaunchConfiguration
+    let launchConfiguration: WorkerLaunchConfiguration?
     let cacheRootDirectory: URL
     let stage25Fingerprint: String
     let mockBatchResponses: [String]?
@@ -77,7 +77,7 @@ enum Stage25RunnerError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Executes Stage 2.5 STT Romanization & Translation Enrichment off the main actor via `WorkerProcessClient`,
+/// Executes Stage 2.5 STT Romanization & Translation Enrichment off the main actor via Apple Intelligence or `WorkerProcessClient`,
 /// passing secrets strictly through subprocess environment variables and persisting `jobs/<jobID>/stage25/enrich.json`.
 enum Stage25Runner {
     nonisolated static func secretEnvironment(
@@ -128,6 +128,11 @@ enum Stage25Runner {
         let stage25Dir = cacheManager.stage25EnrichURL(for: request.jobUID).deletingLastPathComponent()
         try FileManager.default.createDirectory(at: stage25Dir, withIntermediateDirectories: true)
 
+        if request.engines.translatorEngine == .appleFoundationModels {
+            return try await AppleFoundationModelsRunner().enrich(request, progress: onProgress)
+        }
+        guard let launch = request.launchConfiguration else { throw Stage25RunnerError.workerEnvironmentUnavailable }
+
         let segInputs = request.sttSegments.map {
             WorkerSTTSegmentInput(
                 id: $0.id.uuidString,
@@ -171,7 +176,7 @@ enum Stage25Runner {
 
         let execution = try await WorkerProcessClient.execute(
             request: .stage25Enrich(payload),
-            launch: request.launchConfiguration.scoped(to: .primary, including: payload.fallbackEngine == nil ? [] : [.fallback]),
+            launch: launch.scoped(to: .primary, including: payload.fallbackEngine == nil ? [] : [.fallback]),
             processBox: processBox
         ) { event in
             switch event.kind {

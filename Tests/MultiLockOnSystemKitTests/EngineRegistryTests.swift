@@ -8,12 +8,12 @@ struct EngineRegistryTests {
     func coversAllStagesAndProviders() {
         #expect(PipelineStage.allCases.count == 5)
         #expect(Stage1Engine.allCases == [.appleVision, .paddleOCR, .frameDelta])
-        #expect(Stage15STTEngine.allCases == [.mlxWhisper, .whisperCpp, .fasterWhisper, .cloudSTT, .remoteLAN, .disabled])
+        #expect(Stage15STTEngine.allCases == [.appleSpeechAnalyzer, .mlxWhisper, .whisperCpp, .fasterWhisper, .cloudSTT, .remoteLAN, .disabled])
         #expect(Stage2VisionEngine.allCases == [.geminiAPI, .openAICustomVision, .mlxVLM, .ollamaLlamaCpp, .remoteLAN, .paddleOCR])
         #expect(GeminiMediaResolution.allCases == [.medium, .high, .ultraHigh])
         #expect(RomanizerEngine.allCases == [.deterministic, .llm, .disabled])
-        #expect(TranslatorEngine.allCases == [.cloudLLM, .localLLM, .remoteLAN, .deepl, .disabled])
-        #expect(Stage35QAEngine.allCases == [.disabled, .geminiAPI, .openAICustom, .localLLM, .remoteLAN])
+        #expect(TranslatorEngine.allCases == [.appleFoundationModels, .cloudLLM, .localLLM, .remoteLAN, .deepl, .disabled])
+        #expect(Stage35QAEngine.allCases == [.appleFoundationModels, .disabled, .geminiAPI, .openAICustom, .localLLM, .remoteLAN])
     }
 
     @Test("Keychain store uses canonical service identifier and persists/deletes secrets cleanly")

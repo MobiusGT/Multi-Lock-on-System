@@ -49,7 +49,7 @@ struct CaptureQueuePage: View {
     private var readinessBanner: some View {
         let (summary, issue) = readiness
         if !summary.isReady {
-            let dependencies = issue?.status.needsDependencies ?? true
+            let dependencies = issue?.needsDependencies ?? true
             InlineBanner(
                 symbol: "exclamationmark.triangle.fill",
                 title: issue?.status.badgeTitle ?? summary.bannerTitle,

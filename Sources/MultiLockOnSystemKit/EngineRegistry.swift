@@ -105,6 +105,7 @@ public struct HostedModelDescriptor: Identifiable, Sendable {
 }
 
 public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Sendable {
+    case appleSpeechAnalyzer
     case mlxWhisper
     case whisperCpp
     case fasterWhisper
@@ -115,6 +116,7 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
     public var id: String { rawValue }
     public var title: String {
         switch self {
+        case .appleSpeechAnalyzer: "Apple SpeechAnalyzer (On-Device)"
         case .mlxWhisper: "Local Apple Silicon ASR (MLX / HF)"
         case .whisperCpp: "whisper.cpp"
         case .fasterWhisper: "faster-whisper"
@@ -128,6 +130,7 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
 
     public var recommendedModels: [String] {
         switch self {
+        case .appleSpeechAnalyzer: ["SpeechAnalyzer"]
         case .mlxWhisper:
             LocalModelSpec.audioCatalog.map(\.repoID)
         case .whisperCpp:
@@ -277,6 +280,7 @@ public enum RomanizerEngine: String, CaseIterable, Identifiable, Codable, Sendab
 }
 
 public enum TranslatorEngine: String, CaseIterable, Identifiable, Codable, Sendable {
+    case appleFoundationModels
     case cloudLLM
     case localLLM
     case remoteLAN
@@ -286,6 +290,7 @@ public enum TranslatorEngine: String, CaseIterable, Identifiable, Codable, Senda
     public var id: String { rawValue }
     public var title: String {
         switch self {
+        case .appleFoundationModels: "Apple Foundation Models (On-Device)"
         case .cloudLLM: "Cloud LLM"
         case .localLLM: "Local LLM"
         case .remoteLAN: "LAN / Remote Server"
@@ -296,6 +301,7 @@ public enum TranslatorEngine: String, CaseIterable, Identifiable, Codable, Senda
 
     public var apiKeyAccount: APIKeyAccount? {
         switch self {
+        case .appleFoundationModels: nil
         case .cloudLLM: .gemini
         case .deepl: .deepl
         case .localLLM, .remoteLAN, .disabled: nil
@@ -304,6 +310,7 @@ public enum TranslatorEngine: String, CaseIterable, Identifiable, Codable, Senda
 
     public var recommendedModels: [String] {
         switch self {
+        case .appleFoundationModels: ["SystemLanguageModel"]
         case .cloudLLM: GeminiModelCatalog.fallbackModels
         case .localLLM: LocalModelSpec.visionCatalog.map(\.repoID)
         case .remoteLAN: ["qwen3.8:27b", "gemma4:31b"]
@@ -314,6 +321,7 @@ public enum TranslatorEngine: String, CaseIterable, Identifiable, Codable, Senda
 }
 
 public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendable {
+    case appleFoundationModels
     case disabled
     case geminiAPI
     case openAICustom
@@ -323,6 +331,7 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
     public var id: String { rawValue }
     public var title: String {
         switch self {
+        case .appleFoundationModels: "Apple Foundation Models (On-Device)"
         case .disabled: "Disabled"
         case .geminiAPI: "Gemini API"
         case .openAICustom: "OpenAI / Claude / Custom"
@@ -333,6 +342,7 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
 
     public var apiKeyAccount: APIKeyAccount? {
         switch self {
+        case .appleFoundationModels: nil
         case .geminiAPI: .gemini
         case .openAICustom: .translationQA
         case .disabled, .localLLM, .remoteLAN: nil
@@ -341,6 +351,7 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
 
     public var recommendedModels: [String] {
         switch self {
+        case .appleFoundationModels: ["SystemLanguageModel"]
         case .disabled: []
         case .geminiAPI: GeminiModelCatalog.fallbackModels
         case .openAICustom: HostedModelDescriptor.customAPIModels
@@ -353,6 +364,7 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
 /// Readiness state displayed on each stage card in Settings > Engines & Pipeline.
 public enum EngineReadinessStatus: Equatable, Sendable {
     case ready(String?)
+    case unsupportedLocale, appleIntelligenceOff, deviceUnsupported, modelDownloading, unavailable
     case packageNotInstalled, weightsNotDownloaded, notVerified, notTested, modelNotPulled
     case notConfigured, disabled
     case serverOffline, unreachable, authFailed, apiKeyMissing
@@ -368,6 +380,11 @@ public enum EngineReadinessStatus: Equatable, Sendable {
 
     public var badgeTitle: String {
         switch self {
+        case .unsupportedLocale: "Unsupported Locale"
+        case .appleIntelligenceOff: "Apple Intelligence Off"
+        case .deviceUnsupported: "Device Unsupported"
+        case .modelDownloading: "Model Downloading"
+        case .unavailable: "Not Ready"
         case .ready(let detail): detail.map { "Ready — \($0)" } ?? "Ready"
         case .packageNotInstalled: "Package Not Installed"
         case .weightsNotDownloaded: "Weights Not Downloaded"
@@ -390,7 +407,7 @@ public enum EngineReadinessStatus: Equatable, Sendable {
         case .apiKeyMissing, .authFailed: "key.fill"
         case .notVerified, .notTested: "questionmark.circle"
         case .disabled, .notConfigured: "minus.circle"
-        case .serverOffline, .unreachable: "exclamationmark.triangle.fill"
+        case .serverOffline, .unreachable, .unsupportedLocale, .appleIntelligenceOff, .deviceUnsupported, .modelDownloading, .unavailable: "exclamationmark.triangle.fill"
         }
     }
 }
@@ -670,8 +687,22 @@ public enum EngineRegistry: Sendable {
         return .custom
     }
 
-    public static func requiredTools(for config: EngineConfiguration) -> [DependencyTool] {
-        [.ffmpeg, .ffprobe, .uv]
+    public static func requiresWorker(for stages: [PipelineStage], config: EngineConfiguration, bitmap: Bool = false) -> Bool {
+        bitmap || stages.contains { stage in
+            switch stage {
+            case .stage1CueDetection: false
+            case .stage15AudioSTT: config.stage15Engine != .disabled && !config.usesAppleEngine(for: stage)
+            case .stage2VisionOCR: true
+            case .stage25Enrichment:
+                (config.translatorEngine != .disabled || config.romanizerEngine != .disabled) && !config.usesAppleEngine(for: stage)
+            case .stage35TranslationQA: config.stage35Engine != .disabled && !config.usesAppleEngine(for: stage)
+            }
+        }
+    }
+
+    public static func requiredTools(for config: EngineConfiguration, stages: [PipelineStage] = PipelineStage.allCases,
+                                     bitmap: Bool = false) -> [DependencyTool] {
+        requiresWorker(for: stages, config: config, bitmap: bitmap) ? [.ffmpeg, .ffprobe, .uv] : [.ffmpeg, .ffprobe]
     }
 
     public static func requiredExtras(for config: EngineConfiguration) -> Set<WorkerExtra> {
@@ -688,7 +719,7 @@ public enum EngineRegistry: Sendable {
         for stage in stages {
             let check = readiness(for: stage, config: config, context: context)
             if !check.status.isReady && check.status != .disabled {
-                return EngineCheck(check.status, "\(stage.title)\n\(check.detail)")
+                return EngineCheck(check.status, "\(stage.title)\n\(check.detail)", speechDownloadLocale: check.speechDownloadLocale)
             }
         }
         return nil

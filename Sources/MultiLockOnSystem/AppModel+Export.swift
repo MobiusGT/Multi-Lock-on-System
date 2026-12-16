@@ -491,32 +491,7 @@ extension AppModel {
         currentDrafts: [ChapterDraft],
         mockResponses: [String]? = nil
     ) throws -> ChapterGenerationRunRequest {
-        if mockResponses == nil {
-            workerSync.syncSourcesOnLaunch()
-        }
-        let uvPath = dependencies.probes[.uv]?.executablePath
-        guard var launch = workerSync.makeLaunchConfiguration(uvPath: uvPath) else {
-            throw LinePolishRunnerError.workerEnvironmentUnavailable
-        }
-        launch.clearEndpointCredentials()
-
-        let target = try LinePolishRunner.resolveTarget(
-            engines: engines.configuration,
-            remoteServers: engines.remoteServers
-        )
-
-        if mockResponses == nil {
-            let secrets = try LinePolishRunner.secretEnvironment(
-                for: target,
-                readSecret: { [weak self] account in
-                    (try? self?.engines.secretStore.read(account: account)) ?? nil
-                },
-                readRemoteToken: { [weak self] server in
-                    self?.engines.readRemoteServerToken(for: server)
-                }
-            )
-            try launch.setEndpointEnvironment(secrets, for: .primary)
-        }
+        let (target, launch) = try textEngineLaunch(override: nil, mocked: mockResponses != nil)
 
         let existingInputs: [WorkerChapterInput] = (mode == .renameExisting ? currentDrafts : []).map {
             WorkerChapterInput(startMs: $0.startMs, endMs: $0.endMs, title: $0.title, kind: $0.kind.rawValue)
