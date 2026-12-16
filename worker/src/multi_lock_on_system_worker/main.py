@@ -18,6 +18,9 @@ from multi_lock_on_system_worker.chapter_generator import ChapterGenerationError
 from multi_lock_on_system_worker.conflict_judge import run_judge_conflicts
 from multi_lock_on_system_worker.glossary_extractor import GlossaryExtractError, run_extract_glossary
 from multi_lock_on_system_worker.karaoke import KaraokeError, run_align_karaoke
+from multi_lock_on_system_worker.ass_hygiene import MasteringError, run_hygiene_ass
+from multi_lock_on_system_worker.font_mastering import run_collect_fonts
+from multi_lock_on_system_worker.frame_timing import run_snap_frame_timing
 from multi_lock_on_system_worker.dvd_bitmap import (
     DVDBitmapError,
     decode_bitmap_subtitles,
@@ -55,6 +58,7 @@ def detect_available_extras() -> list[str]:
         "mlx-vlm": "mlx_vlm",
         "paddle": "rapidocr_onnxruntime",
         "romanize": "cutlet",
+        "mastering": "font_collector",
         "google-genai": "google.genai",
         "openai": "openai",
         "pillow": "PIL",
@@ -137,6 +141,8 @@ def handle_request(
         )
     if command == "align_karaoke":
         return _handle_align_karaoke(request_id, request["alignKaraoke"], out_stream=out_stream)
+    if command in _MASTERING_COMMANDS:
+        return _handle_mastering(request_id, command, request, out_stream=out_stream)
 
     return emit_event(
         request_id=request_id,
@@ -855,6 +861,35 @@ def _handle_align_karaoke(
         message=f"Aligned {len(result.get('lines') or [])} karaoke lines.",
         karaoke_result=result,
     )
+
+
+# 12-4 zero-AI mastering commands: (request payload key, runner, result event key).
+_MASTERING_COMMANDS: dict[str, tuple[str, Any, str]] = {
+    "collect_fonts": ("collectFonts", run_collect_fonts, "fontCollectionResult"),
+    "snap_frame_timing": ("snapFrameTiming", run_snap_frame_timing, "frameTimingResult"),
+    "hygiene_ass": ("hygieneASS", run_hygiene_ass, "assHygieneResult"),
+}
+
+
+def _handle_mastering(
+    request_id: str,
+    command: str,
+    request: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    """Local-only mastering helpers: no provider credentials, no network, structured `errorCode` on failure."""
+    payload_key, runner, result_key = _MASTERING_COMMANDS[command]
+    try:
+        result = runner(request.get(payload_key) or {})
+    except MasteringError as exc:
+        return emit_event(request_id=request_id, command=command, kind="error", error_code=exc.code,
+                          message=redact(exc), stream=out_stream)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return emit_event(request_id=request_id, command=command, kind="error", error_code=f"{command}_error",
+                          message=redact(exc), stream=out_stream)
+    return emit_event(request_id=request_id, command=command, kind="result", stream=out_stream,
+                      result_key=result_key, result=result)
 
 
 def run_stdio_loop(

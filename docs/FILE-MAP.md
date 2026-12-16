@@ -30,7 +30,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `Stage25EnrichmentEngine.swift`, `Stage35TranslationQAEngine.swift` | `STTTimestampAligner`; `ReleaseNotesBuilder`, `TranslationRevisionEntry` |
 | `EngineReadiness.swift` | `EngineReadinessContext`, `EngineRequirement`, `EngineCheck`, `EngineEndpoint` and live probe evidence for Settings and preflight |
 | `EngineRegistry.swift`, `GeminiModelCatalog.swift`, `ASRModelCapabilities.swift` | `PipelineStage`, `Stage1Engine`, `Stage15STTEngine`, hosted tiers; `GeminiModelCatalog`; `ASRModelCapabilities` |
-| `WorkerProtocol.swift` | `WorkerCommand` and every worker payload/response type; 11C-3b `WorkerSpeakerStitchingReport` (`WorkerStage15STTResult.speakerStitching`) |
+| `WorkerProtocol.swift` | `WorkerCommand` and every worker payload/response type; 11C-3b `WorkerSpeakerStitchingReport` (`WorkerStage15STTResult.speakerStitching`); 12-4 `WorkerHonorificSpan`, Stage 2.5 `honorificsPolicy`/`customHonorifics`/`englishWithHonorifics` |
 | `WorkerProcessClient.swift`, `WorkerSyncPlan.swift` | `WorkerLaunchConfiguration.validated(for:)` credential binding, `WorkerProcessClient`; `WorkerManifest`, `WorkerInstallation` |
 | `DependencyResolver.swift`, `DependencyCommandBuilder.swift` | `DependencyTool`, `DependencyResolver`, `ReadinessSummary`, install command plans |
 | `ModelCacheScanner.swift`, `MemoryBudgetPolicy.swift` | `ModelCacheScanner`, `LocalModelSpec`; `MemoryBudgetPolicy`, `ModelFitRating` |
@@ -76,13 +76,24 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 
 | File | Owns / Key Symbols |
 | --- | --- |
-| `main.py`, `protocol.py` | `handle_request()` command dispatch, `health_payload()`; `parse_request_line()`, `emit_event()` |
+| `main.py`, `protocol.py` | `handle_request()` command dispatch (`_handle_mastering` for 12-4 commands), `health_payload()`; `parse_request_line()`, `emit_event()` |
 | `credentials.py`, `provider_http.py`, `safety.py` | `resolve_api_key()`, `validate_base_url()`; bounded HTTP `post()`; `bounded_json()`, `redact()`, atomic writes |
 | `rate_limit.py`, `telemetry.py`, `memory.py` | `classify_rate_limit_error()`, `BatchCheckpointStore`; `TokenUsageAccumulator`; MLX/PyTorch memory release |
 | `stage15_stt.py`, `stt_reconcile.py` | Stage 1.5 STT (`sanitize_initial_prompt()`, MOSS, Whisper, `_stitch_and_merge_chunks()`); dual-dialogue reconcile, S-038 overlap stitching (`remap_chunk_speakers_by_overlap()`, `merge_stitched_chunk_segments()`) |
 | `speaker_stitcher.py` | 11C-3b Level 3 `stitch_speakers_across_chunks()`: `wavlm-base-plus-sv` x-vectors → spectral → overlap → passthrough tiers, one-to-one Hungarian matching, canonical first-appearance labels, `SpeakerStitchReport` |
 | `stage2_ocr.py`, `prompts.py`, `contact_sheet.py` | Stage 2 Vision OCR providers + schema validation; prefix-cached prompts; numbered contact sheets |
-| `stage25_enrich.py`, `stage35_qa.py` | Stage 2.5 romanization/enrichment batches; Stage 3.5 translation QA |
+| `stage25_enrich.py`, `stage35_qa.py` | Stage 2.5 romanization/enrichment batches (optional `honorificsPolicy` retention); Stage 3.5 translation QA |
 | `line_polish.py`, `ai_draft.py`, `glossary_extractor.py`, `chapter_generator.py`, `conflict_judge.py` | LLM commands: `polishLine`, `generateAIDraft` (S-053), `extractGlossary`, `generateChapters` (S-056), conflict judge |
 | `hepburn.py`, `karaoke.py` | Canonical ASCII Modified Hepburn; S-057 `align_karaoke` zero-AI TV/Full lyric alignment |
 | `dvd_bitmap.py`, `pgs_bitmap.py` | VobSub/SPU + IFO parsing; PGS RLE decode/encode and display cues |
+| `font_mastering.py` | 12-4 `collect_fonts`: thin `FontCollector` (`mastering` extra) adapter — `collect_fonts()`, `package_fonts()` (SHA-256 dedupe, `/` sanitizing, MIME), Default Ignorable filter, `mastering_extra_missing` |
+| `frame_timing.py` | 12-4 `snap_frame_timing`: `video_timestamps` wrapper, `FrameClock` (Aegisub `ceil_cs(mid(k-1,k))` start / `ceil_cs(mid(k,k+1))` end), `snap_cue()`, `shift_cue_frames()`, deterministic `cfr_clock()` fallback |
+| `ass_hygiene.py` | 12-4 `hygiene_ass` (zero-dep): `MasteringError` (shared 12-4 error base), `parse_ass`/`serialize_ass`, `check_merge_parity`, `merge_scripts` (style namespacing), `OutOfBoundsMode`/`resolve_out_of_bounds`/`shift_cues`, streaming-rip cleanup, `strip_bom`, paren-aware `tokenize_ass_text`/`rewrite_override_tags`, `{=mls:...}` provenance, `confined_input_path()` |
+| `honorifics.py` | 12-4 3-tier honorifics lexicon (mirrors `docs/reference/honorifics-lexicon.json`), `parse_honorifics_options()`, `detect_honorifics()`, `apply_honorifics_policy()`, `discover_honorific_suffixes()`, Stage 2.5 `annotate_segments()` (`englishWithHonorifics`, `honorificSpans`) |
+
+## Reference — `docs/reference/`
+
+| File | Owns / Key Symbols |
+| --- | --- |
+| `foss-mastering-and-timing.md` | FontCollector / VideoTimestamps / muxtools-derived rules for Waves 12-4 and 12-9 |
+| `honorifics-lexicon.json` | Canonical 3-tier honorifics lexicon, `standaloneProtectedWords`, `eng`/`enm` export conventions, auto-discovery rules |

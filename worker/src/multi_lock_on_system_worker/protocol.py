@@ -27,6 +27,9 @@ VALID_COMMANDS = frozenset(
         "extract_glossary",
         "generate_chapters",
         "align_karaoke",
+        "collect_fonts",
+        "snap_frame_timing",
+        "hygiene_ass",
     }
 )
 
@@ -115,7 +118,31 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
         if payload.get("cutMode", "auto") not in ("auto", "tvSize", "fullSize"):
             raise ProtocolError("invalid_karaoke", "Karaoke cut mode must be auto, tvSize or fullSize.")
 
+    # 12-4 mastering commands: zero credentials, local paths only. Shape checks only here; each module owns its
+    # domain rules (modes, timebases, bounds, honorifics policy) and reports them with stable error codes.
+    if command == "collect_fonts":
+        payload = obj.get("collectFonts")
+        if (not isinstance(payload, dict) or not _string_list(payload.get("assPaths"), non_empty=True)
+                or not _string_list(payload.get("fontDirs", []))):
+            raise ProtocolError("invalid_fonts", "Expected collectFonts.assPaths (1+) and optional fontDirs string lists.")
+
+    if command == "snap_frame_timing":
+        payload = obj.get("snapFrameTiming")
+        if not isinstance(payload, dict) or not isinstance(payload.get("cues", []), list):
+            raise ProtocolError("invalid_frame_timing", "Expected a snapFrameTiming payload with a cues list.")
+
+    if command == "hygiene_ass":
+        payload = obj.get("hygieneASS")
+        if (not isinstance(payload, dict) or not (isinstance(payload.get("scriptPath"), str)
+                                                  or isinstance(payload.get("scriptText"), str))
+                or not isinstance(payload.get("mergeScripts", []), list)):
+            raise ProtocolError("invalid_hygiene", "Expected hygieneASS.scriptPath or scriptText and a mergeScripts list.")
+
     return obj
+
+
+def _string_list(value: Any, *, non_empty: bool = False) -> bool:
+    return isinstance(value, list) and (bool(value) or not non_empty) and all(isinstance(v, str) for v in value)
 
 
 def emit_event(
@@ -147,6 +174,8 @@ def emit_event(
     glossary_extract_result: dict[str, Any] | None = None,
     chapters_result: dict[str, Any] | None = None,
     karaoke_result: dict[str, Any] | None = None,
+    result_key: str | None = None,
+    result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
@@ -204,6 +233,8 @@ def emit_event(
         payload["chaptersResult"] = chapters_result
     if karaoke_result is not None:
         payload["karaokeResult"] = karaoke_result
+    if result_key is not None and result is not None:  # table-driven commands (e.g. 12-4 mastering)
+        payload[result_key] = result
     if generic_result is not None:
         payload["genericResult"] = generic_result
 

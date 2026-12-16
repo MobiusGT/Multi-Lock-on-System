@@ -504,6 +504,10 @@ public struct WorkerStage25EnrichPayload: Equatable, Codable, Sendable {
     public var fallbackBaseURL: String?
     /// Optional local mock batch responses used strictly in offline automated unit/self tests.
     public var mockBatchResponses: [String]?
+    /// 12-4 honorific retention (`flag_mismatches` is read as `flag` by the worker); nil keeps legacy Stage 2.5 behavior.
+    public var honorificsPolicy: HonorificsPolicy?
+    /// Per-show overrides (`strip` | `keep` | `replaceWith`) applied before tier defaults.
+    public var customHonorifics: [CustomHonorificRule]?
 
     public init(
         jobID: String,
@@ -523,7 +527,9 @@ public struct WorkerStage25EnrichPayload: Equatable, Codable, Sendable {
         fallbackEngine: String? = nil,
         fallbackModel: String? = nil,
         fallbackBaseURL: String? = nil,
-        mockBatchResponses: [String]? = nil
+        mockBatchResponses: [String]? = nil,
+        honorificsPolicy: HonorificsPolicy? = nil,
+        customHonorifics: [CustomHonorificRule]? = nil
     ) {
         self.jobID = jobID
         self.sourceLanguage = sourceLanguage
@@ -543,6 +549,8 @@ public struct WorkerStage25EnrichPayload: Equatable, Codable, Sendable {
         self.fallbackModel = fallbackModel
         self.fallbackBaseURL = fallbackBaseURL
         self.mockBatchResponses = mockBatchResponses
+        self.honorificsPolicy = honorificsPolicy
+        self.customHonorifics = customHonorifics
     }
 }
 
@@ -1776,6 +1784,24 @@ public struct WorkerStage2OCRResult: Equatable, Codable, Sendable {
     }
 }
 
+/// Name-attached honorific detected by the worker's 3-tier lexicon (`honorifics.py`).
+/// `start`/`end` are Unicode scalar offsets into `englishWithHonorifics`.
+public struct WorkerHonorificSpan: Equatable, Codable, Sendable {
+    public var start: Int
+    public var end: Int
+    public var name: String
+    public var suffix: String
+    public var canonicalSuffix: String
+    /// `standard` | `role_kinship` | `anime_slang_diminutive` | `discovered` | `custom`.
+    public var tier: String
+    /// `strip` | `flag` | `keep` | `replaceWith`.
+    public var action: String
+    /// `lexicon` | `custom` | `discovered`.
+    public var source: String
+    public var glossaryName: Bool
+    public var replacement: String?
+}
+
 /// Enriched Stage 2.5 STT segment output returned by `stage25_enrich`.
 public struct WorkerStage25SegmentOutput: Equatable, Codable, Sendable {
     public var id: String
@@ -1790,6 +1816,9 @@ public struct WorkerStage25SegmentOutput: Equatable, Codable, Sendable {
     public var mossDialogueText: String?
     public var reconciliationSource: String?
     public var reconciliationNote: String?
+    /// Honorific-bearing English (`enm` source) when `honorificSpans` is non-empty; nil means identical to `englishTranslation`.
+    public var englishWithHonorifics: String?
+    public var honorificSpans: [WorkerHonorificSpan]?
 
     public init(
         id: String,
@@ -1803,7 +1832,9 @@ public struct WorkerStage25SegmentOutput: Equatable, Codable, Sendable {
         primaryDialogueText: String? = nil,
         mossDialogueText: String? = nil,
         reconciliationSource: String? = nil,
-        reconciliationNote: String? = nil
+        reconciliationNote: String? = nil,
+        englishWithHonorifics: String? = nil,
+        honorificSpans: [WorkerHonorificSpan]? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -1817,6 +1848,8 @@ public struct WorkerStage25SegmentOutput: Equatable, Codable, Sendable {
         self.mossDialogueText = mossDialogueText
         self.reconciliationSource = reconciliationSource
         self.reconciliationNote = reconciliationNote
+        self.englishWithHonorifics = englishWithHonorifics
+        self.honorificSpans = honorificSpans
     }
 }
 
