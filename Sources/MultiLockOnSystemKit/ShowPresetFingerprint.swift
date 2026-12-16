@@ -117,6 +117,9 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
     public var customHonorifics: [CustomHonorificRule]
     /// 12-13 Stage 2.5 honorific retention policy; part of the Stage 2.5 fingerprint.
     public var honorificsPolicy: HonorificsPolicy
+    /// 12-14a export-only ASS typography. Deliberately excluded from `presetHash` and every stage
+    /// fingerprint; encoded only when set so older readers and hashes are unaffected.
+    public var assStyleProfile: ShowPresetASSStyleProfile?
 
     public init(
         sourceLanguage: String,
@@ -129,7 +132,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         glossaryEntries: [ShowGlossaryEntry],
         skipOPEDChaptersInOCR: Bool = false,
         customHonorifics: [CustomHonorificRule] = [],
-        honorificsPolicy: HonorificsPolicy = .flagMismatches
+        honorificsPolicy: HonorificsPolicy = .flagMismatches,
+        assStyleProfile: ShowPresetASSStyleProfile? = nil
     ) {
         self.sourceLanguage = sourceLanguage
         self.bottomZone = bottomZone
@@ -142,6 +146,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         self.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
         self.customHonorifics = customHonorifics
         self.honorificsPolicy = honorificsPolicy
+        self.assStyleProfile = assStyleProfile
     }
 
     public init(from decoder: Decoder) throws {
@@ -157,6 +162,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         skipOPEDChaptersInOCR = try c.decodeIfPresent(Bool.self, forKey: .skipOPEDChaptersInOCR) ?? false
         customHonorifics = try c.decodeIfPresent([CustomHonorificRule].self, forKey: .customHonorifics) ?? []
         honorificsPolicy = try c.decodeIfPresent(HonorificsPolicy.self, forKey: .honorificsPolicy) ?? .flagMismatches
+        assStyleProfile = try c.decodeIfPresent(ShowPresetASSStyleProfile.self, forKey: .assStyleProfile)
     }
 }
 
@@ -259,6 +265,11 @@ public enum ShowPresetFingerprint: Sendable {
     /// Stages invalidated when Target Style Samples change.
     public static func stagesInvalidatedByStyleSampleChange() -> [PipelineStage] {
         [.stage2VisionOCR, .stage35TranslationQA]
+    }
+
+    /// 12-14a: ASS typography only affects `.ass` rendering and export, so no stage cache goes stale.
+    public static func stagesInvalidatedByASSStyleProfileChange() -> [PipelineStage] {
+        []
     }
 
     private static func quantize(_ rect: NormalizedRect) -> String {

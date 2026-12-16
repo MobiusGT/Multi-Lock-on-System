@@ -155,6 +155,7 @@ extension AppModel {
         duplicate.skipOPEDChaptersInOCR = source.skipOPEDChaptersInOCR
         duplicate.openingTemplateASSPath = source.openingTemplateASSPath
         duplicate.endingTemplateASSPath = source.endingTemplateASSPath
+        duplicate.assStyleProfileJSON = source.assStyleProfileJSON
         container.mainContext.insert(duplicate)
         try? container.mainContext.save()
         selectedPresetUID = copyUID
@@ -221,6 +222,67 @@ extension AppModel {
             model.updatePresetASSStyle(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Update ASS Styling & Timing")
+    }
+
+    /// 12-14a per-show ASS typography. `nil` restores the built-in styles. Typography is export-only,
+    /// so no stage cache is marked stale (`ShowPresetFingerprint.stagesInvalidatedByASSStyleProfileChange()`).
+    /// Pass `registersUndo: false` for follow-up writes inside one coalesced edit: the step registered
+    /// by the first write restores the value from before the whole edit, and redo restores the latest.
+    func updatePresetASSStyleProfile(
+        _ newProfile: ShowPresetASSStyleProfile?,
+        for presetUID: UUID,
+        actionName: String = "Edit ASS Typography",
+        registersUndo: Bool = true,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.assStyleProfile
+        guard previous != newProfile else { return }
+        preset.assStyleProfile = newProfile
+        try? container.mainContext.save()
+
+        guard registersUndo, let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.updatePresetASSStyleProfile(previous, for: presetUID, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    /// Episode video for the ASS Typography live preview: the newest job on this preset whose video file
+    /// exists, else the selected job. Nil switches the editor to the Core Text fallback preview.
+    func assStylePreviewSource(for presetUID: UUID) -> ASSStylePreviewSource? {
+        let jobs = fetchJobs()
+        let linked = jobs.filter { $0.presetUID == presetUID }
+        let selected = selectedJobUID.flatMap { uid in jobs.first { $0.uid == uid } }
+        let videoExtensions = BatchFolderScanner.videoExtensions.union(["vob"])
+        for job in linked + [selected].compactMap({ $0 }) {
+            let path = job.effectiveMediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty else { continue }
+            let url = URL(fileURLWithPath: path)
+            var isDirectory: ObjCBool = false
+            guard videoExtensions.contains(url.pathExtension.lowercased()),
+                  FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue
+            else { continue }
+            return ASSStylePreviewSource(
+                url: url,
+                jobTitle: job.title,
+                videoWidth: job.videoWidth,
+                videoHeight: job.videoHeight,
+                durationMs: max(0, Int((job.durationSeconds * 1_000).rounded()))
+            )
+        }
+        return nil
+    }
+
+    /// Replaces all four styles with a curated starter as one `⌘Z` step.
+    func applyASSStyleStarterPreset(
+        _ starter: ASSStyleStarterPreset,
+        to presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        updatePresetASSStyleProfile(
+            starter.profile, for: presetUID, actionName: "Apply \(starter.title) Styles", undoManager: undoManager
+        )
     }
 
     func updatePresetHonorificsPolicy(
@@ -735,11 +797,14 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
     var endingStyles: [String]
     var characterVoiceNotes: [String: String] = [:]
     var customHonorifics: [CustomHonorificRule] = []
+    /// 12-14a per-show typography. Omitted from the JSON when nil, so bundles without it stay unchanged.
+    var assStyleProfile: ShowPresetASSStyleProfile? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, name, sourceLanguage, hasTopZone, bottomZone, topZone, exclusionMasks
         case timingRules, assStyle, glossaryEntries, honorificsPolicy, skipOPEDChaptersInOCR
         case ignoredSignStyles, openingStyles, endingStyles, characterVoiceNotes, customHonorifics
+        case assStyleProfile
     }
 
     init(
@@ -759,7 +824,8 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         openingStyles: [String],
         endingStyles: [String],
         characterVoiceNotes: [String: String] = [:],
-        customHonorifics: [CustomHonorificRule] = []
+        customHonorifics: [CustomHonorificRule] = [],
+        assStyleProfile: ShowPresetASSStyleProfile? = nil
     ) {
         self.version = version
         self.name = name
@@ -778,6 +844,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         self.endingStyles = endingStyles
         self.characterVoiceNotes = characterVoiceNotes
         self.customHonorifics = customHonorifics
+        self.assStyleProfile = assStyleProfile
     }
 
     init(from decoder: Decoder) throws {
@@ -799,6 +866,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         endingStyles = try c.decode([String].self, forKey: .endingStyles)
         characterVoiceNotes = try c.decodeIfPresent([String: String].self, forKey: .characterVoiceNotes) ?? [:]
         customHonorifics = try c.decodeIfPresent([CustomHonorificRule].self, forKey: .customHonorifics) ?? []
+        assStyleProfile = try c.decodeIfPresent(ShowPresetASSStyleProfile.self, forKey: .assStyleProfile)
     }
 
     nonisolated enum BundleError: LocalizedError {
@@ -832,6 +900,10 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         for (character, note) in characterVoiceNotes { strings += [character, note] }
         for entry in glossaryEntries { strings += [entry.term, entry.readingOrAlias, entry.category] }
         for rule in customHonorifics { strings += [rule.suffix, rule.replacement, rule.notes] }
+        if let assStyleProfile {
+            strings += ASSStyleRole.allCases.map { assStyleProfile[$0].fontName }
+            strings += [assStyleProfile.starterPresetID].compactMap { $0 }
+        }
         for value in strings {
             try Task.checkCancellation()
             guard !value.contains("\0"), !value.contains("\n"), !value.contains("\r") else { throw BundleError.invalid }
@@ -909,7 +981,8 @@ extension ShowPreset {
             topZone: topZone, exclusionMasks: exclusionMasks, timingRules: timingRules, assStyle: assStyleOptions,
             glossaryEntries: glossaryEntries, honorificsPolicy: honorificsPolicy, skipOPEDChaptersInOCR: skipOPEDChaptersInOCR,
             ignoredSignStyles: styles["ignored"] ?? [], openingStyles: styles["opening"] ?? [], endingStyles: styles["ending"] ?? [],
-            characterVoiceNotes: characterVoiceNotes, customHonorifics: customHonorifics
+            characterVoiceNotes: characterVoiceNotes, customHonorifics: customHonorifics,
+            assStyleProfile: assStyleProfile
         )
     }
 }
@@ -934,6 +1007,7 @@ extension AppModel {
         preset.honorificsPolicy = bundle.honorificsPolicy
         preset.skipOPEDChaptersInOCR = bundle.skipOPEDChaptersInOCR
         preset.customHonorifics = bundle.customHonorifics
+        preset.assStyleProfile = bundle.assStyleProfile
         let context = container.mainContext
         context.insert(preset)
         do { try context.save() } catch {

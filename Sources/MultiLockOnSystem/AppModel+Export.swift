@@ -410,6 +410,7 @@ extension AppModel {
                     videoWidth: subCompareVideoWidth, videoHeight: subCompareVideoHeight,
                     title: subCompareSessionTitle, presetName: preset?.name ?? "Master Comparison",
                     sourceLanguage: preset?.sourceLanguage ?? "jpn", assStyle: preset?.assStyleOptions ?? .default,
+                    assStyleProfile: preset?.assStyleProfile,
                     assStyleMerge: resolvedSubCompareASSStyleMerge()
                 ),
                 table: ExportCueTable(rows: subCompareRows, cues: makeSubCompareExportableCues())
@@ -440,7 +441,8 @@ extension AppModel {
             options: SubtitleExportOptions(
                 videoWidth: job.videoWidth, videoHeight: job.videoHeight, title: job.title,
                 presetName: job.presetName, sourceLanguage: preset?.sourceLanguage ?? "jpn",
-                assStyle: preset?.assStyleOptions ?? .default
+                assStyle: preset?.assStyleOptions ?? .default,
+                assStyleProfile: preset?.assStyleProfile
             ),
             table: ExportCueTable([])
         )

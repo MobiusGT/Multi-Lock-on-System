@@ -234,7 +234,8 @@ struct ZGMFXSyncSheetView: View {
             let assign = session.jobHadPreset
                 ? ""
                 : " This job has no show preset yet, so it gets \(bundle.preset?.name ?? "the bundle's show preset")."
-            return "Another episode of the same show. Merges missing glossary terms, custom honorifics, OP/ED templates and theme signatures into the show preset. This episode's cues stay as they are.\(assign)"
+            let typography = bundle.preset?.assStyleProfile == nil ? "" : " Adopts the show's ASS typography (⌘Z to undo)."
+            return "Another episode of the same show. Merges missing glossary terms, custom honorifics, OP/ED templates and theme signatures into the show preset.\(typography) This episode's cues stay as they are.\(assign)"
         case .incompatible:
             if bundle.manifest.showID == nil {
                 return "This bundle has no show ID and doesn't match this episode's media, so it can't be applied to \(session.jobTitle)."
@@ -262,11 +263,18 @@ struct ZGMFXSyncSheetView: View {
                 metadataRow("Karaoke", bundle.karaoke == nil ? "None" : "Included")
                 metadataRow("Glossary", "\(count(glossary, "term")) · \(count(honorifics, "custom honorific"))")
                 metadataRow("OP/ED", "\(count(bundle.templates.count, "template")) · \(count(bundle.signatures.count, "theme signature"))")
+                metadataRow("Typography", typographySummary(bundle.preset?.assStyleProfile))
                 metadataRow("Saved By", "v\(manifest.appVersion) · \(manifest.updatedAt.formatted(date: .abbreviated, time: .shortened))")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .gridProbe("zgmfx-metadata", area: "zgmfx-sheet")
+    }
+
+    private func typographySummary(_ profile: ShowPresetASSStyleProfile?) -> String {
+        guard let profile else { return "Built-in styles" }
+        let base = profile.starterPreset.map { profile.matchesStarterPreset ? $0.title : "\($0.title) (edited)" } ?? "Custom"
+        return "\(base) · \(profile.defaultStyle.sanitizedFontName)"
     }
 
     private func metadataRow(_ label: String, _ value: String) -> some View {

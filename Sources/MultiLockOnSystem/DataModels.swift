@@ -561,6 +561,9 @@ final class ShowPreset {
     var assShadowDepth: Double = 1.0
     var assMarginV: Int = 36
     var globalTimingOffsetMs: Int = 0
+    /// 12-14a JSON `ShowPresetASSStyleProfile`. Optional with a nil default so existing stores migrate
+    /// lightly; nil keeps the built-in export styles derived from the legacy `ass*` fields.
+    var assStyleProfileJSON: String? = nil
     var createdAt: Date = Date.now
 
     var bottomZone: NormalizedRect {
@@ -719,6 +722,30 @@ final class ShowPreset {
         }
     }
 
+    /// Per-show `Default`/`Top`/`Secondary`/`Typeset` typography, or nil for the built-in styles.
+    var assStyleProfile: ShowPresetASSStyleProfile? {
+        get {
+            guard let data = assStyleProfileJSON?.data(using: .utf8) else { return nil }
+            return try? JSONDecoder().decode(ShowPresetASSStyleProfile.self, from: data)
+        }
+        set {
+            guard let newValue else {
+                assStyleProfileJSON = nil
+                return
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            if let data = try? encoder.encode(newValue), let json = String(data: data, encoding: .utf8) {
+                assStyleProfileJSON = json
+            }
+        }
+    }
+
+    /// What the typography editor shows: the saved profile, else the built-in styles at 1080p.
+    var effectiveASSStyleProfile: ShowPresetASSStyleProfile {
+        assStyleProfile ?? .mlsDefault(from: assStyleOptions)
+    }
+
     var snapshot: ShowPresetSnapshot {
         ShowPresetSnapshot(
             sourceLanguage: sourceLanguage,
@@ -731,7 +758,8 @@ final class ShowPreset {
             glossaryEntries: glossaryEntries,
             skipOPEDChaptersInOCR: skipOPEDChaptersInOCR,
             customHonorifics: customHonorifics,
-            honorificsPolicy: honorificsPolicy
+            honorificsPolicy: honorificsPolicy,
+            assStyleProfile: assStyleProfile
         )
     }
 

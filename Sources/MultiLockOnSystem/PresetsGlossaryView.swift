@@ -303,6 +303,8 @@ private struct PresetDetailEditor: View {
                 .gridProbe("timing", area: "page", edge: "editor")
             assStylingCard
                 .gridProbe("ass-styling", area: "page", edge: "editor")
+            ASSStyleEditorSection(preset: preset)
+                .gridProbe("ass-typography", area: "page", edge: "editor")
             opedAutomationCard
                 .gridProbe("oped-automation", area: "page", edge: "editor")
             if !preset.characterVoiceNotes.isEmpty {
@@ -572,6 +574,12 @@ private struct PresetDetailEditor: View {
                 isExpanded: $showASSStyling
             ) {
                 VStack(alignment: .leading, spacing: Space.md) {
+                    if preset.assStyleProfileJSON != nil {
+                        Text("ASS Typography & Styles below sets this show’s fonts. Only Global Timing Offset applies from here until you reset it to MLS Default.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     HStack(spacing: Space.xs) {
                         Text("Applied to exported .ass styles and global SRT/ASS timing shifts (clamped at 0 ms).")
                             .font(.caption)

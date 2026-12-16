@@ -140,6 +140,8 @@ final class AppModel {
     let glossarySnippetPlayer: PsychoFramePlayerController
     let chapterPreviewPlayer: PsychoFramePlayerController
     let karaokePreviewPlayer: PsychoFramePlayerController
+    /// 12-14a Presets & Glossary ASS Typography live preview (paused frame + sample `.ass`).
+    let assStylePreviewPlayer: PsychoFramePlayerController
 
     var hdrOutputEnabled: Bool {
         get { viewerPreferences.hdrOutputEnabled }
@@ -149,7 +151,10 @@ final class AppModel {
     /// Centralized teardown registry. Every app-owned `PsychoFramePlayerController` must be listed here
     /// for live viewer changes and teardown on window close and quit.
     var playbackControllers: [PsychoFramePlayerController] {
-        [subComparePlayer, timingFixerPlayer, aiDraftsPlayer, glossarySnippetPlayer, chapterPreviewPlayer, karaokePreviewPlayer]
+        [
+            subComparePlayer, timingFixerPlayer, aiDraftsPlayer, glossarySnippetPlayer, chapterPreviewPlayer,
+            karaokePreviewPlayer, assStylePreviewPlayer,
+        ]
     }
 
     func teardownAllPlaybackControllers() async {
@@ -713,6 +718,7 @@ final class AppModel {
         glossarySnippetPlayer = viewer.makePlayer()
         chapterPreviewPlayer = viewer.makePlayer()
         karaokePreviewPlayer = viewer.makePlayer()
+        assStylePreviewPlayer = viewer.makePlayer(audioOutputEnabled: false)
 
         // Include saves by importers and other windows that share our main context.
         observers.append(NotificationCenter.default.addObserver(

@@ -891,6 +891,10 @@ struct ExportSheetView: View {
 
     private var styleOverrideSection: some View {
         let presetStyle = context?.options.assStyle ?? .default
+        // 12-14a: a Show Preset typography replaces the built-in styles, so only Timing Shift applies here.
+        let typography = context?.options.assStyleProfile
+        let styleText = typography.map { "\($0.defaultStyle.sanitizedFontName) styles" }
+            ?? "\(styleDraft.assFontName) \(styleDraft.assFontSize) pt"
         let offsetText = styleDraft.globalTimingOffsetMs == 0
             ? "0 ms"
             : "\(styleDraft.globalTimingOffsetMs > 0 ? "+" : "")\(styleDraft.globalTimingOffsetMs) ms"
@@ -898,11 +902,17 @@ struct ExportSheetView: View {
         return VStack(alignment: .leading, spacing: Space.sm) {
             FullRowDisclosure(
                 "ASS Styling & Timing Override",
-                collapsedTitle: "ASS Styling & Timing (\(styleDraft.assFontName) \(styleDraft.assFontSize) pt • \(offsetText))",
+                collapsedTitle: "ASS Styling & Timing (\(styleText) • \(offsetText))",
                 help: "Override ASS v4+ font, outline, shadow, vertical margin, or global ±ms timing shift for this export only",
                 isExpanded: $showStyleOverride
             ) {
                 VStack(alignment: .leading, spacing: Space.sm) {
+                    if typography != nil {
+                        Text("This Show Preset uses its own ASS Typography & Styles (Presets & Glossary, ⌘5). Font, size, outline, shadow and margin overrides don’t apply. Timing Shift still does.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
                         GridRow {
                             Text("Font Name")
@@ -913,6 +923,7 @@ struct ExportSheetView: View {
                                 .focused($focusedField, equals: .fontName)
                                 .accessibilityLabel("Export ASS Font Name")
                                 .help("Font family name written to the exported ASS v4+ script")
+                                .disabled(typography != nil)
                         }
 
                         GridRow {
@@ -932,6 +943,7 @@ struct ExportSheetView: View {
                                 }
                                 .help("ASS vertical margin override")
                             }
+                            .disabled(typography != nil)
                         }
 
                         GridRow {
@@ -951,6 +963,7 @@ struct ExportSheetView: View {
                                 }
                                 .help("ASS drop shadow depth override")
                             }
+                            .disabled(typography != nil)
                         }
 
                         GridRow {

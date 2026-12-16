@@ -266,6 +266,7 @@ extension AppModel {
     /// `.sameEpisodeFullImport` restores cues, chapters, karaoke, preset, glossary and templates (cue
     /// replacement is undoable). `.seasonCarryover` merges glossary, custom honorifics, templates and
     /// signatures into the show preset without touching episode cues, assigning it when the job had none.
+    /// Both modes adopt the bundle's ASS typography as one undoable step; bundles without it keep local styles.
     func applyZGMFXBundle(
         _ bundle: ZGMFXBundle,
         mode: ZGMFXSyncMode,
@@ -303,6 +304,13 @@ extension AppModel {
             if job.presetUID == nil || payload.contains(.preset) {
                 job.presetUID = presetRecord.uid
                 job.presetName = presetRecord.name
+            }
+            if let typography = bundle.preset?.assStyleProfile(applying: payload),
+               presetRecord.assStyleProfile != typography
+            {
+                updatePresetASSStyleProfile(
+                    typography, for: presetRecord.uid, actionName: "Adopt .zgmfx Typography", undoManager: undoManager
+                )
             }
         }
 
@@ -362,6 +370,7 @@ extension AppModel {
         )
         created.skipOPEDChaptersInOCR = snapshot.skipOPEDChaptersInOCR
         created.customHonorifics = snapshot.customHonorifics
+        created.assStyleProfile = snapshot.assStyleProfile
         created.honorificsPolicy = incoming.honorificsPolicy
         container.mainContext.insert(created)
         created.characterVoiceNotes = incoming.characterVoiceNotes

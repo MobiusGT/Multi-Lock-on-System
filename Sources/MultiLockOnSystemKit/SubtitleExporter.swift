@@ -124,6 +124,9 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     public var presetName: String
     public var sourceLanguage: String
     public var assStyle: ASSStyleOptions
+    /// 12-14a per-show `Default`/`Top`/`Secondary`/`Typeset` typography. `nil` keeps the built-in styles
+    /// derived from `assStyle` byte for byte; `assStyle.globalTimingOffsetMs` applies either way.
+    public var assStyleProfile: ShowPresetASSStyleProfile?
     public var assStyleMerge: ASSMergeInput?
     /// Additional shifted non-dialogue `.ass` bundles (e.g. Show Preset OP/ED templates) to merge into `.ass` export.
     public var extraASSBundles: [ASSNonDialogueBundle]
@@ -140,6 +143,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         presetName: String = "",
         sourceLanguage: String = "jpn",
         assStyle: ASSStyleOptions = .default,
+        assStyleProfile: ShowPresetASSStyleProfile? = nil,
         assStyleMerge: ASSMergeInput? = nil,
         extraASSBundles: [ASSNonDialogueBundle] = [],
         isAIDraft: Bool = false,
@@ -154,6 +158,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         self.presetName = presetName
         self.sourceLanguage = sourceLanguage
         self.assStyle = assStyle
+        self.assStyleProfile = assStyleProfile
         self.assStyleMerge = assStyleMerge
         self.extraASSBundles = extraASSBundles
         self.cleanup = cleanup
@@ -265,6 +270,9 @@ public enum SRTExporter: Sendable {
 /// with `Default`, `Top` (`\an8`), `Typeset` (category `Name`, BGR `\c&HBBGGRR&`, `\pos(x,y)`),
 /// `Secondary` simultaneous speaker styling, `{\i1}` italics, and `isNoise` exclusion.
 public enum ASSExporter: Sendable {
+    public static let styleFormatLine = "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding"
+    public static let eventFormatLine = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+
     public static func formatTimestamp(_ ms: Int) -> String {
         let clamped = max(0, SubtitleTime.clamp(ms))
         // Round to nearest centisecond cleanly so 996ms becomes +1s.00 instead of .100.
@@ -334,15 +342,24 @@ public enum ASSExporter: Sendable {
             "LayoutResY: \(playResY)",
             "",
             "[V4+ Styles]",
-            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-            "Style: Default,\(safeFontName),\(defaultFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(marginV),1",
-            "Style: Top,\(safeFontName),\(topFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),8,\(marginLR),\(marginLR),\(marginV),1",
-            "Style: Typeset,\(safeFontName),\(typesetFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,\(outline),0,5,\(marginLR),\(marginLR),\(marginV),1",
-            "Style: Secondary,\(safeFontName),\(defaultFontSize),&H00E8F4FF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(secondaryMarginV),1",
-            "",
-            "[Events]",
-            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+            styleFormatLine,
         ]
+        let profile = options.assStyleProfile
+        if let profile {
+            lines += profile.styleLines(playResY: playResY)
+        } else {
+            lines += [
+                "Style: Default,\(safeFontName),\(defaultFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(marginV),1",
+                "Style: Top,\(safeFontName),\(topFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),8,\(marginLR),\(marginLR),\(marginV),1",
+                "Style: Typeset,\(safeFontName),\(typesetFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,\(outline),0,5,\(marginLR),\(marginLR),\(marginV),1",
+                "Style: Secondary,\(safeFontName),\(defaultFontSize),&H00E8F4FF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(secondaryMarginV),1",
+            ]
+        }
+        lines += ["", "[Events]", eventFormatLine]
+        // A profile's default `\blur` leads each generated override block, so explicit cue tags still win.
+        func blurTags(_ role: ASSStyleRole) -> [String] {
+            profile?.blurTag(for: role, playResY: playResY).map { [$0] } ?? []
+        }
 
         let timingOffset = styleCfg.globalTimingOffsetMs
         let valid = filterAndSort(cues)
@@ -373,7 +390,7 @@ public enum ASSExporter: Sendable {
                         ? "sign"
                         : cue.typesetCategory
                 )
-                var tags: [String] = []
+                var tags = blurTags(.typeset)
                 if let bounds = cue.typesetBounds {
                     let clamped = bounds.clamped()
                     let centerX = Int(((clamped.x + clamped.width / 2.0) * Double(playResX)).rounded())
@@ -396,7 +413,7 @@ public enum ASSExporter: Sendable {
                 continue
             }
 
-            var tags: [String] = []
+            var tags = blurTags(cue.zone == .top ? .top : .default)
             if cue.zone == .top {
                 tags.append("\\an8")
             }
@@ -412,7 +429,8 @@ public enum ASSExporter: Sendable {
                 )
                 lines.append("Dialogue: 0,\(start),\(end),\(style),\(actorName),0,0,0,,\(prefix)\(escapeASSText(primaryLine))")
                 if let secondaryLine, !secondaryLine.isEmpty {
-                    let secondaryPrefix = cue.isItalic ? "{\\i1}" : ""
+                    let secondaryTags = blurTags(.secondary) + (cue.isItalic ? ["\\i1"] : [])
+                    let secondaryPrefix = secondaryTags.isEmpty ? "" : "{\(secondaryTags.joined())}"
                     lines.append("Dialogue: 1,\(start),\(end),Secondary,Speaker2,0,0,0,,\(secondaryPrefix)\(escapeASSText(secondaryLine))")
                 }
             } else {

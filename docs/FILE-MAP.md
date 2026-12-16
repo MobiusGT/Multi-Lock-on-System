@@ -6,7 +6,8 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 
 | File | Owns / Key Symbols |
 | --- | --- |
-| `SubtitleExporter.swift` | `SRTExporter`, `ASSExporter` (`[Script Info]` PlayRes + LayoutRes, styles, merge hooks), `SubtitleExportOptions.extraASSBundles`, `SubtitleExporter` |
+| `SubtitleExporter.swift` | `SRTExporter`, `ASSExporter` (`[Script Info]` PlayRes + LayoutRes, styles, merge hooks, `styleFormatLine`/`eventFormatLine`), `SubtitleExportOptions.extraASSBundles`, 12-14a `SubtitleExportOptions.assStyleProfile` (nil = legacy styles byte for byte), `SubtitleExporter` |
+| `ASSStyleProfile.swift` | 12-14a typography: `ASSColor` (`&HAABBGGRR` ↔ `CGColor`), `ASSStyleRole`, `ASSStyleDefinition` (style line, scaled `\blur`), `ShowPresetASSStyleProfile` (`mlsDefault`, `styleLines`, `renderSamplePreviewASS`, `sampleEvents`), `ASSSampleEvent`, `ASSStyleStarterPreset`, `ASSNumber` |
 | `HonorificsExportEngine.swift` | 12-9a `HonorificsExportCue`, `HonorificsExportEngine.analyze/discoverUnknownHonorifics`, `HonorificsExportAnalysis.renderASS`, `HonorificsExportTrack.sidecarFilename/muxInput` (eng/enm), `DiscoveredHonorificCandidate` |
 | `MasterConsistencyAndASSMerge.swift` | `MasterConsistencyLinter`, `ASSNonDialoguePackage`, `ASSMergeInput`, `ASSStyleMerger.merge` (styles + non-dialogue events) |
 | `KaraokeEngine.swift` | S-057 `KaraokeDocument`, `KaraokeRenderConfig`, `KaraokeEngine.render/script/mergePackage`, `measuredJapanese/LatinAdvanceRatio` |
@@ -17,8 +18,8 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `SubtitleTimingAuditEngine.swift` | S-054 `SubtitleTimingAuditEngine`, `GlobalTimingDriftRecommendation`, `SignDetector`, `Timeline` |
 | `TimingRecommendationEngine.swift`, `FansubAutoTimingEngine.swift` | `SceneCutDetector`, `SpeechInterval`, `TimingRecommendationEngine`; `SceneCuts`, `ReadingSpeedPreset`, shared bottom-heavy `FansubAutoTimingEngine.bisectIndex`/`wrapRanges` |
 | `SubtitleRewrapper.swift` | 12-13 strictly manual Smart Rewrap engine: `SubtitleRewrapInput` (`isLocked`), `SubtitleRewrapOptions` (`mergeShortSameZoneFragments` off by default), `SubtitleRewrapReason`, `SubtitleRewrapMetrics`, `SubtitleRewrapProposal`, `SubtitleRewrapper.propose/proposals/isSkipped/visibleText` (line breaks only, tag-safe, signs skipped) |
-| `SeasonConsistencyAggregator.swift`, `ShowPresetFingerprint.swift` | `SeasonConsistencyReport`/findings; `ShowPresetSnapshot` (`customHonorifics`, 12-13 `honorificsPolicy`), `ShowGlossaryEntry`, `CustomHonorificRule`/`CustomHonorificAction`, `TimingCleanupRules` |
-| `ZGMFXBundle.swift` | v1.2.0 `.zgmfx` one-episode directory bundle: `ZGMFXManifest`, `ZGMFXMediaFingerprint`, `ZGMFXPreset`, `ZGMFXCueSheet`/`ZGMFXCue`, `ZGMFXKaraokeState`, `ZGMFXTemplateFile`, `ZGMFXBundle.write/read` (atomic staging, path guards), `ZGMFXSyncDetector`/`ZGMFXSyncMode`/`ZGMFXPayload` |
+| `SeasonConsistencyAggregator.swift`, `ShowPresetFingerprint.swift` | `SeasonConsistencyReport`/findings; `ShowPresetSnapshot` (`customHonorifics`, 12-13 `honorificsPolicy`, 12-14a export-only `assStyleProfile`), `ShowPresetFingerprint.stagesInvalidatedByASSStyleProfileChange`, `ShowGlossaryEntry`, `CustomHonorificRule`/`CustomHonorificAction`, `TimingCleanupRules` |
+| `ZGMFXBundle.swift` | v1.2.0 `.zgmfx` one-episode directory bundle: `ZGMFXManifest`, `ZGMFXMediaFingerprint`, `ZGMFXPreset`, `ZGMFXCueSheet`/`ZGMFXCue`, `ZGMFXKaraokeState`, `ZGMFXTemplateFile`, `ZGMFXBundle.write/read` (atomic staging, path guards), `ZGMFXSyncDetector`/`ZGMFXSyncMode`/`ZGMFXPayload` (12-14a `.assStyleProfile` in Season Carryover; `ZGMFXPreset.assStyleProfile(applying:)`) |
 | `AcousticThemeFingerprint.swift` | `vDSP` OP/ED theme matching: `AcousticThemeSignature`, `AcousticThemeMatch`, `AcousticThemeFingerprint.makeSignature/match` |
 | `SubtitleCleanupEngine.swift`, `SubtitleQCLinter.swift` | `SubtitleCleanupEngine`, `CueFlagReason`, `FindReplaceEngine`; `SubtitleQCLinter`, `SubtitleQCIssue` |
 | `ChapterHelper.swift`, `ChapterMetadataEngine.swift` | S-056 `MediaChapter`, `ChapterHelper` (FFMETADATA1), `ChapterDraft`, `ChapterMetadataEngine` |
@@ -50,7 +51,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | File | Owns / Key Symbols |
 | --- | --- |
 | `App.swift` | `MultiLockOnSystemApp`, `AppDelegate` (`.terminateLater` teardown), `AppCommandSet` menus |
-| `Models.swift`, `DataModels.swift` | `AppModel`, `ViewerPreferences` (live `hdrOutputEnabled` across `playbackControllers`), `SubCompareWaveformPreferences` (12-6b mode/style/boost/script; 12-13 per-workspace key prefix for `timingFixerWaveformPreferences`), 12-12 `MagneticTimelinePreferences` (snap kinds, per-workspace lane visibility), `BackgroundIO`; SwiftData `ExtractionJob`, `ShowPreset`, `SidebarItem` |
+| `Models.swift`, `DataModels.swift` | `AppModel`, `ViewerPreferences` (live `hdrOutputEnabled` across `playbackControllers`), `SubCompareWaveformPreferences` (12-6b mode/style/boost/script; 12-13 per-workspace key prefix for `timingFixerWaveformPreferences`), 12-12 `MagneticTimelinePreferences` (snap kinds, per-workspace lane visibility), 12-14a `assStylePreviewPlayer`, `BackgroundIO`; SwiftData `ExtractionJob`, `ShowPreset` (12-14a `assStyleProfileJSON`/`assStyleProfile`/`effectiveASSStyleProfile`), `SidebarItem` |
 | `ContentView.swift`, `WorkspacePages.swift` | Root split view (`onDisappear` teardown); `InspectorPanel`, `PipelinePresetToolbarMenu` |
 | `AppModel+Export.swift`, `ExportSheetView.swift` | `ExportContext` (`karaoke` snapshot, 12-9b `presetUID`/`glossaryEntries`/`fontDirectories`), `ExportCueTable.honorifics`, `CueHonorificEvidence` (Stage 2.5 evidence gate), `ExportPreflight`, `extraASSBundles` wiring; export sheet, Include Karaoke toggle + chapter editor |
 | `ExportMasteringSections.swift` | 12-9b `ExportMasteringRequest`/`ExportMasteringReport`/`ExportOutcome`/`HonorificSidecar`, `MasteringRunner` (credential-free `collect_fonts`/`hygiene_ass`/`snap_frame_timing`), `ExportContext.exportMastered`/`analyzeHonorifics`/`applyingFrameSnap`, `AppModel.makeMasteringLaunch`/`masteringReadiness`; `ExportHonorificsSection` (dual `eng`/`enm`, unknown-suffix discovery), `ExportMasteringSection` (readiness-gated mastering toggles) |
@@ -63,7 +64,8 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `AppModel+Review.swift`, `AppModel+CueEditing.swift`, `FlaggedReviewView.swift`, `FindReplaceBarView.swift` | Review/undo snapshots, `PendingCueEdit`, 12-13 `smartRewrapInputs(forJob:)`/`applySmartRewrap` (one `⌘Z` step with redo, `SmartRewrapFollowUp`); `FlaggedReviewPage`; find & replace |
 | `SmartRewrapSheetView.swift` | 12-13 `SmartRewrapRequest`, `SmartRewrapToolbarButton` (⌘3/⌘4/⌘6/⌘7), `SmartRewrapSheetView` (Before → After rows, max-length and CPS badges, opt-in merge checkbox, Select All/None, Apply Selected) |
 | `AppModel+SeasonConsistency.swift`, `SeasonConsistencyPanel.swift` | `SeasonScopeChoice`, `SeasonTextChange`; `SeasonConsistencyPanel` |
-| `AppModel+Presets.swift`, `PresetsGlossaryView.swift`, `StyleSampleStripView.swift` | `ShowPresetBundle`, glossary extraction, `replaceCustomHonorifics`; `PresetsGlossaryPage`, `CustomHonorificsCard`/`CustomHonorificRow`; style sample strip |
+| `AppModel+Presets.swift`, `PresetsGlossaryView.swift`, `StyleSampleStripView.swift` | `ShowPresetBundle` (12-14a `assStyleProfile`), glossary extraction, `replaceCustomHonorifics`, 12-14a `updatePresetASSStyleProfile`/`applyASSStyleStarterPreset`/`assStylePreviewSource`; `PresetsGlossaryPage`, `CustomHonorificsCard`/`CustomHonorificRow`; style sample strip |
+| `ASSStyleEditorSection.swift` | 12-14a ASS Typography & Styles editor: `ASSStylePreviewSource`, `ASSStyleEditorSection` (starters, role picker, coalesced ⌘Z), `FontFamilyCatalog`, `ASSFontStatus`, `InstalledFontMenu`, `ASSStylePreviewCard`, `ASSStyleVideoPreview`/`ASSStylePreviewSession` (PsychoFrame), `ASSTypographyFallbackPreview`/`ASSTypographyRenderer` (Core Text scrim) |
 | `AppModel+DialoguePolisher.swift`, `DialoguePolisherView.swift`, `LinePolishRunner.swift`, `ConflictJudgeRunner.swift` | Polish sessions/sheet; `LinePolishRunner` (+ chapter generation); AI Conflict Judge |
 | `AppModel+BatchQueue.swift`, `BatchQueuePanel.swift`, `BatchFolderImportSheet.swift` | `ImportProbe`, batch queue UI, folder import |
 | `AppModel+BitmapSources.swift`, `BitmapSubsView.swift`, `DVDTitlePickerSheet.swift`, `Stage1BitmapRunner.swift` | DVD/PGS bitmap sources, `BitmapSubsPage`, title picker, bitmap Stage 1 |
@@ -90,6 +92,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | File | Owns / Key Symbols |
 | --- | --- |
 | `Tests/MultiLockOnSystemKitTests/MagneticTimelineTests.swift` | 12-12 `MagneticTimelineTests` (RMS speech edges, snap priority/bypass, trims, moves, lane clamping, chained boundary, hit testing) |
+| `Tests/MultiLockOnSystemKitTests/ASSStyleProfileTests.swift` | 12-14a `ASSStyleProfileTests` (`ASSColor` round-trip/invalid input, starters + sample preview PlayRes/LayoutRes, legacy goldens, profile single-track/merge/dual eng+enm export, `.zgmfx` + Season Carryover, fingerprint isolation) |
 | `Tests/MultiLockOnSystemKitTests/SubtitleRewrapperTests.swift` | 12-13 `SubtitleRewrapperTests` (bottom-heavy wraps, >2-line reflow, tag safety, sign/drawing skips, opt-in merge guards, clean input, wrap regression) |
 
 ## Apple engine tests
@@ -97,6 +100,12 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | File | Owns / Key Symbols |
 | --- | --- |
 | `Tests/MultiLockOnSystemTests/AppleNativeEnginesTests.swift` | 12-10 offline `AppleNativeEnginesTests` (inventory and availability fixtures, timed runs, structured generation, fingerprints) |
+
+## App tests
+
+| File | Owns / Key Symbols |
+| --- | --- |
+| `Tests/MultiLockOnSystemTests/ShowPresetBundleTypographyTests.swift` | 12-14a Show Preset JSON bundle typography round-trip, legacy import, private font-path guard |
 
 ## Python Worker — `worker/src/multi_lock_on_system_worker/`
 

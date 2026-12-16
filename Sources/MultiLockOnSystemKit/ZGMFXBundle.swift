@@ -94,6 +94,14 @@ public struct ZGMFXPreset: Codable, Equatable, Sendable {
 
     public var glossaryEntries: [ShowGlossaryEntry] { snapshot.glossaryEntries }
     public var customHonorifics: [CustomHonorificRule] { snapshot.customHonorifics }
+    /// 12-14a show typography; nil for bundles written before 12-14a or presets on the built-in styles.
+    public var assStyleProfile: ShowPresetASSStyleProfile? { snapshot.assStyleProfile }
+
+    /// The typography an import adopts: the bundle's profile when `payload` carries typography
+    /// (Same Episode and Season Carryover both do). Nil leaves the local preset's styles untouched.
+    public func assStyleProfile(applying payload: ZGMFXPayload) -> ShowPresetASSStyleProfile? {
+        payload.contains(.assStyleProfile) ? snapshot.assStyleProfile : nil
+    }
 
     public init(
         name: String,
@@ -480,16 +488,19 @@ public struct ZGMFXPayload: OptionSet, Hashable, Sendable {
     public static let customHonorifics = ZGMFXPayload(rawValue: 1 << 4)
     public static let templates = ZGMFXPayload(rawValue: 1 << 5)
     public static let signatures = ZGMFXPayload(rawValue: 1 << 6)
+    /// 12-14a per-show ASS typography (`ShowPresetSnapshot.assStyleProfile`).
+    public static let assStyleProfile = ZGMFXPayload(rawValue: 1 << 7)
 
     /// Show-level knowledge that never overwrites episode cues.
-    public static let seasonCarryover: ZGMFXPayload = [.glossary, .customHonorifics, .templates, .signatures]
+    public static let seasonCarryover: ZGMFXPayload = [.glossary, .customHonorifics, .templates, .signatures, .assStyleProfile]
     public static let all: ZGMFXPayload = [.cues, .karaoke, .preset, .seasonCarryover]
 }
 
 public enum ZGMFXSyncMode: String, Codable, CaseIterable, Sendable {
     /// Same episode: cues, karaoke, preset, glossary and templates.
     case sameEpisodeFullImport
-    /// Same show, different episode media: glossary, custom honorifics, OP/ED templates and theme signatures.
+    /// Same show, different episode media: glossary, custom honorifics, OP/ED templates, theme signatures
+    /// and ASS typography.
     case seasonCarryover
     case incompatible
 

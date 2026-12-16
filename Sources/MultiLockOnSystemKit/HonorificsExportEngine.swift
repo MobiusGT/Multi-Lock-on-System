@@ -63,6 +63,8 @@ public struct HonorificsExportAnalysis: Sendable {
     public let tracks: [HonorificsExportTrack]
     public var hasHonorificVariants: Bool { tracks.count == 2 }
 
+    /// Both sidecars share `options`, so 12-14a `assStyleProfile` typography (or the built-in styles when
+    /// nil), PlayRes/LayoutRes and OP/ED or Karaoke merges stay identical between `eng` and `enm`.
     public func renderASS(options: SubtitleExportOptions = .init()) throws -> [(track: HonorificsExportTrack, script: String)] {
         try tracks.map { track in
             try Task.checkCancellation()
