@@ -39,6 +39,8 @@ struct ExportedSubtitleFile: Identifiable, Hashable, Sendable, Transferable {
 struct ExportSheetView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.undoManager) private var undoManager
 
     @State private var format: SubtitleExportFormat = .ass
     @State private var includeSRT: Bool = true
@@ -90,6 +92,21 @@ struct ExportSheetView: View {
     @State private var activeChapterPreview: ActiveChapterPreview? = nil
     @State private var chapterPreviewLoadTask: Task<Void, Never>?
 
+    // 12-9b dual eng / enm honorifics and local mastering
+    @State private var honorificsPreset: ShowPreset?
+    @State private var honorificAnalysis: HonorificsExportAnalysis?
+    @State private var honorificCandidates: [DiscoveredHonorificCandidate] = []
+    @State private var dualHonorifics = false
+    @State private var showHonorificDiscovery = false
+    @State private var showMasteringSection = false
+    @State private var masterCollectFonts = false
+    @State private var masterExcludeSystemFonts = true
+    @State private var masterHygiene = false
+    @State private var masterSnapFrames = false
+    @State private var masteringExtraMissing = false
+    @State private var lastMastering: ExportMasteringReport?
+    @State private var lastSidecars: [HonorificSidecar] = []
+
     private var isSubCompareExport: Bool {
         model.sidebar == .subCompare && !model.subCompareRows.isEmpty
     }
@@ -137,9 +154,41 @@ struct ExportSheetView: View {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     if hasExportTarget {
                         formatsSection
+                        if exportsASS {
+                            ExportHonorificsSection(
+                                analysis: honorificAnalysis,
+                                candidates: honorificCandidates,
+                                policy: honorificsPolicy,
+                                stem: context?.stem(for: format) ?? filenameStem,
+                                canEditRules: honorificsPreset != nil && exportTask == nil,
+                                isDualEnabled: $dualHonorifics,
+                                showDiscovery: $showHonorificDiscovery,
+                                onAddRule: addHonorificRule
+                            )
+                        }
                         preflightSection
                         preExportQCSection
                         styleOverrideSection
+                        if exportsASS {
+                            ExportMasteringSection(
+                                readiness: model.masteringReadiness,
+                                extraMissing: masteringExtraMissing,
+                                hasVideo: muxSourceVideoURL != nil,
+                                isMuxing: !format.isStandalone && (format == .mkv || alsoMuxMKV),
+                                fontDirectories: context?.fontDirectories ?? [],
+                                mergeSourceCount: hygieneMergePaths.count,
+                                report: lastMastering,
+                                isExpanded: $showMasteringSection,
+                                collectFonts: $masterCollectFonts,
+                                excludeSystemFonts: $masterExcludeSystemFonts,
+                                hygiene: $masterHygiene,
+                                snapFrames: $masterSnapFrames,
+                                onOpenDependencies: {
+                                    model.settingsTab = .dependencies
+                                    openSettings()
+                                }
+                            )
+                        }
                         if !format.isStandalone && muxSourceVideoURL != nil {
                             muxMKVSection
                             mkvChaptersSection
@@ -200,6 +249,18 @@ struct ExportSheetView: View {
                 errorMessage = error.localizedDescription
             }
         }
+        .task(id: HonorificsKey(revision: loadedRevision, policy: honorificsPolicy,
+                                rules: honorificsPreset?.customHonorifics ?? [], ass: exportsASS)) {
+            guard exportsASS, let context else { return }
+            do {
+                let found = try await ExportContext.analyzeHonorifics(context.table.honorifics, engine: honorificsEngine)
+                try Task.checkCancellation()
+                honorificAnalysis = found.analysis
+                honorificCandidates = found.candidates
+            } catch {
+                return
+            }
+        }
         .task(id: destinationURL) {
             let writable = await Self.canWrite(to: destinationURL)
             if !Task.isCancelled { isDestinationWritable = writable }
@@ -213,6 +274,54 @@ struct ExportSheetView: View {
             exportTask?.cancel()
             cancelChapterBackgroundWork(teardownPlayer: true)
         }
+    }
+
+    private struct HonorificsKey: Equatable {
+        let revision: UInt64?
+        let policy: HonorificsPolicy
+        let rules: [CustomHonorificRule]
+        let ass: Bool
+    }
+
+    /// Live preset values, so Add to Show Rules and ⌘Z re-run the analysis immediately.
+    private var honorificsPolicy: HonorificsPolicy {
+        honorificsPreset?.honorificsPolicy ?? context?.policy ?? .flagMismatches
+    }
+
+    private var honorificsEngine: HonorificsExportEngine {
+        HonorificsExportEngine(
+            policy: honorificsPolicy,
+            customHonorifics: honorificsPreset?.customHonorifics ?? [],
+            glossary: context?.glossaryEntries ?? []
+        )
+    }
+
+    private var exportsDualHonorifics: Bool {
+        exportsASS && dualHonorifics && honorificAnalysis?.hasHonorificVariants == true
+    }
+
+    private var masteringAvailable: Bool {
+        model.masteringReadiness.status.isReady && !masteringExtraMissing
+    }
+
+    /// Scripts merged into the exported `.ass`, checked for PlayRes / LayoutRes / border scaling parity.
+    private var hygieneMergePaths: [String] {
+        var paths = injectOPEDTemplates ? matchedOPEDTemplates.map(\.templatePath) : []
+        if isSubCompareExport, let slot = model.subCompareMergeNonDialogueSlot,
+           let path = model.subCompareTracksWithNonDialogueASS.first(where: { $0.slotIndex == slot })?.sourcePath {
+            paths.append(path)
+        }
+        return paths.filter { ["ass", "ssa"].contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }
+    }
+
+    private func addHonorificRule(_ candidate: DiscoveredHonorificCandidate, action: CustomHonorificAction) {
+        guard let preset = honorificsPreset, exportTask == nil else { return }
+        var rules = preset.customHonorifics
+        guard !rules.contains(where: { CustomHonorificRule.normalizedSuffix($0.suffix).lowercased() == candidate.suffix }) else {
+            return
+        }
+        rules.append(CustomHonorificRule(suffix: candidate.suffix, action: action, notes: "Added from Export discovery"))
+        model.replaceCustomHonorifics(rules, for: preset.uid, actionName: "Add Honorific Rule", undoManager: undoManager)
     }
 
     private struct PreflightKey: Equatable {
@@ -357,7 +466,13 @@ struct ExportSheetView: View {
             }
             guard !Task.isCancelled, revision == model.exportRevision else { return }
             prepared.karaoke = model.karaokeMergeSnapshot()
+            honorificsPreset = prepared.presetUID.flatMap { uid in model.fetchPresets().first { $0.uid == uid } }
             if context?.id != prepared.id || context?.isComparison != prepared.isComparison {
+                dualHonorifics = false
+                honorificAnalysis = nil
+                honorificCandidates = []
+                lastMastering = nil
+                lastSidecars = []
                 includeKaraoke = prepared.karaoke?.matches(mediaPath: prepared.mediaPath) ?? false
                 muxFontPaths.removeAll()
                 destinationURL = prepared.directory ?? FileManager.default.temporaryDirectory
@@ -915,6 +1030,14 @@ struct ExportSheetView: View {
                             Spacer(minLength: 0)
                         }
 
+                        if exportsDualHonorifics {
+                            Label("Dual honorifics tracks replace this track. Titles, languages and the default flag follow the honorifics plan above.",
+                                  systemImage: "captions.bubble")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
                         Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
                             GridRow {
                                 Text("Track Title")
@@ -922,6 +1045,7 @@ struct ExportSheetView: View {
                                     .foregroundStyle(.secondary)
                                 TextField("English (Multi Lock-on)", text: $muxTrackTitle)
                                     .textFieldStyle(.roundedBorder)
+                                    .disabled(exportsDualHonorifics)
                                     .focused($focusedField, equals: .muxTrackTitle)
                                     .accessibilityLabel("MKV Track Title")
                                     .help("Matroska track name shown in media players (e.g. IINA, VLC, Plex)")
@@ -947,6 +1071,7 @@ struct ExportSheetView: View {
                                         .toggleStyle(.checkbox)
                                         .help("Mark the new subtitle track as a forced subtitle stream (signs/songs)")
                                 }
+                                .disabled(exportsDualHonorifics)
                             }
 
                             GridRow {
@@ -1693,7 +1818,7 @@ struct ExportSheetView: View {
     // MARK: - Exported Files & Transferable Drag-Out Chips
 
     private func exportedFilesSection(result: SubtitleExportResult) -> some View {
-        let items = draggableItems(for: result)
+        let items = draggableItems(for: result, sidecars: lastSidecars)
 
         return VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.sm) {
@@ -1707,7 +1832,7 @@ struct ExportSheetView: View {
                 Spacer()
 
                 Button("Reveal in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting(result.exportedFiles)
+                    NSWorkspace.shared.activateFileViewerSelecting(result.exportedFiles + lastSidecars.map(\.url))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -1771,13 +1896,17 @@ struct ExportSheetView: View {
         .help("Drag \(item.filename) to Finder, Aegisub, or another app — or click to reveal in Finder")
     }
 
-    private func draggableItems(for result: SubtitleExportResult) -> [ExportedSubtitleFile] {
+    private func draggableItems(for result: SubtitleExportResult, sidecars: [HonorificSidecar]) -> [ExportedSubtitleFile] {
         var list: [ExportedSubtitleFile] = []
         if let srt = result.srtURL {
             list.append(ExportedSubtitleFile(fileURL: srt, formatLabel: "SRT", symbol: "captions.bubble"))
         }
         if let ass = result.assURL {
             list.append(ExportedSubtitleFile(fileURL: ass, formatLabel: "ASS v4+", symbol: "textformat.alt"))
+        }
+        for sidecar in sidecars {
+            list.append(ExportedSubtitleFile(fileURL: sidecar.url, formatLabel: "ASS · \(sidecar.track.languageCode)",
+                                             symbol: "textformat.alt"))
         }
         if let notes = result.releaseNotesURL {
             list.append(ExportedSubtitleFile(fileURL: notes, formatLabel: "Release Notes", symbol: "doc.text"))
@@ -1862,6 +1991,17 @@ struct ExportSheetView: View {
         let ffprobe = model.dependencies.probes[.ffprobe]?.executablePath
         let hasOrdered = request.hasOrderedChapters
         let allowOrderedOverwrite = orderedChaptersUnlocked
+        let masteringOn = masteringAvailable
+        var mastering = ExportMasteringRequest(
+            dualHonorifics: exportsDualHonorifics,
+            honorificsEngine: honorificsEngine,
+            snapFrames: masteringOn && masterSnapFrames && request.muxSource != nil,
+            collectFonts: masteringOn && masterCollectFonts,
+            excludeSystemFonts: masterExcludeSystemFonts,
+            hygiene: masteringOn && masterHygiene,
+            hygieneMergePaths: hygieneMergePaths
+        )
+        if mastering.needsWorker { mastering.launch = model.makeMasteringLaunch() }
         let chaptersForMux: [ChapterDraft]? = (includeChaptersInMux && !chapterDrafts.isEmpty && (!hasOrdered || allowOrderedOverwrite))
             ? ChapterMetadataEngine.normalizeChapters(
                 chapterDrafts,
@@ -1874,32 +2014,51 @@ struct ExportSheetView: View {
                 exportTask = nil
             }
             do {
-                let result = try await request.export(
+                let outcome = try await request.exportMastered(
                     to: destination, format: selectedFormat, injectTemplates: inject,
-                    includeKaraoke: karaoke, purgeCache: cache
+                    includeKaraoke: karaoke, mastering: mastering, purgeCache: cache
                 )
                 try Task.checkCancellation()
                 if cache != nil { model.cacheRevision &+= 1 }
+                let result = outcome.result
                 lastResult = result
+                lastSidecars = outcome.sidecars
+                lastMastering = mastering.needsWorker ? outcome.mastering : nil
+                if outcome.mastering.extraMissing { masteringExtraMissing = true }
                 errorMessage = nil
                 muxedResult = nil
                 muxErrorMessage = nil
-                guard let source = muxSource, let subtitle = result.assURL ?? result.srtURL else { return }
+                var attachments = fonts
+                for path in outcome.mastering.fontPaths where !attachments.contains(path) { attachments.append(path) }
+                if muxSource != nil {
+                    for path in outcome.mastering.fontPaths where !muxFontPaths.contains(path) { muxFontPaths.append(path) }
+                }
+                let single = result.assURL ?? result.srtURL
+                guard let source = muxSource, single != nil || !outcome.sidecars.isEmpty else { return }
                 isMuxing = true
                 let output = MKVMuxer.defaultOutputURL(
                     forSourceVideo: source, inDirectory: destination, stem: request.stem(for: selectedFormat)
                 )
                 let options = MKVMuxOptions(
                     trackTitle: title, languageCode: language, isDefaultTrack: defaultTrack,
-                    isForcedTrack: forced, fontAttachmentPaths: fonts,
+                    isForcedTrack: forced, fontAttachmentPaths: attachments,
                     chapters: chaptersForMux, allowOrderedChapterOverwrite: allowOrderedOverwrite,
                     outputURL: output
                 )
-                let muxed = try await MKVMuxer.mux(
-                    sourceVideoURL: source, subtitleURL: subtitle, options: options,
-                    mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
-                    sourceHasOrderedChapters: hasOrdered
-                )
+                let muxed: MKVMuxResult
+                if outcome.sidecars.isEmpty, let single {
+                    muxed = try await MKVMuxer.mux(
+                        sourceVideoURL: source, subtitleURL: single, options: options,
+                        mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+                        sourceHasOrderedChapters: hasOrdered
+                    )
+                } else {
+                    muxed = try await MKVMuxer.mux(
+                        sourceVideoURL: source, subtitleTracks: outcome.sidecars.map { $0.track.muxInput(url: $0.url) },
+                        options: options, mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+                        sourceHasOrderedChapters: hasOrdered
+                    )
+                }
                 try Task.checkCancellation()
                 muxedResult = muxed
             } catch MKVMuxError.cancelled, is CancellationError {

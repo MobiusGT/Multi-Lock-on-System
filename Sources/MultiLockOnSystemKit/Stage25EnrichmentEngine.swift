@@ -14,6 +14,10 @@ public struct CachedEnrichedSTTSegment: Identifiable, Equatable, Codable, Sendab
     public var mossDialogueText: String?
     public var reconciliationSource: String?
     public var reconciliationNote: String?
+    /// 12-9b honorific-bearing English (`enm` source); nil in older caches or when no honorific was detected.
+    public var englishWithHonorifics: String?
+    /// Unicode scalar spans into `englishWithHonorifics`; nil in older caches.
+    public var honorificSpans: [WorkerHonorificSpan]?
 
     public init(
         id: UUID = UUID(),
@@ -27,7 +31,9 @@ public struct CachedEnrichedSTTSegment: Identifiable, Equatable, Codable, Sendab
         primaryDialogueText: String? = nil,
         mossDialogueText: String? = nil,
         reconciliationSource: String? = nil,
-        reconciliationNote: String? = nil
+        reconciliationNote: String? = nil,
+        englishWithHonorifics: String? = nil,
+        honorificSpans: [WorkerHonorificSpan]? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -41,6 +47,8 @@ public struct CachedEnrichedSTTSegment: Identifiable, Equatable, Codable, Sendab
         self.mossDialogueText = mossDialogueText
         self.reconciliationSource = reconciliationSource
         self.reconciliationNote = reconciliationNote
+        self.englishWithHonorifics = englishWithHonorifics
+        self.honorificSpans = honorificSpans
     }
 
     public init(from decoder: Decoder) throws {
@@ -57,6 +65,8 @@ public struct CachedEnrichedSTTSegment: Identifiable, Equatable, Codable, Sendab
         mossDialogueText = try c.decodeIfPresent(String.self, forKey: .mossDialogueText)
         reconciliationSource = try c.decodeIfPresent(String.self, forKey: .reconciliationSource)
         reconciliationNote = try c.decodeIfPresent(String.self, forKey: .reconciliationNote)
+        englishWithHonorifics = try c.decodeIfPresent(String.self, forKey: .englishWithHonorifics)
+        honorificSpans = try c.decodeIfPresent([WorkerHonorificSpan].self, forKey: .honorificSpans)
     }
 }
 
@@ -71,6 +81,10 @@ public struct AlignedSTTContext: Equatable, Sendable {
     public var mossDialogueText: String
     public var reconciliationSource: String
     public var reconciliationNote: String
+    /// 12-9b `english` with retained honorifics, joined the same way. Empty when no matched segment carries spans.
+    public var englishWithHonorifics: String
+    /// Spans shifted into `englishWithHonorifics` (Unicode scalar offsets).
+    public var honorificSpans: [WorkerHonorificSpan]
 
     public init(
         original: String = "",
@@ -81,7 +95,9 @@ public struct AlignedSTTContext: Equatable, Sendable {
         primaryDialogueText: String = "",
         mossDialogueText: String = "",
         reconciliationSource: String = "",
-        reconciliationNote: String = ""
+        reconciliationNote: String = "",
+        englishWithHonorifics: String = "",
+        honorificSpans: [WorkerHonorificSpan] = []
     ) {
         self.original = original
         self.romanized = romanized
@@ -92,6 +108,8 @@ public struct AlignedSTTContext: Equatable, Sendable {
         self.mossDialogueText = mossDialogueText
         self.reconciliationSource = reconciliationSource
         self.reconciliationNote = reconciliationNote
+        self.englishWithHonorifics = englishWithHonorifics
+        self.honorificSpans = honorificSpans
     }
 
     public var isEmpty: Bool {
@@ -191,6 +209,7 @@ public enum STTTimestampAligner: Sendable {
         let originals = matched.map(\.text).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let romanized = matched.map(\.romanized).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let english = matched.map(\.englishTranslation).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let retained = retainedHonorifics(matched)
 
         var uniqueSpeakers: [String] = []
         for seg in matched {
@@ -219,8 +238,38 @@ public enum STTTimestampAligner: Sendable {
             primaryDialogueText: primaries.joined(separator: " "),
             mossDialogueText: mosses.joined(separator: " "),
             reconciliationSource: notableReconciled?.reconciliationSource ?? "",
-            reconciliationNote: notableReconciled?.reconciliationNote ?? ""
+            reconciliationNote: notableReconciled?.reconciliationNote ?? "",
+            englishWithHonorifics: retained.text,
+            honorificSpans: retained.spans
         )
+    }
+
+    /// Mirror the `english` join over the honorific-bearing text, shifting each span by the scalars before it.
+    /// Leading whitespace is trimmed per segment exactly like `english`, so offsets move with it.
+    private static func retainedHonorifics(_ matched: [CachedEnrichedSTTSegment]) -> (text: String, spans: [WorkerHonorificSpan]) {
+        guard matched.contains(where: { !($0.honorificSpans ?? []).isEmpty }) else { return ("", []) }
+        var parts: [String] = []
+        var spans: [WorkerHonorificSpan] = []
+        var offset = 0
+        for segment in matched {
+            let hasSpans = !(segment.honorificSpans ?? []).isEmpty
+            let raw = hasSpans ? (segment.englishWithHonorifics ?? segment.englishTranslation) : segment.englishTranslation
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if !parts.isEmpty { offset += 1 }
+            let lead = raw.unicodeScalars.prefix { CharacterSet.whitespacesAndNewlines.contains($0) }.count
+            let length = trimmed.unicodeScalars.count
+            for var span in segment.honorificSpans ?? [] {
+                span.start += offset - lead
+                span.end += offset - lead
+                // Drop evidence that falls outside its trimmed segment. Export validates every span again.
+                guard span.start >= offset, span.end <= offset + length, span.end > span.start else { continue }
+                spans.append(span)
+            }
+            parts.append(trimmed)
+            offset += length
+        }
+        return (parts.joined(separator: " "), spans)
     }
 
     /// Lightweight meaning-divergence detector comparing Stage 2 OCR English against Stage 2.5

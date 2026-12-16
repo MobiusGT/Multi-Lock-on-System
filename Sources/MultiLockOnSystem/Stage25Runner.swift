@@ -29,6 +29,8 @@ struct Stage25RunRequest: Sendable {
     let jobUID: UUID
     let sttSegments: [CachedSTTSegment]
     let preset: ShowPresetSnapshot
+    /// 12-9b: the active Show Preset policy. Custom rules travel in `preset.customHonorifics`.
+    let honorificsPolicy: HonorificsPolicy
     let engines: EngineConfiguration
     let resolvedBaseURL: String?
     let fallbackEngine: String?
@@ -162,7 +164,9 @@ enum Stage25Runner {
             fallbackEngine: request.fallbackEngine,
             fallbackModel: request.fallbackModel,
             fallbackBaseURL: request.fallbackBaseURL,
-            mockBatchResponses: request.mockBatchResponses
+            mockBatchResponses: request.mockBatchResponses,
+            honorificsPolicy: request.honorificsPolicy,
+            customHonorifics: request.preset.customHonorifics
         )
 
         let execution = try await WorkerProcessClient.execute(
@@ -214,7 +218,9 @@ enum Stage25Runner {
                 primaryDialogueText: seg.primaryDialogueText,
                 mossDialogueText: seg.mossDialogueText,
                 reconciliationSource: seg.reconciliationSource,
-                reconciliationNote: seg.reconciliationNote
+                reconciliationNote: seg.reconciliationNote,
+                englishWithHonorifics: seg.englishWithHonorifics,
+                honorificSpans: seg.honorificSpans
             )
         }
 

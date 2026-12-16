@@ -88,7 +88,9 @@ private struct STTCompareWorkspace: View {
                 .overlay(alignment: .bottom) { Divider() }
 
             if !activeJobCues.isEmpty {
-                CueReviewToolbar(counts: index.counts, selection: $chip, showWaveform: $showWaveform)
+                // Probed on the grid: 20 pt below the controls and 16 pt above the first card or table row.
+                CueReviewToolbar(counts: index.counts, selection: $chip, showWaveform: $showWaveform, probe: "stt-review")
+                    .padding(.top, Space.xs)
                 if showWaveform, let cue = selectedCue {
                     CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [])
                         .padding(.horizontal, Space.margin)
@@ -345,7 +347,9 @@ private struct STTCompareWorkspace: View {
                     }
                 }
                 .gridProbe("stt-cards", area: "page")
-                .padding(Space.margin)
+                .padding(.horizontal, Space.margin)
+                .padding(.top, Space.md)
+                .padding(.bottom, Space.margin)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .onChange(of: model.selectedCueUID) { _, target in
@@ -388,7 +392,9 @@ private struct STTCompareWorkspace: View {
                 }
             }
             .gridProbe("stt-table", area: "page")
-            .padding(Space.margin)
+            .padding(.horizontal, Space.margin)
+            .padding(.top, Space.md)
+            .padding(.bottom, Space.margin)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }

@@ -377,6 +377,7 @@ extension AppModel {
             jobUID: job.uid,
             sttSegments: sttSegments,
             preset: inputs.preset,
+            honorificsPolicy: resolvedPreset(for: job)?.honorificsPolicy ?? .flagMismatches,
             engines: modelCache.executionConfiguration(inputs.engines, language: inputs.preset.sourceLanguage),
             resolvedBaseURL: resolvedBaseURL,
             fallbackEngine: fallbackEngine,
@@ -524,6 +525,7 @@ extension AppModel {
             cue.sttMossDialogueText = aligned.mossDialogueText
             cue.sttReconciliationSource = aligned.reconciliationSource
             cue.sttReconciliationNote = aligned.reconciliationNote
+            cue.sttHonorificsJSON = CueHonorificEvidence(aligned)?.encoded() ?? ""
 
             let ocrText = cue.editedText.isEmpty ? (cue.engineBText.isEmpty ? cue.engineAText : cue.engineBText) : cue.editedText
             let diverged = !cue.isNoise && STTTimestampAligner.detectMeaningDivergence(

@@ -151,10 +151,13 @@ struct SeasonConsistencyPanel: View {
 
     private func episodeOverview(_ report: SeasonConsistencyReport) -> some View {
         Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+            // The flexible Episode column fills the card, so counts and Jump stay flush with its right edge.
             GridRow {
                 Text("Episode")
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Text("Show Preset")
                 Text("Median CPS")
+                    .fixedSize()
                 ForEach(SeasonFindingCategory.allCases) { category in
                     Image(systemName: category.symbol)
                         .help(category.title)
@@ -172,6 +175,7 @@ struct SeasonConsistencyPanel: View {
                     Label(episode.title, systemImage: episode.source == .comparisonSession ? SidebarItem.subCompare.symbol : "film")
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Text("\(episode.presetName) · \(episode.honorificsPolicy.shortTitle)")
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -179,10 +183,12 @@ struct SeasonConsistencyPanel: View {
                     Text(episode.medianCPS.map { String(format: "%.1f", $0) } ?? "—")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                        .fixedSize()
                     ForEach(SeasonFindingCategory.allCases) { category in
                         let count = episode.count(category)
                         Text("\(count)")
                             .monospacedDigit()
+                            .fixedSize()
                             .foregroundStyle(count == 0 ? StatusTone.neutral.foreground : StatusTone.warning.foreground)
                             .gridColumnAlignment(.trailing)
                             .accessibilityLabel("\(category.title): \(count)")
@@ -192,6 +198,7 @@ struct SeasonConsistencyPanel: View {
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
+                    .fixedSize()
                     .help("Open \(episode.title) in \(episode.source == .comparisonSession ? "Sub Compare" : "STT Compare")")
                     .accessibilityLabel("Jump to \(episode.title)")
                 }
@@ -323,6 +330,7 @@ private struct SeasonFindingRow: View {
 
             Spacer(minLength: Space.sm)
 
+            // Actions keep their size; the text column wraps first at minimum window widths.
             HStack(spacing: Space.xs) {
                 if finding.isFixable {
                     Button("Apply Fix", action: onFix)
@@ -341,8 +349,10 @@ private struct SeasonFindingRow: View {
                         ? "Select this line in Sub Compare"
                         : "Select this cue in STT Compare")
             }
+            .fixedSize()
         }
         .padding(Space.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Surface.card, in: shape)
         .accessibilityElement(children: .contain)
     }

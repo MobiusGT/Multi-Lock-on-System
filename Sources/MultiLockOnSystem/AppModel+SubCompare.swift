@@ -1522,6 +1522,7 @@ extension AppModel {
             jobUID: subCompareSessionID,
             sttSegments: segments,
             preset: presetSnapshot,
+            honorificsPolicy: resolvedSubComparePreset()?.honorificsPolicy ?? .flagMismatches,
             engines: effectiveEngines,
             resolvedBaseURL: resolvedBaseURL,
             fallbackEngine: nil,

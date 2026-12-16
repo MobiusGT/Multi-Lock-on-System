@@ -605,7 +605,8 @@ public enum SubtitleExporter: Sendable {
         )
     }
 
-    private static func writeUTF8(_ string: String, to url: URL, directoryPath: String) throws {
+    /// Atomic UTF-8 write with the regular-file guard and writable-folder error mapping used by every export.
+    public static func writeUTF8(_ string: String, to url: URL, directoryPath: String) throws {
         guard SafeFiles.regular(url, limit: Int.max, allowMissing: true) else {
             throw SubtitleExportError.writeFailed(fileName: url.lastPathComponent, reason: "Choose a regular file or a new name.")
         }

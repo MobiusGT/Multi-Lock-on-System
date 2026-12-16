@@ -366,6 +366,8 @@ nonisolated final class SubtitleCue {
     var sttMossDialogueText: String = ""
     var sttReconciliationSource: String = ""
     var sttReconciliationNote: String = ""
+    /// 12-9b JSON `CueHonorificEvidence` from Stage 2.5; empty in older stores and when no honorific was retained.
+    var sttHonorificsJSON: String = ""
     var qaNote: String = ""
     var qaFlagReason: String = ""
     var qaSuggestion: String = ""

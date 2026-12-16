@@ -94,16 +94,22 @@ struct DependenciesSettings: View {
 
             VStack(alignment: .leading, spacing: Space.sm) {
                 ForEach(WorkerExtra.allCases) { extra in
-                    Toggle(
-                        extra.title,
-                        isOn: Binding(
-                            get: { worker.selectedExtras.contains(extra) },
-                            set: { worker.toggleExtra(extra, isEnabled: $0, undoManager: undoManager) }
+                    HStack(spacing: Space.sm) {
+                        Toggle(
+                            extra.title,
+                            isOn: Binding(
+                                get: { worker.selectedExtras.contains(extra) },
+                                set: { worker.toggleExtra(extra, isEnabled: $0, undoManager: undoManager) }
+                            )
                         )
-                    )
-                    .toggleStyle(.checkbox)
-                    .disabled(deps.isBusy)
-                    .help(workerExtraHelp(extra))
+                        .toggleStyle(.checkbox)
+                        .disabled(deps.isBusy)
+                        .help(workerExtraHelp(extra))
+                        if extra == .mastering {
+                            Spacer(minLength: Space.xs)
+                            masteringBadge
+                        }
+                    }
                 }
             }
             .padding(.vertical, Space.xs)
@@ -158,7 +164,7 @@ struct DependenciesSettings: View {
                 Text("Python Worker Environment")
                 InfoPopoverButton(
                     title: "Python Worker Extras",
-                    message: "Each optional extra powers specific local pipeline stages:\n\n• audio (mlx-whisper): Stage 1.5 Audio Speech-to-Text\n• audio-hf and audio-haas: Transformers and Haas transcription\n• diarization: WavLM speaker matching across chunks. Download WavLM Base Plus SV below.\n• mlx-vlm: Stage 2 & Stage 2.5 local Apple Silicon Vision/LLM engines\n• paddle (RapidOCR): Stage 2 fast local OCR\n• romanize: Stage 2.5 offline Japanese, Chinese, and Korean romanization"
+                    message: "Each optional extra powers specific local pipeline stages:\n\n• audio (mlx-whisper): Stage 1.5 Audio Speech-to-Text\n• audio-hf and audio-haas: Transformers and Haas transcription\n• diarization: WavLM speaker matching across chunks. Download WavLM Base Plus SV below.\n• mlx-vlm: Stage 2 & Stage 2.5 local Apple Silicon Vision/LLM engines\n• paddle (RapidOCR): Stage 2 fast local OCR\n• romanize: Stage 2.5 offline Japanese, Chinese, and Korean romanization\n• mastering (FontCollector + VideoTimestamps): Export font collection, ASS hygiene checks and frame-boundary timing snap"
                 )
             }
         } footer: {
@@ -475,6 +481,15 @@ struct DependenciesSettings: View {
         }
     }
 
+    /// Same `EngineReadinessContext.mastering()` check the Export sheet uses, so Ready is never shown early.
+    private var masteringBadge: some View {
+        let check = model.masteringReadiness
+        return StatusBadge(title: check.status.badgeTitle, symbol: check.status.symbol, tone: check.status.tone)
+            .help(check.status.isReady
+                ? "FontCollector and VideoTimestamps are installed in the worker environment"
+                : check.detail.isEmpty ? "Install the Mastering Tools extra, then verify the worker" : check.detail)
+    }
+
     private func workerExtraHelp(_ extra: WorkerExtra) -> String {
         switch extra {
         case .audioHF: "Install Transformers, PyTorch and Accelerate for Kotoba, Anime Whisper, Qwen3-ASR and MOSS"
@@ -483,7 +498,7 @@ struct DependenciesSettings: View {
         case .audio: "Install mlx-whisper for Stage 1.5 local Audio Speech-to-Text"
         case .mlxVLM: "Install mlx-vlm for Stage 2 & Stage 2.5 local Apple Silicon Vision LLMs"
         case .paddle: "Install RapidOCR with bundled weights for Stage 2 local PaddleOCR"
-        case .mastering: "Install FontCollector and VideoTimestamps for local subtitle mastering"
+        case .mastering: "Install FontCollector and VideoTimestamps for Export font collection, ASS hygiene checks and frame-boundary timing snap"
         case .romanize: "Install deterministic local Japanese, Chinese, and Korean romanizers"
         }
     }

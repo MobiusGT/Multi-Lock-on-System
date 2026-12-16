@@ -39,8 +39,46 @@ extension ExportableSubtitleCue {
     }
 }
 
+/// 12-9b Stage 2.5 honorific evidence stored on a cue (`SubtitleCue.sttHonorificsJSON`).
+/// `english` is the policy-applied STT English the spans were computed against.
+nonisolated struct CueHonorificEvidence: Codable, Equatable, Sendable {
+    var english: String
+    var withHonorifics: String
+    var spans: [WorkerHonorificSpan]
+
+    init?(_ aligned: AlignedSTTContext) {
+        guard !aligned.honorificSpans.isEmpty, !aligned.englishWithHonorifics.isEmpty else { return nil }
+        english = aligned.english
+        withHonorifics = aligned.englishWithHonorifics
+        spans = aligned.honorificSpans
+    }
+
+    init?(json: String) {
+        guard !json.isEmpty, let data = json.data(using: .utf8),
+              let value = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        self = value
+    }
+
+    func encoded() -> String? {
+        (try? JSONEncoder().encode(self)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    /// Attach evidence only while the exported text is still the Stage 2.5 English it describes.
+    /// OCR text, user edits, merges and splits fall back to visible-text detection.
+    static func exportCue(_ cue: ExportableSubtitleCue, id: String, json: String) -> HonorificsExportCue {
+        guard let evidence = CueHonorificEvidence(json: json),
+              cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                == evidence.english.trimmingCharacters(in: .whitespacesAndNewlines)
+        else { return HonorificsExportCue(cue, id: id) }
+        return HonorificsExportCue(cue, id: id, englishWithHonorifics: evidence.withHonorifics,
+                                   honorificSpans: evidence.spans)
+    }
+}
+
 nonisolated struct ExportCueTable: Sendable {
     var cues: [ExportableSubtitleCue] = []
+    /// Mirrors `cues` one-to-one for the dual `eng` / `enm` analysis.
+    var honorifics: [HonorificsExportCue] = []
     var inputs: [SubtitleQCCueInput] = []
     var chapterCues: [WorkerChapterCueInput] = []
     var exportable = 0
@@ -49,12 +87,14 @@ nonisolated struct ExportCueTable: Sendable {
 
     init(_ records: [SubtitleCue]) {
         cues.reserveCapacity(records.count)
+        honorifics.reserveCapacity(records.count)
         inputs.reserveCapacity(records.count)
         chapterCues.reserveCapacity(records.count)
         for cue in records {
             if Task.isCancelled { break }
             let value = ExportableSubtitleCue(record: cue)
             cues.append(value)
+            honorifics.append(CueHonorificEvidence.exportCue(value, id: cue.uid.uuidString, json: cue.sttHonorificsJSON))
             inputs.append(SubtitleQCCueInput(id: cue.uid, exportable: value))
             if cue.isNoise { noise += 1; continue }
             if cue.isTypeset { typeset += 1 }
@@ -76,6 +116,7 @@ nonisolated struct ExportCueTable: Sendable {
 
     init(rows: [SubCompareRow], cues: [ExportableSubtitleCue]) {
         self.cues = cues
+        honorifics = cues.map { HonorificsExportCue($0) }
         exportable = cues.count
         inputs = rows.map { row in
             SubtitleQCCueInput(
@@ -110,6 +151,9 @@ nonisolated struct ExportContext: Sendable {
     let durationMs: Int
     let honorificsPolicy: String
     let glossary: [WorkerGlossaryTerm]
+    /// 12-9b local honorifics analysis inputs. Custom rules are read live from the preset in the sheet.
+    let presetUID: UUID?
+    let glossaryEntries: [ShowGlossaryEntry]
     let sceneBoundaries: [SceneCutBoundary]
     let sceneCutsCacheDirectory: URL?
     let opening: String?
@@ -123,6 +167,10 @@ nonisolated struct ExportContext: Sendable {
     var directory: URL?
     /// S-057 karaoke synthesized in the Karaoke workspace, merged via `extraASSBundles` when included.
     var karaoke: KaraokeMergeSnapshot?
+    /// FontCollector search folders: OP/ED template folders and a `fonts` folder beside the source.
+    var fontDirectories: [String] = []
+
+    var policy: HonorificsPolicy { HonorificsPolicy(rawValue: honorificsPolicy) ?? .flagMismatches }
 
     var effectiveDurationMs: Int {
         max(
@@ -195,6 +243,19 @@ nonisolated struct ExportContext: Sendable {
                 if !isComparison || snapshot.writableParent != nil { snapshot.directory = parent }
             }
         }
+        var fontDirectories: [String] = []
+        let templateParents = [opening, ending].compactMap { $0 }.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
+        let sourceParent = sourcePath.isEmpty ? [] : [URL(fileURLWithPath: sourcePath).deletingLastPathComponent()]
+        let candidates = templateParents + sourceParent.flatMap { parent in
+            ["fonts", "Fonts", "attachments"].map { parent.appending(path: $0, directoryHint: .isDirectory) }
+        }
+        for url in candidates where !fontDirectories.contains(url.path) {
+            var isFolder: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isFolder), isFolder.boolValue {
+                fontDirectories.append(url.path)
+            }
+        }
+        snapshot.fontDirectories = fontDirectories
         if snapshot.directory == nil, let trackPath {
             let parent = URL(fileURLWithPath: trackPath).deletingLastPathComponent()
             if fm.isWritableFile(atPath: parent.path) { snapshot.directory = parent }
@@ -329,7 +390,8 @@ extension AppModel {
                 revisions: makeSubCompareReleaseNoteEntries(), chapters: subCompareChapters,
                 hasOrderedChapters: subCompareHasOrderedChapters, durationMs: durationMs,
                 honorificsPolicy: preset?.honorificsPolicy.rawValue ?? HonorificsPolicy.flagMismatches.rawValue,
-                glossary: glossaryTerms, sceneBoundaries: subCompareBoundaries,
+                glossary: glossaryTerms, presetUID: preset?.uid, glossaryEntries: preset?.glossaryEntries ?? [],
+                sceneBoundaries: subCompareBoundaries,
                 sceneCutsCacheDirectory: sceneCutsCacheDir,
                 opening: preset?.openingTemplateASSPath, ending: preset?.endingTemplateASSPath,
                 options: SubtitleExportOptions(
@@ -359,7 +421,8 @@ extension AppModel {
             hasOrderedChapters: job.hasOrderedChapters,
             durationMs: max(0, Int((job.durationSeconds * 1_000).rounded())),
             honorificsPolicy: preset?.honorificsPolicy.rawValue ?? HonorificsPolicy.flagMismatches.rawValue,
-            glossary: glossaryTerms, sceneBoundaries: matchingTimingBoundaries,
+            glossary: glossaryTerms, presetUID: preset?.uid, glossaryEntries: preset?.glossaryEntries ?? [],
+            sceneBoundaries: matchingTimingBoundaries,
             sceneCutsCacheDirectory: sceneCutsCacheDir,
             opening: preset?.openingTemplateASSPath, ending: preset?.endingTemplateASSPath,
             options: SubtitleExportOptions(

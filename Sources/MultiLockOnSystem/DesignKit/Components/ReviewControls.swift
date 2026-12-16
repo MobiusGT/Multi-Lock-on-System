@@ -138,8 +138,24 @@ struct CueReviewToolbar: View {
     let counts: [ReviewChip: Int]
     @Binding var selection: ReviewChip?
     @Binding var showWaveform: Bool
+    /// Optional layout probe in the `page` area. A probed toolbar keeps a 24 pt grid row height.
+    var probe: String? = nil
 
     var body: some View {
+        if let probe {
+            content
+                .frame(height: Space.xxl)
+                .gridProbe(probe, area: "page")
+                .padding(.horizontal, Space.margin)
+                .padding(.vertical, Space.xs)
+        } else {
+            content
+                .padding(.horizontal, Space.margin)
+                .padding(.vertical, Space.xs)
+        }
+    }
+
+    private var content: some View {
         HStack(spacing: Space.sm) {
             QuickFilterChips(counts: counts, selection: $selection)
             HStack(spacing: Space.sm) {
@@ -163,8 +179,6 @@ struct CueReviewToolbar: View {
             }
             .kitGlassContainer(spacing: Space.sm)
         }
-        .padding(.horizontal, Space.margin)
-        .padding(.vertical, Space.xs)
     }
 }
 
