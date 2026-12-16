@@ -158,7 +158,7 @@ struct DependenciesSettings: View {
                 Text("Python Worker Environment")
                 InfoPopoverButton(
                     title: "Python Worker Extras",
-                    message: "Each optional extra powers specific local pipeline stages:\n\n• audio (mlx-whisper): Stage 1.5 Audio Speech-to-Text\n• mlx-vlm: Stage 2 & Stage 2.5 local Apple Silicon Vision/LLM engines\n• paddle (RapidOCR): Stage 1 & Stage 2 fast local OCR\n• romanize: Stage 2.5 offline Japanese, Chinese, and Korean romanization"
+                    message: "Each optional extra powers specific local pipeline stages:\n\n• audio (mlx-whisper): Stage 1.5 Audio Speech-to-Text\n• audio-hf and audio-haas: Transformers and Haas transcription\n• diarization: WavLM speaker matching across chunks. Download WavLM Base Plus SV below.\n• mlx-vlm: Stage 2 & Stage 2.5 local Apple Silicon Vision/LLM engines\n• paddle (RapidOCR): Stage 2 fast local OCR\n• romanize: Stage 2.5 offline Japanese, Chinese, and Korean romanization"
                 )
             }
         } footer: {
@@ -477,9 +477,12 @@ struct DependenciesSettings: View {
 
     private func workerExtraHelp(_ extra: WorkerExtra) -> String {
         switch extra {
+        case .audioHF: "Install Transformers, PyTorch and Accelerate for Kotoba, Anime Whisper, Qwen3-ASR and MOSS"
+        case .audioHaas: "Install haas-mlx for local Haas transcription with Python 3.12 or later"
+        case .diarization: "Install PyTorch and Transformers, then download WavLM Base Plus SV in Local Model Cache"
         case .audio: "Install mlx-whisper for Stage 1.5 local Audio Speech-to-Text"
         case .mlxVLM: "Install mlx-vlm for Stage 2 & Stage 2.5 local Apple Silicon Vision LLMs"
-        case .paddle: "Install RapidOCR for Stage 1 and Stage 2 local PaddleOCR"
+        case .paddle: "Install RapidOCR with bundled weights for Stage 2 local PaddleOCR"
         case .romanize: "Install deterministic local Japanese, Chinese, and Korean romanizers"
         }
     }
@@ -534,7 +537,7 @@ private struct AddCustomModelSheet: View {
             Form {
                 AdaptiveOptionPicker(
                     "Model role",
-                    options: LocalModelKind.allCases,
+                    options: [.audioSTT, .visionLLM],
                     selection: $role,
                     help: "Choose whether this model is used for Vision OCR or Audio STT"
                 ) { $0.rawValue }
@@ -812,11 +815,9 @@ private struct LocalModelCacheRow: View {
                         Text(status.spec.displayName)
                             .font(.headline)
                             .lineLimit(1)
-                        StatusBadge(
-                            title: fitRating.rawValue,
-                            symbol: fitRating.symbol,
-                            tone: fitTone
-                        )
+                        if status.spec.kind != .speakerStitching {
+                            StatusBadge(title: fitRating.rawValue, symbol: fitRating.symbol, tone: fitTone)
+                        }
                         if status.spec.kind == .audioSTT {
                             let caps = ASRModelCapabilities.resolve(forModelID: status.spec.repoID)
                             if !caps.uiWarningSummary.isEmpty {
@@ -844,6 +845,12 @@ private struct LocalModelCacheRow: View {
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                    }
+
+                    if status.spec.kind == .speakerStitching {
+                        let check = model.engines.readinessContext(model.modelCache).speakerStitching()
+                        StatusBadge(title: check.status.badgeTitle, symbol: check.status.symbol, tone: check.status.tone)
+                            .help(check.detail.isEmpty ? status.spec.note : check.detail)
                     }
 
                     Text(status.spec.linkedLocalPath ?? status.spec.repoID)

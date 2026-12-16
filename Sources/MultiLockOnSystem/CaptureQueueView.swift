@@ -34,8 +34,10 @@ struct CaptureQueuePage: View {
         return jobs.first
     }
 
-    private var readiness: ReadinessSummary {
-        model.activeReadinessSummary()
+    private var readiness: (summary: ReadinessSummary, issue: EngineCheck?) {
+        let job = selectedJob
+        let preset = presets.first { $0.uid == job?.presetUID } ?? presets.first { $0.name == job?.presetName } ?? presets.first
+        return model.pipelineReadiness(for: job, language: preset?.sourceLanguage ?? "jpn")
     }
 
     private var subtitleText: String {
@@ -45,16 +47,18 @@ struct CaptureQueuePage: View {
 
     @ViewBuilder
     private var readinessBanner: some View {
-        if !readiness.isReady {
+        let (summary, issue) = readiness
+        if !summary.isReady {
+            let dependencies = issue?.status.needsDependencies ?? true
             InlineBanner(
                 symbol: "exclamationmark.triangle.fill",
-                title: readiness.bannerTitle,
-                detail: "Install or locate these tools in Settings to run extraction jobs.",
-                tone: .warning,
-                actionTitle: "Open Dependencies…",
-                actionHelp: "Open Settings to install missing tools (⌘,)"
+                title: issue?.status.badgeTitle ?? summary.bannerTitle,
+                detail: issue?.detail ?? "Install or locate these tools in Settings to run extraction jobs.",
+                tone: issue?.status.tone ?? .warning,
+                actionTitle: dependencies ? "Open Dependencies…" : "Open Engines Settings…",
+                actionHelp: "Review pipeline requirements in Settings (⌘,)"
             ) {
-                model.settingsTab = .dependencies
+                model.settingsTab = dependencies ? .dependencies : .engines
                 openSettings()
             }
             .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
@@ -82,7 +86,7 @@ struct CaptureQueuePage: View {
 
     @ViewBuilder
     private var extractionErrorBanner: some View {
-        if let errorText = model.extractionErrorMessage {
+        if let errorText = model.extractionErrorMessage, errorText != model.pipelineIssue?.detail {
             InlineBanner(
                 symbol: "exclamationmark.triangle.fill",
                 title: "Extraction Issue",
@@ -189,7 +193,7 @@ struct CaptureQueuePage: View {
                 .padding(Space.margin)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .gridArea("page")
-                .kitMotion(.gentle, value: readiness.isReady)
+                .kitMotion(.gentle, value: readiness.summary.isReady)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.lg) {

@@ -79,6 +79,15 @@ struct ContentView: View {
             guard model.activeExportJob() != nil else { return }
             showExportSheet = true
         }
+        .alert("Check Pipeline Settings", isPresented: $model.showingPipelineIssue, presenting: model.pipelineIssue) { issue in
+            Button(issue.status.needsDependencies ? "Open Dependencies…" : "Open Engines Settings…") {
+                model.settingsTab = issue.status.needsDependencies ? .dependencies : .engines
+                openSettings()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { issue in
+            Text(issue.detail)
+        }
         .sheet(isPresented: $showExportSheet) {
             ExportSheetView()
                 .environment(model)

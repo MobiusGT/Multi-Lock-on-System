@@ -87,4 +87,56 @@ struct ModelCacheScannerTests {
         #expect(ModelCacheScanner.formatByteCount(0) == "0 B")
         #expect(ModelCacheScanner.formatByteCount(1_500_000_000).contains("GB"))
     }
+
+    @Test("WavLM uses the worker's Hub cache and verifies the active revision and feature extractor")
+    func wavLMSnapshot() throws {
+        let spec = try #require(LocalModelSpec.catalog.first { $0.repoID == "microsoft/wavlm-base-plus-sv" })
+        #expect(spec.requiredExtra == .diarization)
+        #expect(spec.kind == .speakerStitching)
+        #expect(!LocalModelSpec.audioCatalog.contains(spec))
+        #expect(spec.estimatedStorageGB == 0.4)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appending(path: spec.directoryName)
+        #expect(spec.directoryName == "models--microsoft--wavlm-base-plus-sv")
+        let args = ModelCacheScanner.downloadCommandArguments(spec: spec, destinationDirectory: directory)
+        #expect(args.contains("--no-sync"))
+        #expect(args.last == "hub")
+        func presence() -> LocalModelPresence {
+            ModelCacheScanner.scan(spec: spec, rootDirectory: root).presence
+        }
+        #expect(presence() == .notDownloaded)
+        let fm = FileManager.default
+        let revision = String(repeating: "a", count: 40)
+        let snapshot = directory.appending(path: "snapshots/" + revision)
+        for path in [snapshot, directory.appending(path: "refs"), directory.appending(path: "blobs")] {
+            try fm.createDirectory(at: path, withIntermediateDirectories: true)
+        }
+        try Data(revision.utf8).write(to: directory.appending(path: "refs/main"))
+        try Data("{}".utf8).write(to: snapshot.appending(path: "config.json"))
+        let blob = directory.appending(path: "blobs/test")
+        try Data(repeating: 42, count: 1024).write(to: blob)
+        try fm.createSymbolicLink(at: snapshot.appending(path: "pytorch_model.bin"), withDestinationURL: blob)
+        #expect(presence() == .incomplete)
+        try Data("{}".utf8).write(to: snapshot.appending(path: "preprocessor_config.json"))
+        #expect(presence() == .verified)
+        try fm.removeItem(at: blob)
+        #expect(presence() == .incomplete)
+    }
+
+    @Test("A partial sharded checkpoint cannot pass verification")
+    func missingShard() throws {
+        let spec = try #require(LocalModelSpec.visionCatalog.first)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: spec.directoryName)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: folder.appending(path: "config.json"))
+        let index = #"{"weight_map":{"a":"model-1-of-2.safetensors","b":"model-2-of-2.safetensors"}}"#
+        try Data(index.utf8).write(to: folder.appending(path: "model.safetensors.index.json"))
+        try Data([1]).write(to: folder.appending(path: "model-1-of-2.safetensors"))
+        #expect(ModelCacheScanner.scan(spec: spec, rootDirectory: root).presence == .incomplete)
+        try Data([2]).write(to: folder.appending(path: "model-2-of-2.safetensors"))
+        #expect(ModelCacheScanner.scan(spec: spec, rootDirectory: root).presence == .verified)
+    }
 }

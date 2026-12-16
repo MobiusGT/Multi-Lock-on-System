@@ -204,6 +204,7 @@ extension AppModel {
         isBatchRunning = true
         interruptedBatchBannerMessage = nil
         interruptedBatchJobUIDs = []
+        pipelineIssue = nil
         extractionErrorMessage = nil
         persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "")
 
@@ -404,6 +405,10 @@ extension AppModel {
                 )
                 return
             case .failed(let message):
+                if pipelineIssue != nil {
+                    persistBatchQueueState(wasRunningOrPaused: true, pauseReason: message)
+                    return
+                }
                 batchFailedCount += 1
                 if let failedJob = fetchJob(uid: jobUID) {
                     failedJob.status = .failed

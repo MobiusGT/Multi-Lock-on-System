@@ -111,7 +111,7 @@ extension AppModel {
                 }
             } else {
                 fallbackEngine = Stage2VisionEngine.mlxVLM.rawValue
-                fallbackModel = modelCache.recommendedVisionModelID
+                fallbackModel = modelCache.localReference(modelCache.recommendedVisionModelID)
             }
         }
 
@@ -151,7 +151,7 @@ extension AppModel {
             stage1Cues: stage1Cues,
             sttSegments: sttSegments,
             preset: inputs.preset,
-            engines: inputs.engines,
+            engines: modelCache.executionConfiguration(inputs.engines, language: inputs.preset.sourceLanguage),
             resolvedBaseURL: resolvedBaseURL,
             fallbackEngine: fallbackEngine,
             fallbackModel: fallbackModel,
@@ -189,6 +189,7 @@ extension AppModel {
             }
         }
 
+        let credentialRevision = engines.credentialRevision
         extractionTask = Task { [weak self] in
             guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
@@ -242,6 +243,8 @@ extension AppModel {
                 )
             } catch {
                 guard let self, self.extractionRunToken == token else { return }
+                self.engines.recordAuthenticationFailure(error, stage: .stage2VisionOCR,
+                                                         config: inputs.engines, revision: credentialRevision)
                 self.finishStage2Extraction(jobUID: jobUID, outcome: nil, error: error)
             }
         }
@@ -556,7 +559,7 @@ extension AppModel {
                 }
             } else {
                 fallbackEngine = Stage35QAEngine.localLLM.rawValue
-                fallbackModel = modelCache.recommendedVisionModelID
+                fallbackModel = modelCache.localReference(modelCache.recommendedVisionModelID)
             }
         }
 
@@ -577,7 +580,7 @@ extension AppModel {
             jobUID: job.uid,
             cues: qaInputs,
             preset: inputs.preset,
-            engines: inputs.engines,
+            engines: modelCache.executionConfiguration(inputs.engines, language: inputs.preset.sourceLanguage),
             resolvedBaseURL: resolvedBaseURL,
             fallbackEngine: fallbackEngine,
             fallbackModel: fallbackModel,
@@ -611,6 +614,7 @@ extension AppModel {
             }
         }
 
+        let credentialRevision = engines.credentialRevision
         extractionTask = Task { [weak self] in
             guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
@@ -648,6 +652,8 @@ extension AppModel {
                 )
             } catch {
                 guard let self, self.extractionRunToken == token else { return }
+                self.engines.recordAuthenticationFailure(error, stage: .stage35TranslationQA,
+                                                         config: inputs.engines, revision: credentialRevision)
                 self.finishStage35Extraction(jobUID: jobUID, outcome: nil, error: error)
             }
         }

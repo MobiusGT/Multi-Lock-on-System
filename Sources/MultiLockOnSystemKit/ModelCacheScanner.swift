@@ -10,6 +10,7 @@ public enum LocalModelPresence: String, Codable, Equatable, Sendable {
 public enum LocalModelKind: String, CaseIterable, Identifiable, Codable, Equatable, Sendable {
     case audioSTT = "Audio STT"
     case visionLLM = "Vision OCR"
+    case speakerStitching = "Speaker Stitching"
 
     public var id: String { rawValue }
 
@@ -17,6 +18,7 @@ public enum LocalModelKind: String, CaseIterable, Identifiable, Codable, Equatab
         switch self {
         case .audioSTT: .audio
         case .visionLLM: .mlxVLM
+        case .speakerStitching: .diarization
         }
     }
 }
@@ -79,9 +81,17 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
     /// When set, the model is linked in place on disk without copying into `models/`.
     public var linkedLocalPath: String?
 
+    public static let wavLMRepoID = "microsoft/wavlm-base-plus-sv"
+
+    /// These loaders resolve a repo ID at runtime. Keep the Hub's refs, snapshots and blobs together.
+    public var usesHubCache: Bool {
+        linkedLocalPath == nil && (kind == .speakerStitching ||
+            (kind == .audioSTT && ASRModelCapabilities.resolve(forModelID: repoID).requiresTrustRemoteCode))
+    }
+
     /// Deterministic directory slug under the active model cache directory.
     public var directoryName: String {
-        repoID.replacingOccurrences(of: "/", with: "--")
+        (usesHubCache ? "models--" : "") + repoID.replacingOccurrences(of: "/", with: "--")
     }
 
     /// Explicit RAM + Storage display string (e.g., `~20.5 GB RAM · ~16.1 GB Storage`,
@@ -224,7 +234,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             estimatedStorageGB: 3.0,
             offloadRAMNote: "FP16",
             note: "Recommended Japanese Default (allow custom GGML/MLX override)",
-            requiredExtra: .audio
+            requiredExtra: .audioHF
         ),
         LocalModelSpec(
             id: "whisper-large-v3-turbo",
@@ -247,7 +257,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             estimatedStorageGB: 3.0,
             offloadRAMNote: "FP16",
             note: "Anime/Galgame Whisper fine-tune (initial_prompt hard-blocked, VAD ≤ 28 s forced)",
-            requiredExtra: .audio
+            requiredExtra: .audioHF
         ),
         LocalModelSpec(
             id: "qwen3-asr-ja-anime",
@@ -258,7 +268,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             peakRAMGB: 4.5,
             estimatedStorageGB: 4.1,
             note: "Native Transformers Audio-LLM Japanese Anime/Galgame ASR (VAD ≤ 28 s forced)",
-            requiredExtra: .audio
+            requiredExtra: .audioHF
         ),
         LocalModelSpec(
             id: "haas-ja-v10-mlx",
@@ -269,7 +279,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             peakRAMGB: 1.8,
             estimatedStorageGB: 1.2,
             note: "Apple Silicon haas-mlx port (~76× RT; use third-intelligence/Haas-ja-v1.0 on Linux/CUDA LAN)",
-            requiredExtra: .audio
+            requiredExtra: .audioHaas
         ),
         LocalModelSpec(
             id: "moss-diarize-ja-anime",
@@ -280,7 +290,19 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             peakRAMGB: 2.5,
             estimatedStorageGB: 1.8,
             note: "0.9B Japanese Anime joint transcription + speaker diarization (primary or 2nd pass; GGUF/LAN compatible)",
-            requiredExtra: .audio
+            requiredExtra: .audioHF
+        ),
+
+        LocalModelSpec(
+            id: "wavlm-base-plus-sv",
+            repoID: wavLMRepoID,
+            displayName: "WavLM Base Plus SV",
+            kind: .speakerStitching,
+            approximateDownloadSize: "~400 MB Storage",
+            peakRAMGB: 1.0,
+            estimatedStorageGB: 0.4,
+            note: "Speaker Stitching across audio chunks. Install the diarization extra for WavLM embeddings.",
+            requiredExtra: .diarization
         ),
 
         // Vision OCR & JP->EN Local Models — Newest Families Only
@@ -402,6 +424,7 @@ public struct LocalModelStatus: Identifiable, Equatable, Sendable {
     public var presence: LocalModelPresence
     public var sizeBytes: Int64
     public var fileCount: Int
+    public var hasCTranslateWeights = false
 
     public var id: String { spec.id }
 
@@ -487,8 +510,17 @@ public enum ModelCacheScanner: Sendable {
             )
         }
 
+        var snapshot = dirURL
+        if spec.usesHubCache {
+            guard let revision = try? String(contentsOf: dirURL.appending(path: "refs/main"), encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                  revision.count == 40, revision.allSatisfy(\.isHexDigit) else {
+                return LocalModelStatus(spec: spec, directoryURL: dirURL, presence: .incomplete, sizeBytes: 0, fileCount: 0)
+            }
+            snapshot = dirURL.appending(path: "snapshots/" + revision)
+        }
         guard let enumerator = fm.enumerator(
-            at: dirURL,
+            at: snapshot,
             includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         ) else {
@@ -503,13 +535,15 @@ public enum ModelCacheScanner: Sendable {
 
         var totalBytes: Int64 = 0
         var fileCount = 0
-        var hasConfig = false
-        var hasWeights = false
+        var files: Set<String> = []
+        var requiredShards: Set<String> = []
         var hasPartialMarker = false
 
         for case let fileURL as URL in enumerator {
-            if Task.isCancelled { break }
-            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+            if Task.isCancelled { hasPartialMarker = true; break }
+            let resolved = (try? fileURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+                ? fileURL.resolvingSymlinksInPath() : fileURL
+            guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                   values.isRegularFile == true else { continue }
             let size = Int64(values.fileSize ?? 0)
             totalBytes += size
@@ -517,33 +551,49 @@ public enum ModelCacheScanner: Sendable {
 
             let name = fileURL.lastPathComponent.lowercased()
             let ext = fileURL.pathExtension.lowercased()
-            if name == "config.json" && size > 0 {
-                hasConfig = true
-            }
-            if weightExtensions.contains(ext) && size > 0 {
-                hasWeights = true
-            }
-            if partialExtensions.contains(ext) {
-                hasPartialMarker = true
+            if partialExtensions.contains(ext) { hasPartialMarker = true }
+            guard enumerator.level == 1, size > 0 else { continue }
+            files.insert(name)
+            if name.hasSuffix(".safetensors.index.json") || name == "pytorch_model.bin.index.json" {
+                struct Index: Decodable {
+                    let weightMap: [String: String]
+                    enum CodingKeys: String, CodingKey { case weightMap = "weight_map" }
+                }
+                guard size <= 8_388_608, let data = try? Data(contentsOf: resolved),
+                      let index = try? JSONDecoder().decode(Index.self, from: data), !index.weightMap.isEmpty else {
+                    hasPartialMarker = true
+                    continue
+                }
+                requiredShards.formUnion(index.weightMap.values.map { $0.lowercased() })
             }
         }
 
+        let hasConfig = files.contains("config.json")
+        let hasWeights = files.contains { name in
+            guard let ext = name.split(separator: ".").last, weightExtensions.contains(String(ext)) else { return false }
+            if name.contains("-of-") { return requiredShards.contains(name) }
+            return true
+        } && requiredShards.isSubset(of: files)
+        let validSpeakerModel = spec.kind != .speakerStitching || (files.contains("preprocessor_config.json")
+            && !files.isDisjoint(with: ["pytorch_model.bin", "model.safetensors"]))
         let presence: LocalModelPresence
         if fileCount == 0 || totalBytes == 0 {
             presence = .notDownloaded
-        } else if hasConfig && hasWeights && !hasPartialMarker {
+        } else if hasConfig && hasWeights && validSpeakerModel && !hasPartialMarker {
             presence = .verified
         } else {
             presence = .incomplete
         }
 
-        return LocalModelStatus(
+        var status = LocalModelStatus(
             spec: spec,
             directoryURL: dirURL,
             presence: presence,
             sizeBytes: totalBytes,
             fileCount: fileCount
         )
+        status.hasCTranslateWeights = files.contains("model.bin")
+        return status
     }
 
     public static func formatByteCount(_ bytes: Int64) -> String {
@@ -642,9 +692,14 @@ public enum ModelCacheScanner: Sendable {
         from huggingface_hub import snapshot_download
         repo_id, local_dir = sys.argv[1], sys.argv[2]
         print(f"Downloading {repo_id} into {local_dir}...", flush=True)
-        snapshot_download(repo_id=repo_id, local_dir=local_dir)
+        if sys.argv[3] == "hub":
+            from pathlib import Path
+            snapshot_download(repo_id=repo_id, cache_dir=str(Path(local_dir).parent))
+        else:
+            snapshot_download(repo_id=repo_id, local_dir=local_dir)
         print("Download complete.", flush=True)
         """
-        return ["run", "python", "-c", code, spec.repoID, destinationDirectory.path]
+        return ["run", "--no-sync", "--with", "huggingface-hub", "python", "-c", code,
+                spec.repoID, destinationDirectory.path, spec.usesHubCache ? "hub" : "directory"]
     }
 }

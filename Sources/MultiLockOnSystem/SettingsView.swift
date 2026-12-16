@@ -15,6 +15,9 @@ struct SettingsView: View {
             }
         }
         .noInitialFocus()
+        .task {
+            await model.engines.refreshReadiness(for: PipelineStage.allCases, modelCache: model.modelCache)
+        }
     }
 
     @ViewBuilder

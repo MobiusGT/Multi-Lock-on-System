@@ -1,7 +1,6 @@
 import Foundation
 import MultiLockOnSystemKit
 import Observation
-import Vision
 
 /// Manages pluggable 5-stage engine configurations, macOS Keychain API keys,
 /// live Gemini API model discovery, RAM-aware local offline defaults,
@@ -17,6 +16,11 @@ final class EngineManager {
 
     var configuration: EngineConfiguration {
         didSet {
+            testLatency.removeAll()
+            if oldValue.stage2CustomBaseURL != configuration.stage2CustomBaseURL {
+                probes = probes.filter { $0.key.profileID != nil }
+                probeIDs = probeIDs.filter { $0.key.profileID != nil }
+            }
             persistConfiguration()
             onConfigurationChanged?()
         }
@@ -37,9 +41,12 @@ final class EngineManager {
     private(set) var serverStatusMessages: [UUID: String] = [:]
 
     private(set) var testingStages: Set<PipelineStage> = []
-    private(set) var testOutcomes: [PipelineStage: EngineReadinessStatus] = [:]
-    private(set) var testMessages: [PipelineStage: String] = [:]
-    private(set) var loadedStages: Set<PipelineStage> = []
+    @ObservationIgnored weak var workerSync: WorkerSyncService?
+    private var testLatency: [PipelineStage: String] = [:]
+    private var probes: [EngineEndpoint: EngineEndpoint.Probe] = [:]
+    @ObservationIgnored private var probeIDs: [EngineEndpoint: UUID] = [:]
+    private var rejectedKeys: Set<APIKeyAccount> = []
+    private(set) var credentialRevision = 0
     private(set) var keyPresence: [APIKeyAccount: Bool] = [:]
     private var tokenPresence: [UUID: Bool] = [:]
     @ObservationIgnored private var presenceTask: Task<Void, Never>?
@@ -166,13 +173,14 @@ final class EngineManager {
         bearerToken: String = "",
         undoManager: UndoManager? = nil
     ) -> RemoteServerProfile {
-        let profile = RemoteServerProfile(
+        var profile = RemoteServerProfile(
             name: name.isEmpty ? kind.shortBadge : name,
             baseURL: baseURL,
             kind: kind
         )
+        profile.requiresBearerToken = !bearerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         remoteServers.append(profile)
-        if !bearerToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if profile.requiresBearerToken == true {
             do {
                 try secretStore.saveSecret(bearerToken, forKey: profile.keychainAccountKey)
                 tokenPresence[profile.id] = true
@@ -212,6 +220,13 @@ final class EngineManager {
             serverStatusMessages[updated.id] = "Could not update the server token in Keychain."
             return
         }
+        invalidateServer(updated.id)
+        var updated = updated
+        updated.requiresBearerToken = tokenPresence[updated.id] ?? previous.requiresBearerToken
+        if changedEndpoint {
+            updated.discoveredModels = []
+            updated.lastCheckedSummary = nil
+        }
         remoteServers[idx] = updated
         persistRemoteServers()
 
@@ -227,7 +242,7 @@ final class EngineManager {
         let removed = remoteServers.remove(at: idx)
         try? secretStore.deleteSecret(forKey: removed.keychainAccountKey)
         tokenPresence[id] = nil
-        serverStatusMessages[id] = nil
+        invalidateServer(id)
         persistRemoteServers()
 
         if configuration.stage15RemoteServerID == id { configuration.stage15RemoteServerID = nil }
@@ -261,46 +276,70 @@ final class EngineManager {
         persistRemoteServers()
     }
 
-    /// Queries the LAN/NAS server (`GET /v1/models` or Ollama `/api/tags`) off the main actor.
+    private func invalidateServer(_ id: UUID) {
+        probes = probes.filter { $0.key.profileID != id }
+        probeIDs = probeIDs.filter { $0.key.profileID != id }
+        serverStatusMessages[id] = nil
+        testingServerIDs.remove(id)
+        testLatency.removeAll()
+        credentialRevision &+= 1
+    }
+
     func discoverModels(for serverID: UUID) async {
-        guard !testingServerIDs.contains(serverID),
-              let profile = remoteServer(id: serverID)
+        guard let profile = remoteServer(id: serverID),
+              let endpoint = EngineEndpoint(baseURL: profile.baseURL, kind: profile.kind, profileID: serverID)
         else { return }
+        await probe([endpoint], discover: true)
+    }
 
-        testingServerIDs.insert(serverID)
-        defer { testingServerIDs.remove(serverID) }
-        serverStatusMessages[serverID] = nil
-        let token = await BackgroundIO.run { [secretStore] in
-            try? secretStore.readSecret(forKey: profile.keychainAccountKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !Task.isCancelled, let target = remoteServer(id: serverID), target.kind == profile.kind,
-              target.normalizedBaseURL == profile.normalizedBaseURL else { return }
-        guard let request = RemoteServerDiscovery.makeDiscoveryRequest(for: profile, bearerToken: token) else {
-            serverStatusMessages[serverID] = RemoteServerDiscoveryError.invalidURL("").localizedDescription
-            return
-        }
-
-        let outcome: Result<[String], Error>
-        do {
-            let data = try await BoundedHTTP.data(for: request)
-            let parsed = try await BackgroundIO.run {
-                try RemoteServerDiscovery.parseDiscoveredModels(from: data, kind: profile.kind)
+    /// Probe distinct endpoints concurrently. Ignore completions after edits, token changes or newer tests.
+    private func probe(_ endpoints: Set<EngineEndpoint>, discover: Bool) async {
+        await withTaskGroup(of: (EngineEndpoint, UUID, EngineEndpoint.Probe).self) { group in
+            for endpoint in endpoints {
+                let profile = remoteServer(id: endpoint.profileID)
+                if endpoint.profileID != nil {
+                    guard let profile, profile.normalizedBaseURL == endpoint.baseURL, profile.kind == endpoint.kind else { continue }
+                }
+                let id = UUID()
+                probeIDs[endpoint] = id
+                probes[endpoint] = nil
+                if let profile {
+                    testingServerIDs.insert(profile.id)
+                    serverStatusMessages[profile.id] = nil
+                }
+                group.addTask { [secretStore] in
+                    var token: String?
+                    if let profile {
+                        do {
+                            token = try secretStore.readSecret(forKey: profile.keychainAccountKey)?
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            if profile.requiresBearerToken == true && token?.isEmpty != false {
+                                return (endpoint, id, .authFailed)
+                            }
+                        } catch {
+                            return (endpoint, id, .authFailed)
+                        }
+                    }
+                    guard !Task.isCancelled else { return (endpoint, id, .offline) }
+                    return (endpoint, id, await endpoint.probe(token: token))
+                }
             }
-            outcome = .success(parsed)
-        } catch {
-            outcome = .failure(error)
-        }
-
-        guard !Task.isCancelled, let current = remoteServer(id: serverID), current.kind == profile.kind,
-              current.normalizedBaseURL == profile.normalizedBaseURL else { return }
-        switch outcome {
-        case .success(let models):
-            let summary = models.isEmpty
-                ? "Connected (no models reported yet)"
-                : "Connected · \(models.count) \(models.count == 1 ? "model" : "models") discovered"
-            applyDiscoveredModels(models, summary: summary, for: serverID)
-        case .failure(let error):
-            serverStatusMessages[serverID] = error.localizedDescription
+            for await (endpoint, id, result) in group {
+                guard probeIDs[endpoint] == id else { continue }
+                probeIDs[endpoint] = nil
+                if let server = endpoint.profileID { testingServerIDs.remove(server) }
+                guard !Task.isCancelled else { continue }
+                probes[endpoint] = result
+                guard let server = endpoint.profileID else { continue }
+                switch result {
+                case .connected(let models):
+                    let summary = "Connected · \(models.count) models"
+                    if discover { applyDiscoveredModels(models, summary: summary, for: server) }
+                    else { serverStatusMessages[server] = summary }
+                case .authFailed: serverStatusMessages[server] = EngineReadinessStatus.authFailed.badgeTitle
+                case .offline: serverStatusMessages[server] = endpoint.isLocalLLM ? "Server Offline" : "Unreachable"
+                }
+            }
         }
     }
 
@@ -351,7 +390,7 @@ final class EngineManager {
         do {
             try secretStore.save(value, account: account)
             keyPresence[account] = !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            clearTestOutcomesDependingOn(account)
+            credentialChanged(account)
             if account == .gemini {
                 cancelGeminiRefresh()
                 if !Store.isOverridden, hasAPIKey(for: account) {
@@ -372,7 +411,7 @@ final class EngineManager {
         do { try secretStore.delete(account: account) } catch { return }
         keyPresence[account] = false
         if account == .gemini { cancelGeminiRefresh() }
-        clearTestOutcomesDependingOn(account)
+        credentialChanged(account)
     }
 
     private func cancelGeminiRefresh() {
@@ -407,6 +446,7 @@ final class EngineManager {
         guard generation == geminiGeneration, !Task.isCancelled else { return }
         switch outcome {
         case .success(let models):
+            rejectedKeys.remove(.gemini)
             let ids = models.map(\.id)
             if !ids.isEmpty {
                 cachedGeminiModels = ids
@@ -418,6 +458,9 @@ final class EngineManager {
                 geminiRefreshNote = "No generateContent Gemini models returned; keeping defaults."
             }
         case .failure(let error):
+            if case RemoteServerDiscoveryError.httpError(let code) = error, [401, 403].contains(code) {
+                rejectedKeys.insert(.gemini)
+            }
             geminiRefreshNote = error.localizedDescription
         }
     }
@@ -590,8 +633,6 @@ final class EngineManager {
         guard target != previous else { return }
 
         configuration = target
-        testOutcomes.removeAll()
-        testMessages.removeAll()
 
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] manager in
             manager.hasManualStage2ModelOverride = previousManualOverride
@@ -637,271 +678,83 @@ final class EngineManager {
         undoManager?.setActionName(actionName)
     }
 
-    func status(for stage: PipelineStage, modelCache: ModelCacheManager) -> EngineReadinessStatus {
-        if let tested = testOutcomes[stage] {
-            return tested
+    func readinessContext(_ modelCache: ModelCacheManager, language: String = "jpn") -> EngineReadinessContext {
+        var context = EngineReadinessContext()
+        context.worker = workerSync?.installation ?? WorkerInstallation()
+        context.requireWavLM = workerSync?.selectedExtras.contains(.diarization) == true
+        for model in modelCache.statuses where model.presence == .verified && model.id != modelCache.downloadingModelID {
+            context.verifiedModels.insert(model.spec.repoID)
+            if model.hasCTranslateWeights { context.cTranslateModels.insert(model.spec.repoID) }
         }
-        return EngineRegistry.readiness(
-            for: stage,
-            config: configuration,
-            hasAPIKey: { [weak self] account in self?.hasAPIKey(for: account) == true },
-            isLocalModelDownloaded: { repoID in
-                modelCache.statuses.first(where: { $0.spec.repoID == repoID })?.presence == .verified
-            },
-            loadedStages: loadedStages
-        )
+        context.sourceLanguage = language
+        context.visionFallback = modelCache.recommendedVisionModelID
+        context.keys = Set(keyPresence.compactMap { $0.value ? $0.key : nil })
+        context.failedKeys = rejectedKeys
+        context.profiles = remoteServers
+        context.probes = probes
+        return context
     }
 
-    /// Runs a fast non-blocking readiness/connectivity check off the main actor.
-    /// Automatically syncs any modified bundled Python worker `.py` files first.
-    func testEngine(
-        for stage: PipelineStage,
-        dependencies: DependencyManager,
-        modelCache: ModelCacheManager,
-        workerSync: WorkerSyncService? = nil
-    ) async {
-        guard !testingStages.contains(stage) else { return }
-        testingStages.insert(stage)
-        defer { testingStages.remove(stage) }
-        testMessages[stage] = nil
-        await presenceTask?.value
-        guard !Task.isCancelled else { return }
+    func check(for stage: PipelineStage, modelCache: ModelCacheManager) -> EngineCheck {
+        let check = EngineRegistry.readiness(for: stage, config: configuration, context: readinessContext(modelCache))
+        return check.status.isReady ? EngineCheck(.ready(testLatency[stage])) : check
+    }
 
-        // S-016: Always sync modified bundled worker .py files before running Test Engine.
-        workerSync?.syncSourcesOnLaunch()
+    func status(for stage: PipelineStage, modelCache: ModelCacheManager) -> EngineReadinessStatus {
+        check(for: stage, modelCache: modelCache).status
+    }
 
+    func refreshReadiness(for stages: [PipelineStage], modelCache: ModelCacheManager) async {
         let config = configuration
-        let hasKey: [APIKeyAccount: Bool] = keyPresence
-        let uvPath = dependencies.probes[.uv]?.executablePath
-        let uvReady = dependencies.probes[.uv]?.isInstalled == true
-        let workerLaunch = workerSync?.makeLaunchConfiguration(uvPath: uvPath)
-        let downloadedModels = Set(
-            modelCache.statuses
-                .filter { $0.presence == .verified }
-                .map(\.spec.repoID)
-        )
+        let endpoints = readinessContext(modelCache).endpoints(for: stages, config: config)
+        for stage in stages { testLatency[stage] = nil }
+        refreshKeyPresence()
+        async let servers: Void = probe(endpoints, discover: false)
+        async let disk: Void = modelCache.refreshAsync()
+        await workerSync?.verifyInstallation(whisperModel: config.stage15Engine == .whisperCpp ? config.stage15Model : "")
+        await presenceTask?.value
+        _ = await (servers, disk)
+    }
 
-        // When testing a Gemini stage in real app runs with a key, also refresh live Gemini models.
-        let isGeminiStage = (stage == .stage2VisionOCR && config.stage2Engine == .geminiAPI)
-            || (stage == .stage25Enrichment && config.translatorEngine == .cloudLLM)
-            || (stage == .stage35TranslationQA && config.stage35Engine == .geminiAPI)
-        if isGeminiStage && hasKey[.gemini] == true && !Store.isOverridden {
+    func testEngine(
+        for stage: PipelineStage, dependencies _: DependencyManager, modelCache: ModelCacheManager,
+        workerSync: WorkerSyncService
+    ) async {
+        guard testingStages.insert(stage).inserted else { return }
+        defer { testingStages.remove(stage) }
+        let config = configuration
+        let start = ContinuousClock.now
+        workerSync.syncSourcesOnLaunch()
+        await refreshReadiness(for: [stage], modelCache: modelCache)
+        guard !Task.isCancelled, config == configuration else { return }
+        let requirements = readinessContext(modelCache)
+        if requirements.keys.contains(.gemini), !Store.isOverridden,
+           requirements.primaryAccount(for: stage, config: config) == .gemini {
             await refreshGeminiModels()
         }
-
-        guard !Task.isCancelled, configuration == config else { return }
-        // For Python-backed stages with a synced venv, verify live over the NDJSON stdio worker bridge.
-        if let workerLaunch, stage != .stage1CueDetection || config.stage1Engine == .paddleOCR {
-            let payload = Self.makeTestEnginePayload(stage: stage, config: config, hasKey: hasKey)
-            let req = WorkerRequest.testEngine(payload)
-            if let response = try? await WorkerProcessClient.execute(request: req, launch: workerLaunch),
-               let workerResult = response.terminalEvent.testEngineResult
-            {
-                guard !Task.isCancelled, configuration == config else { return }
-                if workerResult.ready {
-                    testOutcomes[stage] = .ready("\(workerResult.latencyMs) ms")
-                } else if payload.apiKeyPresent == false && Self.stageRequiresAPIKey(stage: stage, config: config) {
-                    testOutcomes[stage] = .apiKeyMissing
-                } else {
-                    testOutcomes[stage] = .failed(workerResult.detail)
-                }
-                testMessages[stage] = workerResult.detail
-                return
-            }
-        }
-
-        guard !Task.isCancelled else { return }
-        let result = await BackgroundIO.run {
-            Self.runStageCheck(
-                stage: stage,
-                config: config,
-                hasKey: hasKey,
-                uvReady: uvReady,
-                downloadedModels: downloadedModels
-            )
-        }
-
-        guard !Task.isCancelled, configuration == config else { return }
-        testOutcomes[stage] = result.status
-        testMessages[stage] = result.message
+        guard !Task.isCancelled, config == configuration else { return }
+        let elapsed = (ContinuousClock.now - start).components
+        guard check(for: stage, modelCache: modelCache).status.isReady else { return }
+        testLatency[stage] = "\(max(1, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)) ms"
     }
 
-    private nonisolated static func stageRequiresAPIKey(stage: PipelineStage, config: EngineConfiguration) -> Bool {
-        switch stage {
-        case .stage1CueDetection: false
-        case .stage15AudioSTT: config.stage15Engine.requiresAPIKey
-        case .stage2VisionOCR: config.stage2Engine.apiKeyAccount != nil
-        case .stage25Enrichment: config.translatorEngine.apiKeyAccount != nil
-        case .stage35TranslationQA: config.stage35Engine.apiKeyAccount != nil
-        }
+    private func credentialChanged(_ account: APIKeyAccount) {
+        credentialRevision &+= 1
+        rejectedKeys.remove(account)
+        testLatency.removeAll()
     }
 
-    private nonisolated static func makeTestEnginePayload(
-        stage: PipelineStage,
-        config: EngineConfiguration,
-        hasKey: [APIKeyAccount: Bool]
-    ) -> WorkerTestEnginePayload {
-        switch stage {
-        case .stage1CueDetection:
-            return WorkerTestEnginePayload(
-                stage: stage.rawValue,
-                engine: config.stage1Engine.rawValue,
-                model: "",
-                apiKeyPresent: true
-            )
-        case .stage15AudioSTT:
-            return WorkerTestEnginePayload(
-                stage: stage.rawValue,
-                engine: config.stage15Engine.rawValue,
-                model: config.stage15Model,
-                apiKeyPresent: config.stage15Engine.requiresAPIKey ? (hasKey[config.stage15KeyAccount] == true) : true
-            )
-        case .stage2VisionOCR:
-            let account = config.stage2Engine.apiKeyAccount
-            return WorkerTestEnginePayload(
-                stage: stage.rawValue,
-                engine: config.stage2Engine.rawValue,
-                model: config.stage2Model,
-                baseURL: config.stage2Engine == .openAICustomVision || config.stage2Engine == .ollamaLlamaCpp
-                    ? (try? RemoteServerDiscovery.validatedBaseURL(config.stage2CustomBaseURL)) : nil,
-                apiKeyPresent: account.map { hasKey[$0] == true } ?? true
-            )
-        case .stage25Enrichment:
-            let account = config.translatorEngine.apiKeyAccount
-            return WorkerTestEnginePayload(
-                stage: stage.rawValue,
-                engine: config.translatorEngine.rawValue,
-                model: config.translatorModel,
-                apiKeyPresent: account.map { hasKey[$0] == true } ?? true
-            )
-        case .stage35TranslationQA:
-            let account = config.stage35Engine.apiKeyAccount
-            return WorkerTestEnginePayload(
-                stage: stage.rawValue,
-                engine: config.stage35Engine.rawValue,
-                model: config.stage35Model,
-                apiKeyPresent: account.map { hasKey[$0] == true } ?? true
-            )
-        }
-    }
-
-    private nonisolated static func runStageCheck(
-        stage: PipelineStage,
-        config: EngineConfiguration,
-        hasKey: [APIKeyAccount: Bool],
-        uvReady: Bool,
-        downloadedModels: Set<String>
-    ) -> (status: EngineReadinessStatus, message: String?) {
-        let clock = ContinuousClock()
-        let start = clock.now
-
-        switch stage {
-        case .stage1CueDetection:
-            switch config.stage1Engine {
-            case .appleVision:
-                let request = VNRecognizeTextRequest()
-                request.recognitionLevel = .accurate
-                let langs = (try? request.supportedRecognitionLanguages()) ?? []
-                let elapsedMs = elapsedMilliseconds(since: start, clock: clock)
-                if !langs.isEmpty {
-                    return (.ready("\(elapsedMs) ms"), "Apple Vision ready (\(langs.count) languages supported).")
-                }
-                return (.failed("Unavailable"), "Apple Vision could not report supported recognition languages.")
-            case .paddleOCR:
-                let elapsedMs = elapsedMilliseconds(since: start, clock: clock)
-                return uvReady
-                    ? (.ready("\(elapsedMs) ms"), "PaddleOCR configured through the Python worker.")
-                    : (.failed("uv Missing"), "Install uv and the PaddleOCR extra in Settings > Dependencies.")
-            case .frameDelta:
-                let elapsedMs = elapsedMilliseconds(since: start, clock: clock)
-                return (.ready("\(elapsedMs) ms"), "Frame-Delta detector ready.")
-            }
-
-        case .stage15AudioSTT:
-            switch config.stage15Engine {
-            case .disabled:
-                return (.disabled, "Audio speech-to-text is disabled.")
-            case .mlxWhisper:
-                let elapsedMs = elapsedMilliseconds(since: start, clock: clock)
-                if !downloadedModels.contains(config.stage15Model) {
-                    return (.notDownloaded, "Download \(config.stage15Model) in Settings > Dependencies.")
-                }
-                return uvReady
-                    ? (.ready("\(elapsedMs) ms"), "Local MLX Whisper checkpoint verified.")
-                    : (.failed("uv Missing"), "Install uv and the Audio STT extra in Settings > Dependencies.")
-            case .cloudSTT:
-                let elapsedMs = elapsedMilliseconds(since: start, clock: clock)
-                return hasKey[config.stage15KeyAccount] == true
-                    ? (.ready("\(elapsedMs) ms"), "Cloud STT API key present in Keychain.")
-                    : (.apiKeyMissing, "Save a Cloud STT API key in Keychain to enable this engine.")
-            case .whisperCpp, .fasterWhisper, .remoteLAN:
-                let elapsedMs = elapsedMilliseconds(since: start, clock: clock)
-                return (.ready("\(elapsedMs) ms"), "\(config.stage15Engine.title) ready.")
-            }
-
-        case .stage2VisionOCR:
-            let elapsedMs = elapsedMilliseconds(since: start, clock: clock)
-            if let account = config.stage2Engine.apiKeyAccount {
-                guard hasKey[account] == true else {
-                    return (.apiKeyMissing, "Save a \(account.label) in Keychain before testing.")
-                }
-                return (.ready("\(elapsedMs) ms"), "\(config.stage2Engine.title) key verified in Keychain (\(config.stage2Model)).")
-            }
-            if config.stage2Engine == .mlxVLM {
-                if !downloadedModels.contains(config.stage2Model) {
-                    return (.notDownloaded, "Download \(config.stage2Model) in Settings > Dependencies.")
-                }
-                return (.ready("\(elapsedMs) ms"), "Local MLX Vision model verified.")
-            }
-            return (.ready("\(elapsedMs) ms"), "\(config.stage2Engine.title) configured.")
-
-        case .stage25Enrichment:
-            let elapsedMs = elapsedMilliseconds(since: start, clock: clock)
-            if config.romanizerEngine == .disabled && config.translatorEngine == .disabled {
-                return (.disabled, "Stage 2.5 enrichment is disabled.")
-            }
-            if let account = config.translatorEngine.apiKeyAccount, hasKey[account] != true {
-                return (.apiKeyMissing, "Save a \(account.label) in Keychain to translate STT tracks.")
-            }
-            return (.ready("\(elapsedMs) ms"), "Romanizer (\(config.romanizerEngine.title)) and Translator (\(config.translatorEngine.title)) ready.")
-
-        case .stage35TranslationQA:
-            let elapsedMs = elapsedMilliseconds(since: start, clock: clock)
-            if config.stage35Engine == .disabled {
-                return (.disabled, "Translation QA is disabled.")
-            }
-            if let account = config.stage35Engine.apiKeyAccount, hasKey[account] != true {
-                return (.apiKeyMissing, "Save a \(account.label) in Keychain to enable QA.")
-            }
-            return (.ready("\(elapsedMs) ms"), "QA engine (\(config.stage35Model)) ready.")
-        }
-    }
-
-    private nonisolated static func elapsedMilliseconds(
-        since start: ContinuousClock.Instant,
-        clock: ContinuousClock
-    ) -> Int {
-        let d = start.duration(to: clock.now)
-        let ms = Int((Double(d.components.seconds) * 1000.0) + (Double(d.components.attoseconds) / 1e15))
-        return max(1, ms)
-    }
-
-    private func clearTestOutcomesDependingOn(_ account: APIKeyAccount) {
-        if configuration.stage15Engine.requiresAPIKey && account == configuration.stage15KeyAccount {
-            testOutcomes.removeValue(forKey: .stage15AudioSTT)
-            testMessages.removeValue(forKey: .stage15AudioSTT)
-        }
-        if configuration.stage2Engine.apiKeyAccount == account {
-            testOutcomes.removeValue(forKey: .stage2VisionOCR)
-            testMessages.removeValue(forKey: .stage2VisionOCR)
-        }
-        if configuration.translatorEngine.apiKeyAccount == account {
-            testOutcomes.removeValue(forKey: .stage25Enrichment)
-            testMessages.removeValue(forKey: .stage25Enrichment)
-        }
-        if configuration.stage35Engine.apiKeyAccount == account {
-            testOutcomes.removeValue(forKey: .stage35TranslationQA)
-            testMessages.removeValue(forKey: .stage35TranslationQA)
+    func recordAuthenticationFailure(_ error: Error, stage: PipelineStage, config: EngineConfiguration, revision: Int) {
+        guard revision == credentialRevision else { return }
+        let message = error.localizedDescription.lowercased()
+        guard message.contains(/\b(401|403|unauthorized|unauthenticated|invalid_api_key|api_key_invalid)\b/)
+            || message.contains("invalid api key") else { return }
+        var context = EngineReadinessContext()
+        context.profiles = remoteServers
+        if let account = context.primaryAccount(for: stage, config: config) {
+            rejectedKeys.insert(account)
+        } else if let endpoint = context.primaryEndpoint(for: stage, config: config) {
+            probes[endpoint] = .authFailed
         }
     }
 

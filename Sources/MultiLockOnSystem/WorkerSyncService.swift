@@ -53,7 +53,9 @@ final class WorkerSyncService {
         }
     }
 
-    private(set) var installedExtras: Set<WorkerExtra> = []
+    private(set) var installation = WorkerInstallation()
+    var installedExtras: Set<WorkerExtra> { installation.extras }
+    @ObservationIgnored weak var modelCache: ModelCacheManager?
     private(set) var state: WorkerEnvironmentState = .needsSync("Checking Python environment…")
     private(set) var lastPlan: WorkerSyncPlan?
     private(set) var errorMessage: String?
@@ -70,7 +72,7 @@ final class WorkerSyncService {
     }
 
     var hasVirtualEnvironment: Bool {
-        FileManager.default.fileExists(
+        FileManager.default.isExecutableFile(
             atPath: runtimeDirectory.appending(path: ".venv/bin/python", directoryHint: .notDirectory).path
         )
     }
@@ -82,6 +84,10 @@ final class WorkerSyncService {
         environmentOverrides: [String: String] = [:]
     ) -> WorkerLaunchConfiguration? {
         guard state != .syncing, hasVirtualEnvironment else { return nil }
+        var environmentOverrides = environmentOverrides
+        if let modelCache {
+            environmentOverrides["HF_HUB_CACHE"] = modelCache.rootDirectory.path
+        }
         if let uvPath, FileManager.default.isExecutableFile(atPath: uvPath) {
             return .uvRun(
                 uvPath: uvPath,
@@ -140,7 +146,7 @@ final class WorkerSyncService {
 
         let runtimeDir = runtimeDirectory
         let installedManifest = readManifest(in: runtimeDir)
-        let venvExists = FileManager.default.fileExists(atPath: runtimeDir.appending(path: ".venv").path)
+        let venvExists = hasVirtualEnvironment
 
         let plan = WorkerSyncPlan.compute(
             bundled: bundledManifest,
@@ -177,6 +183,7 @@ final class WorkerSyncService {
 
     func refreshStatus() {
         guard state != .syncing else { return }
+        installation = WorkerInstallation.inspect(runtime: runtimeDirectory, manifest: readManifest(in: runtimeDirectory))
         guard let bundledDir = bundledDirectory,
               let bundledManifest = readManifest(in: bundledDir)
         else {
@@ -186,7 +193,7 @@ final class WorkerSyncService {
 
         let runtimeDir = runtimeDirectory
         let installedManifest = readManifest(in: runtimeDir)
-        let venvExists = FileManager.default.fileExists(atPath: runtimeDir.appending(path: ".venv").path)
+        let venvExists = hasVirtualEnvironment
         let plan = WorkerSyncPlan.compute(
             bundled: bundledManifest,
             installed: installedManifest,
@@ -194,14 +201,27 @@ final class WorkerSyncService {
             venvExists: venvExists
         )
         lastPlan = plan
-        installedExtras = venvExists ? Set((installedManifest?.installedExtras ?? []).compactMap(WorkerExtra.init(rawValue:))) : []
 
-        if !plan.needsUVSync && !plan.needsSourceCopy && venvExists {
+        if !plan.needsUVSync && selectedExtras != installedExtras {
+            state = .needsSync("Selected packages are missing from the virtual environment.")
+        } else if !plan.needsUVSync && !plan.needsSourceCopy && venvExists {
             state = .ready
             errorMessage = nil
         } else {
             state = .needsSync(plan.reason)
         }
+    }
+
+    func verifyInstallation(whisperModel: String) async {
+        guard state != .syncing else { return }
+        let runtime = runtimeDirectory
+        let manifest = readManifest(in: runtime)
+        let checked = await BackgroundIO.run {
+            WorkerInstallation.inspect(runtime: runtime, manifest: manifest, whisperModel: whisperModel)
+        }
+        guard !Task.isCancelled, state != .syncing, manifest == readManifest(in: runtime) else { return }
+        installation = checked
+        if state == .ready && (!checked.hasInterpreter || installedExtras != selectedExtras) { state = .needsSync("Missing worker packages") }
     }
 
     /// Copies pyproject.toml/uv.lock + .py sources and runs `uv sync --extra ...`.
@@ -221,6 +241,7 @@ final class WorkerSyncService {
         }
 
         errorMessage = nil
+        installation = WorkerInstallation()
         state = .syncing
         let runtimeDir = runtimeDirectory
 
@@ -246,7 +267,6 @@ final class WorkerSyncService {
                 var finalManifest = bundledManifest
                 finalManifest.installedExtras = fullPlan.selectedExtras.map(\.rawValue)
                 try writeManifest(finalManifest, to: runtimeDir)
-                installedExtras = Set(fullPlan.selectedExtras)
                 state = .ready
                 refreshStatus()
             } else {
@@ -274,7 +294,7 @@ final class WorkerSyncService {
             }
             dependencies.appendLog("Removed Python virtual environment at \(venvURL.path)")
         }
-        installedExtras = []
+        installation = WorkerInstallation()
         refreshStatus()
         if rebuildAfterReset {
             await installOrUpdateSelectedExtras(dependencies: dependencies)

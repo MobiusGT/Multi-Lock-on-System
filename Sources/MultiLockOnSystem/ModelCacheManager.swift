@@ -52,6 +52,7 @@ final class ModelCacheManager {
     )
     private(set) var customModels: [LocalModelSpec] = []
     private(set) var statuses: [LocalModelStatus] = []
+    @ObservationIgnored private var scanRevision = 0
     private(set) var downloadingModelID: String? = nil
     private(set) var downloadProgress: Double = 0.0
     private(set) var modelMessages: [String: String] = [:]
@@ -155,7 +156,8 @@ final class ModelCacheManager {
             self.customModels = decoded
         }
 
-        refresh()
+        // ContentView and Settings load the initial snapshot off the main actor.
+        if Store.isOverridden { refresh() }
     }
 
     func setCustomRootDirectory(_ url: URL?, undoManager: UndoManager? = nil) {
@@ -171,7 +173,9 @@ final class ModelCacheManager {
                 UserDefaults.standard.removeObject(forKey: Self.customRootDirKey)
             }
         }
-        refresh()
+        statuses = []
+        if Store.isOverridden { refresh() }
+        else { Task { await refreshAsync() } }
 
         let previousURL = previous.map { URL(fileURLWithPath: $0, isDirectory: true) }
         undoManager?.registerUndo(withTarget: self) { manager in
@@ -209,22 +213,46 @@ final class ModelCacheManager {
     }
 
     func refresh() {
+        scanRevision &+= 1
         let root = rootDirectory
         volumeInfo = ModelCacheScanner.inspectVolume(for: root)
         statuses = ModelCacheScanner.scanAll(models: allModelSpecs, rootDirectory: root)
     }
 
     func refreshAsync() async {
+        let revision = scanRevision
         let root = rootDirectory
         let specs = allModelSpecs
-        let snapshot = await Task.detached(priority: .utility) {
+        let snapshot = await BackgroundIO.run {
             (
                 ModelCacheScanner.inspectVolume(for: root),
                 ModelCacheScanner.scanAll(models: specs, rootDirectory: root)
             )
-        }.value
+        }
+        guard !Task.isCancelled, revision == scanRevision, rootDirectory == root, allModelSpecs == specs else { return }
         volumeInfo = snapshot.0
         statuses = snapshot.1
+    }
+
+    /// Preserve logical IDs in fingerprints and remote requests. Only local loaders receive disk paths.
+    func localReference(_ id: String) -> String {
+        guard let status = statuses.first(where: { $0.spec.repoID == id && $0.presence == .verified }),
+              !status.spec.usesHubCache else { return id }
+        return status.directoryURL.path
+    }
+
+    func executionConfiguration(_ config: EngineConfiguration, language: String) -> EngineConfiguration {
+        var copy = config
+        if config.stage15Engine == .mlxWhisper || config.stage15Engine == .fasterWhisper {
+            let id = config.stage15Model.trimmingCharacters(in: .whitespacesAndNewlines)
+            copy.stage15Model = localReference(id.isEmpty || id.lowercased() == "auto"
+                ? AudioTrackExtractor.recommendedMLXWhisperModel(for: language) : id)
+        }
+        if config.stage2Engine == .mlxVLM { copy.stage2Model = localReference(config.stage2Model) }
+        if config.stage2EscalationProvider == .mlxVLM { copy.stage2EscalationModel = localReference(config.stage2EscalationModel) }
+        if config.translatorEngine == .localLLM { copy.translatorModel = localReference(config.translatorModel) }
+        if config.stage35Engine == .localLLM { copy.stage35Model = localReference(config.stage35Model) }
+        return copy
     }
 
     func status(for specID: String) -> LocalModelStatus? {
@@ -302,6 +330,7 @@ final class ModelCacheManager {
     }
 
     func verify(spec: LocalModelSpec) {
+        scanRevision &+= 1
         let scanned = ModelCacheScanner.scan(spec: spec, rootDirectory: rootDirectory)
         if let idx = statuses.firstIndex(where: { $0.id == spec.id }) {
             statuses[idx] = scanned
@@ -365,6 +394,7 @@ final class ModelCacheManager {
         let destination = rootDirectory.appending(path: spec.directoryName, directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
 
+        scanRevision &+= 1
         downloadingModelID = spec.id
         downloadProgress = 0.1
         modelMessages[spec.id] = nil
@@ -377,9 +407,10 @@ final class ModelCacheManager {
             workingDirectory: workerSync.runtimeDirectory
         )
 
-        downloadingModelID = nil
+        scanRevision &+= 1
         downloadProgress = ok ? 1.0 : 0.0
         await refreshAsync()
+        downloadingModelID = nil
 
         if !ok {
             modelMessages[spec.id] = "Download failed or was stopped. Open the command log for details."

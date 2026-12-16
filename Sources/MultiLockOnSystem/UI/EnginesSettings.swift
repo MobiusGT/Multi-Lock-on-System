@@ -909,7 +909,9 @@ private struct Stage2Card: View {
                 }
                 .help("Sampling temperature (0.00 keeps OCR deterministic)")
 
-                if activeEngine == .openAICustomVision || activeEngine == .ollamaLlamaCpp {
+                if activeEngine == .openAICustomVision || activeEngine == .ollamaLlamaCpp ||
+                    (engines.configuration.enableStage2Escalation &&
+                     [.openAICustomVision, .ollamaLlamaCpp].contains(engines.configuration.stage2EscalationProvider)) {
                     TextField(
                         "Custom endpoint URL",
                         text: Binding(
@@ -924,7 +926,7 @@ private struct Stage2Card: View {
                     )
                     .textFieldStyle(.roundedBorder)
                     .font(.callout.monospaced())
-                    .help("Optional OpenAI-compatible base URL (for example Ollama, LM Studio, or oMLX)")
+                    .help("Use /v1 for OpenAI-compatible servers, including LM Studio and llama.cpp. Leave it off for native Ollama.")
                 }
             }
         } header: {
@@ -939,6 +941,7 @@ private struct Stage25Card: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @State private var showAdvanced = false
+    @FocusState private var configureTranslator: Bool
 
     var body: some View {
         let engines = model.engines
@@ -948,6 +951,7 @@ private struct Stage25Card: View {
         Section {
             StageCardHeader(stage: .stage25Enrichment)
 
+            let romanizer = engines.configuration.romanizerEngine
             AdaptiveOptionPicker(
                 "Romanizer",
                 options: RomanizerEngine.allCases,
@@ -959,8 +963,37 @@ private struct Stage25Card: View {
                         }
                     }
                 ),
-                help: "Choose how non-Latin speech transcripts are romanized into Romaji, Pinyin, or Korean"
+                help: romanizer.explanation
             ) { $0.title }
+            Text(romanizer.explanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help(romanizer.explanation)
+
+            if romanizer == .llm {
+                let check = engines.readinessContext(model.modelCache).llmCheck(config: engines.configuration)
+                if !check.status.isReady {
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Label(check.detail, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Surface.warning)
+                        HStack(spacing: Space.sm) {
+                            Button("Configure LLM…") { configureTranslator = true }
+                                .help("Choose an LLM under STT Translator below")
+                            if check.status.needsDependencies {
+                                Button("Open Dependencies…") { model.settingsTab = .dependencies }
+                            } else if translator == .remoteLAN {
+                                Button("Test Server") {
+                                    Task { await engines.refreshReadiness(for: [.stage25Enrichment], modelCache: model.modelCache) }
+                                }
+                            }
+                        }
+                        .buttonStyle(.link)
+                        .controlSize(.small)
+                    }
+                }
+            }
 
             AdaptiveOptionPicker(
                 "STT Translator",
@@ -988,6 +1021,7 @@ private struct Stage25Card: View {
                 ),
                 help: "Choose the engine that translates spoken audio transcripts into English for STT Compare"
             ) { $0.title }
+            .focused($configureTranslator)
 
             if translator != .disabled {
                 if translator == .remoteLAN {
@@ -1033,7 +1067,7 @@ private struct Stage25Card: View {
                 }
 
                 if let account = translator.apiKeyAccount {
-                    KeychainKeyRow(account: account)
+                    KeychainKeyRow(account: translator == .cloudLLM ? engines.configuration.translatorKeyAccount : account)
                 }
             }
 
@@ -1244,21 +1278,21 @@ private struct StageCardHeader: View {
     let stage: PipelineStage
 
     var body: some View {
-        let status = model.engines.status(for: stage, modelCache: model.modelCache)
+        let check = model.engines.check(for: stage, modelCache: model.modelCache)
+        let status = check.status
         let isTesting = model.engines.testingStages.contains(stage)
-        let message = model.engines.testMessages[stage]
 
         VStack(alignment: .leading, spacing: Space.xs) {
             HStack(spacing: Space.sm) {
-                StatusBadge(title: status.badgeTitle, symbol: status.symbol, tone: badgeTone(status))
+                StatusBadge(title: status.badgeTitle, symbol: status.symbol, tone: status.tone)
 
-                if status == .notDownloaded {
+                if status.needsDependencies {
                     Button("Open Dependencies") {
                         model.settingsTab = .dependencies
                     }
                     .buttonStyle(.link)
                     .controlSize(.small)
-                    .help("Switch to Settings > Dependencies to download this local model")
+                    .help("Install missing packages or download local weights")
                 }
 
                 Spacer()
@@ -1279,33 +1313,27 @@ private struct StageCardHeader: View {
                     }
                     .controlSize(.small)
                     .disabled(status == .disabled)
-                    .help("Run a quick readiness and latency check for \(stage.title)")
+                    .help("Check prerequisites for \(stage.title)")
                     .accessibilityLabel("Test Engine for \(stage.title)")
                 }
             }
 
-            if let message {
-                Text(message)
+            if !check.detail.isEmpty {
+                Text(check.detail)
                     .font(.caption)
-                    .foregroundStyle(isErrorTone(status) ? Surface.warning : .secondary)
+                    .foregroundStyle(status.tone.foreground)
             }
         }
     }
+}
 
-    private func badgeTone(_ status: EngineReadinessStatus) -> StatusTone {
-        switch status {
+extension EngineReadinessStatus {
+    var tone: StatusTone {
+        switch self {
         case .ready: .ready
-        case .loadedInRAM: .info
-        case .notDownloaded, .apiKeyMissing: .warning
-        case .disabled: .neutral
-        case .failed: .error
-        }
-    }
-
-    private func isErrorTone(_ status: EngineReadinessStatus) -> Bool {
-        switch status {
-        case .notDownloaded, .apiKeyMissing, .failed: true
-        default: false
+        case .packageNotInstalled, .weightsNotDownloaded, .notVerified, .notTested, .modelNotPulled: .warning
+        case .notConfigured, .disabled: .neutral
+        case .serverOffline, .unreachable, .authFailed, .apiKeyMissing: .error
         }
     }
 }
@@ -1335,7 +1363,7 @@ private struct ModelSelectorRow: View {
                 StatusBadge(
                     title: tier.badgeTitle,
                     symbol: local ? "desktopcomputer" : (tier == .optionalFreeAPI ? "gift" : "creditcard"),
-                    tone: local ? .neutral : (tier == .optionalFreeAPI ? .ready : .info)
+                    tone: local ? .neutral : .info
                 )
                 .help(descriptor.freeTierSummary ?? (local ? "Local or LAN inference" : "Requires paid API access"))
                 if !local {

@@ -67,12 +67,12 @@ struct WorkerSyncPlanTests {
         let plan = WorkerSyncPlan.compute(
             bundled: baseBundled,
             installed: installed,
-            selectedExtras: [.romanize, .audio, .mlxVLM],
+            selectedExtras: [.romanize, .diarization, .audio, .mlxVLM],
             venvExists: true
         )
         #expect(!plan.needsSourceCopy)
         #expect(plan.needsUVSync)
-        #expect(plan.uvSyncArguments == ["sync", "--extra", "audio", "--extra", "mlx-vlm", "--extra", "romanize"])
+        #expect(plan.uvSyncArguments == ["sync", "--extra", "audio", "--extra", "diarization", "--extra", "mlx-vlm", "--extra", "romanize"])
     }
 
     @Test("Missing .venv triggers uv sync even when manifests match")
@@ -93,7 +93,7 @@ struct WorkerSyncPlanTests {
         #expect(plan.uvSyncArguments == ["sync"])
     }
 
-    @Test("worker/pyproject.toml defines required base deps, 4 extras, and GitHub repository URL")
+    @Test("worker/pyproject.toml defines required base deps, supported extras, and GitHub repository URL")
     func verifiesBundledPyprojectSpec() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -105,9 +105,39 @@ struct WorkerSyncPlanTests {
         for dep in ["google-genai", "pysubs2", "pillow", "numpy", "httpx", "openai"] {
             #expect(content.contains(dep))
         }
-        for extra in ["audio", "mlx-vlm", "paddle", "romanize"] {
+        for extra in WorkerExtra.allCases.map(\.rawValue) {
             #expect(content.contains("\(extra) = ["))
         }
         #expect(content.contains(AppConstants.repositoryURLString))
+    }
+
+    @Test("A stale manifest or partial virtual environment cannot satisfy diarization or RapidOCR")
+    func passiveInspection() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        var manifest = baseBundled
+        manifest.installedExtras = ["diarization", "paddle"]
+        func inspect() -> WorkerInstallation { WorkerInstallation.inspect(runtime: root, manifest: manifest) }
+        #expect(inspect().extras.isEmpty)
+        try fm.createDirectory(at: root.appending(path: ".venv/bin"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: root.appending(path: ".venv/bin/python"), withDestinationURL: URL(filePath: "/bin/sh"))
+        let site = root.appending(path: ".venv/lib/python3.12/site-packages")
+        for name in ["torch", "rapidocr_onnxruntime", "onnxruntime", "transformers"] {
+            let module = site.appending(path: name)
+            try fm.createDirectory(at: module, withIntermediateDirectories: true)
+            if name == "transformers" { #expect(inspect().extras == [.paddle]) }
+            try Data([1]).write(to: module.appending(path: "__init__.py"))
+        }
+        #expect(inspect().extras == [.paddle, .diarization])
+        let weights = site.appending(path: "rapidocr_onnxruntime/models")
+        try fm.createDirectory(at: weights, withIntermediateDirectories: true)
+        for part in ["det", "rec", "cls"] {
+            #expect(!inspect().hasRapidOCRWeights)
+            try Data([1]).write(to: weights.appending(path: "model_" + part + ".onnx"))
+        }
+        #expect(inspect().hasRapidOCRWeights)
+        try fm.removeItem(at: root.appending(path: ".venv/bin/python"))
+        #expect(inspect().extras.isEmpty)
     }
 }

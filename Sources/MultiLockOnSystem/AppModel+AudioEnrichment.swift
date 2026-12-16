@@ -107,7 +107,7 @@ extension AppModel {
                 }
             } else {
                 fallbackEngine = Stage15STTEngine.mlxWhisper.rawValue
-                fallbackModel = AudioTrackExtractor.recommendedMLXWhisperModel(for: inputs.preset.sourceLanguage)
+                fallbackModel = modelCache.localReference(AudioTrackExtractor.recommendedMLXWhisperModel(for: inputs.preset.sourceLanguage))
             }
         }
 
@@ -128,7 +128,7 @@ extension AppModel {
             audioLanguageTag: inputs.audioLanguageTag,
             ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath,
             preset: inputs.preset,
-            engines: inputs.engines,
+            engines: modelCache.executionConfiguration(inputs.engines, language: inputs.preset.sourceLanguage),
             resolvedBaseURL: resolvedBaseURL,
             fallbackEngine: fallbackEngine,
             fallbackModel: fallbackModel,
@@ -167,6 +167,7 @@ extension AppModel {
             }
         }
 
+        let credentialRevision = engines.credentialRevision
         extractionTask = Task { [weak self] in
             guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
@@ -207,6 +208,8 @@ extension AppModel {
                 )
             } catch {
                 guard let self, self.extractionRunToken == token else { return }
+                self.engines.recordAuthenticationFailure(error, stage: .stage15AudioSTT,
+                                                         config: inputs.engines, revision: credentialRevision)
                 self.finishStage15Extraction(jobUID: jobUID, outcome: nil, error: error)
             }
         }
@@ -366,7 +369,7 @@ extension AppModel {
                 }
             } else {
                 fallbackEngine = TranslatorEngine.localLLM.rawValue
-                fallbackModel = modelCache.recommendedVisionModelID
+                fallbackModel = modelCache.localReference(modelCache.recommendedVisionModelID)
             }
         }
 
@@ -374,7 +377,7 @@ extension AppModel {
             jobUID: job.uid,
             sttSegments: sttSegments,
             preset: inputs.preset,
-            engines: inputs.engines,
+            engines: modelCache.executionConfiguration(inputs.engines, language: inputs.preset.sourceLanguage),
             resolvedBaseURL: resolvedBaseURL,
             fallbackEngine: fallbackEngine,
             fallbackModel: fallbackModel,
@@ -408,6 +411,7 @@ extension AppModel {
             }
         }
 
+        let credentialRevision = engines.credentialRevision
         extractionTask = Task { [weak self] in
             guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
@@ -445,6 +449,8 @@ extension AppModel {
                 )
             } catch {
                 guard let self, self.extractionRunToken == token else { return }
+                self.engines.recordAuthenticationFailure(error, stage: .stage25Enrichment,
+                                                         config: inputs.engines, revision: credentialRevision)
                 self.finishStage25Extraction(jobUID: jobUID, outcome: nil, error: error)
             }
         }
@@ -580,7 +586,7 @@ extension AppModel {
             result.tieBreakerBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: server)
             env = try WorkerEndpointRole.tieBreaker.remoteEnvironment(server, token: engines.readRemoteServerToken(for: server))
         case .localLLM:
-            result.tieBreakerModel = cfg.translatorModel.isEmpty ? modelCache.recommendedVisionModelID : cfg.translatorModel
+            result.tieBreakerModel = modelCache.localReference(cfg.translatorModel.isEmpty ? modelCache.recommendedVisionModelID : cfg.translatorModel)
             env = [:]
         case .deepl, .disabled:
             return result

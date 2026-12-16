@@ -353,7 +353,6 @@ extension AppModel {
     // MARK: - Unified Stage Re-Run & Rate-Limit Resume Dispatchers
 
     func rerunFromStage(_ stage: PipelineStage, for jobUID: UUID) {
-        invalidateStageCache(from: stage, for: jobUID)
         switch stage {
         case .stage1CueDetection:
             startStage1Extraction(for: jobUID, forceRerun: true)

@@ -95,19 +95,19 @@ struct MenuBarRunState: Equatable {
         if isRateLimited { return "Paused" }
         if isBatchRunning { return "Batch" }
         if isActive { return "Extracting" }
-        return "Ready"
+        return "Idle"
     }
 
     var symbol: String {
         if isRateLimited { return "pause.circle.fill" }
         if isActive { return "arrow.trianglehead.2.clockwise" }
-        return "checkmark.circle.fill"
+        return "pause.circle"
     }
 
     var tone: StatusTone {
         if isRateLimited { return .warning }
         if isActive { return .info }
-        return .ready
+        return .neutral
     }
 }
 

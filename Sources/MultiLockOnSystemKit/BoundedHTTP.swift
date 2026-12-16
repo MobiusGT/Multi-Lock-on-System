@@ -12,7 +12,7 @@ private final class RejectProviderRedirects: NSObject, URLSessionTaskDelegate {
 public enum BoundedHTTP {
     public static func data(for request: URLRequest, limit: Int = 1_048_576) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForResource = 15
+        config.timeoutIntervalForResource = min(15, request.timeoutInterval)
         config.httpShouldSetCookies = false
         config.urlCache = nil
         let session = URLSession(configuration: config, delegate: RejectProviderRedirects(), delegateQueue: nil)

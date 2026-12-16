@@ -26,7 +26,7 @@ struct RemoteServersSettingsSection: View {
                         server: server,
                         hasToken: engines.hasRemoteServerToken(for: server),
                         isTesting: engines.testingServerIDs.contains(server.id),
-                        statusMessage: engines.serverStatusMessages[server.id] ?? server.lastCheckedSummary,
+                        statusMessage: engines.serverStatusMessages[server.id],
                         onDiscover: {
                             Task { await engines.discoverModels(for: server.id) }
                         },
@@ -40,7 +40,7 @@ struct RemoteServersSettingsSection: View {
 
             VStack(alignment: .leading, spacing: Space.xs) {
                 HStack(spacing: Space.sm) {
-                    Button("Add Local llama.cpp (Qwen 4 · 32 GB Mac)") {
+                    Button("Add & Test Local llama.cpp") {
                         quickConnectLocalLlamaCppQwen4()
                     }
                     .controlSize(.small)
@@ -158,7 +158,7 @@ private struct RemoteServerRow: View {
                             StatusBadge(
                                 title: "Token Saved",
                                 symbol: "key.fill",
-                                tone: .ready
+                                tone: .info
                             )
                         }
                     }

@@ -3,6 +3,9 @@ import Foundation
 /// Optional uv extras supported by `worker/pyproject.toml`.
 public enum WorkerExtra: String, CaseIterable, Identifiable, Codable, Comparable, Sendable {
     case audio = "audio"
+    case audioHF = "audio-hf"
+    case audioHaas = "audio-haas"
+    case diarization
     case mlxVLM = "mlx-vlm"
     case paddle = "paddle"
     case romanize = "romanize"
@@ -12,18 +15,26 @@ public enum WorkerExtra: String, CaseIterable, Identifiable, Codable, Comparable
     public var title: String {
         switch self {
         case .audio: "Audio STT (mlx-whisper)"
+        case .audioHF: "Audio STT (Transformers / PyTorch)"
+        case .audioHaas: "Haas ASR (haas-mlx)"
+        case .diarization: "Speaker Stitching (diarization — WavLM / PyTorch)"
         case .mlxVLM: "Local Vision LLM (mlx-vlm)"
         case .paddle: "Local PaddleOCR (RapidOCR)"
         case .romanize: "Local Romanizers (Romaji, Pinyin, Korean)"
         }
     }
 
-    public var shortName: String {
+    public var shortName: String { rawValue }
+
+    var modules: [String] {
         switch self {
-        case .audio: "audio"
-        case .mlxVLM: "mlx-vlm"
-        case .paddle: "paddle"
-        case .romanize: "romanize"
+        case .audio: ["mlx_whisper"]
+        case .audioHF: ["torch", "transformers", "accelerate"]
+        case .audioHaas: ["haas_mlx"]
+        case .diarization: ["torch", "transformers"]
+        case .mlxVLM: ["mlx_vlm"]
+        case .paddle: ["rapidocr_onnxruntime", "onnxruntime"]
+        case .romanize: ["cutlet", "fugashi", "unidic_lite", "pykakasi", "pypinyin", "korean_romanizer"]
         }
     }
 
@@ -148,5 +159,67 @@ public struct WorkerSyncPlan: Equatable, Sendable {
             selectedExtras: sortedExtras,
             reason: reason
         )
+    }
+}
+
+/// Passive evidence from the runtime environment. A selection or stale manifest alone proves nothing.
+public struct WorkerInstallation: Equatable, Sendable {
+    public var hasInterpreter = false
+    public var extras: Set<WorkerExtra> = []
+    public var hasRapidOCRWeights = false
+    public var hasDictionary = false
+    public var hasMLXLM = false
+    public var hasFasterWhisper = false
+    public var hasWhisperCLI = false
+    public var whisperFiles: Set<String> = []
+
+    public init() {}
+
+    public static func inspect(runtime: URL, manifest: WorkerManifest?, whisperModel: String = "") -> Self {
+        let fm = FileManager.default
+        let venv = runtime.appending(path: ".venv")
+        var result = Self()
+        guard fm.isExecutableFile(atPath: venv.appending(path: "bin/python").path) else { return result }
+        result.hasInterpreter = true
+        let lib = venv.appending(path: "lib")
+        let folders = (try? fm.contentsOfDirectory(at: lib, includingPropertiesForKeys: nil)) ?? []
+        let sites = folders.filter { $0.lastPathComponent.hasPrefix("python3.") }.map { $0.appending(path: "site-packages") }
+        guard sites.count == 1, let site = sites.first else { return result }
+
+        func present(_ file: URL) -> Bool {
+            guard let attrs = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) else { return false }
+            return attrs.isRegularFile == true && (attrs.fileSize ?? 0) > 0
+        }
+        func installed(_ module: String) -> Bool {
+            let initializer = site.appending(path: "\(module)/__init__.py")
+            return (try? initializer.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                || present(site.appending(path: "\(module).py"))
+        }
+        for raw in manifest?.installedExtras ?? [] {
+            if let extra = WorkerExtra(rawValue: raw), extra.modules.allSatisfy(installed) {
+                result.extras.insert(extra)
+            }
+        }
+        result.hasMLXLM = installed("mlx_lm")
+        result.hasFasterWhisper = installed("faster_whisper") && installed("ctranslate2")
+        let paths = [venv.appending(path: "bin").path, "/opt/homebrew/bin", NSHomeDirectory() + "/.local/bin"]
+            + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        result.hasWhisperCLI = paths.contains { path in
+            ["whisper-cli", "whisper-cpp"].contains { fm.isExecutableFile(atPath: path + "/" + $0) }
+        }
+        if whisperModel.hasPrefix("/"), ["bin", "gguf"].contains(URL(filePath: whisperModel).pathExtension),
+           present(URL(filePath: whisperModel)) {
+            result.whisperFiles.insert(whisperModel)
+        }
+        result.hasDictionary = ["sys.dic", "unk.dic", "matrix.bin", "char.bin"].allSatisfy {
+            present(site.appending(path: "unidic_lite/dicdir/" + $0))
+        }
+        let models = site.appending(path: "rapidocr_onnxruntime/models")
+        let weights = ((try? fm.contentsOfDirectory(at: models, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "onnx" && present($0) }
+        result.hasRapidOCRWeights = ["det", "rec", "cls"].allSatisfy { part in
+            weights.contains { $0.lastPathComponent.lowercased().contains(part) }
+        }
+        return result
     }
 }

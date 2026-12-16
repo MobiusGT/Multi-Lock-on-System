@@ -48,6 +48,10 @@ final class AppModel {
     let workerSync = WorkerSyncService()
     let modelCache = ModelCacheManager()
     let engines = EngineManager()
+    var pipelineIssue: EngineCheck? {
+        didSet { showingPipelineIssue = pipelineIssue != nil }
+    }
+    var showingPipelineIssue = false
     let frameScrubber = FrameScrubberController()
     let audioClipPlayer = AudioClipPlayerService()
     private var viewerPreferences: ViewerPreferences
@@ -595,6 +599,8 @@ final class AppModel {
                 self.cacheFiles.sync {}
             }
         })
+        self.engines.workerSync = workerSync
+        self.workerSync.modelCache = modelCache
         self.engines.onConfigurationChanged = { [weak self] in
             self?.syncMenuState()
         }
@@ -638,22 +644,44 @@ final class AppModel {
         smartDropTask?.cancel()
     }
 
-    /// Evaluates live workspace readiness for the active Pipeline Preset across external tools
-    /// and required modular Python worker extras.
-    func activeReadinessSummary() -> ReadinessSummary {
-        let preset = engines.activePreset
-        let requiredTools = EngineRegistry.requiredTools(for: engines.configuration)
-        let requiredExtras = EngineRegistry.requiredExtras(for: engines.configuration)
-        let missingExtras = requiredExtras
-            .subtracting(workerSync.installedExtras)
-            .sorted()
-            .map { "\($0.shortName) extra" }
+    func pipelineStages(for job: ExtractionJob?) -> [PipelineStage] {
+        guard let job else { return PipelineStage.allCases }
+        let plan = bitmapPipelinePlan(for: job)
+        var stages: [PipelineStage] = plan.skipsVideoFrameScan ? [] : [.stage1CueDetection]
+        if plan.runsAudioSTT { stages.append(.stage15AudioSTT) }
+        if plan.runsStage2VLM { stages.append(.stage2VisionOCR) }
+        if plan.runsStage25Enrichment { stages.append(.stage25Enrichment) }
+        if plan.runsStage35QA { stages.append(.stage35TranslationQA) }
+        return stages
+    }
 
-        return dependencies.readinessSummary(
-            presetName: preset.title,
-            requiredTools: requiredTools,
-            missingExtras: missingExtras
-        )
+    func firstPipelineIssue(stages: [PipelineStage], language: String = "jpn", bitmap: Bool = false) -> EngineCheck? {
+        let context = engines.readinessContext(modelCache, language: language)
+        if let issue = EngineRegistry.firstIssue(in: stages, config: engines.configuration, context: context) {
+            return issue
+        }
+        if (bitmap || stages.contains(where: { $0 != .stage1CueDetection })),
+           workerSync.state == .syncing || !context.worker.hasInterpreter {
+            return EngineCheck(.packageNotInstalled, "Install the Python worker in Dependencies.")
+        }
+        if stages.contains(.stage1CueDetection) || stages.contains(.stage15AudioSTT),
+           dependencies.hasCompletedInitialProbe && dependencies.probes[.ffmpeg]?.isInstalled != true {
+            return EngineCheck(.packageNotInstalled, "Install or locate ffmpeg in Dependencies.")
+        }
+        return nil
+    }
+
+    func pipelineReadiness(for job: ExtractionJob?, language: String) -> (summary: ReadinessSummary, issue: EngineCheck?) {
+        var summary = dependencies.readinessSummary(presetName: engines.activePreset.title,
+                                                    requiredTools: EngineRegistry.requiredTools(for: engines.configuration))
+        let issue = firstPipelineIssue(stages: pipelineStages(for: job), language: language,
+                                       bitmap: job?.inputSourceKind.isBitmapSubtitle == true)
+        if let issue { summary.missingItems.append(issue.detail) }
+        return (summary, issue)
+    }
+
+    func activeReadinessSummary() -> ReadinessSummary {
+        pipelineReadiness(for: nil, language: "jpn").summary
     }
 
     func firstJob(predicate: Predicate<ExtractionJob>? = nil) -> ExtractionJob? {

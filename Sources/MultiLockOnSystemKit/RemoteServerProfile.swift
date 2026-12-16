@@ -59,6 +59,8 @@ public struct RemoteServerProfile: Identifiable, Equatable, Hashable, Codable, S
     public var kind: RemoteServerKind
     public var discoveredModels: [String]
     public var lastCheckedSummary: String?
+    /// Optional for profiles saved before token intent was tracked. Secrets remain in Keychain.
+    public var requiresBearerToken: Bool?
 
     public var keychainAccountKey: String {
         "api-key.remote-server.\(id.uuidString)"
@@ -205,7 +207,7 @@ public enum RemoteServerDiscovery: Sendable {
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.timeoutInterval = 8
+        request.timeoutInterval = 2
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
             guard token.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
@@ -245,7 +247,7 @@ public enum RemoteServerDiscovery: Sendable {
             unique.append(name)
             if unique.count == 500 { break }
         }
-        if unique.isEmpty && root["data"] == nil && root["models"] == nil {
+        if unique.isEmpty && (root["data"] as? [Any])?.isEmpty != true && (root["models"] as? [Any])?.isEmpty != true {
             throw RemoteServerDiscoveryError.invalidPayload
         }
         return unique.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }

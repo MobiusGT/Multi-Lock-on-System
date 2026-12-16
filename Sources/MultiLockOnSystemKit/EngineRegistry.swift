@@ -255,6 +255,17 @@ public enum RomanizerEngine: String, CaseIterable, Identifiable, Codable, Sendab
     case llm
     case disabled
 
+    public var explanation: String {
+        switch self {
+        case .deterministic:
+            "Fast, offline dictionary conversion to ASCII Modified Hepburn. Zero API cost, but may misread unusual character names, fantasy terms, or context-dependent kanji."
+        case .llm:
+            "Uses surrounding dialogue and your Glossary to resolve ambiguous kanji readings, character names, and stylised terms, then normalizes to ASCII Modified Hepburn. Requires an active LLM backend."
+        case .disabled:
+            "Skip romanization of the transcript."
+        }
+    }
+
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -342,37 +353,44 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
 /// Readiness state displayed on each stage card in Settings > Engines & Pipeline.
 public enum EngineReadinessStatus: Equatable, Sendable {
     case ready(String?)
-    case notDownloaded
-    case apiKeyMissing
-    case loadedInRAM
-    case disabled
-    case failed(String)
+    case packageNotInstalled, weightsNotDownloaded, notVerified, notTested, modelNotPulled
+    case notConfigured, disabled
+    case serverOffline, unreachable, authFailed, apiKeyMissing
+
+    public var isReady: Bool {
+        if case .ready = self { return true }
+        return false
+    }
+
+    public var needsDependencies: Bool {
+        self == .packageNotInstalled || self == .weightsNotDownloaded
+    }
 
     public var badgeTitle: String {
         switch self {
-        case .ready(let detail):
-            (detail?.isEmpty == false) ? "Ready — \(detail!)" : "Ready"
-        case .notDownloaded:
-            "Not Downloaded"
-        case .apiKeyMissing:
-            "API Key Missing"
-        case .loadedInRAM:
-            "Loaded in RAM"
-        case .disabled:
-            "Disabled"
-        case .failed:
-            "Check Failed"
+        case .ready(let detail): detail.map { "Ready — \($0)" } ?? "Ready"
+        case .packageNotInstalled: "Package Not Installed"
+        case .weightsNotDownloaded: "Weights Not Downloaded"
+        case .notVerified: "Not Verified"
+        case .notTested: "Not Tested"
+        case .modelNotPulled: "Model Not Pulled"
+        case .notConfigured: "Not Configured"
+        case .disabled: "Disabled"
+        case .serverOffline: "Server Offline"
+        case .unreachable: "Unreachable"
+        case .authFailed: "Auth Failed"
+        case .apiKeyMissing: "API Key Missing"
         }
     }
 
     public var symbol: String {
         switch self {
         case .ready: "checkmark.circle.fill"
-        case .notDownloaded: "arrow.down.circle"
-        case .apiKeyMissing: "key.fill"
-        case .loadedInRAM: "memorychip"
-        case .disabled: "minus.circle"
-        case .failed: "exclamationmark.triangle.fill"
+        case .packageNotInstalled, .weightsNotDownloaded, .modelNotPulled: "arrow.down.circle"
+        case .apiKeyMissing, .authFailed: "key.fill"
+        case .notVerified, .notTested: "questionmark.circle"
+        case .disabled, .notConfigured: "minus.circle"
+        case .serverOffline, .unreachable: "exclamationmark.triangle.fill"
         }
     }
 }
@@ -657,75 +675,33 @@ public enum EngineRegistry: Sendable {
     }
 
     public static func requiredExtras(for config: EngineConfiguration) -> Set<WorkerExtra> {
-        var extras: Set<WorkerExtra> = []
-        if config.stage1Engine == .paddleOCR || config.stage2Engine == .paddleOCR {
-            extras.insert(.paddle)
+        let context = EngineReadinessContext()
+        return Set(PipelineStage.allCases.flatMap { context.requirements(for: $0, config: config) }.compactMap {
+            if case .local(let extra, _, _) = $0 { return extra }
+            return nil
+        })
+    }
+
+    public static func firstIssue(
+        in stages: [PipelineStage], config: EngineConfiguration, context: EngineReadinessContext
+    ) -> EngineCheck? {
+        for stage in stages {
+            let check = readiness(for: stage, config: config, context: context)
+            if !check.status.isReady && check.status != .disabled {
+                return EngineCheck(check.status, "\(stage.title)\n\(check.detail)")
+            }
         }
-        if config.stage15Engine == .mlxWhisper {
-            extras.insert(.audio)
-        }
-        if config.stage2Engine == .mlxVLM {
-            extras.insert(.mlxVLM)
-        }
-        if config.romanizerEngine == .deterministic {
-            extras.insert(.romanize)
-        }
-        return extras
+        return nil
     }
 
     public static func readiness(
-        for stage: PipelineStage,
-        config: EngineConfiguration,
-        hasAPIKey: (APIKeyAccount) -> Bool,
-        isLocalModelDownloaded: (String) -> Bool,
-        loadedStages: Set<PipelineStage> = []
-    ) -> EngineReadinessStatus {
-        if loadedStages.contains(stage) {
-            return .loadedInRAM
+        for stage: PipelineStage, config: EngineConfiguration, context: EngineReadinessContext
+    ) -> EngineCheck {
+        let requirements = context.requirements(for: stage, config: config)
+        for requirement in requirements {
+            let check = context.evaluate(requirement)
+            if !check.status.isReady { return check }
         }
-
-        switch stage {
-        case .stage1CueDetection:
-            return .ready(nil)
-
-        case .stage15AudioSTT:
-            switch config.stage15Engine {
-            case .disabled:
-                return .disabled
-            case .cloudSTT:
-                return hasAPIKey(config.stage15KeyAccount) ? .ready(nil) : .apiKeyMissing
-            case .mlxWhisper:
-                return isLocalModelDownloaded(config.stage15Model) ? .ready(nil) : .notDownloaded
-            case .whisperCpp, .fasterWhisper, .remoteLAN:
-                return .ready(nil)
-            }
-
-        case .stage2VisionOCR:
-            if let account = config.stage2Engine.apiKeyAccount {
-                return hasAPIKey(account) ? .ready(nil) : .apiKeyMissing
-            }
-            if config.stage2Engine == .mlxVLM {
-                return isLocalModelDownloaded(config.stage2Model) ? .ready(nil) : .notDownloaded
-            }
-            return .ready(nil)
-
-        case .stage25Enrichment:
-            if config.romanizerEngine == .disabled && config.translatorEngine == .disabled {
-                return .disabled
-            }
-            if let account = config.translatorEngine.apiKeyAccount, !hasAPIKey(account) {
-                return .apiKeyMissing
-            }
-            return .ready(nil)
-
-        case .stage35TranslationQA:
-            if config.stage35Engine == .disabled {
-                return .disabled
-            }
-            if let account = config.stage35Engine.apiKeyAccount, !hasAPIKey(account) {
-                return .apiKeyMissing
-            }
-            return .ready(nil)
-        }
+        return EngineCheck(requirements.isEmpty ? .disabled : .ready(nil))
     }
 }
