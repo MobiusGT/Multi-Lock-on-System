@@ -37,6 +37,46 @@ struct ViewerPreferences {
     }
 }
 
+/// 12-6b Sub Compare waveform choices persisted beside the other viewer preferences.
+/// A nil store keeps previews and automated runs on the defaults.
+struct SubCompareWaveformPreferences: Equatable {
+    private static let modeKey = "subCompare.waveform.displayMode"
+    private static let styleKey = "subCompare.waveform.rendererStyle"
+    private static let boostKey = "subCompare.waveform.visualBoost"
+    private static let scriptKey = "subCompare.waveform.intervalScript"
+
+    var displayMode: AudioWaveformDisplayMode = .compact
+    var rendererStyle: AudioWaveformRendererStyle = .waveform
+    var visualBoost: Double = WaveformVisualBoost.defaultValue
+    var intervalScript: WaveformIntervalScript = .japanese
+
+    static func load(from defaults: UserDefaults?) -> Self {
+        var prefs = Self()
+        guard let defaults else { return prefs }
+        if let raw = defaults.string(forKey: modeKey), let mode = AudioWaveformDisplayMode(rawValue: raw) {
+            prefs.displayMode = mode
+        }
+        if let raw = defaults.string(forKey: styleKey), let style = AudioWaveformRendererStyle(rawValue: raw) {
+            prefs.rendererStyle = style
+        }
+        if let boost = defaults.object(forKey: boostKey) as? Double {
+            prefs.visualBoost = WaveformVisualBoost.clamp(boost)
+        }
+        if let raw = defaults.string(forKey: scriptKey), let script = WaveformIntervalScript(rawValue: raw) {
+            prefs.intervalScript = script
+        }
+        return prefs
+    }
+
+    func save(to defaults: UserDefaults?) {
+        guard let defaults else { return }
+        defaults.set(displayMode.rawValue, forKey: Self.modeKey)
+        defaults.set(rendererStyle.rawValue, forKey: Self.styleKey)
+        defaults.set(WaveformVisualBoost.clamp(visualBoost), forKey: Self.boostKey)
+        defaults.set(intervalScript.rawValue, forKey: Self.scriptKey)
+    }
+}
+
 /// App-wide state shared across the main window, inspector, menus, and Settings.
 /// Job mutations live in `AppModel+Jobs.swift`; preset/overlay/sample/glossary mutations live
 /// in `AppModel+Presets.swift`; SwiftData models live in `DataModels.swift`.
@@ -184,6 +224,20 @@ final class AppModel {
     var subCompareShowAITranslation: Bool = true
     var subCompareShowVideoPane: Bool = true
     var subCompareShowWaveformStrip: Bool = true
+    var subCompareWaveformPreferences = SubCompareWaveformPreferences() {
+        didSet {
+            guard subCompareWaveformPreferences != oldValue else { return }
+            subCompareWaveformPreferences.save(to: subCompareWaveformDefaults)
+        }
+    }
+    @ObservationIgnored var subCompareWaveformDefaults: UserDefaults?
+    /// Shared across rows (not persisted) so stepping keeps the reviewer's zoom.
+    var subCompareWaveformZoomSpanMs: Int = WaveformZoom.defaultSpanMs
+    /// 12-6b interval lane sources: cached Stage 1.5 word timings and JP CC retimed onto the video.
+    var subCompareWordTimedSegments: [CachedSTTSegment] = []
+    var subCompareJPCCRetimedCues: [SubCompareCue] = []
+    @ObservationIgnored var subCompareWordTimingKey: String?
+    @ObservationIgnored var subCompareWordTimingTask: Task<Void, Never>?
     var subCompareAutoPlayOnSelect: Bool = false
     @ObservationIgnored var subCompareAudioCheckTask: Task<Void, Never>?
     @ObservationIgnored var subCompareWavSources: [UUID]?
@@ -215,6 +269,12 @@ final class AppModel {
 
     @ObservationIgnored
     var subCompareWaveformCache = AudioWaveformWindowCache(capacity: 24)
+
+    /// 12-6b padded Peak + RMS PCM windows and their spectrograms for Detailed / Super Detailed.
+    @ObservationIgnored
+    var subComparePCMCache = AudioPCMWindowCache()
+    @ObservationIgnored var subCompareLastDetailWindow: AudioWaveformDetailWindow?
+    @ObservationIgnored let subCompareSpectrogramTiles = SpectrogramTileCache()
 
     @ObservationIgnored
     var subCompareExtractedPeaksCache: (key: String, peaks: AudioWaveformPeaks, probeStartTime: RationalTime?, durationMs: Int?)? = nil
@@ -565,6 +625,9 @@ final class AppModel {
         self.container = container
         let viewer = ViewerPreferences(defaults: Store.isOverridden ? nil : .standard)
         viewerPreferences = viewer
+        let waveformDefaults: UserDefaults? = Store.isOverridden ? nil : .standard
+        subCompareWaveformDefaults = waveformDefaults
+        subCompareWaveformPreferences = SubCompareWaveformPreferences.load(from: waveformDefaults)
         subComparePlayer = viewer.makePlayer()
         timingFixerPlayer = viewer.makePlayer()
         aiDraftsPlayer = viewer.makePlayer()

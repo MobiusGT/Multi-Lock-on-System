@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// Source used to produce a windowed audio waveform peak array.
@@ -297,6 +298,118 @@ public enum AudioWaveformExtractor: Sendable {
             bucketDurationMs: Double(durMs) / Double(count),
             sourceKind: .ffmpegSlice
         )
+    }
+
+    // MARK: - 12-6b Mono PCM Window Reads (Detailed / Super Detailed + Spectrogram)
+
+    /// Byte-offset seek into a cached 16-bit PCM WAV, returning mono `-1...1` floats (channels averaged).
+    public static func readCachedWAVSamples(
+        wavURL: URL,
+        windowStartMs: Int,
+        windowEndMs: Int
+    ) throws -> (samples: [Float], sampleRate: Int) {
+        try Task.checkCancellation()
+        let handle = try FileHandle(forReadingFrom: wavURL)
+        defer { try? handle.close() }
+        guard let headerData = try handle.read(upToCount: 4096), headerData.count >= 44 else {
+            throw AudioWaveformExtractionError.invalidWAVHeader
+        }
+        let info = try parseWAVHeader(headerData)
+        let bytesPerFrame = info.channels * 2
+        guard info.bitsPerSample == 16, info.sampleRate > 0, info.channels > 0 else {
+            throw AudioWaveformExtractionError.invalidWAVHeader
+        }
+        let startFrame = Int(Double(max(0, windowStartMs)) / 1000 * Double(info.sampleRate))
+        let endFrame = max(startFrame + 1, Int(Double(max(windowStartMs + 1, windowEndMs)) / 1000 * Double(info.sampleRate)))
+        let offset = min(UInt64(startFrame * bytesPerFrame), UInt64(info.dataSize))
+        let readCount = min((endFrame - startFrame) * bytesPerFrame, max(0, Int(UInt64(info.dataSize) - offset)))
+        guard readCount > 0 else { return ([], info.sampleRate) }
+        try handle.seek(toOffset: UInt64(info.dataOffset) + offset)
+        let data = (try handle.read(upToCount: readCount)) ?? Data()
+        try Task.checkCancellation()
+        return (monoFloats(fromInt16LE: data, channels: info.channels), info.sampleRate)
+    }
+
+    /// On-demand padded PCM slice as mono `s16le` at `sampleRate` over a stdout pipe (cancellable).
+    public static func extractPCMViaFFmpeg(
+        ffmpegPath: String,
+        mediaURL: URL,
+        audioTrackIndex: Int = 0,
+        windowStartMs: Int,
+        windowEndMs: Int,
+        sampleRate: Int = 16_000
+    ) async throws -> [Float] {
+        try Task.checkCancellation()
+        guard FileManager.default.isExecutableFile(atPath: ffmpegPath) else {
+            throw AudioWaveformExtractionError.missingFFmpeg
+        }
+        guard FileManager.default.fileExists(atPath: mediaURL.path) else {
+            throw AudioWaveformExtractionError.missingMedia
+        }
+        let startSec = Double(max(0, windowStartMs)) / 1000
+        let durSec = Double(max(100, windowEndMs - windowStartMs)) / 1000
+        let args = [
+            "-hide_banner", "-loglevel", "error",
+            "-ss", String(format: "%.3f", startSec),
+            "-t", String(format: "%.3f", durSec),
+            "-nostdin", "-protocol_whitelist", "file,pipe",
+            "-i", mediaURL.path,
+            "-map", "0:a:\(max(0, audioTrackIndex))?",
+            "-vn", "-sn", "-dn",
+            "-ac", "1",
+            "-ar", String(max(8_000, sampleRate)),
+            "-f", "s16le",
+            "pipe:1",
+        ]
+        let output = try await LocalProcessBox().run(executable: ffmpegPath, arguments: args)
+        guard output.status == 0, !output.stdout.isEmpty else {
+            throw AudioWaveformExtractionError.ffmpegFailed(output.status, String(decoding: output.stderr, as: UTF8.self))
+        }
+        try Task.checkCancellation()
+        return monoFloats(fromInt16LE: output.stdout, channels: 1)
+    }
+
+    /// Interleaved little-endian `s16le` bytes → mono `-1...1` floats via `vDSP`.
+    public static func monoFloats(fromInt16LE data: Data, channels: Int) -> [Float] {
+        let ch = max(1, channels)
+        let sampleCount = data.count / 2
+        let frames = sampleCount / ch
+        guard frames > 0 else { return [] }
+        var ints = [Int16](repeating: 0, count: frames * ch)
+        ints.withUnsafeMutableBytes { destination in
+            data.withUnsafeBytes { source in
+                destination.copyMemory(from: UnsafeRawBufferPointer(rebasing: source[0..<(frames * ch * 2)]))
+            }
+        }
+        var floats = [Float](repeating: 0, count: frames * ch)
+        vDSP.convertElements(of: ints, to: &floats)
+        if ch == 1 {
+            vDSP.multiply(1 / 32_768, floats, result: &floats)
+            return floats
+        }
+        var mono = [Float](repeating: 0, count: frames)
+        for frame in 0..<frames {
+            var sum: Float = 0
+            for c in 0..<ch { sum += floats[frame * ch + c] }
+            mono[frame] = sum / Float(ch) / 32_768
+        }
+        return mono
+    }
+
+    /// Linear resample used when a cached WAV is not already 16 kHz.
+    public static func resampleLinear(_ samples: [Float], from source: Int, to target: Int) -> [Float] {
+        guard source > 0, target > 0, source != target, samples.count > 1 else { return samples }
+        let count = max(1, Int((Double(samples.count) * Double(target) / Double(source)).rounded()))
+        let step = Double(source) / Double(target)
+        var out = [Float](repeating: 0, count: count)
+        for index in 0..<count {
+            let position = Double(index) * step
+            let i0 = min(samples.count - 1, Int(position))
+            let i1 = min(samples.count - 1, i0 + 1)
+            let frac = Float(position - Double(i0))
+            out[index] = samples[i0] + (samples[i1] - samples[i0]) * frac
+        }
+        return out
     }
 
     // MARK: - WAV Chunk Parser

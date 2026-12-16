@@ -867,7 +867,7 @@ struct SubComparePage: View {
 
                         InfoPopoverButton(
                             title: "Interactive Audio Waveform & Shot-Cut Snapping",
-                            message: "Displays an 8–10 second audio envelope centered on the active cue with dimmed neighbor spans, red dashed FFmpeg shot-cut lines, and the live PsychoFrame playhead.\n\n• Drag the left/right handles to re-time the cue (commits as a single ⌘Z-undoable manual override).\n• Handles magnetically snap to shot-cut markers within ±120 ms — hold Option while dragging to bypass snapping.\n• Click anywhere on the waveform to seek embedded video."
+                            message: "Displays an 8–10 second audio envelope centered on the active cue with dimmed neighbor spans, red dashed FFmpeg shot-cut lines, and the live PsychoFrame playhead.\n\n• Drag the left/right handles to re-time the cue (commits as a single ⌘Z-undoable manual override).\n• Handles magnetically snap to shot-cut markers within ±120 ms — hold Option while dragging to bypass snapping.\n• Click anywhere on the waveform to seek embedded video.\n• Detailed adds 1.5–12 s zoom, a time ruler, Peak + RMS bars or a Spectrum view, and a 1×–4× visual boost that never changes playback volume. Super Detailed adds a Japanese / Romaji interval lane — click an interval to audition it."
                         )
                     }
                 }
@@ -1179,9 +1179,19 @@ private struct WaveformStripHost: View {
             onPreviewWindow: { _, suggested in
                 let original = row.masterStartMs...max(row.masterStartMs, row.masterEndMs)
                 preview(original, suggested ? suggestions[row.id] : nil)
-            }
+            },
+            displayMode: model.subCompareWaveformPreferences.displayMode,
+            detail: detailContext
         )
         .id(row.id)
+        .task(id: WordTimingRequest(
+            superDetailed: model.subCompareWaveformPreferences.displayMode.showsIntervalLane,
+            revision: model.cacheRevision, tracks: model.subCompareTracks.count
+        )) {
+            if model.subCompareWaveformPreferences.displayMode.showsIntervalLane {
+                model.refreshSubCompareWordTimings()
+            }
+        }
         .task(id: AuditRequest(revision: model.exportRevision, cuts: model.subCompareBoundaries)) {
             suggestions = [:]
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
@@ -1208,6 +1218,36 @@ private struct WaveformStripHost: View {
     private struct AuditRequest: Equatable {
         let revision: UInt64
         let cuts: [SceneCutBoundary]
+    }
+
+    private struct WordTimingRequest: Equatable {
+        let superDetailed: Bool
+        let revision: Int
+        let tracks: Int
+    }
+
+    /// 12-6b Detailed / Super Detailed hooks: persisted mode, style, boost and script, the shared
+    /// zoom span, the padded PCM loaders and click-to-audition on the 12-6a audio-only player.
+    private var detailContext: WaveformDetailContext {
+        let preferences = Bindable(model).subCompareWaveformPreferences
+        let rowID = row.id
+        return WaveformDetailContext(
+            mode: preferences.displayMode,
+            rendererStyle: preferences.rendererStyle,
+            boost: preferences.visualBoost,
+            script: preferences.intervalScript,
+            zoomSpanMs: Bindable(model).subCompareWaveformZoomSpanMs,
+            mediaDurationMs: model.subCompareMediaDurationMs,
+            mediaIdentity: model.subComparePCMSource.identity,
+            cachedWindow: { [model] in model.cachedSubCompareDetailWindow(for: $0) },
+            loadWindow: { [model] in try await model.loadSubCompareDetailWindow(for: $0) },
+            loadSpectrogram: { [model] in try await model.loadSubCompareSpectrogram(for: $0) },
+            intervalLane: { [model] in model.subCompareIntervalLane(for: $0, script: $1) },
+            onAuditionInterval: { [model] in
+                model.auditionSubCompareInterval(rowID: rowID, startMs: $0.startMs, endMs: $0.endMs)
+            },
+            tileCache: model.subCompareSpectrogramTiles
+        )
     }
 }
 

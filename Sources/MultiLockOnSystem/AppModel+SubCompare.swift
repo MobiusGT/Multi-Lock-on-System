@@ -205,6 +205,12 @@ extension AppModel {
         isLoadingSubCompareWaveform = false
         subCompareWaveformCache = AudioWaveformWindowCache(capacity: 24)
         subCompareExtractedPeaksCache = nil
+        subComparePCMCache = AudioPCMWindowCache()
+        subCompareLastDetailWindow = nil
+        subCompareWordTimingTask?.cancel()
+        subCompareWordTimingTask = nil
+        subCompareWordTimingKey = nil
+        subCompareWordTimedSegments = []
         subCompareAudioCheckTask?.cancel()
         subCompareAudioCheckTask = nil
         subCompareWavSources = nil
@@ -1150,6 +1156,7 @@ extension AppModel {
         guard !subCompareOriginalCCCues.isEmpty, !subCompareOriginalCCIsTranscript else {
             subCompareJPCCReport = nil
             subCompareJPCCUnpairedCues = []
+            subCompareJPCCRetimedCues = []
             subCompareRows = SubCompareReference.align(subCompareRows, cues: subCompareOriginalCCCues)
             return
         }
@@ -1196,6 +1203,7 @@ extension AppModel {
         subCompareRows = JPCCAligner.apply(pairing, to: subCompareRows)
         subCompareJPCCReport = pairing.report
         subCompareJPCCUnpairedCues = pairing.unpairedCues
+        subCompareJPCCRetimedCues = pairing.retimedCues
     }
 
     /// Offset Nudge & Re-pair: re-runs the two-tier aligner with an explicit manual shift.
@@ -2191,6 +2199,121 @@ extension AppModel {
         }
     }
 
+    // MARK: - 12-6b Detailed / Super Detailed Waveform
+
+    /// The PCM the expanded canvas reads. Its `identity` changes with the audio track or media.
+    var subComparePCMSource: AudioPCMSource {
+        AudioPCMSource(
+            cachedWavURL: subCompareCachedAudioWavURL,
+            videoURL: subCompareVideoURL,
+            audioTrackIndex: subComparePlayer.selectedAudioTrackOrdinal,
+            ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath
+        )
+    }
+
+    var subCompareMediaDurationMs: Int? {
+        subComparePlayer.durationMs > 0 ? subComparePlayer.durationMs : nil
+    }
+
+    /// A padded Peak + RMS window covering `viewport`: cached WAV byte seek, then an ffmpeg slice,
+    /// then PsychoFrame's coarse active-track peaks when ffmpeg is missing.
+    func loadSubCompareDetailWindow(for viewport: WaveformViewport) async throws -> AudioWaveformDetailWindow {
+        let duration = subCompareMediaDurationMs
+        if Store.isOverridden {
+            let range = WaveformZoom.paddedCacheRange(for: viewport, mediaDurationMs: duration)
+            let synthetic = AudioWaveformDetailWindow.syntheticPreview(startMs: range.startMs, endMs: range.endMs)
+            subCompareLastDetailWindow = synthetic
+            return synthetic
+        }
+        let source = subComparePCMSource
+        let window: AudioWaveformDetailWindow
+        do {
+            window = try await subComparePCMCache.window(for: viewport, source: source, mediaDurationMs: duration)
+        } catch AudioWaveformExtractionError.missingFFmpeg {
+            let range = WaveformZoom.paddedCacheRange(for: viewport, mediaDurationMs: duration)
+            let buckets = max(16, (range.endMs - range.startMs) / 20)
+            guard let coarse = subComparePlayer.sliceActiveAudioPeaks(
+                windowStartMs: range.startMs, windowEndMs: range.endMs, bucketCount: buckets
+            ) else { throw AudioWaveformExtractionError.missingFFmpeg }
+            window = AudioWaveformDetailWindow(compact: coarse, mediaIdentity: source.identity)
+        }
+        subCompareLastDetailWindow = window
+        return window
+    }
+
+    /// The last loaded window when it still covers `viewport` for the current media and track.
+    func cachedSubCompareDetailWindow(for viewport: WaveformViewport) -> AudioWaveformDetailWindow? {
+        guard let window = subCompareLastDetailWindow, window.covers(viewport),
+              Store.isOverridden || window.mediaIdentity == subComparePCMSource.identity else { return nil }
+        return window
+    }
+
+    func loadSubCompareSpectrogram(for window: AudioWaveformDetailWindow) async throws -> SpectrogramFrame {
+        try await subComparePCMCache.spectrogram(for: window)
+    }
+
+    /// Loads cached Stage 1.5 word timings for the session or an imported job, off the main actor.
+    func refreshSubCompareWordTimings() {
+        let ids = [subCompareSessionID] + subCompareTracks.compactMap(\.sourceJobUID)
+        let key = ids.map(\.uuidString).joined(separator: ",") + "#\(cacheRevision)"
+        guard subCompareWordTimingKey != key else { return }
+        subCompareWordTimingKey = key
+        subCompareWordTimingTask?.cancel()
+        if Store.isOverridden {
+            subCompareWordTimedSegments = Self.stage15Anchors(cache: stageCache, jobUIDs: ids) ?? []
+            return
+        }
+        let cache = stageCache
+        let sessionID = subCompareSessionID
+        subCompareWordTimingTask = Task { [weak self] in
+            let segments = await BackgroundIO.run { Self.stage15Anchors(cache: cache, jobUIDs: ids) }
+            guard let self, !Task.isCancelled, self.subCompareSessionID == sessionID,
+                  self.subCompareWordTimingKey == key else { return }
+            self.subCompareWordTimingTask = nil
+            self.subCompareWordTimedSegments = segments ?? []
+        }
+    }
+
+    /// Super Detailed lane for the visible window: Stage 1.5 words first, then JP CC (retimed onto
+    /// the video) or the transcript with its Stage 2.5 Romaji as proportional estimates.
+    func subCompareIntervalLane(for viewport: WaveformViewport, script: WaveformIntervalScript) -> WaveformTranscriptLane {
+        let cues = subCompareOriginalCCIsTranscript ? subCompareOriginalCCCues : subCompareJPCCRetimedCues
+        let references = cues.map { cue in
+            WaveformTranscriptReference(
+                startMs: cue.startMs, endMs: cue.endMs, japanese: cue.text, romaji: cue.reference?.romanized ?? ""
+            )
+        }
+        return WaveformTranscriptIntervalBuilder.build(
+            wordSegments: subCompareWordTimedSegments, references: references,
+            windowStartMs: viewport.startMs, windowEndMs: viewport.endMs, script: script
+        )
+    }
+
+    private static let intervalAuditionMinimumMs = 400
+
+    /// Clicking a lane interval auditions it on the 12-6a audio-only player (video pauses first).
+    /// Clicking the interval that is already playing stops it.
+    func auditionSubCompareInterval(rowID: UUID, startMs: Int, endMs: Int) {
+        guard canPlaySubCompareSectionAudio, subCompareRows.contains(where: { $0.id == rowID }) else { return }
+        let bounds = SectionPlaybackState.bounds(
+            startMs: startMs, endMs: max(endMs, startMs + Self.intervalAuditionMinimumMs)
+        )
+        if isSubCompareSectionAudioPlaying {
+            if subCompareSection.rowID == rowID, subCompareSection.startMs == bounds.start {
+                stopSubCompareSectionPlayback()
+                return
+            }
+            audioClipPlayer.stop()
+            subCompareSection.finished(.audioOnly)
+        }
+        let commands = subCompareSection.toggle(
+            .audioOnly, rowID: rowID, startMs: bounds.start, endMs: bounds.end,
+            audioPlaying: false, videoPlaying: subComparePlayer.isPlaying,
+            videoAvailable: canPlaySubCompareSectionVideo, videoPaneVisible: subCompareShowVideoPane
+        )
+        runSubCompareSectionCommands(commands, rowID: rowID)
+    }
+
     // MARK: - S-036 Persistent Sessions, Consensus Auto-Fill & Conflict Stepping
 
     var subCompareUnreviewedConflictCount: Int {
@@ -2348,6 +2471,7 @@ extension AppModel {
         subCompareJPCCNudgeMs = session.originalCCNudgeMs
         subCompareJPCCReport = nil
         subCompareJPCCUnpairedCues = []
+        subCompareJPCCRetimedCues = []
         subCompareSceneCutMs = session.sceneCutMs
         subCompareTrackScores = session.trackScores
         subCompareRecommendedSlot = session.recommendedTimingSlot
@@ -2418,6 +2542,7 @@ extension AppModel {
         isSubCompareJPCCPairing = false
         subCompareJPCCReport = nil
         subCompareJPCCUnpairedCues = []
+        subCompareJPCCRetimedCues = []
         subCompareJPCCNudgeMs = 0
         subCompareSceneCutMs = []
         subComparePolishSuggestions = [:]

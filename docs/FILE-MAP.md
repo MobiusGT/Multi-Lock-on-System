@@ -25,7 +25,9 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `CueClusterer.swift`, `BoundaryRefiner.swift`, `TemporalMedianCompositor.swift` | Stage 1 `PerceptualHash`, `ClusteredCue`, `BoundaryRefiner`, crop compositing |
 | `CropGeometry.swift`, `BitmapRoutingPolicy.swift` | `NormalizedRect`, `ExclusionMask`, `EdgeClipDetector`; `BitmapPipelinePlan` |
 | `FFprobeParser.swift`, `FFmpegFrameCommand.swift`, `FFmpegStage1Pipeline.swift` | `ProbedMediaInfo`, `SubtitleTrackInfo`, `FFmpegFrameCommand`, `FFmpegStage1Pipeline` |
-| `AudioTrackExtractor.swift`, `AudioWaveformExtractor.swift`, `SoftsubExtractor.swift` | Audio extraction, `AudioWaveformExtractor`, `AudioWaveformWindowCache`, `SoftsubExtractor` |
+| `AudioTrackExtractor.swift`, `AudioWaveformExtractor.swift`, `SoftsubExtractor.swift` | Audio extraction, `AudioWaveformExtractor` (+ 12-6b `readCachedWAVSamples`, `extractPCMViaFFmpeg`, `monoFloats`), `AudioWaveformWindowCache`, `SoftsubExtractor` |
+| `AudioWaveformDetail.swift`, `AudioSpectrogram.swift` | 12-6b `AudioWaveformDisplayMode`/`AudioWaveformRendererStyle`/`WaveformIntervalScript`, `WaveformVisualBoost`, `WaveformViewport`/`WaveformZoom` (pointer/cue anchoring, pan, padded cache range), `WaveformRuler`/`WaveformTimeFormat`, `WaveformLabelFitter`, Peak + RMS `AudioWaveformDetailWindow`, `AudioPCMSource`, `AudioPCMWindowCache` actor; `vDSP` STFT `AudioSpectrogram`/`SpectrogramFrame`, `SpectrogramColorStop`, `SpectrogramImageRenderer` |
+| `WaveformTranscriptIntervalBuilder.swift` | 12-6b Super Detailed lane: `WaveformTranscriptIntervalBuilder` (word-timed → estimated → empty), `WaveformTranscriptInterval`/`Lane`/`Reference`, `WaveformIntervalProvenance`, `KanaHepburn` |
 | `MKVMuxer.swift`, `LocalProcessBox.swift` | `MKVMuxer`, `MKVMuxOptions`; cancellable local tool process scope |
 | `StageCacheManager.swift`, `Stage2EscalationHelper.swift` | `StageCacheRecord`, `StageFingerprintSet`, cached cues; `Stage2EscalationHelper` tiers |
 | `Stage25EnrichmentEngine.swift`, `Stage35TranslationQAEngine.swift` | `STTTimestampAligner`; `ReleaseNotesBuilder`, `TranslationRevisionEntry` |
@@ -44,10 +46,10 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | File | Owns / Key Symbols |
 | --- | --- |
 | `App.swift` | `MultiLockOnSystemApp`, `AppDelegate` (`.terminateLater` teardown), `AppCommandSet` menus |
-| `Models.swift`, `DataModels.swift` | `AppModel`, `ViewerPreferences` (live `hdrOutputEnabled` across `playbackControllers`), `BackgroundIO`; SwiftData `ExtractionJob`, `ShowPreset`, `SidebarItem` |
+| `Models.swift`, `DataModels.swift` | `AppModel`, `ViewerPreferences` (live `hdrOutputEnabled` across `playbackControllers`), `SubCompareWaveformPreferences` (12-6b mode/style/boost/script), `BackgroundIO`; SwiftData `ExtractionJob`, `ShowPreset`, `SidebarItem` |
 | `ContentView.swift`, `WorkspacePages.swift` | Root split view (`onDisappear` teardown); `InspectorPanel`, `PipelinePresetToolbarMenu` |
 | `AppModel+Export.swift`, `ExportSheetView.swift` | `ExportContext` (`karaoke` snapshot), `ExportPreflight`, `extraASSBundles` wiring; export sheet, Include Karaoke toggle + chapter editor |
-| `AppModel+SubCompare.swift`, `SubCompareView.swift` | Sub Compare state, consensus, polish, `repairSubCompareJPCC`, `toggleSubCompareSectionPlayback`; `SubComparePage`, `SubCompareDiffText`, `DiffPill`, `JPCCAlignmentPopover`, `SectionPlaybackFinishObserver` |
+| `AppModel+SubCompare.swift`, `SubCompareView.swift` | Sub Compare state, consensus, polish, `repairSubCompareJPCC`, `toggleSubCompareSectionPlayback`, 12-6b `loadSubCompareDetailWindow`/`loadSubCompareSpectrogram`/`subCompareIntervalLane`/`auditionSubCompareInterval`/`refreshSubCompareWordTimings`; `SubComparePage`, `SubCompareDiffText`, `DiffPill`, `JPCCAlignmentPopover`, `SectionPlaybackFinishObserver`, `WaveformStripHost` (`detailContext`) |
 | `AppModel+TimingFixer.swift`, `TimingFixerView.swift` | S-054 `TimingFixerCueState`, dry-run preview, ignored signs; `TimingFixerPage` |
 | `AppModel+AIDrafts.swift`, `AIDraftsView.swift` | S-053 `AIDraftCueRow`; `AIDraftsPage`, `AIDraftRowCard` |
 | `AppModel+Karaoke.swift`, `KaraokeView.swift` | S-057 `alignAndSynthesizeKaraoke`, `refreshKaraokeRender`, `KaraokeRenderJob`, `KaraokeMergeSnapshot`, `exportKaraokeASS`, relaunch persistence (`currentKaraokeState`, `applyKaraokeState`, `persistKaraokeState`); `KaraokePage` (`⌘9`), `KaraokeThemeSignaturesPanel` (vDSP OP/ED save, auto-detect, Apply Span), `KaraokeLineRow`, commit/timestamp fields |
@@ -70,7 +72,8 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `UI/Components.swift`, `UI/WindowBehavior.swift` | `StatusBadge`, `InlineBanner`, `SectionCard`, `AdaptiveOptionPicker`, `InfoPopoverButton`; window hooks |
 | `DesignKit/KitTokens.swift`, `KitMotion.swift`, `KitGlass.swift`, `KitConfidence.swift`, `KitGallery.swift` | `KitInk`, `KitMetric`, `KitMotion`, `KitGlassPill`, confidence colors, `KitGalleryView` |
 | `DesignKit/Components/PsychoFramePlayerController.swift`, `PsychoFramePlayerView.swift` | PsychoFrame wrapper (`openVideo(source:)`, `playbackMessage(for:)`, `setLiveASSScript`/`clearLiveASSScript`), `ASSMatrixMismatch`, waveform slicer; player view, `PlayerHDROutputControl` (mode badge), scrubber, safe-area guides |
-| `DesignKit/Components/AudioWaveformStripView.swift`, `ReviewControls.swift` | `AudioWaveformStripView` (ghost bar), `CueWaveformPanel`; `ReviewKeyMonitor` (J/K/Space/⇧Space/T/M/B/1–4) |
+| `DesignKit/Components/AudioWaveformStripView.swift`, `ReviewControls.swift` | `AudioWaveformStripView` (ghost bar; `.compact` default, 12-6b expanded Peak + RMS / spectrogram canvas, ruler, 4 pt drag threshold), `CueWaveformPanel`; `ReviewKeyMonitor` (J/K/Space/⇧Space/T/M/B/1–4) |
+| `DesignKit/Components/AudioWaveformDetailViews.swift` | 12-6b `WaveformDetailContext`, `WaveformHeaderBar` (mode/style/script pickers, zoom, boost), `WaveformIntervalLaneView`, `WaveformHoverState`/`WaveformHoverReadout`, `WaveformScrollMonitor` (pan, ⌘-scroll/pinch zoom), `WaveformSpectrumPalette`, `SpectrogramTile`/`SpectrogramTileCache` |
 | `DesignKit/Components/STTCompareCard.swift`, `OCRDiffStrip.swift`, `CachedCropImage.swift`, `DesignKit/VideoCropOverlay.swift` | STT compare card, OCR diff strip, `CropImageCache`, crop overlay |
 
 ## Python Worker — `worker/src/multi_lock_on_system_worker/`
