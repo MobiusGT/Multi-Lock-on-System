@@ -183,6 +183,7 @@ extension AppModel {
     }
 
     func cancelSubCompareBackgroundWork() {
+        stopSubCompareSectionPlayback()
         invalidateSubCompareUndo()
         cancelSubCompareJudge()
         subCompareAttachTask?.cancel()
@@ -348,6 +349,7 @@ extension AppModel {
                     return cue
                 }
                 subCompareOriginalCCSourceLabel = "Job STT (\(segments.count) lines)"
+                subCompareOriginalCCIsTranscript = true
             }
         }
         realignSubCompareTracks(autoEstimateOffsets: true, preserveMasterEdits: false)
@@ -1127,6 +1129,8 @@ extension AppModel {
         }
         subCompareOriginalCCCues = cues
         subCompareOriginalCCSourceLabel = "\(label) (\(cues.count) lines)"
+        subCompareOriginalCCIsTranscript = false
+        subCompareJPCCNudgeMs = 0
         subCompareErrorMessage = nil
         alignSubCompareReference()
         recomputeSubCompareTimingScores(reapplyMode: false)
@@ -1135,10 +1139,149 @@ extension AppModel {
         return true
     }
 
-    /// Rebuild from cue times, including when the CC was loaded before the comparison tracks.
-    private func alignSubCompareReference() {
-        subCompareVerdicts.removeAll()
-        subCompareRows = SubCompareReference.align(subCompareRows, cues: subCompareOriginalCCCues)
+    /// Rebuild the reference layer, including when the CC was loaded before the comparison tracks.
+    /// A video-locked transcript pairs by time. JP CC runs the 12-6a two-tier aligner off the main actor.
+    private func alignSubCompareReference(keepVerdicts: Bool = false) {
+        if !keepVerdicts { subCompareVerdicts.removeAll() }
+        subCompareJPCCTask?.cancel()
+        subCompareJPCCTask = nil
+        subCompareJPCCGeneration &+= 1
+        isSubCompareJPCCPairing = false
+        guard !subCompareOriginalCCCues.isEmpty, !subCompareOriginalCCIsTranscript else {
+            subCompareJPCCReport = nil
+            subCompareJPCCUnpairedCues = []
+            subCompareRows = SubCompareReference.align(subCompareRows, cues: subCompareOriginalCCCues)
+            return
+        }
+        let rows = subCompareRows
+        let cues = subCompareOriginalCCCues
+        let nudge = subCompareJPCCNudgeMs
+        let cache = stageCache
+        let anchorJobs = [subCompareSessionID] + subCompareTracks.compactMap(\.sourceJobUID)
+        // The in-process fixture reads rows synchronously after attaching CC.
+        if Store.isOverridden {
+            let anchors = Self.stage15Anchors(cache: cache, jobUIDs: anchorJobs)
+            applyJPCCPairing(JPCCAligner.align(rows: rows, cues: cues, asrSegments: anchors, nudgeMs: nudge))
+            return
+        }
+        let generation = subCompareJPCCGeneration
+        let sessionID = subCompareSessionID
+        isSubCompareJPCCPairing = true
+        subCompareJPCCTask = Task { [weak self] in
+            let pairing = await BackgroundIO.run { () -> JPCCPairing? in
+                let anchors = Self.stage15Anchors(cache: cache, jobUIDs: anchorJobs)
+                guard !Task.isCancelled else { return nil }
+                return JPCCAligner.align(rows: rows, cues: cues, asrSegments: anchors, nudgeMs: nudge)
+            }
+            guard let self, !Task.isCancelled, self.subCompareJPCCGeneration == generation,
+                  self.subCompareSessionID == sessionID else { return }
+            self.subCompareJPCCTask = nil
+            self.isSubCompareJPCCPairing = false
+            guard let pairing else { return }
+            self.applyJPCCPairing(pairing)
+            self.notifySubCompareMutated()
+        }
+    }
+
+    /// The first non-empty Stage 1.5 transcript cached for this session or an imported job.
+    private nonisolated static func stage15Anchors(cache: StageCacheManager, jobUIDs: [UUID]) -> [CachedSTTSegment]? {
+        for id in jobUIDs {
+            if let segments = cache.loadStage15STT(jobUID: id), !segments.isEmpty { return segments }
+        }
+        return nil
+    }
+
+    /// Rows are matched by ID, so edits made while pairing ran keep their text and timing.
+    private func applyJPCCPairing(_ pairing: JPCCPairing) {
+        subCompareRows = JPCCAligner.apply(pairing, to: subCompareRows)
+        subCompareJPCCReport = pairing.report
+        subCompareJPCCUnpairedCues = pairing.unpairedCues
+    }
+
+    /// Offset Nudge & Re-pair: re-runs the two-tier aligner with an explicit manual shift.
+    func repairSubCompareJPCC(nudgeMs: Int? = nil) {
+        guard !subCompareOriginalCCCues.isEmpty, !subCompareOriginalCCIsTranscript,
+              !isSubCompareBusy, subComparePolishTask == nil else { return }
+        if let nudgeMs { subCompareJPCCNudgeMs = max(-600_000, min(600_000, nudgeMs)) }
+        alignSubCompareReference()
+        notifySubCompareMutated()
+    }
+
+    // MARK: - 12-6a Split Audio-Only vs. Audio + Video Section Playback
+
+    var isSubCompareSectionAudioPlaying: Bool {
+        subCompareSection.mode == .audioOnly && audioClipPlayer.isPlaying
+            && audioClipPlayer.playingCueUID == subCompareSection.rowID
+    }
+
+    func isSubCompareSectionPlaying(_ mode: SectionPlaybackMode, rowID: UUID) -> Bool {
+        subCompareSection.isPlaying(mode, rowID: rowID, audioPlaying: isSubCompareSectionAudioPlaying,
+                                    videoPlaying: subComparePlayer.isPlaying)
+    }
+
+    var canPlaySubCompareSectionAudio: Bool { subCompareHasWaveformMedia }
+    var canPlaySubCompareSectionVideo: Bool { subComparePlayer.loadedVideoURL != nil }
+
+    /// Space / `play.fill`: the row's audio only. The video pane and decoder stay untouched.
+    func toggleSubCompareSectionPlayback(_ mode: SectionPlaybackMode, rowID: UUID) {
+        guard let row = subCompareRows.first(where: { $0.id == rowID }) else { return }
+        if mode == .audioOnly, !canPlaySubCompareSectionAudio { return }
+        subCompareSelectedRowID = rowID
+        let commands = subCompareSection.toggle(
+            mode, rowID: rowID, startMs: row.masterStartMs, endMs: row.masterEndMs,
+            audioPlaying: isSubCompareSectionAudioPlaying, videoPlaying: subComparePlayer.isPlaying,
+            videoAvailable: canPlaySubCompareSectionVideo, videoPaneVisible: subCompareShowVideoPane
+        )
+        runSubCompareSectionCommands(commands, rowID: rowID)
+    }
+
+    /// Stops both players. Used on close, session changes and video replacement.
+    func stopSubCompareSectionPlayback() {
+        let audio = subCompareSection.mode == .audioOnly || isSubCompareSectionAudioPlaying
+        let commands = subCompareSection.stop(audioPlaying: audio, videoPlaying: subComparePlayer.isPlaying)
+        runSubCompareSectionCommands(commands, rowID: nil)
+    }
+
+    /// Called when a player reports idle, so a section that ended at `endMs` clears its state.
+    /// A range start can pause briefly while seeking, so A/V clears only at its end bound.
+    func subCompareSectionDidFinish(_ mode: SectionPlaybackMode) {
+        if mode == .audioVideo,
+           !subCompareSection.hasReachedEnd(playheadMs: subComparePlayer.currentPlayheadMs() + Self.sectionEndSlackMs) {
+            return
+        }
+        subCompareSection.finished(mode)
+    }
+
+    private static let sectionEndSlackMs = 120
+
+    /// Any video start (transport, waveform preview or A/V section) silences the audio-only clip.
+    func subCompareVideoDidStart() {
+        guard isSubCompareSectionAudioPlaying else { return }
+        audioClipPlayer.stop()
+        subCompareSection.finished(.audioOnly)
+    }
+
+    private func runSubCompareSectionCommands(_ commands: [SectionPlaybackCommand], rowID: UUID?) {
+        for command in commands {
+            switch command {
+            case .stopAudio:
+                audioClipPlayer.stop()
+            case .pauseVideo:
+                subComparePlayer.pause()
+            case .playAudio(let start, let end):
+                guard let rowID else { continue }
+                audioClipPlayer.togglePlay(
+                    cueUID: rowID, startMs: start, endMs: end,
+                    stage15AudioWavURL: subCompareCachedAudioWavURL,
+                    videoPath: subCompareVideoURL?.path,
+                    audioTrackIndex: subComparePlayer.selectedAudioTrackOrdinal,
+                    ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath
+                )
+            case .playVideo(let start, let end, let reveal):
+                if reveal { subCompareShowVideoPane = true }
+                subComparePlayer.playRange(startMs: start, endMs: end, preRollMs: 0, loop: false)
+            }
+        }
     }
 
     func enrichSubCompareReference(launchOverride: WorkerLaunchConfiguration? = nil, mockBatchResponses: [String]? = nil) {
@@ -1300,6 +1443,7 @@ extension AppModel {
                     return cue
                 }
                 self.subCompareOriginalCCSourceLabel = "\(cfg.stage15Model) (\(outcome.segments.count) lines)"
+                self.subCompareOriginalCCIsTranscript = true
                 self.alignSubCompareReference()
                 self.recomputeSubCompareTimingScores(reapplyMode: false)
                 self.subCompareStatusMessage = "Transcribed \(outcome.segments.count) lines."
@@ -2081,6 +2225,8 @@ extension AppModel {
             mergeNonDialogueSlot: subCompareMergeNonDialogueSlot
         )
         session.conflictVerdicts = subCompareVerdicts
+        session.originalCCIsTranscript = subCompareOriginalCCIsTranscript
+        session.originalCCNudgeMs = subCompareJPCCNudgeMs
         return session
     }
 
@@ -2198,6 +2344,10 @@ extension AppModel {
         subCompareVideoHeight = session.videoHeight
         subCompareOriginalCCSourceLabel = session.originalCCSourceLabel
         subCompareOriginalCCCues = session.originalCCCues
+        subCompareOriginalCCIsTranscript = session.originalCCIsTranscript
+        subCompareJPCCNudgeMs = session.originalCCNudgeMs
+        subCompareJPCCReport = nil
+        subCompareJPCCUnpairedCues = []
         subCompareSceneCutMs = session.sceneCutMs
         subCompareTrackScores = session.trackScores
         subCompareRecommendedSlot = session.recommendedTimingSlot
@@ -2219,6 +2369,10 @@ extension AppModel {
             }
         } else {
             subCompareVideoURL = nil
+        }
+        // Rebuild the JP CC status pill. Pairing is deterministic, so saved verdicts stay valid.
+        if !subCompareOriginalCCCues.isEmpty, !subCompareOriginalCCIsTranscript {
+            alignSubCompareReference(keepVerdicts: true)
         }
     }
 
@@ -2257,6 +2411,14 @@ extension AppModel {
         subCompareVideoHeight = 1080
         subCompareOriginalCCSourceLabel = nil
         subCompareOriginalCCCues = []
+        subCompareOriginalCCIsTranscript = false
+        subCompareJPCCTask?.cancel()
+        subCompareJPCCTask = nil
+        subCompareJPCCGeneration &+= 1
+        isSubCompareJPCCPairing = false
+        subCompareJPCCReport = nil
+        subCompareJPCCUnpairedCues = []
+        subCompareJPCCNudgeMs = 0
         subCompareSceneCutMs = []
         subComparePolishSuggestions = [:]
         subCompareErrorMessage = nil

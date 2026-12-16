@@ -4,9 +4,10 @@ import Observation
 import SwiftUI
 
 enum ReviewKey {
-    case step(Int), play, text, timing, bookmark, edit, track(Int), verify, conflict(Int), toggleAB
+    case step(Int), play, playAV, text, timing, bookmark, edit, track(Int), verify, conflict(Int), toggleAB
 
     static let legend = "J/K next or previous · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. Shortcuts pause while typing."
+    static let subCompareLegend = "J/K next or previous · Space play audio clip · ⇧Space play audio & video section · T approve text · M approve timing · B bookmark · 1–4 pick a track · Return edit. Shortcuts pause while typing."
     static let timingFixerLegend = "J/K next or previous issue · Space preview with 1.5 s pre-roll · A toggle Original/Suggested A/B · M approve timing · B bookmark. Shortcuts pause while typing."
 
     init?(code: UInt16, key: String, flags: NSEvent.ModifierFlags) {
@@ -17,6 +18,8 @@ enum ReviewKey {
             self = flags.contains(.option) ? .conflict(delta) : .step(delta)
             return
         }
+        // ⇧Space is its own key so tabs that do not handle it let the event through.
+        if code == 49 && flags == [.shift] { self = .playAV; return }
         guard flags.isEmpty || flags == [.option] else { return nil }
         if let digit = Int(key), (1...4).contains(digit) { self = .track(digit); return }
         if code == 49 { self = .play; return }

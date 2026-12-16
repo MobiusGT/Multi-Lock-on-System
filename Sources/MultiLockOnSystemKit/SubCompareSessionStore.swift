@@ -25,6 +25,10 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
     public var recommendedTimingSlot: Int
     /// Optional source track slot whose non-dialogue `.ass` styles & events (`Sign` / `OP` / `ED`) merge into Master `.ass` export.
     public var mergeNonDialogueSlot: Int?
+    /// 12-6a: the reference layer is a video-locked transcript (paired by time) rather than JP CC.
+    public var originalCCIsTranscript: Bool = false
+    /// 12-6a: manual JP CC Offset Nudge in milliseconds.
+    public var originalCCNudgeMs: Int = 0
 
     public init(
         id: UUID = UUID(),
@@ -103,6 +107,8 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
         trackScores = try c.decodeIfPresent([TrackTimingScore].self, forKey: .trackScores) ?? []
         recommendedTimingSlot = try c.decodeIfPresent(Int.self, forKey: .recommendedTimingSlot) ?? 0
         mergeNonDialogueSlot = try c.decodeIfPresent(Int.self, forKey: .mergeNonDialogueSlot)
+        originalCCIsTranscript = try c.decodeIfPresent(Bool.self, forKey: .originalCCIsTranscript) ?? false
+        originalCCNudgeMs = max(-600_000, min(600_000, try c.decodeIfPresent(Int.self, forKey: .originalCCNudgeMs) ?? 0))
     }
 
     public var summary: SubCompareSessionSummary {

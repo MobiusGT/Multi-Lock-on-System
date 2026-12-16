@@ -11,6 +11,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `KaraokeEngine.swift` | S-057 `KaraokeDocument`, `KaraokeRenderConfig`, `KaraokeEngine.render/script/mergePackage`, `measuredJapanese/LatinAdvanceRatio` |
 | `ASSFontInspector.swift`, `ASSEffectDescriptor.swift` | Core Text style-face/glyph checks; plain-English override-tag descriptions for Sub Compare hover |
 | `SubCompareEngine.swift` | `SubCompareTrack`, `SubCompareCue`, word diff, `SubCompareTimestampMatch` (50 ms), track parsing |
+| `JPCCAligner.swift`, `SectionPlaybackState.swift` | 12-6a two-tier JP CC pairing: `JPCCAligner.align/apply` (Tier A Stage 1.5 ASR anchor, Tier B piecewise offset + 1:1/1:2/2:1 DP, SDH filter), `JPCCAlignmentReport`, `JPCCAlignmentMethod`, `JPCCPairing`; Sub Compare `SectionPlaybackState`/`SectionPlaybackMode`/`SectionPlaybackCommand` (audio-only vs. A/V mutual exclusion) |
 | `SubCompareSessionStore.swift`, `SubComparePDFExporter.swift` | `SubCompareSessionStore`, `SubCompareConsensusEngine`; S-055 CoreGraphics/CoreText vector PDF |
 | `SubtitleTimingAuditEngine.swift` | S-054 `SubtitleTimingAuditEngine`, `GlobalTimingDriftRecommendation`, `SignDetector`, `Timeline` |
 | `TimingRecommendationEngine.swift`, `FansubAutoTimingEngine.swift` | `SceneCutDetector`, `SpeechInterval`, `TimingRecommendationEngine`; `SceneCuts`, `ReadingSpeedPreset` |
@@ -46,7 +47,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `Models.swift`, `DataModels.swift` | `AppModel`, `ViewerPreferences` (live `hdrOutputEnabled` across `playbackControllers`), `BackgroundIO`; SwiftData `ExtractionJob`, `ShowPreset`, `SidebarItem` |
 | `ContentView.swift`, `WorkspacePages.swift` | Root split view (`onDisappear` teardown); `InspectorPanel`, `PipelinePresetToolbarMenu` |
 | `AppModel+Export.swift`, `ExportSheetView.swift` | `ExportContext` (`karaoke` snapshot), `ExportPreflight`, `extraASSBundles` wiring; export sheet, Include Karaoke toggle + chapter editor |
-| `AppModel+SubCompare.swift`, `SubCompareView.swift` | Sub Compare state, consensus, polish; `SubComparePage`, `SubCompareDiffText`, `DiffPill` |
+| `AppModel+SubCompare.swift`, `SubCompareView.swift` | Sub Compare state, consensus, polish, `repairSubCompareJPCC`, `toggleSubCompareSectionPlayback`; `SubComparePage`, `SubCompareDiffText`, `DiffPill`, `JPCCAlignmentPopover`, `SectionPlaybackFinishObserver` |
 | `AppModel+TimingFixer.swift`, `TimingFixerView.swift` | S-054 `TimingFixerCueState`, dry-run preview, ignored signs; `TimingFixerPage` |
 | `AppModel+AIDrafts.swift`, `AIDraftsView.swift` | S-053 `AIDraftCueRow`; `AIDraftsPage`, `AIDraftRowCard` |
 | `AppModel+Karaoke.swift`, `KaraokeView.swift` | S-057 `alignAndSynthesizeKaraoke`, `refreshKaraokeRender`, `KaraokeRenderJob`, `KaraokeMergeSnapshot`, `exportKaraokeASS`, relaunch persistence (`currentKaraokeState`, `applyKaraokeState`, `persistKaraokeState`); `KaraokePage` (`⌘9`), `KaraokeThemeSignaturesPanel` (vDSP OP/ED save, auto-detect, Apply Span), `KaraokeLineRow`, commit/timestamp fields |
@@ -69,7 +70,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `UI/Components.swift`, `UI/WindowBehavior.swift` | `StatusBadge`, `InlineBanner`, `SectionCard`, `AdaptiveOptionPicker`, `InfoPopoverButton`; window hooks |
 | `DesignKit/KitTokens.swift`, `KitMotion.swift`, `KitGlass.swift`, `KitConfidence.swift`, `KitGallery.swift` | `KitInk`, `KitMetric`, `KitMotion`, `KitGlassPill`, confidence colors, `KitGalleryView` |
 | `DesignKit/Components/PsychoFramePlayerController.swift`, `PsychoFramePlayerView.swift` | PsychoFrame wrapper (`openVideo(source:)`, `playbackMessage(for:)`, `setLiveASSScript`/`clearLiveASSScript`), `ASSMatrixMismatch`, waveform slicer; player view, `PlayerHDROutputControl` (mode badge), scrubber, safe-area guides |
-| `DesignKit/Components/AudioWaveformStripView.swift`, `ReviewControls.swift` | `AudioWaveformStripView` (ghost bar), `CueWaveformPanel`; `ReviewKeyMonitor` (J/K/Space/T/M/B/1–4) |
+| `DesignKit/Components/AudioWaveformStripView.swift`, `ReviewControls.swift` | `AudioWaveformStripView` (ghost bar), `CueWaveformPanel`; `ReviewKeyMonitor` (J/K/Space/⇧Space/T/M/B/1–4) |
 | `DesignKit/Components/STTCompareCard.swift`, `OCRDiffStrip.swift`, `CachedCropImage.swift`, `DesignKit/VideoCropOverlay.swift` | STT compare card, OCR diff strip, `CropImageCache`, crop overlay |
 
 ## Python Worker — `worker/src/multi_lock_on_system_worker/`

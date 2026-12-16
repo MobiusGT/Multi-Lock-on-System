@@ -28,6 +28,7 @@ struct SubComparePage: View {
     @State private var showAIAssist = false
     @State private var ignorePunctuationAndCasingNoise = false
     @State private var showPDFExport = false
+    @State private var showJPCCAlignment = false
 
     private struct DiffRequest: Equatable {
         let revision: UInt64
@@ -198,10 +199,12 @@ struct SubComparePage: View {
         .onDisappear {
             restoreLiveTiming()
             model.subCompareWaveformTask?.cancel()
+            model.stopSubCompareSectionPlayback()
             model.subComparePlayer.pause()
         }
         .background {
             ReviewKeyMonitor(tab: .subCompare, handle: triage)
+                .modifier(SectionPlaybackFinishObserver())
         }
         .kitMotion(.smooth, value: model.subCompareShowVideoPane)
         .kitMotion(.smooth, value: model.subCompareShowWaveformStrip)
@@ -461,7 +464,7 @@ struct SubComparePage: View {
                     .controlSize(.small)
                     .help("Ignore punctuation, quotation marks, ellipses, and casing when comparing words and filtering differences")
                     QuickFilterChips(counts: counts, selection: $chip, includeEffects: true)
-                    InfoPopoverButton(title: "Review Shortcuts", message: ReviewKey.legend + " Use 1–4 to pick a track.")
+                    InfoPopoverButton(title: "Review Shortcuts", message: ReviewKey.subCompareLegend)
                         .padding(Space.xs)
                         .kitGlassPill()
                 }
@@ -564,6 +567,13 @@ struct SubComparePage: View {
                     .help(ccLabel)
             }
 
+            if model.isSubCompareJPCCPairing {
+                StatusBadge(title: "Pairing JP CC…", symbol: "arrow.triangle.2.circlepath", tone: .neutral)
+                    .help("Pairing JP CC lines with English rows")
+            } else if let report = model.subCompareJPCCReport {
+                jpccStatusPill(report)
+            }
+
             Button {
                 pickOriginalCCFile()
             } label: {
@@ -577,6 +587,24 @@ struct SubComparePage: View {
             .controlSize(.small)
             .disabled(model.isSubCompareBusy || model.subComparePolishingRowID != nil)
             .help("Align original-language CC locally without running transcription or translation")
+        }
+    }
+
+    private func jpccStatusPill(_ report: JPCCAlignmentReport) -> some View {
+        let unpaired = report.unpairedCount > 0 ? " · \(report.unpairedCount) Unpaired" : ""
+        let tone: StatusTone = report.matchedPercent >= 90 ? .ready : report.matchedPercent >= 70 ? .warning : .error
+        return Button {
+            showJPCCAlignment = true
+        } label: {
+            StatusBadge(title: report.pillTitle + unpaired,
+                        symbol: report.method == .asrAnchored ? "waveform" : "arrow.left.and.right", tone: tone)
+        }
+        .buttonStyle(.plain)
+        .help("Show JP CC pairing details, Offset Nudge and Re-pair")
+        .accessibilityLabel("JP CC alignment: \(report.pillTitle + unpaired)")
+        .popover(isPresented: $showJPCCAlignment, arrowEdge: .bottom) {
+            JPCCAlignmentPopover()
+                .environment(model)
         }
     }
 
@@ -1057,12 +1085,13 @@ struct SubComparePage: View {
         case .conflict(let delta):
             _ = model.jumpToSubCompareConflict(direction: delta)
         case .play:
-            if model.subComparePlayer.isPlaying {
-                model.subComparePlayer.pause()
-                restoreLiveTiming()
-            } else {
-                preview(row.masterStartMs...max(row.masterStartMs, row.masterEndMs), suggestion: nil)
-            }
+            guard model.canPlaySubCompareSectionAudio else { return false }
+            restoreLiveTiming()
+            model.toggleSubCompareSectionPlayback(.audioOnly, rowID: row.id)
+        case .playAV:
+            guard model.canPlaySubCompareSectionVideo else { return false }
+            restoreLiveTiming()
+            model.toggleSubCompareSectionPlayback(.audioVideo, rowID: row.id)
         case .text:
             if !row.userApprovedText { model.toggleSubCompareTextApproval(rowID: row.id, undoManager: undoManager) }
         case .timing:
@@ -1079,6 +1108,21 @@ struct SubComparePage: View {
 
     private func formatSignedMs(_ ms: Int) -> String {
         ms >= 0 ? "+\(ms)ms" : "\(ms)ms"
+    }
+}
+
+/// Clears section playback state once a clip ends at `endMs` or the A/V range auto-pauses.
+private struct SectionPlaybackFinishObserver: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: model.subComparePlayer.isPlaying) { _, playing in
+                if playing { model.subCompareVideoDidStart() } else { model.subCompareSectionDidFinish(.audioVideo) }
+            }
+            .onChange(of: model.audioClipPlayer.isPlaying) { _, playing in
+                if !playing { model.subCompareSectionDidFinish(.audioOnly) }
+            }
     }
 }
 
@@ -1506,6 +1550,36 @@ private struct SubCompareRowCard: View {
 
     // MARK: - Row Header
 
+    /// Audio-only clip (Space) and audio + video section (⇧Space). Each pauses the other.
+    private var sectionPlayButtons: some View {
+        let audioPlaying = model.isSubCompareSectionPlaying(.audioOnly, rowID: row.id)
+        let videoPlaying = model.isSubCompareSectionPlaying(.audioVideo, rowID: row.id)
+        return HStack(spacing: Space.xs) {
+            Button {
+                model.toggleSubCompareSectionPlayback(.audioOnly, rowID: row.id)
+            } label: {
+                Image(systemName: audioPlaying ? "pause.fill" : "play.fill")
+                    .font(.caption2)
+            }
+            .disabled(!model.canPlaySubCompareSectionAudio)
+            .help(audioPlaying ? "Pause audio clip (Space)" : "Play audio clip (Space)")
+            .accessibilityLabel(audioPlaying ? "Pause audio clip" : "Play audio clip")
+
+            Button {
+                model.toggleSubCompareSectionPlayback(.audioVideo, rowID: row.id)
+            } label: {
+                Image(systemName: videoPlaying ? "pause.rectangle" : "play.rectangle")
+                    .font(.caption2)
+            }
+            .disabled(!model.canPlaySubCompareSectionVideo)
+            .help(videoPlaying ? "Pause audio & video section (⇧Space)" : "Play audio & video section (⇧Space)")
+            .accessibilityLabel(videoPlaying ? "Pause audio and video section" : "Play audio and video section")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .kitMotion(.snappy, value: audioPlaying || videoPlaying)
+    }
+
     private var rowHeaderBar: some View {
         HStack(spacing: Space.sm) {
             Text("#\(row.rowIndex)")
@@ -1545,16 +1619,7 @@ private struct SubCompareRowCard: View {
                     .environment(model)
             }
 
-            Button {
-                model.seekSubComparePlayer(toRowID: row.id, autoPlay: true)
-            } label: {
-                Image(systemName: "play.fill")
-                    .font(.caption2)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .disabled(model.subCompareVideoURL == nil)
-            .help("Jump embedded PsychoFrame player to this line and play (⌥Space)")
+            sectionPlayButtons
 
             Spacer(minLength: Space.sm)
 
@@ -2049,6 +2114,120 @@ private struct SubCompareTimingOverridePopover: View {
         }
         .padding(Space.lg)
         .frame(width: 320)
+    }
+}
+
+/// 12-6a JP CC pairing details with an explicit Offset Nudge and Re-pair. Pairing runs off the main actor.
+private struct JPCCAlignmentPopover: View {
+    @Environment(AppModel.self) private var model
+    @State private var nudgeMs = 0
+
+    private static let unpairedPreviewLimit = 6
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            HStack(spacing: Space.sm) {
+                Text("JP CC Pairing")
+                    .font(.headline)
+                Spacer(minLength: Space.sm)
+                if model.isSubCompareJPCCPairing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Pairing JP CC")
+                }
+            }
+
+            if let report = model.subCompareJPCCReport {
+                Text(report.method == .asrAnchored
+                     ? "Matched to the Stage 1.5 transcript and its video-locked timestamps, then paired with English rows."
+                     : "Shifted by cue activity, re-solved after gaps over 15 s, then paired 1:1, 1:2 or 2:1 in order.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.xs) {
+                    detailRow("Method", report.method == .asrAnchored ? "ASR anchor" : "Offset + DP")
+                    detailRow("Auto offset", JPCCAlignmentReport.formatSeconds(report.estimatedOffsetMs))
+                    if report.segmentCount > 1 { detailRow("Segments", "\(report.segmentCount)") }
+                    detailRow("Matched", "\(report.matchedPercent)% of \(report.dialogueCueCount) lines")
+                    detailRow("Unpaired", "\(report.unpairedCount) (\(report.nonDialogueCueCount) SDH or signs)")
+                }
+                .font(.caption.monospacedDigit())
+            }
+
+            Divider()
+
+            HStack(spacing: Space.sm) {
+                Text("Offset Nudge")
+                    .font(.caption.weight(.medium))
+                Spacer(minLength: Space.sm)
+                TextField("Nudge", value: $nudgeMs, format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .font(.caption.monospacedDigit())
+                    .frame(width: LayoutMetric.previewSidebarWidth / 2)
+                    .accessibilityLabel("Offset Nudge in milliseconds")
+                Text("ms")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Stepper("Offset Nudge", value: $nudgeMs, in: -600_000...600_000, step: 100)
+                    .labelsHidden()
+                    .help("Shift JP CC by 100 ms before re-pairing")
+            }
+            .controlSize(.small)
+
+            HStack(spacing: Space.sm) {
+                Button("Reset") { nudgeMs = 0 }
+                    .disabled(nudgeMs == 0)
+                    .help("Clear the manual nudge")
+                Spacer(minLength: Space.sm)
+                Button("Re-pair JP CC", systemImage: "arrow.triangle.2.circlepath") {
+                    model.repairSubCompareJPCC(nudgeMs: nudgeMs)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.isSubCompareJPCCPairing || model.isSubCompareBusy || model.subComparePolishingRowID != nil)
+                .help("Re-run JP CC pairing with the Offset Nudge applied")
+            }
+            .controlSize(.small)
+
+            let unpaired = model.subCompareJPCCUnpairedCues
+            if !unpaired.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text("Unpaired")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    ForEach(unpaired.prefix(Self.unpairedPreviewLimit)) { cue in
+                        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                            Text(SubtitleCue.formatMs(cue.startMs))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Text(cue.text)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    if unpaired.count > Self.unpairedPreviewLimit {
+                        Text("and \(unpaired.count - Self.unpairedPreviewLimit) more")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(Space.lg)
+        .frame(width: LayoutMetric.sheetCompact)
+        .noInitialFocus()
+        .onAppear { nudgeMs = model.subCompareJPCCNudgeMs }
+    }
+
+    private func detailRow(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label)
+                .foregroundStyle(.secondary)
+            Text(value)
+        }
     }
 }
 

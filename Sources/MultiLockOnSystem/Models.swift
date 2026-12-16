@@ -74,6 +74,9 @@ final class AppModel {
     }
 
     func teardownAllPlaybackControllers() async {
+        // The audio-only section player is not a PsychoFrame controller, so stop it here too.
+        audioClipPlayer.stop()
+        _ = subCompareSection.stop(audioPlaying: false, videoPlaying: false)
         for player in playbackControllers { await player.teardown() }
     }
 
@@ -161,6 +164,15 @@ final class AppModel {
     var subCompareVideoHeight: Int = 1080 { didSet { exportRevision &+= 1 } }
     var subCompareOriginalCCSourceLabel: String? = nil
     var subCompareOriginalCCCues: [SubCompareCue] = []
+    // 12-6a two-tier JP CC pairing and split section playback.
+    var subCompareOriginalCCIsTranscript = false
+    var subCompareJPCCReport: JPCCAlignmentReport?
+    var subCompareJPCCUnpairedCues: [SubCompareCue] = []
+    var subCompareJPCCNudgeMs = 0
+    var isSubCompareJPCCPairing = false
+    @ObservationIgnored var subCompareJPCCTask: Task<Void, Never>?
+    @ObservationIgnored var subCompareJPCCGeneration: UInt64 = 0
+    var subCompareSection = SectionPlaybackState()
     var subCompareSceneCutMs: [Int] = [] {
         didSet { subCompareBoundaries = subCompareSceneCutMs.map { SceneCutBoundary(timestampMs: $0) } }
     }
