@@ -498,11 +498,16 @@ public enum SubtitleExportFormat: String, CaseIterable, Sendable {
 public enum SubtitleExporter: Sendable {
     public static func baseFilenameStem(forVideoPath videoPath: String, fallbackTitle: String) -> String {
         let rawStem = videoPath.isEmpty ? "" : URL(fileURLWithPath: videoPath).deletingPathExtension().lastPathComponent
-        let sanitized = (rawStem.isEmpty ? fallbackTitle : rawStem)
+        return safeStem(rawStem.isEmpty ? fallbackTitle : rawStem)
+    }
+
+    static func safeStem(_ stem: String) -> String {
+        let safeStem = stem
+            .replacingOccurrences(of: "\0", with: "_")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return sanitized.isEmpty ? "subtitles" : sanitized
+        return safeStem.isEmpty ? "subtitles" : safeStem
     }
 
     public static func preparedCues(_ cues: [ExportableSubtitleCue], cleanup: SubtitleCleanupOptions) -> [ExportableSubtitleCue] {
@@ -559,12 +564,7 @@ public enum SubtitleExporter: Sendable {
             throw SubtitleExportError.destinationNotWritable(directory.path)
         }
 
-        let safeStem = stem
-            .replacingOccurrences(of: "\0", with: "_")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: ":", with: "_")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalStem = (safeStem.isEmpty ? "subtitles" : safeStem) + (format.isStandalone ? ".en" : "")
+        let finalStem = safeStem(stem) + (format.isStandalone ? ".en" : "")
 
         var srtURL: URL?
         var assURL: URL?

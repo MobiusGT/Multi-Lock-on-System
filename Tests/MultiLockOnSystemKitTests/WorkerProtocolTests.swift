@@ -62,6 +62,134 @@ struct WorkerProtocolTests {
         #expect(event.total == 2)
     }
 
+    @Test("Mastering requests use the Python command and payload keys verbatim")
+    func masteringRequests() throws {
+        let pairs: [(WorkerRequest, String)] = [
+            (.collectFonts(.init(
+                assPaths: ["/a.ass"], fontDirs: ["/fonts"], excludeSystemFonts: true, collectDrawFonts: false,
+                convertVariableToCollection: true, outputDir: "/out"
+            ), requestID: "m"), #"""
+            {"command":"collect_fonts","collectFonts":{"assPaths":["/a.ass"],"fontDirs":["/fonts"],"excludeSystemFonts":true,
+            "collectDrawFonts":false,"convertVariableToCollection":true,"outputDir":"/out"}}
+            """#),
+            (.snapFrameTiming(.init(
+                timestampsMs: [0, 41.7], normalize: false, cues: [.init(id: "a", startMs: 0, endMs: 42)],
+                mode: .shift, frameOffset: -2, outOfBoundsMode: .drop
+            ), requestID: "m"), #"""
+            {"command":"snap_frame_timing","snapFrameTiming":{"timestampsMs":[0,41.7],"normalize":false,
+            "cues":[{"id":"a","startMs":0,"endMs":42}],"mode":"shift","frameOffset":-2,"outOfBoundsMode":"drop"}}
+            """#),
+            (.snapFrameTiming(.init(fps: .ratio("24000/1001"), cues: []), requestID: "m"),
+             #"{"command":"snap_frame_timing","snapFrameTiming":{"fps":"24000/1001","cues":[],"mode":"snap"}}"#),
+            (.snapFrameTiming(.init(fps: .number(25), cues: []), requestID: "m"),
+             #"{"command":"snap_frame_timing","snapFrameTiming":{"fps":25,"cues":[],"mode":"snap"}}"#),
+            (.snapFrameTiming(.init(videoPath: "/a.mkv", videoStreamIndex: 1, cues: []), requestID: "m"),
+             #"{"command":"snap_frame_timing","snapFrameTiming":{"videoPath":"/a.mkv","videoStreamIndex":1,"cues":[],"mode":"snap"}}"#),
+            (.snapFrameTiming(.init(timestampsPath: "/a.tc", cues: []), requestID: "m"),
+             #"{"command":"snap_frame_timing","snapFrameTiming":{"timestampsPath":"/a.tc","cues":[],"mode":"snap"}}"#),
+            (.hygieneASS(.init(
+                scriptPath: "/a.ass", mergeScripts: [.init(text: "[Events]", prefix: "OP"), .init(path: "/b.ass")],
+                normalizeStreamingStyles: true, stripRedundantLineBreaks: true, detectAllCapsSigns: false,
+                shiftMs: -50, durationMs: 1200, outOfBoundsMode: .clamp, allowBlockingMerge: false,
+                outputDir: "/out", outputFileName: "merged.ass"
+            ), requestID: "m"), #"""
+            {"command":"hygiene_ass","hygieneASS":{"scriptPath":"/a.ass","mergeScripts":[{"text":"[Events]","prefix":"OP"},{"path":"/b.ass"}],
+            "normalizeStreamingStyles":true,"stripRedundantLineBreaks":true,"detectAllCapsSigns":false,"shiftMs":-50,"durationMs":1200,
+            "outOfBoundsMode":"clamp","allowBlockingMerge":false,"outputDir":"/out","outputFileName":"merged.ass"}}
+            """#),
+        ]
+        for (request, body) in pairs {
+            let line = try WorkerProtocol.encodeNDJSONLine(request)
+            var expected = try #require(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+            expected["protocolVersion"] = 1
+            expected["requestID"] = "m"
+            let encoded = try JSONSerialization.jsonObject(with: line) as? NSDictionary
+            #expect(encoded == expected as NSDictionary)
+            #expect(try JSONDecoder().decode(WorkerRequest.self, from: line) == request)
+        }
+    }
+
+    @Test("Python mastering result keys survive Codable round trips, including nested diagnostics")
+    func masteringResults() throws {
+        let fixtures = [
+            #"""
+            {"protocolVersion":1,"requestID":"a","command":"collect_fonts","kind":"result","fontCollectionResult":{
+            "fonts":[{"fileName":"VF.ttc","sourcePath":"/VF.ttc","sha256":"abc","sizeBytes":42,"kind":"collection",
+            "mimeType":"font/collection","mkvMimeType":"application/x-truetype-font","styles":["VF"],"variableCollection":true,
+            "duplicatePaths":["/other/VF.ttc"],"outputPath":"/out/VF.ttc"}],
+            "styles":[{"script":"a.ass","fontName":"VF","weight":400,"italic":false,"lines":[1],"resolvedFamily":"VF",
+            "fontPath":"/VF.ttc","fauxBold":false,"mismatchBold":false,"mismatchItalic":false,"missingGlyphs":["字"]}],
+            "missingFonts":[{"script":"a.ass","fontName":"Missing","weight":700,"italic":true,"lines":[2]}],
+            "missingGlyphCount":1,"scriptCount":1,"fontCollectorVersion":"4.0.4"}}
+            """#,
+            #"""
+            {"protocolVersion":1,"requestID":"b","command":"snap_frame_timing","kind":"result","frameTimingResult":{
+            "cues":[{"id":"a","startFrame":0,"endFrame":2,"startMs":0,"endMs":70,"changed":true}],
+            "droppedCueIDs":["b"],"clampedCount":1,"source":"videoTimestamps.pts","isVFR":true,"fps":"24000/1001","frameCount":100}}
+            """#,
+            #"""
+            {"protocolVersion":1,"requestID":"cfr","command":"snap_frame_timing","kind":"result","frameTimingResult":{
+            "cues":[],"droppedCueIDs":[],"clampedCount":0,"source":"cfrFallback","isVFR":false,"fps":"25/1","frameCount":null}}
+            """#,
+            #"""
+            {"protocolVersion":1,"requestID":"c","command":"hygiene_ass","kind":"result","assHygieneResult":{
+            "warnings":[{"code":"playresx_mismatch","key":"PlayResX","values":{"base":"1280","OP":"1920"},
+            "severity":"warning","message":"PlayResX differs across merged scripts."}],
+            "renamedStyles":{"OP":{"Default":"OP_Default"}},"normalizedStyles":{"main":"Default"},
+            "dropped":1,"clamped":2,"strippedLineBreaks":1,"signCandidates":[0],"eventCount":3,"styleCount":2,"outputPath":"/out/a.ass"}}
+            """#,
+        ]
+        for fixture in fixtures {
+            let event = try WorkerProtocol.decodeEventLine(fixture)
+            let encoded = try JSONEncoder().encode(event)
+            let original = try JSONSerialization.jsonObject(with: Data(fixture.utf8)) as? NSDictionary
+            #expect(try JSONSerialization.jsonObject(with: encoded) as? NSDictionary == original)
+            #expect(try JSONDecoder().decode(WorkerEvent.self, from: encoded) == event)
+        }
+        let error = try WorkerProtocol.decodeEventLine(
+            #"{"protocolVersion":1,"requestID":"m","command":"collect_fonts","kind":"error","errorCode":"mastering_extra_missing"}"#
+        )
+        #expect(error.isMasteringExtraMissing)
+        let code = try #require(error.errorCode)
+        #expect(WorkerProtocolError.workerFailed(code: code, message: "").isMasteringExtraMissing)
+        #expect(!WorkerProtocolError.workerFailed(code: "unsafe_path", message: "").isMasteringExtraMissing)
+    }
+
+    @Test("Local worker handles ASS text, CFR snapping and font collection without credentials")
+    func liveMastering() async throws {
+        let launch = testLaunchConfiguration()
+        let cue = ExportableSubtitleCue(index: 1, startMs: 100, endMs: 900, text: "WELCOME")
+        let script = ASSExporter.render([cue])
+        let hygiene = try await WorkerProcessClient.execute(
+            request: .hygieneASS(.init(scriptText: script, detectAllCapsSigns: true)), launch: launch
+        )
+        let cleaned = try #require(hygiene.terminalEvent.assHygieneResult)
+        #expect(cleaned.signCandidates == [0])
+        #expect(cleaned.assText?.contains("WELCOME") == true)
+        let timing = try await WorkerProcessClient.execute(
+            request: .snapFrameTiming(.init(fps: .ratio("24000/1001"), cues: [.init(id: "a", startMs: 0, endMs: 84)])),
+            launch: launch
+        )
+        let result = try #require(timing.terminalEvent.frameTimingResult)
+        #expect(result.frameCount == nil)
+        #expect(result.fps == "24000/1001")
+        #expect(result.cues.first?.endMs == 70)
+
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).ass")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try script.write(to: url, atomically: true, encoding: .utf8)
+        do {
+            let fonts = try await WorkerProcessClient.execute(
+                request: .collectFonts(.init(assPaths: [url.path], excludeSystemFonts: true)), launch: launch
+            )
+            let report = try #require(fonts.terminalEvent.fontCollectionResult)
+            #expect(report.scriptCount == 1)
+            #expect(report.missingFonts.map(\.fontName) == ["Arial"])
+        } catch let error as WorkerProtocolError {
+            #expect(error.isMasteringExtraMissing)
+        }
+    }
+
     @Test("Live Swift <-> Python worker round-trip succeeds for all 6 commands with streaming progress")
     func liveRoundTripAllSixCommands() async throws {
         let launch = testLaunchConfiguration()

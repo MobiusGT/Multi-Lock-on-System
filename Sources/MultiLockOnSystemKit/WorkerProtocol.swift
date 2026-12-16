@@ -16,6 +16,9 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case extractGlossary = "extract_glossary"
     case generateChapters = "generate_chapters"
     case alignKaraoke = "align_karaoke"
+    case collectFonts = "collect_fonts"
+    case snapFrameTiming = "snap_frame_timing"
+    case hygieneASS = "hygiene_ass"
 }
 
 // MARK: - Shared Input Data Types
@@ -1327,6 +1330,266 @@ public struct WorkerJudgeConflictsResult: Equatable, Codable, Sendable {
     public let memoryReleased: Bool
 }
 
+// MARK: - Local mastering
+
+public struct WorkerCollectFontsPayload: Equatable, Codable, Sendable {
+    public var assPaths: [String]
+    public var fontDirs: [String]?
+    public var excludeSystemFonts: Bool?
+    public var collectDrawFonts: Bool?
+    public var convertVariableToCollection: Bool?
+    public var outputDir: String?
+
+    public init(
+        assPaths: [String],
+        fontDirs: [String]? = nil,
+        excludeSystemFonts: Bool? = nil,
+        collectDrawFonts: Bool? = nil,
+        convertVariableToCollection: Bool? = nil,
+        outputDir: String? = nil
+    ) {
+        self.assPaths = assPaths
+        self.fontDirs = fontDirs
+        self.excludeSystemFonts = excludeSystemFonts
+        self.collectDrawFonts = collectDrawFonts
+        self.convertVariableToCollection = convertVariableToCollection
+        self.outputDir = outputDir
+    }
+}
+
+public struct WorkerFontCollectionResult: Equatable, Codable, Sendable {
+    public struct Font: Equatable, Codable, Sendable {
+        public let fileName: String
+        public let sourcePath: String
+        public let sha256: String
+        public let sizeBytes: Int
+        public let kind: String
+        public let mimeType: String
+        public let mkvMimeType: String
+        public let styles: [String]
+        public let variableCollection: Bool
+        public let duplicatePaths: [String]
+        public let outputPath: String?
+    }
+
+    public struct Style: Equatable, Codable, Sendable {
+        public let script: String
+        public let fontName: String
+        public let weight: Int
+        public let italic: Bool
+        public let lines: [Int]
+        public let resolvedFamily: String
+        public let fontPath: String
+        public let fauxBold: Bool
+        public let mismatchBold: Bool
+        public let mismatchItalic: Bool
+        public let missingGlyphs: [String]
+    }
+
+    public struct MissingFont: Equatable, Codable, Sendable {
+        public let script: String
+        public let fontName: String
+        public let weight: Int
+        public let italic: Bool
+        public let lines: [Int]
+    }
+
+    public let fonts: [Font]
+    public let styles: [Style]
+    public let missingFonts: [MissingFont]
+    public let missingGlyphCount: Int
+    public let scriptCount: Int
+    public let fontCollectorVersion: String
+}
+
+public enum WorkerOutOfBoundsMode: String, Codable, Sendable {
+    case clamp, drop, error
+}
+
+/// Preserve exact NTSC ratios such as "24000/1001" and numeric rates on the wire.
+public enum WorkerFrameRate: Equatable, Codable, Sendable {
+    case ratio(String)
+    case number(Double)
+
+    public init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let string = try? value.decode(String.self) {
+            self = .ratio(string)
+        } else {
+            self = .number(try value.decode(Double.self))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        switch self {
+        case .ratio(let ratio): try value.encode(ratio)
+        case .number(let number): try value.encode(number)
+        }
+    }
+}
+
+public struct WorkerSnapFrameTimingPayload: Equatable, Codable, Sendable {
+    public enum Mode: String, Codable, Sendable {
+        case snap, shift
+    }
+
+    public struct Cue: Equatable, Codable, Sendable {
+        public var id: String
+        public var startMs: Int
+        public var endMs: Int
+
+        public init(id: String, startMs: Int, endMs: Int) {
+            self.id = id
+            self.startMs = startMs
+            self.endMs = endMs
+        }
+    }
+
+    public var timestampsMs: [Double]?
+    public var timestampsPath: String?
+    public var videoPath: String?
+    public var videoStreamIndex: Int?
+    public var fps: WorkerFrameRate?
+    public var normalize: Bool?
+    public var cues: [Cue]
+    public var mode: Mode
+    public var frameOffset: Int?
+    public var outOfBoundsMode: WorkerOutOfBoundsMode?
+
+    public init(
+        timestampsMs: [Double]? = nil,
+        timestampsPath: String? = nil,
+        videoPath: String? = nil,
+        videoStreamIndex: Int? = nil,
+        fps: WorkerFrameRate? = nil,
+        normalize: Bool? = nil,
+        cues: [Cue],
+        mode: Mode = .snap,
+        frameOffset: Int? = nil,
+        outOfBoundsMode: WorkerOutOfBoundsMode? = nil
+    ) {
+        self.timestampsMs = timestampsMs
+        self.timestampsPath = timestampsPath
+        self.videoPath = videoPath
+        self.videoStreamIndex = videoStreamIndex
+        self.fps = fps
+        self.normalize = normalize
+        self.cues = cues
+        self.mode = mode
+        self.frameOffset = frameOffset
+        self.outOfBoundsMode = outOfBoundsMode
+    }
+}
+
+public struct WorkerFrameTimingResult: Equatable, Codable, Sendable {
+    public struct Cue: Equatable, Codable, Sendable {
+        public let id: String
+        public let startFrame: Int
+        public let endFrame: Int
+        public let startMs: Int
+        public let endMs: Int
+        public let changed: Bool
+    }
+
+    public let cues: [Cue]
+    public let droppedCueIDs: [String]
+    public let clampedCount: Int
+    public let source: String
+    public let isVFR: Bool
+    public let fps: String?
+    public let frameCount: Int?
+
+    // The worker emits explicit nulls for unavailable clock properties (e.g. CFR frameCount).
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(cues, forKey: .cues)
+        try values.encode(droppedCueIDs, forKey: .droppedCueIDs)
+        try values.encode(clampedCount, forKey: .clampedCount)
+        try values.encode(source, forKey: .source)
+        try values.encode(isVFR, forKey: .isVFR)
+        try values.encode(fps, forKey: .fps)
+        try values.encode(frameCount, forKey: .frameCount)
+    }
+}
+
+public struct WorkerHygieneASSPayload: Equatable, Codable, Sendable {
+    public struct MergeScript: Equatable, Codable, Sendable {
+        public var path: String?
+        public var text: String?
+        public var prefix: String?
+
+        public init(path: String? = nil, text: String? = nil, prefix: String? = nil) {
+            self.path = path
+            self.text = text
+            self.prefix = prefix
+        }
+    }
+
+    public var scriptPath: String?
+    public var scriptText: String?
+    public var mergeScripts: [MergeScript]?
+    public var normalizeStreamingStyles: Bool?
+    public var stripRedundantLineBreaks: Bool?
+    public var detectAllCapsSigns: Bool?
+    public var shiftMs: Int?
+    public var durationMs: Int?
+    public var outOfBoundsMode: WorkerOutOfBoundsMode?
+    public var allowBlockingMerge: Bool?
+    public var outputDir: String?
+    public var outputFileName: String?
+
+    public init(
+        scriptPath: String? = nil,
+        scriptText: String? = nil,
+        mergeScripts: [MergeScript]? = nil,
+        normalizeStreamingStyles: Bool? = nil,
+        stripRedundantLineBreaks: Bool? = nil,
+        detectAllCapsSigns: Bool? = nil,
+        shiftMs: Int? = nil,
+        durationMs: Int? = nil,
+        outOfBoundsMode: WorkerOutOfBoundsMode? = nil,
+        allowBlockingMerge: Bool? = nil,
+        outputDir: String? = nil,
+        outputFileName: String? = nil
+    ) {
+        self.scriptPath = scriptPath
+        self.scriptText = scriptText
+        self.mergeScripts = mergeScripts
+        self.normalizeStreamingStyles = normalizeStreamingStyles
+        self.stripRedundantLineBreaks = stripRedundantLineBreaks
+        self.detectAllCapsSigns = detectAllCapsSigns
+        self.shiftMs = shiftMs
+        self.durationMs = durationMs
+        self.outOfBoundsMode = outOfBoundsMode
+        self.allowBlockingMerge = allowBlockingMerge
+        self.outputDir = outputDir
+        self.outputFileName = outputFileName
+    }
+}
+
+public struct WorkerASSHygieneResult: Equatable, Codable, Sendable {
+    public struct Warning: Equatable, Codable, Sendable {
+        public let code: String
+        public let key: String
+        public let values: [String: String]
+        public let severity: String
+        public let message: String
+    }
+
+    public let warnings: [Warning]
+    public let renamedStyles: [String: [String: String]]
+    public let normalizedStyles: [String: String]
+    public let dropped: Int
+    public let clamped: Int
+    public let strippedLineBreaks: Int
+    public let signCandidates: [Int]
+    public let eventCount: Int
+    public let styleCount: Int
+    public let outputPath: String?
+    public let assText: String?
+}
+
 // MARK: - Request Envelope
 
 public struct WorkerRequest: Equatable, Codable, Sendable {
@@ -1349,6 +1612,9 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var extractGlossary: WorkerExtractGlossaryPayload?
     public var generateChapters: WorkerGenerateChaptersPayload?
     public var alignKaraoke: WorkerAlignKaraokePayload?
+    public var collectFonts: WorkerCollectFontsPayload?
+    public var snapFrameTiming: WorkerSnapFrameTimingPayload?
+    public var hygieneASS: WorkerHygieneASSPayload?
 
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
@@ -1367,7 +1633,10 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         generateAIDraft: WorkerGenerateAIDraftPayload? = nil,
         extractGlossary: WorkerExtractGlossaryPayload? = nil,
         generateChapters: WorkerGenerateChaptersPayload? = nil,
-        alignKaraoke: WorkerAlignKaraokePayload? = nil
+        alignKaraoke: WorkerAlignKaraokePayload? = nil,
+        collectFonts: WorkerCollectFontsPayload? = nil,
+        snapFrameTiming: WorkerSnapFrameTimingPayload? = nil,
+        hygieneASS: WorkerHygieneASSPayload? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.requestID = requestID
@@ -1386,6 +1655,9 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         self.extractGlossary = extractGlossary
         self.generateChapters = generateChapters
         self.alignKaraoke = alignKaraoke
+        self.collectFonts = collectFonts
+        self.snapFrameTiming = snapFrameTiming
+        self.hygieneASS = hygieneASS
     }
 
     public static func testEngine(_ payload: WorkerTestEnginePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
@@ -1442,6 +1714,18 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
 
     public static func alignKaraoke(_ payload: WorkerAlignKaraokePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
         WorkerRequest(requestID: requestID, command: .alignKaraoke, alignKaraoke: payload)
+    }
+
+    public static func collectFonts(_ payload: WorkerCollectFontsPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .collectFonts, collectFonts: payload)
+    }
+
+    public static func snapFrameTiming(_ payload: WorkerSnapFrameTimingPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .snapFrameTiming, snapFrameTiming: payload)
+    }
+
+    public static func hygieneASS(_ payload: WorkerHygieneASSPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .hygieneASS, hygieneASS: payload)
     }
 }
 
@@ -2198,7 +2482,14 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var glossaryExtractResult: WorkerExtractGlossaryResult?
     public var chaptersResult: WorkerGenerateChaptersResult?
     public var karaokeResult: WorkerAlignKaraokeResult?
+    public var fontCollectionResult: WorkerFontCollectionResult?
+    public var frameTimingResult: WorkerFrameTimingResult?
+    public var assHygieneResult: WorkerASSHygieneResult?
     public var genericResult: WorkerGenericStageResult?
+
+    public var isMasteringExtraMissing: Bool {
+        kind == .error && errorCode == WorkerProtocol.masteringExtraMissing
+    }
 
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
@@ -2228,6 +2519,9 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         glossaryExtractResult: WorkerExtractGlossaryResult? = nil,
         chaptersResult: WorkerGenerateChaptersResult? = nil,
         karaokeResult: WorkerAlignKaraokeResult? = nil,
+        fontCollectionResult: WorkerFontCollectionResult? = nil,
+        frameTimingResult: WorkerFrameTimingResult? = nil,
+        assHygieneResult: WorkerASSHygieneResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -2257,6 +2551,9 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.glossaryExtractResult = glossaryExtractResult
         self.chaptersResult = chaptersResult
         self.karaokeResult = karaokeResult
+        self.fontCollectionResult = fontCollectionResult
+        self.frameTimingResult = frameTimingResult
+        self.assHygieneResult = assHygieneResult
         self.genericResult = genericResult
     }
 }
@@ -2269,6 +2566,11 @@ public enum WorkerProtocolError: Error, LocalizedError, Sendable {
     case workerFailed(code: String, message: String)
     case processLaunchFailed(String)
     case processExitedNonZero(Int32, String)
+
+    public var isMasteringExtraMissing: Bool {
+        if case .workerFailed(let code, _) = self { return code == WorkerProtocol.masteringExtraMissing }
+        return false
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -2289,6 +2591,8 @@ public enum WorkerProtocolError: Error, LocalizedError, Sendable {
 }
 
 public enum WorkerProtocol: Sendable {
+    public static let masteringExtraMissing = "mastering_extra_missing"
+
     public static func encodeNDJSONLine(_ request: WorkerRequest) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

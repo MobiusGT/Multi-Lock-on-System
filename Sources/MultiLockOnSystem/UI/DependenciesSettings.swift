@@ -483,6 +483,7 @@ struct DependenciesSettings: View {
         case .audio: "Install mlx-whisper for Stage 1.5 local Audio Speech-to-Text"
         case .mlxVLM: "Install mlx-vlm for Stage 2 & Stage 2.5 local Apple Silicon Vision LLMs"
         case .paddle: "Install RapidOCR with bundled weights for Stage 2 local PaddleOCR"
+        case .mastering: "Install FontCollector and VideoTimestamps for local subtitle mastering"
         case .romanize: "Install deterministic local Japanese, Chinese, and Korean romanizers"
         }
     }

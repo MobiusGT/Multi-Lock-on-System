@@ -9,6 +9,7 @@ public enum WorkerExtra: String, CaseIterable, Identifiable, Codable, Comparable
     case mlxVLM = "mlx-vlm"
     case paddle = "paddle"
     case romanize = "romanize"
+    case mastering
 
     public var id: String { rawValue }
 
@@ -20,6 +21,7 @@ public enum WorkerExtra: String, CaseIterable, Identifiable, Codable, Comparable
         case .diarization: "Speaker Stitching (diarization — WavLM / PyTorch)"
         case .mlxVLM: "Local Vision LLM (mlx-vlm)"
         case .paddle: "Local PaddleOCR (RapidOCR)"
+        case .mastering: "Mastering Tools (FontCollector + VideoTimestamps)"
         case .romanize: "Local Romanizers (Romaji, Pinyin, Korean)"
         }
     }
@@ -34,6 +36,7 @@ public enum WorkerExtra: String, CaseIterable, Identifiable, Codable, Comparable
         case .diarization: ["torch", "transformers"]
         case .mlxVLM: ["mlx_vlm"]
         case .paddle: ["rapidocr_onnxruntime", "onnxruntime"]
+        case .mastering: ["font_collector", "video_timestamps"]
         case .romanize: ["cutlet", "fugashi", "unidic_lite", "pykakasi", "pypinyin", "korean_romanizer"]
         }
     }
@@ -190,13 +193,16 @@ public struct WorkerInstallation: Equatable, Sendable {
             guard let attrs = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) else { return false }
             return attrs.isRegularFile == true && (attrs.fileSize ?? 0) > 0
         }
-        func installed(_ module: String) -> Bool {
+        func installed(_ module: String, requireContent: Bool = false) -> Bool {
             let initializer = site.appending(path: "\(module)/__init__.py")
-            return (try? initializer.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-                || present(site.appending(path: "\(module).py"))
+            let package = requireContent ? present(initializer)
+                : (try? initializer.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            return package || present(site.appending(path: "\(module).py"))
         }
         for raw in manifest?.installedExtras ?? [] {
-            if let extra = WorkerExtra(rawValue: raw), extra.modules.allSatisfy(installed) {
+            guard let extra = WorkerExtra(rawValue: raw) else { continue }
+            // Both mastering packages ship nonempty initializers. Reject truncated installs.
+            if extra.modules.allSatisfy({ installed($0, requireContent: extra == .mastering) }) {
                 result.extras.insert(extra)
             }
         }

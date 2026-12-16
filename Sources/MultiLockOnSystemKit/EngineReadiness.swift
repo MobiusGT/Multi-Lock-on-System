@@ -99,6 +99,10 @@ public struct EngineReadinessContext: Sendable {
         }
     }
 
+    public func mastering() -> EngineCheck {
+        evaluate(.local(.mastering, model: nil))
+    }
+
     public func speakerStitching() -> EngineCheck {
         evaluate(.local(.diarization, model: LocalModelSpec.wavLMRepoID))
     }

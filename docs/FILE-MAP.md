@@ -7,6 +7,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | File | Owns / Key Symbols |
 | --- | --- |
 | `SubtitleExporter.swift` | `SRTExporter`, `ASSExporter` (`[Script Info]` PlayRes + LayoutRes, styles, merge hooks), `SubtitleExportOptions.extraASSBundles`, `SubtitleExporter` |
+| `HonorificsExportEngine.swift` | 12-9a `HonorificsExportCue`, `HonorificsExportEngine.analyze/discoverUnknownHonorifics`, `HonorificsExportAnalysis.renderASS`, `HonorificsExportTrack.sidecarFilename/muxInput` (eng/enm), `DiscoveredHonorificCandidate` |
 | `MasterConsistencyAndASSMerge.swift` | `MasterConsistencyLinter`, `ASSNonDialoguePackage`, `ASSMergeInput`, `ASSStyleMerger.merge` (styles + non-dialogue events) |
 | `KaraokeEngine.swift` | S-057 `KaraokeDocument`, `KaraokeRenderConfig`, `KaraokeEngine.render/script/mergePackage`, `measuredJapanese/LatinAdvanceRatio` |
 | `ASSFontInspector.swift`, `ASSEffectDescriptor.swift` | Core Text style-face/glyph checks; plain-English override-tag descriptions for Sub Compare hover |
@@ -28,13 +29,13 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `AudioTrackExtractor.swift`, `AudioWaveformExtractor.swift`, `SoftsubExtractor.swift` | Audio extraction, `AudioWaveformExtractor` (+ 12-6b `readCachedWAVSamples`, `extractPCMViaFFmpeg`, `monoFloats`), `AudioWaveformWindowCache`, `SoftsubExtractor` |
 | `AudioWaveformDetail.swift`, `AudioSpectrogram.swift` | 12-6b `AudioWaveformDisplayMode`/`AudioWaveformRendererStyle`/`WaveformIntervalScript`, `WaveformVisualBoost`, `WaveformViewport`/`WaveformZoom` (pointer/cue anchoring, pan, padded cache range), `WaveformRuler`/`WaveformTimeFormat`, `WaveformLabelFitter`, Peak + RMS `AudioWaveformDetailWindow`, `AudioPCMSource`, `AudioPCMWindowCache` actor; `vDSP` STFT `AudioSpectrogram`/`SpectrogramFrame`, `SpectrogramColorStop`, `SpectrogramImageRenderer` |
 | `WaveformTranscriptIntervalBuilder.swift` | 12-6b Super Detailed lane: `WaveformTranscriptIntervalBuilder` (word-timed → estimated → empty), `WaveformTranscriptInterval`/`Lane`/`Reference`, `WaveformIntervalProvenance`, `KanaHepburn` |
-| `MKVMuxer.swift`, `LocalProcessBox.swift` | `MKVMuxer`, `MKVMuxOptions`; cancellable local tool process scope |
+| `MKVMuxer.swift`, `LocalProcessBox.swift` | `MKVMuxer`, `MKVMuxOptions`, `MKVSubtitleTrackInput` (single or paired subtitle streams); cancellable local tool process scope |
 | `StageCacheManager.swift`, `Stage2EscalationHelper.swift` | `StageCacheRecord`, `StageFingerprintSet`, cached cues; `Stage2EscalationHelper` tiers |
 | `Stage25EnrichmentEngine.swift`, `Stage35TranslationQAEngine.swift` | `STTTimestampAligner`; `ReleaseNotesBuilder`, `TranslationRevisionEntry` |
-| `EngineReadiness.swift` | `EngineReadinessContext`, `EngineRequirement`, `EngineCheck`, `EngineEndpoint` and live probe evidence for Settings and preflight |
+| `EngineReadiness.swift` | `EngineReadinessContext` (including `mastering()`), `EngineRequirement`, `EngineCheck`, `EngineEndpoint` and live probe evidence for Settings and preflight |
 | `EngineRegistry.swift`, `GeminiModelCatalog.swift`, `ASRModelCapabilities.swift` | `PipelineStage`, `Stage1Engine`, `Stage15STTEngine`, hosted tiers; `GeminiModelCatalog`; `ASRModelCapabilities` |
-| `WorkerProtocol.swift` | `WorkerCommand` and every worker payload/response type; 11C-3b `WorkerSpeakerStitchingReport` (`WorkerStage15STTResult.speakerStitching`); 12-4 `WorkerHonorificSpan`, Stage 2.5 `honorificsPolicy`/`customHonorifics`/`englishWithHonorifics` |
-| `WorkerProcessClient.swift`, `WorkerSyncPlan.swift` | `WorkerLaunchConfiguration.validated(for:)` credential binding, `WorkerProcessClient`; `WorkerManifest`, `WorkerInstallation` |
+| `WorkerProtocol.swift` | `WorkerCommand` and every worker payload/response type; 11C-3b `WorkerSpeakerStitchingReport` (`WorkerStage15STTResult.speakerStitching`); 12-4 `WorkerHonorificSpan`, Stage 2.5 `honorificsPolicy`/`customHonorifics`/`englishWithHonorifics`; 12-9a `WorkerCollectFontsPayload`/`WorkerFontCollectionResult`, `WorkerSnapFrameTimingPayload`/`WorkerFrameTimingResult`, `WorkerFrameRate`, `WorkerOutOfBoundsMode`, `WorkerHygieneASSPayload`/`WorkerASSHygieneResult` |
+| `WorkerProcessClient.swift`, `WorkerSyncPlan.swift` | `WorkerLaunchConfiguration.validated(for:)` credential binding, `WorkerProcessClient`; `WorkerManifest`, `WorkerExtra.mastering`, `WorkerSyncPlan`, `WorkerInstallation` |
 | `DependencyResolver.swift`, `DependencyCommandBuilder.swift` | `DependencyTool`, `DependencyResolver`, `ReadinessSummary`, install command plans |
 | `ModelCacheScanner.swift`, `MemoryBudgetPolicy.swift` | `ModelCacheScanner`, `LocalModelSpec`; `MemoryBudgetPolicy`, `ModelFitRating` |
 | `KeychainStore.swift`, `RemoteServerProfile.swift`, `BoundedHTTP.swift` | `SecretStoring`, `MacOSKeychainStore`; `RemoteServerProfile`/discovery; `RejectProviderRedirects` |

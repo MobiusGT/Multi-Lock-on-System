@@ -14,6 +14,44 @@ public enum MKVMuxEngine: String, Equatable, Codable, Sendable {
     }
 }
 
+/// One external subtitle file. Track flags are independent of any streams in the source.
+public struct MKVSubtitleTrackInput: Equatable, Sendable {
+    public var url: URL
+    public var title: String
+    public var languageCode: String
+    public var isDefault: Bool
+    public var isForced: Bool
+
+    public init(url: URL, title: String, languageCode: String, isDefault: Bool, isForced: Bool = false) {
+        self.url = url
+        self.title = title
+        self.languageCode = languageCode
+        self.isDefault = isDefault
+        self.isForced = isForced
+    }
+
+    fileprivate init(url: URL, options: MKVMuxOptions) {
+        self.init(url: url, title: options.trackTitle, languageCode: options.languageCode,
+                  isDefault: options.isDefaultTrack, isForced: options.isForcedTrack)
+    }
+
+    fileprivate var language: String { ISO639Language.canonical(languageCode) ?? "eng" }
+
+    fileprivate var displayTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "English (Multi Lock-on)" : trimmed
+    }
+
+    fileprivate var disposition: String {
+        switch (isDefault, isForced) {
+        case (true, true): "default+forced"
+        case (true, false): "default"
+        case (false, true): "forced"
+        case (false, false): "0"
+        }
+    }
+}
+
 /// User-configured track flags, font attachments, optional chapters, and non-destructive destination URL for MKV muxing.
 public struct MKVMuxOptions: Equatable, Sendable {
     public var trackTitle: String
@@ -71,6 +109,7 @@ public struct MKVMuxResult: Equatable, Sendable {
 /// Actionable errors raised during MKV muxing.
 public enum MKVMuxError: Error, LocalizedError, Equatable, Sendable {
     case missingSourceVideo(String)
+    case noSubtitleTracks
     case missingSubtitleFile(String)
     case inPlaceOverwriteRefused(String)
     case orderedChaptersProtected
@@ -82,6 +121,8 @@ public enum MKVMuxError: Error, LocalizedError, Equatable, Sendable {
         switch self {
         case .missingSourceVideo(let path):
             "Source video file not found at '\(path)'."
+        case .noSubtitleTracks:
+            "Select at least one subtitle track."
         case .missingSubtitleFile(let path):
             "Exported subtitle file not found at '\(path)'."
         case .inPlaceOverwriteRefused(let path):
@@ -132,40 +173,41 @@ public enum MKVMuxer: Sendable {
         }
     }
 
-    /// Builds deterministic `mkvmerge` arguments preserving all existing video, audio, subtitle, chapter,
-    /// and attachment streams while appending the new subtitle track and optional font attachments.
     public static func buildMkvmergeArguments(
         sourceVideoURL: URL,
         subtitleURL: URL,
         options: MKVMuxOptions,
         outputPathOverride: String? = nil
     ) -> [String] {
-        let lang = normalizedLanguageCode(options.languageCode)
-        let title = options.trackTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "English (Multi Lock-on)"
-            : options.trackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        buildMkvmergeArguments(
+            sourceVideoURL: sourceVideoURL, subtitleTracks: [.init(url: subtitleURL, options: options)],
+            options: options, outputPathOverride: outputPathOverride
+        )
+    }
 
-        var args: [String] = [
-            "-o", outputPathOverride ?? options.outputURL.path,
-            sourceVideoURL.path,
-            "--language", "0:\(lang)",
-            "--track-name", "0:\(title)",
-            "--default-track-flag", "0:\(options.isDefaultTrack ? "yes" : "no")",
-            "--forced-display-flag", "0:\(options.isForcedTrack ? "yes" : "no")",
-            subtitleURL.path,
-        ]
-
-        for fontPath in deduplicatedFontPaths(options.fontAttachmentPaths) {
-            args.append(contentsOf: [
-                "--attachment-mime-type", fontMIMEType(forPath: fontPath),
-                "--attach-file", fontPath,
-            ])
+    public static func buildMkvmergeArguments(
+        sourceVideoURL: URL,
+        subtitleTracks: [MKVSubtitleTrackInput],
+        options: MKVMuxOptions,
+        outputPathOverride: String? = nil
+    ) -> [String] {
+        var args = ["-o", outputPathOverride ?? options.outputURL.path, sourceVideoURL.path]
+        // mkvmerge numbers tracks within each input file, so every ASS file starts at zero.
+        for track in subtitleTracks {
+            args += [
+                "--language", "0:\(track.language)",
+                "--track-name", "0:\(track.displayTitle)",
+                "--default-track-flag", "0:\(track.isDefault ? "yes" : "no")",
+                "--forced-display-flag", "0:\(track.isForced ? "yes" : "no")",
+                track.url.path,
+            ]
+        }
+        for path in deduplicatedFontPaths(options.fontAttachmentPaths) {
+            args += ["--attachment-mime-type", fontMIMEType(forPath: path), "--attach-file", path]
         }
         return args
     }
 
-    /// Builds deterministic `ffmpeg -c copy` arguments (used as fallback when `mkvmerge` is absent
-    /// or whenever custom `FFMETADATA1` chapters are supplied via `-map_chapters`).
     public static func buildFFmpegFallbackArguments(
         sourceVideoURL: URL,
         subtitleURL: URL,
@@ -175,69 +217,54 @@ public enum MKVMuxer: Sendable {
         chaptersMetadataPath: String? = nil,
         outputPathOverride: String? = nil
     ) -> [String] {
-        let lang = normalizedLanguageCode(options.languageCode)
-        let title = options.trackTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "English (Multi Lock-on)"
-            : options.trackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let subIndex = max(0, existingSubtitleStreamCount)
-        let attBase = max(0, existingAttachmentStreamCount)
+        buildFFmpegFallbackArguments(
+            sourceVideoURL: sourceVideoURL, subtitleTracks: [.init(url: subtitleURL, options: options)],
+            existingSubtitleStreamCount: existingSubtitleStreamCount, existingAttachmentStreamCount: existingAttachmentStreamCount,
+            options: options, chaptersMetadataPath: chaptersMetadataPath, outputPathOverride: outputPathOverride
+        )
+    }
 
-        var dispositionParts: [String] = []
-        if options.isDefaultTrack { dispositionParts.append("default") }
-        if options.isForcedTrack { dispositionParts.append("forced") }
-        let dispositionValue = dispositionParts.isEmpty ? "0" : dispositionParts.joined(separator: "+")
-
-        var args: [String] = [
-            "-hide_banner",
-            "-loglevel", "error",
-            "-y",
-            "-nostdin", "-protocol_whitelist", "file",
-            "-i", sourceVideoURL.path,
-            "-nostdin", "-protocol_whitelist", "file",
-            "-i", subtitleURL.path,
-        ]
-
-        var metadataInputIndex: Int?
-        if let metaPath = chaptersMetadataPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !metaPath.isEmpty
-        {
-            metadataInputIndex = 2
-            args.append(contentsOf: [
-                "-nostdin", "-protocol_whitelist", "file",
-                "-i", metaPath,
-            ])
+    public static func buildFFmpegFallbackArguments(
+        sourceVideoURL: URL,
+        subtitleTracks: [MKVSubtitleTrackInput],
+        existingSubtitleStreamCount: Int = 0,
+        existingAttachmentStreamCount: Int = 0,
+        options: MKVMuxOptions,
+        chaptersMetadataPath: String? = nil,
+        outputPathOverride: String? = nil
+    ) -> [String] {
+        let chapters = chaptersMetadataPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var inputs = [sourceVideoURL.path] + subtitleTracks.map(\.url.path)
+        if !chapters.isEmpty { inputs.append(chapters) }
+        var args = ["-hide_banner", "-loglevel", "error", "-y", "-nostdin"]
+        for path in inputs {
+            args += ["-protocol_whitelist", "file", "-i", path]
         }
 
-        args.append(contentsOf: [
-            "-map", "0",
-            "-map", "1:0",
-        ])
-
-        if let metadataInputIndex {
-            args.append(contentsOf: ["-map_chapters", "\(metadataInputIndex)"])
+        args += ["-map", "0"]
+        for offset in subtitleTracks.indices {
+            args += ["-map", "\(offset + 1):0"]
         }
+        if !chapters.isEmpty { args += ["-map_chapters", "\(subtitleTracks.count + 1)"] }
+        args += ["-c", "copy"]
 
-        args.append(contentsOf: [
-            "-c", "copy",
-            "-metadata:s:s:\(subIndex)", "language=\(lang)",
-            "-metadata:s:s:\(subIndex)", "title=\(title)",
-            "-disposition:s:\(subIndex)", dispositionValue,
-        ])
-
-        for (offset, fontPath) in deduplicatedFontPaths(options.fontAttachmentPaths).enumerated() {
-            args.append(contentsOf: [
-                "-attach", fontPath,
-                "-metadata:s:t:\(attBase + offset)", "mimetype=\(fontMIMEType(forPath: fontPath))",
-            ])
+        // Metadata and dispositions use output indices within each stream type.
+        for (offset, track) in subtitleTracks.enumerated() {
+            let index = max(0, existingSubtitleStreamCount) + offset
+            args += [
+                "-metadata:s:s:\(index)", "language=\(track.language)",
+                "-metadata:s:s:\(index)", "title=\(track.displayTitle)",
+                "-disposition:s:\(index)", track.disposition,
+            ]
         }
-
+        for (offset, path) in deduplicatedFontPaths(options.fontAttachmentPaths).enumerated() {
+            let index = max(0, existingAttachmentStreamCount) + offset
+            args += ["-attach", path, "-metadata:s:t:\(index)", "mimetype=\(fontMIMEType(forPath: path))"]
+        }
         args.append(outputPathOverride ?? options.outputURL.path)
         return args
     }
 
-    /// Executes non-destructive MKV muxing off the main actor, writing to a temporary `.partial.mkv`
-    /// and atomically promoting it to `options.outputURL` on success (or removing partial output on cancel/failure).
-    /// When `options.chapters` is supplied, writes a temporary `FFMETADATA1` file (`-map_chapters`) and cleans it up in `defer`.
     public static func mux(
         sourceVideoURL: URL,
         subtitleURL: URL,
@@ -249,14 +276,36 @@ public enum MKVMuxer: Sendable {
         ffprobePath: String? = nil,
         sourceHasOrderedChapters: Bool = false
     ) async throws -> MKVMuxResult {
+        try await mux(
+            sourceVideoURL: sourceVideoURL, subtitleTracks: [.init(url: subtitleURL, options: options)],
+            options: options, mkvmergePath: mkvmergePath, ffmpegPath: ffmpegPath,
+            existingSubtitleStreamCount: existingSubtitleStreamCount, existingAttachmentStreamCount: existingAttachmentStreamCount,
+            ffprobePath: ffprobePath, sourceHasOrderedChapters: sourceHasOrderedChapters
+        )
+    }
+
+    /// Stage the complete mux in a partial file, checking the destination again before promotion.
+    @concurrent
+    public static func mux(
+        sourceVideoURL: URL,
+        subtitleTracks: [MKVSubtitleTrackInput],
+        options: MKVMuxOptions,
+        mkvmergePath: String?,
+        ffmpegPath: String?,
+        existingSubtitleStreamCount: Int? = nil,
+        existingAttachmentStreamCount: Int? = nil,
+        ffprobePath: String? = nil,
+        sourceHasOrderedChapters: Bool = false
+    ) async throws -> MKVMuxResult {
         try Task.checkCancellation()
 
         let fm = FileManager.default
         guard fm.fileExists(atPath: sourceVideoURL.path) else {
             throw MKVMuxError.missingSourceVideo(sourceVideoURL.path)
         }
-        guard fm.fileExists(atPath: subtitleURL.path) else {
-            throw MKVMuxError.missingSubtitleFile(subtitleURL.path)
+        guard !subtitleTracks.isEmpty else { throw MKVMuxError.noSubtitleTracks }
+        for track in subtitleTracks where !fm.fileExists(atPath: track.url.path) {
+            throw MKVMuxError.missingSubtitleFile(track.url.path)
         }
         _ = try checkDestination(options.outputURL, source: sourceVideoURL)
 
@@ -299,7 +348,8 @@ public enum MKVMuxer: Sendable {
 
         let candidates = options.fontAttachmentPaths.compactMap(validatedFont)
         var source: ProbedMediaInfo?
-        if !candidates.isEmpty || wantsChapterMux {
+        let needsSubtitleCount = chosenEngine == .ffmpegFallback && existingSubtitleStreamCount == nil
+        if !candidates.isEmpty || wantsChapterMux || needsSubtitleCount {
             let sibling = URL(fileURLWithPath: executablePath).deletingLastPathComponent().appendingPathComponent("ffprobe")
             let probe = ffprobePath ?? sibling.path
             if fm.isExecutableFile(atPath: probe) {
@@ -308,6 +358,10 @@ public enum MKVMuxer: Sendable {
                 )
                 if result.status == 0 { source = try? FFprobeParser.parse(jsonData: result.stdout) }
                 try Task.checkCancellation()
+            }
+            if needsSubtitleCount && source == nil {
+                throw MKVMuxError.muxFailed(engine: chosenEngine, exitCode: -1,
+                    detail: "Couldn’t count existing subtitles. Check ffprobe or supply the subtitle stream count.")
             }
             if !candidates.isEmpty, chosenEngine == .ffmpegFallback, source == nil, existingAttachmentStreamCount == nil {
                 throw MKVMuxError.muxFailed(engine: chosenEngine, exitCode: -1,
@@ -358,15 +412,15 @@ public enum MKVMuxer: Sendable {
         case .mkvmerge:
             arguments = buildMkvmergeArguments(
                 sourceVideoURL: sourceVideoURL,
-                subtitleURL: subtitleURL,
+                subtitleTracks: subtitleTracks,
                 options: cleanedOptions,
                 outputPathOverride: partialURL.path
             )
         case .ffmpegFallback:
             arguments = buildFFmpegFallbackArguments(
                 sourceVideoURL: sourceVideoURL,
-                subtitleURL: subtitleURL,
-                existingSubtitleStreamCount: source?.subtitleTracks.count ?? existingSubtitleStreamCount,
+                subtitleTracks: subtitleTracks,
+                existingSubtitleStreamCount: source?.subtitleTracks.count ?? existingSubtitleStreamCount ?? 0,
                 existingAttachmentStreamCount: source == nil ? (existingAttachmentStreamCount ?? 0) : attachments.count,
                 options: cleanedOptions,
                 chaptersMetadataPath: tempMetadataURL?.path,
@@ -451,23 +505,20 @@ public enum MKVMuxer: Sendable {
         a.standardizedFileURL.resolvingSymlinksInPath().path == b.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
-    private static func normalizedLanguageCode(_ raw: String) -> String {
-        ISO639Language.canonical(raw) ?? "eng"
-    }
-
     private static func deduplicatedFontPaths(_ paths: [String], excluding existing: [String] = []) -> [String] {
         func name(_ path: String) -> String {
             (path.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent.lowercased()
         }
-        var seen = Set(existing.map(name))
+        var seen = Set(existing.map { name($0.trimmingCharacters(in: .whitespacesAndNewlines)) })
         var result: [String] = []
         for raw in paths {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            let ext = URL(fileURLWithPath: trimmed).pathExtension.lowercased()
+            let url = URL(fileURLWithPath: trimmed).standardizedFileURL
+            let ext = url.pathExtension.lowercased()
             guard supportedFontExtensions.contains(ext) else { continue }
-            if seen.insert(name(trimmed)).inserted {
-                result.append(trimmed)
+            if seen.insert(name(url.path)).inserted {
+                result.append(trimmed.hasPrefix("/") ? url.path : trimmed)
             }
         }
         return result
