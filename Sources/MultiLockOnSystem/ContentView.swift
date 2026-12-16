@@ -8,6 +8,15 @@ struct ContentView: View {
     @Environment(\.undoManager) private var undoManager
     @SceneStorage("sidebar.selection") private var storedSidebarRaw: String = SidebarItem.captureQueue.rawValue
     @State private var showExportSheet: Bool = false
+    /// 12-15a Theater QC fills the window, inset by one section margin.
+    @State private var windowSize: CGSize = .zero
+
+    private var theaterQCSize: CGSize {
+        CGSize(
+            width: max(LayoutMetric.windowMinWidth, windowSize.width) - Space.section * 2,
+            height: max(LayoutMetric.windowMinHeight, windowSize.height) - Space.section * 2
+        )
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -53,6 +62,11 @@ struct ContentView: View {
                 .kitMotion(.smooth, value: model.showInspector)
                 .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search OCR and STT tracks")
             }
+        }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { size in
+            windowSize = size
         }
         .onAppear {
             if !Store.isOverridden, let restored = SidebarItem(rawValue: storedSidebarRaw) {
@@ -128,6 +142,19 @@ struct ContentView: View {
         ) {
             DialoguePolisherSheet()
                 .environment(model)
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { model.theaterQC != nil },
+                set: { presented in
+                    if !presented { model.closeTheaterQC() }
+                }
+            )
+        ) {
+            TheaterQCView(undoManager: undoManager)
+                .environment(model)
+                .frame(width: theaterQCSize.width, height: theaterQCSize.height)
+                .presentationSizing(.fitted)
         }
         .task {
             guard !model.didRunLaunchTasks else { return }

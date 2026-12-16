@@ -200,6 +200,8 @@ private struct FlaggedReviewWorkspace: View {
                     )
                 }
 
+                TheaterQCLaunchButton(scope: rewrapJobUID.map(TheaterQCScope.job), isDisabled: activeJobCues.isEmpty)
+
                 if let jobUID = selectedCue?.jobUID ?? model.selectedJobUID {
                     Button {
                         model.runStage3Cleanup(for: jobUID)

@@ -1,0 +1,756 @@
+import AppKit
+import Foundation
+import MultiLockOnSystemKit
+import Observation
+import PsychoFrame
+import SwiftData
+
+// MARK: - 12-15a Distraction-Free Theater QC Review Mode
+
+/// What Theater QC plays: one extraction job's episode, or the open Sub Compare session.
+enum TheaterQCScope: Hashable, Sendable {
+    case job(UUID)
+    case subCompareSession(UUID)
+
+    var isJob: Bool {
+        if case .job = self { return true }
+        return false
+    }
+
+    /// Where **Jump to Edit** lands.
+    var editWorkspace: SidebarItem {
+        isJob ? .flaggedReview : .subCompare
+    }
+}
+
+/// Mirror for `View > Theater QC Mode…` (⌃⌘T). SwiftUI `Commands` do not reliably observe `@Observable`.
+@MainActor
+final class TheaterQCMenuState: ObservableObject {
+    static let shared = TheaterQCMenuState()
+
+    @Published private(set) var canOpen = false
+
+    func update(canOpen: Bool) {
+        if self.canOpen != canOpen { self.canOpen = canOpen }
+    }
+}
+
+/// The note being written in the floating composer. Saving turns it into a `TheaterQCNote`.
+struct TheaterQCDraft: Equatable {
+    enum FrameState: Equatable {
+        case capturing
+        case ready
+        case unavailable
+    }
+
+    let noteID: UUID
+    let timestampMs: Int
+    let cueID: UUID?
+    let cueText: String
+    let trackLabel: String
+    var category: TheaterQCCategory = .other
+    var note = ""
+    /// Job cues only: also add a `Theater QC` flag so the cue appears in Flagged Review.
+    var flagForReview: Bool
+    var frameRelativePath: String?
+    var frameState: FrameState = .capturing
+}
+
+/// Live state for one Theater QC presentation. Notes mirror `theater_qc_notes.json`.
+@Observable
+final class TheaterQCSession {
+    let scope: TheaterQCScope
+    let title: String
+    let mediaURL: URL
+    let store: TheaterQCNoteStore
+
+    var slots: TheaterTrackSlotPair?
+    var isPreparingSlots = true
+    var slotsInstalled = false
+    var activePosition: TheaterSlotPosition = .a
+    var subtitlesVisible = true
+    var statusMessage: String?
+    var mediaMissing = false
+    /// Set once this session's `openVideo` runs, so a previous session's still-loaded player state
+    /// (teardown pending) never receives this session's scripts.
+    var playerOpened = false
+
+    var notes: [TheaterQCNote] = []
+    var notesLoaded = false
+    var draft: TheaterQCDraft?
+    var showsDrawer = false
+    var transientPill: String?
+
+    @ObservationIgnored var fontFiles: [URL] = []
+
+    init(scope: TheaterQCScope, title: String, mediaURL: URL, store: TheaterQCNoteStore) {
+        self.scope = scope
+        self.title = title
+        self.mediaURL = mediaURL
+        self.store = store
+    }
+
+    var activeSlot: TheaterTrackSlot? { slots?.slot(activePosition) }
+    var canFlip: Bool { slotsInstalled && slots?.hasSlotB == true }
+}
+
+extension AppModel {
+    nonisolated static let theaterQCFrameMaxWidth = 1_280
+    static let theaterQCPreRollMs = 1_500
+    static let theaterQCPillDwell: Duration = .milliseconds(1_600)
+    static let theaterQCJumpMs = 5_000
+    static let theaterQCIncludeNotesKey = "theaterQC.includeInReleaseNotes"
+
+    // MARK: Availability
+
+    /// The video Theater QC would play, or nil when the scope has nothing playable.
+    func theaterQCMediaURL(for scope: TheaterQCScope) -> URL? {
+        switch scope {
+        case .job(let uid):
+            guard let job = fetchJob(uid: uid) else { return nil }
+            return Self.theaterQCPlayableURL(path: job.effectiveMediaPath, kind: job.inputSourceKind)
+        case .subCompareSession(let id):
+            guard id == subCompareSessionID, !subCompareRows.isEmpty else { return nil }
+            return subCompareVideoURL
+        }
+    }
+
+    /// DVD `VIDEO_TS` folders and Blu-ray playlists can't be opened by the embedded player.
+    nonisolated static func theaterQCPlayableURL(path: String, kind: InputSourceKind) -> URL? {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard kind != .dvdVideoTS, !trimmed.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: trimmed)
+        guard url.pathExtension.lowercased() != "mpls", url.lastPathComponent.lowercased() != "bdmv" else { return nil }
+        return url
+    }
+
+    /// ⌃⌘T target: the Sub Compare session on that page, otherwise the job Export would use.
+    var defaultTheaterQCScope: TheaterQCScope? {
+        if sidebar == .subCompare {
+            let session = TheaterQCScope.subCompareSession(subCompareSessionID)
+            if theaterQCMediaURL(for: session) != nil { return session }
+        }
+        guard hasExportableJob, let job = activeExportJob(),
+              Self.theaterQCPlayableURL(path: job.effectiveMediaPath, kind: job.inputSourceKind) != nil
+        else { return nil }
+        return .job(job.uid)
+    }
+
+    func canOpenTheaterQC(_ scope: TheaterQCScope?) -> Bool {
+        guard theaterQC == nil, let scope else { return false }
+        return theaterQCMediaURL(for: scope) != nil
+    }
+
+    func theaterQCStore(for scope: TheaterQCScope) -> TheaterQCNoteStore {
+        switch scope {
+        case .job(let uid): .forJob(uid, rootDirectory: presetAssetsRootDirectory)
+        case .subCompareSession(let id): .forSubCompareSession(id, rootDirectory: presetAssetsRootDirectory)
+        }
+    }
+
+    // MARK: Open & Close
+
+    func openTheaterQC(scope requested: TheaterQCScope? = nil) {
+        guard theaterQC == nil, let scope = requested ?? defaultTheaterQCScope,
+              let url = theaterQCMediaURL(for: scope) else { return }
+        flushPendingCueEdits()
+
+        // Only one player makes sound at a time.
+        audioClipPlayer.stop()
+        _ = subCompareSection.stop(audioPlaying: false, videoPlaying: false)
+        for player in playbackControllers where player !== theaterQCPlayer && player.isPlaying {
+            player.pause()
+        }
+
+        let title: String
+        let initialSeekMs: Int?
+        switch scope {
+        case .job(let uid):
+            title = fetchJob(uid: uid)?.title ?? url.deletingPathExtension().lastPathComponent
+            initialSeekMs = selectedCueUID.flatMap { fetchCue(uid: $0) }
+                .flatMap { $0.jobUID == uid ? $0.startMs : nil }
+        case .subCompareSession:
+            title = subCompareSessionTitle
+            initialSeekMs = subCompareSelectedRowID.flatMap { id in
+                subCompareRows.first { $0.id == id }?.masterStartMs
+            }
+        }
+        let session = TheaterQCSession(scope: scope, title: title, mediaURL: url, store: theaterQCStore(for: scope))
+        theaterQC = session
+
+        if FileManager.default.fileExists(atPath: url.path) {
+            let fonts = theaterQCFontDirectories(scope: scope, mediaURL: url)
+            let seek = initialSeekMs.map { max(0, $0 - Self.theaterQCPreRollMs) }
+            let pendingTeardown = theaterQCTeardownTask
+            theaterQCOpenTask = Task { [weak self, weak session] in
+                // A quick close → reopen must not let the previous teardown cancel this load.
+                await pendingTeardown?.value
+                guard !Task.isCancelled, let self, let session, self.theaterQC === session else { return }
+                self.theaterQCPlayer.openVideo(url: url, initialSeekMs: seek, projectFontDirectories: fonts)
+                session.playerOpened = true
+            }
+        } else {
+            session.mediaMissing = true
+            session.statusMessage = "The video file isn’t available. Reconnect its drive or relink the episode."
+        }
+        loadTheaterQCNotes(session)
+        prepareTheaterQCSlots(session)
+    }
+
+    /// Dismisses Theater QC and releases its decoder. Safe to call more than once.
+    func closeTheaterQC() {
+        guard let session = theaterQC else { return }
+        if let draft = session.draft { discardTheaterQCDraft(draft, store: session.store) }
+        session.draft = nil
+        theaterQCOpenTask?.cancel()
+        theaterQCSlotTask?.cancel()
+        theaterQCNotesTask?.cancel()
+        theaterQCPillTask?.cancel()
+        theaterQCSubtitleTask?.cancel()
+        theaterQC = nil
+        let player = theaterQCPlayer
+        let previous = theaterQCTeardownTask
+        theaterQCTeardownTask = Task {
+            await previous?.value
+            await player.teardown()
+        }
+    }
+
+    /// Termination path: cancel slot preparation and any frame grab still running.
+    func cancelTheaterQCBackgroundWork() {
+        theaterQCOpenTask?.cancel()
+        theaterQCSlotTask?.cancel()
+        theaterQCNotesTask?.cancel()
+        theaterQCPillTask?.cancel()
+        theaterQCSubtitleTask?.cancel()
+        for task in theaterQCFrameTasks.values { task.cancel() }
+        theaterQCFrameTasks.removeAll()
+    }
+
+    private func theaterQCFontDirectories(scope: TheaterQCScope, mediaURL: URL) -> [URL] {
+        var directories = [mediaURL.deletingLastPathComponent()]
+        let preset: ShowPreset?
+        switch scope {
+        case .job(let uid):
+            let job = fetchJob(uid: uid)
+            preset = job.flatMap { resolvedPreset(for: $0) }
+            if let source = job?.sourcePath, !source.isEmpty {
+                directories.append(URL(fileURLWithPath: source).deletingLastPathComponent())
+            }
+        case .subCompareSession:
+            preset = resolvedSubComparePreset()
+            for path in subCompareTracks.compactMap(\.sourcePath) where !path.isEmpty {
+                directories.append(URL(fileURLWithPath: path).deletingLastPathComponent())
+            }
+        }
+        let parents = directories
+        for parent in parents {
+            for name in ["fonts", "Fonts", "attachments"] {
+                directories.append(parent.appending(path: name, directoryHint: .isDirectory))
+            }
+        }
+        for template in [preset?.openingTemplateASSPath, preset?.endingTemplateASSPath].compactMap({ $0 }) where !template.isEmpty {
+            directories.append(URL(fileURLWithPath: template).deletingLastPathComponent())
+        }
+        var seen = Set<String>()
+        return directories.filter { seen.insert($0.standardizedFileURL.path).inserted }
+    }
+
+    // MARK: Notes Persistence
+
+    /// Runs on the serial cache-file queue, so a load sees every write queued before it.
+    private func loadTheaterQCNotes(_ session: TheaterQCSession) {
+        let store = session.store
+        let queue = cacheFiles
+        theaterQCNotesTask?.cancel()
+        theaterQCNotesTask = Task { [weak self, weak session] in
+            let result: Result<[TheaterQCNote], any Error> = await withCheckedContinuation { continuation in
+                queue.async { continuation.resume(returning: Result { try store.load() }) }
+            }
+            guard !Task.isCancelled, let self, let session, self.theaterQC === session else { return }
+            switch result {
+            case .success(let notes):
+                session.notes = notes
+            case .failure(let error):
+                session.statusMessage = "Couldn’t read saved QC notes: \(error.localizedDescription)"
+            }
+            session.notesLoaded = true
+        }
+    }
+
+    /// Mirrors `enqueueCacheWrite`: serial and off the main actor, synchronous for isolated test stores.
+    private func enqueueTheaterQCStoreWork(
+        _ store: TheaterQCNoteStore,
+        _ work: @escaping @Sendable (TheaterQCNoteStore) throws -> Void
+    ) {
+        let operation: @Sendable () -> Void = { [weak self] in
+            do {
+                try work(store)
+            } catch {
+                let message = error.localizedDescription
+                Task { @MainActor in
+                    self?.theaterQC?.statusMessage = "Couldn’t save QC notes: \(message)"
+                }
+            }
+        }
+        if Store.isOverridden { operation() } else { cacheFiles.async(execute: operation) }
+    }
+
+    private func insertTheaterQCNote(
+        _ original: TheaterQCNote, scope: TheaterQCScope, store: TheaterQCNoteStore, undoManager: UndoManager?
+    ) {
+        var note = original
+        if note.frameSnapshotRelativePath == nil { note.frameSnapshotRelativePath = theaterQCFramePaths[note.id] }
+        if let session = theaterQC, session.scope == scope {
+            session.notes = TheaterQCNoteStore.ordered(session.notes.filter { $0.id != note.id } + [note])
+        }
+        let saved = note
+        enqueueTheaterQCStoreWork(store) { try $0.append(saved) }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.removeTheaterQCNote(saved, scope: scope, store: store, undoManager: undoManager)
+        }
+    }
+
+    private func removeTheaterQCNote(
+        _ note: TheaterQCNote, scope: TheaterQCScope, store: TheaterQCNoteStore, undoManager: UndoManager?
+    ) {
+        var current = note
+        if let session = theaterQC, session.scope == scope {
+            current = session.notes.first { $0.id == note.id } ?? note
+            session.notes.removeAll { $0.id == note.id }
+        }
+        let id = note.id
+        enqueueTheaterQCStoreWork(store) { try $0.delete(id: id) }
+        let restored = current
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.insertTheaterQCNote(restored, scope: scope, store: store, undoManager: undoManager)
+        }
+    }
+
+    private func applyTheaterQCResolved(
+        _ resolved: Bool, noteID: UUID, scope: TheaterQCScope, store: TheaterQCNoteStore, undoManager: UndoManager?
+    ) {
+        if let session = theaterQC, session.scope == scope,
+           let index = session.notes.firstIndex(where: { $0.id == noteID }) {
+            session.notes[index].isResolved = resolved
+        }
+        enqueueTheaterQCStoreWork(store) { try $0.setResolved(resolved, id: noteID) }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.applyTheaterQCResolved(!resolved, noteID: noteID, scope: scope, store: store, undoManager: undoManager)
+        }
+    }
+
+    // MARK: Dual Live Slots
+
+    private func prepareTheaterQCSlots(_ session: TheaterQCSession) {
+        theaterQCSlotTask?.cancel()
+        let context: ExportContext
+        do {
+            context = switch session.scope {
+            case .job(let uid): try makeExportContext(jobUID: uid)
+            case .subCompareSession: try makeExportContext(comparison: true)
+            }
+        } catch {
+            session.isPreparingSlots = false
+            session.statusMessage = error.localizedDescription
+            return
+        }
+        let isSession = !session.scope.isJob
+        let rows = isSession ? subCompareRows : []
+        let tracks = isSession ? subCompareTracks : []
+        let reference = isSession ? theaterQCReferenceTrack() : nil
+        let karaoke = karaokeMergeSnapshot()
+        let customRules = context.presetUID.flatMap { uid in fetchPresets().first { $0.uid == uid } }?.customHonorifics ?? []
+        let container = container
+        theaterQCSlotTask = Task { [weak self, weak session] in
+            do {
+                let built = try await Self.buildTheaterQCSlots(
+                    context: context, container: container, rows: rows, tracks: tracks,
+                    reference: reference, karaoke: karaoke, customRules: customRules
+                )
+                guard !Task.isCancelled, let self, let session, self.theaterQC === session else { return }
+                session.slots = built.pair
+                session.fontFiles = built.fonts
+                session.isPreparingSlots = false
+                if built.pair == nil { session.statusMessage = "There are no cues to show yet." }
+                self.installTheaterQCSlotsIfReady()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, let session, self.theaterQC === session else { return }
+                session.isPreparingSlots = false
+                session.statusMessage = "Couldn’t build the subtitle preview: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Builds Slot A / Slot B exactly as Export would: Show Preset typography, OP/ED templates and a
+    /// matching Karaoke merge, with honorific variants first.
+    @concurrent
+    nonisolated static func buildTheaterQCSlots(
+        context: ExportContext,
+        container: ModelContainer,
+        rows: [SubCompareRow],
+        tracks: [SubCompareTrack],
+        reference: TheaterReferenceTrack?,
+        karaoke: KaraokeMergeSnapshot?,
+        customRules: [CustomHonorificRule]
+    ) async throws -> (pair: TheaterTrackSlotPair?, fonts: [URL]) {
+        var prepared = try await context.prepare(container: container)
+        if prepared.isComparison {
+            prepared.options.cleanup.comparisonSources = try await SubtitleCleanupOptions.sources(rows: rows, tracks: tracks)
+        }
+        try Task.checkCancellation()
+        var options = prepared.options
+        options.extraASSBundles = prepared.templates.compactMap {
+            ChapterHelper.loadTemplateBundle(fromPath: $0.templatePath, offsetMs: $0.chapter.startMs)
+        }
+        if let karaoke, karaoke.matches(mediaPath: prepared.mediaPath) {
+            options.extraASSBundles.append(
+                await karaoke.package(videoWidth: options.videoWidth, videoHeight: options.videoHeight)
+            )
+        }
+        try Task.checkCancellation()
+        let engine = HonorificsExportEngine(
+            policy: prepared.policy, customHonorifics: customRules, glossary: prepared.glossaryEntries
+        )
+        let pair = try TheaterTrackSlotPair.make(
+            master: prepared.table.honorifics,
+            reference: reference,
+            masterLabel: prepared.isComparison ? "Master" : "English",
+            masterBadge: prepared.isComparison ? "A" : "eng",
+            engine: engine,
+            options: options
+        )
+        try Task.checkCancellation()
+        var fonts: [URL] = []
+        if let script = pair?.a.script {
+            fonts = (try? await ASSFontInspector.inspect(ass: script))?.compactMap(\.fileURL) ?? []
+        }
+        return (pair, fonts)
+    }
+
+    /// Sub Compare Slot B: the anchor track's own cues, keyed to the first row that shows each one.
+    private func theaterQCReferenceTrack() -> TheaterReferenceTrack? {
+        guard subCompareTracks.count >= 2,
+              let track = subCompareTracks.first(where: { $0.slotIndex == subCompareAnchorSlot }) else { return nil }
+        var seen = Set<String>()
+        var cues: [HonorificsExportCue] = []
+        for row in subCompareRows {
+            guard let cell = row.cells[subCompareAnchorSlot],
+                  seen.insert("\(cell.startMs)|\(cell.endMs)|\(cell.text)").inserted else { continue }
+            let cue = ExportableSubtitleCue(
+                index: cues.count + 1, startMs: cell.startMs, endMs: cell.endMs,
+                zone: cell.isTopZone ? .top : .bottom, text: cell.text, isItalic: cell.isItalic
+            )
+            cues.append(HonorificsExportCue(cue, id: row.id.uuidString))
+        }
+        return TheaterReferenceTrack(label: track.label, cues: cues)
+    }
+
+    /// Loads both scripts into PsychoFrame's live slots once the video and the scripts are ready,
+    /// so flipping later only switches the active slot.
+    func installTheaterQCSlotsIfReady() {
+        guard let session = theaterQC, session.playerOpened, !session.slotsInstalled, let slots = session.slots,
+              theaterQCPlayer.isFileLoaded, !theaterQCPlayer.isLoadingMedia else { return }
+        session.slotsInstalled = true
+        session.activePosition = slots.preferred
+        session.subtitlesVisible = true
+        theaterQCPlayer.registerFonts(urls: session.fontFiles)
+        let scriptA = slots.a.script
+        let scriptB = slots.b?.script
+        enqueueTheaterQCSubtitleWork { [weak self] engine in
+            do {
+                try await engine.setLiveASSOverride(scriptA, slot: .primary)
+                if let scriptB { try await engine.setLiveASSOverride(scriptB, slot: .secondary) }
+            } catch {
+                self?.theaterQC?.statusMessage = "Couldn’t load the subtitle preview: \(error.localizedDescription)"
+            }
+        }
+        applyTheaterQCSubtitleState()
+        showTheaterQCPill(slots.slot(slots.preferred).pillTitle)
+    }
+
+    /// Engine calls run in order, so a quick flip can't land before the scripts it shows.
+    private func enqueueTheaterQCSubtitleWork(_ work: @escaping @MainActor (PsychoFrameController) async -> Void) {
+        let engine = theaterQCPlayer.engine
+        let previous = theaterQCSubtitleTask
+        theaterQCSubtitleTask = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await work(engine)
+        }
+    }
+
+    private func applyTheaterQCSubtitleState() {
+        guard let session = theaterQC, session.slotsInstalled else { return }
+        let slot: LiveASSSlot = session.activePosition == .b ? .secondary : .primary
+        let visible = session.subtitlesVisible
+        enqueueTheaterQCSubtitleWork { engine in
+            await engine.setActiveLiveASSSlot(slot)
+            await engine.setSubtitleVisibility(embedded: false, liveOverride: visible)
+        }
+    }
+
+    /// `A` / `Tab`: flips Slot A ↔ Slot B, or selects `target` from the track picker.
+    func flipTheaterQCTrack(to target: TheaterSlotPosition? = nil) {
+        guard let session = theaterQC, session.canFlip, let slots = session.slots else { return }
+        let next = target ?? session.activePosition.other
+        guard next != session.activePosition else { return }
+        session.activePosition = next
+        if !session.subtitlesVisible { session.subtitlesVisible = true }
+        applyTheaterQCSubtitleState()
+        showTheaterQCPill(slots.slot(next).pillTitle)
+    }
+
+    /// `S`: shows or hides the live subtitle layer. Embedded subtitles always stay off.
+    func toggleTheaterQCSubtitles() {
+        guard let session = theaterQC, session.slotsInstalled else { return }
+        session.subtitlesVisible.toggle()
+        applyTheaterQCSubtitleState()
+        showTheaterQCPill(session.subtitlesVisible ? (session.activeSlot?.pillTitle ?? "Subtitles On") : "Subtitles Off")
+    }
+
+    func showTheaterQCPill(_ text: String) {
+        guard let session = theaterQC else { return }
+        session.transientPill = text
+        theaterQCPillTask?.cancel()
+        theaterQCPillTask = Task { [weak session] in
+            try? await Task.sleep(for: Self.theaterQCPillDwell)
+            guard !Task.isCancelled, let session, session.transientPill == text else { return }
+            session.transientPill = nil
+        }
+    }
+
+    // MARK: Transport
+
+    func toggleTheaterQCPlayback() {
+        guard theaterQC?.draft == nil else { return }
+        theaterQCPlayer.togglePlayPause()
+    }
+
+    func stepTheaterQC(frames: Int) {
+        guard theaterQC?.draft == nil else { return }
+        theaterQCPlayer.stepFrame(by: frames)
+    }
+
+    func jumpTheaterQC(byMs delta: Int) {
+        guard theaterQC?.draft == nil, theaterQCPlayer.isFileLoaded else { return }
+        let duration = theaterQCPlayer.durationMs
+        var target = max(0, theaterQCPlayer.currentPlayheadMs() + delta)
+        if duration > 0 { target = min(target, duration) }
+        theaterQCPlayer.seek(toMs: target, exact: true)
+    }
+
+    func seekTheaterQC(toMs ms: Int) {
+        theaterQCPlayer.seek(toMs: ms, exact: true)
+    }
+
+    // MARK: Log QC Note (N)
+
+    /// Pauses, captures the playhead, matches the cue on screen and starts an off-main frame grab.
+    func beginTheaterQCNote() {
+        guard let session = theaterQC, session.draft == nil, session.notesLoaded, session.playerOpened,
+              theaterQCPlayer.isFileLoaded else { return }
+        theaterQCPlayer.pause()
+        let ms = theaterQCPlayer.currentPlayheadMs()
+        let slot = session.activeSlot
+        let match = slot.flatMap { TheaterQCEngine.matchActiveCue(atMs: ms, in: $0.cues) }
+        let noteID = UUID()
+        session.draft = TheaterQCDraft(
+            noteID: noteID, timestampMs: ms, cueID: match?.id, cueText: match?.text ?? "",
+            trackLabel: slot?.label ?? "", flagForReview: session.scope.isJob && match?.id != nil
+        )
+        startTheaterQCFrameGrab(noteID: noteID, atMs: ms, session: session)
+    }
+
+    func cancelTheaterQCNote() {
+        guard let session = theaterQC, let draft = session.draft else { return }
+        session.draft = nil
+        discardTheaterQCDraft(draft, store: session.store)
+    }
+
+    private func discardTheaterQCDraft(_ draft: TheaterQCDraft, store: TheaterQCNoteStore) {
+        theaterQCFrameTasks.removeValue(forKey: draft.noteID)?.cancel()
+        if let path = draft.frameRelativePath {
+            enqueueTheaterQCStoreWork(store) { $0.removeFrame(relativePath: path) }
+        }
+    }
+
+    /// Saves the draft and, for the matched cue, bookmarks it (and optionally flags it for Flagged
+    /// Review) or bookmarks the Sub Compare row. Everything lands in one `⌘Z` step.
+    func saveTheaterQCNote(undoManager: UndoManager?) {
+        guard let session = theaterQC, let draft = session.draft else { return }
+        session.draft = nil
+        let note = TheaterQCNote(
+            id: draft.noteID, timestampMs: draft.timestampMs, cueID: draft.cueID, cueTextSnapshot: draft.cueText,
+            category: draft.category, note: draft.note.trimmingCharacters(in: .whitespacesAndNewlines),
+            activeTrackLabel: draft.trackLabel, frameSnapshotRelativePath: draft.frameRelativePath
+        )
+        if draft.frameState == .capturing { theaterQCPendingFrameNoteIDs.insert(note.id) }
+        flushPendingCueEdits()
+        insertTheaterQCNote(note, scope: session.scope, store: session.store, undoManager: undoManager)
+
+        if let cueID = draft.cueID {
+            switch session.scope {
+            case .job:
+                if let cue = fetchCue(uid: cueID) {
+                    if !cue.isBookmarked { toggleCueBookmark(uid: cueID, undoManager: undoManager) }
+                    if draft.flagForReview, !cue.isFlagged, !cue.isNoise {
+                        flagCueForTheaterQC(uid: cueID, undoManager: undoManager)
+                    }
+                }
+            case .subCompareSession:
+                if let row = subCompareRows.first(where: { $0.id == cueID }), !row.isBookmarked {
+                    toggleSubCompareBookmark(rowID: cueID, undoManager: undoManager)
+                }
+            }
+        }
+        undoManager?.setActionName("Log QC Note")
+    }
+
+    func deleteTheaterQCNote(_ note: TheaterQCNote, undoManager: UndoManager?) {
+        guard let session = theaterQC else { return }
+        removeTheaterQCNote(note, scope: session.scope, store: session.store, undoManager: undoManager)
+        undoManager?.setActionName("Delete QC Note")
+    }
+
+    func setTheaterQCNoteResolved(_ resolved: Bool, noteID: UUID, undoManager: UndoManager?) {
+        guard let session = theaterQC else { return }
+        applyTheaterQCResolved(resolved, noteID: noteID, scope: session.scope, store: session.store, undoManager: undoManager)
+        undoManager?.setActionName(resolved ? "Resolve QC Note" : "Reopen QC Note")
+    }
+
+    /// Adds the `Theater QC` flag reason (clearing Verified) so the cue shows in Flagged Review.
+    private func flagCueForTheaterQC(uid: UUID, undoManager: UndoManager?) {
+        guard let cue = fetchCue(uid: uid) else { return }
+        var reasons = cue.flagReasons
+        if !reasons.contains(TheaterQCEngine.flagReason) { reasons.append(TheaterQCEngine.flagReason) }
+        restoreCueFlagState(
+            uid: uid, flagReasonsRaw: reasons.joined(separator: "|"), isVerified: false, undoManager: undoManager
+        )
+    }
+
+    private func restoreCueFlagState(uid: UUID, flagReasonsRaw: String, isVerified: Bool, undoManager: UndoManager?) {
+        guard let cue = fetchCue(uid: uid) else { return }
+        let previousRaw = cue.flagReasonsRaw
+        let previousVerified = cue.isVerified
+        cue.flagReasonsRaw = flagReasonsRaw
+        cue.isVerified = isVerified
+        do {
+            try container.mainContext.save()
+        } catch {
+            cue.flagReasonsRaw = previousRaw
+            cue.isVerified = previousVerified
+            extractionErrorMessage = error.localizedDescription
+            return
+        }
+        updateFlaggedCount(for: cue.jobUID)
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.restoreCueFlagState(
+                uid: uid, flagReasonsRaw: previousRaw, isVerified: previousVerified, undoManager: undoManager
+            )
+        }
+    }
+
+    // MARK: Frame Grabs
+
+    private func startTheaterQCFrameGrab(noteID: UUID, atMs ms: Int, session: TheaterQCSession) {
+        let engine = theaterQCPlayer.engine
+        let source = MediaSource.file(session.mediaURL)
+        let store = session.store
+        let scope = session.scope
+        let filename = TheaterQCNoteStore.frameFilename(noteID: noteID, timestampMs: ms)
+        theaterQCFrameTasks[noteID]?.cancel()
+        theaterQCFrameTasks[noteID] = Task { [weak self] in
+            var image: CGImage?
+            do {
+                // Off-clock decode with the visible live subtitles composited.
+                image = try await engine.captureFrame(atMs: Double(ms), includeSubtitles: true)
+            } catch {
+                guard !Task.isCancelled else { return }
+                image = try? await PsychoFrameTools.captureFrame(
+                    from: source, at: RationalTime(milliseconds: Double(ms)),
+                    displayPolicy: .init(cropMode: .mkvPixelCrop, aspectMode: .displayDAR)
+                )
+            }
+            guard !Task.isCancelled else { return }
+            var path: String?
+            if let image { path = await Self.writeTheaterQCFrame(image, store: store, filename: filename) }
+            guard !Task.isCancelled else {
+                if let path { await BackgroundIO.run { store.removeFrame(relativePath: path) } }
+                return
+            }
+            self?.finishTheaterQCFrame(noteID: noteID, path: path, scope: scope, store: store)
+        }
+    }
+
+    @concurrent
+    nonisolated static func writeTheaterQCFrame(_ image: CGImage, store: TheaterQCNoteStore, filename: String) async -> String? {
+        let scaled = downsampleCGImage(image, maxWidth: theaterQCFrameMaxWidth) ?? image
+        guard !Task.isCancelled, let data = TemporalMedianCompositor.encodeLosslessRGBPNG(from: scaled) else { return nil }
+        return try? store.writeFrame(pngData: data, filename: filename)
+    }
+
+    private func finishTheaterQCFrame(noteID: UUID, path: String?, scope: TheaterQCScope, store: TheaterQCNoteStore) {
+        theaterQCFrameTasks[noteID] = nil
+        if let session = theaterQC, session.draft?.noteID == noteID {
+            session.draft?.frameRelativePath = path
+            session.draft?.frameState = path == nil ? .unavailable : .ready
+            return
+        }
+        guard theaterQCPendingFrameNoteIDs.remove(noteID) != nil else {
+            // The draft was cancelled while the grab finished.
+            if let path { enqueueTheaterQCStoreWork(store) { $0.removeFrame(relativePath: path) } }
+            return
+        }
+        guard let path else { return }
+        // Saved before the grab finished: patch the note in memory and on disk. Redo reuses the path.
+        theaterQCFramePaths[noteID] = path
+        if let session = theaterQC, session.scope == scope,
+           let index = session.notes.firstIndex(where: { $0.id == noteID }) {
+            session.notes[index].frameSnapshotRelativePath = path
+        }
+        enqueueTheaterQCStoreWork(store) { store in
+            try store.update { notes in
+                notes.map { note in
+                    var copy = note
+                    if copy.id == noteID, copy.frameSnapshotRelativePath == nil { copy.frameSnapshotRelativePath = path }
+                    return copy
+                }
+            }
+        }
+    }
+
+    // MARK: Jump to Edit & Markdown
+
+    /// Closes Theater, tears down its player and selects the exact cue (⌘3) or Sub Compare row (⌘6).
+    func jumpToTheaterQCNote(_ note: TheaterQCNote) {
+        guard let session = theaterQC else { return }
+        let scope = session.scope
+        closeTheaterQC()
+        switch scope {
+        case .job(let jobUID):
+            selectedJobUID = jobUID
+            sidebar = scope.editWorkspace
+            if let cueID = note.cueID, let cue = fetchCue(uid: cueID), cue.jobUID == jobUID {
+                if !reviewFilter.matches(cue) { reviewFilter = cue.isNoise ? .noise : .allCues }
+                selectedCueUID = cueID
+            }
+        case .subCompareSession:
+            sidebar = scope.editWorkspace
+            if let rowID = note.cueID, subCompareRows.contains(where: { $0.id == rowID }) {
+                if !visibleSubCompareRows.contains(where: { $0.id == rowID }) { subCompareFilter = .all }
+                seekSubComparePlayer(toRowID: rowID, autoPlay: false)
+            }
+        }
+    }
+
+    func copyTheaterQCMarkdown(_ notes: [TheaterQCNote]) {
+        let markdown = TheaterQCEngine.formatMarkdownSection(notes: notes)
+        guard !markdown.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(markdown, forType: .string)
+        showTheaterQCPill(notes.count == 1 ? "Copied QC Note Markdown" : "Copied QC Notes Markdown")
+    }
+}

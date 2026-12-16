@@ -132,6 +132,8 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     public var extraASSBundles: [ASSNonDialogueBundle]
     public var cleanup: SubtitleCleanupOptions
     public var isAIDraft: Bool
+    /// 12-15a Markdown appended to `<stem>_release_notes.md` (Theater QC notes). Empty adds nothing.
+    public var releaseNotesAppendix = ""
 
     public init(
         exportSRT: Bool = true,
@@ -604,11 +606,14 @@ public enum SubtitleExporter: Sendable {
 
         if options.exportReleaseNotes {
             let target = directory.appending(path: "\(finalStem)_release_notes.md", directoryHint: .notDirectory)
-            let content = ReleaseNotesBuilder.renderMarkdown(
-                jobTitle: options.title,
-                presetName: options.presetName,
-                sourceLanguage: options.sourceLanguage,
-                revisions: revisions
+            let content = TheaterQCEngine.appendSection(
+                options.releaseNotesAppendix,
+                to: ReleaseNotesBuilder.renderMarkdown(
+                    jobTitle: options.title,
+                    presetName: options.presetName,
+                    sourceLanguage: options.sourceLanguage,
+                    revisions: revisions
+                )
             )
             try writeUTF8(content, to: target, directoryPath: directory.path)
             notesURL = target

@@ -142,6 +142,32 @@ final class AppModel {
     let karaokePreviewPlayer: PsychoFramePlayerController
     /// 12-14a Presets & Glossary ASS Typography live preview (paused frame + sample `.ass`).
     let assStylePreviewPlayer: PsychoFramePlayerController
+    /// 12-15a Theater QC Mode full-window player with dual live `.ass` slots (`AppModel+TheaterQC.swift`).
+    let theaterQCPlayer: PsychoFramePlayerController
+
+    // MARK: - 12-15a Theater QC State (`AppModel+TheaterQC.swift`, `TheaterQCView.swift`)
+    var theaterQC: TheaterQCSession? = nil { didSet { syncMenuState() } }
+    var theaterQCIncludeInReleaseNotes: Bool = Store.isOverridden
+        ? true
+        : (UserDefaults.standard.object(forKey: AppModel.theaterQCIncludeNotesKey) as? Bool ?? true)
+    {
+        didSet {
+            if !Store.isOverridden {
+                UserDefaults.standard.set(theaterQCIncludeInReleaseNotes, forKey: Self.theaterQCIncludeNotesKey)
+            }
+            exportRevision &+= 1
+        }
+    }
+    @ObservationIgnored var theaterQCOpenTask: Task<Void, Never>?
+    @ObservationIgnored var theaterQCTeardownTask: Task<Void, Never>?
+    @ObservationIgnored var theaterQCSlotTask: Task<Void, Never>?
+    @ObservationIgnored var theaterQCNotesTask: Task<Void, Never>?
+    @ObservationIgnored var theaterQCPillTask: Task<Void, Never>?
+    @ObservationIgnored var theaterQCSubtitleTask: Task<Void, Never>?
+    @ObservationIgnored var theaterQCFrameTasks: [UUID: Task<Void, Never>] = [:]
+    /// Saved notes whose frame grab is still running, and finished paths kept for redo.
+    @ObservationIgnored var theaterQCPendingFrameNoteIDs = Set<UUID>()
+    @ObservationIgnored var theaterQCFramePaths: [UUID: String] = [:]
 
     var hdrOutputEnabled: Bool {
         get { viewerPreferences.hdrOutputEnabled }
@@ -153,7 +179,7 @@ final class AppModel {
     var playbackControllers: [PsychoFramePlayerController] {
         [
             subComparePlayer, timingFixerPlayer, aiDraftsPlayer, glossarySnippetPlayer, chapterPreviewPlayer,
-            karaokePreviewPlayer, assStylePreviewPlayer,
+            karaokePreviewPlayer, assStylePreviewPlayer, theaterQCPlayer,
         ]
     }
 
@@ -241,7 +267,12 @@ final class AppModel {
     var subCompareSelectedRowID: UUID? = nil
     var subCompareTrackScores: [TrackTimingScore] = []
     var subCompareRecommendedSlot: Int = 0
-    var subCompareVideoURL: URL? = nil { didSet { exportRevision &+= 1 } }
+    var subCompareVideoURL: URL? = nil {
+        didSet {
+            exportRevision &+= 1
+            syncMenuState()
+        }
+    }
     var subCompareAudioTracks: [MultiLockOnSystemKit.AudioTrackInfo] = []
     var subCompareSTTLanguageOverride: String?
     var subCompareVideoWidth: Int = 1920 { didSet { exportRevision &+= 1 } }
@@ -719,6 +750,7 @@ final class AppModel {
         chapterPreviewPlayer = viewer.makePlayer()
         karaokePreviewPlayer = viewer.makePlayer()
         assStylePreviewPlayer = viewer.makePlayer(audioOutputEnabled: false)
+        theaterQCPlayer = viewer.makePlayer()
 
         // Include saves by importers and other windows that share our main context.
         observers.append(NotificationCenter.default.addObserver(
@@ -753,6 +785,7 @@ final class AppModel {
                 self.cancelGlossaryExtractBackgroundWork()
                 self.cancelDialoguePolisherBackgroundWork()
                 self.cancelSeasonConsistencyAudit()
+                self.cancelTheaterQCBackgroundWork()
                 self.smartDropTask?.cancel()
                 // Finish already submitted atomic writes before the application exits.
                 self.sessionFiles.sync {}
@@ -805,6 +838,12 @@ final class AppModel {
         glossaryExtractTask?.cancel()
         dialoguePolisherTask?.cancel()
         smartDropTask?.cancel()
+        theaterQCOpenTask?.cancel()
+        theaterQCSlotTask?.cancel()
+        theaterQCNotesTask?.cancel()
+        theaterQCPillTask?.cancel()
+        theaterQCSubtitleTask?.cancel()
+        for task in theaterQCFrameTasks.values { task.cancel() }
     }
 
     func pipelineStages(for job: ExtractionJob?) -> [PipelineStage] {
@@ -1023,6 +1062,7 @@ final class AppModel {
             textScale: textScale,
             activePreset: engines.activePreset
         )
+        TheaterQCMenuState.shared.update(canOpen: theaterQC == nil && defaultTheaterQCScope != nil)
     }
 }
 

@@ -163,6 +163,8 @@ private struct STTCompareWorkspace: View {
                     )
                 }
 
+                TheaterQCLaunchButton(scope: rewrapJobUID.map(TheaterQCScope.job), isDisabled: activeJobCues.isEmpty)
+
                 Button("Export…", systemImage: "square.and.arrow.up") {
                     model.exportTriggerCount += 1
                 }

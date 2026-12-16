@@ -694,6 +694,10 @@ private struct SelectedJobMetadataCard: View {
                         .truncationMode(.middle)
                         .help(job.sourcePath)
                     Spacer()
+                    TheaterQCLaunchButton(scope: .job(job.uid))
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
                     StatusBadge(
                         title: job.status.title,
                         symbol: job.status.symbol,

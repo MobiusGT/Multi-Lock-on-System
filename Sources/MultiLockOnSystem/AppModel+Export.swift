@@ -181,6 +181,9 @@ nonisolated struct ExportContext: Sendable {
     var karaoke: KaraokeMergeSnapshot?
     /// FontCollector search folders: OP/ED template folders and a `fonts` folder beside the source.
     var fontDirectories: [String] = []
+    /// 12-15a Theater QC notes appended to `_release_notes.md` when `includeTheaterQCNotes` is on.
+    var theaterQCStore: TheaterQCNoteStore?
+    var includeTheaterQCNotes = false
 
     var policy: HonorificsPolicy { HonorificsPolicy(rawValue: honorificsPolicy) ?? .flagMismatches }
 
@@ -268,6 +271,9 @@ nonisolated struct ExportContext: Sendable {
             }
         }
         snapshot.fontDirectories = fontDirectories
+        if includeTheaterQCNotes, let store = theaterQCStore, let notes = try? store.load() {
+            snapshot.options.releaseNotesAppendix = TheaterQCEngine.formatMarkdownSection(notes: notes)
+        }
         if snapshot.directory == nil, let trackPath {
             let parent = URL(fileURLWithPath: trackPath).deletingLastPathComponent()
             if fm.isWritableFile(atPath: parent.path) { snapshot.directory = parent }
@@ -396,7 +402,7 @@ extension AppModel {
             let glossaryTerms = (preset?.glossaryEntries ?? []).map {
                 WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
             }
-            return ExportContext(
+            var context = ExportContext(
                 id: subCompareSessionID, isComparison: true, sourcePath: path, mediaPath: path,
                 trackPath: subCompareTracks.compactMap(\.sourcePath).first,
                 revisions: makeSubCompareReleaseNoteEntries(), chapters: subCompareChapters,
@@ -415,6 +421,9 @@ extension AppModel {
                 ),
                 table: ExportCueTable(rows: subCompareRows, cues: makeSubCompareExportableCues())
             )
+            context.theaterQCStore = theaterQCStore(for: .subCompareSession(subCompareSessionID))
+            context.includeTheaterQCNotes = theaterQCIncludeInReleaseNotes
+            return context
         }
         let target = if let jobUID { fetchJob(uid: jobUID) } else { activeExportJob() }
         guard let job = target else { throw SubtitleExportError.noExportableCues }
@@ -428,7 +437,7 @@ extension AppModel {
             }
             return []
         }()
-        return ExportContext(
+        var context = ExportContext(
             id: job.uid, isComparison: false, sourcePath: job.sourcePath, mediaPath: job.effectiveMediaPath,
             trackPath: nil, revisions: job.translationRevisions, chapters: job.probedChapters,
             hasOrderedChapters: job.hasOrderedChapters,
@@ -446,6 +455,9 @@ extension AppModel {
             ),
             table: ExportCueTable([])
         )
+        context.theaterQCStore = theaterQCStore(for: .job(job.uid))
+        context.includeTheaterQCNotes = theaterQCIncludeInReleaseNotes
+        return context
     }
 
     /// Synchronous compatibility entry points for the isolated app self-test.
@@ -553,7 +565,7 @@ extension AppModel {
         return downsampleCGImage(fullFrame, maxWidth: maxPixelWidth) ?? fullFrame
     }
 
-    private nonisolated static func downsampleCGImage(_ image: CGImage, maxWidth: Int) -> CGImage? {
+    nonisolated static func downsampleCGImage(_ image: CGImage, maxWidth: Int) -> CGImage? {
         let srcW = image.width
         let srcH = image.height
         guard srcW > maxWidth, srcW > 0, srcH > 0, maxWidth > 0 else { return image }

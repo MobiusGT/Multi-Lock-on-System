@@ -48,6 +48,7 @@ struct MultiLockOnSystemApp: App {
                         activeModel?.cancelGlossaryExtractBackgroundWork()
                         activeModel?.cancelDialoguePolisherBackgroundWork()
                         activeModel?.cancelSeasonConsistencyAudit()
+                        activeModel?.cancelTheaterQCBackgroundWork()
                         activeModel?.chapterGenerationProcessBox.terminateTreeAndClear()
                         activeModel?.smartDropTask?.cancel()
                         activeModel?.extractionTask?.cancel()
@@ -319,6 +320,7 @@ struct AppCommandSet: Commands {
 struct AppViewHelpCommandSet: Commands {
     let model: AppModel
     @ObservedObject var menuState: MenuState
+    @ObservedObject var theaterQCMenu = TheaterQCMenuState.shared
 
     var body: some Commands {
         SidebarCommands()
@@ -390,6 +392,13 @@ struct AppViewHelpCommandSet: Commands {
             }
             .keyboardShortcut("0", modifiers: [.command])
             .disabled(abs(menuState.textScale - 1.0) < 0.01)
+
+            Divider()
+            Button("Theater QC Mode…") {
+                model.openTheaterQC()
+            }
+            .keyboardShortcut("t", modifiers: [.control, .command])
+            .disabled(!theaterQCMenu.canOpen)
         }
 
         CommandGroup(after: .help) {
