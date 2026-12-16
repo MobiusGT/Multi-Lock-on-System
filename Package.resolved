@@ -1,13 +1,13 @@
 {
-  "originHash" : "35b39503c2ef3955829437e7a07c95f7c316c85d468b2b306291ab1baaa03642",
+  "originHash" : "ac6d373c7538db9b07a5f62035db99ce8bbf50cb23849003ae08102705c9815a",
   "pins" : [
     {
       "identity" : "psycho-frame",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/MobiusGT/Psycho-Frame.git",
       "state" : {
-        "revision" : "b40e040c616ea303a4348a70dc9a90769ec140ec",
-        "version" : "0.1.0"
+        "revision" : "42b907ab1dbc663c4cbf164e04713b0cac9b584d",
+        "version" : "0.2.0"
       }
     }
   ],

@@ -1995,6 +1995,7 @@ struct ChapterPreviewStrip: View {
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .help(preview.chapterTitle)
                 Spacer(minLength: Space.xs)
                 if player.isPreviewMode {
                     Text("\(ChapterMetadataEngine.formatTimestampMs(preview.startMs)) / \(ChapterMetadataEngine.formatTimestampMs(preview.endMs))")
@@ -2040,6 +2041,17 @@ struct ChapterPreviewStrip: View {
                 RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
                     .strokeBorder(Surface.hairline, lineWidth: 1)
             )
+
+            HStack(spacing: Space.sm) {
+                PlayerHDROutputControl(controller: player)
+                if let note = player.statusNote {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help(note)
+                }
+            }
         }
         .padding(Space.sm)
         .background(Surface.cardHover, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))

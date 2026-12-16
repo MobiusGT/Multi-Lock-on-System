@@ -30,6 +30,7 @@ struct PsychoFramePlayerView: View {
                     if controller.isPreviewMode {
                         previewStage
                     } else {
+                        // The viewport applies the live EDR policy to video and isolates subtitle white.
                         PsychoFrameViewport(controller: controller.engine) { rect in
                             videoContentRect = rect
                         }
@@ -78,6 +79,7 @@ struct PsychoFramePlayerView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .help(note)
                 }
             }
 
@@ -87,7 +89,7 @@ struct PsychoFramePlayerView: View {
                 durationSeconds: controller.durationSeconds,
                 packetIndex: controller.isPreviewMode ? nil : controller.engine.packetIndex,
                 isPreviewMode: controller.isPreviewMode,
-                previewCurrentMs: controller.currentPlayheadMs(),
+                previewCurrentMs: controller.isPreviewMode ? controller.currentPlayheadMs() : 0,
                 isEnabled: controller.loadedVideoURL != nil && !controller.isLoadingMedia,
                 onScrub: { seconds in
                     controller.seekCoalesced(toSeconds: seconds, exact: false)
@@ -99,9 +101,24 @@ struct PsychoFramePlayerView: View {
 
             // Floating MLS-owned Liquid Glass transport & QC chrome.
             GlassEffectContainer(spacing: Space.sm) {
-                HStack(spacing: Space.sm) {
-                    transportPill
-                    qcAndAudioPill
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.sm) {
+                        transportPill
+                        qcAndAudioPill
+                        hdrPill
+                    }
+                    VStack(alignment: .leading, spacing: Space.sm) {
+                        HStack(spacing: Space.sm) {
+                            transportPill
+                            hdrPill
+                        }
+                        qcAndAudioPill
+                    }
+                    VStack(alignment: .leading, spacing: Space.sm) {
+                        transportPill
+                        hdrPill
+                        qcAndAudioPill
+                    }
                 }
             }
         }
@@ -276,6 +293,13 @@ struct PsychoFramePlayerView: View {
         .kitGlassPill()
     }
 
+    private var hdrPill: some View {
+        PlayerHDROutputControl(controller: controller)
+            .padding(.horizontal, Space.md)
+            .padding(.vertical, Space.xs)
+            .kitGlassPill()
+    }
+
     private var qcAndAudioPill: some View {
         HStack(spacing: Space.xs) {
             if !controller.audioTracks.isEmpty {
@@ -301,6 +325,7 @@ struct PsychoFramePlayerView: View {
             .toggleStyle(.button)
             .controlSize(.small)
             .disabled(isTransportDisabled)
+            .accessibilityLabel("Safe Areas")
             .help("Show pixel-aligned action-safe (solid, 93%) and title-safe (dashed, 90%) guides")
 
             Toggle(isOn: $showCollisionBoxOverlay) {
@@ -310,6 +335,7 @@ struct PsychoFramePlayerView: View {
             .toggleStyle(.button)
             .controlSize(.small)
             .disabled(isTransportDisabled)
+            .accessibilityLabel("Collision Boxes")
             .help("Draw rendered libass subtitle bounding boxes and highlight overlapping collisions")
 
             // Compact Deinterlace QC pill (reads MediaProbeResult.fieldOrder, keeps decoderPolicy .automatic).
@@ -400,6 +426,37 @@ struct PsychoFramePlayerView: View {
             width: width,
             height: height
         )
+    }
+}
+
+/// Only this leaf observes the effective output mode. The preference applies to all viewers.
+struct PlayerHDROutputControl: View {
+    @Environment(AppModel.self) private var model
+    let controller: PsychoFramePlayerController
+
+    var body: some View {
+        @Bindable var model = model
+        HStack(spacing: Space.xs) {
+            Toggle("HDR Output", isOn: $model.hdrOutputEnabled)
+                .toggleStyle(.button)
+                .controlSize(.small)
+                .help("Show HDR video in all previews on supported displays. Turn off to tone-map HDR to SDR.")
+
+            if controller.isFileLoaded {
+                switch controller.engine.hdrOutputMode {
+                case .standardDynamicRange:
+                    StatusBadge(title: "SDR", symbol: "display", tone: .neutral)
+                        .help("This video uses standard dynamic range.")
+                case .extendedDynamicRange:
+                    StatusBadge(title: "EDR", symbol: "sun.max", tone: .info)
+                        .help("HDR video uses extended dynamic range on supported displays.")
+                case .toneMappedToSDR:
+                    StatusBadge(title: "HDR → SDR", symbol: "sun.min", tone: .neutral)
+                        .help("HDR video is tone-mapped to standard dynamic range.")
+                }
+            }
+        }
+        .fixedSize()
     }
 }
 

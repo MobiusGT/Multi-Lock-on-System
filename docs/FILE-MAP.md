@@ -42,7 +42,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | File | Owns / Key Symbols |
 | --- | --- |
 | `App.swift` | `MultiLockOnSystemApp`, `AppDelegate` (`.terminateLater` teardown), `AppCommandSet` menus |
-| `Models.swift`, `DataModels.swift` | `AppModel`, `playbackControllers`, `BackgroundIO`; SwiftData `ExtractionJob`, `ShowPreset`, `SidebarItem` |
+| `Models.swift`, `DataModels.swift` | `AppModel`, `ViewerPreferences` (live `hdrOutputEnabled` across `playbackControllers`), `BackgroundIO`; SwiftData `ExtractionJob`, `ShowPreset`, `SidebarItem` |
 | `ContentView.swift`, `WorkspacePages.swift` | Root split view (`onDisappear` teardown); `InspectorPanel`, `PipelinePresetToolbarMenu` |
 | `AppModel+Export.swift`, `ExportSheetView.swift` | `ExportContext` (`karaoke` snapshot), `ExportPreflight`, `extraASSBundles` wiring; export sheet, Include Karaoke toggle + chapter editor |
 | `AppModel+SubCompare.swift`, `SubCompareView.swift` | Sub Compare state, consensus, polish; `SubComparePage`, `SubCompareDiffText`, `DiffPill` |
@@ -66,7 +66,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `UI/Grid.swift`, `UI/Layout.swift`, `UI/Motion.swift`, `UI/Radius.swift`, `UI/Surfaces.swift`, `UI/Theme.swift` | Tokens: `Space`, `GridProbes`, `LayoutMetric`, `Motion`, `Radius`, `Surface`, `Theme`/`Palette` |
 | `UI/Components.swift`, `UI/WindowBehavior.swift` | `StatusBadge`, `InlineBanner`, `SectionCard`, `AdaptiveOptionPicker`, `InfoPopoverButton`; window hooks |
 | `DesignKit/KitTokens.swift`, `KitMotion.swift`, `KitGlass.swift`, `KitConfidence.swift`, `KitGallery.swift` | `KitInk`, `KitMetric`, `KitMotion`, `KitGlassPill`, confidence colors, `KitGalleryView` |
-| `DesignKit/Components/PsychoFramePlayerController.swift`, `PsychoFramePlayerView.swift` | PsychoFrame wrapper (`setLiveASSScript`/`clearLiveASSScript`), `ASSMatrixMismatch`, waveform slicer; player view, scrubber, safe-area guides |
+| `DesignKit/Components/PsychoFramePlayerController.swift`, `PsychoFramePlayerView.swift` | PsychoFrame wrapper (`openVideo(source:)`, `playbackMessage(for:)`, `setLiveASSScript`/`clearLiveASSScript`), `ASSMatrixMismatch`, waveform slicer; player view, `PlayerHDROutputControl` (mode badge), scrubber, safe-area guides |
 | `DesignKit/Components/AudioWaveformStripView.swift`, `ReviewControls.swift` | `AudioWaveformStripView` (ghost bar), `CueWaveformPanel`; `ReviewKeyMonitor` (J/K/Space/T/M/B/1–4) |
 | `DesignKit/Components/STTCompareCard.swift`, `OCRDiffStrip.swift`, `CachedCropImage.swift`, `DesignKit/VideoCropOverlay.swift` | STT compare card, OCR diff strip, `CropImageCache`, crop overlay |
 

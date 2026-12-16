@@ -15,12 +15,14 @@ enum AppAppearanceMode: String, CaseIterable, Sendable {
 }
 
 struct AppearanceSettings: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @AppStorage(AppAppearanceMode.storageKey) private var appearance: AppAppearanceMode = .system
     @Bindable private var store = ThemeStore.shared
     @Bindable private var notifications = NotificationService.shared
 
     var body: some View {
+        @Bindable var model = model
         Section {
             AccentPreview()
                 .padding(.vertical, Space.xs)
@@ -49,6 +51,11 @@ struct AppearanceSettings: View {
             }
         } header: {
             Text("Appearance")
+        }
+
+        Section("Viewer") {
+            Toggle("HDR Output", isOn: $model.hdrOutputEnabled)
+                .help("Use HDR on supported displays in all video previews. Turn off to tone-map HDR to SDR. Exports are unchanged.")
         }
 
         Section {

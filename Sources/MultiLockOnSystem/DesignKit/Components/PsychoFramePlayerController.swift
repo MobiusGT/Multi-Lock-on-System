@@ -237,7 +237,7 @@ enum PsychoFrameWaveformSlicer {
 final class PsychoFramePlayerController {
     static let speedOptions: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
-    static func makeConfiguration(audioOutputEnabled: Bool) -> PsychoFrameConfiguration {
+    static func makeConfiguration(audioOutputEnabled: Bool, hdrOutputEnabled: Bool) -> PsychoFrameConfiguration {
         PsychoFrameConfiguration(
             enabledCapabilities: [
                 .inMemoryLibassHotReload,
@@ -253,6 +253,7 @@ final class PsychoFramePlayerController {
             audioOutputEnabled: audioOutputEnabled,
             frameStepAudioBurstDuration: .milliseconds(60),
             viewportDisplayPolicy: .init(cropMode: .mkvPixelCrop, aspectMode: .displayDAR),
+            hdrOutputEnabled: hdrOutputEnabled,
             embeddedSubtitlePolicy: .off
         )
     }
@@ -303,10 +304,12 @@ final class PsychoFramePlayerController {
     @ObservationIgnored private var registeredFontURLs: Set<URL> = []
     @ObservationIgnored private var loadGeneration: UInt64 = 0
 
-    init(audioOutputEnabled: Bool = !Store.isOverridden) {
+    init(audioOutputEnabled: Bool = !Store.isOverridden, hdrOutputEnabled: Bool = true) {
         self.audioOutputEnabled = audioOutputEnabled
         self.engine = PsychoFrameController(
-            configuration: Self.makeConfiguration(audioOutputEnabled: audioOutputEnabled)
+            configuration: Self.makeConfiguration(
+                audioOutputEnabled: audioOutputEnabled, hdrOutputEnabled: hdrOutputEnabled
+            )
         )
     }
 
@@ -446,6 +449,27 @@ final class PsychoFramePlayerController {
         initialSeekMs: Int? = nil,
         projectFontDirectories: [URL] = []
     ) {
+        openVideo(source: .file(url), initialSeekMs: initialSeekMs, projectFontDirectories: projectFontDirectories)
+    }
+
+    /// Reject disc selections before cancelling playback. A standalone M2TS remains a regular file.
+    func openVideo(
+        source: MediaSource,
+        initialSeekMs: Int? = nil,
+        projectFontDirectories: [URL] = []
+    ) {
+        let url: URL
+        switch source {
+        case .file(let file) where file.pathExtension.lowercased() != "mpls" && file.lastPathComponent.lowercased() != "bdmv":
+            url = file
+        case .file, .bdmvPlaylist:
+            statusNote = "Blu-ray folders and playlists aren’t supported. Attach a video file instead."
+            return
+        case .dvdTitle:
+            statusNote = "DVD titles can’t be previewed directly. Attach a video file instead."
+            return
+        }
+
         isPreviewMode = false
         loadGeneration &+= 1
         let generation = loadGeneration
@@ -480,11 +504,11 @@ final class PsychoFramePlayerController {
                 try Task.checkCancellation()
                 guard self.loadGeneration == generation else { return }
 
-                try await self.engine.open(.file(url))
+                try await self.engine.open(source)
                 try Task.checkCancellation()
                 guard self.loadGeneration == generation else { return }
 
-                let probed = try await PsychoFrameTools.probe(.file(url))
+                let probed = try await PsychoFrameTools.probe(source)
                 try Task.checkCancellation()
                 guard self.loadGeneration == generation else { return }
 
@@ -544,7 +568,7 @@ final class PsychoFramePlayerController {
                 return
             } catch {
                 guard self.loadGeneration == generation else { return }
-                self.statusNote = error.localizedDescription
+                self.statusNote = Self.playbackMessage(for: error)
             }
         }
     }
@@ -884,7 +908,7 @@ final class PsychoFramePlayerController {
                 return
             } catch {
                 guard self.loadGeneration == generation else { return }
-                self.statusNote = error.localizedDescription
+                self.statusNote = Self.playbackMessage(for: error)
             }
         }
 
@@ -917,7 +941,7 @@ final class PsychoFramePlayerController {
                 return
             } catch {
                 guard self.loadGeneration == generation else { return }
-                self.statusNote = error.localizedDescription
+                self.statusNote = Self.playbackMessage(for: error)
             }
         }
     }
@@ -966,6 +990,24 @@ final class PsychoFramePlayerController {
 
     // MARK: - Internal Helpers
 
+    static func playbackMessage(for error: any Error) -> String {
+        guard let error = error as? PsychoFrameError else { return error.localizedDescription }
+        switch error {
+        case .invalidBDMVFolder:
+            return "Invalid Blu-ray folder. Attach a video file instead."
+        case .bdmvPlaylistNotFound(let id):
+            return "Blu-ray playlist \(id) is missing or has no playable clips."
+        case .encryptedBDMV:
+            return "Encrypted Blu-ray clips can’t be previewed. Attach an unencrypted video file."
+        case .bdmvReadFailed:
+            return "Couldn’t read the Blu-ray playlist. Attach a video file instead."
+        case .bdmvAngleOutOfRange, .bdmvChapterRangeInvalid,
+             .dvdUnsupportedInBuildFlavor, .invalidDVDFolder, .dvdEncryptedRequiresCSS,
+             .dvdTitleOutOfRange, .dvdAngleOutOfRange, .dvdChapterRangeInvalid, .dvdReadFailed:
+            return error.localizedDescription
+        }
+    }
+
     private func runTransport(_ action: @escaping @MainActor () async throws -> Void) {
         transportTask?.cancel()
         transportTask = Task { [weak self] in
@@ -975,7 +1017,7 @@ final class PsychoFramePlayerController {
             } catch is CancellationError {
                 return
             } catch {
-                self.statusNote = error.localizedDescription
+                self.statusNote = Self.playbackMessage(for: error)
             }
         }
     }

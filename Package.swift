@@ -5,7 +5,7 @@ let package = Package(
     name: "MultiLockOnSystem",
     platforms: [.macOS(.v27)],
     dependencies: [
-        .package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.1.0"),
+        .package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.2.0"),
     ],
     targets: [
         // Pure Swift logic with no SwiftUI so unit tests run fast without the app bundle.
@@ -24,6 +24,14 @@ let package = Package(
         .testTarget(
             name: "MultiLockOnSystemKitTests",
             dependencies: ["MultiLockOnSystemKit"]
+        ),
+        .testTarget(
+            name: "MultiLockOnSystemTests",
+            dependencies: [
+                "MultiLockOnSystem",
+                "MultiLockOnSystemKit",
+                .product(name: "PsychoFrame", package: "Psycho-Frame"),
+            ]
         ),
     ]
 )

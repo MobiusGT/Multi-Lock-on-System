@@ -12,6 +12,31 @@ nonisolated enum BackgroundIO {
     }
 }
 
+/// A nil store keeps previews and automated runs independent of real viewer preferences.
+struct ViewerPreferences {
+    private static let hdrKey = "viewer.hdrOutputEnabled"
+    private let defaults: UserDefaults?
+    private(set) var hdrOutputEnabled: Bool
+
+    init(defaults: UserDefaults?) {
+        self.defaults = defaults
+        hdrOutputEnabled = defaults?.object(forKey: Self.hdrKey) as? Bool ?? true
+    }
+
+    func makePlayer(audioOutputEnabled: Bool = !Store.isOverridden) -> PsychoFramePlayerController {
+        PsychoFramePlayerController(audioOutputEnabled: audioOutputEnabled, hdrOutputEnabled: hdrOutputEnabled)
+    }
+
+    mutating func setHDROutputEnabled(_ enabled: Bool, for players: [PsychoFramePlayerController]) {
+        guard enabled != hdrOutputEnabled else { return }
+        hdrOutputEnabled = enabled
+        defaults?.set(enabled, forKey: Self.hdrKey)
+        for player in players {
+            player.engine.hdrOutputEnabled = enabled
+        }
+    }
+}
+
 /// App-wide state shared across the main window, inspector, menus, and Settings.
 /// Job mutations live in `AppModel+Jobs.swift`; preset/overlay/sample/glossary mutations live
 /// in `AppModel+Presets.swift`; SwiftData models live in `DataModels.swift`.
@@ -25,15 +50,21 @@ final class AppModel {
     let engines = EngineManager()
     let frameScrubber = FrameScrubberController()
     let audioClipPlayer = AudioClipPlayerService()
-    let subComparePlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
-    let timingFixerPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
-    let aiDraftsPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
-    let glossarySnippetPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
-    let chapterPreviewPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
-    let karaokePreviewPlayer = PsychoFramePlayerController(audioOutputEnabled: !Store.isOverridden)
+    private var viewerPreferences: ViewerPreferences
+    let subComparePlayer: PsychoFramePlayerController
+    let timingFixerPlayer: PsychoFramePlayerController
+    let aiDraftsPlayer: PsychoFramePlayerController
+    let glossarySnippetPlayer: PsychoFramePlayerController
+    let chapterPreviewPlayer: PsychoFramePlayerController
+    let karaokePreviewPlayer: PsychoFramePlayerController
+
+    var hdrOutputEnabled: Bool {
+        get { viewerPreferences.hdrOutputEnabled }
+        set { viewerPreferences.setHDROutputEnabled(newValue, for: playbackControllers) }
+    }
 
     /// Centralized teardown registry. Every app-owned `PsychoFramePlayerController` must be listed here
-    /// so window close (`ContentView.onDisappear`) and quit (`.terminateLater`) release libmpv for all of them.
+    /// for live viewer changes and teardown on window close and quit.
     var playbackControllers: [PsychoFramePlayerController] {
         [subComparePlayer, timingFixerPlayer, aiDraftsPlayer, glossarySnippetPlayer, chapterPreviewPlayer, karaokePreviewPlayer]
     }
@@ -511,6 +542,15 @@ final class AppModel {
 
     init(container: ModelContainer) {
         self.container = container
+        let viewer = ViewerPreferences(defaults: Store.isOverridden ? nil : .standard)
+        viewerPreferences = viewer
+        subComparePlayer = viewer.makePlayer()
+        timingFixerPlayer = viewer.makePlayer()
+        aiDraftsPlayer = viewer.makePlayer()
+        glossarySnippetPlayer = viewer.makePlayer()
+        chapterPreviewPlayer = viewer.makePlayer()
+        karaokePreviewPlayer = viewer.makePlayer()
+
         // Include saves by importers and other windows that share our main context.
         observers.append(NotificationCenter.default.addObserver(
             forName: ModelContext.didSave, object: container.mainContext, queue: .main
