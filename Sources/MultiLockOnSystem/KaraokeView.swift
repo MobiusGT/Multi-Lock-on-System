@@ -443,6 +443,15 @@ struct KaraokePage: View {
                     StatusBadge(title: config.tagStyle.title, symbol: "timer", tone: .neutral)
                         .help("Karaoke timing tag used for every syllable")
                     Spacer()
+                    if model.karaokeDocument != nil {
+                        Toggle(isOn: Bindable(model).magneticTimelinePreferences.showInKaraoke) {
+                            Label("Timeline", systemImage: "rectangle.split.3x1")
+                                .font(.caption.weight(.medium))
+                        }
+                        .toggleStyle(.button)
+                        .controlSize(.small)
+                        .help("Show or hide the Magnetic Timeline lane for the song span")
+                    }
                     if let line = selectedLine {
                         Button {
                             model.previewKaraokeLine(line.index)
@@ -464,6 +473,10 @@ struct KaraokePage: View {
                     onAttachVideo: { pickVideoFile() }
                 )
 
+                if model.magneticTimelinePreferences.showInKaraoke, model.karaokeDocument != nil {
+                    magneticLane
+                }
+
                 if model.karaokeDocument == nil {
                     Text("Click Align & Synthesize to show the karaoke script on the video.")
                         .font(.caption)
@@ -472,6 +485,40 @@ struct KaraokePage: View {
             }
         }
         .gridProbe("karaoke-preview", area: "page")
+        .task(id: model.karaokeVideoURL) { await model.refreshKaraokeSceneCuts() }
+    }
+
+    /// 12-12 lane over `[songStartMs, songEndMs]`: every lyric line as a block, trimmed or shifted
+    /// magnetically against RMS vocal edges, cached shot cuts, chapters and neighboring lines.
+    private var magneticLane: some View {
+        let start = model.karaokeSongStartMs
+        let axis = WaveformViewport(startMs: start, spanMs: max(1_000, model.karaokeSongEndMs - start))
+        return MagneticTimelineView(
+            cues: model.karaokeMagneticCues,
+            viewport: axis,
+            selectedCueID: model.karaokeSelectedLineIndex.map(AppModel.karaokeTimelineID(forLine:)),
+            snapContext: MagneticSnapContext(
+                shotCutMs: model.karaokeSceneCutMs,
+                chapterBoundaryMs: MagneticSnapContext.chapterBoundaries(model.karaokeChapters)
+            ),
+            settings: Bindable(model).magneticTimelinePreferences.snap,
+            speechSource: !model.karaokeSpeechEdgesAvailable ? nil : MagneticSpeechSource(
+                identity: model.karaokePCMSource.identity,
+                load: { [model] in try await model.loadKaraokeDetailWindow(for: $0) }
+            ),
+            playbackController: model.karaokePreviewPlayer,
+            title: "Lyric Timeline",
+            onSelect: { [model] id in
+                if let index = model.karaokeLineIndex(forTimelineID: id) { model.selectKaraokeLine(index) }
+            },
+            onSeek: { [model] ms in
+                model.ensureKaraokeVideoLoaded()
+                model.karaokePreviewPlayer.seek(toMs: ms)
+            },
+            onCommit: { [model, undoManager] updates, mode in
+                model.applyKaraokeMagneticEdits(updates, mode: mode, undoManager: undoManager)
+            }
+        )
     }
 
     private var alignmentProgressCard: some View {

@@ -43,6 +43,9 @@ struct AudioWaveformStripView: View {
     var onPreviewWindow: ((ClosedRange<Int>, Bool) -> Void)? = nil
     var displayMode: AudioWaveformDisplayMode = .compact
     var detail: WaveformDetailContext? = nil
+    /// 12-12: reports the exact visible `[startMs, endMs]` axis (compact window or zoomed viewport) and,
+    /// when expanded, the cached Peak + RMS window, so a `MagneticTimelineView` below stays pixel-synced.
+    var onVisibleRangeChange: ((WaveformViewport, AudioWaveformDetailWindow?) -> Void)? = nil
 
     @GestureState private var dragging = false
     private enum DragMode: Equatable {
@@ -138,7 +141,27 @@ struct AudioWaveformStripView: View {
         .onChange(of: activeStartMs) { resetDrag() }
         .onChange(of: activeEndMs) { resetDrag() }
         .onChange(of: window?.windowStartMs) { resetDrag() }
+        .onChange(of: visibleRangeReport, initial: true) { _, report in
+            guard let report else { return }
+            onVisibleRangeChange?(report.viewport, isExpanded ? detailWindow : nil)
+        }
         .onDisappear { resetDrag() }
+    }
+
+    private struct VisibleRangeReport: Equatable {
+        let viewport: WaveformViewport
+        let windowID: UUID?
+    }
+
+    private var visibleRangeReport: VisibleRangeReport? {
+        guard onVisibleRangeChange != nil else { return nil }
+        if isExpanded, let detail {
+            return VisibleRangeReport(viewport: currentViewport(detail), windowID: detailWindow?.id)
+        }
+        guard let window else { return nil }
+        return VisibleRangeReport(
+            viewport: WaveformViewport(startMs: window.windowStartMs, spanMs: window.durationMs), windowID: nil
+        )
     }
 
     /// The S-041 compact strip, unchanged for Timing Fixer, `KitGallery` and Sub Compare's Compact mode.
@@ -962,7 +985,8 @@ private struct RenderedSpectrogram: @unchecked Sendable {
 }
 
 /// Leaf-isolated playhead view: only this hairline subscribes to `PlaybackClock` ticks.
-private struct WaveformPlayhead: View {
+/// Shared with `MagneticTimelineView` so both lanes draw the same live playhead.
+struct WaveformPlayhead: View {
     let clock: PlaybackClock?
     let isPreviewMode: Bool
     let fallback: Int

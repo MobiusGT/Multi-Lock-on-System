@@ -616,6 +616,111 @@ extension AppModel {
         undoManager?.setActionName(actionName)
     }
 
+    // MARK: 12-12 Magnetic Timeline
+
+    /// Stable lane identity for a lyric line (`KaraokeLine.id` is its integer index).
+    nonisolated static func karaokeTimelineID(forLine index: Int) -> UUID {
+        UUID(uuidString: String(format: "4B415241-4F4B-4500-0000-%012llX", UInt64(max(0, index)) & 0xFFFF_FFFF_FFFF)) ?? UUID()
+    }
+
+    var karaokeMagneticCues: [MagneticTimelineCue] {
+        (karaokeDocument?.lines ?? []).map { line in
+            MagneticTimelineCue(
+                id: Self.karaokeTimelineID(forLine: line.index), startMs: line.startMs, endMs: line.endMs,
+                label: line.japanese.isEmpty ? line.text : line.japanese
+            )
+        }
+    }
+
+    func karaokeLineIndex(forTimelineID id: UUID) -> Int? {
+        karaokeDocument?.lines.first { Self.karaokeTimelineID(forLine: $0.index) == id }?.index
+    }
+
+    /// One drag (two lines for a `⇧`-chained boundary) → one `⌘Z` step. Syllable durations stay
+    /// weights, so `KaraokeEngine` refits every `\k` / `\kf` to the new span and the live ASS refreshes.
+    func applyKaraokeMagneticEdits(_ updates: [MagneticCueUpdate], mode: MagneticTimelineEditMode, undoManager: UndoManager?) {
+        guard let document = karaokeDocument else { return }
+        let byID = Dictionary(
+            document.lines.map { (Self.karaokeTimelineID(forLine: $0.index), $0) }, uniquingKeysWith: { first, _ in first }
+        )
+        let edited: [KaraokeLine] = updates.compactMap { update in
+            guard var line = byID[update.id] else { return nil }
+            let start = max(0, update.startMs)
+            line.startMs = start
+            line.endMs = max(start + MagneticTimelineEngine.minimumCueDurationMs, update.endMs)
+            return line == byID[update.id] ? nil : line
+        }
+        guard !edited.isEmpty else { return }
+        replaceKaraokeLines(edited, actionName: mode.title, undoManager: undoManager)
+    }
+
+    private func replaceKaraokeLines(_ lines: [KaraokeLine], actionName: String, undoManager: UndoManager?) {
+        guard var document = karaokeDocument else { return }
+        var previous: [KaraokeLine] = []
+        for line in lines {
+            guard let position = document.lines.firstIndex(where: { $0.index == line.index }) else { continue }
+            previous.append(document.lines[position])
+            document.lines[position] = line
+        }
+        guard !previous.isEmpty else { return }
+        karaokeDocument = document
+
+        let epoch = karaokeUndoEpoch
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            guard model.karaokeUndoEpoch == epoch else { return }
+            model.replaceKaraokeLines(previous, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
+    }
+
+    var karaokePCMSource: AudioPCMSource {
+        AudioPCMSource(
+            cachedWavURL: nil, videoURL: karaokeVideoURL, audioTrackIndex: 0,
+            ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath
+        )
+    }
+
+    /// Longer spans (a whole episode picked as the "song") skip speech edges instead of decoding minutes of PCM.
+    static let karaokeSpeechEdgeMaxSpanMs = 360_000
+
+    var karaokeSpeechEdgesAvailable: Bool {
+        (karaokeVideoURL != nil || Store.isOverridden)
+            && karaokeSongEndMs - karaokeSongStartMs <= Self.karaokeSpeechEdgeMaxSpanMs
+    }
+
+    /// The song span's Peak + RMS window (no padding: the lane always shows the whole span).
+    func loadKaraokeDetailWindow(for viewport: WaveformViewport) async throws -> AudioWaveformDetailWindow {
+        if Store.isOverridden {
+            return AudioWaveformDetailWindow.syntheticPreview(startMs: viewport.startMs, endMs: viewport.endMs)
+        }
+        return try await karaokePCMCache.window(
+            for: viewport, source: karaokePCMSource, mediaDurationMs: nil, padFactor: 1
+        )
+    }
+
+    /// Reads cached major (`>= 0.30`) shot cuts for the karaoke media. Detection stays in Sub Compare
+    /// and Timing Fixer; a media file neither has seen simply snaps without shot cuts.
+    func refreshKaraokeSceneCuts() async {
+        let url = karaokeVideoURL
+        let key = url?.standardizedFileURL.path
+        guard karaokeSceneCutKey != key else { return }
+        karaokeSceneCutKey = key
+        guard let url else {
+            karaokeSceneCutMs = []
+            return
+        }
+        let cutDir = presetAssetsRootDirectory.appending(path: "cache/scene_cuts", directoryHint: .isDirectory)
+        let threshold = Self.timingFixerMajorSceneCutThreshold
+        let cuts = await BackgroundIO.run {
+            (SceneCutDetector.loadCachedSceneBoundaries(in: cutDir, videoURL: url) ?? []).compactMap { boundary -> Int? in
+                guard let score = boundary.visualChangeScore, score.isFinite else { return boundary.timestampMs }
+                return score >= threshold ? boundary.timestampMs : nil
+            }
+        }
+        guard karaokeSceneCutKey == key else { return }
+        karaokeSceneCutMs = cuts
+    }
+
     // MARK: Export
 
     /// Inputs for the export sheet's Include Karaoke merge, or nil before Align & Synthesize.

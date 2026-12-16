@@ -865,6 +865,20 @@ struct SubComparePage: View {
                         .controlSize(.mini)
                         .help("Show or hide the interactive 8–10 s audio waveform timing strip")
 
+                        Button {
+                            model.magneticTimelinePreferences.showInSubCompare.toggle()
+                        } label: {
+                            Label(
+                                model.magneticTimelinePreferences.showInSubCompare ? "Hide Timeline" : "Timeline",
+                                systemImage: "rectangle.split.3x1"
+                            )
+                            .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(!model.subCompareShowWaveformStrip)
+                        .help("Show or hide the Magnetic Timeline lane under the waveform")
+
                         InfoPopoverButton(
                             title: "Interactive Audio Waveform & Shot-Cut Snapping",
                             message: "Displays an 8–10 second audio envelope centered on the active cue with dimmed neighbor spans, red dashed FFmpeg shot-cut lines, and the live PsychoFrame playhead.\n\n• Drag the left/right handles to re-time the cue (commits as a single ⌘Z-undoable manual override).\n• Handles magnetically snap to shot-cut markers within ±120 ms — hold Option while dragging to bypass snapping.\n• Click anywhere on the waveform to seek embedded video.\n• Detailed adds 1.5–12 s zoom, a time ruler, Peak + RMS bars or a Spectrum view, and a 1×–4× visual boost that never changes playback volume. Super Detailed adds a Japanese / Romaji interval lane — click an interval to audition it."
@@ -1159,8 +1173,45 @@ private struct WaveformStripHost: View {
     let row: SubCompareRow
     let preview: (ClosedRange<Int>, ClosedRange<Int>?) -> Void
     @State private var suggestions: [UUID: ClosedRange<Int>] = [:]
+    /// 12-12: the strip's exact visible axis and (expanded) Peak + RMS window, mirrored by the lane.
+    @State private var axis: WaveformViewport?
+    @State private var axisWindow: AudioWaveformDetailWindow?
 
     var body: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            strip
+            if model.magneticTimelinePreferences.showInSubCompare, let axis {
+                magneticLane(axis: axis)
+            }
+        }
+    }
+
+    private func magneticLane(axis: WaveformViewport) -> some View {
+        let rowID = row.id
+        return MagneticTimelineView(
+            cues: model.subCompareMagneticCues,
+            viewport: axis,
+            selectedCueID: rowID,
+            snapContext: MagneticSnapContext(
+                shotCutMs: model.subCompareSceneCutMs,
+                chapterBoundaryMs: MagneticSnapContext.chapterBoundaries(model.subCompareChapters)
+            ),
+            settings: Bindable(model).magneticTimelinePreferences.snap,
+            speechSource: MagneticSpeechSource(
+                identity: model.subComparePCMSource.identity,
+                window: axisWindow,
+                load: { [model] in try await model.loadSubCompareDetailWindow(for: $0) }
+            ),
+            playbackController: model.subComparePlayer,
+            onSelect: { [model] in model.seekSubComparePlayer(toRowID: $0) },
+            onSeek: { [model] in model.seekAndAuditionSubCompare(atMs: $0, rowID: rowID) },
+            onCommit: { [model, undoManager] updates, mode in
+                model.applySubCompareMagneticTimingEdits(updates, mode: mode, undoManager: undoManager)
+            }
+        )
+    }
+
+    private var strip: some View {
         AudioWaveformStripView(
             window: model.subCompareWaveformWindow,
             activeStartMs: row.masterStartMs, activeEndMs: row.masterEndMs,
@@ -1181,7 +1232,11 @@ private struct WaveformStripHost: View {
                 preview(original, suggested ? suggestions[row.id] : nil)
             },
             displayMode: model.subCompareWaveformPreferences.displayMode,
-            detail: detailContext
+            detail: detailContext,
+            onVisibleRangeChange: { viewport, window in
+                axis = viewport
+                axisWindow = window
+            }
         )
         .id(row.id)
         .task(id: WordTimingRequest(

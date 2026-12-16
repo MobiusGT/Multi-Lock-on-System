@@ -306,6 +306,12 @@ struct TimingFixerPage: View {
 
                 Spacer(minLength: Space.sm)
 
+                Toggle(isOn: Bindable(model).magneticTimelinePreferences.showInTimingFixer) {
+                    Label("Timeline", systemImage: "rectangle.split.3x1")
+                }
+                .toggleStyle(.button)
+                .help("Show or hide the Magnetic Timeline lane under the waveform")
+
                 InfoPopoverButton(
                     title: "Timing Fixer Shortcuts",
                     message: ReviewKey.timingFixerLegend
@@ -380,7 +386,41 @@ struct TimingFixerPage: View {
                     }
                 }
             )
+
+            if model.magneticTimelinePreferences.showInTimingFixer, let window = model.timingFixerWaveformWindow {
+                magneticLane(
+                    axis: WaveformViewport(startMs: window.windowStartMs, spanMs: window.durationMs),
+                    selectedID: selected?.id
+                )
+            }
         }
+    }
+
+    /// 12-12 lane on the strip's exact window: original blocks over suggested ghosts, magnetic drags
+    /// against major shot cuts, RMS speech edges, neighbors and chapters, one `⌘Z` step per drag.
+    private func magneticLane(axis: WaveformViewport, selectedID: UUID?) -> some View {
+        MagneticTimelineView(
+            cues: model.timingFixerMagneticCues,
+            viewport: axis,
+            selectedCueID: selectedID,
+            snapContext: MagneticSnapContext(
+                shotCutMs: model.timingFixerMajorSceneCutMs,
+                chapterBoundaryMs: MagneticSnapContext.chapterBoundaries(model.timingFixerVideoInfo?.chapters ?? [])
+            ),
+            settings: Bindable(model).magneticTimelinePreferences.snap,
+            speechSource: model.timingFixerVideoURL == nil && !Store.isOverridden ? nil : MagneticSpeechSource(
+                identity: model.timingFixerPCMSource.identity,
+                load: { [model] in try await model.loadTimingFixerDetailWindow(for: $0) }
+            ),
+            ghostRanges: model.timingFixerSuggestedGhosts(in: axis.startMs...axis.endMs),
+            playbackController: model.timingFixerPlayer,
+            playheadFallbackMs: model.timingFixerPlayer.currentPlayheadMs(),
+            onSelect: { [model] in model.selectTimingFixerCue(id: $0) },
+            onSeek: { [model] in model.timingFixerPlayer.seek(toMs: $0, exact: true) },
+            onCommit: { [model, undoManager] updates, mode in
+                model.commitTimingFixerMagneticEdits(updates, mode: mode, undoManager: undoManager)
+            }
+        )
     }
 
     // MARK: - Global Offset & FPS Rescale with VFR Safeguard & Dry-Run Preview

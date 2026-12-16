@@ -1042,6 +1042,81 @@ extension AppModel {
         )
     }
 
+    // MARK: - 12-12 Magnetic Timeline
+
+    /// Dialogue lane blocks (ignored signs stay collapsed under **Ignored Signs**).
+    var timingFixerMagneticCues: [MagneticTimelineCue] {
+        let auditMap = timingFixerAuditByCueID
+        let warningCPS = timingFixerReadingPreset.warningCPS
+        return timingFixerCues.compactMap { state in
+            let result = auditMap[state.id]
+            guard result?.status != .ignoredSign else { return nil }
+            var cue = MagneticTimelineCue(
+                id: state.id, startMs: state.cue.startMs, endMs: state.cue.endMs,
+                lane: state.cue.isTopZone ? .top : .bottom, label: state.cue.text
+            )
+            cue.isWarning = (result.map { $0.status != .good } ?? false) || cue.charactersPerSecond > warningCPS
+            return cue
+        }
+    }
+
+    /// Frame-snapped suggested bounds for dialogue cues overlapping `range`, drawn as lane ghosts.
+    func timingFixerSuggestedGhosts(in range: ClosedRange<Int>) -> [UUID: ClosedRange<Int>] {
+        var ghosts: [UUID: ClosedRange<Int>] = [:]
+        for result in timingFixerAuditResults where result.status != .ignoredSign && result.hasTimingSuggestion {
+            // Frame snapping moves an edge by under a frame, so a 1 s margin keeps the cheap check first.
+            guard result.suggestedEndMs >= range.lowerBound - 1_000, result.suggestedStartMs <= range.upperBound + 1_000
+            else { continue }
+            let snapped = frameSnappedSuggestion(for: result)
+            guard snapped.endMs > snapped.startMs, snapped.endMs >= range.lowerBound, snapped.startMs <= range.upperBound
+            else { continue }
+            ghosts[result.id] = snapped.startMs...snapped.endMs
+        }
+        return ghosts
+    }
+
+    var timingFixerPCMSource: AudioPCMSource {
+        AudioPCMSource(
+            cachedWavURL: nil,
+            videoURL: timingFixerVideoURL,
+            audioTrackIndex: max(0, timingFixerPlayer.selectedAudioTrackOrdinal),
+            ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath
+        )
+    }
+
+    /// Padded Peak + RMS window for lane speech edges: ffmpeg slice, else PsychoFrame's coarse peaks.
+    func loadTimingFixerDetailWindow(for viewport: WaveformViewport) async throws -> AudioWaveformDetailWindow {
+        let duration = timingFixerPlayer.durationMs > 0 ? timingFixerPlayer.durationMs : nil
+        if Store.isOverridden {
+            let range = WaveformZoom.paddedCacheRange(for: viewport, mediaDurationMs: duration)
+            return AudioWaveformDetailWindow.syntheticPreview(startMs: range.startMs, endMs: range.endMs)
+        }
+        let source = timingFixerPCMSource
+        do {
+            return try await timingFixerPCMCache.window(for: viewport, source: source, mediaDurationMs: duration)
+        } catch AudioWaveformExtractionError.missingFFmpeg {
+            let range = WaveformZoom.paddedCacheRange(for: viewport, mediaDurationMs: duration)
+            guard let coarse = timingFixerPlayer.sliceActiveAudioPeaks(
+                windowStartMs: range.startMs, windowEndMs: range.endMs,
+                bucketCount: max(16, (range.endMs - range.startMs) / 20)
+            ) else { throw AudioWaveformExtractionError.missingFFmpeg }
+            return AudioWaveformDetailWindow(compact: coarse, mediaIdentity: source.identity)
+        }
+    }
+
+    /// One drag (two cues for a `⇧`-chained boundary) → one frame-snapped batch and one `⌘Z` step.
+    func commitTimingFixerMagneticEdits(
+        _ updates: [MagneticCueUpdate],
+        mode: MagneticTimelineEditMode,
+        undoManager: UndoManager?
+    ) {
+        let snapped = updates.map { update in
+            let start = snapTimingFixerTimestamp(update.startMs)
+            return (id: update.id, startMs: start, endMs: max(start + 100, snapTimingFixerTimestamp(update.endMs)))
+        }
+        commitTimingFixerBatchUpdates(snapped, actionName: mode.title, undoManager: undoManager)
+    }
+
     func toggleTimingFixerApproval(cueID: UUID, undoManager: UndoManager?) {
         guard let idx = timingFixerCues.firstIndex(where: { $0.id == cueID }) else { return }
         if let linkedID = timingFixerCues[idx].linkedJobCueUID {

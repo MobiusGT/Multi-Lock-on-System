@@ -28,6 +28,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `FFprobeParser.swift`, `FFmpegFrameCommand.swift`, `FFmpegStage1Pipeline.swift` | `ProbedMediaInfo`, `SubtitleTrackInfo`, `FFmpegFrameCommand`, `FFmpegStage1Pipeline` |
 | `AudioTrackExtractor.swift`, `AudioWaveformExtractor.swift`, `SoftsubExtractor.swift` | Audio extraction, `AudioWaveformExtractor` (+ 12-6b `readCachedWAVSamples`, `extractPCMViaFFmpeg`, `monoFloats`), `AudioWaveformWindowCache`, `SoftsubExtractor` |
 | `AudioWaveformDetail.swift`, `AudioSpectrogram.swift` | 12-6b `AudioWaveformDisplayMode`/`AudioWaveformRendererStyle`/`WaveformIntervalScript`, `WaveformVisualBoost`, `WaveformViewport`/`WaveformZoom` (pointer/cue anchoring, pan, padded cache range), `WaveformRuler`/`WaveformTimeFormat`, `WaveformLabelFitter`, Peak + RMS `AudioWaveformDetailWindow`, `AudioPCMSource`, `AudioPCMWindowCache` actor; `vDSP` STFT `AudioSpectrogram`/`SpectrogramFrame`, `SpectrogramColorStop`, `SpectrogramImageRenderer` |
+| `MagneticTimelineEngine.swift` | 12-12 `MagneticSnapKind` (shotCut > chapter > neighbor > speechEdge), `MagneticSnapTarget`/`MagneticSnapResult`/`MagneticSnapSettings` (±120 ms, neighbors 150 ms), `MagneticTimelineLane`/`MagneticTimelineCue`/`MagneticCueUpdate`, `MagneticTimelineEditMode`, `MagneticSnapContext`, `MagneticSpeechEdgeDetector` (4 ms RMS hysteresis edges), `MagneticTimelineEngine` (`resolve`, `trimStart`/`trimEnd`/`move`/`chainedTrim`, `chainPair`, `solve`, `hit`), `WaveformViewport.deltaMs` |
 | `WaveformTranscriptIntervalBuilder.swift` | 12-6b Super Detailed lane: `WaveformTranscriptIntervalBuilder` (word-timed → estimated → empty), `WaveformTranscriptInterval`/`Lane`/`Reference`, `WaveformIntervalProvenance`, `KanaHepburn` |
 | `MKVMuxer.swift`, `LocalProcessBox.swift` | `MKVMuxer`, `MKVMuxOptions`, `MKVSubtitleTrackInput` (single or paired subtitle streams); cancellable local tool process scope |
 | `StageCacheManager.swift`, `Stage2EscalationHelper.swift` | `StageCacheRecord`, `StageFingerprintSet`, cached cues; `Stage2EscalationHelper` tiers |
@@ -48,7 +49,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | File | Owns / Key Symbols |
 | --- | --- |
 | `App.swift` | `MultiLockOnSystemApp`, `AppDelegate` (`.terminateLater` teardown), `AppCommandSet` menus |
-| `Models.swift`, `DataModels.swift` | `AppModel`, `ViewerPreferences` (live `hdrOutputEnabled` across `playbackControllers`), `SubCompareWaveformPreferences` (12-6b mode/style/boost/script), `BackgroundIO`; SwiftData `ExtractionJob`, `ShowPreset`, `SidebarItem` |
+| `Models.swift`, `DataModels.swift` | `AppModel`, `ViewerPreferences` (live `hdrOutputEnabled` across `playbackControllers`), `SubCompareWaveformPreferences` (12-6b mode/style/boost/script), 12-12 `MagneticTimelinePreferences` (snap kinds, per-workspace lane visibility), `BackgroundIO`; SwiftData `ExtractionJob`, `ShowPreset`, `SidebarItem` |
 | `ContentView.swift`, `WorkspacePages.swift` | Root split view (`onDisappear` teardown); `InspectorPanel`, `PipelinePresetToolbarMenu` |
 | `AppModel+Export.swift`, `ExportSheetView.swift` | `ExportContext` (`karaoke` snapshot, 12-9b `presetUID`/`glossaryEntries`/`fontDirectories`), `ExportCueTable.honorifics`, `CueHonorificEvidence` (Stage 2.5 evidence gate), `ExportPreflight`, `extraASSBundles` wiring; export sheet, Include Karaoke toggle + chapter editor |
 | `ExportMasteringSections.swift` | 12-9b `ExportMasteringRequest`/`ExportMasteringReport`/`ExportOutcome`/`HonorificSidecar`, `MasteringRunner` (credential-free `collect_fonts`/`hygiene_ass`/`snap_frame_timing`), `ExportContext.exportMastered`/`analyzeHonorifics`/`applyingFrameSnap`, `AppModel.makeMasteringLaunch`/`masteringReadiness`; `ExportHonorificsSection` (dual `eng`/`enm`, unknown-suffix discovery), `ExportMasteringSection` (readiness-gated mastering toggles) |
@@ -77,9 +78,16 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `UI/Components.swift`, `UI/WindowBehavior.swift` | `StatusBadge`, `InlineBanner`, `SectionCard`, `AdaptiveOptionPicker`, `InfoPopoverButton`; window hooks |
 | `DesignKit/KitTokens.swift`, `KitMotion.swift`, `KitGlass.swift`, `KitConfidence.swift`, `KitGallery.swift` | `KitInk`, `KitMetric`, `KitMotion`, `KitGlassPill`, confidence colors, `KitGalleryView` |
 | `DesignKit/Components/PsychoFramePlayerController.swift`, `PsychoFramePlayerView.swift` | PsychoFrame wrapper (`openVideo(source:)`, `playbackMessage(for:)`, `setLiveASSScript`/`clearLiveASSScript`), `ASSMatrixMismatch`, waveform slicer; player view, `PlayerHDROutputControl` (mode badge), scrubber, safe-area guides |
-| `DesignKit/Components/AudioWaveformStripView.swift`, `ReviewControls.swift` | `AudioWaveformStripView` (ghost bar; `.compact` default, 12-6b expanded Peak + RMS / spectrogram canvas, ruler, 4 pt drag threshold), `CueWaveformPanel`; `ReviewKeyMonitor` (J/K/Space/⇧Space/T/M/B/1–4), `CueReviewToolbar` (optional grid `probe`) |
+| `DesignKit/Components/AudioWaveformStripView.swift`, `ReviewControls.swift` | `AudioWaveformStripView` (ghost bar; `.compact` default, 12-6b expanded Peak + RMS / spectrogram canvas, ruler, 4 pt drag threshold, 12-12 `onVisibleRangeChange` axis report), shared leaf `WaveformPlayhead`, `CueWaveformPanel`; `ReviewKeyMonitor` (J/K/Space/⇧Space/T/M/B/1–4), `CueReviewToolbar` (optional grid `probe`) |
+| `DesignKit/Components/MagneticTimelineView.swift` | 12-12 `MagneticTimelineView` (multi-cue lane on the waveform axis, 4 pt drag threshold, snap guide + pill, `⇧`-chained trim, one commit per drag), `MagneticSpeechSource`, `MagneticTimelineMetric`, `MagneticSnapSettingsButton`; hosted by Sub Compare (`subCompareMagneticCues`, `applySubCompareMagneticTimingEdits`), Timing Fixer (`timingFixerMagneticCues`, `commitTimingFixerMagneticEdits`) and Karaoke (`karaokeMagneticCues`, `applyKaraokeMagneticEdits`) |
 | `DesignKit/Components/AudioWaveformDetailViews.swift` | 12-6b `WaveformDetailContext`, `WaveformHeaderBar` (mode/style/script pickers, zoom, boost), `WaveformIntervalLaneView`, `WaveformHoverState`/`WaveformHoverReadout`, `WaveformScrollMonitor` (pan, ⌘-scroll/pinch zoom), `WaveformSpectrumPalette`, `SpectrogramTile`/`SpectrogramTileCache` |
 | `DesignKit/Components/STTCompareCard.swift`, `OCRDiffStrip.swift`, `CachedCropImage.swift`, `DesignKit/VideoCropOverlay.swift` | STT compare card, OCR diff strip, `CropImageCache`, crop overlay |
+
+## Kit tests
+
+| File | Owns / Key Symbols |
+| --- | --- |
+| `Tests/MultiLockOnSystemKitTests/MagneticTimelineTests.swift` | 12-12 `MagneticTimelineTests` (RMS speech edges, snap priority/bypass, trims, moves, lane clamping, chained boundary, hit testing) |
 
 ## Apple engine tests
 

@@ -592,6 +592,64 @@ extension AppModel {
         undoManager?.setActionName("Override Row Timing")
     }
 
+    /// 12-12 Magnetic Timeline commit: every row a drag touched (two for a `⇧`-chained boundary)
+    /// becomes a manual Master timing override, registered as one `⌘Z` step.
+    func applySubCompareMagneticTimingEdits(
+        _ updates: [MagneticCueUpdate],
+        mode: MagneticTimelineEditMode,
+        undoManager: UndoManager? = nil
+    ) {
+        var previous: [SubCompareRow] = []
+        for update in updates {
+            guard let idx = subCompareRows.firstIndex(where: { $0.id == update.id }) else { continue }
+            let before = subCompareRows[idx]
+            var after = TimingRecommendationEngine.applyRowTimingOverride(
+                row: before, source: .manual, customStartMs: update.startMs, customEndMs: update.endMs
+            )
+            guard before.masterStartMs != after.masterStartMs || before.masterEndMs != after.masterEndMs else { continue }
+            after.userModifiedTiming = true
+            subCompareRows[idx] = after
+            previous.append(before)
+        }
+        guard !previous.isEmpty else { return }
+        refreshSubCompareLiveSubtitles()
+        notifySubCompareMutated()
+
+        let epoch = subCompareUndoEpoch
+        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
+            for row in previous {
+                if let i = model.subCompareRows.firstIndex(where: { $0.id == row.id }) { model.subCompareRows[i] = row }
+            }
+            model.refreshSubCompareLiveSubtitles()
+            model.notifySubCompareMutated()
+        }
+        undoManager?.setActionName(mode.title)
+    }
+
+    /// 12-12 lane blocks for every Master row (Top `\an8` rows on their own lane).
+    var subCompareMagneticCues: [MagneticTimelineCue] {
+        let warningCPS = ReadingSpeedPreset.standard.warningCPS
+        return subCompareRows.map { row in
+            var cue = MagneticTimelineCue(
+                id: row.id, startMs: row.masterStartMs, endMs: row.masterEndMs,
+                lane: row.masterIsTopZone ? .top : .bottom, label: row.masterText
+            )
+            cue.isWarning = cue.charactersPerSecond > warningCPS
+            return cue
+        }
+    }
+
+    /// Clicking empty lane space seeks the video and auditions from there on the 12-6a audio-only player.
+    func seekAndAuditionSubCompare(atMs ms: Int, rowID: UUID) {
+        if subComparePlayer.loadedVideoURL != nil, !subComparePlayer.isPlaying {
+            subComparePlayer.seek(toMs: ms, exact: true)
+        }
+        auditionSubCompareInterval(rowID: rowID, startMs: ms, endMs: ms + Self.laneAuditionMs)
+    }
+
+    private static let laneAuditionMs = 1_500
+
     func nudgeSubCompareRowTiming(
         rowID: UUID,
         deltaStartMs: Int,

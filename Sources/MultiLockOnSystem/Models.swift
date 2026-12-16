@@ -77,6 +77,41 @@ struct SubCompareWaveformPreferences: Equatable {
     }
 }
 
+/// 12-12 Magnetic Timeline snap classes and per-workspace lane visibility, shared by Sub Compare,
+/// Timing Fixer and Karaoke. A nil store keeps previews and automated runs on the defaults.
+struct MagneticTimelinePreferences: Equatable {
+    private static let kindsKey = "magneticTimeline.enabledSnapKinds"
+    private static let subCompareKey = "magneticTimeline.showInSubCompare"
+    private static let timingFixerKey = "magneticTimeline.showInTimingFixer"
+    private static let karaokeKey = "magneticTimeline.showInKaraoke"
+
+    var snap = MagneticSnapSettings()
+    var showInSubCompare = true
+    var showInTimingFixer = true
+    var showInKaraoke = true
+
+    static func load(from defaults: UserDefaults?) -> Self {
+        var prefs = Self()
+        guard let defaults else { return prefs }
+        if let raw = defaults.stringArray(forKey: kindsKey) {
+            prefs.snap.enabledKinds = Set(raw.compactMap(MagneticSnapKind.init(rawValue:)))
+        }
+        prefs.showInSubCompare = defaults.object(forKey: subCompareKey) as? Bool ?? true
+        prefs.showInTimingFixer = defaults.object(forKey: timingFixerKey) as? Bool ?? true
+        prefs.showInKaraoke = defaults.object(forKey: karaokeKey) as? Bool ?? true
+        return prefs
+    }
+
+    func save(to defaults: UserDefaults?) {
+        guard let defaults else { return }
+        let kinds = MagneticSnapKind.allCases.filter { snap.enabledKinds.contains($0) }.map(\.rawValue)
+        defaults.set(kinds, forKey: Self.kindsKey)
+        defaults.set(showInSubCompare, forKey: Self.subCompareKey)
+        defaults.set(showInTimingFixer, forKey: Self.timingFixerKey)
+        defaults.set(showInKaraoke, forKey: Self.karaokeKey)
+    }
+}
+
 /// App-wide state shared across the main window, inspector, menus, and Settings.
 /// Job mutations live in `AppModel+Jobs.swift`; preset/overlay/sample/glossary mutations live
 /// in `AppModel+Presets.swift`; SwiftData models live in `DataModels.swift`.
@@ -233,6 +268,13 @@ final class AppModel {
     @ObservationIgnored var subCompareWaveformDefaults: UserDefaults?
     /// Shared across rows (not persisted) so stepping keeps the reviewer's zoom.
     var subCompareWaveformZoomSpanMs: Int = WaveformZoom.defaultSpanMs
+    /// 12-12 shared Magnetic Timeline snap settings and lane visibility (persisted).
+    var magneticTimelinePreferences = MagneticTimelinePreferences() {
+        didSet {
+            guard magneticTimelinePreferences != oldValue else { return }
+            magneticTimelinePreferences.save(to: subCompareWaveformDefaults)
+        }
+    }
     /// 12-6b interval lane sources: cached Stage 1.5 word timings and JP CC retimed onto the video.
     var subCompareWordTimedSegments: [CachedSTTSegment] = []
     var subCompareJPCCRetimedCues: [SubCompareCue] = []
@@ -327,6 +369,8 @@ final class AppModel {
     @ObservationIgnored var timingFixerAttachProcessBox = LocalProcessBox()
     @ObservationIgnored var timingFixerWaveformTask: Task<Void, Never>? = nil
     @ObservationIgnored var timingFixerWaveformCache = AudioWaveformWindowCache(capacity: 24)
+    /// 12-12 padded Peak + RMS windows the Magnetic Timeline reads speech edges from.
+    @ObservationIgnored var timingFixerPCMCache = AudioPCMWindowCache()
     @ObservationIgnored var timingFixerExtractedPeaksCache: (key: String, peaks: AudioWaveformPeaks, probeStartTime: RationalTime?, durationMs: Int?)? = nil
     @ObservationIgnored var smartDropTask: Task<Void, Never>? = nil
 
@@ -400,6 +444,11 @@ final class AppModel {
     @ObservationIgnored let karaokeStateWrites = KaraokeStateWriteQueue()
     @ObservationIgnored var karaokeStateRestoreTask: Task<Void, Never>? = nil
     @ObservationIgnored var isKaraokePersistenceSuspended = false
+    /// 12-12 Magnetic Timeline: cached major (`>= 0.30`) shot cuts for the karaoke media (never detected
+    /// here) and the padded Peak + RMS windows its speech edges come from.
+    var karaokeSceneCutMs: [Int] = []
+    @ObservationIgnored var karaokeSceneCutKey: String?
+    @ObservationIgnored var karaokePCMCache = AudioPCMWindowCache(capacity: 2)
 
     // MARK: - Glossary Auto-Extractor State (S-051)
     var glossaryExtractCandidates: [ExtractedGlossaryCandidate] = []
@@ -628,6 +677,7 @@ final class AppModel {
         let waveformDefaults: UserDefaults? = Store.isOverridden ? nil : .standard
         subCompareWaveformDefaults = waveformDefaults
         subCompareWaveformPreferences = SubCompareWaveformPreferences.load(from: waveformDefaults)
+        magneticTimelinePreferences = MagneticTimelinePreferences.load(from: waveformDefaults)
         subComparePlayer = viewer.makePlayer()
         timingFixerPlayer = viewer.makePlayer()
         aiDraftsPlayer = viewer.makePlayer()
