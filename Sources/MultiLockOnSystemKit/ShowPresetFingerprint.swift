@@ -115,6 +115,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
     public var glossaryEntries: [ShowGlossaryEntry]
     public var skipOPEDChaptersInOCR: Bool
     public var customHonorifics: [CustomHonorificRule]
+    /// 12-13 Stage 2.5 honorific retention policy; part of the Stage 2.5 fingerprint.
+    public var honorificsPolicy: HonorificsPolicy
 
     public init(
         sourceLanguage: String,
@@ -126,7 +128,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         timingRules: TimingCleanupRules,
         glossaryEntries: [ShowGlossaryEntry],
         skipOPEDChaptersInOCR: Bool = false,
-        customHonorifics: [CustomHonorificRule] = []
+        customHonorifics: [CustomHonorificRule] = [],
+        honorificsPolicy: HonorificsPolicy = .flagMismatches
     ) {
         self.sourceLanguage = sourceLanguage
         self.bottomZone = bottomZone
@@ -138,6 +141,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         self.glossaryEntries = glossaryEntries
         self.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
         self.customHonorifics = customHonorifics
+        self.honorificsPolicy = honorificsPolicy
     }
 
     public init(from decoder: Decoder) throws {
@@ -152,6 +156,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         glossaryEntries = try c.decode([ShowGlossaryEntry].self, forKey: .glossaryEntries)
         skipOPEDChaptersInOCR = try c.decodeIfPresent(Bool.self, forKey: .skipOPEDChaptersInOCR) ?? false
         customHonorifics = try c.decodeIfPresent([CustomHonorificRule].self, forKey: .customHonorifics) ?? []
+        honorificsPolicy = try c.decodeIfPresent(HonorificsPolicy.self, forKey: .honorificsPolicy) ?? .flagMismatches
     }
 }
 

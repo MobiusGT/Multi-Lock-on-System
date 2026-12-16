@@ -376,29 +376,7 @@ extension AppModel {
         timingFixerDetectedDrift = nil
         timingFixerPreviewSlot = .original
 
-        timingFixerCues = jobCues.map { cue in
-            let subCue = SubCompareCue(
-                id: cue.uid,
-                index: cue.index,
-                startMs: cue.startMs,
-                endMs: cue.endMs,
-                text: cue.editedText,
-                rawText: cue.editedText,
-                isItalic: cue.isItalic,
-                isTopZone: cue.zoneRaw == "top",
-                styleName: cue.isTypeset ? "Typeset" : (cue.typesetCategory.isEmpty ? nil : cue.typesetCategory),
-                isASSFormat: true,
-                actorName: cue.sttSpeakerLabel.isEmpty ? nil : cue.sttSpeakerLabel
-            )
-            return TimingFixerCueState(
-                id: cue.uid,
-                linkedJobCueUID: cue.uid,
-                cue: subCue,
-                userApprovedTiming: cue.userApprovedTiming,
-                userModifiedTiming: cue.userModifiedTiming,
-                isBookmarked: cue.isBookmarked
-            )
-        }
+        timingFixerCues = jobCues.map(Self.timingFixerState(linkedTo:))
         timingFixerSelectedCueID = timingFixerCues.first?.id
         timingFixerStatusMessage = "Loaded \(timingFixerCues.count) cues from \(job.title)."
 
@@ -409,6 +387,118 @@ extension AppModel {
             runTimingFixerAudit()
         }
         return true
+    }
+
+    private static func timingFixerState(linkedTo cue: SubtitleCue) -> TimingFixerCueState {
+        let subCue = SubCompareCue(
+            id: cue.uid,
+            index: cue.index,
+            startMs: cue.startMs,
+            endMs: cue.endMs,
+            text: cue.editedText,
+            rawText: cue.editedText,
+            isItalic: cue.isItalic,
+            isTopZone: cue.zoneRaw == "top",
+            styleName: cue.isTypeset ? "Typeset" : (cue.typesetCategory.isEmpty ? nil : cue.typesetCategory),
+            isASSFormat: true,
+            actorName: cue.sttSpeakerLabel.isEmpty ? nil : cue.sttSpeakerLabel
+        )
+        return TimingFixerCueState(
+            id: cue.uid,
+            linkedJobCueUID: cue.uid,
+            cue: subCue,
+            userApprovedTiming: cue.userApprovedTiming,
+            userModifiedTiming: cue.userModifiedTiming,
+            isBookmarked: cue.isBookmarked
+        )
+    }
+
+    /// 12-13: rebuilds a job-linked session after a Smart Rewrap (text, merges) or its undo/redo,
+    /// keeping the selection when the cue still exists.
+    func reloadTimingFixerFromLinkedJob() {
+        guard let jobUID = timingFixerSourceJobUID else { return }
+        let selected = timingFixerSelectedCueID
+        timingFixerCues = fetchCues(for: jobUID).filter { !$0.isNoise }.map(Self.timingFixerState(linkedTo:))
+        if let selected, !timingFixerCues.contains(where: { $0.id == selected }) {
+            timingFixerSelectedCueID = timingFixerCues.first?.id
+        }
+        runTimingFixerAudit()
+        refreshTimingFixerLiveSubtitles()
+    }
+
+    // MARK: - 12-13 Smart Rewrap (strictly manual)
+
+    /// Rewrap candidates for the loaded script. Linked jobs read their SwiftData cues so the IDs match.
+    func timingFixerSmartRewrapInputs() -> [SubtitleRewrapInput] {
+        if let jobUID = timingFixerSourceJobUID { return smartRewrapInputs(forJob: jobUID) }
+        let audit = timingFixerAuditByCueID
+        return timingFixerCues.map { state in
+            let cue = state.cue
+            return SubtitleRewrapInput(
+                id: state.id, startMs: cue.startMs, endMs: cue.endMs,
+                text: cue.rawText.contains("{") ? cue.rawText : cue.text,
+                isTopZone: cue.isTopZone, speaker: cue.actorName ?? "",
+                isTypeset: audit[state.id]?.status == .ignoredSign
+            )
+        }
+    }
+
+    /// One `⌘Z` step either way: linked sessions commit to the job (then reload), standalone scripts
+    /// use the workspace snapshot undo. Timing approvals and bookmarks are kept.
+    func applyTimingFixerSmartRewrap(_ proposals: [SubtitleRewrapProposal], undoManager: UndoManager?) {
+        guard !proposals.isEmpty else { return }
+        if let jobUID = timingFixerSourceJobUID {
+            applySmartRewrap(proposals, jobUID: jobUID, undoManager: undoManager, followUp: .timingFixer)
+            return
+        }
+        let snapshot = timingFixerCues
+        var cues = timingFixerCues
+        var removed = Set<UUID>()
+        var applied = 0
+        for proposal in proposals {
+            guard let first = cues.firstIndex(where: { $0.id == proposal.cueIDs[0] }), !removed.contains(cues[first].id),
+                  Self.rewrapSource(cues[first].cue) == proposal.originalTexts[0] else { continue }
+            if proposal.isMerge {
+                guard let second = cues.firstIndex(where: { $0.id == proposal.cueIDs[1] }), !removed.contains(cues[second].id),
+                      Self.rewrapSource(cues[second].cue) == proposal.originalTexts[1] else { continue }
+                cues[first].cue.endMs = max(cues[first].cue.endMs, cues[second].cue.endMs)
+                cues[first].userModifiedTiming = true
+                removed.insert(cues[second].id)
+            }
+            Self.setRewrappedText(proposal.proposedText, on: &cues[first].cue)
+            applied += 1
+        }
+        guard applied > 0 else { return }
+        timingFixerCues = cues.filter { !removed.contains($0.id) }
+        if let selected = timingFixerSelectedCueID, removed.contains(selected) {
+            timingFixerSelectedCueID = proposals.first { $0.cueIDs.contains(selected) }?.cueIDs.first
+        }
+        registerTimingFixerSnapshotUndo(
+            snapshot, actionName: applied == 1 ? "Smart Rewrap" : "Smart Rewrap (\(applied) Lines)", undoManager: undoManager
+        )
+        runTimingFixerAudit()
+        refreshTimingFixerLiveSubtitles()
+    }
+
+    private static func rewrapSource(_ cue: SubCompareCue) -> String {
+        cue.rawText.contains("{") ? cue.rawText : cue.text
+    }
+
+    /// Keeps `text` (visible, newline-separated) and `rawText` (tags and `\N` for ASS) consistent.
+    private static func setRewrappedText(_ proposed: String, on cue: inout SubCompareCue) {
+        if cue.rawText.contains("{") {
+            cue.rawText = proposed
+            cue.text = SubtitleRewrapper.visibleText(proposed)
+                .components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+        } else {
+            cue.text = proposed
+            cue.rawText = cue.isASSFormat && cue.rawText.contains("\\N")
+                ? proposed.replacingOccurrences(of: "\n", with: "\\N")
+                : proposed
+        }
     }
 
     func syncTimingFixerFromLinkedJobIfNeeded() {
@@ -567,8 +657,9 @@ extension AppModel {
         }
     }
 
+    /// Shared by Timing Fixer and Karaoke's on-demand **Detect Shot Cuts**.
     @concurrent
-    private nonisolated static func detectTimingFixerSceneCuts(
+    nonisolated static func detectTimingFixerSceneCuts(
         video: URL,
         ffmpeg: String,
         box: LocalProcessBox
@@ -1092,16 +1183,79 @@ extension AppModel {
             return AudioWaveformDetailWindow.syntheticPreview(startMs: range.startMs, endMs: range.endMs)
         }
         let source = timingFixerPCMSource
+        let window: AudioWaveformDetailWindow
         do {
-            return try await timingFixerPCMCache.window(for: viewport, source: source, mediaDurationMs: duration)
+            window = try await timingFixerPCMCache.window(for: viewport, source: source, mediaDurationMs: duration)
         } catch AudioWaveformExtractionError.missingFFmpeg {
             let range = WaveformZoom.paddedCacheRange(for: viewport, mediaDurationMs: duration)
             guard let coarse = timingFixerPlayer.sliceActiveAudioPeaks(
                 windowStartMs: range.startMs, windowEndMs: range.endMs,
                 bucketCount: max(16, (range.endMs - range.startMs) / 20)
             ) else { throw AudioWaveformExtractionError.missingFFmpeg }
-            return AudioWaveformDetailWindow(compact: coarse, mediaIdentity: source.identity)
+            window = AudioWaveformDetailWindow(compact: coarse, mediaIdentity: source.identity)
         }
+        timingFixerLastDetailWindow = window
+        return window
+    }
+
+    // MARK: - 12-13 Detailed / Super Detailed Waveform
+
+    var timingFixerMediaDurationMs: Int? {
+        timingFixerPlayer.durationMs > 0 ? timingFixerPlayer.durationMs : nil
+    }
+
+    /// The last loaded window (strip or lane) when it still covers `viewport` for this media and track.
+    func cachedTimingFixerDetailWindow(for viewport: WaveformViewport) -> AudioWaveformDetailWindow? {
+        guard let window = timingFixerLastDetailWindow, window.covers(viewport),
+              Store.isOverridden || window.mediaIdentity == timingFixerPCMSource.identity else { return nil }
+        return window
+    }
+
+    func loadTimingFixerSpectrogram(for window: AudioWaveformDetailWindow) async throws -> SpectrogramFrame {
+        try await timingFixerPCMCache.spectrogram(for: window)
+    }
+
+    /// Job-linked sessions read cached Stage 1.5 word timings and the job's STT lines off the main
+    /// actor. Standalone scripts have no transcript, so the interval lane stays empty.
+    func refreshTimingFixerWordTimings() {
+        guard let jobUID = timingFixerSourceJobUID else {
+            timingFixerWordTimingKey = nil
+            timingFixerWordTimingTask?.cancel()
+            timingFixerWordTimedSegments = []
+            timingFixerIntervalReferences = []
+            return
+        }
+        let key = "\(jobUID.uuidString)#\(cacheRevision)"
+        guard timingFixerWordTimingKey != key else { return }
+        timingFixerWordTimingKey = key
+        timingFixerWordTimingTask?.cancel()
+        let references = fetchCues(for: jobUID)
+            .filter { !$0.isNoise && !$0.sttOriginal.isEmpty }
+            .sorted { $0.startMs < $1.startMs }
+            .map { WaveformTranscriptReference(startMs: $0.startMs, endMs: $0.endMs, japanese: $0.sttOriginal, romaji: $0.sttRomanized) }
+        timingFixerIntervalReferences = references
+        let cache = stageCache
+        let sessionID = timingFixerSessionID
+        timingFixerWordTimingTask = Task { [weak self] in
+            let segments = await BackgroundIO.run { cache.loadStage15STT(jobUID: jobUID) }
+            guard let self, !Task.isCancelled, self.timingFixerSessionID == sessionID,
+                  self.timingFixerWordTimingKey == key else { return }
+            self.timingFixerWordTimingTask = nil
+            self.timingFixerWordTimedSegments = segments ?? []
+        }
+    }
+
+    func timingFixerIntervalLane(for viewport: WaveformViewport, script: WaveformIntervalScript) -> WaveformTranscriptLane {
+        WaveformTranscriptIntervalBuilder.build(
+            wordSegments: timingFixerWordTimedSegments, references: timingFixerIntervalReferences,
+            windowStartMs: viewport.startMs, windowEndMs: viewport.endMs, script: script
+        )
+    }
+
+    /// Clicking a lane interval auditions exactly that span on the Timing Fixer player (no pre-roll).
+    func auditionTimingFixerInterval(startMs: Int, endMs: Int) {
+        guard timingFixerPlayer.loadedVideoURL != nil else { return }
+        timingFixerPlayer.playRange(startMs: startMs, endMs: max(endMs, startMs + 400), preRollMs: 0, loop: false)
     }
 
     /// One drag (two cues for a `⇧`-chained boundary) → one frame-snapped batch and one `⌘Z` step.

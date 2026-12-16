@@ -4,7 +4,7 @@ import SwiftUI
 
 // MARK: - 12-6b Detailed / Super Detailed Waveform Parts
 
-/// Sub Compare-only hooks that unlock the mode header, the zoomable Peak + RMS / spectrogram canvas
+/// Sub Compare and Timing Fixer (12-13) hooks that unlock the mode header, the zoomable Peak + RMS / spectrogram canvas
 /// and the Super Detailed interval lane. Callers that pass none keep the S-041 compact strip.
 struct WaveformDetailContext {
     var mode: Binding<AudioWaveformDisplayMode>

@@ -544,7 +544,7 @@ public struct StageCacheManager: Sendable {
         }
         let fp2 = sha256Hex(fp2Parts.joined(separator: "\n"))
 
-        let fp25 = sha256Hex([
+        var fp25Parts = [
             "v1",
             "s15=\(fp15)",
             "glossary=\(glossaryHash)",
@@ -554,7 +554,11 @@ public struct StageCacheManager: Sendable {
             "model=\(e.translatorModel)",
             "batch=\(e.stage25BatchSize)",
             "temp=\(String(format: "%.2f", locale: locale, e.stage25Temperature))",
-        ].joined(separator: "\n"))
+        ]
+        // 12-13: default honorific settings keep pre-12-13 caches valid; any other policy or
+        // custom rule re-runs Stage 2.5 so retention follows the preset.
+        if let honorifics = honorificsFingerprint(inputs.preset) { fp25Parts.append("honorifics=\(honorifics)") }
+        let fp25 = sha256Hex(fp25Parts.joined(separator: "\n"))
 
         let fp35 = sha256Hex([
             "v1",
@@ -575,6 +579,17 @@ public struct StageCacheManager: Sendable {
             stage25: fp25,
             stage35: fp35
         )
+    }
+
+    /// Order-independent digest of the Stage 2.5 honorific policy and custom rules, or nil for
+    /// the default (`flagMismatches`, no custom rules) so existing Stage 2.5 caches stay valid.
+    static func honorificsFingerprint(_ preset: ShowPresetSnapshot) -> String? {
+        guard preset.honorificsPolicy != .flagMismatches || !preset.customHonorifics.isEmpty else { return nil }
+        let rules = preset.customHonorifics
+            .map { "\($0.suffix)\u{1F}\($0.action.rawValue)\u{1F}\($0.replacement)" }
+            .sorted()
+            .joined(separator: "\n")
+        return sha256Hex("policy=\(preset.honorificsPolicy.rawValue)\nrules=\(rules)")
     }
 
     /// Returns all stages invalidated when re-running starting at `startStage`.

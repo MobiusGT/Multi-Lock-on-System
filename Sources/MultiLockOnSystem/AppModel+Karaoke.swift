@@ -698,27 +698,91 @@ extension AppModel {
         )
     }
 
-    /// Reads cached major (`>= 0.30`) shot cuts for the karaoke media. Detection stays in Sub Compare
-    /// and Timing Fixer; a media file neither has seen simply snaps without shot cuts.
+    /// Reads cached major (`>= 0.30`) shot cuts for the karaoke media. A media file no workspace has
+    /// scanned yet snaps without shot cuts until **Detect Shot Cuts** runs (12-13).
     func refreshKaraokeSceneCuts() async {
         let url = karaokeVideoURL
         let key = url?.standardizedFileURL.path
         guard karaokeSceneCutKey != key else { return }
+        cancelKaraokeShotCutDetection()
+        karaokeShotCutMessage = nil
         karaokeSceneCutKey = key
         guard let url else {
             karaokeSceneCutMs = []
             return
         }
-        let cutDir = presetAssetsRootDirectory.appending(path: "cache/scene_cuts", directoryHint: .isDirectory)
+        let cutDir = karaokeSceneCutDirectory
         let threshold = Self.timingFixerMajorSceneCutThreshold
         let cuts = await BackgroundIO.run {
-            (SceneCutDetector.loadCachedSceneBoundaries(in: cutDir, videoURL: url) ?? []).compactMap { boundary -> Int? in
-                guard let score = boundary.visualChangeScore, score.isFinite else { return boundary.timestampMs }
-                return score >= threshold ? boundary.timestampMs : nil
-            }
+            Self.majorKaraokeCuts(SceneCutDetector.loadCachedSceneBoundaries(in: cutDir, videoURL: url) ?? [], threshold: threshold)
         }
         guard karaokeSceneCutKey == key else { return }
         karaokeSceneCutMs = cuts
+    }
+
+    private var karaokeSceneCutDirectory: URL {
+        presetAssetsRootDirectory.appending(path: "cache/scene_cuts", directoryHint: .isDirectory)
+    }
+
+    private nonisolated static func majorKaraokeCuts(_ boundaries: [SceneCutBoundary], threshold: Double) -> [Int] {
+        boundaries.compactMap { boundary -> Int? in
+            guard let score = boundary.visualChangeScore, score.isFinite else { return boundary.timestampMs }
+            return score >= threshold ? boundary.timestampMs : nil
+        }
+    }
+
+    /// 12-13 on-demand shot cuts for the song video: reuses the shared scene-cut cache when present,
+    /// otherwise runs the local ffmpeg `SceneCutDetector` pass off the main actor and caches it for
+    /// Sub Compare and Timing Fixer too. Cancellable; zero Cloud AI.
+    func detectKaraokeShotCuts() {
+        guard !isDetectingKaraokeShotCuts, let url = karaokeVideoURL else { return }
+        let key = url.standardizedFileURL.path
+        let cutDir = karaokeSceneCutDirectory
+        let threshold = Self.timingFixerMajorSceneCutThreshold
+        let ffmpeg = dependencies.probes[.ffmpeg]?.executablePath
+        let box = LocalProcessBox()
+        karaokeShotCutProcessBox = box
+        isDetectingKaraokeShotCuts = true
+        karaokeShotCutMessage = nil
+        karaokeShotCutTask = Task { [weak self] in
+            var boundaries = await BackgroundIO.run { SceneCutDetector.loadCachedSceneBoundaries(in: cutDir, videoURL: url) }
+            var failure: String?
+            if boundaries == nil, !Task.isCancelled {
+                if let ffmpeg, !ffmpeg.isEmpty, !Store.isOverridden {
+                    do {
+                        let detected = try await AppModel.detectTimingFixerSceneCuts(video: url, ffmpeg: ffmpeg, box: box)
+                        if !Task.isCancelled {
+                            await BackgroundIO.run { SceneCutDetector.saveCachedSceneBoundaries(detected, in: cutDir, videoURL: url) }
+                        }
+                        boundaries = detected
+                    } catch {
+                        failure = "Shot cut detection failed. Check that the video is readable."
+                    }
+                } else {
+                    failure = Store.isOverridden ? nil : "Install FFmpeg in Settings to detect shot cuts."
+                    if Store.isOverridden { boundaries = [] }
+                }
+            }
+            guard let self, self.karaokeShotCutProcessBox === box else { return }
+            self.karaokeShotCutTask = nil
+            self.isDetectingKaraokeShotCuts = false
+            guard !Task.isCancelled, self.karaokeVideoURL?.standardizedFileURL.path == key else { return }
+            if let boundaries {
+                let cuts = Self.majorKaraokeCuts(boundaries, threshold: threshold)
+                self.karaokeSceneCutKey = key
+                self.karaokeSceneCutMs = cuts
+                self.karaokeShotCutMessage = cuts.isEmpty ? "No major shot cuts found" : "\(cuts.count) shot cuts"
+            } else {
+                self.karaokeShotCutMessage = failure
+            }
+        }
+    }
+
+    func cancelKaraokeShotCutDetection() {
+        karaokeShotCutTask?.cancel()
+        karaokeShotCutProcessBox.cancel()
+        karaokeShotCutTask = nil
+        isDetectingKaraokeShotCuts = false
     }
 
     // MARK: Export

@@ -84,6 +84,43 @@ struct JPCCAlignmentTests {
         Self.expectOneToOne(pairing, rows: rows, cues: cues)
     }
 
+    // MARK: 12-13 Shifted timing scorer
+
+    @Test("Timing scores use JP CC intervals shifted onto the video timeline, not raw CC timestamps")
+    func shiftedIntervalsFeedTimingScores() throws {
+        let rows = Self.rows()
+        let cues = Self.broadcastCues()
+        let pairing = JPCCAligner.align(rows: rows, cues: cues)
+        let shifted = JPCCAligner.speechIntervals(for: pairing)
+        let raw = SpeechInterval.fromCues(cues)
+        #expect(shifted.count == Self.videoSpans.count)
+        #expect(shifted == JPCCAligner.speechIntervals(retimedCues: pairing.retimedCues))
+        // After the eyecatch/commercial cut the raw CC is 88 s off; shifted lines sit on the video.
+        for (interval, span) in zip(shifted, Self.videoSpans) {
+            #expect(abs(interval.startMs - span.0) <= 100, "shifted CC should start near \(span.0)")
+        }
+        #expect(abs(raw[10].startMs - Self.videoSpans[10].0) > 80_000)
+
+        let track = SubCompareTrack(
+            slotIndex: 0, label: "Video-timed English",
+            cues: Self.videoSpans.enumerated().map { index, span in
+                SubCompareCue(index: index + 1, startMs: span.0, endMs: span.1, text: Self.english[index])
+            }
+        )
+        let shiftedScore = try #require(TimingRecommendationEngine.scoreTracks([track], speechIntervals: shifted).scores.first)
+        let rawScore = try #require(TimingRecommendationEngine.scoreTracks([track], speechIntervals: raw).scores.first)
+        #expect(shiftedScore.hasSpeechReference)
+        #expect(shiftedScore.speechAlignmentScore > rawScore.speechAlignmentScore)
+
+        // SDH and ♪-only cues never become speech intervals.
+        let extra = [
+            SubCompareCue(index: 90, startMs: 50_000, endMs: 52_000, text: "（ドアの音）"),
+            SubCompareCue(index: 91, startMs: 60_000, endMs: 62_000, text: "♪～"),
+        ]
+        let withSDH = JPCCAligner.align(rows: rows, cues: Self.broadcastCues(extra: extra))
+        #expect(JPCCAligner.speechIntervals(for: withSDH).count == Self.videoSpans.count)
+    }
+
     // MARK: Tier B
 
     @Test("Tier B recovers the global shift and re-solves after a commercial gap")
@@ -263,4 +300,5 @@ struct SectionPlaybackStateTests {
         #expect(state.stop(audioPlaying: true, videoPlaying: true) == [.stopAudio, .pauseVideo])
         #expect(state.mode == nil && state.rowID == nil)
     }
+
 }

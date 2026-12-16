@@ -316,29 +316,45 @@ public struct FansubAutoTimingEngine: Sendable {
 
     private static func wrap(_ line: String) -> [String] {
         guard line.count > 42 else { return [line] }
-        var lines: [String] = []
-        var current = ""
-        for word in line.split(whereSeparator: \.isWhitespace) {
-            if !current.isEmpty && current != "-" && current.count + 1 + word.count > 42 {
-                lines.append(current)
-                current = ""
-            }
-            if !current.isEmpty { current += " " }
-            current.append(contentsOf: word)
-        }
-        if !current.isEmpty { lines.append(current) }
-        for i in stride(from: 0, to: lines.count - 1, by: 2) {
-            let pair = balancedWrap(lines[i] + " " + lines[i + 1]).components(separatedBy: "\n")
-            if pair.count == 2 {
-                lines[i] = pair[0]
-                lines[i + 1] = pair[1]
-            }
-        }
-        return lines
+        let words = line.split(whereSeparator: \.isWhitespace).map(String.init)
+        return wrapRanges(words).map { words[$0].joined(separator: " ") }
     }
 
     private static func bisect(_ line: String) -> (String, String)? {
-        let words = line.split(whereSeparator: \.isWhitespace)
+        let words = line.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let split = bisectIndex(words) else { return nil }
+        return (words[..<split].joined(separator: " "), words[split...].joined(separator: " "))
+    }
+
+    /// Greedy fill to `limit` visible columns, then each consecutive pair rebalanced by
+    /// `bisectIndex`. `words` are visible text only; the result indexes into them.
+    static func wrapRanges(_ words: [String], limit: Int = 42) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var start = 0
+        var width = 0
+        for (index, word) in words.enumerated() {
+            let dashOnly = index - start == 1 && words[start] == "-"
+            if index > start && !dashOnly && width + 1 + word.count > limit {
+                ranges.append(start..<index)
+                start = index
+            }
+            width = index == start ? word.count : width + 1 + word.count
+        }
+        if start < words.count { ranges.append(start..<words.count) }
+        for pair in stride(from: 0, to: ranges.count - 1, by: 2) {
+            let lower = ranges[pair].lowerBound
+            let upper = ranges[pair + 1].upperBound
+            if let split = bisectIndex(Array(words[lower..<upper]), limit: limit) {
+                ranges[pair] = lower..<(lower + split)
+                ranges[pair + 1] = (lower + split)..<upper
+            }
+        }
+        return ranges
+    }
+
+    /// The word index that starts the second line of a bottom-heavy syntactic split, or nil.
+    /// Strong punctuation and clause openers pull the break; weak line ends push it away.
+    static func bisectIndex(_ words: [String], limit: Int = 42) -> Int? {
         guard words.count > 1 else { return nil }
         let weakEnds: Set<String> = ["a", "an", "the", "to", "of", "in", "for", "with", "and", "but", "or"]
         let clauses: Set<String> = ["and", "but", "or", "because", "when", "if", "while", "so"]
@@ -349,15 +365,14 @@ public struct FansubAutoTimingEngine: Sendable {
             let word = words[i - 1]
             left += 1 + word.count
             let right = width - left - 1
-            guard left <= 42, right <= 42, word != "-" else { continue }
+            guard left <= limit, right <= limit, word != "-" else { continue }
             var cost = abs(left - right) + (left > right ? 5 : 0)
             if weakEnds.contains(word.lowercased()) { cost += 48 }
             if let last = word.last, ".,!?;:…。！？、".contains(last) { cost -= 12 }
             if clauses.contains(words[i].lowercased()) { cost -= 6 }
             if cost < (best?.cost ?? .max) { best = (i, cost) }
         }
-        guard let best else { return nil }
-        return (words[..<best.index].joined(separator: " "), words[best.index...].joined(separator: " "))
+        return best?.index
     }
 }
 

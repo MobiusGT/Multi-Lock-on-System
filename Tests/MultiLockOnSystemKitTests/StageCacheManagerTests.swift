@@ -154,4 +154,60 @@ struct StageCacheManagerTests {
         #expect(postStates[.stage1CueDetection] == .cached)
         #expect(postStates[.stage15AudioSTT] == .cached)
     }
+
+    // MARK: 12-13 Stage 2.5 honorifics fingerprint
+
+    private func withHonorifics(
+        _ inputs: StageCacheInputs, policy: HonorificsPolicy, rules: [CustomHonorificRule] = []
+    ) -> StageCacheInputs {
+        var copy = inputs
+        copy.preset.honorificsPolicy = policy
+        copy.preset.customHonorifics = rules
+        return copy
+    }
+
+    @Test("Honorifics policy and custom rules key Stage 2.5 without touching Stage 1 or Stage 1.5")
+    func honorificsInvalidateOnlyStage25() {
+        let base = makeInputs()
+        let baseFP = StageCacheManager.computeFingerprints(inputs: base)
+        let rule = CustomHonorificRule(suffix: "dono", action: .replaceWith, replacement: "Lord")
+
+        for changed in [
+            withHonorifics(base, policy: .keep),
+            withHonorifics(base, policy: .drop),
+            withHonorifics(base, policy: .flagMismatches, rules: [rule]),
+        ] {
+            let fp = StageCacheManager.computeFingerprints(inputs: changed)
+            #expect(fp.stage1 == baseFP.stage1)
+            #expect(fp.stage15 == baseFP.stage15)
+            #expect(fp.stage2 == baseFP.stage2)
+            #expect(fp.stage25 != baseFP.stage25)
+            #expect(fp.stage35 != baseFP.stage35, "Stage 3.5 depends on Stage 2.5")
+        }
+
+        // Editing a rule's action or replacement also re-keys Stage 2.5; rule order does not.
+        let keep = withHonorifics(base, policy: .keep, rules: [rule])
+        var edited = rule
+        edited.replacement = "Master"
+        let other = CustomHonorificRule(suffix: "tan", action: .strip)
+        #expect(StageCacheManager.computeFingerprints(inputs: keep).stage25
+            != StageCacheManager.computeFingerprints(inputs: withHonorifics(base, policy: .keep, rules: [edited])).stage25)
+        #expect(StageCacheManager.computeFingerprints(inputs: withHonorifics(base, policy: .keep, rules: [rule, other])).stage25
+            == StageCacheManager.computeFingerprints(inputs: withHonorifics(base, policy: .keep, rules: [other, rule])).stage25)
+    }
+
+    @Test("Default honorific settings and pre-12-13 snapshots keep existing Stage 2.5 caches valid")
+    func defaultHonorificsAreBackwardCompatible() throws {
+        let base = makeInputs()
+        #expect(base.preset.honorificsPolicy == .flagMismatches)
+        let explicit = withHonorifics(base, policy: .flagMismatches)
+        #expect(StageCacheManager.computeFingerprints(inputs: explicit) == StageCacheManager.computeFingerprints(inputs: base))
+
+        // A snapshot encoded before `honorificsPolicy` existed decodes to the default policy.
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(base.preset)) as? [String: Any])
+        json.removeValue(forKey: "honorificsPolicy")
+        let legacy = try JSONDecoder().decode(ShowPresetSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(legacy.honorificsPolicy == .flagMismatches)
+        #expect(legacy == base.preset)
+    }
 }

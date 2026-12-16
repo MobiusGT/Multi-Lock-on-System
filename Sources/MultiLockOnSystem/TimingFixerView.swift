@@ -17,6 +17,11 @@ struct TimingFixerPage: View {
     @State private var isDropTargeted: Bool = false
     @State private var showGlobalTools: Bool = false
     @State private var showIgnoredSigns: Bool = false
+    /// 12-13: the strip's exact visible axis (compact window or zoomed viewport) and expanded
+    /// Peak + RMS window, mirrored pixel-for-pixel by the Magnetic Timeline lane.
+    @State private var axis: WaveformViewport?
+    @State private var axisWindow: AudioWaveformDetailWindow?
+    @State private var rewrapRequest: SmartRewrapRequest?
 
     private var visibleCues: [TimingFixerCueState] {
         model.timingFixerVisibleCueStates
@@ -160,6 +165,12 @@ struct TimingFixerPage: View {
                 }
                 .help("Attach the matching single video file for PsychoFrame A/B preview, frame snapping, and local waveform audit")
 
+                SmartRewrapToolbarButton(isDisabled: model.timingFixerCues.isEmpty) {
+                    rewrapRequest = SmartRewrapRequest(
+                        workspace: SidebarItem.timingFixer.title, inputs: model.timingFixerSmartRewrapInputs()
+                    )
+                }
+
                 Menu {
                     Button("Export Fixed .ass…", systemImage: "doc.badge.gearshape") {
                         model.exportTimingFixerSubtitles(asASS: true)
@@ -178,6 +189,11 @@ struct TimingFixerPage: View {
         }
         .background {
             ReviewKeyMonitor(tab: .timingFixer, handle: triage)
+        }
+        .sheet(item: $rewrapRequest) { request in
+            SmartRewrapSheetView(request: request) { [model, undoManager] proposals in
+                model.applyTimingFixerSmartRewrap(proposals, undoManager: undoManager)
+            }
         }
         .onAppear {
             if Store.isOverridden, !model.timingFixerPlayer.isPreviewMode {
@@ -384,16 +400,64 @@ struct TimingFixerPage: View {
                     { _, isSuggested in
                         model.previewTimingFixerCue(id: cue.id, useSuggested: isSuggested)
                     }
+                },
+                displayMode: model.timingFixerWaveformPreferences.displayMode,
+                detail: waveformDetailContext,
+                onVisibleRangeChange: { viewport, window in
+                    axis = viewport
+                    axisWindow = window
                 }
             )
+            // Re-anchor the zoomed viewport on each cue, as Sub Compare does per row.
+            .id(selected?.id)
+            .task(id: WordTimingRequest(
+                superDetailed: model.timingFixerWaveformPreferences.displayMode.showsIntervalLane,
+                revision: model.cacheRevision, jobUID: model.timingFixerSourceJobUID
+            )) {
+                if model.timingFixerWaveformPreferences.displayMode.showsIntervalLane {
+                    model.refreshTimingFixerWordTimings()
+                }
+            }
 
-            if model.magneticTimelinePreferences.showInTimingFixer, let window = model.timingFixerWaveformWindow {
-                magneticLane(
-                    axis: WaveformViewport(startMs: window.windowStartMs, spanMs: window.durationMs),
-                    selectedID: selected?.id
-                )
+            if model.magneticTimelinePreferences.showInTimingFixer, let laneAxis {
+                magneticLane(axis: laneAxis, selectedID: selected?.id)
             }
         }
+    }
+
+    /// The strip's reported axis, else the compact window before the first report arrives.
+    /// Compact mode hides the lane while its window reloads, as before 12-13.
+    private var laneAxis: WaveformViewport? {
+        let expanded = model.timingFixerWaveformPreferences.displayMode.isExpanded
+        guard let window = model.timingFixerWaveformWindow else { return expanded ? axis : nil }
+        return axis ?? WaveformViewport(startMs: window.windowStartMs, spanMs: window.durationMs)
+    }
+
+    private struct WordTimingRequest: Equatable {
+        let superDetailed: Bool
+        let revision: Int
+        let jobUID: UUID?
+    }
+
+    /// 12-13 Detailed / Super Detailed hooks: persisted Timing Fixer mode, style, boost and script, a
+    /// shared zoom span, the padded PCM loader shared with the lane and the shared spectrogram tiles.
+    private var waveformDetailContext: WaveformDetailContext {
+        let preferences = Bindable(model).timingFixerWaveformPreferences
+        return WaveformDetailContext(
+            mode: preferences.displayMode,
+            rendererStyle: preferences.rendererStyle,
+            boost: preferences.visualBoost,
+            script: preferences.intervalScript,
+            zoomSpanMs: Bindable(model).timingFixerWaveformZoomSpanMs,
+            mediaDurationMs: model.timingFixerMediaDurationMs,
+            mediaIdentity: model.timingFixerPCMSource.identity,
+            cachedWindow: { [model] in model.cachedTimingFixerDetailWindow(for: $0) },
+            loadWindow: { [model] in try await model.loadTimingFixerDetailWindow(for: $0) },
+            loadSpectrogram: { [model] in try await model.loadTimingFixerSpectrogram(for: $0) },
+            intervalLane: { [model] in model.timingFixerIntervalLane(for: $0, script: $1) },
+            onAuditionInterval: { [model] in model.auditionTimingFixerInterval(startMs: $0.startMs, endMs: $0.endMs) },
+            tileCache: model.subCompareSpectrogramTiles
+        )
     }
 
     /// 12-12 lane on the strip's exact window: original blocks over suggested ghosts, magnetic drags
@@ -410,6 +474,7 @@ struct TimingFixerPage: View {
             settings: Bindable(model).magneticTimelinePreferences.snap,
             speechSource: model.timingFixerVideoURL == nil && !Store.isOverridden ? nil : MagneticSpeechSource(
                 identity: model.timingFixerPCMSource.identity,
+                window: axisWindow,
                 load: { [model] in try await model.loadTimingFixerDetailWindow(for: $0) }
             ),
             ghostRanges: model.timingFixerSuggestedGhosts(in: axis.startMs...axis.endMs),

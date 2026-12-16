@@ -472,6 +472,14 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
     public var userApprovedTiming: Bool = false
     public var isBookmarked: Bool = false
     public var referenceConfidence: Double?
+    /// 12-13 Stage 2.5 honorific evidence carried from an Extraction Job track or a paired
+    /// enriched reference. Optional so older sessions decode unchanged.
+    public var englishWithHonorifics: String?
+    /// Unicode scalar spans into `englishWithHonorifics`.
+    public var honorificSpans: [WorkerHonorificSpan]?
+    /// The policy-applied English the spans describe; export uses the evidence only while
+    /// `masterText` still equals it and falls back to visible-text detection otherwise.
+    public var honorificsSourceText: String?
     fileprivate var verdict: WorkerConflictVerdict?
 
     public var shouldSuppressLowTextConfidenceComment: Bool { userModifiedText || userApprovedText }
@@ -586,7 +594,80 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         isBookmarked = try c.decodeIfPresent(Bool.self, forKey: .isBookmarked) ?? false
         userApprovedTiming = try c.decodeIfPresent(Bool.self, forKey: .userApprovedTiming) ?? false
         referenceConfidence = try c.decodeIfPresent(Double.self, forKey: .referenceConfidence)
+        englishWithHonorifics = try c.decodeIfPresent(String.self, forKey: .englishWithHonorifics)
+        honorificSpans = try c.decodeIfPresent([WorkerHonorificSpan].self, forKey: .honorificSpans)
+        honorificsSourceText = try c.decodeIfPresent(String.self, forKey: .honorificsSourceText)
         verdict = try c.decodeIfPresent(WorkerConflictVerdict.self, forKey: .verdict)
+    }
+
+    /// Stage 2.5 evidence that still describes `masterText`, or nil after an edit or a pick of
+    /// different track text.
+    public var applicableHonorificEvidence: (englishWithHonorifics: String, spans: [WorkerHonorificSpan])? {
+        guard let english = honorificsSourceText, let withHonorifics = englishWithHonorifics,
+              let spans = honorificSpans, !spans.isEmpty, !withHonorifics.isEmpty,
+              masterText.trimmingCharacters(in: .whitespacesAndNewlines)
+                == english.trimmingCharacters(in: .whitespacesAndNewlines)
+        else { return nil }
+        return (withHonorifics, spans)
+    }
+}
+
+/// 12-13 Sub Compare Stage 2.5 span parity: rebuilds each row's honorific evidence from
+/// Extraction Job track cues (their `reference`) first, then from a paired enriched reference
+/// whose English is the row's AI EN layer. Rows without a single unambiguous source are cleared.
+public enum SubCompareHonorificEvidence {
+    public static func attach(
+        to rows: [SubCompareRow], tracks: [SubCompareTrack], referenceCues: [SubCompareCue]
+    ) -> [SubCompareRow] {
+        let jobTracks = Dictionary(
+            tracks.filter { $0.sourceJobUID != nil }.map { ($0.slotIndex, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var trackCues: [Int: [Int: CachedEnrichedSTTSegment]] = [:]
+        for (slot, track) in jobTracks {
+            var bySlot: [Int: CachedEnrichedSTTSegment] = [:]
+            for cue in track.cues {
+                if let reference = cue.reference, hasSpans(reference) { bySlot[cue.index] = reference }
+            }
+            if !bySlot.isEmpty { trackCues[slot] = bySlot }
+        }
+        var byEnglish: [String: CachedEnrichedSTTSegment] = [:]
+        for cue in referenceCues {
+            guard let reference = cue.reference, hasSpans(reference) else { continue }
+            let key = reference.englishTranslation.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty, byEnglish[key] == nil { byEnglish[key] = reference }
+        }
+        guard !trackCues.isEmpty || !byEnglish.isEmpty || rows.contains(where: { $0.honorificSpans != nil }) else {
+            return rows
+        }
+        return rows.map { source in
+            var row = source
+            row.englishWithHonorifics = nil
+            row.honorificSpans = nil
+            row.honorificsSourceText = nil
+            let slots = (row.selectedTrackSlot.map { [$0] } ?? []) + row.cells.keys.sorted()
+            var evidence: CachedEnrichedSTTSegment?
+            for slot in slots {
+                guard let cell = row.cells[slot], cell.cueIndices.count == 1,
+                      let reference = trackCues[slot]?[cell.cueIndices[0]] else { continue }
+                evidence = reference
+                break
+            }
+            if evidence == nil {
+                evidence = byEnglish[row.aiTranslation.trimmingCharacters(in: .whitespacesAndNewlines)]
+            }
+            if let evidence {
+                row.englishWithHonorifics = evidence.englishWithHonorifics
+                row.honorificSpans = evidence.honorificSpans
+                row.honorificsSourceText = evidence.englishTranslation
+            }
+            return row
+        }
+    }
+
+    private static func hasSpans(_ reference: CachedEnrichedSTTSegment) -> Bool {
+        !(reference.honorificSpans ?? []).isEmpty && !(reference.englishWithHonorifics ?? "").isEmpty
+            && !reference.englishTranslation.isEmpty
     }
 }
 

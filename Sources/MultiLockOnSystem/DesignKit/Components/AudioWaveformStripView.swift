@@ -18,8 +18,8 @@ struct WaveformNeighborSpan: Identifiable, Equatable, Sendable {
 /// clickable scrub-to-seek, and draggable start/end handles with magnetic `±120 ms` shot-cut snapping
 /// (hold Option to bypass snapping).
 ///
-/// 12-6b: `displayMode` defaults to `.compact`, so Timing Fixer and `KitGallery` stay unchanged. Passing a
-/// `detail` context (Sub Compare) adds the mode header and, in Detailed / Super Detailed, a zoomable
+/// 12-6b: `displayMode` defaults to `.compact`, so `KitGallery` stays unchanged. Passing a
+/// `detail` context (Sub Compare, and Timing Fixer since 12-13) adds the mode header and, in Detailed / Super Detailed, a zoomable
 /// Peak + RMS or `vDSP` spectrogram canvas with a time ruler, hover readout, visual boost, a `4 pt`
 /// drag-start threshold and the Japanese / Romaji interval lane.
 struct AudioWaveformStripView: View {
@@ -164,7 +164,7 @@ struct AudioWaveformStripView: View {
         )
     }
 
-    /// The S-041 compact strip, unchanged for Timing Fixer, `KitGallery` and Sub Compare's Compact mode.
+    /// The S-041 compact strip, unchanged for `KitGallery` and Sub Compare / Timing Fixer Compact mode.
     private var compactStrip: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
 

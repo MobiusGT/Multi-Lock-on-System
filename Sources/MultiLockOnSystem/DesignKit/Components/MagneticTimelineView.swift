@@ -76,6 +76,8 @@ struct MagneticTimelineView: View {
     @State private var session: DragSession? = nil
     @State private var speechWindow: AudioWaveformDetailWindow? = nil
     @State private var speechEdgeMs: [Int] = []
+    /// 12-13: exactly one `resizeLeftRight` push is outstanding while this is true.
+    @State private var edgeCursorPushed = false
 
     private struct DragSession {
         let hit: MagneticTimelineHit?
@@ -108,7 +110,10 @@ struct MagneticTimelineView: View {
             lane
         }
         .onChange(of: pressing) { _, active in if !active { session = nil } }
-        .onDisappear { session = nil }
+        .onDisappear {
+            session = nil
+            setEdgeCursor(false)
+        }
         .task(id: SpeechRequest(
             identity: speechSource?.identity, viewport: viewport, providedID: speechSource?.window?.id
         )) {
@@ -159,6 +164,14 @@ struct MagneticTimelineView: View {
                     .allowsHitTesting(false)
                 }
                 .contentShape(Rectangle())
+                .onContinuousHover(coordinateSpace: .local) { phase in
+                    // A drag keeps its cursor until release, even if the pointer leaves the lane.
+                    guard session?.isActive != true else { return }
+                    switch phase {
+                    case .active(let point): updateEdgeCursor(at: point, size: size)
+                    case .ended: setEdgeCursor(false)
+                    }
+                }
                 .gesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
                         .updating($pressing) { _, state, _ in state = true }
@@ -377,8 +390,34 @@ struct MagneticTimelineView: View {
         session = current
     }
 
+    // MARK: Edge Cursor
+
+    /// `resizeLeftRight` over a block's trim hit-zone, using the same hit test as a drag.
+    private func updateEdgeCursor(at point: CGPoint, size: CGSize) {
+        guard forcedState != .disabled, size.width > 1,
+              point.x >= 0, point.y >= 0, point.x <= size.width, point.y <= size.height else {
+            setEdgeCursor(false)
+            return
+        }
+        let hit = MagneticTimelineEngine.hit(
+            x: Double(point.x), lane: laneAt(y: point.y), cues: cues, viewport: viewport,
+            width: Double(size.width), selectedID: selectedCueID
+        )
+        setEdgeCursor(hit?.mode == .trimStart || hit?.mode == .trimEnd)
+    }
+
+    /// Balanced push/pop so hover exit, drag end and disappearance never leave a stuck cursor.
+    private func setEdgeCursor(_ on: Bool) {
+        guard on != edgeCursorPushed else { return }
+        if on { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+        edgeCursorPushed = on
+    }
+
     private func handleEnded(_ value: DragGesture.Value, size: CGSize) {
-        defer { session = nil }
+        defer {
+            session = nil
+            updateEdgeCursor(at: value.location, size: size)
+        }
         guard forcedState != .disabled, size.width > 1, let current = session else { return }
         if current.isActive, let mode = current.mode, let result = current.result {
             let changed = MagneticTimelineEngine.changedUpdates(result, original: cues)

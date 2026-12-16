@@ -730,7 +730,8 @@ final class ShowPreset {
             timingRules: timingRules,
             glossaryEntries: glossaryEntries,
             skipOPEDChaptersInOCR: skipOPEDChaptersInOCR,
-            customHonorifics: customHonorifics
+            customHonorifics: customHonorifics,
+            honorificsPolicy: honorificsPolicy
         )
     }
 

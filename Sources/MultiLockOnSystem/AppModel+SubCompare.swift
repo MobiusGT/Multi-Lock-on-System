@@ -165,8 +165,23 @@ extension AppModel {
         subCompareTrackScores.first { $0.slotIndex == subCompareRecommendedSlot }
     }
 
+    /// 12-13: JP CC scores on its aligned (Tier A / Tier B + nudge) video timeline once paired,
+    /// so post-eyecatch and offset dialogue is measured where it is spoken. Transcripts are
+    /// already video-locked.
     var subCompareSpeechIntervals: [SpeechInterval] {
-        SpeechInterval.fromCues(subCompareOriginalCCCues)
+        if !subCompareOriginalCCIsTranscript, !subCompareJPCCRetimedCues.isEmpty {
+            return JPCCAligner.speechIntervals(retimedCues: subCompareJPCCRetimedCues)
+        }
+        return SpeechInterval.fromCues(subCompareOriginalCCCues)
+    }
+
+    /// 12-13 Stage 2.5 span parity for Master exports (see `SubCompareHonorificEvidence`).
+    private func refreshSubCompareHonorificEvidence() {
+        let references = subCompareOriginalCCIsTranscript ? subCompareOriginalCCCues : subCompareJPCCRetimedCues
+        let updated = SubCompareHonorificEvidence.attach(
+            to: subCompareRows, tracks: subCompareTracks, referenceCues: references
+        )
+        if updated != subCompareRows { subCompareRows = updated }
     }
 
     private func notifySubCompareMutated() {
@@ -304,10 +319,19 @@ extension AppModel {
         var parsed = SubtitleFileParser.fromExportableCues(exportables)
         // Match the parser's stable sort, noise filtering and cue limit. Stage 1 alone has no score.
         let dialogue = jobCues.lazy.filter { !$0.isNoise && !$0.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let sourceLanguage = resolvedPreset(for: job)?.sourceLanguage ?? "jpn"
         for (i, cue) in zip(parsed.indices, dialogue) {
             if !cue.engineBText.isEmpty { parsed[i].confidence = cue.stage2Confidence }
             if cue.isTypeset || cue.isTypesetSweepProbe { parsed[i].styleName = "Typeset" }
             else if !cue.typesetCategory.isEmpty { parsed[i].styleName = cue.typesetCategory }
+            // 12-13: keep Stage 2.5 honorific spans with the track so Master exports match jobs.
+            if let evidence = CueHonorificEvidence(json: cue.sttHonorificsJSON) {
+                parsed[i].reference = CachedEnrichedSTTSegment(
+                    id: cue.uid, startMs: cue.startMs, endMs: cue.endMs, language: sourceLanguage,
+                    text: cue.sttOriginal, romanized: cue.sttRomanized, englishTranslation: evidence.english,
+                    englishWithHonorifics: evidence.withHonorifics, honorificSpans: evidence.spans
+                )
+            }
         }
         guard !parsed.isEmpty else {
             subCompareErrorMessage = "Selected job '\(job.title)' has zero non-noise cues to import."
@@ -340,11 +364,13 @@ extension AppModel {
             let language = resolvedPreset(for: job)?.sourceLanguage ?? "jpn"
             let segments: [CachedEnrichedSTTSegment] = jobCues.compactMap { cue in
                 guard !cue.sttOriginal.isEmpty || !cue.sttRomanized.isEmpty || !cue.sttEnglish.isEmpty else { return nil }
+                let evidence = CueHonorificEvidence(json: cue.sttHonorificsJSON)
                 return CachedEnrichedSTTSegment(
                     id: cue.uid, startMs: cue.startMs, endMs: cue.endMs, language: language, text: cue.sttOriginal,
                     romanized: cue.sttRomanized, englishTranslation: cue.sttEnglish, speakerLabel: cue.sttSpeakerLabel,
                     primaryDialogueText: cue.sttPrimaryDialogueText, mossDialogueText: cue.sttMossDialogueText,
-                    reconciliationSource: cue.sttReconciliationSource, reconciliationNote: cue.sttReconciliationNote
+                    reconciliationSource: cue.sttReconciliationSource, reconciliationNote: cue.sttReconciliationNote,
+                    englishWithHonorifics: evidence?.withHonorifics, honorificSpans: evidence?.spans
                 )
             }
             if !segments.isEmpty {
@@ -495,6 +521,7 @@ extension AppModel {
 
         subCompareRows = mergedRows
         recomputeSubCompareTimingScores(reapplyMode: true)
+        refreshSubCompareHonorificEvidence()
         if !subCompareOriginalCCCues.isEmpty { alignSubCompareReference() }
 
         if subCompareSelectedRowID == nil || !subCompareRows.contains(where: { $0.id == subCompareSelectedRowID }) {
@@ -740,6 +767,55 @@ extension AppModel {
             }
         }
         undoManager?.setActionName("Select Track \(slot + 1)")
+    }
+
+    // MARK: - 12-13 Smart Rewrap (strictly manual)
+
+    /// Rewrap candidates for Master text. Signs stay untouched; rows are cross-track alignments,
+    /// so merging is not offered here.
+    func subCompareSmartRewrapInputs() -> [SubtitleRewrapInput] {
+        subCompareRows.map { row in
+            SubtitleRewrapInput(
+                id: row.id, startMs: row.masterStartMs, endMs: row.masterEndMs, text: row.masterText,
+                isTopZone: row.masterIsTopZone, speaker: row.speakerLabel,
+                isTypeset: reviewSourceInfo(for: row).sign != nil
+            )
+        }
+    }
+
+    /// Commits checked line-break proposals to Master text in one `⌘Z` step (with redo).
+    /// Review and approval states are kept; the edit counts as user-modified text so realignment
+    /// keeps it.
+    func applySubCompareSmartRewrap(_ proposals: [SubtitleRewrapProposal], undoManager: UndoManager?) {
+        let before = subCompareRows
+        var rows = subCompareRows
+        var applied = 0
+        for proposal in proposals where !proposal.isMerge {
+            guard let index = rows.firstIndex(where: { $0.id == proposal.id }),
+                  rows[index].masterText == proposal.originalTexts[0] else { continue }
+            rows[index].masterText = proposal.proposedText
+            rows[index].userModifiedText = true
+            applied += 1
+        }
+        guard applied > 0 else { return }
+        subCompareRows = rows
+        refreshSubCompareLiveSubtitles()
+        notifySubCompareMutated()
+
+        let epoch = subCompareUndoEpoch
+        let actionName = applied == 1 ? "Smart Rewrap" : "Smart Rewrap (\(applied) Lines)"
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self, model.subCompareUndoEpoch == epoch else { return }
+            model.subCompareRows = before
+            model.refreshSubCompareLiveSubtitles()
+            model.notifySubCompareMutated()
+            undoManager?.registerUndo(withTarget: model) { [weak undoManager] model in
+                guard model.subCompareUndoEpoch == epoch else { return }
+                model.applySubCompareSmartRewrap(proposals, undoManager: undoManager)
+            }
+            undoManager?.setActionName(actionName)
+        }
+        undoManager?.setActionName(actionName)
     }
 
     func updateSubCompareMasterText(
@@ -1216,6 +1292,7 @@ extension AppModel {
             subCompareJPCCUnpairedCues = []
             subCompareJPCCRetimedCues = []
             subCompareRows = SubCompareReference.align(subCompareRows, cues: subCompareOriginalCCCues)
+            refreshSubCompareHonorificEvidence()
             return
         }
         let rows = subCompareRows
@@ -1262,6 +1339,9 @@ extension AppModel {
         subCompareJPCCReport = pairing.report
         subCompareJPCCUnpairedCues = pairing.unpairedCues
         subCompareJPCCRetimedCues = pairing.retimedCues
+        refreshSubCompareHonorificEvidence()
+        // 12-13: re-score tracks against the shifted CC timeline.
+        recomputeSubCompareTimingScores(reapplyMode: false)
     }
 
     /// Offset Nudge & Re-pair: re-runs the two-tier aligner with an explicit manual shift.
@@ -1456,9 +1536,12 @@ extension AppModel {
             mockChunkResponses: mockSTTResponses
         )
 
+        let keepsAttachedCC = !subCompareOriginalCCCues.isEmpty && !subCompareOriginalCCIsTranscript
         isSubCompareBusy = true
         subCompareErrorMessage = nil
-        subCompareStatusMessage = "Transcribing original-language audio (Stage 1.5 STT)…"
+        subCompareStatusMessage = keepsAttachedCC
+            ? "Transcribing audio to anchor JP CC pairing (Stage 1.5 STT)…"
+            : "Transcribing original-language audio (Stage 1.5 STT)…"
         let capturedSessionID = subCompareSessionID
         let procBox = WorkerProcessBox()
         subCompareSTTProcessBox = procBox
@@ -1494,6 +1577,15 @@ extension AppModel {
                 }
                 guard !outcome.segments.isEmpty else {
                     self.subCompareStatusMessage = "No speech detected on this track."
+                    return
+                }
+                // 12-13: an attached JP CC stays. The transcript (cached for this session by
+                // Stage 1.5) becomes the Tier A anchor and the aligner re-pairs against it.
+                if keepsAttachedCC, !self.subCompareOriginalCCCues.isEmpty, !self.subCompareOriginalCCIsTranscript {
+                    if native { self.refreshSubCompareWordTimings() }
+                    self.alignSubCompareReference()
+                    self.subCompareStatusMessage = "Transcribed \(outcome.segments.count) lines. Re-pairing JP CC against the transcript…"
+                    self.notifySubCompareMutated()
                     return
                 }
                 self.subCompareOriginalCCCues = outcome.segments.enumerated().map { index, segment in
@@ -1957,7 +2049,9 @@ extension AppModel {
                 exclusionMasks: preset.exclusionMasks,
                 styleSampleFilenames: preset.styleSamples.map(\.filename),
                 timingRules: preset.timingRules,
-                glossaryEntries: preset.glossaryEntries
+                glossaryEntries: preset.glossaryEntries,
+                customHonorifics: preset.customHonorifics,
+                honorificsPolicy: preset.honorificsPolicy
             )
         }
         return ShowPresetSnapshot(

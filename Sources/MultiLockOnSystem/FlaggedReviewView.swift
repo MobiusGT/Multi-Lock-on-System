@@ -63,6 +63,7 @@ private struct FlaggedReviewWorkspace: View {
     @State private var chip: ReviewChip?
     @State private var showWaveform = false
     @State private var search = ""
+    @State private var rewrapRequest: SmartRewrapRequest?
 
     init(jobID: UUID?) {
         if let jobID {
@@ -77,6 +78,7 @@ private struct FlaggedReviewWorkspace: View {
     @FocusState private var isEditorFocused: Bool
 
     private var filteredCues: [SubtitleCue] { index.visible }
+    private var rewrapJobUID: UUID? { selectedCue?.jobUID ?? model.selectedJobUID ?? activeJobCues.first?.jobUID }
     private var selectedCue: SubtitleCue? { index.selected(model.selectedCueUID) }
 
     private func refresh(rebuild: Bool = false) {
@@ -190,6 +192,14 @@ private struct FlaggedReviewWorkspace: View {
                 .disabled(activeJobCues.isEmpty)
                 .help("Toggle inline Find & Replace bar across this episode (⌥⌘F)")
 
+                SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
+                    guard let jobUID = rewrapJobUID else { return }
+                    model.flushPendingCueEdits()
+                    rewrapRequest = SmartRewrapRequest(
+                        workspace: SidebarItem.flaggedReview.title, inputs: model.smartRewrapInputs(forJob: jobUID), jobUID: jobUID
+                    )
+                }
+
                 if let jobUID = selectedCue?.jobUID ?? model.selectedJobUID {
                     Button {
                         model.runStage3Cleanup(for: jobUID)
@@ -222,6 +232,12 @@ private struct FlaggedReviewWorkspace: View {
         .onKeyPress(.downArrow) {
             guard !isEditorFocused else { return .ignored }
             return triage(.step(1)) ? .handled : .ignored
+        }
+        .sheet(item: $rewrapRequest) { request in
+            SmartRewrapSheetView(request: request) { [model, undoManager] proposals in
+                guard let jobUID = request.jobUID else { return }
+                model.applySmartRewrap(proposals, jobUID: jobUID, undoManager: undoManager)
+            }
         }
         .sheet(item: $fullFrameCue) { cue in
             fullFrameSheetContent

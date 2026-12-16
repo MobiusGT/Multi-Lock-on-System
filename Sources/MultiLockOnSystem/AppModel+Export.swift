@@ -116,7 +116,19 @@ nonisolated struct ExportCueTable: Sendable {
 
     init(rows: [SubCompareRow], cues: [ExportableSubtitleCue]) {
         self.cues = cues
-        honorifics = cues.map { HonorificsExportCue($0) }
+        // 12-13: `makeSubCompareExportableCues` keeps rows with visible Master text, in order.
+        let exported = rows.filter { !$0.masterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if exported.count == cues.count {
+            honorifics = zip(exported, cues).map { row, cue in
+                guard let evidence = row.applicableHonorificEvidence else {
+                    return HonorificsExportCue(cue, id: row.id.uuidString)
+                }
+                return HonorificsExportCue(cue, id: row.id.uuidString, englishWithHonorifics: evidence.englishWithHonorifics,
+                                           honorificSpans: evidence.spans)
+            }
+        } else {
+            honorifics = cues.map { HonorificsExportCue($0) }
+        }
         exportable = cues.count
         inputs = rows.map { row in
             SubtitleQCCueInput(

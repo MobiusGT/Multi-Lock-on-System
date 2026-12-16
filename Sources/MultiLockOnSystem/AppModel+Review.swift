@@ -706,6 +706,203 @@ extension AppModel {
     }
 }
 
+// MARK: - 12-13 Smart Rewrap (strictly manual, one ⌘Z step)
+
+/// Work to redo after a job rewrap, undo or redo changes cues another workspace mirrors.
+enum SmartRewrapFollowUp: Sendable {
+    case none
+    case timingFixer
+}
+
+extension AppModel {
+    /// Rewrap candidates for one job. Never called on extraction, import, edit, cleanup or export:
+    /// only the explicit **Smart Rewrap…** action builds these.
+    func smartRewrapInputs(forJob jobUID: UUID) -> [SubtitleRewrapInput] {
+        fetchCues(for: jobUID).sorted { $0.index < $1.index }.map { cue in
+            SubtitleRewrapInput(
+                id: cue.uid, startMs: cue.startMs, endMs: cue.endMs, text: cue.editedText,
+                isTopZone: cue.zoneRaw == "top", speaker: cue.sttSpeakerLabel,
+                isTypeset: cue.isTypeset || cue.isTypesetSweepProbe,
+                isNoise: cue.isNoise || cue.isMissingLineProbe,
+                isLocked: cue.isDualSpeaker
+            )
+        }
+    }
+
+    /// Commits checked proposals as one undo step. Verified and approval states are kept; text
+    /// counts as user-modified per review convention, and a merge also marks its timing modified.
+    /// Proposals whose cue changed since the preview are skipped.
+    func applySmartRewrap(
+        _ proposals: [SubtitleRewrapProposal],
+        jobUID: UUID,
+        undoManager: UndoManager?,
+        followUp: SmartRewrapFollowUp = .none
+    ) {
+        flushPendingCueEdits()
+        guard !proposals.isEmpty else { return }
+        let cues = Dictionary(fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        var touched: [SmartRewrapCueSnapshot] = []
+        var removed: [SmartRewrapRemovedCue] = []
+        var deleted = Set<UUID>()
+        for proposal in proposals {
+            guard let first = cues[proposal.cueIDs[0]], !deleted.contains(first.uid),
+                  first.editedText == proposal.originalTexts[0] else { continue }
+            if proposal.isMerge {
+                guard let second = cues[proposal.cueIDs[1]], !deleted.contains(second.uid),
+                      second.editedText == proposal.originalTexts[1], second.startMs >= first.startMs else { continue }
+                touched.append(SmartRewrapCueSnapshot(first))
+                removed.append(SmartRewrapRemovedCue(second))
+                first.editedText = proposal.proposedText
+                first.endMs = max(first.endMs, second.endMs)
+                first.engineBText = [first.engineBText, second.engineBText].filter { !$0.isEmpty }.joined(separator: "\n")
+                for keyPath in [\SubtitleCue.sttOriginal, \SubtitleCue.sttRomanized, \SubtitleCue.sttEnglish]
+                where !second[keyPath: keyPath].isEmpty && second[keyPath: keyPath] != first[keyPath: keyPath] {
+                    first[keyPath: keyPath] = [first[keyPath: keyPath], second[keyPath: keyPath]]
+                        .filter { !$0.isEmpty }.joined(separator: " ")
+                }
+                first.userModifiedText = true
+                first.userModifiedTiming = true
+                deleted.insert(second.uid)
+                container.mainContext.delete(second)
+            } else {
+                touched.append(SmartRewrapCueSnapshot(first))
+                first.editedText = proposal.proposedText
+                first.userModifiedText = true
+            }
+        }
+        guard !touched.isEmpty else { return }
+        if removed.isEmpty { updateFlaggedCount(for: jobUID) } else { reindexCues(for: jobUID) }
+        try? container.mainContext.save()
+        syncMenuState()
+        runSmartRewrapFollowUp(followUp)
+
+        let count = touched.count
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.restoreSmartRewrap(touched, removed: removed, proposals: proposals, jobUID: jobUID,
+                                     followUp: followUp, undoManager: undoManager)
+        }
+        undoManager?.setActionName(count == 1 ? "Smart Rewrap" : "Smart Rewrap (\(count) Lines)")
+    }
+
+    private func restoreSmartRewrap(
+        _ touched: [SmartRewrapCueSnapshot],
+        removed: [SmartRewrapRemovedCue],
+        proposals: [SubtitleRewrapProposal],
+        jobUID: UUID,
+        followUp: SmartRewrapFollowUp,
+        undoManager: UndoManager?
+    ) {
+        flushPendingCueEdits()
+        let cues = Dictionary(fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        for snapshot in touched {
+            if let cue = cues[snapshot.uid] { snapshot.restore(cue) }
+        }
+        for cue in removed where cues[cue.uid] == nil {
+            container.mainContext.insert(cue.makeCue())
+        }
+        if removed.isEmpty { updateFlaggedCount(for: jobUID) } else { reindexCues(for: jobUID) }
+        try? container.mainContext.save()
+        syncMenuState()
+        runSmartRewrapFollowUp(followUp)
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.applySmartRewrap(proposals, jobUID: jobUID, undoManager: undoManager, followUp: followUp)
+        }
+        undoManager?.setActionName(touched.count == 1 ? "Smart Rewrap" : "Smart Rewrap (\(touched.count) Lines)")
+    }
+
+    private func runSmartRewrapFollowUp(_ followUp: SmartRewrapFollowUp) {
+        switch followUp {
+        case .none: break
+        case .timingFixer: reloadTimingFixerFromLinkedJob()
+        }
+    }
+}
+
+/// Every field a rewrap or merge changes on the cue that survives.
+private struct SmartRewrapCueSnapshot {
+    let uid: UUID
+    let editedText: String
+    let endMs: Int
+    let engineBText: String
+    let sttOriginal: String
+    let sttRomanized: String
+    let sttEnglish: String
+    let userModifiedText: Bool
+    let userModifiedTiming: Bool
+
+    init(_ cue: SubtitleCue) {
+        uid = cue.uid
+        editedText = cue.editedText
+        endMs = cue.endMs
+        engineBText = cue.engineBText
+        sttOriginal = cue.sttOriginal
+        sttRomanized = cue.sttRomanized
+        sttEnglish = cue.sttEnglish
+        userModifiedText = cue.userModifiedText
+        userModifiedTiming = cue.userModifiedTiming
+    }
+
+    func restore(_ cue: SubtitleCue) {
+        cue.editedText = editedText
+        cue.endMs = endMs
+        cue.engineBText = engineBText
+        cue.sttOriginal = sttOriginal
+        cue.sttRomanized = sttRomanized
+        cue.sttEnglish = sttEnglish
+        cue.userModifiedText = userModifiedText
+        cue.userModifiedTiming = userModifiedTiming
+    }
+}
+
+/// A merged-away cue, including the STT, honorific and clipping fields `CueUndoSnapshot` omits.
+private struct SmartRewrapRemovedCue {
+    let base: CueUndoSnapshot
+    let sttSpeakerLabel: String
+    let sttPrimaryDialogueText: String
+    let sttMossDialogueText: String
+    let sttReconciliationSource: String
+    let sttReconciliationNote: String
+    let sttHonorificsJSON: String
+    let clippedEdgesRaw: String
+    let isTextClipped: Bool
+    let isForced: Bool
+    let wasEscalated: Bool
+    let escalatedByModel: String?
+
+    var uid: UUID { base.uid }
+
+    init(_ cue: SubtitleCue) {
+        base = CueUndoSnapshot(from: cue)
+        sttSpeakerLabel = cue.sttSpeakerLabel
+        sttPrimaryDialogueText = cue.sttPrimaryDialogueText
+        sttMossDialogueText = cue.sttMossDialogueText
+        sttReconciliationSource = cue.sttReconciliationSource
+        sttReconciliationNote = cue.sttReconciliationNote
+        sttHonorificsJSON = cue.sttHonorificsJSON
+        clippedEdgesRaw = cue.clippedEdgesRaw
+        isTextClipped = cue.isTextClipped
+        isForced = cue.isForced
+        wasEscalated = cue.wasEscalated
+        escalatedByModel = cue.escalatedByModel
+    }
+
+    func makeCue() -> SubtitleCue {
+        let cue = base.makeCue()
+        cue.sttSpeakerLabel = sttSpeakerLabel
+        cue.sttPrimaryDialogueText = sttPrimaryDialogueText
+        cue.sttMossDialogueText = sttMossDialogueText
+        cue.sttReconciliationSource = sttReconciliationSource
+        cue.sttReconciliationNote = sttReconciliationNote
+        cue.sttHonorificsJSON = sttHonorificsJSON
+        cue.clippedEdgesRaw = clippedEdgesRaw
+        cue.isTextClipped = isTextClipped
+        cue.isForced = isForced
+        cue.wasEscalated = wasEscalated
+        cue.escalatedByModel = escalatedByModel
+        return cue
+    }
+}
+
 private struct BatchTextSnapshot {
     let uid: UUID
     let text: String

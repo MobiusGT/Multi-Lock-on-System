@@ -46,6 +46,7 @@ private struct STTCompareWorkspace: View {
     @State private var chip: ReviewChip?
     @State private var showWaveform = false
     @State private var search = ""
+    @State private var rewrapRequest: SmartRewrapRequest?
 
     init(jobID: UUID?) {
         if let jobID {
@@ -61,6 +62,7 @@ private struct STTCompareWorkspace: View {
 
     private var alignedCues: [SubtitleCue] { index.visible }
     private var selectedCue: SubtitleCue? { index.selected(model.selectedCueUID) }
+    private var rewrapJobUID: UUID? { model.selectedJobUID ?? activeJobCues.first?.jobUID }
 
     private func refresh(rebuild: Bool = false) {
         if rebuild { index.rebuild(activeJobCues) }
@@ -153,6 +155,14 @@ private struct STTCompareWorkspace: View {
                 .disabled(alignedCues.isEmpty)
                 .help("Toggle inline Find & Replace bar across this episode (⌥⌘F)")
 
+                SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
+                    guard let jobUID = rewrapJobUID else { return }
+                    model.flushPendingCueEdits()
+                    rewrapRequest = SmartRewrapRequest(
+                        workspace: SidebarItem.sttCompare.title, inputs: model.smartRewrapInputs(forJob: jobUID), jobUID: jobUID
+                    )
+                }
+
                 Button("Export…", systemImage: "square.and.arrow.up") {
                     model.exportTriggerCount += 1
                 }
@@ -167,6 +177,12 @@ private struct STTCompareWorkspace: View {
         .onChange(of: focusedCueUID) { _, newValue in
             if let newValue { model.selectedCueUID = newValue }
             else { model.flushPendingCueEdits() }
+        }
+        .sheet(item: $rewrapRequest) { request in
+            SmartRewrapSheetView(request: request) { [model, undoManager] proposals in
+                guard let jobUID = request.jobUID else { return }
+                model.applySmartRewrap(proposals, jobUID: jobUID, undoManager: undoManager)
+            }
         }
         .sheet(item: $inspectingCue) { cue in
             fullFrameInspectionSheet(for: cue)

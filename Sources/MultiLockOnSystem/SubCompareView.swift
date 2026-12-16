@@ -28,6 +28,7 @@ struct SubComparePage: View {
     @State private var showAIAssist = false
     @State private var ignorePunctuationAndCasingNoise = false
     @State private var showPDFExport = false
+    @State private var rewrapRequest: SmartRewrapRequest?
     @State private var showJPCCAlignment = false
 
     private struct DiffRequest: Equatable {
@@ -167,6 +168,14 @@ struct SubComparePage: View {
                 }
                 .help("Attach an MKV, MP4, M2TS, TS, or VOB video to the embedded PsychoFrame player")
 
+                SmartRewrapToolbarButton(isDisabled: model.subCompareRows.isEmpty) {
+                    rewrapRequest = SmartRewrapRequest(
+                        workspace: SidebarItem.subCompare.title,
+                        inputs: model.subCompareSmartRewrapInputs(),
+                        mergeUnavailableReason: "Sub Compare rows mirror aligned tracks, so fragments can't be merged here"
+                    )
+                }
+
                 Button("Export Diff PDF…", systemImage: "doc.richtext") {
                     showPDFExport = true
                 }
@@ -182,6 +191,11 @@ struct SubComparePage: View {
         }
         .sheet(isPresented: $showPDFExport) {
             DiffPDFSheet(visibleIDs: Set(visibleRows.map(\.id)), ignoreNoise: ignorePunctuationAndCasingNoise)
+        }
+        .sheet(item: $rewrapRequest) { request in
+            SmartRewrapSheetView(request: request) { [model, undoManager] proposals in
+                model.applySubCompareSmartRewrap(proposals, undoManager: undoManager)
+            }
         }
         .task(id: DiffRequest(revision: model.exportRevision, ignoreNoise: ignorePunctuationAndCasingNoise)) {
             await model.refreshComparisonDiff(ignoreNoise: ignorePunctuationAndCasingNoise)
@@ -616,8 +630,11 @@ struct SubComparePage: View {
         ) {
             if showAIAssist {
                 let busy = model.isSubCompareBusy || model.subComparePolishingRowID != nil
+                // 12-13: JP CC may stay attached; the transcript then anchors Tier A pairing.
+                let hasJPCC = !model.subCompareOriginalCCCues.isEmpty && !model.subCompareOriginalCCIsTranscript
+                let canTranscribe = model.subCompareOriginalCCCues.isEmpty || hasJPCC
                 HStack(spacing: Space.sm) {
-                    if model.subCompareVideoURL != nil && model.subCompareOriginalCCCues.isEmpty {
+                    if model.subCompareVideoURL != nil && canTranscribe {
                         EpisodeLanguageHintPicker(tag: model.subCompareAudioLanguageTag,
                                                   selection: Bindable(model).subCompareSTTLanguageOverride)
                             .disabled(busy)
@@ -625,8 +642,10 @@ struct SubComparePage: View {
                     Button("Transcribe Audio", systemImage: "waveform") {
                         model.transcribeSubCompareJPAudio()
                     }
-                    .disabled(busy || model.subCompareVideoURL == nil || !model.subCompareOriginalCCCues.isEmpty)
-                    .help("Transcribe attached audio when no CC is available. Translation is separate.")
+                    .disabled(busy || model.subCompareVideoURL == nil || !canTranscribe)
+                    .help(hasJPCC
+                        ? "Transcribe attached audio to anchor JP CC pairing (Tier A). Your JP CC stays attached."
+                        : "Transcribe attached audio when no CC is available. Translation is separate.")
 
                     Button("Translate & Romanize", systemImage: "character.book.closed") {
                         model.enrichSubCompareReference()

@@ -200,4 +200,81 @@ struct SubCompareEngineTests {
         #expect(rows[2].status == .missingInTrack)
         #expect(rows[2].cells[1] == nil)
     }
+
+    // MARK: 12-13 Stage 2.5 honorific span parity
+
+    // swiftlint:disable:next force_try
+    private static let span = try! JSONDecoder().decode(WorkerHonorificSpan.self, from: Data("""
+        {"start":6,"end":14,"name":"Rin","suffix":"chan","canonicalSuffix":"chan","tier":"standard",
+         "action":"strip","source":"lexicon","glossaryName":false}
+        """.utf8))
+
+    @Test("SubCompareRow decodes older sessions without honorific fields and round-trips new ones")
+    func rowHonorificFieldsAreBackwardCompatible() throws {
+        var row = SubCompareRow(rowIndex: 1, cells: [:], status: .identical, masterText: "Thanks, Rin.",
+                                masterStartMs: 1_000, masterEndMs: 2_000)
+        var legacy = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(row)) as? [String: Any])
+        #expect(legacy["honorificSpans"] == nil)
+        legacy.removeValue(forKey: "englishWithHonorifics")
+        let decodedLegacy = try JSONDecoder().decode(SubCompareRow.self, from: JSONSerialization.data(withJSONObject: legacy))
+        #expect(decodedLegacy.englishWithHonorifics == nil)
+        #expect(decodedLegacy.honorificSpans == nil)
+        #expect(decodedLegacy.honorificsSourceText == nil)
+        #expect(decodedLegacy.applicableHonorificEvidence == nil)
+
+        row.englishWithHonorifics = "Thanks, Rin-chan."
+        row.honorificSpans = [Self.span]
+        row.honorificsSourceText = "Thanks, Rin."
+        let decoded = try JSONDecoder().decode(SubCompareRow.self, from: JSONEncoder().encode(row))
+        #expect(decoded == row)
+        #expect(decoded.applicableHonorificEvidence?.englishWithHonorifics == "Thanks, Rin-chan.")
+
+        // An edit to Master text falls back to visible-text detection.
+        var edited = decoded
+        edited.masterText = "Thank you, Rin."
+        #expect(edited.applicableHonorificEvidence == nil)
+    }
+
+    @Test("Job-track and enriched-reference evidence attach to rows; unambiguous sources only")
+    func honorificEvidenceAttaches() throws {
+        let jobTrackID = UUID()
+        var jobCue = SubCompareCue(index: 1, startMs: 1_000, endMs: 2_000, text: "Thanks, Rin.")
+        jobCue.reference = CachedEnrichedSTTSegment(
+            startMs: 1_000, endMs: 2_000, language: "jpn", text: "ありがとう、凛ちゃん", englishTranslation: "Thanks, Rin.",
+            englishWithHonorifics: "Thanks, Rin-chan.", honorificSpans: [Self.span]
+        )
+        let jobTrack = SubCompareTrack(id: jobTrackID, slotIndex: 0, label: "OCR", sourceJobUID: UUID(), cues: [jobCue])
+        let fileTrack = SubCompareTrack(slotIndex: 1, label: "Fansub", cues: [
+            SubCompareCue(index: 1, startMs: 1_000, endMs: 2_000, text: "Thank you, Rin."),
+        ])
+        let row = SubCompareRow(
+            rowIndex: 1,
+            cells: [
+                0: SubCompareTrackCell(trackID: jobTrackID, slotIndex: 0, cueIndices: [1], startMs: 1_000, endMs: 2_000, text: "Thanks, Rin."),
+                1: SubCompareTrackCell(trackID: fileTrack.id, slotIndex: 1, cueIndices: [1], startMs: 1_000, endMs: 2_000, text: "Thank you, Rin."),
+            ],
+            status: .minorDiff, selectedTrackSlot: 0, masterText: "Thanks, Rin.", masterStartMs: 1_000, masterEndMs: 2_000
+        )
+        let attached = try #require(SubCompareHonorificEvidence.attach(to: [row], tracks: [jobTrack, fileTrack], referenceCues: []).first)
+        #expect(attached.honorificSpans == [Self.span])
+        #expect(attached.honorificsSourceText == "Thanks, Rin.")
+        #expect(attached.applicableHonorificEvidence != nil)
+
+        // Picking the file track's wording keeps the evidence but it no longer applies.
+        var picked = attached
+        picked.masterText = "Thank you, Rin."
+        #expect(picked.applicableHonorificEvidence == nil)
+
+        // A paired enriched reference whose English is the row's AI EN layer also counts.
+        var reference = SubCompareCue(index: 1, startMs: 1_000, endMs: 2_000, text: "ありがとう、凛ちゃん")
+        reference.reference = jobCue.reference
+        var plain = SubCompareRow(rowIndex: 1, cells: [:], status: .identical, masterText: "Thanks, Rin.",
+                                  masterStartMs: 1_000, masterEndMs: 2_000, aiTranslation: "Thanks, Rin.")
+        plain = try #require(SubCompareHonorificEvidence.attach(to: [plain], tracks: [fileTrack], referenceCues: [reference]).first)
+        #expect(plain.englishWithHonorifics == "Thanks, Rin-chan.")
+
+        // Without any source, stale evidence is cleared.
+        let cleared = try #require(SubCompareHonorificEvidence.attach(to: [attached], tracks: [fileTrack], referenceCues: []).first)
+        #expect(cleared.honorificSpans == nil)
+    }
 }

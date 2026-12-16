@@ -443,6 +443,9 @@ struct KaraokePage: View {
                     StatusBadge(title: config.tagStyle.title, symbol: "timer", tone: .neutral)
                         .help("Karaoke timing tag used for every syllable")
                     Spacer()
+                    if model.karaokeDocument != nil, model.magneticTimelinePreferences.showInKaraoke {
+                        shotCutControl
+                    }
                     if model.karaokeDocument != nil {
                         Toggle(isOn: Bindable(model).magneticTimelinePreferences.showInKaraoke) {
                             Label("Timeline", systemImage: "rectangle.split.3x1")
@@ -486,6 +489,45 @@ struct KaraokePage: View {
         }
         .gridProbe("karaoke-preview", area: "page")
         .task(id: model.karaokeVideoURL) { await model.refreshKaraokeSceneCuts() }
+    }
+
+    /// 12-13 compact, cancellable **Detect Shot Cuts** so lyric blocks snap to video cuts without
+    /// visiting Sub Compare or Timing Fixer first.
+    @ViewBuilder
+    private var shotCutControl: some View {
+        if model.isDetectingKaraokeShotCuts {
+            HStack(spacing: Space.xs) {
+                ProgressView()
+                    .controlSize(.mini)
+                Button("Cancel", systemImage: "stop.fill") {
+                    model.cancelKaraokeShotCutDetection()
+                }
+                .labelStyle(.titleAndIcon)
+                .font(.caption.weight(.medium))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Stop detecting shot cuts")
+            }
+        } else {
+            if let message = model.karaokeShotCutMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Button {
+                model.detectKaraokeShotCuts()
+            } label: {
+                Label("Detect Shot Cuts", systemImage: "scissors")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(model.karaokeVideoURL == nil)
+            .help(model.karaokeVideoURL == nil
+                ? "Attach a video to detect shot cuts"
+                : "Find major shot cuts in the song video (local, reuses the cache) so lyric blocks snap to them")
+        }
     }
 
     /// 12-12 lane over `[songStartMs, songEndMs]`: every lyric line as a block, trimmed or shifted

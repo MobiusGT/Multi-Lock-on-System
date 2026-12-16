@@ -39,41 +39,45 @@ struct ViewerPreferences {
 
 /// 12-6b Sub Compare waveform choices persisted beside the other viewer preferences.
 /// A nil store keeps previews and automated runs on the defaults.
+/// 12-6b waveform display preferences. 12-13 reuses the shape for Timing Fixer under its own
+/// `prefix` so each workspace keeps independent persisted choices (both default to `.compact`).
 struct SubCompareWaveformPreferences: Equatable {
-    private static let modeKey = "subCompare.waveform.displayMode"
-    private static let styleKey = "subCompare.waveform.rendererStyle"
-    private static let boostKey = "subCompare.waveform.visualBoost"
-    private static let scriptKey = "subCompare.waveform.intervalScript"
+    static let subCompareKeyPrefix = "subCompare"
+    static let timingFixerKeyPrefix = "timingFixer"
+    private static func modeKey(_ prefix: String) -> String { "\(prefix).waveform.displayMode" }
+    private static func styleKey(_ prefix: String) -> String { "\(prefix).waveform.rendererStyle" }
+    private static func boostKey(_ prefix: String) -> String { "\(prefix).waveform.visualBoost" }
+    private static func scriptKey(_ prefix: String) -> String { "\(prefix).waveform.intervalScript" }
 
     var displayMode: AudioWaveformDisplayMode = .compact
     var rendererStyle: AudioWaveformRendererStyle = .waveform
     var visualBoost: Double = WaveformVisualBoost.defaultValue
     var intervalScript: WaveformIntervalScript = .japanese
 
-    static func load(from defaults: UserDefaults?) -> Self {
+    static func load(from defaults: UserDefaults?, prefix: String = subCompareKeyPrefix) -> Self {
         var prefs = Self()
         guard let defaults else { return prefs }
-        if let raw = defaults.string(forKey: modeKey), let mode = AudioWaveformDisplayMode(rawValue: raw) {
+        if let raw = defaults.string(forKey: modeKey(prefix)), let mode = AudioWaveformDisplayMode(rawValue: raw) {
             prefs.displayMode = mode
         }
-        if let raw = defaults.string(forKey: styleKey), let style = AudioWaveformRendererStyle(rawValue: raw) {
+        if let raw = defaults.string(forKey: styleKey(prefix)), let style = AudioWaveformRendererStyle(rawValue: raw) {
             prefs.rendererStyle = style
         }
-        if let boost = defaults.object(forKey: boostKey) as? Double {
+        if let boost = defaults.object(forKey: boostKey(prefix)) as? Double {
             prefs.visualBoost = WaveformVisualBoost.clamp(boost)
         }
-        if let raw = defaults.string(forKey: scriptKey), let script = WaveformIntervalScript(rawValue: raw) {
+        if let raw = defaults.string(forKey: scriptKey(prefix)), let script = WaveformIntervalScript(rawValue: raw) {
             prefs.intervalScript = script
         }
         return prefs
     }
 
-    func save(to defaults: UserDefaults?) {
+    func save(to defaults: UserDefaults?, prefix: String = subCompareKeyPrefix) {
         guard let defaults else { return }
-        defaults.set(displayMode.rawValue, forKey: Self.modeKey)
-        defaults.set(rendererStyle.rawValue, forKey: Self.styleKey)
-        defaults.set(WaveformVisualBoost.clamp(visualBoost), forKey: Self.boostKey)
-        defaults.set(intervalScript.rawValue, forKey: Self.scriptKey)
+        defaults.set(displayMode.rawValue, forKey: Self.modeKey(prefix))
+        defaults.set(rendererStyle.rawValue, forKey: Self.styleKey(prefix))
+        defaults.set(WaveformVisualBoost.clamp(visualBoost), forKey: Self.boostKey(prefix))
+        defaults.set(intervalScript.rawValue, forKey: Self.scriptKey(prefix))
     }
 }
 
@@ -316,6 +320,7 @@ final class AppModel {
     @ObservationIgnored
     var subComparePCMCache = AudioPCMWindowCache()
     @ObservationIgnored var subCompareLastDetailWindow: AudioWaveformDetailWindow?
+    /// Keyed by spectrogram frame ID, so Timing Fixer (12-13) shares it safely.
     @ObservationIgnored let subCompareSpectrogramTiles = SpectrogramTileCache()
 
     @ObservationIgnored
@@ -356,6 +361,22 @@ final class AppModel {
     var timingFixerCustomFPSScale: Double? = nil
     var timingFixerVFRRescaleAcknowledged: Bool = false
     var timingFixerWaveformWindow: AudioWaveformWindow? = nil
+    /// 12-13 Detailed / Super Detailed waveform for Timing Fixer (persisted, `.compact` default).
+    var timingFixerWaveformPreferences = SubCompareWaveformPreferences() {
+        didSet {
+            guard timingFixerWaveformPreferences != oldValue else { return }
+            timingFixerWaveformPreferences.save(
+                to: subCompareWaveformDefaults, prefix: SubCompareWaveformPreferences.timingFixerKeyPrefix
+            )
+        }
+    }
+    var timingFixerWaveformZoomSpanMs: Int = WaveformZoom.defaultSpanMs
+    /// Super Detailed lane sources for a job-linked session: Stage 1.5 words and job STT lines.
+    var timingFixerWordTimedSegments: [CachedSTTSegment] = []
+    var timingFixerIntervalReferences: [WaveformTranscriptReference] = []
+    @ObservationIgnored var timingFixerWordTimingKey: String?
+    @ObservationIgnored var timingFixerWordTimingTask: Task<Void, Never>?
+    @ObservationIgnored var timingFixerLastDetailWindow: AudioWaveformDetailWindow?
     var isLoadingTimingFixerWaveform: Bool = false
     var timingFixerWaveformError: String? = nil
     var isTimingFixerBusy: Bool = false
@@ -444,10 +465,15 @@ final class AppModel {
     @ObservationIgnored let karaokeStateWrites = KaraokeStateWriteQueue()
     @ObservationIgnored var karaokeStateRestoreTask: Task<Void, Never>? = nil
     @ObservationIgnored var isKaraokePersistenceSuspended = false
-    /// 12-12 Magnetic Timeline: cached major (`>= 0.30`) shot cuts for the karaoke media (never detected
-    /// here) and the padded Peak + RMS windows its speech edges come from.
+    /// 12-12 Magnetic Timeline: major (`>= 0.30`) shot cuts for the karaoke media (cached, or detected
+    /// on demand since 12-13) and the padded Peak + RMS windows its speech edges come from.
     var karaokeSceneCutMs: [Int] = []
     @ObservationIgnored var karaokeSceneCutKey: String?
+    /// 12-13 on-demand **Detect Shot Cuts** for the song video (cancellable, off the main actor).
+    var isDetectingKaraokeShotCuts = false
+    var karaokeShotCutMessage: String?
+    @ObservationIgnored var karaokeShotCutTask: Task<Void, Never>?
+    @ObservationIgnored var karaokeShotCutProcessBox = LocalProcessBox()
     @ObservationIgnored var karaokePCMCache = AudioPCMWindowCache(capacity: 2)
 
     // MARK: - Glossary Auto-Extractor State (S-051)
@@ -677,6 +703,9 @@ final class AppModel {
         let waveformDefaults: UserDefaults? = Store.isOverridden ? nil : .standard
         subCompareWaveformDefaults = waveformDefaults
         subCompareWaveformPreferences = SubCompareWaveformPreferences.load(from: waveformDefaults)
+        timingFixerWaveformPreferences = SubCompareWaveformPreferences.load(
+            from: waveformDefaults, prefix: SubCompareWaveformPreferences.timingFixerKeyPrefix
+        )
         magneticTimelinePreferences = MagneticTimelinePreferences.load(from: waveformDefaults)
         subComparePlayer = viewer.makePlayer()
         timingFixerPlayer = viewer.makePlayer()
@@ -763,6 +792,9 @@ final class AppModel {
         timingFixerAuditTask?.cancel()
         timingFixerAttachTask?.cancel()
         timingFixerWaveformTask?.cancel()
+        timingFixerWordTimingTask?.cancel()
+        karaokeShotCutTask?.cancel()
+        karaokeShotCutProcessBox.cancel()
         aiDraftsTask?.cancel()
         glossaryExtractTask?.cancel()
         dialoguePolisherTask?.cancel()

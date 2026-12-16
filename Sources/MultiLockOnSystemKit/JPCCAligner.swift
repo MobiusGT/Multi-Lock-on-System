@@ -165,6 +165,18 @@ public enum JPCCAligner: Sendable {
         return JPCCPairing(report: report, retimedCues: retimed, rowCueIDs: rowCueIDs, unpairedCueIDs: unpaired)
     }
 
+    /// 12-13 timing-score speech reference: dialogue CC cues on the English (video) timeline after
+    /// Tier A / Tier B retiming and Offset Nudge, so post-eyecatch and post-offset lines score where
+    /// they are spoken. SDH, signs and `♪`-only cues are excluded.
+    public static func speechIntervals(for pairing: JPCCPairing) -> [SpeechInterval] {
+        SpeechInterval.fromCues(pairing.retimedCues.filter { !isNonDialogue($0) })
+    }
+
+    /// Same as `speechIntervals(for:)` for retimed cues kept by the caller.
+    public static func speechIntervals(retimedCues: [SubCompareCue]) -> [SpeechInterval] {
+        SpeechInterval.fromCues(retimedCues.filter { !isNonDialogue($0) })
+    }
+
     /// Writes the paired CC text (and any enriched Romaji / AI EN layers) into each row.
     /// Rows without a pair are cleared.
     public static func apply(_ pairing: JPCCPairing, to rows: [SubCompareRow]) -> [SubCompareRow] {
