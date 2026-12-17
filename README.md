@@ -143,7 +143,7 @@ cd Multi-Lock-on-System
 
 ## AI Disclosure
 
-This app was made with Gemini 4 Neon, ChatGPT 6.3 Astra and Claude 5.5 Opus.
+Multi Lock-on System was built with AI assistance from OpenAI GPT-6.3 Astra, Google Gemini 4 Neon, and Anthropic Claude Opus 5.5 for architecture, implementation, and cross-review.
 
 ---
 
