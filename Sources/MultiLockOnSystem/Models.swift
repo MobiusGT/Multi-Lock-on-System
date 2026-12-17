@@ -236,6 +236,15 @@ final class AppModel {
     var isAuditingSeason = false
     @ObservationIgnored var seasonConsistencyTask: Task<Void, Never>?
     @ObservationIgnored var seasonConsistencyGeneration: UInt64 = 0
+    // 12-19b Season Progress Matrix (`AppModel+SeasonProgress.swift`), evaluated off the main actor.
+    var seasonProgressSummary: SeasonProgressSummary?
+    var seasonProgressPresetFilter: UUID?
+    var seasonProgressErrorMessage: String?
+    var isComputingSeasonProgress = false
+    @ObservationIgnored var seasonProgressTask: Task<Void, Never>?
+    @ObservationIgnored var seasonProgressGeneration: UInt64 = 0
+    // 12-19b Help > Keyboard Shortcuts… (⌘/) HUD (`KeyboardShortcutsHUDView.swift`).
+    var showKeyboardShortcuts = false
     var reviewFilter: ReviewFilter = .flaggedOnly
     var sttCompareLayout: STTCompareLayoutMode = .cards
     var showSTTOriginal: Bool = true

@@ -1,14 +1,31 @@
 import MultiLockOnSystemKit
 import SwiftUI
 
+/// 12-19b: the Season panel's two views. Consistency Drift is the default every time the panel opens.
+enum SeasonPanelMode: String, CaseIterable, Identifiable {
+    case consistencyDrift
+    case progressMatrix
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .consistencyDrift: "Consistency Drift"
+        case .progressMatrix: "Progress Matrix"
+        }
+    }
+}
+
 /// S-055 (11C-2b) Season Consistency panel inside Capture & Queue. The audit runs off the main actor
 /// (`AppModel.refreshSeasonConsistency`); this view only reads the finished `SeasonConsistencyReport`.
+/// 12-19b adds the Progress Matrix as a second view of the same panel.
 struct SeasonConsistencyPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     let jobs: [ExtractionJob]
     let presets: [ShowPreset]
 
+    @State private var mode: SeasonPanelMode = .consistencyDrift
     @State private var showFixGroups = true
     @State private var collapsedCategories: Set<SeasonFindingCategory> = []
 
@@ -18,49 +35,82 @@ struct SeasonConsistencyPanel: View {
     }
 
     var body: some View {
-        let choices = model.seasonScopeChoices(jobs: jobs, presets: presets)
-        let scope = model.resolvedSeasonScope(in: choices, jobs: jobs, presets: presets)
-
         SectionCard {
             VStack(alignment: .leading, spacing: Space.md) {
-                header(report: model.seasonConsistencyReport)
+                AdaptiveOptionPicker(
+                    "Season View",
+                    options: SeasonPanelMode.allCases,
+                    selection: $mode,
+                    help: "Switch between cross-episode Consistency Drift and the season Progress Matrix"
+                ) { $0.title }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .gridProbe("season-mode", area: "season-consistency")
 
-                if choices.count > 1, let scope {
-                    AdaptiveOptionPicker(
-                        "Season",
-                        options: choices,
-                        selection: Binding(
-                            get: { scope },
-                            set: { choice in
-                                model.seasonConsistencyAnchorPresetUID = choice.id
-                                model.refreshSeasonConsistency()
-                            }
-                        ),
-                        help: "Show Presets that share a Show Glossary term are audited together as one season"
-                    ) { $0.title }
-                    .gridProbe("season-scope", area: "season-consistency")
+                switch mode {
+                case .consistencyDrift:
+                    consistencyDrift
+                case .progressMatrix:
+                    SeasonProgressMatrixView(jobs: jobs, presets: presets)
                 }
-
-                if let message = model.seasonConsistencyErrorMessage {
-                    InlineBanner(
-                        symbol: "exclamationmark.triangle.fill",
-                        title: "Season Audit Issue",
-                        detail: message,
-                        tone: .error,
-                        actionTitle: "Re-run Audit",
-                        actionHelp: "Audit every episode in this season again"
-                    ) {
-                        model.refreshSeasonConsistency()
-                    }
-                }
-
-                content(report: model.seasonConsistencyReport)
             }
         }
         .gridArea("season-consistency", inset: Space.lg)
-        .onAppear { model.refreshSeasonConsistency() }
-        .onChange(of: auditKey) { _, _ in model.refreshSeasonConsistency() }
+        .onAppear {
+            if mode == .consistencyDrift { model.refreshSeasonConsistency() }
+        }
+        .onChange(of: auditKey) { _, _ in
+            if mode == .consistencyDrift { model.refreshSeasonConsistency() }
+        }
+        .onChange(of: mode) { _, newMode in
+            if newMode == .consistencyDrift { model.refreshSeasonConsistency() }
+        }
         .kitMotion(.gentle, value: model.isAuditingSeason)
+        .kitMotion(.smooth, value: mode)
+    }
+
+    // MARK: Consistency Drift
+
+    @ViewBuilder
+    private var consistencyDrift: some View {
+        let choices = model.seasonScopeChoices(jobs: jobs, presets: presets)
+        let scope = model.resolvedSeasonScope(in: choices, jobs: jobs, presets: presets)
+
+        VStack(alignment: .leading, spacing: Space.md) {
+            header(report: model.seasonConsistencyReport)
+
+            if choices.count > 1, let scope {
+                AdaptiveOptionPicker(
+                    "Season",
+                    options: choices,
+                    selection: Binding(
+                        get: { scope },
+                        set: { choice in
+                            model.seasonConsistencyAnchorPresetUID = choice.id
+                            model.refreshSeasonConsistency()
+                        }
+                    ),
+                    help: "Show Presets that share a Show Glossary term are audited together as one season"
+                ) { $0.title }
+                .gridProbe("season-scope", area: "season-consistency")
+            }
+
+            if let message = model.seasonConsistencyErrorMessage {
+                InlineBanner(
+                    symbol: "exclamationmark.triangle.fill",
+                    title: "Season Audit Issue",
+                    detail: message,
+                    tone: .error,
+                    actionTitle: "Re-run Audit",
+                    actionHelp: "Audit every episode in this season again"
+                ) {
+                    model.refreshSeasonConsistency()
+                }
+            }
+
+            content(report: model.seasonConsistencyReport)
+        }
     }
 
     // MARK: Header

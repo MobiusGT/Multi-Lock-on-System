@@ -26,6 +26,11 @@ struct ContentView: View {
         )
     }
 
+    /// 12-19b Keyboard Shortcuts HUD: sheet width, up to the default window height less two section margins a side.
+    private var shortcutsSheetHeight: CGFloat {
+        max(LayoutMetric.sheetRegular, min(windowSize.height, LayoutMetric.windowDefaultHeight) - Space.section * 4)
+    }
+
     var body: some View {
         @Bindable var model = model
 
@@ -176,6 +181,12 @@ struct ContentView: View {
             EpisodeCheckpointsSheetView(session: session, undoManager: undoManager)
                 .environment(model)
                 .frame(width: checkpointsSheetSize.width, height: checkpointsSheetSize.height)
+                .presentationSizing(.fitted)
+        }
+        .sheet(isPresented: $model.showKeyboardShortcuts) {
+            KeyboardShortcutsHUDView()
+                .environment(model)
+                .frame(width: LayoutMetric.sheetWide, height: shortcutsSheetHeight)
                 .presentationSizing(.fitted)
         }
         .task {

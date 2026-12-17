@@ -48,6 +48,7 @@ struct MultiLockOnSystemApp: App {
                         activeModel?.cancelGlossaryExtractBackgroundWork()
                         activeModel?.cancelDialoguePolisherBackgroundWork()
                         activeModel?.cancelSeasonConsistencyAudit()
+                        activeModel?.cancelSeasonProgress()
                         activeModel?.cancelTheaterQCBackgroundWork()
                         activeModel?.chapterGenerationProcessBox.terminateTreeAndClear()
                         activeModel?.smartDropTask?.cancel()
@@ -413,6 +414,12 @@ struct AppViewHelpCommandSet: Commands {
 
         CommandGroup(after: .help) {
             Divider()
+            // 12-19b: ⌘/. ⌘K stays reserved for the Command Palette.
+            Button("Keyboard Shortcuts…") {
+                model.toggleKeyboardShortcuts()
+            }
+            .keyboardShortcut("/", modifiers: [.command])
+
             Button("View on GitHub…") {
                 NSWorkspace.shared.open(AppConstants.repositoryURL)
             }
