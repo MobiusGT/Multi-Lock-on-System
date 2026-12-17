@@ -141,13 +141,14 @@ struct AppCommandSet: Commands {
         CommandGroup(after: .textEditing) {
             Divider()
             Button("Find and Replace…") {
-                if model.sidebar != .flaggedReview && model.sidebar != .sttCompare {
+                // 12-18: Sub Compare hosts the bar for Master text too.
+                if model.sidebar != .flaggedReview && model.sidebar != .sttCompare && model.sidebar != .subCompare {
                     model.sidebar = .flaggedReview
                 }
                 model.showFindReplaceBar.toggle()
             }
             .keyboardShortcut("f", modifiers: [.command, .option])
-            .disabled(!menuState.hasAnyCues)
+            .disabled(!menuState.hasAnyCues && !(menuState.isSubCompareActive && menuState.hasSubCompareRows))
         }
 
         CommandMenu("Cue") {

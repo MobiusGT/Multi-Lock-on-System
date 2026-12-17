@@ -101,11 +101,9 @@ private struct STTCompareWorkspace: View {
             }
 
             if model.showFindReplaceBar {
-                FindReplaceBarView(
-                    jobUID: model.selectedJobUID ?? activeJobCues.first?.jobUID,
-                    cues: activeJobCues,
-                    textsByJob: index.textsByJob
-                )
+                FindReplaceBarView(source: rewrapJobUID.map(CueRewriteSource.job)) { uid in
+                    model.selectedCueUID = uid
+                }
                 .overlay(alignment: .bottom) { Divider() }
             }
 
@@ -153,7 +151,7 @@ private struct STTCompareWorkspace: View {
                     Label("Find & Replace", systemImage: "text.magnifyingglass")
                 }
                 .disabled(alignedCues.isEmpty)
-                .help("Toggle inline Find & Replace bar across this episode (⌥⌘F)")
+                .help("Toggle the ASS-tag-safe Find & Replace bar with Before → After preview (⌥⌘F)")
 
                 SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
                     guard let jobUID = rewrapJobUID else { return }

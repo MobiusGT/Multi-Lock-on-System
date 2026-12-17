@@ -41,6 +41,8 @@ struct ExportSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openSettings) private var openSettings
     @Environment(\.undoManager) private var undoManager
+    /// 12-18 the main window's undo manager, so QC Fix-It changes share one `⌘Z` history with the workspaces.
+    var mainUndoManager: UndoManager? = nil
 
     @State private var format: SubtitleExportFormat = .ass
     @State private var includeSRT: Bool = true
@@ -53,6 +55,8 @@ struct ExportSheetView: View {
     @State private var showStyleOverride: Bool = false
     @State private var qcReport: SubtitleQCReport = SubtitleQCReport()
     @State private var showQCDetails: Bool = false
+    @State private var qcFixableCount = 0
+    @State private var qcFixRequest: QCFixItRequest?
     @State private var alsoMuxMKV: Bool = false
     @State private var showMuxSection: Bool = false
     @State private var muxTrackTitle: String = "English (Multi Lock-on)"
@@ -116,6 +120,7 @@ struct ExportSheetView: View {
     private var skippedNoiseCount: Int { context?.table.noise ?? 0 }
     private var typesetCount: Int { context?.table.typeset ?? 0 }
     private var revisionCount: Int { context?.revisions.count ?? 0 }
+    private var theaterQCNoteCount: Int { context?.includeTheaterQCNotes == true ? context?.theaterQCNoteCount ?? 0 : 0 }
     private var exportWidth: Int { context?.options.videoWidth ?? 1920 }
     private var exportHeight: Int { context?.options.videoHeight ?? 1080 }
     private var exportTitle: String { context?.options.title ?? "Subtitles" }
@@ -268,6 +273,16 @@ struct ExportSheetView: View {
         .task(id: styleDraft.globalTimingOffsetMs) {
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             await refreshQCReport()
+        }
+        .task(id: preflight?.styleNames) {
+            // 12-18: the missing-style check needs the rendered `[V4+ Styles]` names from pre-flight.
+            guard preflight?.styleNames != nil else { return }
+            await refreshQCReport()
+        }
+        .sheet(item: $qcFixRequest) { request in
+            QCFixItSheetView(request: request) { [model, mainUndoManager, undoManager] proposals in
+                model.applyQCFixes(proposals, source: request.source, undoManager: mainUndoManager ?? undoManager)
+            }
         }
         .interactiveDismissDisabled(exportTask != nil)
         .onDisappear {
@@ -476,7 +491,7 @@ struct ExportSheetView: View {
                 includeKaraoke = prepared.karaoke?.matches(mediaPath: prepared.mediaPath) ?? false
                 muxFontPaths.removeAll()
                 destinationURL = prepared.directory ?? FileManager.default.temporaryDirectory
-                includeReleaseNotes = !prepared.revisions.isEmpty
+                includeReleaseNotes = prepared.defaultIncludesReleaseNotes
                 styleDraft = prepared.options.assStyle
                 cancelChapterBackgroundWork(teardownPlayer: false)
                 chapterDrafts = prepared.proposeBaselineChapters()
@@ -658,9 +673,7 @@ struct ExportSheetView: View {
                         isOn: $includeReleaseNotes,
                         title: isSubCompareExport ? "Comparison & Polish Notes (_release_notes.md)" : "Translation Release Notes (_release_notes.md)",
                         filename: "\(filenameStem)_release_notes.md",
-                        detail: revisionCount > 0
-                            ? "Markdown summary of \(revisionCount) \(isSubCompareExport ? "track selection / AI polish note" : "approved translation revision")\(revisionCount == 1 ? "" : "s") with timestamps."
-                            : "Optional Markdown summary (0 notes logged).",
+                        detail: releaseNotesDetail,
                         help: "Write a companion Markdown table documenting track picks, timing overrides, or accepted translation edits"
                     )
                 }
@@ -672,6 +685,18 @@ struct ExportSheetView: View {
                     .strokeBorder(Surface.hairline, lineWidth: 1)
             )
         }
+    }
+
+    private var releaseNotesDetail: String {
+        var parts: [String] = []
+        if revisionCount > 0 {
+            parts.append("\(revisionCount) \(isSubCompareExport ? "track selection / AI polish note" : "approved translation revision")\(revisionCount == 1 ? "" : "s")")
+        }
+        if theaterQCNoteCount > 0 {
+            parts.append("\(theaterQCNoteCount) Theater QC \(theaterQCNoteCount == 1 ? "note" : "notes")")
+        }
+        guard !parts.isEmpty else { return "Optional Markdown summary (0 notes logged)." }
+        return "Markdown summary of \(parts.joined(separator: " and ")) with timestamps."
     }
 
     private func karaokeMergeRow(_ karaoke: KaraokeMergeSnapshot) -> some View {
@@ -745,7 +770,7 @@ struct ExportSheetView: View {
                     Spacer(minLength: Space.xs)
                     InfoPopoverButton(
                         title: "Pre-Export Subtitle QC",
-                        message: "Automatically checks all exportable cues for reading speed spikes (> 22 / > 28 CPS), line count (> 2 rows) and length (> 42 chars), sub-minimum flashes (< 500 ms), same-zone overlaps after timing offset, and punctuation or unclosed italic tag glitches."
+                        message: "Automatically checks all exportable cues for reading speed spikes (> 22 / > 28 CPS), line count (> 2 rows) and length (> 42 chars), sub-minimum flashes (< 500 ms), same-zone overlaps after timing offset, and punctuation or unclosed italic tag glitches.\n\nAnime release checks cover leaked full-width Japanese punctuation, malformed {…} braces, styles missing from [V4+ Styles], dialogue longer than 7 s and stacked Bottom cues that can move to Top (\\an8)."
                     )
                 }
                 .padding(Space.md)
@@ -782,9 +807,15 @@ struct ExportSheetView: View {
                                 )
                             }
                             Spacer()
+                            if qcFixableCount > 0 {
+                                Button("Review Auto-Fixes…") { openQCFixIt() }
+                                    .controlSize(.small)
+                                    .disabled(exportTask != nil)
+                                    .help("Preview \(qcFixableCount) mechanical \(qcFixableCount == 1 ? "fix" : "fixes") with Before → After diffs. Nothing changes until you apply, and applied fixes undo in one ⌘Z step.")
+                            }
                             InfoPopoverButton(
                                 title: "Pre-Export Subtitle QC",
-                                message: "QC checks are non-blocking: jump straight to any line to polish it, or export immediately as-is."
+                                message: "QC checks are non-blocking: jump straight to any line to polish it, or export immediately as-is.\n\nAnime release checks also flag leaked full-width Japanese punctuation, malformed {…} braces, styles missing from [V4+ Styles], dialogue longer than 7 s and stacked Bottom cues that can move to Top (\\an8). Review Auto-Fixes… previews the mechanical fixes; nothing is fixed automatically."
                             )
                         }
 
@@ -856,15 +887,38 @@ struct ExportSheetView: View {
         guard let inputs = context?.table.inputs else { return }
         let style = styleDraft
         let revision = loadedRevision
-        let report = await Self.lint(inputs, style: style)
+        let styleNames = exportsASS ? preflight?.styleNames : nil
+        let (report, fixable) = await Self.lint(inputs, style: style, styleNames: styleNames)
         guard !Task.isCancelled, revision == loadedRevision,
               styleDraft.globalTimingOffsetMs == style.globalTimingOffsetMs else { return }
         qcReport = report
+        qcFixableCount = fixable
     }
 
+    /// Lints and counts the mechanical fixes on the same snapshot. Neither changes a cue.
     @concurrent
-    private nonisolated static func lint(_ inputs: [SubtitleQCCueInput], style: ASSStyleOptions) async -> SubtitleQCReport {
-        SubtitleQCLinter.lint(cues: inputs, assStyle: style)
+    private nonisolated static func lint(
+        _ inputs: [SubtitleQCCueInput], style: ASSStyleOptions, styleNames: Set<String>?
+    ) async -> (SubtitleQCReport, Int) {
+        let report = SubtitleQCLinter.lint(cues: inputs, assStyle: style, availableStyleNames: styleNames)
+        let fixable = SubtitleQCFixEngine.proposals(for: inputs, globalTimingOffsetMs: style.globalTimingOffsetMs).count
+        return (report, fixable)
+    }
+
+    /// 12-18 strictly manual: snapshots the live cues only when the user asks for the Fix-It preview.
+    private func openQCFixIt() {
+        guard exportTask == nil, let context, model.flushPendingCueEdits() else { return }
+        if context.isComparison {
+            qcFixRequest = QCFixItRequest(
+                workspace: "Master Track", source: .subCompare(sessionID: model.subCompareSessionID),
+                inputs: model.subCompareQCInputs(), globalTimingOffsetMs: styleDraft.globalTimingOffsetMs
+            )
+        } else {
+            qcFixRequest = QCFixItRequest(
+                workspace: context.options.title, source: .job(context.id),
+                inputs: model.qcInputs(forJob: context.id), globalTimingOffsetMs: styleDraft.globalTimingOffsetMs
+            )
+        }
     }
 
     private func jumpToQCIssue(_ issue: SubtitleQCIssue) {

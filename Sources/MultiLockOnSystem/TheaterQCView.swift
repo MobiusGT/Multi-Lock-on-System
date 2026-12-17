@@ -154,13 +154,21 @@ private struct TheaterQCCanvas: View {
     let session: TheaterQCSession
     let player: PsychoFramePlayerController
 
+    @State private var videoContentRect: CGRect = .zero
+
     var body: some View {
         ZStack {
             Surface.videoCanvas
 
             if player.loadedVideoURL != nil, !session.mediaMissing {
-                PsychoFrameViewport(controller: player.engine)
-                    .accessibilityLabel("Video")
+                PsychoFrameViewport(controller: player.engine) { rect in
+                    videoContentRect = rect
+                }
+                .accessibilityLabel("Video")
+                .overlay {
+                    // 12-18 reuses the player's persisted safe-area guide; no second overlay.
+                    TitleSafeGuideOverlay(videoContentRect: videoContentRect)
+                }
             }
 
             if player.isLoadingMedia {
@@ -210,6 +218,8 @@ private struct TheaterQCTopHUD: View {
             TheaterHDRBadge(player: player)
 
             Spacer(minLength: Space.sm)
+
+            TitleSafeGuideToggle()
 
             Button {
                 session.showsDrawer.toggle()

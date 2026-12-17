@@ -117,7 +117,7 @@ struct ContentView: View {
             Text(issue.detail)
         }
         .sheet(isPresented: $showExportSheet) {
-            ExportSheetView()
+            ExportSheetView(mainUndoManager: undoManager)
                 .environment(model)
         }
         .sheet(

@@ -818,6 +818,57 @@ extension AppModel {
         undoManager?.setActionName(actionName)
     }
 
+    // MARK: - 12-18 Find & Replace and QC Fix-It (undo registered by `AppModel+Review`)
+
+    func subCompareFindReplaceItems(sessionID: UUID) -> [FindReplaceItem] {
+        subCompareRows.map { row in
+            FindReplaceItem(id: row.id, cueIndex: row.rowIndex, startMs: row.masterStartMs, text: row.masterText,
+                            episodeID: sessionID, episodeTitle: subCompareSessionTitle)
+        }
+    }
+
+    /// QC Fix-It candidates for Master rows, matching the export sheet's QC inputs. Sign rows are marked
+    /// typeset so no fix ever touches them.
+    func subCompareQCInputs() -> [SubtitleQCCueInput] {
+        var inputs = ExportCueTable.qcInputs(rows: subCompareRows)
+        for (offset, row) in subCompareRows.enumerated() where reviewSourceInfo(for: row).sign != nil {
+            inputs[offset].isTypeset = true
+        }
+        return inputs
+    }
+
+    /// Rewrites Master rows whose text still reads `expectedText` (and flips them to Top when asked).
+    /// Returns the rows before the change, or nil when nothing changed.
+    func rewriteSubCompareMasterRows(_ rewrites: [CueRewrite]) -> (before: [SubCompareRow], applied: Int)? {
+        let before = subCompareRows
+        var rows = subCompareRows
+        let positions = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var applied = 0
+        for rewrite in rewrites {
+            guard let index = positions[rewrite.cueID], rows[index].masterText == rewrite.expectedText else { continue }
+            let changesText = rows[index].masterText != rewrite.newText
+            let moves = rewrite.moveToTopZone && !rows[index].masterIsTopZone
+            guard changesText || moves else { continue }
+            if changesText {
+                rows[index].masterText = rewrite.newText
+                rows[index].userModifiedText = true
+            }
+            if moves { rows[index].masterIsTopZone = true }
+            applied += 1
+        }
+        guard applied > 0 else { return nil }
+        subCompareRows = rows
+        refreshSubCompareLiveSubtitles()
+        notifySubCompareMutated()
+        return (before, applied)
+    }
+
+    func restoreSubCompareMasterRows(_ rows: [SubCompareRow]) {
+        subCompareRows = rows
+        refreshSubCompareLiveSubtitles()
+        notifySubCompareMutated()
+    }
+
     func updateSubCompareMasterText(
         rowID: UUID,
         text: String,

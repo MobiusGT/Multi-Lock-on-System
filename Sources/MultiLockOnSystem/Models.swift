@@ -15,12 +15,22 @@ nonisolated enum BackgroundIO {
 /// A nil store keeps previews and automated runs independent of real viewer preferences.
 struct ViewerPreferences {
     private static let hdrKey = "viewer.hdrOutputEnabled"
+    private static let titleSafeKey = "viewer.titleSafeGuideEnabled"
     private let defaults: UserDefaults?
     private(set) var hdrOutputEnabled: Bool
+    /// 12-18 Title-Safe Guide (16:9) shared by every PsychoFrame preview pane. Off by default.
+    private(set) var titleSafeGuideEnabled: Bool
 
     init(defaults: UserDefaults?) {
         self.defaults = defaults
         hdrOutputEnabled = defaults?.object(forKey: Self.hdrKey) as? Bool ?? true
+        titleSafeGuideEnabled = defaults?.object(forKey: Self.titleSafeKey) as? Bool ?? false
+    }
+
+    mutating func setTitleSafeGuideEnabled(_ enabled: Bool) {
+        guard enabled != titleSafeGuideEnabled else { return }
+        titleSafeGuideEnabled = enabled
+        defaults?.set(enabled, forKey: Self.titleSafeKey)
     }
 
     func makePlayer(audioOutputEnabled: Bool = !Store.isOverridden) -> PsychoFramePlayerController {
@@ -172,6 +182,13 @@ final class AppModel {
     var hdrOutputEnabled: Bool {
         get { viewerPreferences.hdrOutputEnabled }
         set { viewerPreferences.setHDROutputEnabled(newValue, for: playbackControllers) }
+    }
+
+    /// 12-18 persisted Title-Safe Guide toggle, read by the `SafeAreaGuides` overlay on every
+    /// PsychoFrame preview pane (Sub Compare, Timing Fixer, Theater QC and the other players).
+    var titleSafeGuideEnabled: Bool {
+        get { viewerPreferences.titleSafeGuideEnabled }
+        set { viewerPreferences.setTitleSafeGuideEnabled(newValue) }
     }
 
     /// Centralized teardown registry. Every app-owned `PsychoFramePlayerController` must be listed here
@@ -599,6 +616,10 @@ final class AppModel {
     var replaceQuery: String = ""
     var findCaseSensitive: Bool = false
     var findWholeWord: Bool = false
+    /// 12-18 Find & Replace upgrades: regex, ASS tag protection (on by default) and scope.
+    var findUseRegex: Bool = false
+    var findPreserveASSTags: Bool = true
+    var findScope: FindReplaceScope = .currentEpisode
     var pendingGlossaryApplyTerm: String? = nil
     var pendingGlossaryApplySourceTerm: String? = nil
     var pendingGlossaryApplyJobUID: UUID? = nil

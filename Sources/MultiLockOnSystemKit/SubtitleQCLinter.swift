@@ -27,6 +27,12 @@ public enum SubtitleQCCategory: String, CaseIterable, Identifiable, Codable, Sen
     case flashDuration = "flash_duration"
     case overlap = "overlap"
     case punctuationHygiene = "punctuation_hygiene"
+    // 12-18 anime release checks
+    case japanesePunctuation = "japanese_punctuation"
+    case assTagSyntax = "ass_tag_syntax"
+    case missingStyle = "missing_style"
+    case hangingDialogue = "hanging_dialogue"
+    case zoneCollision = "zone_collision"
 
     public var id: String { rawValue }
 
@@ -37,6 +43,11 @@ public enum SubtitleQCCategory: String, CaseIterable, Identifiable, Codable, Sen
         case .flashDuration: "Flash / Duration"
         case .overlap: "Unintended Overlap"
         case .punctuationHygiene: "Punctuation & Hygiene"
+        case .japanesePunctuation: "Leaked Japanese Punctuation"
+        case .assTagSyntax: "ASS Tag Braces"
+        case .missingStyle: "Missing Style"
+        case .hangingDialogue: "Hanging Dialogue (> 7 s)"
+        case .zoneCollision: "Same-Zone Collision"
         }
     }
 
@@ -47,6 +58,11 @@ public enum SubtitleQCCategory: String, CaseIterable, Identifiable, Codable, Sen
         case .flashDuration: "bolt.fill"
         case .overlap: "square.on.square"
         case .punctuationHygiene: "textformat.abc.dottedunderline"
+        case .japanesePunctuation: "quote.opening"
+        case .assTagSyntax: "curlybraces"
+        case .missingStyle: "textformat"
+        case .hangingDialogue: "hourglass"
+        case .zoneCollision: "arrow.up.to.line"
         }
     }
 }
@@ -61,6 +77,9 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
     public var text: String
     public var isTypeset: Bool
     public var isNoise: Bool
+    /// 12-18: the event's ASS style when it is known (imported tracks). Nil means the style the
+    /// exporter writes for this cue: `Typeset`, `Top` or `Default`.
+    public var styleName: String?
 
     public init(
         id: UUID = UUID(),
@@ -70,7 +89,8 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
         zone: ZoneKind = .bottom,
         text: String,
         isTypeset: Bool = false,
-        isNoise: Bool = false
+        isNoise: Bool = false,
+        styleName: String? = nil
     ) {
         self.id = id
         self.index = index
@@ -80,6 +100,12 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
         self.text = text
         self.isTypeset = isTypeset
         self.isNoise = isNoise
+        self.styleName = styleName
+    }
+
+    /// The `[V4+ Styles]` name this event uses.
+    public var effectiveStyleName: String {
+        styleName ?? (isTypeset ? "Typeset" : (zone == .top ? "Top" : "Default"))
     }
 
     public init(id: UUID = UUID(), exportable: ExportableSubtitleCue) {
@@ -104,6 +130,8 @@ public struct SubtitleQCIssue: Identifiable, Equatable, Sendable {
     public var timecodeLabel: String
     public var summary: String
     public var measuredValue: String
+    /// 12-18: set when `SubtitleQCFixEngine` can propose a mechanical, wording-preserving fix.
+    public var fixKind: SubtitleQCFixKind?
 
     public init(
         id: String,
@@ -113,7 +141,8 @@ public struct SubtitleQCIssue: Identifiable, Equatable, Sendable {
         cueID: UUID,
         timecodeLabel: String,
         summary: String,
-        measuredValue: String
+        measuredValue: String,
+        fixKind: SubtitleQCFixKind? = nil
     ) {
         self.id = id
         self.severity = severity
@@ -123,6 +152,7 @@ public struct SubtitleQCIssue: Identifiable, Equatable, Sendable {
         self.timecodeLabel = timecodeLabel
         self.summary = summary
         self.measuredValue = measuredValue
+        self.fixKind = fixKind
     }
 }
 
@@ -142,6 +172,11 @@ public struct SubtitleQCReport: Equatable, Sendable {
         issues.isEmpty
     }
 
+    /// 12-18: issues the manual QC Fix-It drawer can propose a fix for.
+    public var fixableIssueCount: Int {
+        issues.count { $0.fixKind != nil }
+    }
+
     public var presentCategories: [SubtitleQCCategory] {
         SubtitleQCCategory.allCases.filter { cat in
             issues.contains { $0.category == cat }
@@ -159,24 +194,38 @@ public struct SubtitleQCReport: Equatable, Sendable {
 
 /// Fast pure-Swift pre-export Aegisub-style QC linter checking reading speed (CPS),
 /// line length & row count, sub-minimum flash duration, same-zone overlaps, and punctuation/tag hygiene.
+/// 12-18 adds anime release checks: leaked full-width Japanese punctuation, malformed `{…}` braces,
+/// undefined style references, hanging (> 7 s) dialogue and same-zone collisions a Top flip can fix.
+/// Linting never changes a cue; fixes are proposed separately by `SubtitleQCFixEngine`.
 public enum SubtitleQCLinter: Sendable {
     public static let warningCPSThreshold: Double = 22.0
     public static let errorCPSThreshold: Double = 28.0
     public static let maxVisualLines: Int = 2
     public static let maxLineCharacters: Int = 42
     public static let minDurationMs: Int = 500
+    /// 12-18: a single dialogue cue on screen longer than this is flagged as hanging.
+    public static let maxDialogueDurationMs: Int = 7_000
+    /// 12-18: shorter same-zone overlaps are timing slips (see Unintended Overlap), not collisions.
+    public static let minCollisionOverlapMs: Int = 500
+    /// 12-18: full-width punctuation that should not survive into English dialogue.
+    public static let leakedJapanesePunctuation: Set<Character> = ["「", "」", "『", "』", "。", "、", "！", "？", "\u{3000}"]
 
+    /// `availableStyleNames` turns on the missing-style check; pass the `[V4+ Styles]` names the export
+    /// writes (see `styleNames(inASS:)`). Nil skips it.
     public static func lint(
         cues: [SubtitleQCCueInput],
-        assStyle: ASSStyleOptions
+        assStyle: ASSStyleOptions,
+        availableStyleNames: Set<String>? = nil
     ) -> SubtitleQCReport {
-        lint(cues: cues, globalTimingOffsetMs: assStyle.globalTimingOffsetMs)
+        lint(cues: cues, globalTimingOffsetMs: assStyle.globalTimingOffsetMs, availableStyleNames: availableStyleNames)
     }
 
     public static func lint(
         cues: [SubtitleQCCueInput],
-        globalTimingOffsetMs: Int = 0
+        globalTimingOffsetMs: Int = 0,
+        availableStyleNames: Set<String>? = nil
     ) -> SubtitleQCReport {
+        let definedStyles = availableStyleNames.map { Set($0.map(normalizedStyleName)) }
         let activeCues = cues.filter { !$0.isNoise }
         guard !activeCues.isEmpty else { return SubtitleQCReport(issues: []) }
 
@@ -330,12 +379,14 @@ public enum SubtitleQCLinter: Sendable {
                             cueID: cue.id,
                             timecodeLabel: timecode,
                             summary: tagProblem.summary,
-                            measuredValue: tagProblem.token
+                            measuredValue: tagProblem.token,
+                            fixKind: !cue.isTypeset && italicRepairNeeded(in: rawText) ? .repairItalics : nil
                         )
                     )
                 }
 
                 if let punctProblem = detectPunctuationGlitch(in: visibleFlat, rawText: rawText) {
+                    let isSpacing = punctProblem.token == "double space" || punctProblem.token == "whitespace"
                     issues.append(
                         SubtitleQCIssue(
                             id: "qc-punct-\(cue.id.uuidString)",
@@ -345,10 +396,82 @@ public enum SubtitleQCLinter: Sendable {
                             cueID: cue.id,
                             timecodeLabel: timecode,
                             summary: punctProblem.summary,
-                            measuredValue: punctProblem.token
+                            measuredValue: punctProblem.token,
+                            fixKind: isSpacing && !cue.isTypeset && SubtitleQCFixEngine.collapsingSpaces(in: rawText) != rawText ? .collapseSpaces : nil
                         )
                     )
                 }
+            }
+
+            // 12-18 Rule 6: leaked full-width Japanese punctuation in English dialogue (outside `{…}`).
+            if !cue.isTypeset {
+                let leaked = leakedJapanesePunctuation(in: rawText)
+                if !leaked.isEmpty {
+                    issues.append(
+                        SubtitleQCIssue(
+                            id: "qc-jpunct-\(cue.id.uuidString)",
+                            severity: .error,
+                            category: .japanesePunctuation,
+                            cueIndex: cue.index,
+                            cueID: cue.id,
+                            timecodeLabel: timecode,
+                            summary: "Full-width Japanese punctuation in English dialogue",
+                            measuredValue: leaked.map { $0 == "\u{3000}" ? "ideographic space" : String($0) }.joined(separator: " "),
+                            fixKind: .normalizeJapanesePunctuation
+                        )
+                    )
+                }
+            }
+
+            // 12-18 Rule 7: malformed `{…}` override braces (escape-aware: `\{` and `\}` are literal braces).
+            if let braceProblem = overrideBraceProblem(in: rawText) {
+                issues.append(
+                    SubtitleQCIssue(
+                        id: "qc-braces-\(cue.id.uuidString)",
+                        severity: .error,
+                        category: .assTagSyntax,
+                        cueIndex: cue.index,
+                        cueID: cue.id,
+                        timecodeLabel: timecode,
+                        summary: braceProblem.summary,
+                        measuredValue: braceProblem.token
+                    )
+                )
+            }
+
+            // 12-18 Rule 8: style references missing from `[V4+ Styles]` (only when the names are known).
+            if let definedStyles {
+                let missing = styleReferences(of: cue).filter { !definedStyles.contains($0) }
+                if let first = missing.first {
+                    issues.append(
+                        SubtitleQCIssue(
+                            id: "qc-style-\(cue.id.uuidString)",
+                            severity: .error,
+                            category: .missingStyle,
+                            cueIndex: cue.index,
+                            cueID: cue.id,
+                            timecodeLabel: timecode,
+                            summary: "Style “\(first)” is not defined in [V4+ Styles]",
+                            measuredValue: missing.joined(separator: ", ")
+                        )
+                    )
+                }
+            }
+
+            // 12-18 Rule 9: hanging dialogue. Signs legitimately stay up longer.
+            if !cue.isTypeset && visibleCharCount > 0 && durationMs > maxDialogueDurationMs {
+                issues.append(
+                    SubtitleQCIssue(
+                        id: "qc-hanging-\(cue.id.uuidString)",
+                        severity: .warning,
+                        category: .hangingDialogue,
+                        cueIndex: cue.index,
+                        cueID: cue.id,
+                        timecodeLabel: timecode,
+                        summary: "Dialogue stays on screen longer than \(maxDialogueDurationMs / 1_000) s",
+                        measuredValue: String(format: "%.1f s", Double(durationMs) / 1_000)
+                    )
+                )
             }
         }
 
@@ -384,6 +507,26 @@ public enum SubtitleQCLinter: Sendable {
             }
         }
 
+        // 12-18 Rule 10: same-zone collisions that a Top (\an8) flip resolves cleanly.
+        for collision in zoneCollisions(cues: cues, globalTimingOffsetMs: globalTimingOffsetMs) {
+            guard let cue = activeCues.first(where: { $0.id == collision.promotedCueID }) else { continue }
+            let start = max(0, SubtitleTime.clamp(cue.startMs) + offset)
+            let end = SubtitleTime.clamp(cue.endMs) + offset
+            issues.append(
+                SubtitleQCIssue(
+                    id: "qc-collision-\(cue.id.uuidString)",
+                    severity: .warning,
+                    category: .zoneCollision,
+                    cueIndex: cue.index,
+                    cueID: cue.id,
+                    timecodeLabel: "\(formatShortTimecode(start)) → \(formatShortTimecode(max(0, end)))",
+                    summary: "Stacks on cue #\(collision.partnerCueIndex) in the Bottom zone; Top (\\an8) is free",
+                    measuredValue: "\(collision.overlapMs) ms",
+                    fixKind: .moveToTopZone
+                )
+            )
+        }
+
         issues.sort { lhs, rhs in
             if lhs.severity != rhs.severity {
                 return lhs.severity == .error
@@ -416,37 +559,199 @@ public enum SubtitleQCLinter: Sendable {
     private static func detectUnclosedTags(in rawText: String) -> (summary: String, token: String)? {
         let rawText = String(decoding: rawText.utf16.prefix(2000), as: UTF16.self)
         // Check mismatched HTML <i>...</i>
-        let openI = countMatches(of: #"<i\b[^<>]{0,256}>"#, in: rawText, caseInsensitive: true)
-        let closeI = countMatches(of: #"</i\s*>"#, in: rawText, caseInsensitive: true)
-        if openI != closeI {
+        if htmlItalicBalance(in: rawText) != 0 {
             return ("Unclosed <i> italic tag", "<i>")
         }
 
-        // Check unbalanced ASS override braces `{` vs `}`
-        var braceDepth = 0
-        for ch in rawText {
-            if ch == "{" { braceDepth += 1 }
-            else if ch == "}" {
-                braceDepth -= 1
-                if braceDepth < 0 {
-                    return ("Stray closing ASS override brace", "}")
+        // 12-18: unbalanced `{`/`}` braces moved to the escape-aware ASS Tag Braces check (`overrideBraceProblem`).
+
+        // Check mid-line {\i1} without a closing {\i0} or {\r} (leading whole-cue {\i1} is standard ASS)
+        if hasUnclosedInlineASSItalic(in: rawText) {
+            return ("Unclosed inline {\\i1} italic tag", "{\\i1}")
+        }
+        return nil
+    }
+
+    /// `<i>` openers minus `</i>` closers.
+    static func htmlItalicBalance(in rawText: String) -> Int {
+        countMatches(of: #"<i\b[^<>]{0,256}>"#, in: rawText, caseInsensitive: true)
+            - countMatches(of: #"</i\s*>"#, in: rawText, caseInsensitive: true)
+    }
+
+    /// A mid-line `{\i1}` with no later `{\i0}` or `{\r}`.
+    static func hasUnclosedInlineASSItalic(in rawText: String) -> Bool {
+        guard let range = rawText.range(of: #"\{\\[^{}]{0,256}i1[^{}]{0,256}\}"#, options: .regularExpression) else {
+            return false
+        }
+        let prefixVisible = extractVisibleLines(from: String(rawText[..<range.lowerBound])).joined()
+        let suffix = String(rawText[range.upperBound...])
+        let hasCloser = suffix.range(of: #"\{\\[^{}]{0,256}(?:i0|r\b)[^{}]{0,256}\}"#, options: .regularExpression) != nil
+        return !prefixVisible.isEmpty && !hasCloser
+    }
+
+    /// True when closing the italics at the end of the cue resolves the tag finding without any visible
+    /// change (missing `</i>` closers or a trailing unclosed `{\i1}`). Stray closers are ambiguous and left alone.
+    static func italicRepairNeeded(in rawText: String) -> Bool {
+        let rawText = String(decoding: rawText.utf16.prefix(2000), as: UTF16.self)
+        return htmlItalicBalance(in: rawText) > 0 || hasUnclosedInlineASSItalic(in: rawText)
+    }
+
+    // MARK: - 12-18 Anime Release Helpers
+
+    /// Leaked full-width punctuation, in order of first appearance, on visual lines that read as English
+    /// (more Latin than Japanese/CJK letters). Pure Japanese lines and `{…}` tags are ignored.
+    public static func leakedJapanesePunctuation(in rawText: String) -> [Character] {
+        let lines = ASSTextLexer.visibleLines(rawText)
+        var found: [Character] = []
+        for line in lines where isLatinDominant(line) {
+            for character in line where leakedJapanesePunctuation.contains(character) && !found.contains(character) {
+                found.append(character)
+            }
+        }
+        return found
+    }
+
+    /// More Latin letters than kana, kanji or hangul. A line with no Latin letters never qualifies.
+    public static func isLatinDominant(_ line: String) -> Bool {
+        var latin = 0
+        var cjk = 0
+        for scalar in line.unicodeScalars {
+            switch scalar.value {
+            case 0x41...0x5A, 0x61...0x7A, 0xC0...0x24F:
+                if scalar.properties.isAlphabetic { latin += 1 }
+            case 0x3040...0x30FF, 0x31F0...0x31FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF,
+                 0xFF66...0xFF9F, 0x1100...0x11FF, 0xAC00...0xD7AF:
+                cjk += 1
+            default:
+                continue
+            }
+        }
+        return latin > 0 && latin > cjk
+    }
+
+    /// The first unclosed `{`, stray `}` or nested `{` inside an override block. `\{` and `\}` outside a
+    /// block are literal braces and never count.
+    public static func overrideBraceProblem(in rawText: String) -> (summary: String, token: String)? {
+        var inBlock = false
+        var index = rawText.startIndex
+        while index < rawText.endIndex {
+            let character = rawText[index]
+            if character == "\\", !inBlock {
+                let next = rawText.index(after: index)
+                if next < rawText.endIndex, rawText[next] == "{" || rawText[next] == "}" {
+                    index = rawText.index(after: next)
+                    continue
+                }
+            } else if character == "{" {
+                if inBlock { return ("Nested { inside an ASS override block", "{") }
+                inBlock = true
+            } else if character == "}" {
+                if !inBlock { return ("Stray } outside an ASS override block", "}") }
+                inBlock = false
+            }
+            index = rawText.index(after: index)
+        }
+        return inBlock ? ("Unclosed { ASS override block", "{") : nil
+    }
+
+    /// `[V4+ Styles]` (or `[V4 Styles]`) names in a rendered script, normalized like libass
+    /// (trimmed, leading `*` dropped).
+    public static func styleNames(inASS ass: String) -> Set<String> {
+        var names: Set<String> = []
+        var inStyles = false
+        for rawLine in ass.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[") {
+                let header = line.lowercased()
+                inStyles = header == "[v4+ styles]" || header == "[v4 styles]"
+                continue
+            }
+            guard inStyles, line.lowercased().hasPrefix("style:") else { continue }
+            let body = line.dropFirst("style:".count)
+            let name = normalizedStyleName(String(body.prefix { $0 != "," }))
+            if !name.isEmpty { names.insert(name) }
+        }
+        return names
+    }
+
+    static func normalizedStyleName(_ name: String) -> String {
+        var trimmed = name.trimmingCharacters(in: .whitespaces)
+        while trimmed.hasPrefix("*") { trimmed.removeFirst() }
+        return trimmed
+    }
+
+    /// The event style plus every `\r<Style>` reset inside override blocks, normalized and deduplicated.
+    static func styleReferences(of cue: SubtitleQCCueInput) -> [String] {
+        var references = [normalizedStyleName(cue.effectiveStyleName)]
+        for segment in ASSTextLexer.segments(cue.text) where segment.kind == .overrideBlock {
+            for tag in segment.text.split(separator: "\\").dropFirst() {
+                guard tag.first == "r" else { continue }
+                let name = normalizedStyleName(String(tag.dropFirst().prefix { $0 != "}" && $0 != "{" }))
+                if !name.isEmpty, !references.contains(name) { references.append(name) }
+            }
+        }
+        return references
+    }
+
+    /// Bottom-zone dialogue pairs overlapping by at least `minCollisionOverlapMs` where moving one cue to
+    /// Top (`\an8`) clears the collision: the moved cue (the shorter one, else the later one) must carry no
+    /// position or alignment override and must not overlap any Top dialogue or another moved cue.
+    /// Greedy in start order, so the result is deterministic.
+    public static func zoneCollisions(
+        cues: [SubtitleQCCueInput],
+        globalTimingOffsetMs: Int = 0
+    ) -> [SubtitleQCZoneCollision] {
+        struct Span {
+            let cue: SubtitleQCCueInput
+            let start: Int
+            let end: Int
+            var duration: Int { end - start }
+        }
+        let offset = SubtitleTime.clamp(globalTimingOffsetMs)
+        let dialogue = cues.filter { !$0.isNoise && !$0.isTypeset }.map { cue in
+            Span(cue: cue, start: max(0, SubtitleTime.clamp(cue.startMs) + offset), end: SubtitleTime.clamp(cue.endMs) + offset)
+        }
+        let bottom = dialogue.filter { $0.cue.zone == .bottom && $0.end > $0.start }.sorted {
+            if $0.start != $1.start { return $0.start < $1.start }
+            if $0.end != $1.end { return $0.end < $1.end }
+            return $0.cue.index < $1.cue.index
+        }
+        var occupiedTop = dialogue.filter { $0.cue.zone == .top }.map { ($0.start, $0.end) }
+        var moved: Set<UUID> = []
+        var collisions: [SubtitleQCZoneCollision] = []
+
+        func canMove(_ span: Span) -> Bool {
+            !hasPositionOverride(span.cue.text) && !occupiedTop.contains { $0.0 < span.end && span.start < $0.1 }
+        }
+
+        for (offsetA, first) in bottom.enumerated() {
+            for second in bottom[(offsetA + 1)...] {
+                guard second.start < first.end else { break }
+                let overlap = min(first.end, second.end) - second.start
+                guard overlap >= minCollisionOverlapMs,
+                      !moved.contains(first.cue.id), !moved.contains(second.cue.id) else { continue }
+                // Prefer the shorter cue; on a tie, the later (secondary) one.
+                let preferred = second.duration <= first.duration ? (second, first) : (first, second)
+                for (candidate, partner) in [preferred, (preferred.1, preferred.0)] where canMove(candidate) {
+                    moved.insert(candidate.cue.id)
+                    occupiedTop.append((candidate.start, candidate.end))
+                    collisions.append(SubtitleQCZoneCollision(
+                        promotedCueID: candidate.cue.id, promotedCueIndex: candidate.cue.index,
+                        partnerCueID: partner.cue.id, partnerCueIndex: partner.cue.index, overlapMs: overlap
+                    ))
+                    break
                 }
             }
         }
-        if braceDepth != 0 {
-            return ("Unclosed ASS override tag brace", "{")
-        }
+        return collisions
+    }
 
-        // Check mid-line {\i1} without a closing {\i0} or {\r} (leading whole-cue {\i1} is standard ASS)
-        if let range = rawText.range(of: #"\{\\[^{}]{0,256}i1[^{}]{0,256}\}"#, options: .regularExpression) {
-            let prefixVisible = extractVisibleLines(from: String(rawText[..<range.lowerBound])).joined()
-            let suffix = String(rawText[range.upperBound...])
-            let hasCloser = suffix.range(of: #"\{\\[^{}]{0,256}(?:i0|r\b)[^{}]{0,256}\}"#, options: .regularExpression) != nil
-            if !prefixVisible.isEmpty && !hasCloser {
-                return ("Unclosed inline {\\i1} italic tag", "{\\i1}")
-            }
+    /// `\pos`, `\move`, `\an` or legacy `\a` overrides pin an event, so a zone flip would not move it.
+    static func hasPositionOverride(_ text: String) -> Bool {
+        ASSTextLexer.segments(text).contains { segment in
+            segment.kind == .overrideBlock
+                && segment.text.range(of: #"\\(?:pos|move|an?\d)"#, options: .regularExpression) != nil
         }
-        return nil
     }
 
     private static func detectPunctuationGlitch(in visibleFlat: String, rawText: String) -> (summary: String, token: String)? {
@@ -489,5 +794,22 @@ public enum SubtitleQCLinter: Sendable {
         let seconds = totalSec % 60
         let tenths = (clamped % 1000) / 100
         return String(format: "%02ld:%02ld.%ld", minutes, seconds, tenths)
+    }
+}
+
+/// 12-18: a same-zone stack that moving `promotedCueID` to Top (`\an8`) resolves.
+public struct SubtitleQCZoneCollision: Equatable, Sendable {
+    public var promotedCueID: UUID
+    public var promotedCueIndex: Int
+    public var partnerCueID: UUID
+    public var partnerCueIndex: Int
+    public var overlapMs: Int
+
+    public init(promotedCueID: UUID, promotedCueIndex: Int, partnerCueID: UUID, partnerCueIndex: Int, overlapMs: Int) {
+        self.promotedCueID = promotedCueID
+        self.promotedCueIndex = promotedCueIndex
+        self.partnerCueID = partnerCueID
+        self.partnerCueIndex = partnerCueIndex
+        self.overlapMs = overlapMs
     }
 }

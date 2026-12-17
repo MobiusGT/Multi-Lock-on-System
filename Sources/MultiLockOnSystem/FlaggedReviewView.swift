@@ -64,6 +64,8 @@ private struct FlaggedReviewWorkspace: View {
     @State private var showWaveform = false
     @State private var search = ""
     @State private var rewrapRequest: SmartRewrapRequest?
+    @State private var qcFixRequest: QCFixItRequest?
+    @State private var qcFixableCount = 0
 
     init(jobID: UUID?) {
         if let jobID {
@@ -109,11 +111,13 @@ private struct FlaggedReviewWorkspace: View {
             }
 
             if model.showFindReplaceBar {
-                FindReplaceBarView(
-                    jobUID: selectedCue?.jobUID ?? model.selectedJobUID ?? activeJobCues.first?.jobUID,
-                    cues: activeJobCues,
-                    textsByJob: index.textsByJob
-                )
+                FindReplaceBarView(source: rewrapJobUID.map(CueRewriteSource.job)) { uid in
+                    if !filteredCues.contains(where: { $0.uid == uid }) {
+                        chip = nil
+                        model.reviewFilter = .allCues
+                    }
+                    model.selectedCueUID = uid
+                }
                 .overlay(alignment: .bottom) { Divider() }
             }
 
@@ -190,7 +194,7 @@ private struct FlaggedReviewWorkspace: View {
                     Label("Find & Replace", systemImage: "text.magnifyingglass")
                 }
                 .disabled(activeJobCues.isEmpty)
-                .help("Toggle inline Find & Replace bar across this episode (⌥⌘F)")
+                .help("Toggle the ASS-tag-safe Find & Replace bar with Before → After preview (⌥⌘F)")
 
                 SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
                     guard let jobUID = rewrapJobUID else { return }
@@ -198,6 +202,15 @@ private struct FlaggedReviewWorkspace: View {
                     rewrapRequest = SmartRewrapRequest(
                         workspace: SidebarItem.flaggedReview.title, inputs: model.smartRewrapInputs(forJob: jobUID), jobUID: jobUID
                     )
+                }
+
+                if qcFixableCount > 0, let jobUID = rewrapJobUID {
+                    QCFixItToolbarButton(fixableCount: qcFixableCount) {
+                        model.flushPendingCueEdits()
+                        qcFixRequest = QCFixItRequest(
+                            workspace: SidebarItem.flaggedReview.title, source: .job(jobUID), inputs: model.qcInputs(forJob: jobUID)
+                        )
+                    }
                 }
 
                 TheaterQCLaunchButton(scope: rewrapJobUID.map(TheaterQCScope.job), isDisabled: activeJobCues.isEmpty)
@@ -241,6 +254,24 @@ private struct FlaggedReviewWorkspace: View {
                 model.applySmartRewrap(proposals, jobUID: jobUID, undoManager: undoManager)
             }
         }
+        .sheet(item: $qcFixRequest) { request in
+            QCFixItSheetView(request: request) { [model, undoManager] proposals in
+                model.applyQCFixes(proposals, source: request.source, undoManager: undoManager)
+            }
+        }
+        .task(id: QCFixCountKey(jobUID: rewrapJobUID, revision: model.exportRevision)) {
+            // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a cue.
+            guard let jobUID = rewrapJobUID else {
+                qcFixableCount = 0
+                return
+            }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            let inputs = activeJobCues.filter { $0.jobUID == jobUID }.map {
+                SubtitleQCCueInput(id: $0.uid, exportable: ExportableSubtitleCue(record: $0))
+            }
+            let count = await QCFixItCounter.count(inputs)
+            if !Task.isCancelled { qcFixableCount = count }
+        }
         .sheet(item: $fullFrameCue) { cue in
             fullFrameSheetContent
                 .task(id: ReviewFrameRequest(cue)) {
@@ -255,6 +286,11 @@ private struct FlaggedReviewWorkspace: View {
                     fullFrameImage = image
                 }
         }
+    }
+
+    private struct QCFixCountKey: Equatable {
+        let jobUID: UUID?
+        let revision: UInt64
     }
 
     // MARK: - Filter Header Bar

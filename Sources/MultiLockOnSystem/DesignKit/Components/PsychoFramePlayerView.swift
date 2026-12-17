@@ -16,7 +16,6 @@ struct PsychoFramePlayerView: View {
     var onAttachVideo: (() -> Void)? = nil
 
     @State private var videoContentRect: CGRect = .zero
-    @State private var showSafeAreaOverlay: Bool = false
     @State private var showCollisionBoxOverlay: Bool = false
 
     var body: some View {
@@ -35,9 +34,7 @@ struct PsychoFramePlayerView: View {
                             videoContentRect = rect
                         }
                         .overlay {
-                            if showSafeAreaOverlay {
-                                SafeAreaGuides(videoContentRect: videoContentRect)
-                            }
+                            TitleSafeGuideOverlay(videoContentRect: videoContentRect)
                         }
                         .overlay {
                             if showCollisionBoxOverlay {
@@ -147,9 +144,7 @@ struct PsychoFramePlayerView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                if showSafeAreaOverlay {
-                    SafeAreaGuides(videoContentRect: fitted)
-                }
+                TitleSafeGuideOverlay(videoContentRect: fitted)
             }
         }
     }
@@ -318,15 +313,9 @@ struct PsychoFramePlayerView: View {
                 .frame(maxWidth: 224)
             }
 
-            Toggle(isOn: $showSafeAreaOverlay) {
-                Label("Safe Areas", systemImage: "rectangle.inset.filled")
-                    .labelStyle(.iconOnly)
-            }
-            .toggleStyle(.button)
-            .controlSize(.small)
-            .disabled(isTransportDisabled)
-            .accessibilityLabel("Safe Areas")
-            .help("Show pixel-aligned action-safe (solid, 93%) and title-safe (dashed, 90%) guides")
+            TitleSafeGuideToggle()
+                .controlSize(.small)
+                .disabled(isTransportDisabled)
 
             Toggle(isOn: $showCollisionBoxOverlay) {
                 Label("Collision Boxes", systemImage: "square.on.square.intersection.dashed")
@@ -622,6 +611,37 @@ private struct PsychoFrameTimelineScrubber: View {
                     currentSeconds = max(0, time.seconds)
                 }
             }
+        }
+    }
+}
+
+// MARK: - 12-18 Persisted Title-Safe Guide (16:9)
+
+/// One persisted toggle shared by every PsychoFrame pane (Sub Compare, Timing Fixer, Theater QC and the
+/// other previews), so the guide stays on across tabs and launches.
+struct TitleSafeGuideToggle: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Toggle(isOn: $model.titleSafeGuideEnabled) {
+            Label("Title-Safe Guide (16:9)", systemImage: "rectangle.inset.filled")
+                .labelStyle(.iconOnly)
+        }
+        .toggleStyle(.button)
+        .accessibilityLabel("Title-Safe Guide (16:9)")
+        .help("Show the Title-Safe Guide (16:9): pixel-aligned action-safe (solid, 93%) and title-safe (dashed, 90%) frames on every video preview")
+    }
+}
+
+/// Draws the existing `SafeAreaGuides` only while the persisted Title-Safe Guide toggle is on.
+struct TitleSafeGuideOverlay: View {
+    @Environment(AppModel.self) private var model
+    let videoContentRect: CGRect
+
+    var body: some View {
+        if model.titleSafeGuideEnabled {
+            SafeAreaGuides(videoContentRect: videoContentRect)
         }
     }
 }

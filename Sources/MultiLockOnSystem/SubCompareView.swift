@@ -29,11 +29,17 @@ struct SubComparePage: View {
     @State private var ignorePunctuationAndCasingNoise = false
     @State private var showPDFExport = false
     @State private var rewrapRequest: SmartRewrapRequest?
+    @State private var qcFixRequest: QCFixItRequest?
+    @State private var qcFixableCount = 0
     @State private var showJPCCAlignment = false
 
     private struct DiffRequest: Equatable {
         let revision: UInt64
         let ignoreNoise: Bool
+    }
+
+    private struct QCFixCountKey: Equatable {
+        let revision: UInt64
     }
 
     private func refreshRows() {
@@ -81,6 +87,17 @@ struct SubComparePage: View {
             } else if let status = model.subCompareStatusMessage {
                 inlineBanner(message: status, isError: false) {
                     model.subCompareStatusMessage = nil
+                }
+                .overlay(alignment: .bottom) { Divider() }
+            }
+
+            if model.showFindReplaceBar && !model.subCompareRows.isEmpty {
+                FindReplaceBarView(source: .subCompare(sessionID: model.subCompareSessionID)) { rowID in
+                    if !model.visibleSubCompareRows.contains(where: { $0.id == rowID }) {
+                        model.subCompareFilter = .all
+                    }
+                    model.subCompareSelectedRowID = rowID
+                    model.seekSubComparePlayer(toRowID: rowID)
                 }
                 .overlay(alignment: .bottom) { Divider() }
             }
@@ -168,12 +185,30 @@ struct SubComparePage: View {
                 }
                 .help("Attach an MKV, MP4, M2TS, TS, or VOB video to the embedded PsychoFrame player")
 
+                Button {
+                    model.showFindReplaceBar.toggle()
+                } label: {
+                    Label("Find & Replace", systemImage: "text.magnifyingglass")
+                }
+                .disabled(model.subCompareRows.isEmpty)
+                .help("Toggle the ASS-tag-safe Find & Replace bar for Master text with Before → After preview (⌥⌘F)")
+
                 SmartRewrapToolbarButton(isDisabled: model.subCompareRows.isEmpty) {
                     rewrapRequest = SmartRewrapRequest(
                         workspace: SidebarItem.subCompare.title,
                         inputs: model.subCompareSmartRewrapInputs(),
                         mergeUnavailableReason: "Sub Compare rows mirror aligned tracks, so fragments can't be merged here"
                     )
+                }
+
+                if qcFixableCount > 0 {
+                    QCFixItToolbarButton(fixableCount: qcFixableCount) {
+                        qcFixRequest = QCFixItRequest(
+                            workspace: SidebarItem.subCompare.title,
+                            source: .subCompare(sessionID: model.subCompareSessionID),
+                            inputs: model.subCompareQCInputs()
+                        )
+                    }
                 }
 
                 TheaterQCLaunchButton(
@@ -200,6 +235,17 @@ struct SubComparePage: View {
             SmartRewrapSheetView(request: request) { [model, undoManager] proposals in
                 model.applySubCompareSmartRewrap(proposals, undoManager: undoManager)
             }
+        }
+        .sheet(item: $qcFixRequest) { request in
+            QCFixItSheetView(request: request) { [model, undoManager] proposals in
+                model.applyQCFixes(proposals, source: request.source, undoManager: undoManager)
+            }
+        }
+        .task(id: QCFixCountKey(revision: model.exportRevision)) {
+            // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a row.
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            let count = await QCFixItCounter.count(model.subCompareQCInputs())
+            if !Task.isCancelled { qcFixableCount = count }
         }
         .task(id: DiffRequest(revision: model.exportRevision, ignoreNoise: ignorePunctuationAndCasingNoise)) {
             await model.refreshComparisonDiff(ignoreNoise: ignorePunctuationAndCasingNoise)

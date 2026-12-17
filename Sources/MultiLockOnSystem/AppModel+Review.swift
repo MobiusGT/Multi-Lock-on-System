@@ -818,6 +818,240 @@ extension AppModel {
     }
 }
 
+// MARK: - 12-18 ASS-Tag-Safe Find & Replace and QC Fix-It (preview first, one ⌘Z step)
+
+/// Find & Replace reach. Season adds every completed Extraction Job sharing the active Show Preset.
+nonisolated enum FindReplaceScope: String, CaseIterable, Identifiable, Sendable {
+    case currentEpisode = "current_episode"
+    case season = "season"
+
+    var id: String { rawValue }
+
+    func title(isSubCompare: Bool) -> String {
+        switch self {
+        case .currentEpisode: isSubCompare ? "Current Session" : "Current Episode"
+        case .season: "All Completed Episodes in Season"
+        }
+    }
+}
+
+/// Where a Find & Replace or QC Fix-It preview came from, and where its rewrites land.
+nonisolated enum CueRewriteSource: Hashable, Sendable {
+    case job(UUID)
+    case subCompare(sessionID: UUID)
+}
+
+/// One previewed change, applied only while the cue still reads `expectedText`.
+nonisolated struct CueRewrite: Sendable {
+    let source: CueRewriteSource
+    let cueID: UUID
+    let expectedText: String
+    let newText: String
+    var moveToTopZone = false
+}
+
+/// Reads season cues in a dedicated context, off the main actor. Only values leave the actor.
+@ModelActor
+private actor FindReplaceCueReader {
+    func read(_ episodes: [FindReplaceEpisode]) throws -> [FindReplaceItem] {
+        var items: [FindReplaceItem] = []
+        for episode in episodes {
+            try Task.checkCancellation()
+            let jobUID = episode.id
+            let descriptor = FetchDescriptor<SubtitleCue>(
+                predicate: #Predicate { $0.jobUID == jobUID }, sortBy: [SortDescriptor(\.index)]
+            )
+            items += try modelContext.fetch(descriptor).map {
+                FindReplaceItem(id: $0.uid, cueIndex: $0.index, startMs: $0.startMs, text: $0.editedText,
+                                episodeID: episode.id, episodeTitle: episode.title)
+            }
+        }
+        return items
+    }
+}
+
+private nonisolated struct FindReplaceEpisode: Sendable {
+    let id: UUID
+    let title: String
+}
+
+extension AppModel {
+    /// Cue snapshot for the Find & Replace preview. Never called on extraction, import, edit or
+    /// export: only the Find & Replace bar builds it, after the user types a query.
+    func findReplaceItems(for source: CueRewriteSource, scope: FindReplaceScope) async throws -> [FindReplaceItem] {
+        flushPendingCueEdits()
+        var items: [FindReplaceItem] = []
+        var episodes: [FindReplaceEpisode] = []
+        let preset: ShowPreset?
+        var currentJob: UUID?
+        switch source {
+        case let .subCompare(sessionID):
+            items = subCompareFindReplaceItems(sessionID: sessionID)
+            preset = resolvedSubComparePreset()
+        case let .job(jobUID):
+            guard let job = fetchJob(uid: jobUID) else { return [] }
+            episodes.append(FindReplaceEpisode(id: job.uid, title: job.title))
+            preset = resolvedPreset(for: job)
+            currentJob = jobUID
+        }
+        if scope == .season, let preset {
+            let presets = fetchPresets()
+            for job in orderedQueueJobs() where job.uid != currentJob && job.status == .completed {
+                let jobPreset = job.presetUID.flatMap { uid in presets.first { $0.uid == uid } }
+                    ?? presets.first { $0.name == job.presetName }
+                guard jobPreset?.uid == preset.uid else { continue }
+                episodes.append(FindReplaceEpisode(id: job.uid, title: job.title))
+            }
+        }
+        guard !episodes.isEmpty else { return items }
+        return try await items + FindReplaceCueReader(modelContainer: container).read(episodes)
+    }
+
+    /// Commits checked Find & Replace proposals across every scoped episode as one `⌘Z` step.
+    @discardableResult
+    func applyFindReplace(_ proposals: [FindReplaceMatchProposal], source: CueRewriteSource, undoManager: UndoManager?) -> Int {
+        let rewrites = proposals.compactMap { proposal -> CueRewrite? in
+            guard let episode = proposal.episodeID else { return nil }
+            let target: CueRewriteSource = source == .subCompare(sessionID: episode) ? source : .job(episode)
+            return CueRewrite(source: target, cueID: proposal.cueID, expectedText: proposal.beforeText, newText: proposal.afterText)
+        }
+        let total = proposals.reduce(0) { $0 + $1.matchCount }
+        return applyCueRewrites(rewrites, actionName: total == 1 ? "Replace" : "Replace (\(total))", undoManager: undoManager)
+    }
+
+    /// QC Fix-It candidates for one job, matching the export sheet's QC inputs. Callers flush pending
+    /// edits first when the result feeds a Fix-It sheet.
+    func qcInputs(forJob jobUID: UUID) -> [SubtitleQCCueInput] {
+        fetchCues(for: jobUID).map { SubtitleQCCueInput(id: $0.uid, exportable: ExportableSubtitleCue(record: $0)) }
+    }
+
+    /// Commits checked QC Fix-It proposals as one `⌘Z` step (with redo).
+    @discardableResult
+    func applyQCFixes(_ proposals: [SubtitleQCFixProposal], source: CueRewriteSource, undoManager: UndoManager?) -> Int {
+        let rewrites = SubtitleQCFixEngine.resolve(proposals).map {
+            CueRewrite(source: source, cueID: $0.cueID, expectedText: $0.originalText, newText: $0.updatedText,
+                       moveToTopZone: $0.moveToTopZone)
+        }
+        return applyCueRewrites(
+            rewrites, actionName: rewrites.count == 1 ? "Apply QC Fix" : "Apply QC Fixes (\(rewrites.count) Cues)",
+            undoManager: undoManager
+        )
+    }
+
+    /// Applies rewrites whose cue still matches the preview, across jobs and the open Sub Compare
+    /// session, and registers a single undo (with redo). Verified and approval states are kept; changed
+    /// text counts as user-modified.
+    @discardableResult
+    private func applyCueRewrites(_ rewrites: [CueRewrite], actionName: String, undoManager: UndoManager?) -> Int {
+        flushPendingCueEdits()
+        guard !rewrites.isEmpty else { return 0 }
+        var applied = 0
+        var snapshots: [CueRewriteSnapshot] = []
+        var touchedJobs: [UUID] = []
+        var jobRewrites: [UUID: [CueRewrite]] = [:]
+        var jobOrder: [UUID] = []
+        for rewrite in rewrites {
+            guard case let .job(jobUID) = rewrite.source else { continue }
+            if jobRewrites[jobUID] == nil { jobOrder.append(jobUID) }
+            jobRewrites[jobUID, default: []].append(rewrite)
+        }
+        for jobUID in jobOrder {
+            let cues = Dictionary(fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+            let before = snapshots.count
+            for rewrite in jobRewrites[jobUID] ?? [] {
+                guard let cue = cues[rewrite.cueID], cue.editedText == rewrite.expectedText else { continue }
+                let changesText = cue.editedText != rewrite.newText
+                let moves = rewrite.moveToTopZone && cue.zoneRaw != "top"
+                guard changesText || moves else { continue }
+                snapshots.append(CueRewriteSnapshot(cue))
+                if changesText {
+                    cue.editedText = rewrite.newText
+                    cue.userModifiedText = true
+                }
+                if moves { cue.zoneRaw = "top" }
+            }
+            if snapshots.count > before { touchedJobs.append(jobUID) }
+        }
+        applied += snapshots.count
+
+        let sessionID = subCompareSessionID
+        let epoch = subCompareUndoEpoch
+        let rowRewrites = rewrites.filter { $0.source == .subCompare(sessionID: sessionID) }
+        var rowsBefore: [SubCompareRow]?
+        if !rowRewrites.isEmpty, let result = rewriteSubCompareMasterRows(rowRewrites) {
+            rowsBefore = result.before
+            applied += result.applied
+        }
+        guard applied > 0 else { return 0 }
+        if !touchedJobs.isEmpty {
+            for jobUID in touchedJobs { updateFlaggedCount(for: jobUID) }
+            try? container.mainContext.save()
+            syncMenuState()
+        }
+
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.restoreCueRewrites(snapshots, rowsBefore: rowsBefore, sessionID: sessionID, epoch: epoch,
+                                     rewrites: rewrites, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
+        return applied
+    }
+
+    private func restoreCueRewrites(
+        _ snapshots: [CueRewriteSnapshot],
+        rowsBefore: [SubCompareRow]?,
+        sessionID: UUID,
+        epoch: UInt64,
+        rewrites: [CueRewrite],
+        actionName: String,
+        undoManager: UndoManager?
+    ) {
+        flushPendingCueEdits()
+        let jobs = Set(snapshots.map(\.jobUID))
+        for jobUID in jobs {
+            let cues = Dictionary(fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+            for snapshot in snapshots where snapshot.jobUID == jobUID {
+                if let cue = cues[snapshot.uid] { snapshot.restore(cue) }
+            }
+            updateFlaggedCount(for: jobUID)
+        }
+        if !jobs.isEmpty {
+            try? container.mainContext.save()
+            syncMenuState()
+        }
+        if let rowsBefore, subCompareUndoEpoch == epoch, subCompareSessionID == sessionID {
+            restoreSubCompareMasterRows(rowsBefore)
+        }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.applyCueRewrites(rewrites, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
+    }
+}
+
+/// Every field a Find & Replace or QC Fix-It rewrite changes on a job cue.
+private struct CueRewriteSnapshot {
+    let uid: UUID
+    let jobUID: UUID
+    let editedText: String
+    let userModifiedText: Bool
+    let zoneRaw: String
+
+    init(_ cue: SubtitleCue) {
+        uid = cue.uid
+        jobUID = cue.jobUID
+        editedText = cue.editedText
+        userModifiedText = cue.userModifiedText
+        zoneRaw = cue.zoneRaw
+    }
+
+    func restore(_ cue: SubtitleCue) {
+        cue.editedText = editedText
+        cue.userModifiedText = userModifiedText
+        cue.zoneRaw = zoneRaw
+    }
+}
+
 /// Every field a rewrap or merge changes on the cue that survives.
 private struct SmartRewrapCueSnapshot {
     let uid: UUID

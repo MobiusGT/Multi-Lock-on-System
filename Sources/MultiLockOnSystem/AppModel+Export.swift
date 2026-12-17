@@ -114,6 +114,16 @@ nonisolated struct ExportCueTable: Sendable {
         }
     }
 
+    /// QC inputs for Master rows, shared by the export sheet and Sub Compare's QC Fix-It.
+    static func qcInputs(rows: [SubCompareRow]) -> [SubtitleQCCueInput] {
+        rows.map { row in
+            SubtitleQCCueInput(
+                id: row.id, index: row.rowIndex, startMs: row.masterStartMs, endMs: row.masterEndMs,
+                zone: row.masterIsTopZone ? .top : .bottom, text: row.masterText, isTypeset: false, isNoise: false
+            )
+        }
+    }
+
     init(rows: [SubCompareRow], cues: [ExportableSubtitleCue]) {
         self.cues = cues
         // 12-13: `makeSubCompareExportableCues` keeps rows with visible Master text, in order.
@@ -130,12 +140,7 @@ nonisolated struct ExportCueTable: Sendable {
             honorifics = cues.map { HonorificsExportCue($0) }
         }
         exportable = cues.count
-        inputs = rows.map { row in
-            SubtitleQCCueInput(
-                id: row.id, index: row.rowIndex, startMs: row.masterStartMs, endMs: row.masterEndMs,
-                zone: row.masterIsTopZone ? .top : .bottom, text: row.masterText, isTypeset: false, isNoise: false
-            )
-        }
+        inputs = Self.qcInputs(rows: rows)
         chapterCues = rows.compactMap { row in
             let text = row.masterText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty || !row.originalCC.isEmpty || !row.romaji.isEmpty else { return nil }
@@ -184,6 +189,20 @@ nonisolated struct ExportContext: Sendable {
     /// 12-15a Theater QC notes appended to `_release_notes.md` when `includeTheaterQCNotes` is on.
     var theaterQCStore: TheaterQCNoteStore?
     var includeTheaterQCNotes = false
+    /// 12-18 Theater QC notes logged for this job or session, read in `prepare`.
+    var theaterQCNoteCount = 0
+
+    /// 12-18: Release Notes start checked when there is something to write: approved translation
+    /// revisions (or Sub Compare picks), or logged Theater QC notes that the export will append.
+    static func defaultIncludesReleaseNotes(revisionCount: Int, theaterQCNoteCount: Int, includeTheaterQCNotes: Bool) -> Bool {
+        revisionCount > 0 || (includeTheaterQCNotes && theaterQCNoteCount > 0)
+    }
+
+    var defaultIncludesReleaseNotes: Bool {
+        Self.defaultIncludesReleaseNotes(
+            revisionCount: revisions.count, theaterQCNoteCount: theaterQCNoteCount, includeTheaterQCNotes: includeTheaterQCNotes
+        )
+    }
 
     var policy: HonorificsPolicy { HonorificsPolicy(rawValue: honorificsPolicy) ?? .flagMismatches }
 
@@ -271,8 +290,11 @@ nonisolated struct ExportContext: Sendable {
             }
         }
         snapshot.fontDirectories = fontDirectories
-        if includeTheaterQCNotes, let store = theaterQCStore, let notes = try? store.load() {
-            snapshot.options.releaseNotesAppendix = TheaterQCEngine.formatMarkdownSection(notes: notes)
+        if let store = theaterQCStore, let notes = try? store.load() {
+            snapshot.theaterQCNoteCount = notes.count
+            if includeTheaterQCNotes {
+                snapshot.options.releaseNotesAppendix = TheaterQCEngine.formatMarkdownSection(notes: notes)
+            }
         }
         if snapshot.directory == nil, let trackPath {
             let parent = URL(fileURLWithPath: trackPath).deletingLastPathComponent()
@@ -324,6 +346,9 @@ nonisolated struct ExportPreflight: Sendable {
     var templateStatus = ""
     var fonts: [ASSFontInspector.Result] = []
     var summary = ""
+    /// 12-18 `[V4+ Styles]` names the rendered `.ass` defines (master, OP/ED templates and karaoke),
+    /// for the QC missing-style check. Nil when the export writes no `.ass`.
+    var styleNames: Set<String>?
 }
 
 extension ExportContext {
@@ -376,7 +401,9 @@ extension ExportContext {
             report.templateStatus += " · Karaoke \(karaoke.lineCount) lines"
         }
         try Task.checkCancellation()
-        report.fonts = try await ASSFontInspector.inspect(ass: ASSExporter.render(prepared, options: draft))
+        let rendered = ASSExporter.render(prepared, options: draft)
+        report.styleNames = SubtitleQCLinter.styleNames(inASS: rendered)
+        report.fonts = try await ASSFontInspector.inspect(ass: rendered)
         return report
     }
 }
