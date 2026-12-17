@@ -1,0 +1,720 @@
+import AppKit
+import Foundation
+import MultiLockOnSystemKit
+import Observation
+import SwiftData
+
+// MARK: - 12-19a Named Episode Checkpoints, Visual Diff and Strictly Manual Selective Rollback
+
+/// Whose cues a checkpoint captures: one Extraction Job (⌘1, ⌘3, ⌘4) or the open Sub Compare session (⌘6).
+enum CheckpointScope: Hashable, Sendable {
+    case job(UUID)
+    case subCompareSession(UUID)
+
+    var sourceKind: CheckpointSourceKind {
+        switch self {
+        case .job: .extractionJob
+        case .subCompareSession: .subCompareSession
+        }
+    }
+}
+
+/// What the Visual Diff column compares the live episode against: a saved checkpoint or an external
+/// `.zgmfx` bundle read into memory (the bundle itself is never written).
+struct CheckpointBaseline: Sendable {
+    enum Origin: Hashable, Sendable {
+        case checkpoint(UUID)
+        case zgmfxBundle(URL)
+    }
+
+    let origin: Origin
+    let title: String
+    let createdAtMs: Int64
+    let cues: [CheckpointCueSnapshot]
+    let styleProfile: ShowPresetASSStyleProfile?
+    /// False for a `.zgmfx` bundle without `preset.json`: its typography is unknown, not built-in.
+    let carriesTypography: Bool
+
+    var isExternal: Bool {
+        if case .zgmfxBundle = origin { return true }
+        return false
+    }
+
+    var createdAt: Date { Date(timeIntervalSince1970: Double(createdAtMs) / 1_000) }
+}
+
+/// The Show Preset typography a restore changes, and what undo puts back.
+struct CheckpointTypographyRestore: Sendable {
+    let presetUID: UUID
+    let previous: ShowPresetASSStyleProfile?
+    let restored: ShowPresetASSStyleProfile?
+}
+
+/// Live state of one **Checkpoints & Diff** sheet. Files load and save off the main actor; nothing
+/// here changes a cue until **Restore Selected** calls `applyCheckpointRestore`.
+@Observable
+final class EpisodeCheckpointsSession: Identifiable {
+    let id = UUID()
+    let scope: CheckpointScope
+    let episodeTitle: String
+    let store: EpisodeCheckpointStore
+    /// The Show Preset whose typography a restore can change, if any.
+    let presetName: String?
+
+    var checkpoints: [EpisodeCheckpointSummary] = []
+    var isLoadingList = true
+    var baseline: CheckpointBaseline?
+    var isLoadingBaseline = false
+    var diff: CheckpointDiffResult?
+    var isDiffing = false
+    var isSaving = false
+    var errorMessage: String?
+
+    @ObservationIgnored var listTask: Task<Void, Never>?
+    @ObservationIgnored var baselineTask: Task<Void, Never>?
+    @ObservationIgnored var diffTask: Task<Void, Never>?
+    @ObservationIgnored var diffGeneration: UInt64 = 0
+
+    init(scope: CheckpointScope, episodeTitle: String, store: EpisodeCheckpointStore, presetName: String?) {
+        self.scope = scope
+        self.episodeTitle = episodeTitle
+        self.store = store
+        self.presetName = presetName
+    }
+
+    func cancelTasks() {
+        listTask?.cancel()
+        baselineTask?.cancel()
+        diffTask?.cancel()
+    }
+}
+
+extension AppModel {
+    // MARK: Scope
+
+    /// ⌥⌘K target: the Sub Compare session on that page, otherwise the reviewed or exportable job.
+    var defaultCheckpointScope: CheckpointScope? {
+        if sidebar == .subCompare, !subCompareRows.isEmpty {
+            return .subCompareSession(subCompareSessionID)
+        }
+        if let jobUID = selectedCueUID.flatMap({ fetchCue(uid: $0) })?.jobUID {
+            return .job(jobUID)
+        }
+        if let jobUID = selectedJobUID, fetchJob(uid: jobUID) != nil {
+            return .job(jobUID)
+        }
+        guard hasExportableJob, let job = activeExportJob() else { return nil }
+        return .job(job.uid)
+    }
+
+    /// One modal sheet at a time; a session scope must be the open session with rows.
+    func canOpenEpisodeCheckpoints(_ scope: CheckpointScope?) -> Bool {
+        guard let scope, episodeCheckpoints == nil, theaterQC == nil, zgmfxImportSession == nil,
+              dialoguePolisherSession == nil else { return false }
+        switch scope {
+        case .job(let uid): return fetchJob(uid: uid) != nil
+        case .subCompareSession(let id): return id == subCompareSessionID && !subCompareRows.isEmpty
+        }
+    }
+
+    func checkpointStore(for scope: CheckpointScope) -> EpisodeCheckpointStore {
+        switch scope {
+        case .job(let uid): .forJob(uid, rootDirectory: presetAssetsRootDirectory)
+        case .subCompareSession(let id): .forSubCompareSession(id, rootDirectory: presetAssetsRootDirectory)
+        }
+    }
+
+    /// The Show Preset export uses for this scope; its `assStyleProfile` is what checkpoints capture.
+    func checkpointPreset(for scope: CheckpointScope) -> ShowPreset? {
+        switch scope {
+        case .job(let uid): fetchJob(uid: uid).flatMap(resolvedPreset(for:))
+        case .subCompareSession: resolvedSubComparePreset()
+        }
+    }
+
+    /// The live cues for `scope`, after committing any pending text edit. Empty when a session scope is
+    /// no longer the open session.
+    func currentCheckpointCues(for scope: CheckpointScope) -> [CheckpointCueSnapshot] {
+        flushPendingCueEdits()
+        switch scope {
+        case .job(let uid):
+            return fetchCues(for: uid).map(CheckpointCueSnapshot.init(record:))
+        case .subCompareSession(let id):
+            guard id == subCompareSessionID else { return [] }
+            return subCompareRows.map(CheckpointCueSnapshot.init(row:))
+        }
+    }
+
+    private func isCheckpointScopeLive(_ scope: CheckpointScope) -> Bool {
+        switch scope {
+        case .job(let uid): fetchJob(uid: uid) != nil
+        case .subCompareSession(let id): id == subCompareSessionID
+        }
+    }
+
+    // MARK: Open & Close
+
+    func openEpisodeCheckpoints(scope requested: CheckpointScope? = nil) {
+        guard let scope = requested ?? defaultCheckpointScope, canOpenEpisodeCheckpoints(scope) else { return }
+        flushPendingCueEdits()
+        let title: String
+        switch scope {
+        case .job(let uid): title = fetchJob(uid: uid)?.title ?? "Episode"
+        case .subCompareSession: title = subCompareSessionTitle
+        }
+        let session = EpisodeCheckpointsSession(
+            scope: scope, episodeTitle: title, store: checkpointStore(for: scope),
+            presetName: checkpointPreset(for: scope)?.name
+        )
+        episodeCheckpoints = session
+        reloadCheckpointList(session, selectNewest: true)
+    }
+
+    /// Dismisses the sheet. Safe to call more than once.
+    func closeEpisodeCheckpoints() {
+        episodeCheckpoints?.cancelTasks()
+        episodeCheckpoints = nil
+    }
+
+    // MARK: Checkpoint Files
+
+    /// Lists the scope's checkpoints off the main actor. On first open the newest becomes the baseline,
+    /// so the diff shows without a click (diffing never changes a cue).
+    func reloadCheckpointList(_ session: EpisodeCheckpointsSession, selectNewest: Bool = false) {
+        session.listTask?.cancel()
+        let store = session.store
+        session.listTask = Task { [weak self, weak session] in
+            let result: Result<[EpisodeCheckpointSummary], any Error>
+            do {
+                result = .success(try await BackgroundIO.run { try store.list() })
+            } catch {
+                result = .failure(error)
+            }
+            guard let self, let session, !Task.isCancelled, self.episodeCheckpoints === session else { return }
+            session.isLoadingList = false
+            switch result {
+            case .success(let list):
+                session.checkpoints = list
+                if selectNewest, session.baseline == nil, let newest = list.first {
+                    self.selectCheckpointBaseline(id: newest.id, in: session)
+                }
+            case .failure(let error):
+                session.errorMessage = "Couldn’t read this episode’s checkpoints. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Captures the live cues and Show Preset typography, then writes `<uuid>.json` off the main actor.
+    /// An empty name becomes `Checkpoint · HH:mm:ss`.
+    @discardableResult
+    func createCheckpoint(name: String, note: String, in session: EpisodeCheckpointsSession) async -> Bool {
+        guard !session.isSaving, isCheckpointScopeLive(session.scope) else { return false }
+        let now = Date.now
+        let cleaned = EpisodeCheckpoint.sanitizedName(name)
+        let checkpoint = EpisodeCheckpoint(
+            name: cleaned.isEmpty ? EpisodeCheckpoint.defaultName(at: now) : cleaned,
+            note: EpisodeCheckpoint.sanitizedNote(note),
+            createdAtMs: EpisodeCheckpoint.milliseconds(since1970: now),
+            sourceKind: session.scope.sourceKind,
+            episodeTitle: session.episodeTitle,
+            cues: currentCheckpointCues(for: session.scope),
+            assStyleProfile: checkpointPreset(for: session.scope)?.assStyleProfile
+        )
+        let store = session.store
+        session.isSaving = true
+        defer { session.isSaving = false }
+        do {
+            try await BackgroundIO.run { try store.save(checkpoint) }
+        } catch {
+            session.errorMessage = "Couldn’t save the checkpoint. \(error.localizedDescription)"
+            return false
+        }
+        session.errorMessage = nil
+        session.checkpoints = EpisodeCheckpointStore.newestFirst(
+            [checkpoint.summary] + session.checkpoints.filter { $0.id != checkpoint.id }
+        )
+        if session.baseline == nil { selectCheckpointBaseline(id: checkpoint.id, in: session) }
+        return true
+    }
+
+    @discardableResult
+    func renameCheckpoint(id: UUID, to name: String, in session: EpisodeCheckpointsSession) async -> Bool {
+        let store = session.store
+        do {
+            let renamed = try await BackgroundIO.run { try store.rename(id: id, to: name) }
+            session.errorMessage = nil
+            if let position = session.checkpoints.firstIndex(where: { $0.id == id }) {
+                session.checkpoints[position] = renamed.summary
+            }
+            if let baseline = session.baseline, baseline.origin == .checkpoint(id) {
+                session.baseline = CheckpointBaseline(
+                    origin: baseline.origin, title: renamed.name, createdAtMs: baseline.createdAtMs, cues: baseline.cues,
+                    styleProfile: baseline.styleProfile, carriesTypography: baseline.carriesTypography
+                )
+            }
+            return true
+        } catch {
+            session.errorMessage = "Couldn’t rename the checkpoint. \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    /// Permanently removes the checkpoint file. Cues are never touched.
+    func deleteCheckpoint(id: UUID, in session: EpisodeCheckpointsSession) async {
+        let store = session.store
+        do {
+            try await BackgroundIO.run { try store.delete(id: id) }
+        } catch {
+            session.errorMessage = "Couldn’t delete the checkpoint. \(error.localizedDescription)"
+            return
+        }
+        session.errorMessage = nil
+        session.checkpoints.removeAll { $0.id == id }
+        if session.baseline?.origin == .checkpoint(id) {
+            session.baselineTask?.cancel()
+            session.diffTask?.cancel()
+            session.baseline = nil
+            session.diff = nil
+            session.isDiffing = false
+        }
+    }
+
+    // MARK: Baselines
+
+    func selectCheckpointBaseline(id: UUID, in session: EpisodeCheckpointsSession) {
+        let store = session.store
+        let kind = session.scope.sourceKind
+        startCheckpointBaselineLoad(in: session) {
+            let checkpoint = try await BackgroundIO.run { try store.load(id: id) }
+            return CheckpointBaseline(
+                origin: .checkpoint(id), title: checkpoint.name, createdAtMs: checkpoint.createdAtMs,
+                cues: checkpoint.cues.map { $0.representable(in: kind) },
+                styleProfile: checkpoint.assStyleProfile, carriesTypography: true
+            )
+        } failure: { error in
+            "Couldn’t open the checkpoint. \(error.localizedDescription)"
+        }
+    }
+
+    /// **Compare with .zgmfx Bundle…**: the same panel as the import flow, read-only.
+    func presentCheckpointZGMFXComparison(in session: EpisodeCheckpointsSession) {
+        let panel = NSOpenPanel()
+        panel.title = "Compare with .zgmfx Bundle"
+        panel.message = "Choose a .zgmfx bundle to compare with \(session.episodeTitle). The bundle isn’t changed."
+        panel.prompt = "Compare"
+        panel.allowedContentTypes = [.zgmfxBundle]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        compareCheckpointBaseline(zgmfxAt: url, in: session)
+    }
+
+    /// Reads the bundle off the main actor through `ZGMFXBundle.read` (symlink and path guards included)
+    /// and turns its cues and typography into an in-memory baseline.
+    func compareCheckpointBaseline(zgmfxAt url: URL, in session: EpisodeCheckpointsSession) {
+        let kind = session.scope.sourceKind
+        startCheckpointBaselineLoad(in: session) {
+            let bundle = try await BackgroundIO.run { try ZGMFXBundle.read(from: url) }
+            return CheckpointBaseline(
+                origin: .zgmfxBundle(url), title: url.lastPathComponent,
+                createdAtMs: EpisodeCheckpoint.milliseconds(since1970: bundle.manifest.updatedAt),
+                cues: bundle.checkpointCues.map { $0.representable(in: kind) },
+                styleProfile: bundle.checkpointStyleProfile, carriesTypography: bundle.carriesTypography
+            )
+        } failure: { error in
+            "Couldn’t read the .zgmfx bundle. \(ZGMFXBundlePanels.describe(error))"
+        }
+    }
+
+    private func startCheckpointBaselineLoad(
+        in session: EpisodeCheckpointsSession,
+        load: @escaping @MainActor () async throws -> CheckpointBaseline,
+        failure: @escaping @MainActor (any Error) -> String
+    ) {
+        session.baselineTask?.cancel()
+        session.isLoadingBaseline = true
+        session.errorMessage = nil
+        session.baselineTask = Task { [weak self, weak session] in
+            do {
+                let baseline = try await load()
+                guard let self, let session, !Task.isCancelled, self.episodeCheckpoints === session else { return }
+                session.isLoadingBaseline = false
+                session.baseline = baseline
+                session.diff = nil
+                self.refreshCheckpointDiff(session)
+            } catch {
+                guard let session, !Task.isCancelled else { return }
+                session.isLoadingBaseline = false
+                session.errorMessage = failure(error)
+            }
+        }
+    }
+
+    // MARK: Diff
+
+    /// Recomputes the Visual Diff off the main actor against the live cues and typography.
+    func refreshCheckpointDiff(_ session: EpisodeCheckpointsSession) {
+        guard let baseline = session.baseline, episodeCheckpoints === session else { return }
+        guard isCheckpointScopeLive(session.scope) else {
+            session.errorMessage = "This episode is no longer open, so it can’t be compared."
+            return
+        }
+        let current = currentCheckpointCues(for: session.scope)
+        let preset = checkpointPreset(for: session.scope)
+        let currentProfile = preset?.assStyleProfile
+        let options = CheckpointDiffOptions(compareStyleProfiles: baseline.carriesTypography && preset != nil)
+        session.diffGeneration &+= 1
+        let generation = session.diffGeneration
+        session.isDiffing = true
+        session.diffTask?.cancel()
+        session.diffTask = Task { [weak session] in
+            let result = await Self.computeCheckpointDiff(
+                baseline: baseline.cues, current: current,
+                baselineProfile: baseline.styleProfile, currentProfile: currentProfile, options: options
+            )
+            guard let session, !Task.isCancelled, session.diffGeneration == generation else { return }
+            session.diff = result
+            session.isDiffing = false
+        }
+    }
+
+    @concurrent
+    nonisolated static func computeCheckpointDiff(
+        baseline: [CheckpointCueSnapshot],
+        current: [CheckpointCueSnapshot],
+        baselineProfile: ShowPresetASSStyleProfile?,
+        currentProfile: ShowPresetASSStyleProfile?,
+        options: CheckpointDiffOptions
+    ) async -> CheckpointDiffResult {
+        CheckpointDiffEngine.diff(
+            baseline: baseline, current: current,
+            baselineStyleProfile: baselineProfile, currentStyleProfile: currentProfile, options: options
+        )
+    }
+
+    // MARK: Restore (strictly manual, one ⌘Z step)
+
+    /// **Restore Selected**: applies every checked row, and the snapshot's typography when
+    /// `restoreTypography` is on, as one undo step with redo. Rows whose cue changed since the preview
+    /// are skipped. Returns the number of cues (plus typography) changed.
+    @discardableResult
+    func applyCheckpointRestore(
+        _ plan: CheckpointRestorePlan,
+        restoreTypography: Bool,
+        in session: EpisodeCheckpointsSession,
+        undoManager: UndoManager?
+    ) -> Int {
+        guard let baseline = session.baseline else { return 0 }
+        var typography: CheckpointTypographyRestore?
+        if restoreTypography, baseline.carriesTypography, let preset = checkpointPreset(for: session.scope),
+           preset.assStyleProfile != baseline.styleProfile {
+            typography = CheckpointTypographyRestore(
+                presetUID: preset.uid, previous: preset.assStyleProfile, restored: baseline.styleProfile
+            )
+        }
+        let source = baseline.isExternal ? ".zgmfx Bundle" : "Checkpoint"
+        let actionName = plan.cueCount == 0
+            ? "Restore ASS Typography from \(source)"
+            : "Restore \(plan.cueCount == 1 ? "Cue" : "\(plan.cueCount) Cues") from \(source)"
+
+        let applied: Int
+        switch session.scope {
+        case .job(let jobUID):
+            // A bundle cue recreated in this job must not reuse a UUID another job already holds.
+            var resolved = plan
+            resolved.recreations = plan.recreations.map { cue in
+                var copy = cue
+                if fetchCue(uid: cue.id) != nil { copy.id = UUID() }
+                return copy
+            }
+            applied = applyJobCheckpointRestore(
+                resolved, jobUID: jobUID, typography: typography, actionName: actionName, undoManager: undoManager
+            )
+        case .subCompareSession(let sessionID):
+            applied = applySubCompareCheckpointRestore(
+                plan, sessionID: sessionID, typography: typography, actionName: actionName, undoManager: undoManager
+            )
+        }
+        if applied > 0 { refreshCheckpointDiff(session) }
+        return applied
+    }
+
+    /// Sets the Show Preset typography without its own undo entry (the restore registers one).
+    @discardableResult
+    private func applyCheckpointTypography(_ profile: ShowPresetASSStyleProfile?, presetUID: UUID) -> Bool {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }), preset.assStyleProfile != profile else {
+            return false
+        }
+        updatePresetASSStyleProfile(profile, for: presetUID, registersUndo: false)
+        invalidateExportContext()
+        return true
+    }
+
+    // MARK: Extraction Job
+
+    @discardableResult
+    private func applyJobCheckpointRestore(
+        _ plan: CheckpointRestorePlan,
+        jobUID: UUID,
+        typography: CheckpointTypographyRestore?,
+        actionName: String,
+        undoManager: UndoManager?
+    ) -> Int {
+        flushPendingCueEdits()
+        guard fetchJob(uid: jobUID) != nil else { return 0 }
+        let context = container.mainContext
+        let cues = Dictionary(fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        var applied = CheckpointRestorePlan()
+        var removedRecords: [SmartRewrapRemovedCue] = []
+        for update in plan.updates {
+            guard let cue = cues[update.id], CheckpointCueSnapshot(record: cue).hasSameState(as: update.expected) else { continue }
+            cue.applyCheckpoint(update.restored, text: update.restoresText, timing: update.restoresTiming)
+            applied.updates.append(update)
+        }
+        for expected in plan.removals {
+            guard let cue = cues[expected.id], CheckpointCueSnapshot(record: cue).hasSameState(as: expected) else { continue }
+            removedRecords.append(SmartRewrapRemovedCue(cue))
+            applied.removals.append(expected)
+            context.delete(cue)
+        }
+        for snapshot in plan.recreations where cues[snapshot.id] == nil {
+            context.insert(SubtitleCue(checkpoint: snapshot, jobUID: jobUID))
+            applied.recreations.append(snapshot)
+        }
+        let typographyApplied = typography.map { applyCheckpointTypography($0.restored, presetUID: $0.presetUID) } ?? false
+        guard !applied.isEmpty || typographyApplied else { return 0 }
+        finishJobCheckpointChange(jobUID)
+
+        let appliedTypography = typographyApplied ? typography : nil
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.revertJobCheckpointRestore(
+                applied, removedRecords: removedRecords, jobUID: jobUID, typography: appliedTypography,
+                actionName: actionName, undoManager: undoManager
+            )
+        }
+        undoManager?.setActionName(actionName)
+        return applied.cueCount + (typographyApplied ? 1 : 0)
+    }
+
+    private func revertJobCheckpointRestore(
+        _ applied: CheckpointRestorePlan,
+        removedRecords: [SmartRewrapRemovedCue],
+        jobUID: UUID,
+        typography: CheckpointTypographyRestore?,
+        actionName: String,
+        undoManager: UndoManager?
+    ) {
+        flushPendingCueEdits()
+        let context = container.mainContext
+        let cues = Dictionary(fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        for update in applied.updates {
+            cues[update.id]?.applyCheckpoint(update.expected, text: true, timing: true)
+        }
+        for snapshot in applied.recreations {
+            if let cue = cues[snapshot.id] { context.delete(cue) }
+        }
+        for record in removedRecords where cues[record.uid] == nil {
+            context.insert(record.makeCue())
+        }
+        if let typography { applyCheckpointTypography(typography.previous, presetUID: typography.presetUID) }
+        finishJobCheckpointChange(jobUID)
+
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.applyJobCheckpointRestore(
+                applied, jobUID: jobUID, typography: typography, actionName: actionName, undoManager: undoManager
+            )
+        }
+        undoManager?.setActionName(actionName)
+    }
+
+    private func finishJobCheckpointChange(_ jobUID: UUID) {
+        reindexCues(for: jobUID)
+        try? container.mainContext.save()
+        if let selected = selectedCueUID, fetchCue(uid: selected) == nil { selectedCueUID = nil }
+        invalidateExportContext()
+        syncMenuState()
+    }
+
+    // MARK: Sub Compare Session
+
+    @discardableResult
+    private func applySubCompareCheckpointRestore(
+        _ plan: CheckpointRestorePlan,
+        sessionID: UUID,
+        typography: CheckpointTypographyRestore?,
+        actionName: String,
+        undoManager: UndoManager?
+    ) -> Int {
+        guard sessionID == subCompareSessionID else { return 0 }
+        let before = subCompareRows
+        var rows = before
+        let positions = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var applied = CheckpointRestorePlan()
+        for update in plan.updates {
+            guard let position = positions[update.id],
+                  CheckpointCueSnapshot(row: rows[position]).hasSameState(as: update.expected) else { continue }
+            rows[position].applyCheckpoint(update.restored, text: update.restoresText, timing: update.restoresTiming)
+            applied.updates.append(update)
+        }
+        var removedIDs = Set<UUID>()
+        for expected in plan.removals {
+            guard let position = positions[expected.id],
+                  CheckpointCueSnapshot(row: rows[position]).hasSameState(as: expected) else { continue }
+            removedIDs.insert(expected.id)
+            applied.removals.append(expected)
+        }
+        rows.removeAll { removedIDs.contains($0.id) }
+        for snapshot in plan.recreations where positions[snapshot.id] == nil {
+            let at = rows.firstIndex { $0.masterStartMs > snapshot.startMs } ?? rows.endIndex
+            rows.insert(SubCompareRow(checkpoint: snapshot), at: at)
+            applied.recreations.append(snapshot)
+        }
+        let typographyApplied = typography.map { applyCheckpointTypography($0.restored, presetUID: $0.presetUID) } ?? false
+        guard !applied.isEmpty || typographyApplied else { return 0 }
+
+        let rowsChanged = !applied.isEmpty
+        if rowsChanged {
+            for position in rows.indices { rows[position].rowIndex = position + 1 }
+            if let selected = subCompareSelectedRowID, removedIDs.contains(selected),
+               let index = before.firstIndex(where: { $0.id == selected }) {
+                subCompareSelectedRowID = before[index...].first { !removedIDs.contains($0.id) }?.id ?? rows.last?.id
+            }
+            restoreSubCompareMasterRows(rows)
+        }
+        let after = subCompareRows
+        let epoch = subCompareUndoEpoch
+        let appliedTypography = typographyApplied ? typography : nil
+        registerSubCompareCheckpointUndo(
+            restoring: before, redoRows: after, rowsChanged: rowsChanged, sessionID: sessionID, epoch: epoch,
+            typography: appliedTypography, isUndo: true, actionName: actionName, undoManager: undoManager
+        )
+        return applied.cueCount + (typographyApplied ? 1 : 0)
+    }
+
+    /// Whole-row snapshots like the other Sub Compare edits, guarded by the session undo epoch.
+    /// Typography lives on the Show Preset, so it reverts even after the session changes.
+    private func registerSubCompareCheckpointUndo(
+        restoring rows: [SubCompareRow],
+        redoRows: [SubCompareRow],
+        rowsChanged: Bool,
+        sessionID: UUID,
+        epoch: UInt64,
+        typography: CheckpointTypographyRestore?,
+        isUndo: Bool,
+        actionName: String,
+        undoManager: UndoManager?
+    ) {
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            if rowsChanged, model.subCompareUndoEpoch == epoch, model.subCompareSessionID == sessionID {
+                model.restoreSubCompareMasterRows(rows)
+            }
+            if let typography {
+                model.applyCheckpointTypography(isUndo ? typography.previous : typography.restored, presetUID: typography.presetUID)
+            }
+            model.registerSubCompareCheckpointUndo(
+                restoring: redoRows, redoRows: rows, rowsChanged: rowsChanged, sessionID: sessionID, epoch: epoch,
+                typography: typography, isUndo: !isUndo, actionName: actionName, undoManager: undoManager
+            )
+        }
+        undoManager?.setActionName(actionName)
+    }
+}
+
+// MARK: - Record Mapping
+
+extension CheckpointCueSnapshot {
+    init(record cue: SubtitleCue) {
+        self.init(
+            id: cue.uid, index: cue.index, startMs: cue.startMs, endMs: cue.endMs, text: cue.editedText,
+            secondaryText: cue.secondaryText, isItalic: cue.isItalic, zone: ZoneKind(rawValue: cue.zoneRaw) ?? .bottom,
+            isTypeset: cue.isTypeset, isNoise: cue.isNoise, isVerified: cue.isVerified,
+            textApproved: cue.userApprovedText, timingApproved: cue.userApprovedTiming, speakerLabel: cue.sttSpeakerLabel,
+            textModified: cue.userModifiedText, timingModified: cue.userModifiedTiming
+        )
+    }
+
+    /// The Master track of a Sub Compare row (`isReviewed` is its verification state).
+    init(row: SubCompareRow) {
+        self.init(
+            id: row.id, index: row.rowIndex, startMs: row.masterStartMs, endMs: row.masterEndMs, text: row.masterText,
+            isItalic: row.masterIsItalic, zone: row.masterIsTopZone ? .top : .bottom, isVerified: row.isReviewed,
+            textApproved: row.userApprovedText, timingApproved: row.userApprovedTiming, speakerLabel: row.speakerLabel,
+            textModified: row.userModifiedText, timingModified: row.userModifiedTiming
+        )
+    }
+}
+
+extension SubtitleCue {
+    /// A cue recreated from a checkpoint. OCR engine text starts as the restored text.
+    convenience init(checkpoint cue: CheckpointCueSnapshot, jobUID: UUID) {
+        self.init(
+            uid: cue.id, jobUID: jobUID, index: cue.index, startMs: cue.startMs, endMs: cue.endMs,
+            zoneRaw: cue.zone.rawValue, engineAText: cue.text, engineBText: "", editedText: cue.text,
+            isItalic: cue.isItalic, secondaryText: cue.secondaryText ?? "", isNoise: cue.isNoise, isVerified: cue.isVerified
+        )
+        isTypeset = cue.isTypeset
+        sttSpeakerLabel = cue.speakerLabel ?? ""
+        userApprovedText = cue.textApproved
+        userApprovedTiming = cue.timingApproved
+        userModifiedText = cue.textModified
+        userModifiedTiming = cue.timingModified
+    }
+
+    /// Writes one or both facets of `snapshot` (see `CheckpointCueSnapshot.restoringText/restoringTiming`).
+    func applyCheckpoint(_ snapshot: CheckpointCueSnapshot, text: Bool, timing: Bool) {
+        if text {
+            editedText = snapshot.text
+            secondaryText = snapshot.secondaryText ?? ""
+            isItalic = snapshot.isItalic
+            zoneRaw = snapshot.zone.rawValue
+            isTypeset = snapshot.isTypeset
+            isNoise = snapshot.isNoise
+            isVerified = snapshot.isVerified
+            userApprovedText = snapshot.textApproved
+            userModifiedText = snapshot.textModified
+            sttSpeakerLabel = snapshot.speakerLabel ?? ""
+        }
+        if timing {
+            startMs = snapshot.startMs
+            endMs = snapshot.endMs
+            userApprovedTiming = snapshot.timingApproved
+            userModifiedTiming = snapshot.timingModified
+        }
+    }
+}
+
+extension SubCompareRow {
+    /// A Master row recreated from a checkpoint, with manual timing and no track cells (like a split row).
+    init(checkpoint cue: CheckpointCueSnapshot) {
+        self.init(
+            id: cue.id, rowIndex: cue.index, cells: [:], status: .minorDiff, masterText: cue.text,
+            masterStartMs: cue.startMs, masterEndMs: cue.endMs, masterIsItalic: cue.isItalic,
+            masterIsTopZone: cue.zone == .top, timingSource: .manual, isReviewed: cue.isVerified,
+            speakerLabel: cue.speakerLabel ?? "", userApprovedText: cue.textApproved, userApprovedTiming: cue.timingApproved
+        )
+        userModifiedText = cue.textModified
+        userModifiedTiming = cue.timingModified
+    }
+
+    /// Writes one or both facets of `snapshot` to the Master track. Restored timing becomes a manual override.
+    mutating func applyCheckpoint(_ snapshot: CheckpointCueSnapshot, text: Bool, timing: Bool) {
+        if text {
+            masterText = snapshot.text
+            masterIsItalic = snapshot.isItalic
+            masterIsTopZone = snapshot.zone == .top
+            isReviewed = snapshot.isVerified
+            userApprovedText = snapshot.textApproved
+            userModifiedText = snapshot.textModified
+            speakerLabel = snapshot.speakerLabel ?? ""
+        }
+        if timing {
+            if masterStartMs != snapshot.startMs || masterEndMs != snapshot.endMs { timingSource = .manual }
+            masterStartMs = snapshot.startMs
+            masterEndMs = max(snapshot.startMs, snapshot.endMs)
+            userApprovedTiming = snapshot.timingApproved
+            userModifiedTiming = snapshot.timingModified
+        }
+    }
+}

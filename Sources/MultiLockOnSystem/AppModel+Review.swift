@@ -1089,8 +1089,9 @@ private struct SmartRewrapCueSnapshot {
 }
 
 /// A merged-away cue, including the STT, honorific and clipping fields `CueUndoSnapshot` omits.
-private struct SmartRewrapRemovedCue {
-    let base: CueUndoSnapshot
+/// 12-19a checkpoint rollback reuses it to undo removing a cue added since the snapshot.
+struct SmartRewrapRemovedCue {
+    fileprivate let base: CueUndoSnapshot
     let sttSpeakerLabel: String
     let sttPrimaryDialogueText: String
     let sttMossDialogueText: String

@@ -215,6 +215,10 @@ struct SubComparePage: View {
                     scope: .subCompareSession(model.subCompareSessionID), isDisabled: model.subCompareRows.isEmpty
                 )
 
+                EpisodeCheckpointsButton(
+                    scope: .subCompareSession(model.subCompareSessionID), isDisabled: model.subCompareRows.isEmpty
+                )
+
                 Button("Export Diff PDF…", systemImage: "doc.richtext") {
                     showPDFExport = true
                 }

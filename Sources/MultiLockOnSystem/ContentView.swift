@@ -18,6 +18,14 @@ struct ContentView: View {
         )
     }
 
+    /// 12-19a Checkpoints & Diff scales with the window, inset by two section margins on each side.
+    private var checkpointsSheetSize: CGSize {
+        CGSize(
+            width: max(LayoutMetric.sheetWide, windowSize.width - Space.section * 4),
+            height: max(LayoutMetric.sheetRegular, windowSize.height - Space.section * 4)
+        )
+    }
+
     var body: some View {
         @Bindable var model = model
 
@@ -154,6 +162,20 @@ struct ContentView: View {
             TheaterQCView(undoManager: undoManager)
                 .environment(model)
                 .frame(width: theaterQCSize.width, height: theaterQCSize.height)
+                .presentationSizing(.fitted)
+        }
+        .sheet(
+            item: Binding(
+                get: { model.episodeCheckpoints },
+                set: { session in
+                    if session == nil { model.closeEpisodeCheckpoints() }
+                }
+            )
+        ) { session in
+            // The window's undo manager, so Restore Selected is one ⌘Z step in the workspace.
+            EpisodeCheckpointsSheetView(session: session, undoManager: undoManager)
+                .environment(model)
+                .frame(width: checkpointsSheetSize.width, height: checkpointsSheetSize.height)
                 .presentationSizing(.fitted)
         }
         .task {

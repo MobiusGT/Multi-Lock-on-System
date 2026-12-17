@@ -698,6 +698,12 @@ private struct SelectedJobMetadataCard: View {
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
                         .controlSize(.small)
+                    if job.status == .completed {
+                        EpisodeCheckpointsButton(scope: .job(job.uid))
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                    }
                     StatusBadge(
                         title: job.status.title,
                         symbol: job.status.symbol,

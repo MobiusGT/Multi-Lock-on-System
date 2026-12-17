@@ -136,6 +136,15 @@ struct AppCommandSet: Commands {
                 ZGMFXBundlePanels.presentImport(model: model)
             }
             .disabled(!menuState.hasSelectedJob)
+
+            Divider()
+
+            // 12-19a: ⌥⌘K. ⌘K stays reserved for the Command Palette.
+            Button("Checkpoints & Diff…") {
+                model.openEpisodeCheckpoints()
+            }
+            .keyboardShortcut("k", modifiers: [.command, .option])
+            .disabled(!menuState.hasAnyCues && !(menuState.isSubCompareActive && menuState.hasSubCompareRows))
         }
 
         CommandGroup(after: .textEditing) {

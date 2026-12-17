@@ -179,6 +179,9 @@ final class AppModel {
     @ObservationIgnored var theaterQCPendingFrameNoteIDs = Set<UUID>()
     @ObservationIgnored var theaterQCFramePaths: [UUID: String] = [:]
 
+    // MARK: - 12-19a Checkpoints & Diff (`AppModel+Checkpoints.swift`, `EpisodeCheckpointsSheetView.swift`)
+    var episodeCheckpoints: EpisodeCheckpointsSession? = nil
+
     var hdrOutputEnabled: Bool {
         get { viewerPreferences.hdrOutputEnabled }
         set { viewerPreferences.setHDROutputEnabled(newValue, for: playbackControllers) }
