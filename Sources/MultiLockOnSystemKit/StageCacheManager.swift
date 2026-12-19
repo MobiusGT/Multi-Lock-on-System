@@ -30,7 +30,7 @@ public enum StageCacheState: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// Persisted Stage 1 cue record written to `jobs/<jobID>/stage1/cues.json`.
+/// Persisted Stage 1 cue record written to `Cache/<jobID>/stage1/cues.json`.
 public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
     public var id: UUID
     public var index: Int
@@ -46,6 +46,7 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
     public var isMissingLineProbe: Bool
     public var isTypesetSweepProbe: Bool
     public var isTypeset: Bool
+    public var isNoise: Bool
     public var isForced: Bool
     public var typesetBounds: NormalizedRect?
     public var confidence: Double
@@ -65,6 +66,7 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
         isMissingLineProbe: Bool = false,
         isTypesetSweepProbe: Bool = false,
         isTypeset: Bool = false,
+        isNoise: Bool = false,
         isForced: Bool = false,
         typesetBounds: NormalizedRect? = nil,
         confidence: Double = 1.0
@@ -83,6 +85,7 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
         self.isMissingLineProbe = isMissingLineProbe
         self.isTypesetSweepProbe = isTypesetSweepProbe
         self.isTypeset = isTypeset
+        self.isNoise = isNoise
         self.isForced = isForced
         self.typesetBounds = typesetBounds
         self.confidence = confidence
@@ -104,6 +107,7 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
         isMissingLineProbe = try c.decodeIfPresent(Bool.self, forKey: .isMissingLineProbe) ?? false
         isTypesetSweepProbe = try c.decodeIfPresent(Bool.self, forKey: .isTypesetSweepProbe) ?? false
         isTypeset = try c.decodeIfPresent(Bool.self, forKey: .isTypeset) ?? false
+        isNoise = try c.decodeIfPresent(Bool.self, forKey: .isNoise) ?? false
         isForced = try c.decodeIfPresent(Bool.self, forKey: .isForced) ?? false
         typesetBounds = try c.decodeIfPresent(NormalizedRect.self, forKey: .typesetBounds)
         confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 1.0
@@ -125,7 +129,7 @@ public struct STTWordTimestamp: Equatable, Codable, Sendable {
     }
 }
 
-/// Persisted Stage 1.5 audio STT segment written to `jobs/<jobID>/stage15/stt.json`.
+/// Persisted Stage 1.5 audio STT segment written to `Cache/<jobID>/stage15/stt.json`.
 public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
     public var id: UUID
     public var startMs: Int
@@ -181,7 +185,7 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
-/// Persisted Stage 2 Vision OCR cue output written to `jobs/<jobID>/stage2/ocr.json`.
+/// Persisted Stage 2 Vision OCR cue output written to `Cache/<jobID>/stage2/ocr.json`.
 public typealias CachedStage2Cue = WorkerStage2CueOutput
 
 /// All deterministic inputs that govern per-stage cache fingerprints for one job.
@@ -315,7 +319,7 @@ public struct StageTokenUsage: Equatable, Codable, Sendable {
     }
 }
 
-/// Metadata stored per stage inside `jobs/<jobID>/manifest.json`.
+/// Metadata stored per stage inside `Cache/<jobID>/manifest.json`.
 public struct StageCacheRecord: Equatable, Codable, Sendable {
     public var stage: PipelineStage
     public var fingerprint: String
@@ -373,7 +377,7 @@ public struct StageCacheManifest: Equatable, Codable, Sendable {
 }
 
 /// Manages resumable per-stage artifacts and SHA-256 dependency fingerprints under
-/// `<rootDirectory>/jobs/<jobID>/`.
+/// `<rootDirectory>/Cache/<jobID>/`.
 public struct StageCacheManager: Sendable {
     public let rootDirectory: URL
     /// A UI consumer can supply the last completed background measurement for its selected job.
@@ -385,58 +389,57 @@ public struct StageCacheManager: Sendable {
 
     // MARK: - Deterministic Paths
 
-    public var jobsDirectory: URL {
-        rootDirectory.appending(path: "jobs", directoryHint: .isDirectory)
-    }
+    private var storage: ProjectStorageLayout { ProjectStorageLayout(baseURL: rootDirectory) }
+    public var jobsDirectory: URL { storage.cacheRoot }
+
+    // Existing URL-only clients include ffmpeg and crop writers. On an unsafe path, fail
+    // closed under a non-directory, never return an address through a symlink.
+    private static let unavailable = URL(filePath: "/dev/null/unavailable", directoryHint: .isDirectory)
 
     public func jobDirectory(for jobUID: UUID) -> URL {
-        jobsDirectory.appending(path: jobUID.uuidString, directoryHint: .isDirectory)
+        (try? storage.stageDirectory(for: jobUID, create: false)) ?? Self.unavailable
+    }
+
+    private func artifact(_ path: String, for id: UUID, create: Bool = false, directory: Bool = false) throws -> URL {
+        let root = try storage.stageDirectory(for: id, create: create)
+        let url = root.appending(path: path, directoryHint: directory ? .isDirectory : .notDirectory)
+        try ProjectStorageLayout.checkDirectory(directory ? url : url.deletingLastPathComponent())
+        if !directory && !SafeFiles.regular(url, limit: Int.max, allowMissing: true) {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        return url
     }
 
     public func manifestURL(for jobUID: UUID) -> URL {
-        jobDirectory(for: jobUID).appending(path: "manifest.json", directoryHint: .notDirectory)
+        (try? artifact("manifest.json", for: jobUID)) ?? Self.unavailable
     }
 
     public func stage1CuesURL(for jobUID: UUID) -> URL {
-        jobDirectory(for: jobUID)
-            .appending(path: "stage1", directoryHint: .isDirectory)
-            .appending(path: "cues.json", directoryHint: .notDirectory)
+        (try? artifact("stage1/cues.json", for: jobUID)) ?? Self.unavailable
     }
 
     public func stage1CropsDirectory(for jobUID: UUID) -> URL {
-        jobDirectory(for: jobUID)
-            .appending(path: "stage1", directoryHint: .isDirectory)
-            .appending(path: "crops", directoryHint: .isDirectory)
+        (try? artifact("stage1/crops", for: jobUID, create: true, directory: true)) ?? Self.unavailable
     }
 
     public func stage15STTURL(for jobUID: UUID) -> URL {
-        jobDirectory(for: jobUID)
-            .appending(path: "stage15", directoryHint: .isDirectory)
-            .appending(path: "stt.json", directoryHint: .notDirectory)
+        (try? artifact("stage15/stt.json", for: jobUID)) ?? Self.unavailable
     }
 
-    public func stage15AudioURL(for jobUID: UUID) -> URL {
-        jobDirectory(for: jobUID)
-            .appending(path: "stage15", directoryHint: .isDirectory)
-            .appending(path: "audio.wav", directoryHint: .notDirectory)
+    public func stage15AudioURL(for jobUID: UUID, prepareForWrite: Bool = true) -> URL {
+        (try? artifact("stage15/audio.wav", for: jobUID, create: prepareForWrite)) ?? Self.unavailable
     }
 
     public func stage2OCRURL(for jobUID: UUID) -> URL {
-        jobDirectory(for: jobUID)
-            .appending(path: "stage2", directoryHint: .isDirectory)
-            .appending(path: "ocr.json", directoryHint: .notDirectory)
+        (try? artifact("stage2/ocr.json", for: jobUID, create: true)) ?? Self.unavailable
     }
 
     public func stage25EnrichURL(for jobUID: UUID) -> URL {
-        jobDirectory(for: jobUID)
-            .appending(path: "stage25", directoryHint: .isDirectory)
-            .appending(path: "enrich.json", directoryHint: .notDirectory)
+        (try? artifact("stage25/enrich.json", for: jobUID, create: true)) ?? Self.unavailable
     }
 
     public func stage35QAURL(for jobUID: UUID) -> URL {
-        jobDirectory(for: jobUID)
-            .appending(path: "stage35", directoryHint: .isDirectory)
-            .appending(path: "qa.json", directoryHint: .notDirectory)
+        (try? artifact("stage35/qa.json", for: jobUID, create: true)) ?? Self.unavailable
     }
 
     public static func relativeArtifactPath(for stage: PipelineStage) -> String {
@@ -618,7 +621,6 @@ public struct StageCacheManager: Sendable {
     ) -> [PipelineStage: StageCacheState] {
         let fingerprints = Self.computeFingerprints(inputs: inputs)
         let manifest = loadManifest(for: jobUID)
-        let jobDir = jobDirectory(for: jobUID)
 
         var result: [PipelineStage: StageCacheState] = [:]
         for stage in PipelineStage.allCases {
@@ -634,8 +636,9 @@ public struct StageCacheManager: Sendable {
                 result[stage] = .pending
                 continue
             }
-            let artifactURL = jobDir.appending(path: record.relativeArtifactPath, directoryHint: .notDirectory)
-            guard FileManager.default.fileExists(atPath: artifactURL.path) else {
+            guard record.relativeArtifactPath == Self.relativeArtifactPath(for: stage),
+                  let artifactURL = try? artifact(record.relativeArtifactPath, for: jobUID),
+                  FileManager.default.fileExists(atPath: artifactURL.path) else {
                 result[stage] = .pending
                 continue
             }
@@ -676,7 +679,7 @@ public struct StageCacheManager: Sendable {
     }
 
     public func saveManifest(_ manifest: StageCacheManifest) throws {
-        let url = manifestURL(for: manifest.jobUID)
+        let url = try artifact("manifest.json", for: manifest.jobUID, create: true)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try makeEncoder().encode(manifest)
         try data.write(to: url, options: .atomic)
@@ -687,7 +690,7 @@ public struct StageCacheManager: Sendable {
         fingerprint: String,
         jobUID: UUID
     ) throws {
-        let url = stage1CuesURL(for: jobUID)
+        let url = try artifact("stage1/cues.json", for: jobUID, create: true)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try makeEncoder().encode(cues)
         try data.write(to: url, options: .atomic)
@@ -715,7 +718,7 @@ public struct StageCacheManager: Sendable {
         fingerprint: String,
         jobUID: UUID
     ) throws {
-        let url = stage15STTURL(for: jobUID)
+        let url = try artifact("stage15/stt.json", for: jobUID, create: true)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try makeEncoder().encode(segments)
         try data.write(to: url, options: .atomic)
@@ -755,8 +758,8 @@ public struct StageCacheManager: Sendable {
     }
 
     public func loadStage2OCR(jobUID: UUID) -> [CachedStage2Cue]? {
-        let url = stage2OCRURL(for: jobUID)
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let url = try? artifact("stage2/ocr.json", for: jobUID),
+              let data = try? Data(contentsOf: url) else { return nil }
         return try? makeDecoder().decode([CachedStage2Cue].self, from: data)
     }
 
@@ -777,8 +780,8 @@ public struct StageCacheManager: Sendable {
     }
 
     public func loadStage25Enrichment(jobUID: UUID) -> [CachedEnrichedSTTSegment]? {
-        let url = stage25EnrichURL(for: jobUID)
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let url = try? artifact("stage25/enrich.json", for: jobUID),
+              let data = try? Data(contentsOf: url) else { return nil }
         return try? makeDecoder().decode([CachedEnrichedSTTSegment].self, from: data)
     }
 
@@ -799,22 +802,20 @@ public struct StageCacheManager: Sendable {
     }
 
     public func loadStage35QA(jobUID: UUID) -> [CachedStage35QASuggestion]? {
-        let url = stage35QAURL(for: jobUID)
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let url = try? artifact("stage35/qa.json", for: jobUID),
+              let data = try? Data(contentsOf: url) else { return nil }
         return try? makeDecoder().decode([CachedStage35QASuggestion].self, from: data)
     }
 
     public func translationRevisionsURL(for jobUID: UUID) -> URL {
-        jobDirectory(for: jobUID)
-            .appending(path: "stage35", directoryHint: .isDirectory)
-            .appending(path: "revisions.json", directoryHint: .notDirectory)
+        (try? artifact("stage35/revisions.json", for: jobUID)) ?? Self.unavailable
     }
 
     public func saveTranslationRevisions(
         _ revisions: [TranslationRevisionEntry],
         jobUID: UUID
     ) throws {
-        let url = translationRevisionsURL(for: jobUID)
+        let url = try artifact("stage35/revisions.json", for: jobUID, create: true)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try makeEncoder().encode(revisions)
         try data.write(to: url, options: .atomic)
@@ -838,7 +839,7 @@ public struct StageCacheManager: Sendable {
         tokenUsage: StageTokenUsage? = nil
     ) throws {
         let relPath = Self.relativeArtifactPath(for: stage)
-        let url = jobDirectory(for: jobUID).appending(path: relPath, directoryHint: .notDirectory)
+        let url = try artifact(relPath, for: jobUID, create: true)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try makeEncoder().encode(value)
         try data.write(to: url, options: .atomic)
@@ -870,7 +871,22 @@ public struct StageCacheManager: Sendable {
     }
 
     public func clearJobCache(jobUID: UUID) {
-        try? FileManager.default.removeItem(at: jobDirectory(for: jobUID))
+        try? storage.clearCache(for: jobUID)
+    }
+
+    public func clearAllJobCaches() {
+        for root in [jobsDirectory, storage.legacyJobs] {
+            guard (try? ProjectStorageLayout.checkDirectory(root)) == true,
+                  let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { continue }
+            for name in names {
+                if Task.isCancelled { return }
+                if let id = UUID(uuidString: name) { clearJobCache(jobUID: id) }
+            }
+        }
+    }
+
+    public func deleteJob(jobUID: UUID) throws {
+        try storage.deleteProject(jobUID)
     }
 
     // MARK: - M7 Part B.6 Relaunch-Safe Batch Queue Recovery
@@ -908,11 +924,14 @@ public struct StageCacheManager: Sendable {
     }
 
     public var batchQueueStateURL: URL {
-        jobsDirectory.appending(path: "batch_queue_state.json", directoryHint: .notDirectory)
+        let file = storage.legacyJobs.appending(component: "batch_queue_state.json", directoryHint: .notDirectory)
+        guard (try? ProjectStorageLayout.checkDirectory(storage.legacyJobs)) != nil,
+              SafeFiles.regular(file, limit: Int.max, allowMissing: true) else { return Self.unavailable }
+        return file
     }
 
     public func saveBatchQueueState(_ state: PersistedBatchQueueState) throws {
-        try FileManager.default.createDirectory(at: jobsDirectory, withIntermediateDirectories: true)
+        try ProjectStorageLayout.checkDirectory(storage.legacyJobs, create: true)
         let data = try makeEncoder().encode(state)
         try data.write(to: batchQueueStateURL, options: .atomic)
     }
@@ -930,15 +949,16 @@ public struct StageCacheManager: Sendable {
 
     // MARK: - M7 Part B.2 Job Cache Storage Manager
 
-    /// Total bytes occupied on disk inside `jobs/<jobID>/`.
+    /// Total bytes occupied on disk inside `Cache/<jobID>/`.
     public func jobCacheSizeBytes(for jobUID: UUID) -> Int64 {
         if let measuredUsage, measuredUsage.jobUID == jobUID { return measuredUsage.bytes }
         return directorySizeBytes(at: jobDirectory(for: jobUID))
     }
 
-    /// Total bytes occupied across all jobs under `jobs/`.
+    /// Total bytes occupied across all jobs under `Cache/`.
     public func totalJobsCacheSizeBytes() -> Int64 {
-        directorySizeBytes(at: jobsDirectory)
+        guard (try? ProjectStorageLayout.checkDirectory(jobsDirectory)) == true else { return 0 }
+        return directorySizeBytes(at: jobsDirectory)
     }
 
     /// Deletes heavy media/image intermediate files (`stage15/audio.wav`, `stage1/crops/*.png`,
@@ -947,7 +967,8 @@ public struct StageCacheManager: Sendable {
     /// Returns the number of bytes reclaimed.
     @discardableResult
     public func purgeHeavyCache(for jobUID: UUID) -> Int64 {
-        let dir = jobDirectory(for: jobUID)
+        guard let dir = try? storage.stageDirectory(for: jobUID, create: false),
+              (try? ProjectStorageLayout.checkDirectory(dir)) == true else { return 0 }
         let heavyTargets: [URL] = [
             stage15AudioURL(for: jobUID),
             stage1CropsDirectory(for: jobUID),
@@ -959,6 +980,8 @@ public struct StageCacheManager: Sendable {
         let fm = FileManager.default
         for target in heavyTargets where fm.fileExists(atPath: target.path) {
             guard !Task.isCancelled else { break }
+            guard (try? ProjectStorageLayout.checkDirectory(target.deletingLastPathComponent())) == true,
+                  (try? target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { continue }
             freed += directorySizeBytes(at: target)
             guard !Task.isCancelled else { break }
             try? fm.removeItem(at: target)
@@ -966,11 +989,12 @@ public struct StageCacheManager: Sendable {
         return freed
     }
 
-    /// Purges heavy intermediate cache files across every job directory under `jobs/`, returning bytes freed.
+    /// Purges heavy intermediate cache files across every job directory under `Cache/`, returning bytes freed.
     @discardableResult
     public func purgeAllHeavyCaches() -> Int64 {
         let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(
+        guard (try? ProjectStorageLayout.checkDirectory(jobsDirectory)) == true,
+              let entries = try? fm.contentsOfDirectory(
             at: jobsDirectory,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]

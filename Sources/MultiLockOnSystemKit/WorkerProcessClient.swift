@@ -306,6 +306,10 @@ public enum WorkerProcessClient: Sendable {
     private static let logger = Logger(subsystem: "com.mobiusgt.multi-lock-on-system", category: "worker")
     private static let ignoreBrokenPipe: Void = { _ = signal(SIGPIPE, SIG_IGN) }()
 
+    private static let stage2CropByteLimit = 25 * 1024 * 1024
+    private static let stage2SampleByteLimit = 20 * 1024 * 1024
+    private static let stage2StagedInputsFolder = "staged_inputs"
+
     public static func execute(
         request: WorkerRequest,
         launch: WorkerLaunchConfiguration,
@@ -316,15 +320,18 @@ public enum WorkerProcessClient: Sendable {
         _ = ignoreBrokenPipe
         try Task.checkCancellation()
         let launch = try launch.validated(for: request)
-        let requestData = try WorkerProtocol.encodeNDJSONLine(request)
         let id = try processBox.begin()
         defer { processBox.finish(id) }
         return try await withTaskCancellationHandler {
             let response: WorkerExecutionResponse = try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     continuation.resume(with: Result {
-                        try runBlocking(requestData: requestData, request: request, launch: launch, id: id,
-                                        processBox: processBox, deadline: deadline, onEvent: onEvent)
+                        guard !processBox.isCancelled else { throw CancellationError() }
+                        let (preparedRequest, stagedInputs) = try prepareStage2Inputs(for: request)
+                        defer { cleanupStagedInputs(stagedInputs) }
+                        let requestData = try WorkerProtocol.encodeNDJSONLine(preparedRequest)
+                        return try runBlocking(requestData: requestData, request: preparedRequest, launch: launch, id: id,
+                                               processBox: processBox, deadline: deadline, onEvent: onEvent)
                     })
                 }
             }
@@ -333,6 +340,184 @@ public enum WorkerProcessClient: Sendable {
         } onCancel: {
             processBox.terminateTreeAndClear()
         }
+    }
+
+    /// Stages validated Stage 1 crops and preset style samples inside the Stage 2 `outputDir`
+    /// when executing under the `Cache/<jobID>/stage2` layout, satisfying the worker's
+    /// `output_dir` path-confinement check without modifying `worker/` or relaxing isolation.
+    private static func prepareStage2Inputs(for request: WorkerRequest) throws -> (WorkerRequest, URL?) {
+        guard request.command == .stage2OCR,
+              var payload = request.stage2OCR else {
+            return (request, nil)
+        }
+        let rawOutputDir = payload.outputDir
+        guard rawOutputDir.hasPrefix("/"),
+              !rawOutputDir.contains("\0"),
+              !rawOutputDir.split(separator: "/").contains("..") else {
+            return (request, nil)
+        }
+
+        let outputURL = URL(fileURLWithPath: rawOutputDir, isDirectory: true).standardizedFileURL
+        let stageDir = outputURL.lastPathComponent == "stage2"
+            ? outputURL
+            : outputURL.deletingLastPathComponent()
+        let jobDir = stageDir.deletingLastPathComponent()
+        let cacheRoot = jobDir.deletingLastPathComponent()
+        guard stageDir.lastPathComponent == "stage2",
+              cacheRoot.lastPathComponent == "Cache",
+              let jobUID = UUID(uuidString: payload.jobID),
+              jobUID.uuidString == payload.jobID.uppercased(),
+              jobDir.lastPathComponent == payload.jobID else {
+            return (request, nil)
+        }
+
+        try ProjectStorageLayout.checkDirectory(outputURL, create: true)
+        let cropsDir = jobDir.appending(path: "stage1/crops", directoryHint: .isDirectory)
+        let hasCropsDir = try ProjectStorageLayout.checkDirectory(cropsDir, create: false)
+        let baseRoot = cacheRoot.deletingLastPathComponent()
+        let presetsDir = baseRoot.appending(component: "presets", directoryHint: .isDirectory)
+        let hasPresetsDir = payload.styleSamples.isEmpty
+            ? false
+            : try ProjectStorageLayout.checkDirectory(presetsDir, create: false)
+
+        let resolvedOutputDir = outputURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedCropsDir = hasCropsDir ? cropsDir.resolvingSymlinksInPath().standardizedFileURL.path : nil
+        let resolvedPresetsDir = hasPresetsDir ? presetsDir.resolvingSymlinksInPath().standardizedFileURL.path : nil
+
+        var cropPlans: [(index: Int, source: URL, stagedName: String)] = []
+        if let resolvedCropsDir {
+            for index in payload.cues.indices {
+                let rawPath = payload.cues[index].cropPath
+                guard rawPath.hasPrefix("/"),
+                      !rawPath.contains("\0"),
+                      !rawPath.split(separator: "/").contains("..") else { continue }
+                let rawURL = URL(fileURLWithPath: rawPath, isDirectory: false)
+                let resolvedRawPath = rawURL.resolvingSymlinksInPath().standardizedFileURL.path
+                if isChildPath(resolvedRawPath, of: resolvedOutputDir) { continue }
+                guard rawURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path == resolvedCropsDir,
+                      let validated = CropPathResolver.resolve(cropsDir: cropsDir, filename: rawURL.lastPathComponent),
+                      SafeFiles.regular(rawURL, limit: stage2CropByteLimit) else { continue }
+                cropPlans.append((index, validated, validated.lastPathComponent))
+            }
+        }
+
+        var samplePlans: [(index: Int, source: URL, stagedName: String)] = []
+        if let resolvedPresetsDir {
+            for index in payload.styleSamples.indices {
+                let rawPath = payload.styleSamples[index].imagePath
+                guard rawPath.hasPrefix("/"),
+                      !rawPath.contains("\0"),
+                      !rawPath.split(separator: "/").contains("..") else { continue }
+                let rawURL = URL(fileURLWithPath: rawPath, isDirectory: false)
+                let resolvedRawPath = rawURL.resolvingSymlinksInPath().standardizedFileURL.path
+                if isChildPath(resolvedRawPath, of: resolvedOutputDir) { continue }
+                let samplesDir = rawURL.deletingLastPathComponent()
+                let presetDir = samplesDir.deletingLastPathComponent()
+                let presetsParent = presetDir.deletingLastPathComponent()
+                guard samplesDir.lastPathComponent == "samples",
+                      presetsParent.lastPathComponent == "presets",
+                      presetsParent.resolvingSymlinksInPath().standardizedFileURL.path == resolvedPresetsDir,
+                      let presetUID = UUID(uuidString: presetDir.lastPathComponent),
+                      presetUID.uuidString == presetDir.lastPathComponent.uppercased(),
+                      (try? ProjectStorageLayout.checkDirectory(samplesDir, create: false)) == true,
+                      let validated = StyleSampleStorage.sampleFileURL(
+                          rootDirectory: baseRoot,
+                          presetUID: presetUID,
+                          filename: rawURL.lastPathComponent
+                      ),
+                      FileManager.default.fileExists(atPath: validated.path),
+                      SafeFiles.regular(rawURL, limit: stage2SampleByteLimit) else { continue }
+                samplePlans.append((index, validated, "\(presetUID.uuidString)_\(validated.lastPathComponent)"))
+            }
+        }
+
+        guard !cropPlans.isEmpty || !samplePlans.isEmpty else {
+            return (request, nil)
+        }
+
+        let stagingDir = outputURL.appending(component: stage2StagedInputsFolder, directoryHint: .isDirectory)
+        try resetStagingDirectory(stagingDir)
+        do {
+            if !cropPlans.isEmpty {
+                let stagedCropsDir = stagingDir.appending(component: "crops", directoryHint: .isDirectory)
+                try ProjectStorageLayout.checkDirectory(stagedCropsDir, create: true)
+                var stagedByName: [String: String] = [:]
+                for plan in cropPlans {
+                    if let existing = stagedByName[plan.stagedName] {
+                        payload.cues[plan.index].cropPath = existing
+                        continue
+                    }
+                    let destination = stagedCropsDir.appending(component: plan.stagedName, directoryHint: .notDirectory)
+                    try stageRegularFile(from: plan.source, to: destination, limit: stage2CropByteLimit)
+                    stagedByName[plan.stagedName] = destination.path
+                    payload.cues[plan.index].cropPath = destination.path
+                }
+            }
+
+            if !samplePlans.isEmpty {
+                let stagedSamplesDir = stagingDir.appending(component: "samples", directoryHint: .isDirectory)
+                try ProjectStorageLayout.checkDirectory(stagedSamplesDir, create: true)
+                var stagedByName: [String: String] = [:]
+                for plan in samplePlans {
+                    if let existing = stagedByName[plan.stagedName] {
+                        payload.styleSamples[plan.index].imagePath = existing
+                        continue
+                    }
+                    let destination = stagedSamplesDir.appending(component: plan.stagedName, directoryHint: .notDirectory)
+                    try stageRegularFile(from: plan.source, to: destination, limit: stage2SampleByteLimit)
+                    stagedByName[plan.stagedName] = destination.path
+                    payload.styleSamples[plan.index].imagePath = destination.path
+                }
+            }
+        } catch {
+            cleanupStagedInputs(stagingDir)
+            throw error
+        }
+
+        var updated = request
+        updated.stage2OCR = payload
+        return (updated, stagingDir)
+    }
+
+    private static func isChildPath(_ path: String, of directory: String) -> Bool {
+        let prefix = directory.hasSuffix("/") ? directory : directory + "/"
+        return path.hasPrefix(prefix)
+    }
+
+    private static func resetStagingDirectory(_ directory: URL) throws {
+        var info = stat()
+        if lstat(directory.path, &info) == 0 {
+            guard (info.st_mode & S_IFMT) == S_IFDIR else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            try FileManager.default.removeItem(at: directory)
+        } else if errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        try ProjectStorageLayout.checkDirectory(directory, create: true)
+    }
+
+    private static func stageRegularFile(from source: URL, to destination: URL, limit: Int) throws {
+        if Darwin.clonefile(source.path, destination.path, UInt32(CLONE_NOFOLLOW)) == 0 {
+            guard SafeFiles.regular(destination, limit: limit) else {
+                try? FileManager.default.removeItem(at: destination)
+                throw CocoaError(.fileReadNoPermission)
+            }
+            return
+        }
+        let code = errno
+        guard code == EXDEV || code == ENOTSUP || code == ENOSYS else {
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        let data = try SafeFiles.read(source, limit: limit)
+        try data.write(to: destination, options: .withoutOverwriting)
+    }
+
+    private static func cleanupStagedInputs(_ directory: URL?) {
+        guard let directory else { return }
+        var info = stat()
+        guard lstat(directory.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return }
+        try? FileManager.default.removeItem(at: directory)
     }
 
     /// Runs the zero-AI S-057 `align_karaoke` command and returns its timed bilingual document.

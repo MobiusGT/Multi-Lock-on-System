@@ -445,10 +445,29 @@ public struct SubCompareTimestampMatch: Equatable, Sendable {
 
 /// One aligned row across up to 4 subtitle tracks, carrying Master Track edits, timing override,
 /// and aligned Original-Language reference layers.
+/// Both IDs are persisted at import. Neither depends on alignment, timing or display order.
+public struct SubCompareSourceCueIdentity: Hashable, Codable, Sendable {
+    public let trackID: UUID
+    public let cueID: UUID
+
+    public init(trackID: UUID, cueID: UUID) {
+        self.trackID = trackID
+        self.cueID = cueID
+    }
+}
+
+public struct SubCompareRealignmentSummary: Equatable, Sendable {
+    public let preservedEditCount: Int
+    public let unmatchedRetainedCount: Int
+    public let totalRowCount: Int
+}
+
 public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
     public var id: UUID
     public var rowIndex: Int
     public var cells: [Int: SubCompareTrackCell]
+    public internal(set) var sourceCueIdentities: [SubCompareSourceCueIdentity] = []
+    public internal(set) var needsRealignmentReview = false
     public var status: SubCompareRowStatus
     /// nil identifies sessions saved before the noise option existed.
     public internal(set) var ignorePunctuationAndCasingNoise: Bool?
@@ -572,6 +591,8 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         rowIndex = try c.decode(Int.self, forKey: .rowIndex)
         cells = try c.decodeIfPresent([Int: SubCompareTrackCell].self, forKey: .cells) ?? [:]
+        sourceCueIdentities = try c.decodeIfPresent([SubCompareSourceCueIdentity].self, forKey: .sourceCueIdentities) ?? []
+        needsRealignmentReview = try c.decodeIfPresent(Bool.self, forKey: .needsRealignmentReview) ?? false
         status = try c.decode(SubCompareRowStatus.self, forKey: .status)
         ignorePunctuationAndCasingNoise = try c.decodeIfPresent(Bool.self, forKey: .ignorePunctuationAndCasingNoise)
         selectedTrackSlot = try c.decodeIfPresent(Int.self, forKey: .selectedTrackSlot)
@@ -1301,6 +1322,7 @@ public enum SubCompareAligner: Sendable {
                     masterIsTopZone: cue.isTopZone,
                     timingSource: .track(updatedAnchor.slotIndex)
                 )
+                row.sourceCueIdentities = [.init(trackID: updatedAnchor.id, cueID: cue.id)]
                 row.ignorePunctuationAndCasingNoise = ignorePunctuationAndCasingNoise
                 return row
             }
@@ -1316,6 +1338,7 @@ public enum SubCompareAligner: Sendable {
                 secondary: track,
                 mode: mode
             )
+            if Task.isCancelled { return (normalizedTracks, []) }
         }
 
         // Step 3: Build unified row timeline.
@@ -1425,11 +1448,14 @@ public enum SubCompareAligner: Sendable {
         finalRows.reserveCapacity(unified.count)
 
         for (rowOffset, raw) in unified.enumerated() {
+            if Task.isCancelled { return (normalizedTracks, []) }
             var builtCells: [Int: SubCompareTrackCell] = [:]
+            var identities: [SubCompareSourceCueIdentity] = []
 
             for slot in loadedSlots {
                 guard let track = tracksBySlot[slot], let indices = raw.cellsBySlot[slot], !indices.isEmpty else { continue }
                 builtCells[slot] = makeCell(track: track, cueArrayIndices: indices)
+                for index in indices { identities.append(.init(trackID: track.id, cueID: track.cues[index].id)) }
             }
 
             let defaultSlot = builtCells[resolvedAnchorSlot] != nil
@@ -1452,11 +1478,105 @@ public enum SubCompareAligner: Sendable {
                     isReviewed: false
                 )
             )
+            finalRows[rowOffset].sourceCueIdentities = identities
             updateDiff(&finalRows[rowOffset], anchorSlot: resolvedAnchorSlot, trackCount: loadedSlots.count,
                        ignorePunctuationAndCasingNoise: ignorePunctuationAndCasingNoise)
         }
 
         return (normalizedTracks, finalRows)
+    }
+
+    /// Old sessions stored the source indices in each cell and the UUIDs in the tracks.
+    /// Only synthesize from an unambiguous index, never from edited text or timestamps.
+    static func restoreSourceIdentities(in rows: inout [SubCompareRow], tracks: [SubCompareTrack]) {
+        guard rows.contains(where: { $0.sourceCueIdentities.isEmpty && !$0.cells.isEmpty }) else { return }
+        var lookup: [UUID: [Int: [SubCompareCue]]] = [:]
+        for track in tracks { lookup[track.id] = Dictionary(grouping: track.cues, by: \.index) }
+        for i in rows.indices where rows[i].sourceCueIdentities.isEmpty {
+            let cells = rows[i].cells.values.sorted { $0.slotIndex < $1.slotIndex }
+            rows[i].sourceCueIdentities = cells.flatMap { cell in
+                cell.cueIndices.compactMap { index -> SubCompareSourceCueIdentity? in
+                    guard let matches = lookup[cell.trackID]?[index], matches.count == 1 else { return nil }
+                    return .init(trackID: cell.trackID, cueID: matches[0].id)
+                }
+            }
+        }
+    }
+
+    /// Apply to freshly scored rows. Every edited row either claims exactly one destination
+    /// or survives intact as a separate Master row. Competing claims never overwrite each other.
+    public static func preservingMasterEdits(
+        from previous: [SubCompareRow], onto aligned: [SubCompareRow]
+    ) -> (rows: [SubCompareRow], summary: SubCompareRealignmentSummary) {
+        var positions: [SubCompareSourceCueIdentity: Int] = [:]
+        for (i, row) in aligned.enumerated() {
+            for key in row.sourceCueIdentities {
+                positions[key] = positions[key] == nil ? i : -1
+            }
+        }
+        var claims: [Int: [SubCompareRow]] = [:]
+        var unmatched: [SubCompareRow] = []
+        for row in previous {
+            let selected = row.selectedTrackSlot.flatMap { row.cells[$0] }
+            let changedStyle = selected.map {
+                $0.isItalic != row.masterIsItalic || $0.isTopZone != row.masterIsTopZone
+            } ?? false
+            let changedText = selected.map {
+                $0.text != row.masterText && !($0.text == SubCompareCue.drawingSummary && row.masterText.isEmpty)
+            } ?? !row.masterText.isEmpty
+            guard changedText || changedStyle || row.isReviewed || row.isBookmarked || row.needsRealignmentReview
+                    || row.userModifiedText || row.userModifiedTiming || row.userApprovedText || row.userApprovedTiming
+                    || row.timingSource == .manual || !row.aiPolishNote.isEmpty else { continue }
+
+            // A pick belongs to its source, even if a different track becomes the anchor.
+            // A grouped source split across two destinations is ambiguous.
+            var edit = row
+            if let selected {
+                edit.sourceCueIdentities = row.sourceCueIdentities.filter { $0.trackID == selected.trackID }
+            }
+            let keys = edit.sourceCueIdentities
+            if let key = keys.first, let position = positions[key], position >= 0,
+               keys.allSatisfy({ positions[$0] == position }) {
+                claims[position, default: []].append(edit)
+            } else {
+                unmatched.append(edit)
+            }
+        }
+
+        var result = aligned
+        var preserved = 0
+        for i in aligned.indices {
+            guard let edits = claims[i] else { continue }
+            guard edits.count == 1 else { unmatched += edits; continue }
+            var edit = edits[0]
+            let fresh = aligned[i]
+            edit.cells = fresh.cells
+            edit.status = fresh.status
+            edit.sourceCueIdentities = fresh.sourceCueIdentities
+            edit.ignorePunctuationAndCasingNoise = fresh.ignorePunctuationAndCasingNoise
+            edit.needsRealignmentReview = false
+            edit.verdict = nil
+            if !edit.userModifiedTiming && !edit.userApprovedTiming && edit.timingSource != .manual {
+                edit.masterStartMs = fresh.masterStartMs
+                edit.masterEndMs = fresh.masterEndMs
+                edit.timingSource = fresh.timingSource
+            }
+            result[i] = edit
+            preserved += 1
+        }
+        if !unmatched.isEmpty {
+            for var row in unmatched {
+                row.cells = [:]
+                row.status = .missingInTrack
+                row.needsRealignmentReview = true
+                row.verdict = nil
+                result.append(row)
+            }
+            result.sort { $0.masterStartMs < $1.masterStartMs }
+        }
+        for i in result.indices { result[i].rowIndex = i + 1 }
+        return (result, .init(preservedEditCount: preserved, unmatchedRetainedCount: unmatched.count,
+                              totalRowCount: result.count))
     }
 
     // MARK: - Banded Needleman-Wunsch Pairwise Sequence Alignment (with 1:2 & 2:1 split-line grouping)
@@ -1547,6 +1667,7 @@ public enum SubCompareAligner: Sendable {
         }
 
         for i in 1...n {
+            if Task.isCancelled { return [] }
             let jMin = max(1, lower[i])
             let jMax = upper[i]
             guard jMin <= jMax else { continue }

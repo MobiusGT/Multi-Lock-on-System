@@ -142,11 +142,11 @@ struct EpisodeCheckpointEngineTests {
         #expect(throws: EpisodeCheckpointStoreError.notFound(newer.id)) { try store.load(id: newer.id) }
     }
 
-    @Test("Sub Compare sessions keep checkpoints beside, not inside, session files")
+    @Test("Sub Compare checkpoints use the project directory")
     func subCompareSessionLocation() {
         let root = URL(filePath: "/tmp/mls-root", directoryHint: .isDirectory)
         let store = EpisodeCheckpointStore.forSubCompareSession(Self.id(5), rootDirectory: root)
-        #expect(store.directory.lastPathComponent == "\(Self.id(5).uuidString)_checkpoints")
+        #expect(store.directory.path.hasSuffix("Projects/\(Self.id(5).uuidString)/checkpoints"))
     }
 
     @Test("Store rejects empty names", arguments: ["", "   ", "\n\t"])

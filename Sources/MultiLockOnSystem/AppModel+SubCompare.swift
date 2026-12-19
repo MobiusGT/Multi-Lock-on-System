@@ -190,6 +190,18 @@ extension AppModel {
 
     private func invalidateSubCompareUndo() {
         subCompareUndoEpoch &+= 1
+        subCompareAlignmentTask?.cancel()
+        subCompareAlignmentTask = nil
+        subCompareRealignmentSummary = nil
+        cancelRealignmentWork()
+    }
+
+    private func cancelRealignmentWork() {
+        cancelSubCompareJudge()
+        subCompareJPCCTask?.cancel()
+        subCompareJPCCTask = nil
+        subCompareJPCCGeneration &+= 1
+        isSubCompareJPCCPairing = false
         subComparePolishTask?.cancel()
         subComparePolishProcessBox.terminateTreeAndClear()
         subComparePolishTask = nil
@@ -200,7 +212,6 @@ extension AppModel {
     func cancelSubCompareBackgroundWork() {
         stopSubCompareSectionPlayback()
         invalidateSubCompareUndo()
-        cancelSubCompareJudge()
         subCompareAttachTask?.cancel()
         subCompareAttachProcessBox.cancel()
         subCompareAttachTask = nil
@@ -293,6 +304,7 @@ extension AppModel {
             return false
         }
         let slot = track.slotIndex
+        invalidateSubCompareUndo()
         subCompareTracks.removeAll { $0.slotIndex == slot }
         subCompareTracks.append(track)
         subCompareTracks.sort { $0.slotIndex < $1.slotIndex }
@@ -302,7 +314,7 @@ extension AppModel {
         }
         subCompareErrorMessage = nil
         subCompareStatusMessage = "Loaded \(track.label) (\(track.cues.count) cues) into Track \(slot + 1)."
-        realignSubCompareTracks(autoEstimateOffsets: true, preserveMasterEdits: false)
+        realignSubCompareTracks(autoEstimateOffsets: true)
         return true
     }
 
@@ -350,6 +362,7 @@ extension AppModel {
             sourceJobUID: job.uid,
             cues: parsed
         )
+        invalidateSubCompareUndo()
         subCompareTracks.append(track)
         subCompareTracks.sort { $0.slotIndex < $1.slotIndex }
         if subCompareTracks.count == 1 {
@@ -384,7 +397,7 @@ extension AppModel {
                 subCompareOriginalCCIsTranscript = true
             }
         }
-        realignSubCompareTracks(autoEstimateOffsets: true, preserveMasterEdits: false)
+        realignSubCompareTracks(autoEstimateOffsets: true)
 
         // Files can be on slow or unmounted volumes. Respect a manual attachment made while checking.
         let media = job.effectiveMediaPath
@@ -410,6 +423,7 @@ extension AppModel {
 
     func removeSubCompareTrack(slot: Int) {
         subCompareImportTasks.removeValue(forKey: slot)?.cancel()
+        invalidateSubCompareUndo()
         subCompareTracks.removeAll { $0.slotIndex == slot }
         if subComparePinnedTimingSlot == slot {
             subComparePinnedTimingSlot = nil
@@ -417,24 +431,14 @@ extension AppModel {
         if !subCompareTracks.contains(where: { $0.slotIndex == subCompareAnchorSlot }) {
             subCompareAnchorSlot = subCompareTracks.first?.slotIndex ?? 0
         }
-        if subCompareTracks.isEmpty {
-            cancelSubCompareJudge()
-            subCompareVerdicts.removeAll()
-            invalidateSubCompareUndo()
-            subCompareRows = []
-            subCompareTrackScores = []
-            subCompareSelectedRowID = nil
-            subComparePolishSuggestions = [:]
-            notifySubCompareMutated()
-        } else {
-            realignSubCompareTracks(autoEstimateOffsets: true, preserveMasterEdits: false)
-        }
+        realignSubCompareTracks(autoEstimateOffsets: true)
     }
 
     func renameSubCompareTrack(slot: Int, label: String) {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
-              let idx = subCompareTracks.firstIndex(where: { $0.slotIndex == slot })
+              let idx = subCompareTracks.firstIndex(where: { $0.slotIndex == slot }),
+              subCompareTracks[idx].label != trimmed
         else { return }
         invalidateSubCompareUndo()
         subCompareTracks[idx].label = trimmed
@@ -442,93 +446,139 @@ extension AppModel {
         notifySubCompareMutated()
     }
 
-    func setSubCompareAnchor(slot: Int) {
-        guard subCompareTracks.contains(where: { $0.slotIndex == slot }) else { return }
-        subCompareAnchorSlot = slot
-        realignSubCompareTracks(autoEstimateOffsets: true, preserveMasterEdits: false)
+    /// Only the alignment and its dependent state belong to this undo step. Do not
+    /// reload a session, reopen media, or invalidate earlier row edits on undo.
+    private struct AlignmentSnapshot {
+        let tracks: [SubCompareTrack]
+        let anchor: Int
+        let mode: SubCompareAlignmentMode
+        let rows: [SubCompareRow]
+        let selected: UUID?
+        let scores: [TrackTimingScore]
+        let recommended: Int
+        let verdicts: [UUID: WorkerConflictVerdict]
+        let summary: SubCompareRealignmentSummary?
+        let report: JPCCAlignmentReport?
+        let unpaired: [SubCompareCue]
+        let retimed: [SubCompareCue]
+        let pairing: Bool
     }
 
-    func setSubCompareManualOffset(slot: Int, offsetMs: Int) {
-        guard let idx = subCompareTracks.firstIndex(where: { $0.slotIndex == slot }) else { return }
-        subCompareTracks[idx].manualOffsetMs = offsetMs
-        realignSubCompareTracks(autoEstimateOffsets: false, preserveMasterEdits: false)
+    private var alignmentSnapshot: AlignmentSnapshot {
+        AlignmentSnapshot(
+            tracks: subCompareTracks, anchor: subCompareAnchorSlot, mode: subCompareAlignmentMode,
+            rows: subCompareRows, selected: subCompareSelectedRowID, scores: subCompareTrackScores,
+            recommended: subCompareRecommendedSlot, verdicts: subCompareVerdicts,
+            summary: subCompareRealignmentSummary, report: subCompareJPCCReport,
+            unpaired: subCompareJPCCUnpairedCues, retimed: subCompareJPCCRetimedCues, pairing: isSubCompareJPCCPairing
+        )
     }
 
-    func setSubCompareAlignmentMode(_ mode: SubCompareAlignmentMode) {
-        subCompareAlignmentMode = mode
-        realignSubCompareTracks(autoEstimateOffsets: mode != .dialogueOnly, preserveMasterEdits: false)
-    }
-
-    func realignSubCompareTracks(autoEstimateOffsets: Bool, preserveMasterEdits: Bool) {
-        cancelSubCompareJudge()
-        subCompareVerdicts.removeAll()
-        invalidateSubCompareUndo()
-        guard !subCompareTracks.isEmpty else {
-            subCompareRows = []
-            subCompareTrackScores = []
-            notifySubCompareMutated()
-            return
+    private func registerAlignmentUndo(_ snapshot: AlignmentSnapshot, undoManager: UndoManager?) {
+        let epoch = subCompareUndoEpoch
+        let sessionID = subCompareSessionID
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            guard model.subCompareSessionID == sessionID, model.subCompareUndoEpoch == epoch else { return }
+            model.registerAlignmentUndo(model.alignmentSnapshot, undoManager: undoManager)
+            model.subCompareAlignmentTask?.cancel()
+            model.subCompareAlignmentTask = nil
+            model.cancelRealignmentWork()
+            model.subCompareTracks = snapshot.tracks
+            model.subCompareAnchorSlot = snapshot.anchor
+            model.subCompareAlignmentMode = snapshot.mode
+            model.subCompareRows = snapshot.rows
+            model.subCompareSelectedRowID = snapshot.selected
+            model.subCompareTrackScores = snapshot.scores
+            model.subCompareRecommendedSlot = snapshot.recommended
+            model.subCompareVerdicts = snapshot.verdicts
+            model.subCompareRealignmentSummary = snapshot.summary
+            model.subCompareJPCCReport = snapshot.report
+            model.subCompareJPCCUnpairedCues = snapshot.unpaired
+            model.subCompareJPCCRetimedCues = snapshot.retimed
+            if snapshot.pairing { model.alignSubCompareReference(keepVerdicts: true) }
+            model.refreshSubCompareLiveSubtitles()
+            model.notifySubCompareMutated()
         }
+        undoManager?.setActionName("Realign Sub Compare")
+    }
 
-        let previousByIndex = Dictionary(subCompareRows.map { ($0.rowIndex, $0) }, uniquingKeysWith: { first, _ in first })
-        let (normalized, aligned) = SubCompareAligner.align(
-            tracks: subCompareTracks,
-            anchorSlotIndex: subCompareAnchorSlot,
-            mode: subCompareAlignmentMode,
+    func setSubCompareAnchor(slot: Int, undoManager: UndoManager? = nil) {
+        guard slot != subCompareAnchorSlot, subCompareTracks.contains(where: { $0.slotIndex == slot }) else { return }
+        changeAlignment(tracks: subCompareTracks, anchor: slot, mode: subCompareAlignmentMode,
+                        estimate: true, undoManager: undoManager)
+    }
+
+    func setSubCompareManualOffset(slot: Int, offsetMs: Int, undoManager: UndoManager? = nil) {
+        var tracks = subCompareTracks
+        guard let idx = tracks.firstIndex(where: { $0.slotIndex == slot }), tracks[idx].manualOffsetMs != offsetMs else { return }
+        tracks[idx].manualOffsetMs = offsetMs
+        changeAlignment(tracks: tracks, anchor: subCompareAnchorSlot, mode: subCompareAlignmentMode,
+                        estimate: false, undoManager: undoManager)
+    }
+
+    func setSubCompareAlignmentMode(_ mode: SubCompareAlignmentMode, undoManager: UndoManager? = nil) {
+        guard mode != subCompareAlignmentMode else { return }
+        changeAlignment(tracks: subCompareTracks, anchor: subCompareAnchorSlot, mode: mode,
+                        estimate: mode != .dialogueOnly, undoManager: undoManager)
+    }
+
+    private func changeAlignment(
+        tracks: [SubCompareTrack], anchor: Int, mode: SubCompareAlignmentMode, estimate: Bool, undoManager: UndoManager?
+    ) {
+        subCompareAlignmentTask?.cancel()
+        let revision = subCompareTrackRevision
+        let ignoreNoise = subCompareRows.first?.ignorePunctuationAndCasingNoise ?? false
+        subCompareAlignmentTask = Task { [weak self, weak undoManager] in
+            guard !Task.isCancelled else { return }
+            let result = await BackgroundIO.run {
+                SubCompareAligner.align(tracks: tracks, anchorSlotIndex: anchor, mode: mode,
+                                        autoEstimateOffsets: estimate, ignorePunctuationAndCasingNoise: ignoreNoise)
+            }
+            guard let self, !Task.isCancelled else { return }
+            subCompareAlignmentTask = nil
+            guard revision == subCompareTrackRevision else { return }
+            // Snapshot and remap the latest edits, including any made while the aligner ran.
+            let before = alignmentSnapshot
+            subCompareAnchorSlot = anchor
+            subCompareAlignmentMode = mode
+            installAlignment(result, preserveMasterEdits: true)
+            registerAlignmentUndo(before, undoManager: undoManager)
+        }
+    }
+
+    /// Synchronous track installation also serves the seeded workspace.
+    @discardableResult
+    func realignSubCompareTracks(autoEstimateOffsets: Bool, preserveMasterEdits: Bool = true) -> SubCompareRealignmentSummary {
+        let result = SubCompareAligner.align(
+            tracks: subCompareTracks, anchorSlotIndex: subCompareAnchorSlot, mode: subCompareAlignmentMode,
             autoEstimateOffsets: autoEstimateOffsets
         )
-        subCompareTracks = normalized
+        return installAlignment(result, preserveMasterEdits: preserveMasterEdits)
+    }
 
-        var mergedRows = aligned
-        if preserveMasterEdits {
-            for i in mergedRows.indices {
-                if let prev = previousByIndex[mergedRows[i].rowIndex] {
-                    // Only carry approvals forward for the same aligned source cues.
-                    if prev.cells.mapValues(\.trackID) == mergedRows[i].cells.mapValues(\.trackID),
-                       prev.cells.mapValues(\.cueIndices) == mergedRows[i].cells.mapValues(\.cueIndices) {
-                        mergedRows[i].userApprovedText = prev.userApprovedText
-                        mergedRows[i].userApprovedTiming = prev.userApprovedTiming
-                        mergedRows[i].isBookmarked = prev.isBookmarked
-                    }
-                    if prev.isReviewed || prev.userModifiedText {
-                        mergedRows[i].userModifiedText = prev.userModifiedText
-                        mergedRows[i].masterText = prev.masterText
-                        mergedRows[i].selectedTrackSlot = prev.selectedTrackSlot
-                        mergedRows[i].isReviewed = prev.isReviewed
-                        mergedRows[i].aiPolishNote = prev.aiPolishNote
-                    }
-                    if prev.timingSource == .manual || prev.userModifiedTiming {
-                        mergedRows[i].userModifiedTiming = prev.userModifiedTiming
-                        mergedRows[i].masterStartMs = prev.masterStartMs
-                        mergedRows[i].masterEndMs = prev.masterEndMs
-                        mergedRows[i].timingSource = .manual
-                    }
-                    if !prev.originalCC.isEmpty { mergedRows[i].originalCC = prev.originalCC }
-                    if !prev.romaji.isEmpty { mergedRows[i].romaji = prev.romaji }
-                    if !prev.aiTranslation.isEmpty { mergedRows[i].aiTranslation = prev.aiTranslation }
-                }
-            }
-        } else {
-            // Preserve existing original-language reference fields if loaded
-            for i in mergedRows.indices {
-                if let prev = previousByIndex[mergedRows[i].rowIndex] {
-                    if !prev.originalCC.isEmpty { mergedRows[i].originalCC = prev.originalCC }
-                    if !prev.romaji.isEmpty { mergedRows[i].romaji = prev.romaji }
-                    if !prev.aiTranslation.isEmpty { mergedRows[i].aiTranslation = prev.aiTranslation }
-                }
-            }
-        }
-
-        subCompareRows = mergedRows
-        recomputeSubCompareTimingScores(reapplyMode: true)
+    @discardableResult
+    private func installAlignment(
+        _ result: (normalizedTracks: [SubCompareTrack], rows: [SubCompareRow]), preserveMasterEdits: Bool
+    ) -> SubCompareRealignmentSummary {
+        cancelRealignmentWork()
+        subCompareVerdicts.removeAll()
+        subCompareTracks = result.normalizedTracks
+        recomputeSubCompareTimingScores(reapplyMode: false)
+        let timed = TimingRecommendationEngine.applyTimingMode(
+            subCompareTimingMode, pinnedSlot: subComparePinnedTimingSlot, rows: result.rows, tracks: subCompareTracks,
+            recommendedSlot: subCompareRecommendedSlot, speechIntervals: subCompareSpeechIntervals, sceneCutMs: subCompareSceneCutMs
+        )
+        let (rows, summary) = SubCompareAligner.preservingMasterEdits(from: preserveMasterEdits ? subCompareRows : [], onto: timed)
+        subCompareRows = rows
+        subCompareRealignmentSummary = summary.preservedEditCount + summary.unmatchedRetainedCount > 0 ? summary : nil
         refreshSubCompareHonorificEvidence()
         if !subCompareOriginalCCCues.isEmpty { alignSubCompareReference() }
-
-        if subCompareSelectedRowID == nil || !subCompareRows.contains(where: { $0.id == subCompareSelectedRowID }) {
+        if !subCompareRows.contains(where: { $0.id == subCompareSelectedRowID }) {
             subCompareSelectedRowID = subCompareRows.first?.id
         }
         refreshSubCompareLiveSubtitles()
         notifySubCompareMutated()
+        return summary
     }
 
     // MARK: - S-033 Timing Scoring & Per-Row Overrides
@@ -600,7 +650,7 @@ extension AppModel {
             speechIntervals: subCompareSpeechIntervals,
             sceneCutMs: subCompareSceneCutMs
         )
-        if before.masterStartMs != after.masterStartMs || before.masterEndMs != after.masterEndMs {
+        if before.masterStartMs != after.masterStartMs || before.masterEndMs != after.masterEndMs || before.timingSource != source {
             after.userModifiedTiming = true
         }
         subCompareRows[idx] = after
@@ -2197,7 +2247,7 @@ extension AppModel {
             await self?.waitForCacheWrites()
             guard !Task.isCancelled else { return }
             let url = await BackgroundIO.run {
-                ids.lazy.map { cache.stage15AudioURL(for: $0) }.first {
+                ids.lazy.map { cache.stage15AudioURL(for: $0, prepareForWrite: false) }.first {
                     !Task.isCancelled && AudioTrackExtractor.isValidWaveFile(at: $0)
                 }
             }
@@ -2745,10 +2795,11 @@ extension AppModel {
             pendingSessionSave?.work.cancel()
             pendingSessionSave = nil
         }
+        let writes = cacheFiles
         sessionFiles.async { [weak self] in
             let errorMessage: String?
             do {
-                try store.delete(id: id)
+                try writes.sync { try store.delete(id: id) }
                 errorMessage = nil
             } catch {
                 errorMessage = error.localizedDescription

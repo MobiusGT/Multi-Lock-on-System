@@ -90,6 +90,7 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
         timingMode = try c.decodeIfPresent(SubCompareMasterTimingMode.self, forKey: .timingMode) ?? .recommendedTrack
         pinnedTimingSlot = try c.decodeIfPresent(Int.self, forKey: .pinnedTimingSlot)
         rows = try c.decodeIfPresent([SubCompareRow].self, forKey: .rows) ?? []
+        SubCompareAligner.restoreSourceIdentities(in: &rows, tracks: tracks)
         selectedRowID = try c.decodeIfPresent(UUID.self, forKey: .selectedRowID)
         if let path = try c.decodeIfPresent(String.self, forKey: .attachedVideoPath),
            path.hasPrefix("/"), !path.contains("\0"),
@@ -153,10 +154,11 @@ public struct SubCompareSessionSummary: Identifiable, Equatable, Codable, Sendab
 
 /// Persists `Sub Compare` sessions atomically as JSON under `<rootDirectory>/sub_compare_sessions/`.
 public struct SubCompareSessionStore: Sendable {
-    public let sessionsDirectory: URL
+    private let storage: ProjectStorageLayout
+    public var sessionsDirectory: URL { storage.sessions }
 
     public init(rootDirectory: URL) {
-        self.sessionsDirectory = rootDirectory.appendingPathComponent("sub_compare_sessions", isDirectory: true)
+        storage = ProjectStorageLayout(baseURL: rootDirectory)
     }
 
     public func sessionURL(for id: UUID) -> URL {
@@ -172,7 +174,7 @@ public struct SubCompareSessionStore: Sendable {
     }
 
     public func save(_ session: SubCompareSession, markAsLastActive: Bool = true) throws {
-        try FileManager.default.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true)
+        try ProjectStorageLayout.checkDirectory(sessionsDirectory, create: true)
         var stamped = session
         stamped.updatedAt = Date.now
 
@@ -192,6 +194,7 @@ public struct SubCompareSessionStore: Sendable {
     }
 
     public func load(id: UUID) throws -> SubCompareSession {
+        try ProjectStorageLayout.checkDirectory(sessionsDirectory)
         let data = try SafeFiles.read(sessionURL(for: id), limit: 64 * 1024 * 1024)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -199,6 +202,7 @@ public struct SubCompareSessionStore: Sendable {
     }
 
     public func loadLastActive() -> SubCompareSession? {
+        guard (try? ProjectStorageLayout.checkDirectory(sessionsDirectory)) == true else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         if let ptrData = try? SafeFiles.read(lastActiveFileURL, limit: 64 * 1024 * 1024),
@@ -212,7 +216,8 @@ public struct SubCompareSessionStore: Sendable {
     }
 
     public func listSummaries() -> [SubCompareSessionSummary] {
-        guard let files = try? FileManager.default.contentsOfDirectory(
+        guard (try? ProjectStorageLayout.checkDirectory(sessionsDirectory)) == true,
+              let files = try? FileManager.default.contentsOfDirectory(
             at: sessionsDirectory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
@@ -235,7 +240,10 @@ public struct SubCompareSessionStore: Sendable {
     }
 
     public func delete(id: UUID) throws {
+        try ProjectStorageLayout.checkDirectory(sessionsDirectory)
         let target = sessionURL(for: id)
+        guard SafeFiles.regular(target, limit: Int.max, allowMissing: true) else { throw CocoaError(.fileWriteNoPermission) }
+        try storage.deleteProject(id)
         if FileManager.default.fileExists(atPath: target.path) {
             try FileManager.default.removeItem(at: target)
         }

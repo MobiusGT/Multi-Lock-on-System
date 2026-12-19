@@ -117,10 +117,22 @@ extension AppModel {
             frameScrubber.cancelAll()
         }
         scrubTimestampByJob.removeValue(forKey: uid)
-        flushPendingCueEdits()
-        enqueueCacheWrite { $0.clearJobCache(jobUID: uid) }
+        guard flushPendingCueEdits() else { return }
         container.mainContext.delete(job)
-        try? container.mainContext.save()
+        do {
+            try container.mainContext.save()
+        } catch {
+            extractionErrorMessage = error.localizedDescription
+            return
+        }
+        enqueueCacheWrite { [weak self] cache in
+            do {
+                try cache.deleteJob(jobUID: uid)
+            } catch {
+                let message = "Could not remove job files. \(error.localizedDescription)"
+                Task { @MainActor in self?.extractionErrorMessage = message }
+            }
+        }
         if selectedJobUID == uid {
             selectedJobUID = firstJob()?.uid
         }
@@ -239,6 +251,14 @@ extension AppModel {
         let cache = stageCache
         if Store.isOverridden { operation(cache) }
         else { cacheFiles.async { operation(cache) } }
+    }
+
+    /// Order pending checkpoint and frame writes with QC notes and explicit project deletion.
+    func writeProjectFile<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            cacheFiles.async { continuation.resume(with: Result { try work() }) }
+        }
     }
 
     func waitForCacheWrites() async {

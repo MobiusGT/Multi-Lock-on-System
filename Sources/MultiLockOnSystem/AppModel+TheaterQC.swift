@@ -143,8 +143,7 @@ extension AppModel {
 
     func theaterQCStore(for scope: TheaterQCScope) -> TheaterQCNoteStore {
         switch scope {
-        case .job(let uid): .forJob(uid, rootDirectory: presetAssetsRootDirectory)
-        case .subCompareSession(let id): .forSubCompareSession(id, rootDirectory: presetAssetsRootDirectory)
+        case .job(let id), .subCompareSession(let id): projectStorage.project(id).theaterQC
         }
     }
 
@@ -296,9 +295,19 @@ extension AppModel {
         if Store.isOverridden { operation() } else { cacheFiles.async(execute: operation) }
     }
 
+    /// Undo and late frame callbacks can outlive the job or session they were created for.
+    private func hasTheaterQCOwner(_ scope: TheaterQCScope) -> Bool {
+        switch scope {
+        case .job(let id): fetchJob(uid: id) != nil
+        case .subCompareSession(let id):
+            !deletingSessionIDs.contains(id) && (id == subCompareSessionID || subCompareSavedSessions.contains { $0.id == id })
+        }
+    }
+
     private func insertTheaterQCNote(
         _ original: TheaterQCNote, scope: TheaterQCScope, store: TheaterQCNoteStore, undoManager: UndoManager?
     ) {
+        guard hasTheaterQCOwner(scope) else { return }
         var note = original
         if note.frameSnapshotRelativePath == nil { note.frameSnapshotRelativePath = theaterQCFramePaths[note.id] }
         if let session = theaterQC, session.scope == scope {
@@ -314,6 +323,7 @@ extension AppModel {
     private func removeTheaterQCNote(
         _ note: TheaterQCNote, scope: TheaterQCScope, store: TheaterQCNoteStore, undoManager: UndoManager?
     ) {
+        guard hasTheaterQCOwner(scope) else { return }
         var current = note
         if let session = theaterQC, session.scope == scope {
             current = session.notes.first { $0.id == note.id } ?? note
@@ -330,6 +340,7 @@ extension AppModel {
     private func applyTheaterQCResolved(
         _ resolved: Bool, noteID: UUID, scope: TheaterQCScope, store: TheaterQCNoteStore, undoManager: UndoManager?
     ) {
+        guard hasTheaterQCOwner(scope) else { return }
         if let session = theaterQC, session.scope == scope,
            let index = session.notes.firstIndex(where: { $0.id == noteID }) {
             session.notes[index].isResolved = resolved
@@ -676,7 +687,9 @@ extension AppModel {
             }
             guard !Task.isCancelled else { return }
             var path: String?
-            if let image { path = await Self.writeTheaterQCFrame(image, store: store, filename: filename) }
+            if let image, let data = await Self.encodeTheaterQCFrame(image), let self, self.hasTheaterQCOwner(scope) {
+                path = try? await self.writeProjectFile { try store.writeFrame(pngData: data, filename: filename) }
+            }
             guard !Task.isCancelled else {
                 if let path { await BackgroundIO.run { store.removeFrame(relativePath: path) } }
                 return
@@ -686,14 +699,18 @@ extension AppModel {
     }
 
     @concurrent
-    nonisolated static func writeTheaterQCFrame(_ image: CGImage, store: TheaterQCNoteStore, filename: String) async -> String? {
+    nonisolated static func encodeTheaterQCFrame(_ image: CGImage) async -> Data? {
         let scaled = downsampleCGImage(image, maxWidth: theaterQCFrameMaxWidth) ?? image
-        guard !Task.isCancelled, let data = TemporalMedianCompositor.encodeLosslessRGBPNG(from: scaled) else { return nil }
-        return try? store.writeFrame(pngData: data, filename: filename)
+        guard !Task.isCancelled else { return nil }
+        return TemporalMedianCompositor.encodeLosslessRGBPNG(from: scaled)
     }
 
     private func finishTheaterQCFrame(noteID: UUID, path: String?, scope: TheaterQCScope, store: TheaterQCNoteStore) {
         theaterQCFrameTasks[noteID] = nil
+        guard hasTheaterQCOwner(scope) else {
+            theaterQCPendingFrameNoteIDs.remove(noteID)
+            return
+        }
         if let session = theaterQC, session.draft?.noteID == noteID {
             session.draft?.frameRelativePath = path
             session.draft?.frameState = path == nil ? .unavailable : .ready

@@ -1,6 +1,6 @@
 import Foundation
 
-/// A continuous spoken audio window from Stage 1.5 STT with zero overlapping Stage 1 OCR cue.
+/// A continuous spoken audio window from Stage 1.5 STT with no overlapping dialogue cue.
 public struct MissingLineGap: Identifiable, Equatable, Codable, Sendable {
     public var id: UUID
     public var startMs: Int
@@ -9,13 +9,16 @@ public struct MissingLineGap: Identifiable, Equatable, Codable, Sendable {
     public var durationMs: Int
     public var sttText: String
     public var segmentIDs: [UUID]
+    /// Number of distinct overlapping sign cues, nil for gaps saved before the split.
+    public var maskedBySignCount: Int?
 
     public init(
         id: UUID = UUID(),
         startMs: Int,
         endMs: Int,
         sttText: String,
-        segmentIDs: [UUID] = []
+        segmentIDs: [UUID] = [],
+        maskedBySignCount: Int? = nil
     ) {
         let safeStart = max(0, startMs)
         let safeEnd = max(safeStart, endMs)
@@ -26,6 +29,7 @@ public struct MissingLineGap: Identifiable, Equatable, Codable, Sendable {
         self.durationMs = safeEnd - safeStart
         self.sttText = sttText
         self.segmentIDs = segmentIDs
+        self.maskedBySignCount = maskedBySignCount
     }
 }
 
@@ -107,7 +111,7 @@ public enum MissingLineDetector: Sendable {
         return false
     }
 
-    /// Finds every continuous spoken window `>= thresholdMs` with zero overlapping OCR cue.
+    /// Finds every continuous spoken window `>= thresholdMs` with no overlapping dialogue cue.
     /// Adjacent uncovered spoken fragments separated by `<= mergeToleranceMs` are merged cleanly.
     public static func detectGaps(
         sttSegments: [CachedSTTSegment],
@@ -129,9 +133,13 @@ public enum MissingLineDetector: Sendable {
             }
         guard !spoken.isEmpty else { return [] }
 
-        // Build merged covered OCR intervals padded by overlapToleranceMs.
+        // Sweep probes can precede the final typeset classification. Only pad dialogue,
+        // since the diagnostic describes a sign actually visible during the gap.
+        let valid = ocrCues.filter { !$0.isNoise && $0.endMs > $0.startMs }
+        let signs = valid.filter { $0.isTypeset || $0.isTypesetSweepProbe }
         let coveredIntervals = mergeCoveredIntervals(
-            ocrCues.map { (max(0, $0.startMs - overlapTol), $0.endMs + overlapTol) }
+            valid.filter { !$0.isTypeset && !$0.isTypesetSweepProbe }
+                .map { (max(0, $0.startMs - overlapTol), $0.endMs + overlapTol) }
         )
 
         // Subtract covered OCR intervals from each spoken STT segment to find uncovered fragments.
@@ -185,7 +193,8 @@ public enum MissingLineDetector: Sendable {
                 startMs: group.startMs,
                 endMs: group.endMs,
                 sttText: group.texts.joined(separator: " "),
-                segmentIDs: group.ids
+                segmentIDs: group.ids,
+                maskedBySignCount: signs.count { $0.startMs < group.endMs && $0.endMs > group.startMs }
             )
         }
     }

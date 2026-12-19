@@ -165,7 +165,7 @@ struct TheaterQCEngineTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let jobUID = UUID()
         let store = TheaterQCNoteStore.forJob(jobUID, rootDirectory: root)
-        #expect(store.directory.path.hasSuffix("jobs/\(jobUID.uuidString)/theater_qc"))
+        #expect(store.directory.path.hasSuffix("Projects/\(jobUID.uuidString)/theater_qc"))
         #expect(try store.load().isEmpty)
 
         let cueID = UUID()
@@ -198,8 +198,8 @@ struct TheaterQCEngineTests {
         #expect(try store.load().map(\.id) == [late.id])
 
         let session = TheaterQCNoteStore.forSubCompareSession(jobUID, rootDirectory: root)
-        #expect(session.directory.lastPathComponent == "\(jobUID.uuidString)_theater_qc")
-        #expect(session.directory.deletingLastPathComponent().lastPathComponent == "sub_compare_sessions")
+        #expect(session.directory.lastPathComponent == "theater_qc")
+        #expect(session.directory == store.directory)
     }
 
     @Test("Created dates reload exactly at millisecond precision", arguments: [

@@ -394,7 +394,7 @@ public enum TheaterQCNoteStoreError: Error, Equatable, LocalizedError, Sendable 
 }
 
 /// Atomic JSON persistence for one job's or Sub Compare session's Theater QC notes, with frame grabs in
-/// `qc_frames/`. Jobs use `jobs/<jobID>/theater_qc/`; sessions use `sub_compare_sessions/<id>_theater_qc/`.
+/// `qc_frames/`. Jobs and sessions share the Projects/<id>/ layout.
 public struct TheaterQCNoteStore: Equatable, Sendable {
     public static let notesFilename = "theater_qc_notes.json"
     public static let framesFolderName = "qc_frames"
@@ -402,28 +402,42 @@ public struct TheaterQCNoteStore: Equatable, Sendable {
     static let frameFileLimit = 25 * 1024 * 1024
 
     public let directory: URL
+    private let project: ProjectStorageLayout.Project?
 
     public init(directory: URL) {
         self.directory = directory
+        self.project = nil
+    }
+
+    init(project: ProjectStorageLayout.Project) {
+        self.project = project
+        self.directory = project.path(.theaterQC)
     }
 
     public static func forJob(_ jobUID: UUID, rootDirectory: URL) -> Self {
-        Self(directory: StageCacheManager(rootDirectory: rootDirectory).jobDirectory(for: jobUID)
-            .appending(path: "theater_qc", directoryHint: .isDirectory))
+        ProjectStorageLayout(baseURL: rootDirectory).project(jobUID).theaterQC
     }
 
     public static func forSubCompareSession(_ sessionID: UUID, rootDirectory: URL) -> Self {
-        Self(directory: SubCompareSessionStore(rootDirectory: rootDirectory).sessionsDirectory
-            .appending(path: "\(sessionID.uuidString)_theater_qc", directoryHint: .isDirectory))
+        ProjectStorageLayout(baseURL: rootDirectory).project(sessionID).theaterQC
     }
 
     public var notesURL: URL { directory.appending(path: Self.notesFilename, directoryHint: .notDirectory) }
-    public var framesDirectory: URL { directory.appending(path: Self.framesFolderName, directoryHint: .isDirectory) }
+    public var framesDirectory: URL { project?.path(.frames) ?? directory.appending(path: Self.framesFolderName, directoryHint: .isDirectory) }
+
+    private func prepare(frames: Bool = false, create: Bool = false) throws {
+        if let project {
+            _ = try project.directory(for: frames ? .frames : .theaterQC, create: create)
+        } else {
+            try ProjectStorageLayout.checkDirectory(frames ? framesDirectory : directory, create: create)
+        }
+    }
 
     // MARK: Notes
 
     /// Notes in timestamp order. A missing file is an empty list.
     public func load() throws -> [TheaterQCNote] {
+        try prepare()
         guard SafeFiles.regular(notesURL, limit: Self.notesFileLimit, allowMissing: true) else {
             throw TheaterQCNoteStoreError.unsafeNotesFile
         }
@@ -436,7 +450,7 @@ public struct TheaterQCNoteStore: Equatable, Sendable {
 
     /// Writes every note atomically (owner read/write only).
     public func save(_ notes: [TheaterQCNote]) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try prepare(create: true)
         guard SafeFiles.regular(notesURL, limit: Int.max, allowMissing: true) else {
             throw TheaterQCNoteStoreError.unsafeNotesFile
         }
@@ -527,7 +541,10 @@ public struct TheaterQCNoteStore: Equatable, Sendable {
     public func frameURL(relativePath: String) -> URL? {
         let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2, parts[0] == Self.framesFolderName, Self.isSafeFrameFilename(parts[1]) else { return nil }
-        return SafeFiles.child(framesDirectory, filename: parts[1], extensions: ["png"])
+        guard (try? prepare(frames: true)) != nil,
+              let file = SafeFiles.child(framesDirectory, filename: parts[1], extensions: ["png"]),
+              SafeFiles.regular(file, limit: Self.frameFileLimit, allowMissing: true) else { return nil }
+        return file
     }
 
     /// The file name part of a validated relative frame path.
@@ -543,7 +560,7 @@ public struct TheaterQCNoteStore: Equatable, Sendable {
               pngData.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) else {
             throw TheaterQCNoteStoreError.invalidPNG
         }
-        try FileManager.default.createDirectory(at: framesDirectory, withIntermediateDirectories: true)
+        try prepare(frames: true, create: true)
         let relative = "\(Self.framesFolderName)/\(filename)"
         guard let url = frameURL(relativePath: relative),
               SafeFiles.regular(url, limit: Int.max, allowMissing: true) else {

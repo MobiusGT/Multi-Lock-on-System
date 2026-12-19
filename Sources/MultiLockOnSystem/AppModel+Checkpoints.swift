@@ -119,8 +119,7 @@ extension AppModel {
 
     func checkpointStore(for scope: CheckpointScope) -> EpisodeCheckpointStore {
         switch scope {
-        case .job(let uid): .forJob(uid, rootDirectory: presetAssetsRootDirectory)
-        case .subCompareSession(let id): .forSubCompareSession(id, rootDirectory: presetAssetsRootDirectory)
+        case .job(let id), .subCompareSession(let id): projectStorage.project(id).checkpoints
         }
     }
 
@@ -148,7 +147,7 @@ extension AppModel {
     private func isCheckpointScopeLive(_ scope: CheckpointScope) -> Bool {
         switch scope {
         case .job(let uid): fetchJob(uid: uid) != nil
-        case .subCompareSession(let id): id == subCompareSessionID
+        case .subCompareSession(let id): id == subCompareSessionID && !deletingSessionIDs.contains(id)
         }
     }
 
@@ -224,7 +223,7 @@ extension AppModel {
         session.isSaving = true
         defer { session.isSaving = false }
         do {
-            try await BackgroundIO.run { try store.save(checkpoint) }
+            try await writeProjectFile { try store.save(checkpoint) }
         } catch {
             session.errorMessage = "Couldn’t save the checkpoint. \(error.localizedDescription)"
             return false
@@ -241,7 +240,7 @@ extension AppModel {
     func renameCheckpoint(id: UUID, to name: String, in session: EpisodeCheckpointsSession) async -> Bool {
         let store = session.store
         do {
-            let renamed = try await BackgroundIO.run { try store.rename(id: id, to: name) }
+            let renamed = try await writeProjectFile { try store.rename(id: id, to: name) }
             session.errorMessage = nil
             if let position = session.checkpoints.firstIndex(where: { $0.id == id }) {
                 session.checkpoints[position] = renamed.summary
@@ -263,7 +262,7 @@ extension AppModel {
     func deleteCheckpoint(id: UUID, in session: EpisodeCheckpointsSession) async {
         let store = session.store
         do {
-            try await BackgroundIO.run { try store.delete(id: id) }
+            try await writeProjectFile { try store.delete(id: id) }
         } catch {
             session.errorMessage = "Couldn’t delete the checkpoint. \(error.localizedDescription)"
             return

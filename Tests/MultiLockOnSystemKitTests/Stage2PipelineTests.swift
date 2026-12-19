@@ -140,5 +140,111 @@ struct Stage2PipelineTests {
         #expect(states[.stage2VisionOCR] == .cached)
         let reloaded = try #require(cache.loadStage2OCR(jobUID: jobUID))
         #expect(reloaded == s2.cues)
+        #expect(!FileManager.default.fileExists(atPath: stage2Dir.appending(path: "staged_inputs").path))
+    }
+
+    private func makePatternedPNG(at url: URL, width: Int, height: Int) throws {
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                let bright = (x >= width / 4 && x < (width * 3) / 4 && y >= height / 4 && y < (height * 3) / 4)
+                let v: UInt8 = bright ? 235 : 18
+                bytes[offset] = v
+                bytes[offset + 1] = v
+                bytes[offset + 2] = v
+                bytes[offset + 3] = 255
+            }
+        }
+        let img = try #require(FFmpegStage1Pipeline.makeCGImage(fromRGBA: Data(bytes), width: width, height: height))
+        let png = try #require(TemporalMedianCompositor.encodeLosslessRGBPNG(from: img))
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try png.write(to: url, options: .atomic)
+    }
+
+    @Test("12-10b Cache layout stages real crops and preset samples into Stage 2 subdirs while confining outside paths")
+    func cacheLayoutStagingDedupAndConfinement() async throws {
+        let workerDir = repoWorkerDirectory()
+        let venvPython = workerDir.appending(path: ".venv/bin/python")
+        guard FileManager.default.isExecutableFile(atPath: venvPython.path) else {
+            return
+        }
+
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appending(path: "mlos-1210b-s2-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let cache = StageCacheManager(rootDirectory: tmpRoot)
+        let layout = ProjectStorageLayout(baseURL: tmpRoot)
+        let jobUID = UUID()
+        let presetUID = UUID()
+
+        let cropsDir = cache.stage1CropsDirectory(for: jobUID)
+        let cropA = cropsDir.appending(path: "cue_0001.png")
+        let cropB = cropsDir.appending(path: "cue_0002.png")
+        try makePatternedPNG(at: cropA, width: 320, height: 64)
+        try makePatternedPNG(at: cropB, width: 320, height: 64)
+
+        let validSample = StyleSampleStorage.samplesDirectory(rootDirectory: tmpRoot, presetUID: presetUID)
+            .appending(path: "sample_regular.png")
+        try makePatternedPNG(at: validSample, width: 320, height: 64)
+
+        // 1. Nested Stage 2 directory (matching recrop / escalation passes) reads real crops (proven via dedup) and style sample.
+        let recropDir = cache.stage2OCRURL(for: jobUID)
+            .deletingLastPathComponent()
+            .appending(path: "recrop_1", directoryHint: .isDirectory)
+        let cue1 = UUID().uuidString
+        let cue2 = UUID().uuidString
+        let singleCueJSON = ##"{"cues":[{"id":"#001","text":"Target locked.","confidence":0.99}]}"##
+        let recropPayload = WorkerStage2OCRPayload(
+            jobID: jobUID.uuidString,
+            engine: Stage2VisionEngine.geminiAPI.rawValue,
+            model: GeminiModelCatalog.defaultVisionModelID,
+            cues: [
+                WorkerCueInput(id: cue1, index: 1, startMs: 0, endMs: 1000, zone: "bottom", cropPath: cropA.path, stage1Text: "Target locked."),
+                WorkerCueInput(id: cue2, index: 2, startMs: 1200, endMs: 2200, zone: "bottom", cropPath: cropB.path, stage1Text: "Target locked."),
+            ],
+            styleSamples: [WorkerStyleSample(label: "Regular", zone: "bottom", imagePath: validSample.path)],
+            outputDir: recropDir.path,
+            mockBatchResponses: [singleCueJSON]
+        )
+        let recropResp = try await WorkerProcessClient.execute(
+            request: .stage2OCR(recropPayload),
+            launch: .venvPython(workerDirectory: workerDir)
+        )
+        let recropResult = try #require(recropResp.terminalEvent.stage2Result)
+        #expect(recropResult.usage?.deduplicatedCues == 1)
+        #expect(recropResult.cues.count == 2)
+        #expect(FileManager.default.fileExists(atPath: recropDir.appending(path: "sheets/style_samples.png").path))
+        #expect(!FileManager.default.fileExists(atPath: recropDir.appending(path: "staged_inputs").path))
+
+        // 2. Outside path under Projects/<id>/qc_frames is never staged or read by the Stage 2 worker.
+        let projectFrame = try layout.project(jobUID).directory(for: .frames, create: true)
+            .appending(path: "private_grab.png")
+        try makePatternedPNG(at: projectFrame, width: 320, height: 64)
+        let escalationDir = cache.stage2OCRURL(for: jobUID)
+            .deletingLastPathComponent()
+            .appending(path: "escalation", directoryHint: .isDirectory)
+        let confinedPayload = WorkerStage2OCRPayload(
+            jobID: jobUID.uuidString,
+            engine: Stage2VisionEngine.geminiAPI.rawValue,
+            model: GeminiModelCatalog.defaultVisionModelID,
+            cues: [
+                WorkerCueInput(id: cue1, index: 1, startMs: 0, endMs: 1000, zone: "bottom", cropPath: projectFrame.path, stage1Text: "Locked."),
+                WorkerCueInput(id: cue2, index: 2, startMs: 1200, endMs: 2200, zone: "bottom", cropPath: projectFrame.path, stage1Text: "Locked."),
+            ],
+            styleSamples: [WorkerStyleSample(label: "Private", zone: "bottom", imagePath: projectFrame.path)],
+            outputDir: escalationDir.path,
+            mockBatchResponses: [
+                ##"{"cues":[{"id":"#001","text":"Locked.","confidence":0.95},{"id":"#002","text":"Locked.","confidence":0.95}]}"##,
+            ]
+        )
+        let confinedResp = try await WorkerProcessClient.execute(
+            request: .stage2OCR(confinedPayload),
+            launch: .venvPython(workerDirectory: workerDir)
+        )
+        let confinedResult = try #require(confinedResp.terminalEvent.stage2Result)
+        #expect((confinedResult.usage?.deduplicatedCues ?? 0) == 0)
+        #expect(!FileManager.default.fileExists(atPath: escalationDir.appending(path: "sheets/style_samples.png").path))
     }
 }

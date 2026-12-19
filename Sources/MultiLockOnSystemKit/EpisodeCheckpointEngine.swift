@@ -358,7 +358,7 @@ public enum EpisodeCheckpointStoreError: Error, Equatable, LocalizedError, Senda
 }
 
 /// One `<uuid>.json` file per checkpoint inside a job's or Sub Compare session's `checkpoints/` folder.
-/// Jobs use `jobs/<jobID>/checkpoints/`; sessions use `sub_compare_sessions/<id>_checkpoints/`.
+/// Jobs and sessions share the Projects/<id>/ layout.
 /// Writes are atomic and owner-only; symlinks, hard links and any filename other than `<UUID>.json`
 /// are refused.
 public struct EpisodeCheckpointStore: Equatable, Sendable {
@@ -366,19 +366,24 @@ public struct EpisodeCheckpointStore: Equatable, Sendable {
     static let fileLimit = 64 * 1024 * 1024
 
     public let directory: URL
+    private let project: ProjectStorageLayout.Project?
 
     public init(directory: URL) {
         self.directory = directory
+        self.project = nil
+    }
+
+    init(project: ProjectStorageLayout.Project) {
+        self.project = project
+        self.directory = project.path(.checkpoints)
     }
 
     public static func forJob(_ jobUID: UUID, rootDirectory: URL) -> Self {
-        Self(directory: StageCacheManager(rootDirectory: rootDirectory).jobDirectory(for: jobUID)
-            .appending(path: folderName, directoryHint: .isDirectory))
+        ProjectStorageLayout(baseURL: rootDirectory).project(jobUID).checkpoints
     }
 
     public static func forSubCompareSession(_ sessionID: UUID, rootDirectory: URL) -> Self {
-        Self(directory: SubCompareSessionStore(rootDirectory: rootDirectory).sessionsDirectory
-            .appending(path: "\(sessionID.uuidString)_\(folderName)", directoryHint: .isDirectory))
+        ProjectStorageLayout(baseURL: rootDirectory).project(sessionID).checkpoints
     }
 
     // MARK: Filenames
@@ -394,6 +399,7 @@ public struct EpisodeCheckpointStore: Equatable, Sendable {
     }
 
     func fileURL(forFilename name: String) throws -> URL {
+        _ = try project?.directory(for: .checkpoints)
         guard Self.checkpointID(fromFilename: name) != nil else { throw EpisodeCheckpointStoreError.unsafeFilename(name) }
         guard isSafeDirectory(allowMissing: true) else { throw EpisodeCheckpointStoreError.unsafeDirectory }
         guard let url = SafeFiles.child(directory, filename: name, extensions: ["json"]) else {
@@ -404,10 +410,8 @@ public struct EpisodeCheckpointStore: Equatable, Sendable {
 
     /// A real directory (never a symlink), or absent when `allowMissing`.
     func isSafeDirectory(allowMissing: Bool) -> Bool {
-        var info = stat()
-        guard directory.isFileURL, !directory.path.contains("\0") else { return false }
-        guard lstat(directory.path, &info) == 0 else { return allowMissing && errno == ENOENT }
-        return (info.st_mode & S_IFMT) == S_IFDIR
+        guard let exists = try? ProjectStorageLayout.checkDirectory(directory) else { return false }
+        return exists || allowMissing
     }
 
     private static func exists(_ url: URL) -> Bool {
@@ -422,6 +426,7 @@ public struct EpisodeCheckpointStore: Equatable, Sendable {
         var stored = checkpoint
         stored.name = EpisodeCheckpoint.sanitizedName(checkpoint.name)
         stored.note = EpisodeCheckpoint.sanitizedNote(checkpoint.note)
+        _ = try project?.directory(for: .checkpoints)
         guard !stored.name.isEmpty else { throw EpisodeCheckpointStoreError.emptyName }
         guard isSafeDirectory(allowMissing: true) else { throw EpisodeCheckpointStoreError.unsafeDirectory }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -457,6 +462,7 @@ public struct EpisodeCheckpointStore: Equatable, Sendable {
 
     /// Every readable checkpoint, newest first. Unsafe, foreign or unreadable entries are skipped.
     public func list() throws -> [EpisodeCheckpointSummary] {
+        _ = try project?.directory(for: .checkpoints)
         guard isSafeDirectory(allowMissing: true) else { throw EpisodeCheckpointStoreError.unsafeDirectory }
         guard Self.exists(directory) else { return [] }
         let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
@@ -464,7 +470,7 @@ public struct EpisodeCheckpointStore: Equatable, Sendable {
         var summaries: [EpisodeCheckpointSummary] = []
         for name in names {
             guard let id = Self.checkpointID(fromFilename: name),
-                  let url = try? fileURL(forFilename: name),
+                  let url = SafeFiles.child(directory, filename: name, extensions: ["json"]),
                   SafeFiles.regular(url, limit: Self.fileLimit),
                   let data = try? SafeFiles.read(url, limit: Self.fileLimit),
                   let header = try? decoder.decode(SummaryHeader.self, from: data),

@@ -254,6 +254,8 @@ final class AppModel {
     @ObservationIgnored var fullFrameGeneration: UInt64 = 0
     @ObservationIgnored var fullFrameProcess: LocalProcessBox?
 
+    var subCompareAlignmentTask: Task<Void, Never>?
+    var subCompareRealignmentSummary: SubCompareRealignmentSummary?
     @ObservationIgnored var subCompareUndoEpoch: UInt64 = 0
     @ObservationIgnored var subCompareAttachTask: Task<Void, Never>?
     @ObservationIgnored var subCompareSTTTask: Task<Void, Never>?
@@ -744,6 +746,8 @@ final class AppModel {
     @ObservationIgnored var inspectionTask: Task<Void, Never>?
     var cacheInspection: CacheInspection?
 
+    var projectStorage: ProjectStorageLayout { ProjectStorageLayout(baseURL: presetAssetsRootDirectory) }
+
     var stageCache: StageCacheManager {
         var cache = StageCacheManager(rootDirectory: presetAssetsRootDirectory)
         if let uid = inspectionRequest?.jobUID {
@@ -765,7 +769,7 @@ final class AppModel {
     }
     var settingsScrollTarget: String? = nil
 
-    init(container: ModelContainer) {
+    init(container: ModelContainer, audioOutputEnabled: Bool = !Store.isOverridden) {
         self.container = container
         let viewer = ViewerPreferences(defaults: Store.isOverridden ? nil : .standard)
         viewerPreferences = viewer
@@ -776,14 +780,14 @@ final class AppModel {
             from: waveformDefaults, prefix: SubCompareWaveformPreferences.timingFixerKeyPrefix
         )
         magneticTimelinePreferences = MagneticTimelinePreferences.load(from: waveformDefaults)
-        subComparePlayer = viewer.makePlayer()
-        timingFixerPlayer = viewer.makePlayer()
-        aiDraftsPlayer = viewer.makePlayer()
-        glossarySnippetPlayer = viewer.makePlayer()
-        chapterPreviewPlayer = viewer.makePlayer()
-        karaokePreviewPlayer = viewer.makePlayer()
+        subComparePlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
+        timingFixerPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
+        aiDraftsPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
+        glossarySnippetPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
+        chapterPreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
+        karaokePreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
         assStylePreviewPlayer = viewer.makePlayer(audioOutputEnabled: false)
-        theaterQCPlayer = viewer.makePlayer()
+        theaterQCPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
 
         // Include saves by importers and other windows that share our main context.
         observers.append(NotificationCenter.default.addObserver(
@@ -852,6 +856,7 @@ final class AppModel {
         scanWatchdog?.cancel()
         extractionTask?.cancel()
         batchTask?.cancel()
+        subCompareAlignmentTask?.cancel()
         subCompareAttachTask?.cancel()
         subCompareSTTTask?.cancel()
         subCompareEnrichTask?.cancel()

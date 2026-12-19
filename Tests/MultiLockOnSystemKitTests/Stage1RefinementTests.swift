@@ -93,7 +93,7 @@ struct Stage1RefinementTests {
         #expect(result.rgbaData[textOffset + 1] == 210)
         #expect(result.rgbaData[textOffset + 2] == 40)
 
-        // Verify saving full-color lossless RGB PNG inside jobs/<jobID>/stage1/crops/
+        // Verify saving full-color lossless RGB PNG inside Cache/<jobID>/stage1/crops/
         let tmpRoot = FileManager.default.temporaryDirectory
             .appending(path: "mlos-crop-save-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tmpRoot) }
@@ -106,7 +106,7 @@ struct Stage1RefinementTests {
             jobUID: jobUID,
             cacheManager: cache
         )
-        #expect(savedURL.path.contains("/jobs/\(jobUID.uuidString)/stage1/crops/cue_0001.png"))
+        #expect(savedURL.path.contains("/Cache/\(jobUID.uuidString)/stage1/crops/cue_0001.png"))
         let savedData = try Data(contentsOf: savedURL)
         #expect(savedData.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
     }

@@ -91,6 +91,14 @@ struct SubComparePage: View {
                 .overlay(alignment: .bottom) { Divider() }
             }
 
+            if let summary = model.subCompareRealignmentSummary {
+                inlineBanner(message: realignmentMessage(summary), isError: false) {
+                    model.subCompareRealignmentSummary = nil
+                }
+                .gridProbe("sub-compare-realignment", area: "page")
+                .overlay(alignment: .bottom) { Divider() }
+            }
+
             if model.showFindReplaceBar && !model.subCompareRows.isEmpty {
                 FindReplaceBarView(source: .subCompare(sessionID: model.subCompareSessionID)) { rowID in
                     if !model.visibleSubCompareRows.contains(where: { $0.id == rowID }) {
@@ -107,7 +115,7 @@ struct SubComparePage: View {
                     .overlay(alignment: .bottom) { Divider() }
             }
 
-            if model.subCompareTracks.isEmpty {
+            if model.subCompareTracks.isEmpty && model.subCompareRows.isEmpty {
                 emptyWorkspaceState
             } else if visibleRows.isEmpty {
                 filteredEmptyState
@@ -347,12 +355,13 @@ struct SubComparePage: View {
                     options: SubCompareAlignmentMode.allCases,
                     selection: Binding(
                         get: { model.subCompareAlignmentMode },
-                        set: { model.setSubCompareAlignmentMode($0) }
+                        set: { model.setSubCompareAlignmentMode($0, undoManager: undoManager) }
                     ),
                     help: "Choose how tracks align: Auto hybrid time+dialogue, Strict Time, or Dialogue Only for commercial cuts"
                 ) { $0.title }
                 .labelsHidden()
                 .frame(width: 176)
+                .disabled(model.subCompareAlignmentTask != nil)
 
                 AdaptiveOptionPicker(
                     "Timing",
@@ -600,7 +609,7 @@ struct SubComparePage: View {
         .buttonStyle(.plain)
         .help("Configure Track \(track.slotIndex + 1) (\(track.label)): rename, set anchor, adjust ±ms offset, or remove")
         .popover(isPresented: isPopoverPresented, arrowEdge: .bottom) {
-            SubCompareTrackConfigPopover(track: track)
+            SubCompareTrackConfigPopover(track: track, undoManager: undoManager)
                 .environment(model)
         }
     }
@@ -1071,6 +1080,19 @@ struct SubComparePage: View {
         .gridProbe("sub-compare-rows", area: "page")
     }
 
+    private func realignmentMessage(_ summary: SubCompareRealignmentSummary) -> String {
+        let matched = summary.preservedEditCount
+        let retained = summary.unmatchedRetainedCount
+        var message = "Realigned \(summary.totalRowCount) \(summary.totalRowCount == 1 ? "row" : "rows")."
+        if matched > 0 {
+            message += " Kept edits on \(matched) \(matched == 1 ? "row" : "rows")."
+        }
+        if retained > 0 {
+            message += " Kept \(retained) unmatched \(retained == 1 ? "row" : "rows") for review."
+        }
+        return message
+    }
+
     private func inlineBanner(message: String, isError: Bool, dismiss: @escaping () -> Void) -> some View {
         HStack(spacing: Space.sm) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
@@ -1079,6 +1101,7 @@ struct SubComparePage: View {
                 .font(.caption)
                 .foregroundStyle(.primary)
                 .lineLimit(2)
+                .help(message)
             Spacer(minLength: Space.sm)
             Button {
                 dismiss()
@@ -1087,6 +1110,7 @@ struct SubComparePage: View {
                     .font(.caption2)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss message")
             .help("Dismiss message")
         }
         .padding(.horizontal, Space.margin)
@@ -1386,6 +1410,7 @@ private struct SubCompareTrackConfigPopover: View {
     @Environment(\.dismiss) private var dismiss
 
     let track: SubCompareTrack
+    let undoManager: UndoManager?
     @State private var draftLabel: String = ""
 
     var body: some View {
@@ -1426,40 +1451,41 @@ private struct SubCompareTrackConfigPopover: View {
 
                 HStack(spacing: Space.xs) {
                     Button("-100 ms") {
-                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs - 100)
+                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs - 100, undoManager: undoManager)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Shift this track 100 ms earlier")
 
                     Button("-25 ms") {
-                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs - 25)
+                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs - 25, undoManager: undoManager)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Shift this track 25 ms earlier")
 
                     Button("0") {
-                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: 0)
+                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: 0, undoManager: undoManager)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Reset manual offset to 0 ms")
 
                     Button("+25 ms") {
-                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs + 25)
+                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs + 25, undoManager: undoManager)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Shift this track 25 ms later")
 
                     Button("+100 ms") {
-                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs + 100)
+                        model.setSubCompareManualOffset(slot: track.slotIndex, offsetMs: track.manualOffsetMs + 100, undoManager: undoManager)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Shift this track 100 ms later")
                 }
+                .disabled(model.subCompareAlignmentTask != nil)
 
                 if track.estimatedOffsetMs != 0 || abs(track.fpsScaleFactor - 1.0) > 0.001 {
                     Text("Auto-estimated: \(track.estimatedOffsetMs >= 0 ? "+" : "")\(track.estimatedOffsetMs) ms · FPS ×\(String(format: "%.4f", track.fpsScaleFactor))")
@@ -1473,7 +1499,7 @@ private struct SubCompareTrackConfigPopover: View {
             HStack(spacing: Space.sm) {
                 Button {
                     model.renameSubCompareTrack(slot: track.slotIndex, label: draftLabel)
-                    model.setSubCompareAnchor(slot: track.slotIndex)
+                    model.setSubCompareAnchor(slot: track.slotIndex, undoManager: undoManager)
                     dismiss()
                 } label: {
                     Label(
@@ -1483,7 +1509,7 @@ private struct SubCompareTrackConfigPopover: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(track.slotIndex == model.subCompareAnchorSlot)
+                .disabled(track.slotIndex == model.subCompareAnchorSlot || model.subCompareAlignmentTask != nil)
                 .help("Use this track as the baseline Anchor for alignment and inline diff highlighting")
 
                 Spacer()
@@ -1754,7 +1780,13 @@ private struct SubCompareRowCard: View {
                 .font(.caption.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.secondary)
 
-            rowStatusBadge
+            if row.needsRealignmentReview {
+                StatusBadge(title: "Review Alignment", symbol: "exclamationmark.triangle", tone: .warning)
+                    .accessibilityLabel("Unmatched Master row. Review alignment.")
+                    .help("This edit had no unique source match. Check the Master text and timing.")
+            } else {
+                rowStatusBadge
+            }
             ReviewBookmarkButton(marked: row.isBookmarked) {
                 model.toggleSubCompareBookmark(rowID: row.id, undoManager: undoManager)
             }
