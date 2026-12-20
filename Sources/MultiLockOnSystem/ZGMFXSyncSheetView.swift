@@ -262,6 +262,7 @@ struct ZGMFXSyncSheetView: View {
                 metadataRow("Cues", "\(count(bundle.cueSheet.cues.count, "cue")) · \(count(chapters, "chapter"))")
                 metadataRow("Karaoke", bundle.karaoke == nil ? "None" : "Included")
                 metadataRow("Glossary", "\(count(glossary, "term")) · \(count(honorifics, "custom honorific"))")
+                metadataRow("Characters", characterSheetSummary(bundle.preset?.effectiveCharacterSheet))
                 metadataRow("OP/ED", "\(count(bundle.templates.count, "template")) · \(count(bundle.signatures.count, "theme signature"))")
                 metadataRow("Typography", typographySummary(bundle.preset?.assStyleProfile))
                 metadataRow("Saved By", "v\(manifest.appVersion) · \(manifest.updatedAt.formatted(date: .abbreviated, time: .shortened))")
@@ -275,6 +276,16 @@ struct ZGMFXSyncSheetView: View {
         guard let profile else { return "Built-in styles" }
         let base = profile.starterPreset.map { profile.matchesStarterPreset ? $0.title : "\($0.title) (edited)" } ?? "Custom"
         return "\(base) · \(profile.defaultStyle.sanitizedFontName)"
+    }
+
+    private func characterSheetSummary(_ sheet: ShowCharacterSheet?) -> String {
+        guard let sheet, !sheet.isEmpty else { return "None" }
+        let voices = sheet.confirmedVoiceProfileCount
+        let rels = sheet.relationships.count
+        var parts = [count(sheet.characters.count, "character")]
+        if voices > 0 { parts.append(count(voices, "voice profile")) }
+        if rels > 0 { parts.append(count(rels, "relationship")) }
+        return parts.joined(separator: " · ")
     }
 
     private func metadataRow(_ label: String, _ value: String) -> some View {

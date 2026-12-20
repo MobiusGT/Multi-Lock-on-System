@@ -97,7 +97,27 @@ final class ExtractionJob {
     var enableAudioCrossCheck: Bool = true
     /// 12-11 persistent `MediaSourceDescriptor` JSON (optional with nil default for transparent SwiftData migration).
     var mediaSourceDescriptorJSON: String? = nil
+    /// 12-14b optional Stage 1.5 `[EpisodeSpeakerCentroid]` JSON (nil for pre-12-14b jobs or non-diarized runs).
+    var speakerCentroidsJSON: String? = nil
     var createdAt: Date = Date.now
+
+    var speakerCentroids: [EpisodeSpeakerCentroid] {
+        get {
+            guard let data = speakerCentroidsJSON?.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode([EpisodeSpeakerCentroid].self, from: data)
+            else { return [] }
+            return decoded
+        }
+        set {
+            if newValue.isEmpty {
+                speakerCentroidsJSON = nil
+            } else if let data = try? JSONEncoder().encode(newValue),
+                      let json = String(data: data, encoding: .utf8)
+            {
+                speakerCentroidsJSON = json
+            }
+        }
+    }
 
     var mediaSourceDescriptor: MediaSourceDescriptor? {
         get { MediaSourceDescriptor.decodeJSON(mediaSourceDescriptorJSON) }
@@ -586,6 +606,9 @@ final class ShowPreset {
     /// 12-14a JSON `ShowPresetASSStyleProfile`. Optional with a nil default so existing stores migrate
     /// lightly; nil keeps the built-in export styles derived from the legacy `ass*` fields.
     var assStyleProfileJSON: String? = nil
+    /// 12-14b JSON `ShowCharacterSheet` (unified Character Sheet, relationships & confirmed WavLM Voice Bank).
+    /// Optional with a nil default for transparent SwiftData migration; legacy `S-059` voice notes lift seamlessly.
+    var characterSheetJSON: String? = nil
     var createdAt: Date = Date.now
 
     var bottomZone: NormalizedRect {
@@ -768,8 +791,43 @@ final class ShowPreset {
         assStyleProfile ?? .mlsDefault(from: assStyleOptions)
     }
 
+    /// 12-14b unified Character Sheet, relationship-aware honorifics, and confirmed WavLM Voice Bank.
+    /// Transparently migrates legacy `S-059` `characterVoiceNotes` from `UserDefaults` with zero data loss.
+    var characterSheet: ShowCharacterSheet {
+        get {
+            let stored: ShowCharacterSheet? = {
+                guard let data = characterSheetJSON?.data(using: .utf8) else { return nil }
+                return try? JSONDecoder().decode(ShowCharacterSheet.self, from: data)
+            }()
+            let legacyNotes = UserDefaults.standard.dictionary(forKey: "preset.voiceNotes.\(uid)") as? [String: String] ?? [:]
+            if let stored {
+                return legacyNotes.isEmpty
+                    ? stored
+                    : ShowCharacterSheet.migratingLegacyVoiceNotes(legacyNotes, into: stored)
+            }
+            return ShowCharacterSheet.migratingLegacyVoiceNotes(legacyNotes, into: nil)
+        }
+        set {
+            if newValue.isEmpty {
+                characterSheetJSON = nil
+                UserDefaults.standard.removeObject(forKey: "preset.voiceNotes.\(uid)")
+            } else {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                if let data = try? encoder.encode(newValue),
+                   let json = String(data: data, encoding: .utf8)
+                {
+                    characterSheetJSON = json
+                }
+                let legacyMirror = newValue.legacyVoiceNotesDictionary
+                UserDefaults.standard.set(legacyMirror.isEmpty ? nil : legacyMirror, forKey: "preset.voiceNotes.\(uid)")
+            }
+        }
+    }
+
     var snapshot: ShowPresetSnapshot {
-        ShowPresetSnapshot(
+        let portableSheet = characterSheet.strippingLocalThumbnailFilenames()
+        return ShowPresetSnapshot(
             sourceLanguage: sourceLanguage,
             bottomZone: bottomZone,
             hasTopZone: hasTopZone,
@@ -781,7 +839,8 @@ final class ShowPreset {
             skipOPEDChaptersInOCR: skipOPEDChaptersInOCR,
             customHonorifics: customHonorifics,
             honorificsPolicy: honorificsPolicy,
-            assStyleProfile: assStyleProfile
+            assStyleProfile: assStyleProfile,
+            characterSheet: portableSheet.isEmpty ? nil : portableSheet
         )
     }
 

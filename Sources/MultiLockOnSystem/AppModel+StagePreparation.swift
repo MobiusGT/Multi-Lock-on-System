@@ -7,6 +7,7 @@ nonisolated struct StagePreparation: Sendable {
     var audioPath: String?
     var stage1: [CachedStage1Cue]?
     var stt: [CachedSTTSegment]?
+    var speakerCentroids: [EpisodeSpeakerCentroid]?
     var ocr: [CachedStage2Cue]?
     var enrichment: [CachedEnrichedSTTSegment]?
     var qa: [CachedStage35QASuggestion]?
@@ -30,7 +31,12 @@ nonisolated struct StagePreparation: Sendable {
         case .stage1CueDetection:
             if reuse { result.stage1 = cache.loadStage1Cues(jobUID: jobUID) }
         case .stage15AudioSTT:
-            if reuse { result.stt = cache.loadStage15STT(jobUID: jobUID) }
+            if reuse {
+                result.stt = cache.loadStage15STT(jobUID: jobUID)
+                if !Task.isCancelled {
+                    result.speakerCentroids = cache.loadStage15SpeakerCentroids(jobUID: jobUID)
+                }
+            }
         case .stage2VisionOCR:
             if reuse { result.ocr = cache.loadStage2OCR(jobUID: jobUID) }
             if result.ocr == nil {

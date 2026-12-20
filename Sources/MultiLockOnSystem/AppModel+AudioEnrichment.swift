@@ -52,6 +52,9 @@ extension AppModel {
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
 
         if let cachedSTT = prepared.stt {
+            if let cachedCentroids = prepared.speakerCentroids, !cachedCentroids.isEmpty {
+                job.speakerCentroids = cachedCentroids
+            }
             job.status = .completed
             job.activeStageSummary = "Reused Stage 1.5 STT cache (\(cachedSTT.count) segments)"
             try? container.mainContext.save()
@@ -259,6 +262,9 @@ extension AppModel {
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage15AudioSTT)
                 job.staleStages = remainingStale
+                if !outcome.speakerCentroids.isEmpty {
+                    job.speakerCentroids = outcome.speakerCentroids
+                }
                 job.status = .completed
                 let stitchingNote = outcome.speakerStitching.map { " · \($0.summaryText)" } ?? ""
                 job.activeStageSummary = "Stage 1.5 STT complete (\(outcome.segments.count) segments)\(stitchingNote)"

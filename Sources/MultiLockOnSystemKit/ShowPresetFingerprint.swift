@@ -120,6 +120,10 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
     /// 12-14a export-only ASS typography. Deliberately excluded from `presetHash` and every stage
     /// fingerprint; encoded only when set so older readers and hashes are unaffected.
     public var assStyleProfile: ShowPresetASSStyleProfile?
+    /// 12-14b unified Character Sheet, relationships, and confirmed WavLM Voice Bank. Deliberately
+    /// excluded from `presetHash` and every Stage 1–3.5 cache fingerprint so editing characters or
+    /// voiceprints never triggers redundant re-extraction.
+    public var characterSheet: ShowCharacterSheet?
 
     public init(
         sourceLanguage: String,
@@ -133,7 +137,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         skipOPEDChaptersInOCR: Bool = false,
         customHonorifics: [CustomHonorificRule] = [],
         honorificsPolicy: HonorificsPolicy = .flagMismatches,
-        assStyleProfile: ShowPresetASSStyleProfile? = nil
+        assStyleProfile: ShowPresetASSStyleProfile? = nil,
+        characterSheet: ShowCharacterSheet? = nil
     ) {
         self.sourceLanguage = sourceLanguage
         self.bottomZone = bottomZone
@@ -147,6 +152,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         self.customHonorifics = customHonorifics
         self.honorificsPolicy = honorificsPolicy
         self.assStyleProfile = assStyleProfile
+        self.characterSheet = characterSheet
     }
 
     public init(from decoder: Decoder) throws {
@@ -163,6 +169,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         customHonorifics = try c.decodeIfPresent([CustomHonorificRule].self, forKey: .customHonorifics) ?? []
         honorificsPolicy = try c.decodeIfPresent(HonorificsPolicy.self, forKey: .honorificsPolicy) ?? .flagMismatches
         assStyleProfile = try c.decodeIfPresent(ShowPresetASSStyleProfile.self, forKey: .assStyleProfile)
+        characterSheet = try c.decodeIfPresent(ShowCharacterSheet.self, forKey: .characterSheet)
     }
 }
 
@@ -269,6 +276,11 @@ public enum ShowPresetFingerprint: Sendable {
 
     /// 12-14a: ASS typography only affects `.ass` rendering and export, so no stage cache goes stale.
     public static func stagesInvalidatedByASSStyleProfileChange() -> [PipelineStage] {
+        []
+    }
+
+    /// 12-14b: Character Sheet, relationships, and confirmed voice profiles never invalidate Stage 1–3.5 caches.
+    public static func stagesInvalidatedByCharacterSheetChange() -> [PipelineStage] {
         []
     }
 

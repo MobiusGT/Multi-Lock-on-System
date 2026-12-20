@@ -388,6 +388,14 @@ extension AppModel {
             return Array((matched + rest).prefix(120))
         }()
 
+        let activeSheet = session.presetUID
+            .flatMap { uid in fetchPresets().first(where: { $0.uid == uid })?.characterSheet } ?? .empty
+        let enrichedSpeakerDescription = CharacterSheetPromptFormatter.dialoguePolisherSpeakerDescription(
+            for: session.speakerLabel,
+            in: activeSheet,
+            overrideVoiceNote: session.speakerDescription
+        )
+
         let request = LinePolishRunRequest(
             target: target,
             sourceLanguage: session.sourceLanguage,
@@ -402,9 +410,7 @@ extension AppModel {
             toneHint: nil,
             durationMs: session.durationMs,
             speakerLabel: session.speakerLabel.isEmpty ? nil : session.speakerLabel,
-            speakerDescription: session.speakerDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? nil
-                : session.speakerDescription.trimmingCharacters(in: .whitespacesAndNewlines),
+            speakerDescription: enrichedSpeakerDescription,
             honorificsPolicy: session.honorificsPolicy.rawValue,
             userNudge: session.userNudge.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? nil

@@ -54,6 +54,11 @@ struct PresetsGlossaryPage: View {
                     $0.term.localizedStandardContains(model.searchText)
                         || $0.readingOrAlias.localizedStandardContains(model.searchText)
                 })
+                || preset.characterSheet.characters.contains(where: {
+                    $0.canonicalName.localizedStandardContains(model.searchText)
+                        || ($0.japaneseName?.localizedStandardContains(model.searchText) == true)
+                        || $0.aliases.contains(where: { $0.localizedStandardContains(model.searchText) })
+                })
         }
     }
 
@@ -173,9 +178,10 @@ struct PresetsGlossaryPage: View {
         }
         .onDisappear {
             bundleTask?.cancel()
-            // Stop the glossary snippet when leaving; `teardownAllPlaybackControllers()` releases media on close and quit.
+            // Stop audio previews when leaving; `teardownAllPlaybackControllers()` releases media on close and quit.
             model.activeGlossarySnippetTimestampMs = nil
             model.glossarySnippetPlayer.pause()
+            model.voiceClipAudition.stop()
         }
         .alert("Show Preset Transfer Failed", isPresented: Binding(
             get: { bundleError != nil }, set: { if !$0 { bundleError = nil } }
@@ -287,7 +293,6 @@ private struct PresetDetailEditor: View {
     @State private var newReading: String = ""
     @State private var newCategory: String = "Name"
     @State private var showAutoExtractGlossary: Bool = false
-    @State private var showCharacterVoiceNotes: Bool = false
 
     private var languageCodes: [String] {
         ISO639Language.commonOptions.map(\.code)
@@ -307,10 +312,8 @@ private struct PresetDetailEditor: View {
                 .gridProbe("ass-typography", area: "page", edge: "editor")
             opedAutomationCard
                 .gridProbe("oped-automation", area: "page", edge: "editor")
-            if !preset.characterVoiceNotes.isEmpty {
-                characterVoiceNotesCard
-                    .gridProbe("voice-notes", area: "page", edge: "editor")
-            }
+            CharacterSheetSection(preset: preset)
+                .gridProbe("character-sheet", area: "page", edge: "editor")
             glossaryCard
                 .gridProbe("glossary", area: "page", edge: "editor")
             CustomHonorificsCard(preset: preset)
@@ -1017,41 +1020,6 @@ private struct PresetDetailEditor: View {
         let zoneDesc = preset.hasTopZone ? "Bottom + Top (\\an8) Zones" : "Bottom Zone"
         let maskDesc = "\(preset.exclusionMaskCount) \(preset.exclusionMaskCount == 1 ? "Exclusion Mask" : "Exclusion Masks")"
         return "\(zoneDesc) • \(maskDesc)"
-    }
-
-    // MARK: - S-059 Character Voice Memory Summary Card
-
-    private var characterVoiceNotesCard: some View {
-        let sortedVoices = preset.characterVoiceNotes.sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
-        return SectionCard {
-            FullRowDisclosure(
-                "Character Voice Notes (\(sortedVoices.count))",
-                collapsedTitle: "Character Voice Notes (\(sortedVoices.count) remembered for Dialogue Polisher)",
-                help: "Inspect or remove remembered speaker descriptions used by the Single-Line Dialogue Polisher (S-059)",
-                isExpanded: $showCharacterVoiceNotes
-            ) {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    ForEach(sortedVoices, id: \.key) { character, note in
-                        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-                            StatusBadge(title: character, symbol: "person.wave.2", tone: .info)
-                            Text(note)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Button(role: .destructive) {
-                                model.updateCharacterVoiceNote("", forCharacter: character, in: preset.uid, undoManager: undoManager)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Remove voice note for \(character)")
-                            .help("Forget saved voice note for \(character) (⌘Z to undo)")
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // MARK: - S-051 Auto-Extract Glossary Workflow

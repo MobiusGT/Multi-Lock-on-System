@@ -59,6 +59,7 @@ struct MultiLockOnSystemApp: App {
                         activeModel?.extractionProcessBox.terminateAndClear()
                         activeModel?.fullFrameProcess?.cancel()
                         activeModel?.frameScrubber.cancelAll()
+                        activeModel?.voiceClipAudition.stop()
                         activeModel?.releaseSleepPreventionActivity()
                     }
                     delegate.onTerminateAsync = { [weak activeModel] in

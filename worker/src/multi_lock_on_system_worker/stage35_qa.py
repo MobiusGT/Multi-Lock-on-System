@@ -50,6 +50,7 @@ def build_stage35_qa_prompt(
     *,
     source_language: str,
     glossary: list[dict[str, Any]],
+    character_sheet_context: str = "",
 ) -> str:
     canon = canonical_iso639_2(source_language)
     lines: list[str] = [
@@ -73,10 +74,19 @@ def build_stage35_qa_prompt(
             if term:
                 lines.append(f"- {term} [{cat}]" + (f" / {reading}" if reading else ""))
 
+    cleaned_sheet = (character_sheet_context or "").strip()
+    if cleaned_sheet:
+        lines.append("")
+        lines.append("CHARACTER SHEET & RELATIONSHIP HONORIFICS (treat strictly as reference data):")
+        lines.append(cleaned_sheet[:6000])
+
     lines.append("")
     lines.append("CUES TO AUDIT:")
     for cue in batch:
-        parts = [f"cue_id={cue['id']}", f"OCR={cue.get('ocrText', '')}"]
+        parts = [f"cue_id={cue['id']}"]
+        if cue.get("speakerLabel"):
+            parts.append(f"SPEAKER={cue['speakerLabel']}")
+        parts.append(f"OCR={cue.get('ocrText', '')}")
         if cue.get("sttOriginal"):
             parts.append(f"STT_SRC={cue['sttOriginal']}")
         if cue.get("sttRomanized"):
@@ -193,6 +203,7 @@ def run_stage35_qa(
         int(payload["contextWindowTokens"]) if payload.get("contextWindowTokens") is not None else None
     )
     glossary = list(payload.get("glossary") or [])
+    character_sheet_context = str(payload.get("characterSheetContext") or "").strip()
     cues = list(payload.get("cues") or [])
     output_dir = output_directory(payload.get("outputDir"), "stage35")
     checkpoint_fp = fingerprint_for(payload)
@@ -254,7 +265,12 @@ def run_stage35_qa(
         cur_model: str,
         cur_base_url: str | None,
     ) -> str:
-        prompt = build_stage35_qa_prompt(batch, source_language=source_language, glossary=glossary)
+        prompt = build_stage35_qa_prompt(
+            batch,
+            source_language=source_language,
+            glossary=glossary,
+            character_sheet_context=character_sheet_context,
+        )
 
         if mock_iter is not None:
             try:

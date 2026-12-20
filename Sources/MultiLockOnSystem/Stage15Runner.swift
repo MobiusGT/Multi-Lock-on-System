@@ -110,6 +110,8 @@ struct Stage15RunOutcome: Sendable {
     let wasCancelled: Bool
     /// Level 3 cross-chunk speaker stitching report (11C-3b), present only for multi-chunk diarized runs.
     var speakerStitching: WorkerSpeakerStitchingReport? = nil
+    /// 12-14b optional per-episode speaker centroids & representative audition clips.
+    var speakerCentroids: [EpisodeSpeakerCentroid] = []
 }
 
 enum Stage15RunnerError: Error, LocalizedError, Sendable {
@@ -410,6 +412,7 @@ enum Stage15Runner {
             )
         }
 
+        let centroids = s15.resolvedSpeakerCentroids
         let paused = s15.pausedRateLimited == true
         if !paused {
             try cacheManager.saveStage15STT(
@@ -417,6 +420,9 @@ enum Stage15Runner {
                 fingerprint: request.stage15Fingerprint,
                 jobUID: request.jobUID
             )
+            if !centroids.isEmpty {
+                try? cacheManager.saveStage15SpeakerCentroids(centroids, jobUID: request.jobUID)
+            }
             let stitchingNote = s15.speakerStitching.map { " · \($0.summaryText)" } ?? ""
             onProgress(
                 Stage15ProgressUpdate(
@@ -447,7 +453,8 @@ enum Stage15Runner {
             quotaScope: s15.quotaScope,
             usedCache: false,
             wasCancelled: false,
-            speakerStitching: s15.speakerStitching
+            speakerStitching: s15.speakerStitching,
+            speakerCentroids: centroids
         )
     }
 }

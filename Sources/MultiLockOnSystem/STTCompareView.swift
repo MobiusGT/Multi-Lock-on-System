@@ -47,6 +47,7 @@ private struct STTCompareWorkspace: View {
     @State private var showWaveform = false
     @State private var search = ""
     @State private var rewrapRequest: SmartRewrapRequest?
+    @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
 
     init(jobID: UUID?) {
         if let jobID {
@@ -161,6 +162,13 @@ private struct STTCompareWorkspace: View {
                     )
                 }
 
+                if let jobUID = rewrapJobUID, model.hasDiarizedSpeakers(for: jobUID) {
+                    EpisodeSpeakersToolbarButton(isDisabled: activeJobCues.isEmpty) {
+                        model.flushPendingCueEdits()
+                        speakerAssignmentRequest = EpisodeSpeakerAssignmentRequest(jobUID: jobUID)
+                    }
+                }
+
                 TheaterQCLaunchButton(scope: rewrapJobUID.map(TheaterQCScope.job), isDisabled: activeJobCues.isEmpty)
 
                 EpisodeCheckpointsButton(scope: rewrapJobUID.map(CheckpointScope.job), isDisabled: activeJobCues.isEmpty)
@@ -175,6 +183,7 @@ private struct STTCompareWorkspace: View {
         .onDisappear {
             model.flushPendingCueEdits()
             model.audioClipPlayer.stop()
+            model.voiceClipAudition.stop()
         }
         .onChange(of: focusedCueUID) { _, newValue in
             if let newValue { model.selectedCueUID = newValue }
@@ -185,6 +194,9 @@ private struct STTCompareWorkspace: View {
                 guard let jobUID = request.jobUID else { return }
                 model.applySmartRewrap(proposals, jobUID: jobUID, undoManager: undoManager)
             }
+        }
+        .sheet(item: $speakerAssignmentRequest) { request in
+            EpisodeSpeakerAssignmentSheet(request: request)
         }
         .sheet(item: $inspectingCue) { cue in
             fullFrameInspectionSheet(for: cue)

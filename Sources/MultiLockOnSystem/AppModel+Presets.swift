@@ -54,9 +54,11 @@ extension AppModel {
     func deletePreset(uid: UUID, undoManager: UndoManager? = nil) {
         guard let preset = fetchPresets().first(where: { $0.uid == uid }) else { return }
         let portableStyles = preset.portableStyles
-        let characterVoiceNotes = preset.characterVoiceNotes
+        let snapshotCharacterSheet = preset.characterSheet
+        let snapshotCustomHonorifics = preset.customHonorifics
+        let snapshotASSStyleProfileJSON = preset.assStyleProfileJSON
         preset.portableStyles = [:]
-        preset.characterVoiceNotes = [:]
+        preset.characterSheet = .empty
         let snapshotName = preset.name
         let snapshotLang = preset.sourceLanguage
         let snapshotTop = preset.hasTopZone
@@ -92,7 +94,9 @@ extension AppModel {
                 glossaryEntries: snapshotGlossaryEntries
             )
             restored.portableStyles = portableStyles
-            restored.characterVoiceNotes = characterVoiceNotes
+            restored.characterSheet = snapshotCharacterSheet
+            restored.customHonorifics = snapshotCustomHonorifics
+            restored.assStyleProfileJSON = snapshotASSStyleProfileJSON
             restored.honorificsPolicy = honorificsPolicy
             restored.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
             restored.openingTemplateASSPath = openingTemplateASSPath
@@ -149,7 +153,20 @@ extension AppModel {
             }
         )
         duplicate.portableStyles = source.portableStyles
-        duplicate.characterVoiceNotes = source.characterVoiceNotes
+        var copiedSheet = source.characterSheet
+        for idx in copiedSheet.characters.indices {
+            guard let filename = copiedSheet.characters[idx].faceThumbnailFilename else { continue }
+            if let data = characterThumbnailData(filename: filename, presetUID: source.uid),
+               (try? CharacterThumbnailStorage.writePNGData(
+                   data, filename: filename, rootDirectory: presetAssetsRootDirectory, presetUID: copyUID
+               )) != nil
+            {
+                copiedSheet.characters[idx].faceThumbnailFilename = filename
+            } else {
+                copiedSheet.characters[idx].faceThumbnailFilename = nil
+            }
+        }
+        duplicate.characterSheet = copiedSheet
         duplicate.honorificsPolicy = source.honorificsPolicy
         duplicate.customHonorifics = source.customHonorifics
         duplicate.skipOPEDChaptersInOCR = source.skipOPEDChaptersInOCR
@@ -799,12 +816,14 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
     var customHonorifics: [CustomHonorificRule] = []
     /// 12-14a per-show typography. Omitted from the JSON when nil, so bundles without it stay unchanged.
     var assStyleProfile: ShowPresetASSStyleProfile? = nil
+    /// 12-14b unified Character Sheet, relationships, and confirmed WavLM voice bank (thumbnails stripped).
+    var characterSheet: ShowCharacterSheet? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, name, sourceLanguage, hasTopZone, bottomZone, topZone, exclusionMasks
         case timingRules, assStyle, glossaryEntries, honorificsPolicy, skipOPEDChaptersInOCR
         case ignoredSignStyles, openingStyles, endingStyles, characterVoiceNotes, customHonorifics
-        case assStyleProfile
+        case assStyleProfile, characterSheet
     }
 
     init(
@@ -825,7 +844,8 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         endingStyles: [String],
         characterVoiceNotes: [String: String] = [:],
         customHonorifics: [CustomHonorificRule] = [],
-        assStyleProfile: ShowPresetASSStyleProfile? = nil
+        assStyleProfile: ShowPresetASSStyleProfile? = nil,
+        characterSheet: ShowCharacterSheet? = nil
     ) {
         self.version = version
         self.name = name
@@ -845,6 +865,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         self.characterVoiceNotes = characterVoiceNotes
         self.customHonorifics = customHonorifics
         self.assStyleProfile = assStyleProfile
+        self.characterSheet = characterSheet?.strippingLocalThumbnailFilenames()
     }
 
     init(from decoder: Decoder) throws {
@@ -867,6 +888,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         characterVoiceNotes = try c.decodeIfPresent([String: String].self, forKey: .characterVoiceNotes) ?? [:]
         customHonorifics = try c.decodeIfPresent([CustomHonorificRule].self, forKey: .customHonorifics) ?? []
         assStyleProfile = try c.decodeIfPresent(ShowPresetASSStyleProfile.self, forKey: .assStyleProfile)
+        characterSheet = try c.decodeIfPresent(ShowCharacterSheet.self, forKey: .characterSheet)?.strippingLocalThumbnailFilenames()
     }
 
     nonisolated enum BundleError: LocalizedError {
@@ -903,6 +925,30 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         if let assStyleProfile {
             strings += ASSStyleRole.allCases.map { assStyleProfile[$0].fontName }
             strings += [assStyleProfile.starterPresetID].compactMap { $0 }
+        }
+        if let characterSheet {
+            guard Set(characterSheet.characters.map(\.id)).count == characterSheet.characters.count,
+                  Set(characterSheet.relationships.map(\.id)).count == characterSheet.relationships.count
+            else { throw BundleError.invalid }
+            for entry in characterSheet.characters {
+                guard !entry.canonicalName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw BundleError.invalid
+                }
+                strings += [entry.canonicalName, entry.speechRegisterAndMannerisms]
+                strings += entry.aliases
+                strings += [
+                    entry.japaneseName, entry.japaneseReading, entry.honorificPreference,
+                    entry.firstPersonPronoun, entry.firstAppearanceEpisode,
+                ].compactMap { $0 }
+                for profile in entry.voiceProfiles {
+                    strings += [profile.label]
+                    if let ep = profile.sampleEpisodeTitle { strings.append(ep) }
+                }
+            }
+            for rule in characterSheet.relationships {
+                strings += [rule.preferredAddressForm]
+                if let note = rule.honorificNote { strings.append(note) }
+            }
         }
         for value in strings {
             try Task.checkCancellation()
@@ -959,16 +1005,34 @@ extension ShowPreset {
         set { UserDefaults.standard.set(newValue.isEmpty ? nil : newValue, forKey: "preset.styles.\(uid)") }
     }
 
-    /// Per-character voice & personality notes for `S-059` Single-Line Dialogue Polisher.
-    /// Stored in per-preset preferences so the SwiftData schema stays backward-compatible.
+    /// Per-character voice & personality notes for `S-059` Single-Line Dialogue Polisher,
+    /// backed by the unified `12-14b` `ShowCharacterSheet` (with legacy `UserDefaults` migration & mirror).
     var characterVoiceNotes: [String: String] {
-        get { UserDefaults.standard.dictionary(forKey: "preset.voiceNotes.\(uid)") as? [String: String] ?? [:] }
-        set { UserDefaults.standard.set(newValue.isEmpty ? nil : newValue, forKey: "preset.voiceNotes.\(uid)") }
+        get { characterSheet.legacyVoiceNotesDictionary }
+        set {
+            var sheet = characterSheet
+            let normalizedKeys = Set(newValue.keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            for idx in sheet.characters.indices {
+                let key = sheet.characters[idx].canonicalName.lowercased()
+                if !normalizedKeys.contains(key) {
+                    sheet.characters[idx].speechRegisterAndMannerisms = ""
+                }
+            }
+            for (rawName, rawNote) in newValue {
+                sheet.upsertVoiceNote(rawNote, forCharacterName: rawName)
+            }
+            characterSheet = sheet
+        }
     }
 
     func voiceNote(forCharacter name: String) -> String? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        if let entry = characterSheet.character(matchingName: trimmed),
+           !entry.speechRegisterAndMannerisms.isEmpty
+        {
+            return entry.speechRegisterAndMannerisms
+        }
         let notes = characterVoiceNotes
         if let exact = notes[trimmed], !exact.isEmpty { return exact }
         return notes.first(where: { $0.key.caseInsensitiveCompare(trimmed) == .orderedSame })?.value
@@ -976,13 +1040,15 @@ extension ShowPreset {
 
     var shareableBundle: ShowPresetBundle {
         let styles = portableStyles
+        let portableSheet = characterSheet.strippingLocalThumbnailFilenames()
         return ShowPresetBundle(
             name: name, sourceLanguage: sourceLanguage, hasTopZone: hasTopZone, bottomZone: bottomZone,
             topZone: topZone, exclusionMasks: exclusionMasks, timingRules: timingRules, assStyle: assStyleOptions,
             glossaryEntries: glossaryEntries, honorificsPolicy: honorificsPolicy, skipOPEDChaptersInOCR: skipOPEDChaptersInOCR,
             ignoredSignStyles: styles["ignored"] ?? [], openingStyles: styles["opening"] ?? [], endingStyles: styles["ending"] ?? [],
             characterVoiceNotes: characterVoiceNotes, customHonorifics: customHonorifics,
-            assStyleProfile: assStyleProfile
+            assStyleProfile: assStyleProfile,
+            characterSheet: portableSheet.isEmpty ? nil : portableSheet
         )
     }
 }
@@ -1015,7 +1081,14 @@ extension AppModel {
             throw error
         }
         preset.portableStyles = ["ignored": bundle.ignoredSignStyles, "opening": bundle.openingStyles, "ending": bundle.endingStyles]
-        preset.characterVoiceNotes = bundle.characterVoiceNotes
+        let importedSheet = ShowCharacterSheet.migratingLegacyVoiceNotes(
+            bundle.characterVoiceNotes,
+            into: bundle.characterSheet
+        ).strippingLocalThumbnailFilenames()
+        if !importedSheet.isEmpty {
+            preset.characterSheet = importedSheet
+            try? context.save()
+        }
         let uid = preset.uid
         selectedPresetUID = uid
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
@@ -1024,7 +1097,7 @@ extension AppModel {
         undoManager?.setActionName("Import Show Preset")
     }
 
-    // MARK: - Per-Character Voice Notes (S-059 Show Preset Memory)
+    // MARK: - Per-Character Voice Notes (S-059 Show Preset Memory -> Unified 12-14b Character Sheet)
 
     func updateCharacterVoiceNote(
         _ note: String,
@@ -1040,28 +1113,14 @@ extension AppModel {
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let previous = preset.characterVoiceNotes
-        var updated = previous
-        let existingKey = updated.keys.first { $0.caseInsensitiveCompare(trimmedChar) == .orderedSame } ?? trimmedChar
-        if cleanedNote.isEmpty {
-            updated.removeValue(forKey: existingKey)
-        } else {
-            updated[existingKey] = cleanedNote
-        }
-        guard updated != previous else { return }
-        preset.characterVoiceNotes = updated
-
-        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
-            guard let target = model.fetchPresets().first(where: { $0.uid == presetUID }) else { return }
-            let redo = target.characterVoiceNotes
-            target.characterVoiceNotes = previous
-            undoManager?.registerUndo(withTarget: model) { [weak undoManager] inner in
-                guard let innerTarget = inner.fetchPresets().first(where: { $0.uid == presetUID }) else { return }
-                innerTarget.characterVoiceNotes = redo
-                undoManager?.setActionName("Update Character Voice Note")
-            }
-        }
-        undoManager?.setActionName(cleanedNote.isEmpty ? "Remove Character Voice Note" : "Remember Character Voice Note")
+        var updatedSheet = preset.characterSheet
+        updatedSheet.upsertVoiceNote(cleanedNote, forCharacterName: trimmedChar)
+        updatePresetCharacterSheet(
+            updatedSheet,
+            for: presetUID,
+            actionName: cleanedNote.isEmpty ? "Remove Character Voice Note" : "Remember Character Voice Note",
+            undoManager: undoManager
+        )
     }
 
     // MARK: - S-051 Glossary Auto-Extractor & Snippet Playback

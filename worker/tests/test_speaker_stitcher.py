@@ -18,6 +18,9 @@ from multi_lock_on_system_worker.speaker_stitcher import (
     WAVLM_SV_REPO,
     _from_pretrained,
     _max_weight_assignment,
+    build_speaker_centroids,
+    extract_speaker_centroids,
+    select_representative_clip,
     stitch_speakers_across_chunks,
 )
 from multi_lock_on_system_worker.stage15_stt import AudioChunkSpec
@@ -343,3 +346,124 @@ def test_single_chunk_off_mode_and_unlabeled_input_are_no_op() -> None:
     assert empty.report.backend == BACKEND_NONE
     assert empty.report.local_speaker_count == 0
     assert empty.chunk_results == unlabeled
+
+
+# MARK: - Milestone 12-14b: Speaker centroids & representative clips
+
+
+def test_wavlm_stitch_emits_l2_normalized_centroids_and_representative_clips(episode_wav: Path) -> None:
+    chunks = _two_chunks(
+        episode_wav,
+        {"alice": "S01", "bob": "S02"},
+        {"bob": "S01", "alice": "S02", "carol": "S03"},
+    )
+    result = stitch_speakers_across_chunks(chunks, wav_path=episode_wav, embedder_factory=_PitchEmbedder)
+    payload = result.report.to_payload()
+
+    centroids = payload["speaker_centroids"]
+    assert [entry["speaker_id"] for entry in centroids] == ["S01", "S02", "S03"]
+
+    by_id = {entry["speaker_id"]: entry for entry in centroids}
+    assert by_id["S01"]["segment_count"] == 4
+    assert by_id["S01"]["total_duration_ms"] == 10_000
+    assert by_id["S02"]["segment_count"] == 4
+    assert by_id["S03"]["segment_count"] == 2
+
+    for spk in ("S01", "S02", "S03"):
+        entry = by_id[spk]
+        vec = np.asarray(entry["embedding"], dtype=np.float64)
+        assert vec.ndim == 1 and vec.size == 4
+        assert float(np.linalg.norm(vec)) == pytest.approx(1.0, abs=1e-5)
+        clip = entry["representative_clip"]
+        span = clip["end_ms"] - clip["start_ms"]
+        assert 1_500 <= span <= 5_000
+
+    # Alice (S01) and Bob (S02) have distinct orthogonal one-hot pitch centroids.
+    cos_ab = float(np.dot(by_id["S01"]["embedding"], by_id["S02"]["embedding"]))
+    assert cos_ab < 0.05
+
+
+def test_spectral_and_overlap_fallbacks_omit_embedding_without_breakage(
+    episode_wav: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "torch", None)
+    chunks = _two_chunks(
+        episode_wav,
+        {"alice": "S01", "bob": "S02"},
+        {"bob": "S01", "alice": "S02", "carol": "S03"},
+    )
+    spectral = stitch_speakers_across_chunks(chunks, wav_path=episode_wav, mode="spectral")
+    assert spectral.report.backend == BACKEND_SPECTRAL
+    spectral_centroids = spectral.report.to_payload()["speaker_centroids"]
+    assert [entry["speaker_id"] for entry in spectral_centroids] == ["S01", "S02", "S03"]
+    for entry in spectral_centroids:
+        assert "embedding" not in entry
+        assert entry["segment_count"] >= 2
+        assert "representative_clip" in entry
+
+    overlap = stitch_speakers_across_chunks(_overlap_window_chunks(), wav_path=None)
+    assert overlap.report.backend == BACKEND_OVERLAP
+    overlap_centroids = overlap.report.to_payload()["speaker_centroids"]
+    assert [entry["speaker_id"] for entry in overlap_centroids] == ["S01", "S02", "S03"]
+    for entry in overlap_centroids:
+        assert "embedding" not in entry
+        assert "representative_clip" in entry
+
+
+def test_extract_speaker_centroids_single_chunk_with_and_without_embeddings(
+    episode_wav: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    segs = _segments(CHUNK_0_TURNS, {"alice": "S01", "bob": "S02"}, "single")
+
+    with_embedder = extract_speaker_centroids(segs, wav_path=episode_wav, embedder_factory=_PitchEmbedder)
+    assert [entry["speaker_id"] for entry in with_embedder] == ["S01", "S02"]
+    for entry in with_embedder:
+        vec = np.asarray(entry["embedding"], dtype=np.float64)
+        assert float(np.linalg.norm(vec)) == pytest.approx(1.0, abs=1e-5)
+        assert entry["segment_count"] == 2
+        assert entry["total_duration_ms"] == 5_000
+        assert entry["representative_clip"]["end_ms"] - entry["representative_clip"]["start_ms"] == 2_500
+
+    # When audio is absent or torch is unavailable, metadata & clips still emit cleanly with no embedding key.
+    without_audio = extract_speaker_centroids(segs, wav_path=None)
+    assert [entry["speaker_id"] for entry in without_audio] == ["S01", "S02"]
+    assert all("embedding" not in entry and "representative_clip" in entry for entry in without_audio)
+
+    monkeypatch.setitem(sys.modules, "torch", None)
+    without_torch = extract_speaker_centroids(segs, wav_path=episode_wav, mode="auto")
+    assert [entry["speaker_id"] for entry in without_torch] == ["S01", "S02"]
+    assert all("embedding" not in entry and "representative_clip" in entry for entry in without_torch)
+
+
+def test_select_representative_clip_prefers_clean_mid_length_single_speaker_span() -> None:
+    # S01 has:
+    # - 0..600 ms: too short (< 1.5 s)
+    # - 1000..4000 ms: overlaps with S02 (crosstalk!)
+    # - 5000..8200 ms: clean 3.2 s solo clip -> MUST be chosen
+    # - 10000..22000 ms: 12 s overlong solo clip
+    s01_segments = [
+        {"startMs": 0, "endMs": 600, "speakerLabel": "S01"},
+        {"startMs": 1_000, "endMs": 4_000, "speakerLabel": "S01"},
+        {"startMs": 5_000, "endMs": 8_200, "speakerLabel": "S01"},
+        {"startMs": 10_000, "endMs": 22_000, "speakerLabel": "S01"},
+    ]
+    s02_segments = [
+        {"startMs": 1_200, "endMs": 3_800, "speakerLabel": "S02"},
+    ]
+    clip = select_representative_clip(s01_segments, s02_segments, wav_reader=None)
+    assert clip == {"start_ms": 5_000, "end_ms": 8_200}
+
+    # When only an overlong (> 5 s) clean segment exists, clamp to a 4 s window inside it.
+    long_only = [{"startMs": 10_000, "endMs": 22_000, "speakerLabel": "S01"}]
+    clamped = select_representative_clip(long_only, [], wav_reader=None)
+    assert clamped == {"start_ms": 10_000, "end_ms": 14_000}
+
+    # build_speaker_centroids ignores non-finite or zero-norm vectors safely.
+    built = build_speaker_centroids(
+        long_only,
+        embeddings_by_speaker={"S01": np.zeros(4, dtype=np.float64)},
+        wav_path=None,
+    )
+    assert len(built) == 1
+    assert "embedding" not in built[0]
+    assert built[0]["representative_clip"] == {"start_ms": 10_000, "end_ms": 14_000}

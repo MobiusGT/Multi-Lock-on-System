@@ -150,6 +150,8 @@ final class AppModel {
     var showingPipelineIssue = false
     let frameScrubber = FrameScrubberController()
     let audioClipPlayer = AudioClipPlayerService()
+    /// 12-14b PsychoFrame `extractPCM` representative speaker-clip audition service.
+    let voiceClipAudition = VoiceClipAuditionService()
     private var viewerPreferences: ViewerPreferences
     /// 12-11 backup-excluded `Cache/packet_index/` actor shared across app players (SMB-friendly `.metadataOnly` lookups).
     let packetIndexCache: PacketIndexCache?
@@ -215,8 +217,9 @@ final class AppModel {
     }
 
     func teardownAllPlaybackControllers() async {
-        // The audio-only section player is not a PsychoFrame controller, so stop it here too.
+        // The audio-only section player and voice-clip audition service are not PsychoFrame controllers, so stop them here too.
         audioClipPlayer.stop()
+        voiceClipAudition.stop()
         _ = subCompareSection.stop(audioPlaying: false, videoPlaying: false)
         for player in playbackControllers { await player.teardown() }
     }

@@ -741,6 +741,28 @@ public struct StageCacheManager: Sendable {
         return try? makeDecoder().decode([CachedSTTSegment].self, from: data)
     }
 
+    public func stage15SpeakerCentroidsURL(for jobUID: UUID) -> URL {
+        (try? artifact("stage15/speaker_centroids.json", for: jobUID)) ?? Self.unavailable
+    }
+
+    /// Persists optional Stage 1.5 speaker centroids & representative audition clips alongside `stt.json`.
+    public func saveStage15SpeakerCentroids(
+        _ centroids: [EpisodeSpeakerCentroid],
+        jobUID: UUID
+    ) throws {
+        let url = try artifact("stage15/speaker_centroids.json", for: jobUID, create: true)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try makeEncoder().encode(centroids)
+        try data.write(to: url, options: .atomic)
+    }
+
+    /// Loads Stage 1.5 speaker centroids when present; returns `nil` cleanly for pre-12-14b caches.
+    public func loadStage15SpeakerCentroids(jobUID: UUID) -> [EpisodeSpeakerCentroid]? {
+        let url = stage15SpeakerCentroidsURL(for: jobUID)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? makeDecoder().decode([EpisodeSpeakerCentroid].self, from: data)
+    }
+
     public func saveStage2OCR(
         _ cues: [CachedStage2Cue],
         fingerprint: String,

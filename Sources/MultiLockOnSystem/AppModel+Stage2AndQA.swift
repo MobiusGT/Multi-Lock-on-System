@@ -560,7 +560,8 @@ extension AppModel {
         }
 
         let qaInputs = jobCues.map { cue in
-            WorkerQACueInput(
+            let speaker = cue.sttSpeakerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            return WorkerQACueInput(
                 id: cue.uid.uuidString,
                 index: cue.index,
                 startMs: cue.startMs,
@@ -568,7 +569,8 @@ extension AppModel {
                 ocrText: cue.editedText.isEmpty ? (cue.engineBText.isEmpty ? cue.engineAText : cue.engineBText) : cue.editedText,
                 sttOriginal: cue.sttOriginal,
                 sttRomanized: cue.sttRomanized,
-                sttEnglish: cue.sttEnglish
+                sttEnglish: cue.sttEnglish,
+                speakerLabel: speaker.isEmpty ? nil : speaker
             )
         }
 

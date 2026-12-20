@@ -96,6 +96,7 @@ class SpeakerStitchReport:
     model: str | None = None
     mapping: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[dict[str, str]] = field(default_factory=list)
+    speaker_centroids: list[dict[str, Any]] = field(default_factory=list)
 
     def to_payload(self) -> dict[str, Any]:
         """Serializes to the camelCase `speakerStitching` object decoded by Swift's `WorkerSpeakerStitchingReport`."""
@@ -110,6 +111,8 @@ class SpeakerStitchReport:
         }
         if self.model:
             payload["model"] = self.model
+        if self.speaker_centroids:
+            payload["speaker_centroids"] = [dict(row) for row in self.speaker_centroids]
         return payload
 
 
@@ -153,6 +156,20 @@ def stitch_speakers_across_chunks(
     units = _collect_units(chunks)
 
     if len(chunks) <= 1 or not units or normalized_mode == "off":
+        flat_segments = [seg for _spec, segs in chunks for seg in segs]
+        if units and len(chunks) == 1 and normalized_mode == "auto":
+            centroids = extract_speaker_centroids(
+                flat_segments,
+                wav_path=wav_path,
+                mode=normalized_mode,
+                config=cfg,
+                embedder_factory=embedder_factory,
+                on_memory=on_memory,
+            )
+        elif units:
+            centroids = build_speaker_centroids(flat_segments, embeddings_by_speaker=None, wav_path=wav_path, config=cfg)
+        else:
+            centroids = []
         report = SpeakerStitchReport(
             backend=BACKEND_NONE,
             source=source,
@@ -160,6 +177,7 @@ def stitch_speakers_across_chunks(
             local_speaker_count=len(units),
             global_speaker_count=len({u.local_label for u in units}),
             mapping=[_mapping_row(u, u.local_label, "unchanged") for u in units],
+            speaker_centroids=centroids,
         )
         return SpeakerStitchResult(chunks, report)
 
@@ -174,6 +192,7 @@ def stitch_speakers_across_chunks(
             f"Speaker matching stopped ({type(exc).__name__}). Speaker labels were kept per audio chunk.",
         )]
         _log_warnings(warnings)
+        flat_segments = [seg for _spec, segs in chunks for seg in segs]
         report = SpeakerStitchReport(
             backend=BACKEND_PASSTHROUGH,
             source=source,
@@ -182,6 +201,7 @@ def stitch_speakers_across_chunks(
             global_speaker_count=len({u.local_label for u in units}),
             mapping=[_mapping_row(u, u.local_label, "passthrough") for u in units],
             warnings=warnings,
+            speaker_centroids=build_speaker_centroids(flat_segments, embeddings_by_speaker=None, config=cfg),
         )
         return SpeakerStitchResult(chunks, report)
 
@@ -218,6 +238,7 @@ def _stitch(
             f"Acoustic speaker matching stopped ({type(exc).__name__}). Using the fallback matcher.",
         ))
 
+    centroid_sums: list[np.ndarray | None] = []
     if backend is None:
         if _chunks_overlap(chunks):
             backend = BACKEND_OVERLAP
@@ -229,6 +250,7 @@ def _stitch(
                 "Speaker labels were kept per audio chunk because no voice match was possible.",
             ))
             mapping = [_mapping_row(u, u.local_label, "passthrough") for u in units]
+            flat_segments = [seg for _spec, segs in chunks for seg in segs]
             report = SpeakerStitchReport(
                 backend=backend,
                 source=source,
@@ -237,11 +259,12 @@ def _stitch(
                 global_speaker_count=len({u.local_label for u in units}),
                 mapping=mapping,
                 warnings=warnings,
+                speaker_centroids=build_speaker_centroids(flat_segments, embeddings_by_speaker=None, wav_path=wav_path, config=cfg),
             )
             _log_warnings(warnings)
             return SpeakerStitchResult(chunks, report)
     else:
-        assignment, methods, similarities = _acoustic_assignment(chunks, units, cfg, backend)
+        assignment, methods, similarities, centroid_sums = _acoustic_assignment(chunks, units, cfg, backend)
         short = sum(1 for u in units if u.vector is None)
         if short:
             warnings.append(_warning(
@@ -252,6 +275,22 @@ def _stitch(
 
     labels = _canonical_labels(units, assignment, _label_style(units))
     relabeled = _apply_labels(chunks, units, assignment, labels)
+    embeddings_by_speaker: dict[str, np.ndarray] | None = None
+    if backend == BACKEND_WAVLM:
+        embeddings_by_speaker = {}
+        for g, raw_sum in enumerate(centroid_sums):
+            if raw_sum is None or g not in labels:
+                continue
+            norm_vec = _l2(raw_sum)
+            if norm_vec is not None:
+                embeddings_by_speaker[labels[g]] = norm_vec
+    flat_relabeled = [seg for _spec, segs in relabeled for seg in segs]
+    speaker_centroids = build_speaker_centroids(
+        flat_relabeled,
+        embeddings_by_speaker=embeddings_by_speaker,
+        wav_path=wav_path,
+        config=cfg,
+    )
     mapping = [
         _mapping_row(u, labels[assignment[(u.chunk_pos, u.local_label)]], methods[(u.chunk_pos, u.local_label)],
                      similarities.get((u.chunk_pos, u.local_label)))
@@ -266,6 +305,7 @@ def _stitch(
         model=WAVLM_SV_REPO if backend == BACKEND_WAVLM else None,
         mapping=mapping,
         warnings=warnings,
+        speaker_centroids=speaker_centroids,
     )
     _log_warnings(warnings)
     return SpeakerStitchResult(relabeled, report)
@@ -722,7 +762,7 @@ UnitKey = tuple[int, str]
 
 def _acoustic_assignment(
     chunks: ChunkResults, units: list[_Unit], cfg: StitchingConfig, backend: str
-) -> tuple[dict[UnitKey, int], dict[UnitKey, str], dict[UnitKey, float]]:
+) -> tuple[dict[UnitKey, int], dict[UnitKey, str], dict[UnitKey, float], list[np.ndarray | None]]:
     threshold = cfg.wavlm_threshold if backend == BACKEND_WAVLM else cfg.spectral_threshold
     assignment: dict[UnitKey, int] = {}
     methods: dict[UnitKey, str] = {}
@@ -781,7 +821,7 @@ def _acoustic_assignment(
                 weight = float(max(1, unit.voiced_ms))
                 current = centroid_sums[g]
                 centroid_sums[g] = unit.vector * weight if current is None else current + unit.vector * weight
-    return assignment, methods, similarities
+    return assignment, methods, similarities, centroid_sums
 
 
 def _overlap_assignment(
@@ -865,3 +905,203 @@ def _warning(code: str, message: str) -> dict[str, str]:
 def _log_warnings(warnings: list[dict[str, str]]) -> None:
     for item in warnings:
         logging.warning("speaker_stitch %s: %s", item["code"], item["message"])
+
+
+# MARK: - Episode Speaker Centroids & Representative Clips (12-14b)
+
+
+def select_representative_clip(
+    segments: Sequence[dict[str, Any]],
+    other_segments: Sequence[dict[str, Any]],
+    *,
+    min_ms: int = 1_500,
+    max_ms: int = 5_000,
+    ideal_ms: int = 3_000,
+    max_crosstalk_ratio: float = 0.2,
+    wav_reader: _WavReader | None = None,
+    config: StitchingConfig | None = None,
+) -> dict[str, int] | None:
+    """Selects the cleanest mid-length (1.5 s–5.0 s) single-speaker clip suitable for auditioning."""
+    cfg = config or StitchingConfig()
+    ideal_candidates: list[tuple[int, float, int, int, int, int]] = []
+    long_candidates: list[tuple[int, float, int, int, int]] = []
+    fallback_candidates: list[tuple[float, int, int, int, int]] = []
+
+    other_spans = [
+        (max(0, int(o.get("startMs") or 0)), max(0, int(o.get("endMs") or 0)))
+        for o in other_segments
+    ]
+
+    for seg in segments:
+        start = max(0, int(seg.get("startMs") or 0))
+        end = max(0, int(seg.get("endMs") or 0))
+        duration = end - start
+        if duration <= 0:
+            continue
+        crosstalk = sum(_overlap_ms(start, end, os_, oe_) for os_, oe_ in other_spans if oe_ > os_)
+        ratio = crosstalk / max(1, duration)
+
+        if min_ms <= duration <= max_ms and ratio <= max_crosstalk_ratio:
+            clean_rank = 0
+            if wav_reader is not None:
+                clip = wav_reader.read(start, end)
+                clean_rank = 0 if _clean_clip(clip, cfg) else 1
+            ideal_candidates.append((clean_rank, round(ratio, 4), abs(duration - ideal_ms), start, start, end))
+        elif duration > max_ms and ratio <= max_crosstalk_ratio:
+            clip_end = min(end, start + min(max_ms, 4_000))
+            clean_rank = 0
+            if wav_reader is not None:
+                clip = wav_reader.read(start, clip_end)
+                clean_rank = 0 if _clean_clip(clip, cfg) else 1
+            long_candidates.append((clean_rank, round(ratio, 4), start, start, clip_end))
+        else:
+            clip_end = min(end, start + max_ms)
+            fallback_candidates.append((round(ratio, 4), -(clip_end - start), start, start, clip_end))
+
+    if ideal_candidates:
+        ideal_candidates.sort()
+        _c, _r, _d, _s0, s, e = ideal_candidates[0]
+        return {"start_ms": int(s), "end_ms": int(e)}
+    if long_candidates:
+        long_candidates.sort()
+        _c, _r, _s0, s, e = long_candidates[0]
+        return {"start_ms": int(s), "end_ms": int(e)}
+    if fallback_candidates:
+        fallback_candidates.sort()
+        _r, _neg, _s0, s, e = fallback_candidates[0]
+        return {"start_ms": int(s), "end_ms": int(e)}
+    return None
+
+
+def build_speaker_centroids(
+    segments: Sequence[dict[str, Any]],
+    *,
+    embeddings_by_speaker: dict[str, np.ndarray] | None = None,
+    wav_path: str | Path | None = None,
+    config: StitchingConfig | None = None,
+) -> list[dict[str, Any]]:
+    """Builds per-episode speaker summaries (`speaker_centroids`) with optional L2-normalized WavLM embeddings."""
+    cfg = config or StitchingConfig()
+    by_speaker: dict[str, list[dict[str, Any]]] = {}
+    first_seen: dict[str, int] = {}
+
+    for seg in segments:
+        label = _segment_label(seg)
+        if not label:
+            continue
+        start = max(0, int(seg.get("startMs") or 0))
+        by_speaker.setdefault(label, []).append(seg)
+        first_seen[label] = min(first_seen.get(label, start), start)
+
+    if not by_speaker:
+        return []
+
+    reader: _WavReader | None = None
+    path = Path(wav_path) if wav_path else None
+    if path is not None and path.is_file():
+        try:
+            reader = _WavReader(path)
+        except (OSError, EOFError, ValueError, wave.Error):
+            reader = None
+
+    ordered_ids = sorted(by_speaker, key=lambda sid: (first_seen[sid], sid))
+    results: list[dict[str, Any]] = []
+    try:
+        for speaker_id in ordered_ids:
+            segs = by_speaker[speaker_id]
+            others = [s for other_id, other_segs in by_speaker.items() if other_id != speaker_id for s in other_segs]
+            total_ms = sum(max(0, int(s.get("endMs") or 0) - int(s.get("startMs") or 0)) for s in segs)
+            rep = select_representative_clip(segs, others, wav_reader=reader, config=cfg)
+
+            row: dict[str, Any] = {
+                "speaker_id": speaker_id,
+                "segment_count": len(segs),
+                "total_duration_ms": int(total_ms),
+            }
+            if rep is not None:
+                row["representative_clip"] = rep
+            if embeddings_by_speaker is not None and speaker_id in embeddings_by_speaker:
+                norm_vec = _l2(embeddings_by_speaker[speaker_id])
+                if norm_vec is not None:
+                    row["embedding"] = [float(x) for x in norm_vec]
+            results.append(row)
+    finally:
+        if reader is not None:
+            reader.close()
+    return results
+
+
+def extract_speaker_centroids(
+    segments: Sequence[dict[str, Any]],
+    *,
+    wav_path: str | Path | None = None,
+    mode: str = "auto",
+    config: StitchingConfig | None = None,
+    embedder_factory: Callable[[], SpeakerEmbedder] | None = None,
+    on_memory: Callable[[MemoryReleaseReport], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Extracts per-speaker WavLM centroids & representative clips for a single-chunk diarized episode.
+
+    Omits `embedding` cleanly when audio or WavLM weights are unavailable and never raises.
+    """
+    cfg = config or StitchingConfig()
+    seg_list = list(segments)
+    units = _collect_units([(None, seg_list)])
+    if not units:
+        return []
+
+    normalized_mode = (mode or "auto").strip().lower()
+    embeddings_by_speaker: dict[str, np.ndarray] | None = None
+    path = Path(wav_path) if wav_path else None
+
+    if normalized_mode == "auto" and path is not None and path.is_file():
+        reader: _WavReader | None = None
+        try:
+            reader = _WavReader(path)
+            clips_by_unit: list[list[np.ndarray]] = []
+            for unit in units:
+                others = [s for s in seg_list if _segment_label(s) != unit.local_label]
+                clips_by_unit.append(_gather_unit_clips(unit, others, reader, cfg))
+        except (OSError, EOFError, ValueError, wave.Error):
+            clips_by_unit = []
+        finally:
+            if reader is not None:
+                reader.close()
+
+        if any(clips_by_unit):
+            embedder: SpeakerEmbedder | None = None
+            loaded_wavlm = False
+            try:
+                if embedder_factory is not None:
+                    embedder = embedder_factory()
+                else:
+                    embedder = _WavLMEmbedder(allow_download=cfg.allow_model_download)
+                    loaded_wavlm = True
+                computed: dict[str, np.ndarray] = {}
+                for unit, clips in zip(units, clips_by_unit):
+                    if not clips:
+                        continue
+                    vectors = [(vec, clip.size) for clip in clips if (vec := _l2(embedder.embed(clip))) is not None]
+                    mean = _weighted_mean(vectors)
+                    norm_vec = _l2(mean) if mean is not None else None
+                    if norm_vec is not None:
+                        computed[unit.local_label] = norm_vec
+                if computed:
+                    embeddings_by_speaker = computed
+            except Exception:
+                embeddings_by_speaker = None
+            finally:
+                if embedder is not None:
+                    embedder.close()
+                del embedder
+                if loaded_wavlm:
+                    report = release_accelerator_memory("stage15_speaker_centroids")
+                    if on_memory:
+                        on_memory(report)
+
+    return build_speaker_centroids(
+        seg_list,
+        embeddings_by_speaker=embeddings_by_speaker,
+        wav_path=wav_path,
+        config=cfg,
+    )

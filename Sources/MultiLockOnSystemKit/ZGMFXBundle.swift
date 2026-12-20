@@ -96,11 +96,25 @@ public struct ZGMFXPreset: Codable, Equatable, Sendable {
     public var customHonorifics: [CustomHonorificRule] { snapshot.customHonorifics }
     /// 12-14a show typography; nil for bundles written before 12-14a or presets on the built-in styles.
     public var assStyleProfile: ShowPresetASSStyleProfile? { snapshot.assStyleProfile }
+    /// 12-14b unified Character Sheet, relationships, and confirmed WavLM voice bank.
+    public var characterSheet: ShowCharacterSheet? { snapshot.characterSheet }
 
     /// The typography an import adopts: the bundle's profile when `payload` carries typography
     /// (Same Episode and Season Carryover both do). Nil leaves the local preset's styles untouched.
     public func assStyleProfile(applying payload: ZGMFXPayload) -> ShowPresetASSStyleProfile? {
         payload.contains(.assStyleProfile) ? snapshot.assStyleProfile : nil
+    }
+
+    /// Unified Character Sheet lifting legacy `characterVoiceNotes` seamlessly when reading pre-12-14b bundles.
+    public var effectiveCharacterSheet: ShowCharacterSheet {
+        ShowCharacterSheet.migratingLegacyVoiceNotes(characterVoiceNotes, into: snapshot.characterSheet)
+    }
+
+    /// The Character Sheet an import adopts for Same Episode or Season Carryover payloads.
+    public func characterSheet(applying payload: ZGMFXPayload) -> ShowCharacterSheet? {
+        guard payload.contains(.characterSheet) else { return nil }
+        let resolved = effectiveCharacterSheet
+        return resolved.isEmpty ? nil : resolved
     }
 
     public init(
@@ -490,9 +504,11 @@ public struct ZGMFXPayload: OptionSet, Hashable, Sendable {
     public static let signatures = ZGMFXPayload(rawValue: 1 << 6)
     /// 12-14a per-show ASS typography (`ShowPresetSnapshot.assStyleProfile`).
     public static let assStyleProfile = ZGMFXPayload(rawValue: 1 << 7)
+    /// 12-14b unified Character Sheet, relationships, and confirmed WavLM Voice Bank.
+    public static let characterSheet = ZGMFXPayload(rawValue: 1 << 8)
 
     /// Show-level knowledge that never overwrites episode cues.
-    public static let seasonCarryover: ZGMFXPayload = [.glossary, .customHonorifics, .templates, .signatures, .assStyleProfile]
+    public static let seasonCarryover: ZGMFXPayload = [.glossary, .customHonorifics, .templates, .signatures, .assStyleProfile, .characterSheet]
     public static let all: ZGMFXPayload = [.cues, .karaoke, .preset, .seasonCarryover]
 }
 

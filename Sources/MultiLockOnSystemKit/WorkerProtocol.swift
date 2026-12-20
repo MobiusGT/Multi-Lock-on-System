@@ -145,6 +145,8 @@ public struct WorkerQACueInput: Equatable, Codable, Sendable {
     public var sttOriginal: String
     public var sttRomanized: String
     public var sttEnglish: String
+    /// Optional speaker name or diarization ID (12-14b) fed into opt-in Translation QA prompts.
+    public var speakerLabel: String?
 
     public init(
         id: String,
@@ -154,7 +156,8 @@ public struct WorkerQACueInput: Equatable, Codable, Sendable {
         ocrText: String,
         sttOriginal: String = "",
         sttRomanized: String = "",
-        sttEnglish: String = ""
+        sttEnglish: String = "",
+        speakerLabel: String? = nil
     ) {
         self.id = id
         self.index = index
@@ -164,6 +167,7 @@ public struct WorkerQACueInput: Equatable, Codable, Sendable {
         self.sttOriginal = sttOriginal
         self.sttRomanized = sttRomanized
         self.sttEnglish = sttEnglish
+        self.speakerLabel = speakerLabel
     }
 }
 
@@ -575,6 +579,8 @@ public struct WorkerStage35QAPayload: Equatable, Codable, Sendable {
     public var fallbackEngine: String?
     public var fallbackModel: String?
     public var fallbackBaseURL: String?
+    /// Optional Character Sheet & Relationship-Aware Honorifics prompt guidance (12-14b).
+    public var characterSheetContext: String?
     /// Optional local mock batch responses used strictly in offline automated unit/self tests.
     public var mockBatchResponses: [String]?
 
@@ -596,6 +602,7 @@ public struct WorkerStage35QAPayload: Equatable, Codable, Sendable {
         fallbackEngine: String? = nil,
         fallbackModel: String? = nil,
         fallbackBaseURL: String? = nil,
+        characterSheetContext: String? = nil,
         mockBatchResponses: [String]? = nil
     ) {
         self.jobID = jobID
@@ -615,6 +622,7 @@ public struct WorkerStage35QAPayload: Equatable, Codable, Sendable {
         self.fallbackEngine = fallbackEngine
         self.fallbackModel = fallbackModel
         self.fallbackBaseURL = fallbackBaseURL
+        self.characterSheetContext = characterSheetContext
         self.mockBatchResponses = mockBatchResponses
     }
 }
@@ -1857,6 +1865,8 @@ public struct WorkerSpeakerStitchingReport: Equatable, Codable, Sendable {
     public var globalSpeakerCount: Int
     public var mapping: [WorkerSpeakerStitchMapping]
     public var warnings: [WorkerSpeakerStitchingWarning]
+    /// Optional per-episode speaker centroids & representative audition clips (12-14b).
+    public var speakerCentroids: [EpisodeSpeakerCentroid]?
 
     public init(
         backend: String,
@@ -1866,7 +1876,8 @@ public struct WorkerSpeakerStitchingReport: Equatable, Codable, Sendable {
         localSpeakerCount: Int = 0,
         globalSpeakerCount: Int,
         mapping: [WorkerSpeakerStitchMapping] = [],
-        warnings: [WorkerSpeakerStitchingWarning] = []
+        warnings: [WorkerSpeakerStitchingWarning] = [],
+        speakerCentroids: [EpisodeSpeakerCentroid]? = nil
     ) {
         self.backend = backend
         self.model = model
@@ -1876,6 +1887,20 @@ public struct WorkerSpeakerStitchingReport: Equatable, Codable, Sendable {
         self.globalSpeakerCount = globalSpeakerCount
         self.mapping = mapping
         self.warnings = warnings
+        self.speakerCentroids = speakerCentroids
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case backend
+        case model
+        case source
+        case chunkCount
+        case localSpeakerCount
+        case globalSpeakerCount
+        case mapping
+        case warnings
+        case speakerCentroids
+        case speaker_centroids
     }
 
     public init(from decoder: Decoder) throws {
@@ -1888,6 +1913,21 @@ public struct WorkerSpeakerStitchingReport: Equatable, Codable, Sendable {
         globalSpeakerCount = try c.decodeIfPresent(Int.self, forKey: .globalSpeakerCount) ?? 0
         mapping = try c.decodeIfPresent([WorkerSpeakerStitchMapping].self, forKey: .mapping) ?? []
         warnings = try c.decodeIfPresent([WorkerSpeakerStitchingWarning].self, forKey: .warnings) ?? []
+        speakerCentroids = try c.decodeIfPresent([EpisodeSpeakerCentroid].self, forKey: .speakerCentroids)
+            ?? c.decodeIfPresent([EpisodeSpeakerCentroid].self, forKey: .speaker_centroids)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(backend, forKey: .backend)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(source, forKey: .source)
+        try c.encode(chunkCount, forKey: .chunkCount)
+        try c.encode(localSpeakerCount, forKey: .localSpeakerCount)
+        try c.encode(globalSpeakerCount, forKey: .globalSpeakerCount)
+        try c.encode(mapping, forKey: .mapping)
+        try c.encode(warnings, forKey: .warnings)
+        try c.encodeIfPresent(speakerCentroids, forKey: .speakerCentroids)
     }
 
     /// True when WavLM voice embeddings were unavailable and a fallback matcher ran instead.
@@ -1920,6 +1960,8 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
     public var quotaScope: String?
     /// Present only when a multi-chunk diarized run went through Level 3 speaker stitching (11C-3b).
     public var speakerStitching: WorkerSpeakerStitchingReport?
+    /// Optional per-episode speaker centroids & representative audition clips (12-14b).
+    public var speakerCentroids: [EpisodeSpeakerCentroid]?
 
     public init(
         segments: [WorkerStage15STTSegmentOutput],
@@ -1933,7 +1975,8 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
         pausedRateLimited: Bool? = nil,
         retryAfterSeconds: Double? = nil,
         quotaScope: String? = nil,
-        speakerStitching: WorkerSpeakerStitchingReport? = nil
+        speakerStitching: WorkerSpeakerStitchingReport? = nil,
+        speakerCentroids: [EpisodeSpeakerCentroid]? = nil
     ) {
         self.segments = segments
         self.provider = provider
@@ -1947,6 +1990,65 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
         self.retryAfterSeconds = retryAfterSeconds
         self.quotaScope = quotaScope
         self.speakerStitching = speakerStitching
+        self.speakerCentroids = speakerCentroids
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case segments
+        case provider
+        case model
+        case language
+        case chunksProcessed
+        case completedBatches
+        case totalBatches
+        case memoryReleased
+        case pausedRateLimited
+        case retryAfterSeconds
+        case quotaScope
+        case speakerStitching
+        case speakerCentroids
+        case speaker_centroids
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        segments = try c.decode([WorkerStage15STTSegmentOutput].self, forKey: .segments)
+        provider = try c.decode(String.self, forKey: .provider)
+        model = try c.decode(String.self, forKey: .model)
+        language = try c.decode(String.self, forKey: .language)
+        chunksProcessed = try c.decodeIfPresent(Int.self, forKey: .chunksProcessed) ?? 1
+        completedBatches = try c.decodeIfPresent(Int.self, forKey: .completedBatches)
+        totalBatches = try c.decodeIfPresent(Int.self, forKey: .totalBatches)
+        memoryReleased = try c.decodeIfPresent(Bool.self, forKey: .memoryReleased) ?? false
+        pausedRateLimited = try c.decodeIfPresent(Bool.self, forKey: .pausedRateLimited)
+        retryAfterSeconds = try c.decodeIfPresent(Double.self, forKey: .retryAfterSeconds)
+        quotaScope = try c.decodeIfPresent(String.self, forKey: .quotaScope)
+        speakerStitching = try c.decodeIfPresent(WorkerSpeakerStitchingReport.self, forKey: .speakerStitching)
+        speakerCentroids = try c.decodeIfPresent([EpisodeSpeakerCentroid].self, forKey: .speakerCentroids)
+            ?? c.decodeIfPresent([EpisodeSpeakerCentroid].self, forKey: .speaker_centroids)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(segments, forKey: .segments)
+        try c.encode(provider, forKey: .provider)
+        try c.encode(model, forKey: .model)
+        try c.encode(language, forKey: .language)
+        try c.encode(chunksProcessed, forKey: .chunksProcessed)
+        try c.encodeIfPresent(completedBatches, forKey: .completedBatches)
+        try c.encodeIfPresent(totalBatches, forKey: .totalBatches)
+        try c.encode(memoryReleased, forKey: .memoryReleased)
+        try c.encodeIfPresent(pausedRateLimited, forKey: .pausedRateLimited)
+        try c.encodeIfPresent(retryAfterSeconds, forKey: .retryAfterSeconds)
+        try c.encodeIfPresent(quotaScope, forKey: .quotaScope)
+        try c.encodeIfPresent(speakerStitching, forKey: .speakerStitching)
+        try c.encodeIfPresent(speakerCentroids, forKey: .speakerCentroids)
+    }
+
+    /// Resolves per-episode speaker centroids emitted either at top-level or nested inside `speakerStitching`.
+    public var resolvedSpeakerCentroids: [EpisodeSpeakerCentroid] {
+        if let top = speakerCentroids, !top.isEmpty { return top }
+        return speakerStitching?.speakerCentroids ?? []
     }
 }
 

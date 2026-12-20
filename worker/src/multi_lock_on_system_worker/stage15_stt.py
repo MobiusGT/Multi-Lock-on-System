@@ -30,7 +30,12 @@ from multi_lock_on_system_worker.rate_limit import (
     RateLimitEvent,
     execute_with_rate_limit_guard,
 )
-from multi_lock_on_system_worker.speaker_stitcher import STITCHING_MODES, stitch_speakers_across_chunks
+from multi_lock_on_system_worker.speaker_stitcher import (
+    STITCHING_MODES,
+    build_speaker_centroids,
+    extract_speaker_centroids,
+    stitch_speakers_across_chunks,
+)
 from multi_lock_on_system_worker.stt_reconcile import (
     build_tie_breaker_prompt,
     merge_stitched_chunk_segments,
@@ -1560,24 +1565,53 @@ def _stitch_and_merge_chunks(
     source: str,
     on_status: Callable[[str], None] | None,
     on_memory: Callable[[MemoryReleaseReport], None] | None,
-) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]]:
     """11C-3b Level 3: stitches multi-chunk diarized speaker labels into episode-wide IDs, then merges.
 
     Single-chunk, unlabeled, or `speakerStitchingMode: off` runs keep the caller's pre-11C-3b merge exactly.
+    12-14b: also returns additive per-episode `speaker_centroids` (reusing WavLM centroids when available).
     """
-    labeled = len(chunk_results) > 1 and any(seg.get("speakerLabel") for _spec, segs in chunk_results for seg in segs)
-    if not labeled or mode == "off":
-        return legacy_merge(chunk_results), None
+    has_speakers = any(seg.get("speakerLabel") for _spec, segs in chunk_results for seg in segs)
+    valid_wav = wav_file if wav_file is not None and wav_file.is_file() else None
+    labeled_multi = len(chunk_results) > 1 and has_speakers
+    if not labeled_multi or mode == "off":
+        merged = legacy_merge(chunk_results)
+        centroids = (
+            extract_speaker_centroids(
+                merged,
+                wav_path=valid_wav,
+                mode=mode,
+                on_memory=on_memory,
+            )
+            if has_speakers
+            else []
+        )
+        return merged, None, centroids
 
     stitched = stitch_speakers_across_chunks(
         chunk_results,
-        wav_path=wav_file if wav_file is not None and wav_file.is_file() else None,
+        wav_path=valid_wav,
         mode=mode,
         source=source,
         on_progress=on_status,
         on_memory=on_memory,
     )
-    return stitched_merge(stitched.chunk_results), stitched.report.to_payload()
+    merged = stitched_merge(stitched.chunk_results)
+    report_payload = stitched.report.to_payload()
+    embeddings_by_speaker: dict[str, Any] = {}
+    for row in stitched.report.speaker_centroids:
+        sid = row.get("speaker_id")
+        emb = row.get("embedding")
+        if isinstance(sid, str) and isinstance(emb, list) and emb:
+            embeddings_by_speaker[sid] = emb
+    centroids = build_speaker_centroids(
+        merged,
+        embeddings_by_speaker=embeddings_by_speaker or None,
+        wav_path=valid_wav,
+    )
+    if centroids:
+        report_payload["speaker_centroids"] = [dict(row) for row in centroids]
+    return merged, report_payload, centroids
 
 
 def run_stage15_stt(
@@ -1987,7 +2021,7 @@ def _run_stage15_stt(
             return merge_stitched_chunk_segments(results, overlap_seconds=overlap_seconds)
         return _plain_merge(results)
 
-    merged_segments, speaker_stitching = _stitch_and_merge_chunks(
+    merged_segments, speaker_stitching, speaker_centroids = _stitch_and_merge_chunks(
         chunk_results,
         legacy_merge=_pass1_legacy_merge,
         stitched_merge=_pass1_stitched_merge,
@@ -2088,7 +2122,7 @@ def _run_stage15_stt(
                     on_memory(moss_report)
 
         if moss_results:
-            stitched_moss, moss_stitching = _stitch_and_merge_chunks(
+            stitched_moss, moss_stitching, moss_centroids = _stitch_and_merge_chunks(
                 moss_results,
                 legacy_merge=lambda results: stitch_chunk_speakers(results, overlap_seconds=moss_overlap_seconds),
                 stitched_merge=lambda results: merge_stitched_chunk_segments(results, overlap_seconds=moss_overlap_seconds),
@@ -2100,6 +2134,8 @@ def _run_stage15_stt(
             )
             _report_stitch_warnings(moss_stitching, 0.92)
             speaker_stitching = moss_stitching or speaker_stitching
+            if moss_centroids:
+                speaker_centroids = moss_centroids
             if on_progress:
                 on_progress(0.94, len(moss_chunks), len(moss_chunks), "Reconciling Primary ASR & MOSS speaker turns…")
 
@@ -2142,4 +2178,6 @@ def _run_stage15_stt(
     }
     if speaker_stitching is not None:
         result["speakerStitching"] = speaker_stitching
+    if speaker_centroids:
+        result["speaker_centroids"] = speaker_centroids
     return result

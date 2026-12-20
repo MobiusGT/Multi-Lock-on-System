@@ -66,6 +66,7 @@ private struct FlaggedReviewWorkspace: View {
     @State private var rewrapRequest: SmartRewrapRequest?
     @State private var qcFixRequest: QCFixItRequest?
     @State private var qcFixableCount = 0
+    @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
 
     init(jobID: UUID?) {
         if let jobID {
@@ -232,6 +233,13 @@ private struct FlaggedReviewWorkspace: View {
                     }
                 }
 
+                if let jobUID = rewrapJobUID, model.hasDiarizedSpeakers(for: jobUID) {
+                    EpisodeSpeakersToolbarButton(isDisabled: activeJobCues.isEmpty) {
+                        model.flushPendingCueEdits()
+                        speakerAssignmentRequest = EpisodeSpeakerAssignmentRequest(jobUID: jobUID)
+                    }
+                }
+
                 TheaterQCLaunchButton(scope: rewrapJobUID.map(TheaterQCScope.job), isDisabled: activeJobCues.isEmpty)
 
                 EpisodeCheckpointsButton(scope: rewrapJobUID.map(CheckpointScope.job), isDisabled: activeJobCues.isEmpty)
@@ -256,6 +264,7 @@ private struct FlaggedReviewWorkspace: View {
         .onDisappear {
             model.flushPendingCueEdits()
             model.audioClipPlayer.stop()
+            model.voiceClipAudition.stop()
         }
         .onChange(of: isEditorFocused) { _, focused in
             if !focused { model.flushPendingCueEdits() }
@@ -279,6 +288,9 @@ private struct FlaggedReviewWorkspace: View {
             QCFixItSheetView(request: request) { [model, undoManager] proposals in
                 model.applyQCFixes(proposals, source: request.source, undoManager: undoManager)
             }
+        }
+        .sheet(item: $speakerAssignmentRequest) { request in
+            EpisodeSpeakerAssignmentSheet(request: request)
         }
         .task(id: QCFixCountKey(jobUID: rewrapJobUID, revision: model.exportRevision)) {
             // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a cue.

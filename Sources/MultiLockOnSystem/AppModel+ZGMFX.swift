@@ -331,6 +331,7 @@ extension AppModel {
     private func resolveZGMFXPreset(bundle: ZGMFXBundle, job: ExtractionJob, fullRestore: Bool) -> ShowPreset? {
         guard let incoming = bundle.preset else { return preset(uid: bundle.manifest.showID) ?? preset(uid: job.presetUID) }
         let snapshot = incoming.snapshot
+        let incomingSheet = incoming.effectiveCharacterSheet.strippingLocalThumbnailFilenames()
         if let existing = preset(uid: bundle.manifest.showID) ?? preset(uid: job.presetUID) {
             if fullRestore {
                 existing.sourceLanguage = snapshot.sourceLanguage
@@ -343,7 +344,21 @@ extension AppModel {
                 existing.glossaryEntries = snapshot.glossaryEntries
                 existing.customHonorifics = snapshot.customHonorifics
                 existing.honorificsPolicy = incoming.honorificsPolicy
-                existing.characterVoiceNotes = incoming.characterVoiceNotes
+                if !incomingSheet.isEmpty {
+                    // Preserve any locally captured face thumbnail filenames when restoring matching characters.
+                    let localByID = Dictionary(uniqueKeysWithValues: existing.characterSheet.characters.map { ($0.id, $0.faceThumbnailFilename) })
+                    let localByName = Dictionary(
+                        existing.characterSheet.characters.map { ($0.canonicalName.lowercased(), $0.faceThumbnailFilename) },
+                        uniquingKeysWith: { first, _ in first }
+                    )
+                    var restored = incomingSheet
+                    for idx in restored.characters.indices {
+                        let entry = restored.characters[idx]
+                        restored.characters[idx].faceThumbnailFilename =
+                            localByID[entry.id] ?? localByName[entry.canonicalName.lowercased()] ?? nil
+                    }
+                    existing.characterSheet = restored
+                }
             } else {
                 existing.glossaryEntries = Self.mergedByKey(existing.glossaryEntries, snapshot.glossaryEntries) {
                     $0.term.lowercased()
@@ -351,7 +366,9 @@ extension AppModel {
                 existing.customHonorifics = Self.mergedByKey(existing.customHonorifics, snapshot.customHonorifics) {
                     $0.suffix.lowercased()
                 }
-                existing.characterVoiceNotes = existing.characterVoiceNotes.merging(incoming.characterVoiceNotes) { local, _ in local }
+                if !incomingSheet.isEmpty {
+                    existing.characterSheet = existing.characterSheet.mergingCarryover(from: incomingSheet)
+                }
             }
             return existing
         }
@@ -373,7 +390,9 @@ extension AppModel {
         created.assStyleProfile = snapshot.assStyleProfile
         created.honorificsPolicy = incoming.honorificsPolicy
         container.mainContext.insert(created)
-        created.characterVoiceNotes = incoming.characterVoiceNotes
+        if !incomingSheet.isEmpty {
+            created.characterSheet = incomingSheet
+        }
         return created
     }
 

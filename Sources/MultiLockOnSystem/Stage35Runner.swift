@@ -153,6 +153,10 @@ enum Stage35Runner {
             WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
         }
 
+        let characterSheetContext = request.preset.characterSheet.flatMap {
+            CharacterSheetPromptFormatter.translationQAContext(for: $0)
+        }
+
         let payload = WorkerStage35QAPayload(
             jobID: request.jobUID.uuidString,
             sourceLanguage: request.preset.sourceLanguage,
@@ -171,6 +175,7 @@ enum Stage35Runner {
             fallbackEngine: request.fallbackEngine,
             fallbackModel: request.fallbackModel,
             fallbackBaseURL: request.fallbackBaseURL,
+            characterSheetContext: characterSheetContext,
             mockBatchResponses: request.mockBatchResponses
         )
 

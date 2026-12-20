@@ -178,9 +178,17 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
         let glossary = request.preset.glossaryEntries.map {
             WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
         }
-        let lines = request.cues.map { "Subtitle: \($0.ocrText) | Spoken: \($0.sttOriginal) | Translation: \($0.sttEnglish)" }
+        let sheetContext = request.preset.characterSheet.flatMap {
+            CharacterSheetPromptFormatter.translationQAContext(for: $0)
+        }
+        let lines = request.cues.map { cue in
+            let speakerPart = cue.speakerLabel.map { " | Speaker: \($0)" } ?? ""
+            return "Subtitle: \(cue.ocrText) | Spoken: \(cue.sttOriginal) | Translation: \(cue.sttEnglish)\(speakerPart)"
+        }
+        let baseTask = "Audit numbered English subtitles against the spoken lines. Only return errors with their number, English revision and brief English reason. Return [] if correct."
+        let taskWithCharacters = sheetContext.map { "\(baseTask)\n\($0)" } ?? baseTask
         let output = try await batches([AppleRevision].self, lines: lines,
-            task: "Audit numbered English subtitles against the spoken lines. Only return errors with their number, English revision and brief English reason. Return [] if correct.",
+            task: taskWithCharacters,
             glossary: glossary) { progress(.init(fraction: $0, message: "Checking translations on this Mac…")) }
         var suggestions: [CachedStage35QASuggestion] = []
         for (range, batch) in output {
