@@ -40,6 +40,10 @@ from multi_lock_on_system_worker.stage2_ocr import Stage2ProviderError, run_stag
 from multi_lock_on_system_worker.raw_sign_ocr import RawSignOCRError, run_raw_sign_ocr
 from multi_lock_on_system_worker.stage25_enrich import Stage25ProviderError, run_stage25_enrich
 from multi_lock_on_system_worker.stage35_qa import Stage35ProviderError, run_stage35_qa
+from multi_lock_on_system_worker.subtitle_translator import (
+    SubtitleTranslateError,
+    run_translate_subtitles,
+)
 
 _CANCEL_EVENT = threading.Event()
 
@@ -144,6 +148,12 @@ def handle_request(
         return _handle_align_karaoke(request_id, request["alignKaraoke"], out_stream=out_stream)
     if command == "raw_sign_ocr":
         return _handle_raw_sign_ocr(request_id, request.get("rawSignOCR") or {}, out_stream=out_stream)
+    if command == "translate_subtitles":
+        return _handle_translate_subtitles(
+            request_id,
+            request.get("translateSubtitles") or {},
+            out_stream=out_stream,
+        )
     if command in _MASTERING_COMMANDS:
         return _handle_mastering(request_id, command, request, out_stream=out_stream)
 
@@ -896,6 +906,51 @@ def _handle_raw_sign_ocr(
         "result",
         message=f"Processed {len(result.get('signs') or [])} raw Japanese sign crops.",
         raw_sign_ocr_result=result,
+    )
+
+
+def _handle_translate_subtitles(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    def emit(kind: str, **kwargs: Any) -> dict[str, Any]:
+        return emit_event(
+            request_id=request_id,
+            command="translate_subtitles",
+            kind=kind,
+            stream=out_stream,
+            **kwargs,
+        )
+
+    try:
+        result = run_translate_subtitles(
+            payload,
+            on_progress=lambda fraction, current, total, message: emit(
+                "progress", fraction=fraction, current=current, total=total, message=message
+            ),
+            on_memory=lambda report: emit(
+                "memory",
+                memory_action=", ".join(report.actions),
+                message=f"Released unified memory after {report.stage_label}",
+            ),
+            on_rate_limited=lambda event: emit(
+                "rate_limited",
+                retry_after_seconds=event.retry_after_seconds,
+                completed_batches=event.completed_batches,
+                total_batches=event.total_batches,
+                quota_scope=event.quota_scope,
+                message=event.message,
+            ),
+        )
+    except SubtitleTranslateError as exc:
+        return emit("error", error_code="translate_subtitles_error", message=redact(exc))
+
+    return emit(
+        "result",
+        message=f"Translated {len(result.get('cues') or [])} subtitle cues.",
+        translate_subtitles_result=result,
     )
 
 

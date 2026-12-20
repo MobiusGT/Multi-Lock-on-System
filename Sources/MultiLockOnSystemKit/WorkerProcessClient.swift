@@ -178,6 +178,8 @@ public struct WorkerLaunchConfiguration: Equatable, Sendable {
             try bind(.primary, payload.baseURL)
         } else if let payload = request.rawSignOCR {
             try bind(.primary, payload.baseURL)
+        } else if let payload = request.translateSubtitles {
+            try bind(.primary, payload.baseURL)
         } else if let base = request.testEngine?.baseURL {
             _ = try RemoteServerDiscovery.validatedBaseURL(base)
         }

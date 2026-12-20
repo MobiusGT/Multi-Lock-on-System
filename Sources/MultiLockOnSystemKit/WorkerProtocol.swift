@@ -20,6 +20,7 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case snapFrameTiming = "snap_frame_timing"
     case hygieneASS = "hygiene_ass"
     case rawSignOCR = "raw_sign_ocr"
+    case translateSubtitles = "translate_subtitles"
 }
 
 // MARK: - Shared Input Data Types
@@ -1803,6 +1804,159 @@ public struct WorkerRawSignOCRResult: Equatable, Codable, Sendable {
     }
 }
 
+// MARK: - 12-20c Video-Optional Subtitle & Relay Translation Payloads
+
+public struct WorkerTranslateSubtitleCueInput: Equatable, Codable, Sendable {
+    public var id: String
+    public var index: Int
+    public var startMs: Int
+    public var endMs: Int
+    public var text: String
+    public var speakerLabel: String?
+    public var overlappingTranscriptLines: [String]
+    public var referenceForeignLines: [String]
+    public var memoryHints: [String]
+
+    public init(
+        id: String,
+        index: Int,
+        startMs: Int,
+        endMs: Int,
+        text: String,
+        speakerLabel: String? = nil,
+        overlappingTranscriptLines: [String] = [],
+        referenceForeignLines: [String] = [],
+        memoryHints: [String] = []
+    ) {
+        self.id = id
+        self.index = index
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.text = text
+        self.speakerLabel = speakerLabel
+        self.overlappingTranscriptLines = overlappingTranscriptLines
+        self.referenceForeignLines = referenceForeignLines
+        self.memoryHints = memoryHints
+    }
+}
+
+public struct WorkerTranslateSubtitlesPayload: Equatable, Codable, Sendable {
+    public var engine: String
+    public var model: String
+    public var baseURL: String?
+    public var temperature: Double
+    public var mode: String
+    public var timingAnchor: String
+    public var sourceLanguage: String
+    public var targetLanguageCode: String
+    public var targetLanguageName: String
+    public var dualHonorifics: Bool
+    public var honorificsPolicy: String
+    public var glossary: [WorkerGlossaryTerm]
+    public var characterSheetContext: String?
+    public var cues: [WorkerTranslateSubtitleCueInput]
+    public var maxRateLimitWaitSeconds: Int?
+    public var mockResponses: [String]?
+
+    public init(
+        engine: String,
+        model: String,
+        baseURL: String? = nil,
+        temperature: Double = 0.25,
+        mode: String = SubtitleRelayMode.originalCC.rawValue,
+        timingAnchor: String = RelayTimingAnchorMode.keepForeignSubTiming.rawValue,
+        sourceLanguage: String = "jpn",
+        targetLanguageCode: String = "eng",
+        targetLanguageName: String = "English",
+        dualHonorifics: Bool = false,
+        honorificsPolicy: String = "flag_mismatches",
+        glossary: [WorkerGlossaryTerm] = [],
+        characterSheetContext: String? = nil,
+        cues: [WorkerTranslateSubtitleCueInput],
+        maxRateLimitWaitSeconds: Int? = 60,
+        mockResponses: [String]? = nil
+    ) {
+        self.engine = engine
+        self.model = model
+        self.baseURL = baseURL
+        self.temperature = temperature
+        self.mode = mode
+        self.timingAnchor = timingAnchor
+        self.sourceLanguage = sourceLanguage
+        self.targetLanguageCode = targetLanguageCode
+        self.targetLanguageName = targetLanguageName
+        self.dualHonorifics = dualHonorifics
+        self.honorificsPolicy = honorificsPolicy
+        self.glossary = glossary
+        self.characterSheetContext = characterSheetContext
+        self.cues = cues
+        self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
+        self.mockResponses = mockResponses
+    }
+}
+
+public struct WorkerTranslateDivergenceFlag: Equatable, Codable, Sendable {
+    public var kind: String
+    public var explanation: String
+
+    public init(kind: String, explanation: String) {
+        self.kind = kind
+        self.explanation = explanation
+    }
+}
+
+public struct WorkerTranslateSubtitleCueOutput: Equatable, Codable, Sendable {
+    public var id: String
+    public var translatedText: String
+    public var honorificsTranslatedText: String?
+    public var divergenceFlags: [WorkerTranslateDivergenceFlag]
+
+    public init(
+        id: String,
+        translatedText: String,
+        honorificsTranslatedText: String? = nil,
+        divergenceFlags: [WorkerTranslateDivergenceFlag] = []
+    ) {
+        self.id = id
+        self.translatedText = translatedText
+        self.honorificsTranslatedText = honorificsTranslatedText
+        self.divergenceFlags = divergenceFlags
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        translatedText = try c.decodeIfPresent(String.self, forKey: .translatedText) ?? ""
+        honorificsTranslatedText = try c.decodeIfPresent(String.self, forKey: .honorificsTranslatedText)
+        divergenceFlags = try c.decodeIfPresent([WorkerTranslateDivergenceFlag].self, forKey: .divergenceFlags) ?? []
+    }
+}
+
+public struct WorkerTranslateSubtitlesResult: Equatable, Codable, Sendable {
+    public var cues: [WorkerTranslateSubtitleCueOutput]
+    public var provider: String
+    public var model: String
+    public var batchesProcessed: Int
+    public var memoryReleased: Bool
+    public var usage: StageTokenUsage?
+
+    public init(
+        cues: [WorkerTranslateSubtitleCueOutput],
+        provider: String,
+        model: String,
+        batchesProcessed: Int = 1,
+        memoryReleased: Bool = false,
+        usage: StageTokenUsage? = nil
+    ) {
+        self.cues = cues
+        self.provider = provider
+        self.model = model
+        self.batchesProcessed = batchesProcessed
+        self.memoryReleased = memoryReleased
+        self.usage = usage
+    }
+}
+
 // MARK: - Request Envelope
 
 public struct WorkerRequest: Equatable, Codable, Sendable {
@@ -1829,6 +1983,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var snapFrameTiming: WorkerSnapFrameTimingPayload?
     public var hygieneASS: WorkerHygieneASSPayload?
     public var rawSignOCR: WorkerRawSignOCRPayload?
+    public var translateSubtitles: WorkerTranslateSubtitlesPayload?
 
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
@@ -1851,7 +2006,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         collectFonts: WorkerCollectFontsPayload? = nil,
         snapFrameTiming: WorkerSnapFrameTimingPayload? = nil,
         hygieneASS: WorkerHygieneASSPayload? = nil,
-        rawSignOCR: WorkerRawSignOCRPayload? = nil
+        rawSignOCR: WorkerRawSignOCRPayload? = nil,
+        translateSubtitles: WorkerTranslateSubtitlesPayload? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.requestID = requestID
@@ -1874,6 +2030,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         self.snapFrameTiming = snapFrameTiming
         self.hygieneASS = hygieneASS
         self.rawSignOCR = rawSignOCR
+        self.translateSubtitles = translateSubtitles
     }
 
     public static func testEngine(_ payload: WorkerTestEnginePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
@@ -1946,6 +2103,10 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
 
     public static func rawSignOCR(_ payload: WorkerRawSignOCRPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
         WorkerRequest(requestID: requestID, command: .rawSignOCR, rawSignOCR: payload)
+    }
+
+    public static func translateSubtitles(_ payload: WorkerTranslateSubtitlesPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .translateSubtitles, translateSubtitles: payload)
     }
 }
 
@@ -2800,6 +2961,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var frameTimingResult: WorkerFrameTimingResult?
     public var assHygieneResult: WorkerASSHygieneResult?
     public var rawSignOCRResult: WorkerRawSignOCRResult?
+    public var translateSubtitlesResult: WorkerTranslateSubtitlesResult?
     public var genericResult: WorkerGenericStageResult?
 
     public var isMasteringExtraMissing: Bool {
@@ -2838,6 +3000,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         frameTimingResult: WorkerFrameTimingResult? = nil,
         assHygieneResult: WorkerASSHygieneResult? = nil,
         rawSignOCRResult: WorkerRawSignOCRResult? = nil,
+        translateSubtitlesResult: WorkerTranslateSubtitlesResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -2871,6 +3034,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.frameTimingResult = frameTimingResult
         self.assHygieneResult = assHygieneResult
         self.rawSignOCRResult = rawSignOCRResult
+        self.translateSubtitlesResult = translateSubtitlesResult
         self.genericResult = genericResult
     }
 }
