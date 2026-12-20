@@ -609,6 +609,11 @@ final class ShowPreset {
     /// 12-14b JSON `ShowCharacterSheet` (unified Character Sheet, relationships & confirmed WavLM Voice Bank).
     /// Optional with a nil default for transparent SwiftData migration; legacy `S-059` voice notes lift seamlessly.
     var characterSheetJSON: String? = nil
+    /// 12-15b-1 JSON `ShowStaffCredits` written to ASS `[Script Info]` headers and `{group}` filename templates.
+    /// Optional with a nil default for transparent SwiftData migration; excluded from Stage 1–3.5 cache fingerprints.
+    var staffCreditsJSON: String? = nil
+    /// 12-15b-1 optional `ExportFilenameTemplate` pattern. Nil uses legacy MLS filenames; excluded from Stage 1–3.5 caches.
+    var exportFilenameTemplate: String? = nil
     var createdAt: Date = Date.now
 
     var bottomZone: NormalizedRect {
@@ -825,8 +830,38 @@ final class ShowPreset {
         }
     }
 
+    /// 12-15b-1 per-show `[Script Info]` staff credits. Export-only; never invalidates Stage 1–3.5 caches.
+    var staffCredits: ShowStaffCredits {
+        get {
+            guard let data = staffCreditsJSON?.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(ShowStaffCredits.self, from: data)
+            else { return .empty }
+            return decoded
+        }
+        set {
+            if newValue.isEmpty {
+                staffCreditsJSON = nil
+            } else {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                if let data = try? encoder.encode(newValue), let json = String(data: data, encoding: .utf8) {
+                    staffCreditsJSON = json
+                }
+            }
+        }
+    }
+
+    /// 12-15b-1 resolved filename template, or `nil` when unset/blank (default MLS naming).
+    var resolvedExportFilenameTemplate: ExportFilenameTemplate? {
+        guard let raw = exportFilenameTemplate?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        return ExportFilenameTemplate(pattern: raw)
+    }
+
     var snapshot: ShowPresetSnapshot {
         let portableSheet = characterSheet.strippingLocalThumbnailFilenames()
+        let credits = staffCredits
         return ShowPresetSnapshot(
             sourceLanguage: sourceLanguage,
             bottomZone: bottomZone,
@@ -840,7 +875,9 @@ final class ShowPreset {
             customHonorifics: customHonorifics,
             honorificsPolicy: honorificsPolicy,
             assStyleProfile: assStyleProfile,
-            characterSheet: portableSheet.isEmpty ? nil : portableSheet
+            characterSheet: portableSheet.isEmpty ? nil : portableSheet,
+            staffCredits: credits.isEmpty ? nil : credits,
+            exportFilenameTemplate: exportFilenameTemplate
         )
     }
 

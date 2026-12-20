@@ -98,11 +98,32 @@ public struct ZGMFXPreset: Codable, Equatable, Sendable {
     public var assStyleProfile: ShowPresetASSStyleProfile? { snapshot.assStyleProfile }
     /// 12-14b unified Character Sheet, relationships, and confirmed WavLM voice bank.
     public var characterSheet: ShowCharacterSheet? { snapshot.characterSheet }
+    /// 12-15b-1 export-only `[Script Info]` staff credits.
+    public var staffCredits: ShowStaffCredits? { snapshot.staffCredits }
+    /// 12-15b-1 export-only filename template pattern.
+    public var exportFilenameTemplate: String? { snapshot.exportFilenameTemplate }
 
     /// The typography an import adopts: the bundle's profile when `payload` carries typography
     /// (Same Episode and Season Carryover both do). Nil leaves the local preset's styles untouched.
     public func assStyleProfile(applying payload: ZGMFXPayload) -> ShowPresetASSStyleProfile? {
         payload.contains(.assStyleProfile) ? snapshot.assStyleProfile : nil
+    }
+
+    /// The staff credits an import adopts for Same Episode or Season Carryover payloads.
+    public func staffCredits(applying payload: ZGMFXPayload) -> ShowStaffCredits? {
+        guard payload.contains(.exportMetadata), let credits = snapshot.staffCredits, !credits.isEmpty else {
+            return nil
+        }
+        return credits
+    }
+
+    /// The filename template an import adopts for Same Episode or Season Carryover payloads.
+    public func exportFilenameTemplate(applying payload: ZGMFXPayload) -> String? {
+        guard payload.contains(.exportMetadata),
+              let pattern = snapshot.exportFilenameTemplate?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !pattern.isEmpty
+        else { return nil }
+        return pattern
     }
 
     /// Unified Character Sheet lifting legacy `characterVoiceNotes` seamlessly when reading pre-12-14b bundles.
@@ -506,9 +527,11 @@ public struct ZGMFXPayload: OptionSet, Hashable, Sendable {
     public static let assStyleProfile = ZGMFXPayload(rawValue: 1 << 7)
     /// 12-14b unified Character Sheet, relationships, and confirmed WavLM Voice Bank.
     public static let characterSheet = ZGMFXPayload(rawValue: 1 << 8)
+    /// 12-15b-1 export-only `[Script Info]` staff credits and filename template.
+    public static let exportMetadata = ZGMFXPayload(rawValue: 1 << 9)
 
     /// Show-level knowledge that never overwrites episode cues.
-    public static let seasonCarryover: ZGMFXPayload = [.glossary, .customHonorifics, .templates, .signatures, .assStyleProfile, .characterSheet]
+    public static let seasonCarryover: ZGMFXPayload = [.glossary, .customHonorifics, .templates, .signatures, .assStyleProfile, .characterSheet, .exportMetadata]
     public static let all: ZGMFXPayload = [.cues, .karaoke, .preset, .seasonCarryover]
 }
 

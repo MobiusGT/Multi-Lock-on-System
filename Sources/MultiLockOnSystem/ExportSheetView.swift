@@ -47,6 +47,7 @@ struct ExportSheetView: View {
     @State private var format: SubtitleExportFormat = .ass
     @State private var includeSRT: Bool = true
     @State private var includeASS: Bool = true
+    @State private var includeVTT: Bool = false
     @State private var includeReleaseNotes: Bool = false
     @State private var injectOPEDTemplates: Bool = true
     @State private var includeKaraoke: Bool = true
@@ -93,6 +94,9 @@ struct ExportSheetView: View {
     @State private var chapterAIStatusMessage: String? = nil
     @State private var chapterAIErrorMessage: String? = nil
     @State private var chapterAITask: Task<Void, Never>?
+    @State private var isDetectingVDSPChapters: Bool = false
+    @State private var vdspChaptersTask: Task<Void, Never>?
+    @State private var chapterUndoAnchor = ChapterDraftUndoAnchor()
     @State private var activeChapterPreview: ActiveChapterPreview? = nil
     @State private var chapterPreviewLoadTask: Task<Void, Never>?
 
@@ -159,12 +163,15 @@ struct ExportSheetView: View {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     if hasExportTarget {
                         formatsSection
-                        if exportsASS {
+                        if exportsASS || exportsVTT {
                             ExportHonorificsSection(
                                 analysis: honorificAnalysis,
                                 candidates: honorificCandidates,
                                 policy: honorificsPolicy,
                                 stem: context?.stem(for: format) ?? filenameStem,
+                                fileExtension: exportsASS ? "ass" : "vtt",
+                                filenameTemplate: context?.filenameTemplate,
+                                filenameContext: currentFilenameContext,
                                 canEditRules: honorificsPreset != nil && exportTask == nil,
                                 isDualEnabled: $dualHonorifics,
                                 showDiscovery: $showHonorificDiscovery,
@@ -255,8 +262,8 @@ struct ExportSheetView: View {
             }
         }
         .task(id: HonorificsKey(revision: loadedRevision, policy: honorificsPolicy,
-                                rules: honorificsPreset?.customHonorifics ?? [], ass: exportsASS)) {
-            guard exportsASS, let context else { return }
+                                rules: honorificsPreset?.customHonorifics ?? [], active: exportsASS || exportsVTT)) {
+            guard (exportsASS || exportsVTT), let context else { return }
             do {
                 let found = try await ExportContext.analyzeHonorifics(context.table.honorifics, engine: honorificsEngine)
                 try Task.checkCancellation()
@@ -295,7 +302,7 @@ struct ExportSheetView: View {
         let revision: UInt64?
         let policy: HonorificsPolicy
         let rules: [CustomHonorificRule]
-        let ass: Bool
+        let active: Bool
     }
 
     /// Live preset values, so Add to Show Rules and ⌘Z re-run the analysis immediately.
@@ -312,7 +319,34 @@ struct ExportSheetView: View {
     }
 
     private var exportsDualHonorifics: Bool {
-        exportsASS && dualHonorifics && honorificAnalysis?.hasHonorificVariants == true
+        (exportsASS || exportsVTT) && dualHonorifics && honorificAnalysis?.hasHonorificVariants == true
+    }
+
+    private var currentFilenameContext: ExportFilenameContext? {
+        guard let context else { return nil }
+        let stem = context.stem(for: format)
+        return ExportFilenameContext(
+            show: context.options.presetName.isEmpty ? context.options.title : context.options.presetName,
+            episodeNumber: ExportFilenameContext.inferEpisodeNumber(from: context.options.title, fallbackStem: stem),
+            group: context.options.staffCredits?.groupName ?? "",
+            stem: stem
+        )
+    }
+
+    private var liveExportPlan: MasteringExportPlan? {
+        guard let context else { return nil }
+        let dualTracks = exportsDualHonorifics ? (honorificAnalysis?.tracks ?? []) : []
+        return context.makeExportPlan(
+            directory: destinationURL,
+            format: format,
+            includeASS: includeASS,
+            includeSRT: includeSRT,
+            includeVTT: includeVTT,
+            includeReleaseNotes: includeReleaseNotes,
+            includeMKVMux: alsoMuxMKV,
+            dualHonorificTracks: dualTracks,
+            fontAttachmentPaths: muxFontPaths
+        )
     }
 
     private var masteringAvailable: Bool {
@@ -571,29 +605,34 @@ struct ExportSheetView: View {
                         switch option {
                         case .ass: "ASS Subtitle File (.ass)"
                         case .srt: "SRT Subtitle File (.srt)"
+                        case .vtt: "WebVTT Subtitle File (.vtt)"
                         case .combined: "Combined / Custom Files"
                         case .mkv: "MKV Mux (.muxed.mkv)"
                         }
                     }
                     .help(help)
-                    InfoPopoverButton(title: "Export Format", message: "ASS preserves styles, placement and matching opening and ending templates. SRT keeps dialogue and basic italics. Combined lets you add release notes. MKV creates a separate video copy alongside the selected subtitles.")
+                    InfoPopoverButton(title: "Export Format", message: "ASS preserves styles, placement, staff credits and matching opening and ending templates. SRT keeps dialogue and basic italics. WebVTT (.vtt) exports clean UTF-8 cues with <i> italics and line:10% top placement for Jellyfin and web players. Combined lets you pick multiple formats and release notes. MKV creates a separate video copy alongside the selected subtitles.")
                 }
                 .onChange(of: format) { _, choice in
                     alsoMuxMKV = choice == .mkv
                     showMuxSection = alsoMuxMKV
-                    if choice == .mkv && !includeASS && !includeSRT { includeASS = true }
+                    if choice == .mkv && !includeASS && !includeSRT && !includeVTT { includeASS = true }
                 }
                 if format.isStandalone {
-                    Text("\(filenameStem).en.\(format.rawValue)")
-                        .font(.caption)
+                    let previewName = liveExportPlan?.previewFilenames.joined(separator: "  ·  ")
+                        ?? "\(filenameStem).en.\(format.rawValue)"
+                    Text(previewName)
+                        .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .help("\(filenameStem).en.\(format.rawValue)")
+                        .truncationMode(.middle)
+                        .help(previewName)
+                        .accessibilityLabel("Output filename \(previewName)")
                 } else {
                     formatToggleRow(
                         isOn: $includeSRT,
                         title: "SubRip (.srt)",
-                        filename: "\(filenameStem).srt",
+                        filename: liveExportPlan?.srtTarget?.filename ?? "\(filenameStem).srt",
                         detail: "Universal UTF-8 subtitles with <i> italics, dual-speaker lines, and noise cues excluded.",
                         help: "Export a standard .srt file compatible with all players and muxers"
                     )
@@ -601,9 +640,19 @@ struct ExportSheetView: View {
                     Divider()
 
                     formatToggleRow(
+                        isOn: $includeVTT,
+                        title: "WebVTT (.vtt)",
+                        filename: liveExportPlan?.vttTargets.map(\.filename).joined(separator: ", ") ?? "\(filenameStem).vtt",
+                        detail: "Web & Jellyfin UTF-8 subtitles with <i> italics, ASS override stripping, and line:10% Top cues.",
+                        help: "Export a standards-compliant WebVTT .vtt file (supports Dual eng/enm sidecars)"
+                    )
+
+                    Divider()
+
+                    formatToggleRow(
                         isOn: $includeASS,
                         title: "Advanced SubStation Alpha (.ass)",
-                        filename: "\(filenameStem).ass",
+                        filename: liveExportPlan?.assTargets.map(\.filename).joined(separator: ", ") ?? "\(filenameStem).ass",
                         detail: "Aegisub v4+ script matching \(exportWidth)×\(exportHeight) with Default, Top (\\an8), Secondary, and Typeset (\\pos + BGR color) styles.",
                         help: "Export a styled Aegisub-compatible .ass file preserving positioning, italics, dual speakers, and colored signs"
                     )
@@ -672,10 +721,15 @@ struct ExportSheetView: View {
                     formatToggleRow(
                         isOn: $includeReleaseNotes,
                         title: isSubCompareExport ? "Comparison & Polish Notes (_release_notes.md)" : "Translation Release Notes (_release_notes.md)",
-                        filename: "\(filenameStem)_release_notes.md",
+                        filename: liveExportPlan?.releaseNotesTarget?.filename ?? "\(filenameStem)_release_notes.md",
                         detail: releaseNotesDetail,
                         help: "Write a companion Markdown table documenting track picks, timing overrides, or accepted translation edits"
                     )
+                }
+
+                if let plan = liveExportPlan, !plan.targets.isEmpty {
+                    Divider()
+                    liveFilenamePreviewRow(plan)
                 }
             }
             .padding(Space.md)
@@ -684,6 +738,43 @@ struct ExportSheetView: View {
                 RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
                     .strokeBorder(Surface.hairline, lineWidth: 1)
             )
+        }
+    }
+
+    private func liveFilenamePreviewRow(_ plan: MasteringExportPlan) -> some View {
+        let joined = plan.previewFilenames.joined(separator: "  ·  ")
+        let isTemplated = context?.filenameTemplate?.isConfigured == true
+        return VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.sm) {
+                Label(isTemplated ? "Filename Preview (Template)" : "Filename Preview", systemImage: "doc.badge.gearshape")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: Space.xs)
+                if !plan.overwritingPaths.isEmpty {
+                    StatusBadge(
+                        title: "Overwrites \(plan.overwritingPaths.count)",
+                        symbol: "arrow.triangle.2.circlepath",
+                        tone: .warning
+                    )
+                    .help("Existing files in the destination folder will be replaced atomically:\n" + plan.overwritingPaths.map(\.lastPathComponent).joined(separator: "\n"))
+                }
+                if plan.hasBlockingCollisions {
+                    StatusBadge(
+                        title: "Name Collision",
+                        symbol: "exclamationmark.octagon.fill",
+                        tone: .error
+                    )
+                    .help("Two planned outputs resolve to the same filename. Update your Show Preset Filename Template.")
+                }
+            }
+            Text(joined)
+                .font(.caption.monospaced())
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .help(plan.previewFilenames.joined(separator: "\n"))
+                .accessibilityLabel("Planned output files: \(joined)")
         }
     }
 
@@ -1198,9 +1289,13 @@ struct ExportSheetView: View {
                             }
                         }
 
-                        Text("Output: \(filenameStem).muxed.mkv (original source video is never modified)")
+                        let mkvPreview = liveExportPlan?.mkvTarget?.filename ?? "\(filenameStem).muxed.mkv"
+                        Text("Output: \(mkvPreview) (original source video is never modified)")
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(mkvPreview)
                     }
                 }
             }
@@ -1317,66 +1412,115 @@ struct ExportSheetView: View {
                         Spacer(minLength: 0)
                     }
 
-                    // Action bar (Zero-AI baseline + Opt-In AI + Add + Thumbnails)
-                    HStack(spacing: Space.sm) {
-                        Button("Propose Baseline", systemImage: "wand.and.rays") {
-                            proposeBaselineChapters()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(isGeneratingChaptersAI)
-                        .help("Recompute zero-AI structural chapters from container OP/ED metadata, major scene cuts (>= 0.30), and dialogue gaps")
-
-                        if isGeneratingChaptersAI {
-                            HStack(spacing: Space.xs) {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                Text(chapterAIProgressText.isEmpty ? "Generating…" : chapterAIProgressText)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                Button("Cancel") {
-                                    cancelChapterAIGeneration()
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .help("Cancel spoiler-free AI chapter generation")
-                            }
-                        } else {
-                            let aiTitle = summary.mode == .renameExisting
-                                ? "AI Rename Spoiler-Free"
-                                : "AI Generate Spoiler-Free"
-                            Button(aiTitle, systemImage: "sparkles") {
-                                runAIChapterGeneration()
+                    // Action bar (Zero-AI baseline + vDSP OP/ED + Opt-In AI + Import/Export + Add + Thumbnails)
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        HStack(spacing: Space.sm) {
+                            Button("Propose Baseline", systemImage: "wand.and.rays") {
+                                proposeBaselineChapters()
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .disabled(context == nil)
-                            .help("Opt-in single-shot AI chapter naming with strict spoiler-free guardrails and Unsure flags")
-                        }
+                            .disabled(isGeneratingChaptersAI || isDetectingVDSPChapters)
+                            .help("Recompute zero-AI structural chapters from container OP/ED metadata, major scene cuts (>= 0.30), and dialogue gaps")
 
-                        Button("Add Chapter", systemImage: "plus") {
-                            appendChapterRow()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(isGeneratingChaptersAI)
-                        .help("Add a new editable chapter row")
-
-                        Spacer(minLength: Space.xs)
-
-                        Toggle("Thumbnails", isOn: $showChapterThumbnails)
-                            .toggleStyle(.checkbox)
-                            .controlSize(.small)
-                            .help("Lazily capture off-clock video-only start-frame thumbnails via PsychoFrameTools without disturbing active playback")
-                            .onChange(of: showChapterThumbnails) { _, enabled in
-                                if enabled {
-                                    scheduleChapterThumbnailCapture()
-                                } else {
-                                    chapterThumbnailTask?.cancel()
-                                    chapterThumbnailTask = nil
+                            if isDetectingVDSPChapters {
+                                HStack(spacing: Space.xs) {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                    Text("Matching OP/ED…")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
                                 }
+                            } else {
+                                Button("Generate From OP/ED (Zero-AI)", systemImage: "waveform.path.ecg") {
+                                    generateChaptersFromVDSPOPED()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(isGeneratingChaptersAI || context == nil)
+                                .help("Generate Prologue, Opening, Part A/B, Ending, and Preview/Epilogue markers deterministically from vDSP OP/ED theme intervals (zero AI; ⌘Z undoes)")
+                                .accessibilityLabel("Generate Chapters From OP and ED without AI")
                             }
+
+                            if isGeneratingChaptersAI {
+                                HStack(spacing: Space.xs) {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                    Text(chapterAIProgressText.isEmpty ? "Generating…" : chapterAIProgressText)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    Button("Cancel") {
+                                        cancelChapterAIGeneration()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .help("Cancel spoiler-free AI chapter generation")
+                                }
+                            } else {
+                                let aiTitle = summary.mode == .renameExisting
+                                    ? "AI Rename Spoiler-Free"
+                                    : "AI Generate Spoiler-Free"
+                                Button(aiTitle, systemImage: "sparkles") {
+                                    runAIChapterGeneration()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(context == nil || isDetectingVDSPChapters)
+                                .help("Opt-in single-shot AI chapter naming with strict spoiler-free guardrails and Unsure flags")
+                            }
+                        }
+
+                        HStack(spacing: Space.sm) {
+                            Button("Import Chapters (.txt/.xml)…", systemImage: "square.and.arrow.down") {
+                                importChaptersFromFile()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isGeneratingChaptersAI || isDetectingVDSPChapters)
+                            .help("Import chapters from an OGM .txt or Matroska .xml chapter file (⌘Z undoes)")
+                            .accessibilityLabel("Import Chapters from OGM text or Matroska XML file")
+
+                            Menu {
+                                Button("Export OGM Chapters (.txt)…") {
+                                    exportChaptersToFile(asXML: false)
+                                }
+                                Button("Export Matroska Chapters (.xml)…") {
+                                    exportChaptersToFile(asXML: true)
+                                }
+                            } label: {
+                                Label("Export Chapters (.txt/.xml)…", systemImage: "square.and.arrow.up")
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(chapterDrafts.isEmpty || isGeneratingChaptersAI)
+                            .help("Export the current chapter list as OGM .txt or mkvmerge-compatible Matroska .xml")
+                            .accessibilityLabel("Export Chapters as OGM text or Matroska XML")
+
+                            Button("Add Chapter", systemImage: "plus") {
+                                appendChapterRow()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isGeneratingChaptersAI)
+                            .help("Add a new editable chapter row")
+
+                            Spacer(minLength: Space.xs)
+
+                            Toggle("Thumbnails", isOn: $showChapterThumbnails)
+                                .toggleStyle(.checkbox)
+                                .controlSize(.small)
+                                .help("Lazily capture off-clock video-only start-frame thumbnails via PsychoFrameTools without disturbing active playback")
+                                .onChange(of: showChapterThumbnails) { _, enabled in
+                                    if enabled {
+                                        scheduleChapterThumbnailCapture()
+                                    } else {
+                                        chapterThumbnailTask?.cancel()
+                                        chapterThumbnailTask = nil
+                                    }
+                                }
+                        }
                     }
 
                     if let chapterAIStatusMessage, !chapterAIStatusMessage.isEmpty {
@@ -1462,14 +1606,165 @@ struct ExportSheetView: View {
         }
     }
 
-    private func proposeBaselineChapters() {
-        guard let context else { return }
+    private func applyChapterDraftsWithUndo(_ nextDrafts: [ChapterDraft], actionName: String) {
+        let previous = chapterDrafts
+        guard previous != nextDrafts else { return }
         stopChapterPreview()
-        chapterDrafts = context.proposeBaselineChapters()
-        chapterAIErrorMessage = nil
-        chapterAIStatusMessage = "Proposed \(chapterDrafts.count) zero-AI baseline chapter\(chapterDrafts.count == 1 ? "" : "s")."
+        chapterDrafts = nextDrafts
+        if let manager = undoManager ?? mainUndoManager {
+            chapterUndoAnchor.register(
+                previous: previous,
+                actionName: actionName,
+                undoManager: manager,
+                apply: { restored in
+                    applyChapterDraftsWithUndo(restored, actionName: actionName)
+                }
+            )
+        }
         if showChapterThumbnails {
             scheduleChapterThumbnailCapture()
+        }
+    }
+
+    private func proposeBaselineChapters() {
+        guard let context else { return }
+        let proposed = context.proposeBaselineChapters()
+        applyChapterDraftsWithUndo(proposed, actionName: "Propose Baseline Chapters")
+        chapterAIErrorMessage = nil
+        chapterAIStatusMessage = "Proposed \(proposed.count) zero-AI baseline chapter\(proposed.count == 1 ? "" : "s")."
+    }
+
+    private func generateChaptersFromVDSPOPED() {
+        guard let context, !isDetectingVDSPChapters else { return }
+        stopChapterPreview()
+        chapterAIErrorMessage = nil
+        chapterAIStatusMessage = nil
+
+        let durationMs = context.effectiveDurationMs
+        let boundaries = context.resolvedSceneBoundaries.isEmpty ? context.sceneBoundaries : context.resolvedSceneBoundaries
+        let spans = context.table.chapterCues.map { ChapterDialogueSpan(startMs: $0.startMs, endMs: $0.endMs, text: $0.text) }
+
+        // Check if this job has saved vDSP acoustic theme signatures on its Show Preset.
+        if !context.isComparison, let job = model.fetchJob(uid: context.id) {
+            isDetectingVDSPChapters = true
+            vdspChaptersTask?.cancel()
+            vdspChaptersTask = Task {
+                defer {
+                    isDetectingVDSPChapters = false
+                    vdspChaptersTask = nil
+                }
+                let signatures = await model.storedThemeSignatures(for: job)
+                if Task.isCancelled { return }
+                var matches: [AcousticThemeMatch] = []
+                if !signatures.isEmpty {
+                    do {
+                        matches = try await model.detectThemeSpans(for: job, signatures: signatures)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        chapterAIErrorMessage = error.localizedDescription
+                        return
+                    }
+                }
+                // Fall back to existing OP/ED chapters as acoustic intervals when no vDSP signature matched.
+                if matches.isEmpty {
+                    matches = context.chapters.compactMap { ch in
+                        switch ch.kind {
+                        case .opening: AcousticThemeMatch(label: "OP", startMs: ch.startMs, endMs: ch.endMs, confidence: 1.0)
+                        case .ending: AcousticThemeMatch(label: "ED", startMs: ch.startMs, endMs: ch.endMs, confidence: 1.0)
+                        default: nil
+                        }
+                    }
+                }
+                guard !matches.isEmpty else {
+                    chapterAIErrorMessage = "No OP/ED theme matches found. Save an OP or ED acoustic signature in Karaoke (⌘9) first, or use Propose Baseline."
+                    return
+                }
+                let built = ChapterMetadataEngine.buildChaptersFromAcousticThemes(
+                    matches: matches,
+                    durationMs: durationMs,
+                    sceneBoundaries: boundaries,
+                    dialogueSpans: spans
+                )
+                applyChapterDraftsWithUndo(built, actionName: "Generate Chapters From OP/ED")
+                chapterAIStatusMessage = "Generated \(built.count) zero-AI chapter\(built.count == 1 ? "" : "s") from \(matches.count) OP/ED interval\(matches.count == 1 ? "" : "s")."
+            }
+            return
+        }
+
+        let matches: [AcousticThemeMatch] = context.chapters.compactMap { ch in
+            switch ch.kind {
+            case .opening: AcousticThemeMatch(label: "OP", startMs: ch.startMs, endMs: ch.endMs, confidence: 1.0)
+            case .ending: AcousticThemeMatch(label: "ED", startMs: ch.startMs, endMs: ch.endMs, confidence: 1.0)
+            default: nil
+            }
+        }
+        guard !matches.isEmpty else {
+            chapterAIErrorMessage = "No OP/ED theme intervals available for this video. Use Propose Baseline or import chapters."
+            return
+        }
+        let built = ChapterMetadataEngine.buildChaptersFromAcousticThemes(
+            matches: matches,
+            durationMs: durationMs,
+            sceneBoundaries: boundaries,
+            dialogueSpans: spans
+        )
+        applyChapterDraftsWithUndo(built, actionName: "Generate Chapters From OP/ED")
+        chapterAIStatusMessage = "Generated \(built.count) zero-AI chapter\(built.count == 1 ? "" : "s") from OP/ED intervals."
+    }
+
+    private func importChaptersFromFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Import Chapters (OGM .txt or Matroska .xml)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.plainText, .xml]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let maxDuration = context?.effectiveDurationMs ?? 0
+        Task {
+            do {
+                let imported = try await BackgroundIO.run {
+                    let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                    return try ChapterMetadataEngine.importChapters(
+                        from: data,
+                        pathExtension: url.pathExtension,
+                        durationMs: maxDuration > 0 ? maxDuration : nil
+                    )
+                }
+                applyChapterDraftsWithUndo(imported, actionName: "Import Chapters")
+                chapterAIErrorMessage = nil
+                chapterAIStatusMessage = "Imported \(imported.count) chapter\(imported.count == 1 ? "" : "s") from \(url.lastPathComponent)."
+            } catch {
+                chapterAIErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func exportChaptersToFile(asXML: Bool) {
+        guard !chapterDrafts.isEmpty else { return }
+        let ext = asXML ? "xml" : "txt"
+        let panel = NSSavePanel()
+        panel.title = asXML ? "Export Matroska Chapters (.xml)" : "Export OGM Chapters (.txt)"
+        panel.allowedContentTypes = [asXML ? .xml : .plainText]
+        panel.nameFieldStringValue = "\(filenameStem)_chapters.\(ext)"
+        panel.directoryURL = destinationURL
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let drafts = chapterDrafts
+        let duration = context?.effectiveDurationMs ?? 0
+        Task {
+            do {
+                try await BackgroundIO.run {
+                    let content = asXML
+                        ? ChapterMetadataEngine.serializeMatroskaXMLChapters(drafts, durationMs: duration > 0 ? duration : nil)
+                        : ChapterMetadataEngine.serializeOGMChapters(drafts, durationMs: duration > 0 ? duration : nil)
+                    try Data(content.utf8).write(to: url, options: .atomic)
+                }
+                chapterAIErrorMessage = nil
+                chapterAIStatusMessage = "Exported \(drafts.count) chapter\(drafts.count == 1 ? "" : "s") to \(url.lastPathComponent)."
+            } catch {
+                chapterAIErrorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -1690,6 +1985,9 @@ struct ExportSheetView: View {
     private func cancelChapterBackgroundWork(teardownPlayer: Bool) {
         chapterAITask?.cancel()
         chapterAITask = nil
+        vdspChaptersTask?.cancel()
+        vdspChaptersTask = nil
+        isDetectingVDSPChapters = false
         model.chapterGenerationProcessBox.terminateTreeAndClear()
         isGeneratingChaptersAI = false
         chapterAIProgressText = ""
@@ -1968,12 +2266,18 @@ struct ExportSheetView: View {
         if let srt = result.srtURL {
             list.append(ExportedSubtitleFile(fileURL: srt, formatLabel: "SRT", symbol: "captions.bubble"))
         }
+        if let vtt = result.vttURL {
+            list.append(ExportedSubtitleFile(fileURL: vtt, formatLabel: "WebVTT", symbol: "captions.bubble.fill"))
+        }
         if let ass = result.assURL {
             list.append(ExportedSubtitleFile(fileURL: ass, formatLabel: "ASS v4+", symbol: "textformat.alt"))
         }
         for sidecar in sidecars {
-            list.append(ExportedSubtitleFile(fileURL: sidecar.url, formatLabel: "ASS · \(sidecar.track.languageCode)",
-                                             symbol: "textformat.alt"))
+            let label = sidecar.fileExtension == "vtt"
+                ? "VTT · \(sidecar.track.languageCode)"
+                : "ASS · \(sidecar.track.languageCode)"
+            let symbol = sidecar.fileExtension == "vtt" ? "captions.bubble.fill" : "textformat.alt"
+            list.append(ExportedSubtitleFile(fileURL: sidecar.url, formatLabel: label, symbol: symbol))
         }
         if let notes = result.releaseNotesURL {
             list.append(ExportedSubtitleFile(fileURL: notes, formatLabel: "Release Notes", symbol: "doc.text"))
@@ -1999,7 +2303,7 @@ struct ExportSheetView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(focusedField == nil ? .defaultAction : nil)
-            .disabled(exportTask != nil || loadedRevision != model.exportRevision || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && (!includeReleaseNotes || alsoMuxMKV)))
+            .disabled(exportTask != nil || loadedRevision != model.exportRevision || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && !includeVTT && (!includeReleaseNotes || alsoMuxMKV)) || (liveExportPlan?.hasBlockingCollisions == true))
             .help("Write selected subtitle files to the destination folder (Return)")
         }
         .padding(.horizontal, Space.xl)
@@ -2023,6 +2327,7 @@ struct ExportSheetView: View {
     }
 
     private var exportsASS: Bool { format.isStandalone ? format == .ass : includeASS }
+    private var exportsVTT: Bool { format.isStandalone ? format == .vtt : includeVTT }
 
     private var exportCleanup: SubtitleCleanupOptions {
         var options = cleanup
@@ -2037,6 +2342,7 @@ struct ExportSheetView: View {
               var request = context else { return }
         request.options.exportSRT = includeSRT
         request.options.exportASS = includeASS
+        request.options.exportVTT = includeVTT
         request.options.exportReleaseNotes = includeReleaseNotes
         request.options.cleanup = exportCleanup
         request.options.assStyle = styleDraft
@@ -2048,6 +2354,8 @@ struct ExportSheetView: View {
         let karaoke = includesKaraoke
         let cache = !request.isComparison && model.autoPurgeHeavyCacheAfterExport ? model.stageCache : nil
         let muxSource = !format.isStandalone && (format == .mkv || alsoMuxMKV) ? request.muxSource : nil
+        let plannedMKVURL = liveExportPlan?.mkvTarget?.url
+        let plannedFonts = liveExportPlan?.fontDependencies ?? []
         let title = muxTrackTitle
         let language = muxLanguageCode
         let defaultTrack = muxIsDefault
@@ -2100,34 +2408,82 @@ struct ExportSheetView: View {
                 if muxSource != nil {
                     for path in outcome.mastering.fontPaths where !muxFontPaths.contains(path) { muxFontPaths.append(path) }
                 }
-                let single = result.assURL ?? result.srtURL
-                guard let source = muxSource, single != nil || !outcome.sidecars.isEmpty else { return }
-                isMuxing = true
-                let output = MKVMuxer.defaultOutputURL(
-                    forSourceVideo: source, inDirectory: destination, stem: request.stem(for: selectedFormat)
-                )
-                let options = MKVMuxOptions(
-                    trackTitle: title, languageCode: language, isDefaultTrack: defaultTrack,
-                    isForcedTrack: forced, fontAttachmentPaths: attachments,
-                    chapters: chaptersForMux, allowOrderedChapterOverwrite: allowOrderedOverwrite,
-                    outputURL: output
-                )
-                let muxed: MKVMuxResult
-                if outcome.sidecars.isEmpty, let single {
-                    muxed = try await MKVMuxer.mux(
-                        sourceVideoURL: source, subtitleURL: single, options: options,
-                        mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
-                        sourceHasOrderedChapters: hasOrdered
+                var writtenPaths = outcome.allWrittenURLs.map(\.path)
+                var recordedFonts = plannedFonts
+                for path in attachments {
+                    let name = URL(fileURLWithPath: path).lastPathComponent
+                    if !recordedFonts.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+                        recordedFonts.append(name)
+                    }
+                }
+                let muxTracks = outcome.assSidecars
+                let single = result.assURL ?? result.srtURL ?? result.vttURL
+                if let source = muxSource, single != nil || !muxTracks.isEmpty {
+                    isMuxing = true
+                    let output = plannedMKVURL.map {
+                        MasteringOperationsEngine.safeMKVOutputURL(
+                            proposed: $0,
+                            sourceVideoURL: source,
+                            in: destination,
+                            fallbackStem: request.stem(for: selectedFormat)
+                        )
+                    } ?? MKVMuxer.defaultOutputURL(
+                        forSourceVideo: source, inDirectory: destination, stem: request.stem(for: selectedFormat)
                     )
-                } else {
-                    muxed = try await MKVMuxer.mux(
-                        sourceVideoURL: source, subtitleTracks: outcome.sidecars.map { $0.track.muxInput(url: $0.url) },
-                        options: options, mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
-                        sourceHasOrderedChapters: hasOrdered
+                    let options = MKVMuxOptions(
+                        trackTitle: title, languageCode: language, isDefaultTrack: defaultTrack,
+                        isForcedTrack: forced, fontAttachmentPaths: attachments,
+                        chapters: chaptersForMux, allowOrderedChapterOverwrite: allowOrderedOverwrite,
+                        outputURL: output
+                    )
+                    do {
+                        let muxed: MKVMuxResult
+                        if muxTracks.isEmpty, let single {
+                            muxed = try await MKVMuxer.mux(
+                                sourceVideoURL: source, subtitleURL: single, options: options,
+                                mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+                                sourceHasOrderedChapters: hasOrdered
+                            )
+                        } else {
+                            muxed = try await MKVMuxer.mux(
+                                sourceVideoURL: source, subtitleTracks: muxTracks.map { $0.track.muxInput(url: $0.url) },
+                                options: options, mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+                                sourceHasOrderedChapters: hasOrdered
+                            )
+                        }
+                        try Task.checkCancellation()
+                        muxedResult = muxed
+                        writtenPaths.append(muxed.outputURL.path)
+                    } catch {
+                        // Subtitles were already written to disk before muxing failed; persist their export record.
+                        let subtitlePaths = writtenPaths
+                        let finalFonts = recordedFonts
+                        await BackgroundIO.run {
+                            request.recordExportHistory(
+                                format: selectedFormat,
+                                destinationPaths: subtitlePaths,
+                                fontDependencies: finalFonts,
+                                masteringPolicy: .standard,
+                                verificationStatus: .unverifiedExported
+                            )
+                        }
+                        model.exportHistoryRevision &+= 1
+                        throw error
+                    }
+                }
+                let finalPaths = writtenPaths
+                let finalFonts = recordedFonts
+                let recordedFormat: SubtitleExportFormat = muxedResult != nil ? .mkv : selectedFormat
+                await BackgroundIO.run {
+                    request.recordExportHistory(
+                        format: recordedFormat,
+                        destinationPaths: finalPaths,
+                        fontDependencies: finalFonts,
+                        masteringPolicy: .standard,
+                        verificationStatus: .unverifiedExported
                     )
                 }
-                try Task.checkCancellation()
-                muxedResult = muxed
+                model.exportHistoryRevision &+= 1
             } catch MKVMuxError.cancelled, is CancellationError {
                 return
             } catch {
@@ -2153,6 +2509,21 @@ private enum ExportSheetField: Hashable {
     case chapterTitle(UUID)
     case chapterStart(UUID)
     case chapterEnd(UUID)
+}
+
+/// `@MainActor` NSObject anchor for registering `UndoManager` steps on `ExportSheetView` chapter list edits.
+private final class ChapterDraftUndoAnchor: NSObject {
+    func register(
+        previous: [ChapterDraft],
+        actionName: String,
+        undoManager: UndoManager,
+        apply: @escaping @MainActor ([ChapterDraft]) -> Void
+    ) {
+        undoManager.registerUndo(withTarget: self) { _ in
+            apply(previous)
+        }
+        undoManager.setActionName(actionName)
+    }
 }
 
 private struct ChapterThumbnailKey: Hashable, Sendable {

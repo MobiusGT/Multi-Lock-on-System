@@ -9,6 +9,7 @@ nonisolated struct SeasonProgressCueDigest: Sendable {
     var flaggedCount = 0
     var approvedTextCount = 0
     var approvedTimingCount = 0
+    var subtitleRevision: Int?
     var qcInputs: [SubtitleQCCueInput] = []
     var honorifics: [HonorificsExportCue] = []
 }
@@ -26,7 +27,12 @@ private actor SeasonProgressCueReader {
             let records = try modelContext.fetch(descriptor)
             let table = ExportCueTable(records)
             try Task.checkCancellation()
-            var digest = SeasonProgressCueDigest(cueCount: records.count, qcInputs: table.inputs, honorifics: table.honorifics)
+            var digest = SeasonProgressCueDigest(
+                cueCount: records.count,
+                subtitleRevision: records.isEmpty ? nil : table.subtitleRevision,
+                qcInputs: table.inputs,
+                honorifics: table.honorifics
+            )
             for cue in records {
                 if cue.isFlagged { digest.flaggedCount += 1 }
                 guard !cue.isNoise else { continue }
@@ -192,6 +198,7 @@ extension AppModel {
                 input.flaggedCueCount = digest.flaggedCount
                 input.approvedTextCount = digest.approvedTextCount
                 input.approvedTimingCount = digest.approvedTimingCount
+                input.currentSubtitleRevision = digest.subtitleRevision
                 // Same checks as Pre-Export Subtitle QC; the export sheet adds the [V4+ Styles] reference check.
                 let report = SubtitleQCLinter.lint(cues: digest.qcInputs, globalTimingOffsetMs: snapshot.globalTimingOffsetMs)
                 input.preExportQCErrors = report.errorCount
@@ -218,7 +225,10 @@ extension AppModel {
                 }
                 input.themeSignatureCount = signatureCounts[presetID] ?? 0
             }
-            input.exportedFilename = exportedFilename(for: snapshot)
+            input.latestExportRecord = try? EpisodeExportRecordStore.forJob(input.jobID, rootDirectory: rootDirectory).latest()
+            if input.latestExportRecord == nil {
+                input.exportedFilename = exportedFilename(for: snapshot)
+            }
             inputs.append(input)
         }
         try Task.checkCancellation()

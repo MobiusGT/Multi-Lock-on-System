@@ -46,7 +46,7 @@ struct SeasonProgressMatrixView: View {
             "\($0.uid)|\($0.title)|\($0.cueCount)|\($0.flaggedCount)|\($0.statusRaw)|\($0.staleStagesRaw)|\($0.presetUID?.uuidString ?? $0.presetName)"
         }
         + presets.map { "\($0.uid)|\($0.name)|\($0.openingTemplateASSPath ?? "")|\($0.endingTemplateASSPath ?? "")" }
-        + ["\(model.cacheRevision)|\(model.isExtracting)|\(model.activeRunningStage?.rawValue ?? "")"]
+        + ["\(model.cacheRevision)|\(model.exportRevision)|\(model.exportHistoryRevision)|\(model.isExtracting)|\(model.activeRunningStage?.rawValue ?? "")"]
     }
 
     var body: some View {
@@ -100,7 +100,7 @@ struct SeasonProgressMatrixView: View {
                 .font(.headline)
             InfoPopoverButton(
                 title: "Season Progress",
-                message: "Tracks every episode in the Queue from extraction through review, Theater QC, Pre-Export Subtitle QC and export. Each pill is one stage: a checkmark is done, a triangle needs attention, a clock is a stale Stage Cache, arrows are running, a dashed circle has not run and a minus does not apply.\n\nFlagged cues, open Theater QC notes and Subtitle QC errors block mastering. Subtitle QC warnings, stale caches and OP/ED hints are advisory. Export counts as done when an exported .ass, .srt or muxed .mkv sits beside the source video.\n\nNext Action selects the episode and opens the place that finishes its next step. Nothing runs automatically."
+                message: "Tracks every episode in the Queue from extraction through review, Theater QC, Pre-Export Subtitle QC and export. Each pill is one stage: a checkmark is done, a triangle needs attention, a clock is a stale Stage Cache, arrows are running, a dashed circle has not run and a minus does not apply.\n\nFlagged cues, open Theater QC notes and Subtitle QC errors block mastering. Subtitle QC warnings, stale caches and OP/ED hints are advisory. Export lifecycle tracks Ready → Exported → Verified → Outdated using persisted export history regardless of output folder.\n\nNext Action selects the episode and opens the place that finishes its next step. Nothing runs automatically."
             )
             if model.isComputingSeasonProgress {
                 ProgressView()
@@ -306,18 +306,25 @@ struct SeasonProgressMatrixView: View {
         let action = row.nextAction
         Group {
             if action == .ready {
-                Label(action.title, systemImage: action.symbol)
+                let isVerified = row.exportReadiness == .verified
+                let labelTitle = isVerified ? "Verified" : "Exported"
+                let labelSymbol = isVerified ? "checkmark.seal.fill" : "checkmark.circle.fill"
+                Label(labelTitle, systemImage: labelSymbol)
                     .font(.callout.weight(.medium))
                     .foregroundStyle(StatusTone.ready.foreground)
-                    .help("\(row.episodeTitle) is mastered and exported")
-                    .accessibilityLabel("\(row.episodeTitle) is ready")
+                    .help(isVerified
+                        ? "\(row.episodeTitle) has a verified master matching the current cues"
+                        : "\(row.episodeTitle) is exported and matches the current cues")
+                    .accessibilityLabel("\(row.episodeTitle) is \(labelTitle.lowercased())")
             } else {
-                Button(action.title, systemImage: action.symbol) {
+                let buttonTitle = (action == .exportMaster && row.exportReadiness == .outdated) ? "Re-Export" : action.title
+                let buttonSymbol = (action == .exportMaster && row.exportReadiness == .outdated) ? "clock.arrow.circlepath" : action.symbol
+                Button(buttonTitle, systemImage: buttonSymbol) {
                     model.performSeasonNextAction(action, jobID: row.jobID)
                 }
                 .controlSize(.small)
                 .help(nextActionHelp(action, row: row))
-                .accessibilityLabel("\(action.title): \(row.episodeTitle)")
+                .accessibilityLabel("\(buttonTitle): \(row.episodeTitle)")
             }
         }
         .fixedSize()
@@ -330,7 +337,10 @@ struct SeasonProgressMatrixView: View {
         case .reviewFlagged: "Open \(row.episodeTitle)’s \(row.flaggedCueCount) flagged cues in Flagged Review"
         case .resolveTheaterQC: "Open \(row.episodeTitle) in Theater QC Mode to resolve \(row.openTheaterQCNotes) open notes"
         case .fixPreExportQC: "Open the export sheet for \(row.episodeTitle) to fix its Pre-Export Subtitle QC errors"
-        case .exportMaster: "Open the export sheet for \(row.episodeTitle)"
+        case .exportMaster:
+            row.exportReadiness == .outdated
+                ? "Cues changed since the last export of \(row.episodeTitle). Open the export sheet to re-export."
+                : "Open the export sheet for \(row.episodeTitle)"
         case .ready: action.detail
         }
     }

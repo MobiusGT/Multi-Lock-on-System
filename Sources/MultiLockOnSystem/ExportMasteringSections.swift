@@ -21,6 +21,13 @@ nonisolated struct ExportMasteringRequest: Sendable {
 nonisolated struct HonorificSidecar: Sendable {
     let track: HonorificsExportTrack
     let url: URL
+    let fileExtension: String
+
+    init(track: HonorificsExportTrack, url: URL, fileExtension: String = "ass") {
+        self.track = track
+        self.url = url
+        self.fileExtension = fileExtension
+    }
 }
 
 nonisolated struct ExportMasteringReport: Sendable {
@@ -39,7 +46,10 @@ nonisolated struct ExportOutcome: Sendable {
     var sidecars: [HonorificSidecar] = []
     var mastering = ExportMasteringReport()
 
-    var assURLs: [URL] { sidecars.isEmpty ? [result.assURL].compactMap { $0 } : sidecars.map(\.url) }
+    var assSidecars: [HonorificSidecar] { sidecars.filter { $0.fileExtension == "ass" } }
+    var vttSidecars: [HonorificSidecar] { sidecars.filter { $0.fileExtension == "vtt" } }
+    var assURLs: [URL] { assSidecars.isEmpty ? [result.assURL].compactMap { $0 } : assSidecars.map(\.url) }
+    var allWrittenURLs: [URL] { result.exportedFiles + sidecars.map(\.url) }
 }
 
 nonisolated enum MasteringRunner {
@@ -151,23 +161,53 @@ extension ExportContext {
         try Task.checkCancellation()
 
         let exportsASS = format.isStandalone ? format == .ass : request.options.exportASS
-        let analysis = mastering.dualHonorifics && exportsASS
+        let exportsVTT = format.isStandalone ? format == .vtt : request.options.exportVTT
+        let analysis = mastering.dualHonorifics && (exportsASS || exportsVTT)
             ? try mastering.honorificsEngine.analyze(request.table.honorifics) : nil
         var outcome: ExportOutcome
         if let analysis, analysis.hasHonorificVariants {
             let stem = request.stem(for: format)
+            let filenameContext = ExportFilenameContext(
+                show: request.options.presetName.isEmpty ? request.options.title : request.options.presetName,
+                episodeNumber: ExportFilenameContext.inferEpisodeNumber(from: request.options.title, fallbackStem: stem),
+                group: request.options.staffCredits?.groupName ?? "",
+                stem: stem
+            )
             var single = request
             single.options.exportASS = false
+            single.options.exportVTT = false
             let others = !format.isStandalone && (single.options.exportSRT || single.options.exportReleaseNotes)
             var result = others
                 ? try single.write(to: directory, format: format)
                 : SubtitleExportResult(exportedCueCount: 0, skippedNoiseCount: request.table.noise)
             var sidecars: [HonorificSidecar] = []
-            for rendered in try analysis.renderASS(options: request.options) {
-                try Task.checkCancellation()
-                let url = directory.appending(path: rendered.track.sidecarFilename(stem: stem), directoryHint: .notDirectory)
-                try SubtitleExporter.writeUTF8(rendered.script, to: url, directoryPath: directory.path)
-                sidecars.append(.init(track: rendered.track, url: url))
+            if exportsASS {
+                for rendered in try analysis.renderASS(options: request.options) {
+                    try Task.checkCancellation()
+                    let name = rendered.track.sidecarFilename(
+                        stem: stem,
+                        fileExtension: "ass",
+                        template: request.filenameTemplate,
+                        context: filenameContext
+                    )
+                    let url = directory.appending(path: name, directoryHint: .notDirectory)
+                    try SubtitleExporter.writeUTF8(rendered.script, to: url, directoryPath: directory.path)
+                    sidecars.append(.init(track: rendered.track, url: url, fileExtension: "ass"))
+                }
+            }
+            if exportsVTT {
+                for rendered in try analysis.renderVTT(options: request.options) {
+                    try Task.checkCancellation()
+                    let name = rendered.track.sidecarFilename(
+                        stem: stem,
+                        fileExtension: "vtt",
+                        template: request.filenameTemplate,
+                        context: filenameContext
+                    )
+                    let url = directory.appending(path: name, directoryHint: .notDirectory)
+                    try SubtitleExporter.writeUTF8(rendered.script, to: url, directoryPath: directory.path)
+                    sidecars.append(.init(track: rendered.track, url: url, fileExtension: "vtt"))
+                }
             }
             result.exportedCueCount = SubtitleExporter.preparedCues(analysis.tracks[0].cues,
                                                                      cleanup: request.options.cleanup).count
@@ -247,6 +287,9 @@ struct ExportHonorificsSection: View {
     let candidates: [DiscoveredHonorificCandidate]
     let policy: HonorificsPolicy
     let stem: String
+    var fileExtension: String = "ass"
+    var filenameTemplate: ExportFilenameTemplate? = nil
+    var filenameContext: ExportFilenameContext? = nil
     let canEditRules: Bool
     @Binding var isDualEnabled: Bool
     @Binding var showDiscovery: Bool
@@ -307,17 +350,23 @@ struct ExportHonorificsSection: View {
             }
             Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.xs) {
                 ForEach(analysis.tracks, id: \.languageCode) { track in
+                    let sidecarName = track.sidecarFilename(
+                        stem: stem,
+                        fileExtension: fileExtension,
+                        template: filenameTemplate,
+                        context: filenameContext
+                    )
                     GridRow {
                         Text(track.languageCode)
                             .font(.caption.monospaced().weight(.semibold))
                         Text(track.title)
                             .font(.caption)
-                        Text(track.sidecarFilename(stem: stem))
+                        Text(sidecarName)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .help(track.sidecarFilename(stem: stem))
+                            .help(sidecarName)
                         if track.isDefault {
                             StatusBadge(title: "Default", symbol: "star.fill", tone: .ready)
                         }

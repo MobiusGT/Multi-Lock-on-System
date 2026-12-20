@@ -78,4 +78,34 @@ struct ShowPresetBundleTypographyTests {
         }
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
+
+    @Test("Bundles round-trip Staff Credits and Filename Template, stay legacy-compatible, and reject local paths")
+    func staffCreditsAndFilenameTemplateRoundTrip() async throws {
+        let (root, url) = try temporaryJSONURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var bundle = makeBundle(profile: nil)
+        bundle.staffCredits = ShowStaffCredits(
+            translation: "Setsuna",
+            editing: "Lockon",
+            timing: "Allelujah",
+            qc: "Tieria",
+            groupName: "Celestial"
+        )
+        bundle.exportFilenameTemplate = "[{group}] {show} - {ep:02}.{lang}.{ext}"
+
+        try await bundle.write(to: url, openingPath: nil, endingPath: nil)
+        let decoded = try await ShowPresetBundle.read(from: url)
+        #expect(decoded.staffCredits == bundle.staffCredits)
+        #expect(decoded.exportFilenameTemplate == bundle.exportFilenameTemplate)
+
+        // Private path in filename template is rejected before writing.
+        let badURL = root.appendingPathComponent("Bad.json")
+        var privateBundle = makeBundle(profile: nil)
+        privateBundle.exportFilenameTemplate = "/Users/someone/{show}.{ext}"
+        await #expect(throws: ShowPresetBundle.BundleError.self) {
+            try await privateBundle.write(to: badURL, openingPath: nil, endingPath: nil)
+        }
+        #expect(!FileManager.default.fileExists(atPath: badURL.path))
+    }
 }

@@ -57,6 +57,8 @@ extension AppModel {
         let snapshotCharacterSheet = preset.characterSheet
         let snapshotCustomHonorifics = preset.customHonorifics
         let snapshotASSStyleProfileJSON = preset.assStyleProfileJSON
+        let snapshotStaffCreditsJSON = preset.staffCreditsJSON
+        let snapshotExportFilenameTemplate = preset.exportFilenameTemplate
         preset.portableStyles = [:]
         preset.characterSheet = .empty
         let snapshotName = preset.name
@@ -97,6 +99,8 @@ extension AppModel {
             restored.characterSheet = snapshotCharacterSheet
             restored.customHonorifics = snapshotCustomHonorifics
             restored.assStyleProfileJSON = snapshotASSStyleProfileJSON
+            restored.staffCreditsJSON = snapshotStaffCreditsJSON
+            restored.exportFilenameTemplate = snapshotExportFilenameTemplate
             restored.honorificsPolicy = honorificsPolicy
             restored.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
             restored.openingTemplateASSPath = openingTemplateASSPath
@@ -173,6 +177,8 @@ extension AppModel {
         duplicate.openingTemplateASSPath = source.openingTemplateASSPath
         duplicate.endingTemplateASSPath = source.endingTemplateASSPath
         duplicate.assStyleProfileJSON = source.assStyleProfileJSON
+        duplicate.staffCreditsJSON = source.staffCreditsJSON
+        duplicate.exportFilenameTemplate = source.exportFilenameTemplate
         container.mainContext.insert(duplicate)
         try? container.mainContext.save()
         selectedPresetUID = copyUID
@@ -263,6 +269,48 @@ extension AppModel {
             model.updatePresetASSStyleProfile(previous, for: presetUID, actionName: actionName, undoManager: undoManager)
         }
         undoManager.setActionName(actionName)
+    }
+
+    /// 12-15b-1 per-show `[Script Info]` staff credits. Export-only: never marks Stage 1–3.5 caches stale.
+    func updatePresetStaffCredits(
+        _ newCredits: ShowStaffCredits,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.staffCredits
+        guard previous != newCredits else { return }
+        preset.staffCredits = newCredits
+        try? container.mainContext.save()
+        invalidateExportContext()
+
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
+            model.updatePresetStaffCredits(previous, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Update Staff Credits")
+    }
+
+    /// 12-15b-1 per-show export filename template. Export-only: never marks Stage 1–3.5 caches stale.
+    func updatePresetExportFilenameTemplate(
+        _ newPattern: String?,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let trimmed = newPattern?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = (trimmed?.isEmpty == false) ? trimmed : nil
+        let previous = preset.exportFilenameTemplate
+        guard previous != cleaned else { return }
+        preset.exportFilenameTemplate = cleaned
+        try? container.mainContext.save()
+        invalidateExportContext()
+
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
+            model.updatePresetExportFilenameTemplate(previous, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Update Filename Template")
     }
 
     /// Episode video for the ASS Typography live preview: the newest job on this preset whose video file
@@ -818,12 +866,16 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
     var assStyleProfile: ShowPresetASSStyleProfile? = nil
     /// 12-14b unified Character Sheet, relationships, and confirmed WavLM voice bank (thumbnails stripped).
     var characterSheet: ShowCharacterSheet? = nil
+    /// 12-15b-1 export-only `[Script Info]` staff credits. Omitted from JSON when nil/empty.
+    var staffCredits: ShowStaffCredits? = nil
+    /// 12-15b-1 export-only filename template pattern. Omitted from JSON when nil/empty.
+    var exportFilenameTemplate: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, name, sourceLanguage, hasTopZone, bottomZone, topZone, exclusionMasks
         case timingRules, assStyle, glossaryEntries, honorificsPolicy, skipOPEDChaptersInOCR
         case ignoredSignStyles, openingStyles, endingStyles, characterVoiceNotes, customHonorifics
-        case assStyleProfile, characterSheet
+        case assStyleProfile, characterSheet, staffCredits, exportFilenameTemplate
     }
 
     init(
@@ -845,7 +897,9 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         characterVoiceNotes: [String: String] = [:],
         customHonorifics: [CustomHonorificRule] = [],
         assStyleProfile: ShowPresetASSStyleProfile? = nil,
-        characterSheet: ShowCharacterSheet? = nil
+        characterSheet: ShowCharacterSheet? = nil,
+        staffCredits: ShowStaffCredits? = nil,
+        exportFilenameTemplate: String? = nil
     ) {
         self.version = version
         self.name = name
@@ -866,6 +920,9 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         self.customHonorifics = customHonorifics
         self.assStyleProfile = assStyleProfile
         self.characterSheet = characterSheet?.strippingLocalThumbnailFilenames()
+        self.staffCredits = staffCredits.flatMap { $0.isEmpty ? nil : $0 }
+        let trimmedTemplate = exportFilenameTemplate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.exportFilenameTemplate = (trimmedTemplate?.isEmpty == false) ? trimmedTemplate : nil
     }
 
     init(from decoder: Decoder) throws {
@@ -889,6 +946,11 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         customHonorifics = try c.decodeIfPresent([CustomHonorificRule].self, forKey: .customHonorifics) ?? []
         assStyleProfile = try c.decodeIfPresent(ShowPresetASSStyleProfile.self, forKey: .assStyleProfile)
         characterSheet = try c.decodeIfPresent(ShowCharacterSheet.self, forKey: .characterSheet)?.strippingLocalThumbnailFilenames()
+        let decodedCredits = try c.decodeIfPresent(ShowStaffCredits.self, forKey: .staffCredits)
+        staffCredits = decodedCredits.flatMap { $0.isEmpty ? nil : $0 }
+        let decodedTemplate = try c.decodeIfPresent(String.self, forKey: .exportFilenameTemplate)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        exportFilenameTemplate = (decodedTemplate?.isEmpty == false) ? decodedTemplate : nil
     }
 
     nonisolated enum BundleError: LocalizedError {
@@ -949,6 +1011,15 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
                 strings += [rule.preferredAddressForm]
                 if let note = rule.honorificNote { strings.append(note) }
             }
+        }
+        if let staffCredits {
+            strings += [
+                staffCredits.translation, staffCredits.editing, staffCredits.timing,
+                staffCredits.qc, staffCredits.groupName,
+            ].compactMap { $0 }
+        }
+        if let exportFilenameTemplate {
+            strings.append(exportFilenameTemplate)
         }
         for value in strings {
             try Task.checkCancellation()
@@ -1041,6 +1112,7 @@ extension ShowPreset {
     var shareableBundle: ShowPresetBundle {
         let styles = portableStyles
         let portableSheet = characterSheet.strippingLocalThumbnailFilenames()
+        let credits = staffCredits
         return ShowPresetBundle(
             name: name, sourceLanguage: sourceLanguage, hasTopZone: hasTopZone, bottomZone: bottomZone,
             topZone: topZone, exclusionMasks: exclusionMasks, timingRules: timingRules, assStyle: assStyleOptions,
@@ -1048,7 +1120,9 @@ extension ShowPreset {
             ignoredSignStyles: styles["ignored"] ?? [], openingStyles: styles["opening"] ?? [], endingStyles: styles["ending"] ?? [],
             characterVoiceNotes: characterVoiceNotes, customHonorifics: customHonorifics,
             assStyleProfile: assStyleProfile,
-            characterSheet: portableSheet.isEmpty ? nil : portableSheet
+            characterSheet: portableSheet.isEmpty ? nil : portableSheet,
+            staffCredits: credits.isEmpty ? nil : credits,
+            exportFilenameTemplate: exportFilenameTemplate
         )
     }
 }
@@ -1074,6 +1148,10 @@ extension AppModel {
         preset.skipOPEDChaptersInOCR = bundle.skipOPEDChaptersInOCR
         preset.customHonorifics = bundle.customHonorifics
         preset.assStyleProfile = bundle.assStyleProfile
+        if let credits = bundle.staffCredits, !credits.isEmpty {
+            preset.staffCredits = credits
+        }
+        preset.exportFilenameTemplate = bundle.exportFilenameTemplate
         let context = container.mainContext
         context.insert(preset)
         do { try context.save() } catch {

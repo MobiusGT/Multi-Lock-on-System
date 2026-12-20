@@ -46,8 +46,26 @@ public struct HonorificsExportTrack: Sendable {
     public var ietf: String { language == .eng ? "en" : "enm" }
     public var sidecarSuffix: String { "." + languageCode }
 
-    public func sidecarFilename(stem: String) -> String {
-        SubtitleExporter.safeStem(stem) + sidecarSuffix + ".ass"
+    public func sidecarFilename(
+        stem: String,
+        fileExtension: String = "ass",
+        template: ExportFilenameTemplate? = nil,
+        context: ExportFilenameContext? = nil
+    ) -> String {
+        let cleanedExt = fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+        let ext = cleanedExt.isEmpty ? "ass" : cleanedExt
+        if let template, template.isConfigured {
+            var resolvedContext = context ?? ExportFilenameContext(stem: stem)
+            resolvedContext.stem = stem
+            resolvedContext.lang = languageCode
+            resolvedContext.track = title
+            resolvedContext.ext = ext
+            resolvedContext.isStandalone = false
+            resolvedContext.isReleaseNotes = false
+            resolvedContext.isMuxedMKV = false
+            return template.resolve(context: resolvedContext, requiresLanguageDisambiguation: true)
+        }
+        return SubtitleExporter.safeStem(stem) + sidecarSuffix + "." + ext
     }
 
     public func muxInput(url: URL) -> MKVSubtitleTrackInput {
@@ -72,6 +90,17 @@ public struct HonorificsExportAnalysis: Sendable {
             try Task.checkCancellation()
             guard !cues.isEmpty else { throw SubtitleExportError.noExportableCues }
             return (track, ASSExporter.render(cues, options: options))
+        }
+    }
+
+    /// Renders paired `.eng.vtt` and `.enm.vtt` WebVTT sidecars with shared cleanup and timing offset.
+    public func renderVTT(options: SubtitleExportOptions = .init()) throws -> [(track: HonorificsExportTrack, script: String)] {
+        try tracks.map { track in
+            try Task.checkCancellation()
+            let cues = SubtitleExporter.preparedCues(track.cues, cleanup: options.cleanup)
+            try Task.checkCancellation()
+            guard !cues.isEmpty else { throw SubtitleExportError.noExportableCues }
+            return (track, VTTExporter.render(cues, timingOffsetMs: options.assStyle.globalTimingOffsetMs))
         }
     }
 }

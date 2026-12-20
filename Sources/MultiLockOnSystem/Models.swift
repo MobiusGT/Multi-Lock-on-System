@@ -603,6 +603,8 @@ final class AppModel {
     }
 
     private(set) var exportRevision: UInt64 = 0
+    /// 12-15b-1 bumped whenever an `EpisodeExportRecord` is saved so `SeasonProgressMatrixView` refreshes.
+    var exportHistoryRevision: UInt64 = 0
     @ObservationIgnored private var exportTarget: (job: ExtractionJob?, hasCues: Bool)?
 
     /// Invalidate after changing job membership, cue content or export metadata.

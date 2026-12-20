@@ -124,6 +124,12 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
     /// excluded from `presetHash` and every Stage 1–3.5 cache fingerprint so editing characters or
     /// voiceprints never triggers redundant re-extraction.
     public var characterSheet: ShowCharacterSheet?
+    /// 12-15b-1 export-only `[Script Info]` staff credits. Deliberately excluded from `presetHash`
+    /// and every Stage 1–3.5 cache fingerprint.
+    public var staffCredits: ShowStaffCredits?
+    /// 12-15b-1 export-only filename template pattern. Deliberately excluded from `presetHash`
+    /// and every Stage 1–3.5 cache fingerprint.
+    public var exportFilenameTemplate: String?
 
     public init(
         sourceLanguage: String,
@@ -138,7 +144,9 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         customHonorifics: [CustomHonorificRule] = [],
         honorificsPolicy: HonorificsPolicy = .flagMismatches,
         assStyleProfile: ShowPresetASSStyleProfile? = nil,
-        characterSheet: ShowCharacterSheet? = nil
+        characterSheet: ShowCharacterSheet? = nil,
+        staffCredits: ShowStaffCredits? = nil,
+        exportFilenameTemplate: String? = nil
     ) {
         self.sourceLanguage = sourceLanguage
         self.bottomZone = bottomZone
@@ -153,6 +161,9 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         self.honorificsPolicy = honorificsPolicy
         self.assStyleProfile = assStyleProfile
         self.characterSheet = characterSheet
+        self.staffCredits = staffCredits.flatMap { $0.isEmpty ? nil : $0 }
+        let trimmedTemplate = exportFilenameTemplate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.exportFilenameTemplate = (trimmedTemplate?.isEmpty == false) ? trimmedTemplate : nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -170,6 +181,11 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         honorificsPolicy = try c.decodeIfPresent(HonorificsPolicy.self, forKey: .honorificsPolicy) ?? .flagMismatches
         assStyleProfile = try c.decodeIfPresent(ShowPresetASSStyleProfile.self, forKey: .assStyleProfile)
         characterSheet = try c.decodeIfPresent(ShowCharacterSheet.self, forKey: .characterSheet)
+        let decodedCredits = try c.decodeIfPresent(ShowStaffCredits.self, forKey: .staffCredits)
+        staffCredits = decodedCredits.flatMap { $0.isEmpty ? nil : $0 }
+        let decodedTemplate = try c.decodeIfPresent(String.self, forKey: .exportFilenameTemplate)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        exportFilenameTemplate = (decodedTemplate?.isEmpty == false) ? decodedTemplate : nil
     }
 }
 
@@ -281,6 +297,12 @@ public enum ShowPresetFingerprint: Sendable {
 
     /// 12-14b: Character Sheet, relationships, and confirmed voice profiles never invalidate Stage 1–3.5 caches.
     public static func stagesInvalidatedByCharacterSheetChange() -> [PipelineStage] {
+        []
+    }
+
+    /// 12-15b-1: Staff Credits and Export Filename Templates only affect export headers and paths,
+    /// so no Stage 1–3.5 cache goes stale.
+    public static func stagesInvalidatedByExportMetadataChange() -> [PipelineStage] {
         []
     }
 

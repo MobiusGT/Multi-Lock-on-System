@@ -42,6 +42,7 @@ public struct ProjectStorageLayout: Sendable, Equatable {
 
         public var checkpoints: EpisodeCheckpointStore { EpisodeCheckpointStore(project: self) }
         public var theaterQC: TheaterQCNoteStore { TheaterQCNoteStore(project: self) }
+        public var exportHistory: EpisodeExportRecordStore { EpisodeExportRecordStore(project: self) }
     }
 
     public func project(_ id: UUID) -> Project { Project(layout: self, id: id) }

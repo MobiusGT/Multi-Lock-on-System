@@ -113,10 +113,11 @@ public struct ASSStyleOptions: Equatable, Codable, Sendable {
     }
 }
 
-/// Configuration for writing `.srt`, styled `.ass`, and optional `<stem>_release_notes.md`.
+/// Configuration for writing `.srt`, `.vtt`, styled `.ass`, and optional `<stem>_release_notes.md`.
 public struct SubtitleExportOptions: Equatable, Sendable {
     public var exportSRT: Bool
     public var exportASS: Bool
+    public var exportVTT: Bool
     public var exportReleaseNotes: Bool
     public var videoWidth: Int
     public var videoHeight: Int
@@ -127,6 +128,12 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     /// 12-14a per-show `Default`/`Top`/`Secondary`/`Typeset` typography. `nil` keeps the built-in styles
     /// derived from `assStyle` byte for byte; `assStyle.globalTimingOffsetMs` applies either way.
     public var assStyleProfile: ShowPresetASSStyleProfile?
+    /// 12-15b-1 per-show `[Script Info]` staff credits. `nil` or empty emits zero extra lines so
+    /// legacy golden fixtures stay byte-identical.
+    public var staffCredits: ShowStaffCredits?
+    /// 12-15b-1 optional filename template and context. When nil/unconfigured, legacy MLS naming applies verbatim.
+    public var filenameTemplate: ExportFilenameTemplate?
+    public var filenameContext: ExportFilenameContext?
     public var assStyleMerge: ASSMergeInput?
     /// Additional shifted non-dialogue `.ass` bundles (e.g. Show Preset OP/ED templates) to merge into `.ass` export.
     public var extraASSBundles: [ASSNonDialogueBundle]
@@ -138,6 +145,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     public init(
         exportSRT: Bool = true,
         exportASS: Bool = true,
+        exportVTT: Bool = false,
         exportReleaseNotes: Bool = false,
         videoWidth: Int = 1920,
         videoHeight: Int = 1080,
@@ -146,6 +154,9 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         sourceLanguage: String = "jpn",
         assStyle: ASSStyleOptions = .default,
         assStyleProfile: ShowPresetASSStyleProfile? = nil,
+        staffCredits: ShowStaffCredits? = nil,
+        filenameTemplate: ExportFilenameTemplate? = nil,
+        filenameContext: ExportFilenameContext? = nil,
         assStyleMerge: ASSMergeInput? = nil,
         extraASSBundles: [ASSNonDialogueBundle] = [],
         isAIDraft: Bool = false,
@@ -153,6 +164,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     ) {
         self.exportSRT = exportSRT
         self.exportASS = exportASS
+        self.exportVTT = exportVTT
         self.exportReleaseNotes = exportReleaseNotes
         self.videoWidth = max(320, videoWidth)
         self.videoHeight = max(240, videoHeight)
@@ -161,6 +173,9 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         self.sourceLanguage = sourceLanguage
         self.assStyle = assStyle
         self.assStyleProfile = assStyleProfile
+        self.staffCredits = staffCredits
+        self.filenameTemplate = filenameTemplate
+        self.filenameContext = filenameContext
         self.assStyleMerge = assStyleMerge
         self.extraASSBundles = extraASSBundles
         self.cleanup = cleanup
@@ -172,23 +187,26 @@ public struct SubtitleExportOptions: Equatable, Sendable {
 public struct SubtitleExportResult: Equatable, Sendable {
     public var srtURL: URL?
     public var assURL: URL?
+    public var vttURL: URL?
     public var releaseNotesURL: URL?
     public var exportedCueCount: Int
     public var skippedNoiseCount: Int
 
     public var exportedFiles: [URL] {
-        [srtURL, assURL, releaseNotesURL].compactMap { $0 }
+        [srtURL, assURL, vttURL, releaseNotesURL].compactMap { $0 }
     }
 
     public init(
         srtURL: URL? = nil,
         assURL: URL? = nil,
+        vttURL: URL? = nil,
         releaseNotesURL: URL? = nil,
         exportedCueCount: Int,
         skippedNoiseCount: Int
     ) {
         self.srtURL = srtURL
         self.assURL = assURL
+        self.vttURL = vttURL
         self.releaseNotesURL = releaseNotesURL
         self.exportedCueCount = exportedCueCount
         self.skippedNoiseCount = skippedNoiseCount
@@ -206,7 +224,7 @@ public enum SubtitleExportError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .noFormatsSelected:
-            "Select at least one output format (.srt, .ass, or Release Notes) before exporting."
+            "Select at least one output format (.srt, .vtt, .ass, or Release Notes) before exporting."
         case .noExportableCues:
             "There are no non-noise subtitle cues with text to export."
         case .destinationNotDirectory(let path):
@@ -263,6 +281,202 @@ public enum SRTExporter: Sendable {
 
         guard !blocks.isEmpty else { return "" }
         return blocks.joined(separator: "\n\n") + "\n"
+    }
+}
+
+// MARK: - WebVTT (.vtt) Exporter (12-15b-1)
+
+/// Emits valid UTF-8 WebVTT (`.vtt`) files for Jellyfin and web players:
+/// - `WEBVTT` header
+/// - `HH:MM:SS.mmm --> HH:MM:SS.mmm` cue ranges
+/// - `line:10%` cue settings for `Top` (`\an8`) cues
+/// - Strips ASS `{...}` override blocks cleanly while mapping `{\i1}`/`{\i0}` to `<i>...</i>`
+///   and `\N`/`\n` to newlines.
+public enum VTTExporter: Sendable {
+    public static func formatTimestamp(_ ms: Int) -> String {
+        let clamped = max(0, SubtitleTime.clamp(ms))
+        let hours = clamped / 3_600_000
+        let minutes = (clamped % 3_600_000) / 60_000
+        let seconds = (clamped % 60_000) / 1_000
+        let millis = clamped % 1_000
+        return String(format: "%02ld:%02ld:%02ld.%03ld", hours, minutes, seconds, millis)
+    }
+
+    public static func render(_ cues: [ExportableSubtitleCue], timingOffsetMs: Int = 0) -> String {
+        let valid = filterAndSort(cues)
+        var blocks: [String] = []
+        blocks.reserveCapacity(valid.count)
+
+        for cue in valid {
+            let shiftedStart = min(SubtitleTime.limit - 1, max(0, SubtitleTime.clamp(cue.startMs) + SubtitleTime.clamp(timingOffsetMs)))
+            let shiftedEnd = max(shiftedStart + 1, SubtitleTime.clamp(cue.endMs) + SubtitleTime.clamp(timingOffsetMs))
+            let start = formatTimestamp(shiftedStart)
+            let end = formatTimestamp(shiftedEnd)
+
+            let primary = convertText(cue.text, defaultItalic: cue.isItalic)
+            var isTop = cue.zone == .top || primary.hasTopAlignment
+            var body = primary.text
+
+            let trimmedSecondary = cue.secondaryText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cue.isDualSpeaker, !trimmedSecondary.isEmpty {
+                let secondary = convertText(cue.secondaryText, defaultItalic: cue.isItalic)
+                if !secondary.text.isEmpty,
+                   !body.localizedCaseInsensitiveContains(secondary.text)
+                {
+                    body = body.isEmpty ? secondary.text : "\(body)\n\(secondary.text)"
+                    isTop = isTop || secondary.hasTopAlignment
+                }
+            }
+
+            guard !body.isEmpty else { continue }
+            let settings = isTop ? " line:10%" : ""
+            blocks.append("\(start) --> \(end)\(settings)\n\(body)")
+        }
+
+        guard !blocks.isEmpty else { return "WEBVTT\n" }
+        return "WEBVTT\n\n" + blocks.joined(separator: "\n\n") + "\n"
+    }
+
+    /// Strips ASS `{...}` override blocks while mapping `{\i1}` / `{\i0}` to `<i>...</i>`,
+    /// `\N` / `\n` to newlines, `\h` to space, and detecting `\an8` top alignment.
+    static func convertText(_ raw: String, defaultItalic: Bool) -> (text: String, hasTopAlignment: Bool) {
+        let unified = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+
+        var out = ""
+        out.reserveCapacity(unified.count + 8)
+        var hasTop = false
+        var hasExplicitItalicTag = false
+        var italicOpen = false
+
+        var idx = unified.startIndex
+        while idx < unified.endIndex {
+            let ch = unified[idx]
+            if ch == "\\" {
+                let next = unified.index(after: idx)
+                if next < unified.endIndex {
+                    let esc = unified[next]
+                    switch esc {
+                    case "N", "n":
+                        out.append("\n")
+                        idx = unified.index(after: next)
+                        continue
+                    case "h":
+                        out.append(" ")
+                        idx = unified.index(after: next)
+                        continue
+                    case "{", "}":
+                        out.append(esc)
+                        idx = unified.index(after: next)
+                        continue
+                    default:
+                        break
+                    }
+                }
+            }
+
+            if ch == "{" {
+                // Find matching '}' with parenthesis awareness so \t(...) doesn't prematurely close.
+                var depth = 0
+                var scan = unified.index(after: idx)
+                var closeIdx: String.Index?
+                while scan < unified.endIndex {
+                    let c = unified[scan]
+                    if c == "(" { depth += 1 }
+                    else if c == ")" { depth = max(0, depth - 1) }
+                    else if c == "}" && depth == 0 {
+                        closeIdx = scan
+                        break
+                    }
+                    scan = unified.index(after: scan)
+                }
+                if let close = closeIdx {
+                    let block = unified[unified.index(after: idx)..<close]
+                    let parsed = parseOverrideBlock(block)
+                    if parsed.isTop { hasTop = true }
+                    if let italicChange = parsed.italicState {
+                        hasExplicitItalicTag = true
+                        if italicChange && !italicOpen {
+                            out.append("<i>")
+                            italicOpen = true
+                        } else if !italicChange && italicOpen {
+                            out.append("</i>")
+                            italicOpen = false
+                        }
+                    }
+                    idx = unified.index(after: close)
+                    continue
+                }
+            }
+
+            // Escape WebVTT special characters in literal text segments.
+            switch ch {
+            case "&": out.append("&amp;")
+            case "<": out.append("&lt;")
+            case ">": out.append("&gt;")
+            default:
+                if !CharacterSet.controlCharacters.contains(ch.unicodeScalars.first!) || ch == "\n" {
+                    out.append(ch)
+                } else {
+                    out.append(" ")
+                }
+            }
+            idx = unified.index(after: idx)
+        }
+
+        if italicOpen {
+            out.append("</i>")
+        }
+
+        let cleanedLines = out
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var body = cleanedLines.joined(separator: "\n")
+        if defaultItalic && !hasExplicitItalicTag && !body.isEmpty {
+            body = "<i>\(body)</i>"
+        }
+        return (body, hasTop)
+    }
+
+    private static func parseOverrideBlock(_ block: Substring) -> (italicState: Bool?, isTop: Bool) {
+        let lower = block.lowercased()
+        var italicState: Bool?
+        var isTop = false
+        var scan = lower.startIndex
+        while scan < lower.endIndex {
+            guard lower[scan] == "\\" else {
+                scan = lower.index(after: scan)
+                continue
+            }
+            let afterSlash = lower.index(after: scan)
+            guard afterSlash < lower.endIndex else { break }
+            let rest = lower[afterSlash...]
+            if rest.hasPrefix("i1") {
+                let afterTag = lower.index(afterSlash, offsetBy: 2)
+                if afterTag == lower.endIndex || !lower[afterTag].isNumber {
+                    italicState = true
+                }
+            } else if rest.hasPrefix("i0") {
+                let afterTag = lower.index(afterSlash, offsetBy: 2)
+                if afterTag == lower.endIndex || !lower[afterTag].isNumber {
+                    italicState = false
+                }
+            } else if rest.hasPrefix("an8") || rest.hasPrefix("an7") || rest.hasPrefix("an9") {
+                let afterTag = lower.index(afterSlash, offsetBy: 3)
+                if afterTag == lower.endIndex || !lower[afterTag].isNumber {
+                    isTop = true
+                }
+            } else if rest.hasPrefix("r") {
+                let afterTag = lower.index(afterSlash, offsetBy: 1)
+                if afterTag == lower.endIndex || lower[afterTag] == "\\" || lower[afterTag] == "}" {
+                    italicState = false
+                }
+            }
+            scan = afterSlash
+        }
+        return (italicState, isTop)
     }
 }
 
@@ -332,8 +546,11 @@ public enum ASSExporter: Sendable {
         if options.isAIDraft {
             lines.append("; DRAFT: AI-generated starting point — review and edit before sharing")
         }
+        lines.append("Title: \(safeTitle)")
+        if let creditLines = options.staffCredits?.assScriptInfoLines, !creditLines.isEmpty {
+            lines += creditLines
+        }
         lines += [
-            "Title: \(safeTitle)",
             "ScriptType: v4.00+",
             "WrapStyle: 0",
             "ScaledBorderAndShadow: yes",
@@ -507,10 +724,10 @@ public enum ASSExporter: Sendable {
 
 // MARK: - Unified File Exporter
 
-public enum SubtitleExportFormat: String, CaseIterable, Sendable {
-    case ass, srt, combined, mkv
+public enum SubtitleExportFormat: String, CaseIterable, Codable, Sendable {
+    case ass, srt, vtt, combined, mkv
 
-    public var isStandalone: Bool { self == .ass || self == .srt }
+    public var isStandalone: Bool { self == .ass || self == .srt || self == .vtt }
 }
 
 /// Coordinates atomic UTF-8 export of `.srt`, styled `.ass`, and optional `<stem>_release_notes.md`,
@@ -558,20 +775,22 @@ public enum SubtitleExporter: Sendable {
         if format.isStandalone {
             options.exportASS = format == .ass
             options.exportSRT = format == .srt
+            options.exportVTT = format == .vtt
             options.exportReleaseNotes = false
         }
         if options.isAIDraft {
             options.exportSRT = false
+            options.exportVTT = false
             options.exportReleaseNotes = false
         }
-        guard options.exportSRT || options.exportASS || options.exportReleaseNotes else {
+        guard options.exportSRT || options.exportASS || options.exportVTT || options.exportReleaseNotes else {
             throw SubtitleExportError.noFormatsSelected
         }
 
         let exportable = preparedCues(cues, cleanup: options.cleanup)
         try Task.checkCancellation()
         let skippedNoiseCount = cues.filter(\.isNoise).count
-        if (options.exportSRT || options.exportASS) && exportable.isEmpty {
+        if (options.exportSRT || options.exportASS || options.exportVTT) && exportable.isEmpty {
             throw SubtitleExportError.noExportableCues
         }
 
@@ -584,28 +803,56 @@ public enum SubtitleExporter: Sendable {
             throw SubtitleExportError.destinationNotWritable(directory.path)
         }
 
-        let finalStem = safeStem(stem) + (format.isStandalone ? ".en" : "")
+        let cleanedStem = safeStem(stem)
+        func targetURL(ext: String, isReleaseNotes: Bool = false) -> URL {
+            var ctx = options.filenameContext ?? ExportFilenameContext(
+                show: options.presetName.isEmpty ? options.title : options.presetName,
+                episodeNumber: ExportFilenameContext.inferEpisodeNumber(from: options.title, fallbackStem: cleanedStem),
+                group: options.staffCredits?.groupName ?? "",
+                lang: format.isStandalone ? "en" : "",
+                track: "English",
+                stem: cleanedStem,
+                ext: ext,
+                isStandalone: format.isStandalone,
+                isReleaseNotes: isReleaseNotes
+            )
+            ctx.stem = cleanedStem
+            ctx.ext = ext
+            ctx.isStandalone = format.isStandalone
+            ctx.isReleaseNotes = isReleaseNotes
+            if format.isStandalone && ctx.lang.isEmpty { ctx.lang = "en" }
+            let template = options.filenameTemplate ?? ExportFilenameTemplate()
+            return template.resolveURL(in: directory, context: ctx)
+        }
 
         var srtURL: URL?
         var assURL: URL?
+        var vttURL: URL?
         var notesURL: URL?
 
         if options.exportSRT {
-            let target = directory.appending(path: "\(finalStem).srt", directoryHint: .notDirectory)
+            let target = targetURL(ext: "srt")
             let content = SRTExporter.render(exportable, timingOffsetMs: options.assStyle.globalTimingOffsetMs)
             try writeUTF8(content, to: target, directoryPath: directory.path)
             srtURL = target
         }
 
         if options.exportASS {
-            let target = directory.appending(path: "\(finalStem).ass", directoryHint: .notDirectory)
+            let target = targetURL(ext: "ass")
             let content = ASSExporter.render(exportable, options: options)
             try writeUTF8(content, to: target, directoryPath: directory.path)
             assURL = target
         }
 
+        if options.exportVTT {
+            let target = targetURL(ext: "vtt")
+            let content = VTTExporter.render(exportable, timingOffsetMs: options.assStyle.globalTimingOffsetMs)
+            try writeUTF8(content, to: target, directoryPath: directory.path)
+            vttURL = target
+        }
+
         if options.exportReleaseNotes {
-            let target = directory.appending(path: "\(finalStem)_release_notes.md", directoryHint: .notDirectory)
+            let target = targetURL(ext: "md", isReleaseNotes: true)
             let content = TheaterQCEngine.appendSection(
                 options.releaseNotesAppendix,
                 to: ReleaseNotesBuilder.renderMarkdown(
@@ -622,6 +869,7 @@ public enum SubtitleExporter: Sendable {
         return SubtitleExportResult(
             srtURL: srtURL,
             assURL: assURL,
+            vttURL: vttURL,
             releaseNotesURL: notesURL,
             exportedCueCount: exportable.count,
             skippedNoiseCount: skippedNoiseCount

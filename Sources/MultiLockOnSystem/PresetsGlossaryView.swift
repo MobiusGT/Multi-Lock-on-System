@@ -310,6 +310,8 @@ private struct PresetDetailEditor: View {
                 .gridProbe("ass-styling", area: "page", edge: "editor")
             ASSStyleEditorSection(preset: preset)
                 .gridProbe("ass-typography", area: "page", edge: "editor")
+            StaffCreditsAndFilenameTemplateCard(preset: preset)
+                .gridProbe("staff-credits-template", area: "page", edge: "editor")
             opedAutomationCard
                 .gridProbe("oped-automation", area: "page", edge: "editor")
             CharacterSheetSection(preset: preset)
@@ -1632,5 +1634,233 @@ private struct TemplateFileStatus: View {
             let found = await BackgroundIO.run { FileManager.default.fileExists(atPath: path) }
             if !Task.isCancelled { exists = found }
         }
+    }
+}
+
+// MARK: - Staff Credits & Filename Template (12-15b-1)
+
+private struct StaffCreditsAndFilenameTemplateCard: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+
+    let preset: ShowPreset
+
+    @State private var isExpanded = false
+    @State private var groupNameDraft = ""
+    @State private var translationDraft = ""
+    @State private var editingDraft = ""
+    @State private var timingDraft = ""
+    @State private var qcDraft = ""
+    @State private var templateDraft = ""
+
+    private var summaryBadge: String {
+        let hasCredits = !preset.staffCredits.isEmpty
+        let hasTemplate = preset.resolvedExportFilenameTemplate != nil
+        switch (hasCredits, hasTemplate) {
+        case (true, true): return "Credits + Custom Template"
+        case (true, false): return "Staff Credits Set"
+        case (false, true): return "Custom Filename Template"
+        case (false, false): return "Default"
+        }
+    }
+
+    private var liveSamplePreview: String {
+        let template = ExportFilenameTemplate(pattern: templateDraft)
+        let show = preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let context = ExportFilenameContext(
+            show: show.isEmpty ? "Show Title" : show,
+            episodeNumber: 1,
+            group: groupNameDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+            lang: "eng",
+            track: "English (No Honorifics)",
+            stem: "\(show.isEmpty ? "Episode" : show) - 01",
+            ext: "ass"
+        )
+        return template.resolve(context: context, requiresLanguageDisambiguation: true)
+    }
+
+    private var hasUnsavedChanges: Bool {
+        let draftCredits = ShowStaffCredits(
+            translation: translationDraft,
+            editing: editingDraft,
+            timing: timingDraft,
+            qc: qcDraft,
+            groupName: groupNameDraft
+        )
+        let trimmedTemplate = templateDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedTemplate = trimmedTemplate.isEmpty ? nil : trimmedTemplate
+        return draftCredits != preset.staffCredits || normalizedTemplate != preset.exportFilenameTemplate
+    }
+
+    var body: some View {
+        SectionCard {
+            FullRowDisclosure(
+                "Staff Credits & Filename Template",
+                collapsedTitle: "Staff Credits & Filename Template (\(summaryBadge))",
+                help: "Configure optional ASS [Script Info] staff credits and export filename templates for this show (never invalidates Stage 1–3.5 caches)",
+                isExpanded: $isExpanded
+            ) {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    HStack(spacing: Space.xs) {
+                        Text("Written to exported ASS [Script Info] headers and filenames. Editing these never invalidates Stage 1–3.5 caches.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        InfoPopoverButton(
+                            title: "Staff Credits & Filename Templates",
+                            message: "Non-empty credit fields write standard Original Translation, Original Editing, Original Timing, and Script Updated By lines into ASS [Script Info]. Blank fields emit nothing.\n\nFilename templates support {show}, {ep}, {ep:02}, {ep:03}, {group}, {lang}, {track}, {stem}, and {ext}. Path separators are stripped so exports stay inside your chosen folder."
+                        )
+                    }
+
+                    Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+                        GridRow {
+                            Text("Group Name")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            TextField("Optional fansub / release group ({group})", text: $groupNameDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit(commitChanges)
+                                .accessibilityLabel("Staff Group Name")
+                                .help("Used for the {group} token in export filename templates")
+                        }
+
+                        GridRow {
+                            Text("Translation")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            TextField("Original Translation", text: $translationDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit(commitChanges)
+                                .accessibilityLabel("Original Translation Credit")
+                                .help("Written as Original Translation in ASS [Script Info]")
+                        }
+
+                        GridRow {
+                            Text("Editing")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            TextField("Original Editing", text: $editingDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit(commitChanges)
+                                .accessibilityLabel("Original Editing Credit")
+                                .help("Written as Original Editing in ASS [Script Info]")
+                        }
+
+                        GridRow {
+                            Text("Timing")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            TextField("Original Timing", text: $timingDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit(commitChanges)
+                                .accessibilityLabel("Original Timing Credit")
+                                .help("Written as Original Timing in ASS [Script Info]")
+                        }
+
+                        GridRow {
+                            Text("QC")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            TextField("Script Updated By", text: $qcDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit(commitChanges)
+                                .accessibilityLabel("QC Credit")
+                                .help("Written as Script Updated By in ASS [Script Info]")
+                        }
+
+                        GridRow {
+                            Text("Filename Template")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                TextField(ExportFilenameTemplate.samplePattern, text: $templateDraft)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.callout.monospaced())
+                                    .onSubmit(commitChanges)
+                                    .accessibilityLabel("Export Filename Template")
+                                    .help("Leave blank to use default MLS filenames. Press Return or click Save to apply.")
+                                Text("Tokens: \(ExportFilenameTemplate.supportedTokensSummary)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack(spacing: Space.xs) {
+                                    Text("Preview:")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                    Text(liveSamplePreview)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .help(liveSamplePreview)
+                                }
+                            }
+                        }
+                    }
+
+                    HStack(spacing: Space.sm) {
+                        Button("Save Credits & Template") {
+                            commitChanges()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(!hasUnsavedChanges)
+                        .help("Save staff credits and filename template to this Show Preset (⌘Z to undo)")
+
+                        if !templateDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || preset.exportFilenameTemplate != nil {
+                            Button("Use Default Filenames") {
+                                templateDraft = ""
+                                model.updatePresetExportFilenameTemplate(nil, for: preset.uid, undoManager: undoManager)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Clear custom filename template and fall back to default MLS filenames")
+                        }
+
+                        if !preset.staffCredits.isEmpty {
+                            Button("Clear Credits") {
+                                groupNameDraft = ""
+                                translationDraft = ""
+                                editingDraft = ""
+                                timingDraft = ""
+                                qcDraft = ""
+                                model.updatePresetStaffCredits(.empty, for: preset.uid, undoManager: undoManager)
+                            }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                            .foregroundStyle(.secondary)
+                            .help("Remove all saved staff credit fields from this Show Preset")
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+        .onAppear(perform: syncFromPreset)
+        .onChange(of: preset.staffCreditsJSON) { _, _ in syncFromPreset() }
+        .onChange(of: preset.exportFilenameTemplate) { _, _ in syncFromPreset() }
+    }
+
+    private func syncFromPreset() {
+        let credits = preset.staffCredits
+        groupNameDraft = credits.groupName ?? ""
+        translationDraft = credits.translation ?? ""
+        editingDraft = credits.editing ?? ""
+        timingDraft = credits.timing ?? ""
+        qcDraft = credits.qc ?? ""
+        templateDraft = preset.exportFilenameTemplate ?? ""
+    }
+
+    private func commitChanges() {
+        let updatedCredits = ShowStaffCredits(
+            translation: translationDraft,
+            editing: editingDraft,
+            timing: timingDraft,
+            qc: qcDraft,
+            groupName: groupNameDraft
+        )
+        model.updatePresetStaffCredits(updatedCredits, for: preset.uid, undoManager: undoManager)
+        model.updatePresetExportFilenameTemplate(templateDraft, for: preset.uid, undoManager: undoManager)
     }
 }

@@ -312,6 +312,16 @@ extension AppModel {
                     typography, for: presetRecord.uid, actionName: "Adopt .zgmfx Typography", undoManager: undoManager
                 )
             }
+            if let credits = bundle.preset?.staffCredits(applying: payload),
+               presetRecord.staffCredits != credits
+            {
+                updatePresetStaffCredits(credits, for: presetRecord.uid, undoManager: undoManager)
+            }
+            if let template = bundle.preset?.exportFilenameTemplate(applying: payload),
+               presetRecord.exportFilenameTemplate != template
+            {
+                updatePresetExportFilenameTemplate(template, for: presetRecord.uid, undoManager: undoManager)
+            }
         }
 
         if payload.contains(.cues) {
@@ -388,6 +398,10 @@ extension AppModel {
         created.skipOPEDChaptersInOCR = snapshot.skipOPEDChaptersInOCR
         created.customHonorifics = snapshot.customHonorifics
         created.assStyleProfile = snapshot.assStyleProfile
+        if let credits = snapshot.staffCredits, !credits.isEmpty {
+            created.staffCredits = credits
+        }
+        created.exportFilenameTemplate = snapshot.exportFilenameTemplate
         created.honorificsPolicy = incoming.honorificsPolicy
         container.mainContext.insert(created)
         if !incomingSheet.isEmpty {

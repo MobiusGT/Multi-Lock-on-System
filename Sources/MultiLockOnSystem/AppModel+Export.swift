@@ -81,21 +81,48 @@ nonisolated struct ExportCueTable: Sendable {
     var honorifics: [HonorificsExportCue] = []
     var inputs: [SubtitleQCCueInput] = []
     var chapterCues: [WorkerChapterCueInput] = []
+    /// 12-15b-1 canonical snapshots saved into `EpisodeExportRecord` and hashed for `subtitleRevision`.
+    var checkpointCues: [CheckpointCueSnapshot] = []
     var exportable = 0
     var noise = 0
     var typeset = 0
+
+    var subtitleRevision: Int {
+        EpisodeExportRecord.computeSubtitleRevision(cues: checkpointCues)
+    }
 
     init(_ records: [SubtitleCue]) {
         cues.reserveCapacity(records.count)
         honorifics.reserveCapacity(records.count)
         inputs.reserveCapacity(records.count)
         chapterCues.reserveCapacity(records.count)
+        checkpointCues.reserveCapacity(records.count)
         for cue in records {
             if Task.isCancelled { break }
             let value = ExportableSubtitleCue(record: cue)
             cues.append(value)
             honorifics.append(CueHonorificEvidence.exportCue(value, id: cue.uid.uuidString, json: cue.sttHonorificsJSON))
             inputs.append(SubtitleQCCueInput(id: cue.uid, exportable: value))
+            checkpointCues.append(
+                CheckpointCueSnapshot(
+                    id: cue.uid,
+                    index: cue.index,
+                    startMs: cue.startMs,
+                    endMs: cue.endMs,
+                    text: cue.editedText,
+                    secondaryText: cue.secondaryText,
+                    isItalic: cue.isItalic,
+                    zone: ZoneKind(rawValue: cue.zoneRaw) ?? .bottom,
+                    isTypeset: cue.isTypeset,
+                    isNoise: cue.isNoise,
+                    isVerified: cue.isVerified,
+                    textApproved: cue.userApprovedText,
+                    timingApproved: cue.userApprovedTiming,
+                    speakerLabel: cue.sttSpeakerLabel,
+                    textModified: cue.userModifiedText,
+                    timingModified: cue.userModifiedTiming
+                )
+            )
             if cue.isNoise { noise += 1; continue }
             if cue.isTypeset { typeset += 1 }
             let trimmedText = cue.editedText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -141,6 +168,23 @@ nonisolated struct ExportCueTable: Sendable {
         }
         exportable = cues.count
         inputs = Self.qcInputs(rows: rows)
+        checkpointCues = rows.map { row in
+            CheckpointCueSnapshot(
+                id: row.id,
+                index: row.rowIndex,
+                startMs: row.masterStartMs,
+                endMs: row.masterEndMs,
+                text: row.masterText,
+                isItalic: row.masterIsItalic,
+                zone: row.masterIsTopZone ? .top : .bottom,
+                isVerified: row.isReviewed,
+                textApproved: row.userApprovedText,
+                timingApproved: row.userApprovedTiming,
+                speakerLabel: row.speakerLabel,
+                textModified: row.userModifiedText,
+                timingModified: row.userModifiedTiming
+            )
+        }
         chapterCues = rows.compactMap { row in
             let text = row.masterText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty || !row.originalCC.isEmpty || !row.romaji.isEmpty else { return nil }
@@ -191,6 +235,76 @@ nonisolated struct ExportContext: Sendable {
     var includeTheaterQCNotes = false
     /// 12-18 Theater QC notes logged for this job or session, read in `prepare`.
     var theaterQCNoteCount = 0
+    /// 12-15b-1 persisted export record store under `Projects/<id>/export_history/`.
+    var exportRecordStore: EpisodeExportRecordStore?
+    /// 12-15b-1 optional Show Preset filename template (`nil` uses legacy MLS naming).
+    var filenameTemplate: ExportFilenameTemplate?
+
+    /// Builds a deterministic Kit `MasteringExportPlan` for filename preview, collision checks, and writing.
+    func makeExportPlan(
+        directory: URL,
+        format: SubtitleExportFormat,
+        includeASS: Bool,
+        includeSRT: Bool,
+        includeVTT: Bool,
+        includeReleaseNotes: Bool,
+        includeMKVMux: Bool,
+        dualHonorificTracks: [HonorificsExportTrack] = [],
+        fontAttachmentPaths: [String] = [],
+        policy: MasteringPolicy = .standard
+    ) -> MasteringExportPlan {
+        let resolvedStem = stem(for: format)
+        let request = MasteringExportPlanRequest(
+            directory: directory,
+            sourceVideoURL: muxSource,
+            format: format,
+            includeASS: includeASS,
+            includeSRT: includeSRT,
+            includeVTT: includeVTT,
+            includeReleaseNotes: includeReleaseNotes,
+            includeMKVMux: includeMKVMux,
+            dualHonorificTracks: dualHonorificTracks,
+            stem: resolvedStem,
+            showName: options.presetName,
+            episodeTitle: options.title,
+            episodeNumber: ExportFilenameContext.inferEpisodeNumber(from: options.title, fallbackStem: resolvedStem),
+            staffCredits: options.staffCredits,
+            filenameTemplate: filenameTemplate,
+            fontAttachmentPaths: fontAttachmentPaths,
+            assStyleProfile: options.assStyleProfile,
+            defaultASSFontName: options.assStyle.assFontName,
+            policy: policy
+        )
+        return MasteringOperationsEngine.buildExportPlan(request)
+    }
+
+    /// Builds and saves an `EpisodeExportRecord` atomically under `Projects/<id>/export_history/`.
+    func recordExportHistory(
+        format: SubtitleExportFormat,
+        destinationPaths: [String],
+        fontDependencies: [String] = [],
+        masteringPolicy: MasteringPolicy? = nil,
+        verificationStatus: ExportVerificationStatus = .unverifiedExported
+    ) {
+        guard let store = exportRecordStore, !destinationPaths.isEmpty else { return }
+        let fingerprint: String? = {
+            let path = mediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return nil }
+            return (try? ZGMFXMediaFingerprint.make(fileURL: URL(fileURLWithPath: path), durationMs: effectiveDurationMs))?.partialHash
+        }()
+        let record = EpisodeExportRecord(
+            format: format,
+            destinationPaths: destinationPaths,
+            sourceFingerprint: fingerprint,
+            subtitleRevision: table.subtitleRevision,
+            cuesSnapshot: table.checkpointCues,
+            assStyleProfile: options.assStyleProfile,
+            fontDependencies: fontDependencies,
+            masteringPolicy: masteringPolicy,
+            verificationStatus: verificationStatus
+        )
+        try? store.save(record)
+    }
 
     /// 12-18: Release Notes start checked when there is something to write: approved translation
     /// revisions (or Sub Compare picks), or logged Theater QC notes that the export will append.
@@ -308,13 +422,26 @@ nonisolated struct ExportContext: Sendable {
 
     func write(to directory: URL, format: SubtitleExportFormat) throws -> SubtitleExportResult {
         try Task.checkCancellation()
+        var effectiveOptions = options
+        let resolvedStem = stem(for: format)
+        effectiveOptions.filenameTemplate = filenameTemplate
+        effectiveOptions.filenameContext = ExportFilenameContext(
+            show: options.presetName.isEmpty ? options.title : options.presetName,
+            episodeNumber: ExportFilenameContext.inferEpisodeNumber(from: options.title, fallbackStem: resolvedStem),
+            group: options.staffCredits?.groupName ?? "",
+            lang: format.isStandalone ? "en" : "",
+            track: "English",
+            stem: resolvedStem,
+            ext: format.rawValue,
+            isStandalone: format.isStandalone
+        )
         if format.isStandalone {
             return try SubtitleExporter.exportStandalone(
-                cues: table.cues, stem: stem(for: format), to: directory, format: format, options: options
+                cues: table.cues, stem: resolvedStem, to: directory, format: format, options: effectiveOptions
             )
         }
         return try SubtitleExporter.export(
-            cues: table.cues, revisions: revisions, stem: stem(for: format), to: directory, options: options, format: format
+            cues: table.cues, revisions: revisions, stem: resolvedStem, to: directory, options: effectiveOptions, format: format
         )
     }
 
@@ -334,6 +461,20 @@ nonisolated struct ExportContext: Sendable {
             )
         }
         let result = try request.write(to: directory, format: format)
+        let plan = request.makeExportPlan(
+            directory: directory,
+            format: format,
+            includeASS: request.options.exportASS,
+            includeSRT: request.options.exportSRT,
+            includeVTT: request.options.exportVTT,
+            includeReleaseNotes: request.options.exportReleaseNotes,
+            includeMKVMux: false
+        )
+        request.recordExportHistory(
+            format: format,
+            destinationPaths: result.exportedFiles.map(\.path),
+            fontDependencies: plan.fontDependencies
+        )
         if let purgeCache, !isComparison, !Task.isCancelled { _ = purgeCache.purgeHeavyCache(for: id) }
         return result
     }
@@ -444,12 +585,18 @@ extension AppModel {
                     title: subCompareSessionTitle, presetName: preset?.name ?? "Master Comparison",
                     sourceLanguage: preset?.sourceLanguage ?? "jpn", assStyle: preset?.assStyleOptions ?? .default,
                     assStyleProfile: preset?.assStyleProfile,
+                    staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits },
+                    filenameTemplate: preset?.resolvedExportFilenameTemplate,
                     assStyleMerge: resolvedSubCompareASSStyleMerge()
                 ),
                 table: ExportCueTable(rows: subCompareRows, cues: makeSubCompareExportableCues())
             )
             context.theaterQCStore = theaterQCStore(for: .subCompareSession(subCompareSessionID))
             context.includeTheaterQCNotes = theaterQCIncludeInReleaseNotes
+            context.exportRecordStore = EpisodeExportRecordStore.forSubCompareSession(
+                subCompareSessionID, rootDirectory: presetAssetsRootDirectory
+            )
+            context.filenameTemplate = preset?.resolvedExportFilenameTemplate
             return context
         }
         let target = if let jobUID { fetchJob(uid: jobUID) } else { activeExportJob() }
@@ -478,12 +625,16 @@ extension AppModel {
                 videoWidth: job.videoWidth, videoHeight: job.videoHeight, title: job.title,
                 presetName: job.presetName, sourceLanguage: preset?.sourceLanguage ?? "jpn",
                 assStyle: preset?.assStyleOptions ?? .default,
-                assStyleProfile: preset?.assStyleProfile
+                assStyleProfile: preset?.assStyleProfile,
+                staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits },
+                filenameTemplate: preset?.resolvedExportFilenameTemplate
             ),
             table: ExportCueTable([])
         )
         context.theaterQCStore = theaterQCStore(for: .job(job.uid))
         context.includeTheaterQCNotes = theaterQCIncludeInReleaseNotes
+        context.exportRecordStore = EpisodeExportRecordStore.forJob(job.uid, rootDirectory: presetAssetsRootDirectory)
+        context.filenameTemplate = preset?.resolvedExportFilenameTemplate
         return context
     }
 
@@ -508,6 +659,12 @@ extension AppModel {
         context.options.assStyle = styleOverride ?? context.options.assStyle
         context.options.extraASSBundles = extraASSBundles
         let result = try context.write(to: directory, format: format)
+        context.recordExportHistory(
+            format: format,
+            destinationPaths: result.exportedFiles.map(\.path),
+            fontDependencies: context.options.assStyleProfile?.fontFamilies ?? [context.options.assStyle.assFontName]
+        )
+        exportHistoryRevision &+= 1
         if autoPurgeHeavyCacheAfterExport {
             _ = stageCache.purgeHeavyCache(for: jobUID)
             cacheRevision &+= 1
@@ -532,7 +689,14 @@ extension AppModel {
         context.options.exportReleaseNotes = includeReleaseNotes
         context.options.assStyle = styleOverride ?? context.options.assStyle
         context.options.extraASSBundles = extraASSBundles
-        return try context.write(to: directory, format: format)
+        let result = try context.write(to: directory, format: format)
+        context.recordExportHistory(
+            format: format,
+            destinationPaths: result.exportedFiles.map(\.path),
+            fontDependencies: context.options.assStyleProfile?.fontFamilies ?? [context.options.assStyle.assFontName]
+        )
+        exportHistoryRevision &+= 1
+        return result
     }
 
     // MARK: - S-056 Hybrid Spoiler-Free Chapters Helpers

@@ -192,6 +192,49 @@ public enum EpisodeTemplateStatus: String, Codable, Sendable {
     case ready
 }
 
+/// The four post-gating export lifecycle states (plus `.notReady` while upstream blockers exist).
+public enum EpisodeExportReadinessState: String, CaseIterable, Codable, Equatable, Sendable {
+    /// Upstream extraction, review, Theater QC, or Pre-Export QC blockers remain.
+    case notReady
+    /// Zero blockers, not exported yet.
+    case ready
+    /// Exported matching the current subtitle revision, not yet MKV-verified.
+    case exported
+    /// Verified master matching the current subtitle revision.
+    case verified
+    /// Exported previously, but subtitle cues/revision changed (or verification failed) since export.
+    case outdated
+
+    public var title: String {
+        switch self {
+        case .notReady: "Not Ready"
+        case .ready: "Ready"
+        case .exported: "Exported"
+        case .verified: "Verified"
+        case .outdated: "Outdated"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .notReady: "circle.dashed"
+        case .ready: "square.and.arrow.up"
+        case .exported: "checkmark.circle.fill"
+        case .verified: "checkmark.seal.fill"
+        case .outdated: "clock.arrow.circlepath"
+        }
+    }
+
+    public var tone: SeasonStageTone {
+        switch self {
+        case .notReady: .neutral
+        case .ready: .progress
+        case .exported, .verified: .success
+        case .outdated: .warning
+        }
+    }
+}
+
 /// One episode's value snapshot. Defaults describe a queued burned-in video with nothing extracted yet.
 public struct EpisodeProgressInput: Equatable, Identifiable, Sendable {
     public var id: UUID { jobID }
@@ -243,7 +286,12 @@ public struct EpisodeProgressInput: Equatable, Identifiable, Sendable {
     /// Cues whose `enm` text differs from `eng`. Nil when not analyzed.
     public var honorificVariantCueCount: Int?
     /// An exported subtitle or muxed video found beside the source, newer than the job.
+    /// Used only as a backward-compatible fallback when `latestExportRecord` is `nil`.
     public var exportedFilename: String?
+    /// 12-15b-1 newest persisted export record from `Projects/<id>/export_history/`.
+    public var latestExportRecord: EpisodeExportRecord?
+    /// 12-15b-1 deterministic subtitle revision hash of the episode's current cues.
+    public var currentSubtitleRevision: Int?
 
     public init(
         jobID: UUID = UUID(),
@@ -275,7 +323,9 @@ public struct EpisodeProgressInput: Equatable, Identifiable, Sendable {
         preExportQCErrors: Int = 0,
         preExportQCWarnings: Int = 0,
         honorificVariantCueCount: Int? = nil,
-        exportedFilename: String? = nil
+        exportedFilename: String? = nil,
+        latestExportRecord: EpisodeExportRecord? = nil,
+        currentSubtitleRevision: Int? = nil
     ) {
         self.jobID = jobID
         self.episodeTitle = episodeTitle
@@ -307,6 +357,8 @@ public struct EpisodeProgressInput: Equatable, Identifiable, Sendable {
         self.preExportQCWarnings = max(0, preExportQCWarnings)
         self.honorificVariantCueCount = honorificVariantCueCount.map { max(0, $0) }
         self.exportedFilename = exportedFilename
+        self.latestExportRecord = latestExportRecord
+        self.currentSubtitleRevision = currentSubtitleRevision
     }
 }
 
@@ -327,6 +379,7 @@ public struct EpisodeProgressRow: Equatable, Identifiable, Sendable {
     /// Satisfied applicable stages over applicable stages, rounded down, `0...100`.
     public let completionPercent: Int
     public let isReadyToMaster: Bool
+    public let exportReadiness: EpisodeExportReadinessState
     public let nextAction: SeasonNextActionKind
 
     public var preExportQCIssueCount: Int { preExportQCErrors + preExportQCWarnings }
@@ -412,7 +465,7 @@ public enum SeasonProgressMatrixEngine {
         let preExport = preExportCell(input, extracted: extracted)
         let gating = [bitmap, audio, ocr, review, chapters, theater, preExport]
         let isReady = extracted && gating.allSatisfy(\.isSatisfied)
-        let export = exportCell(input, gatesPassed: isReady)
+        let (export, exportReadiness) = exportCell(input, gatesPassed: isReady)
         let cells = gating + [export]
 
         let applicable = cells.filter(\.isApplicable)
@@ -446,6 +499,7 @@ public enum SeasonProgressMatrixEngine {
             preExportQCWarnings: input.preExportQCWarnings,
             completionPercent: min(100, max(0, percent)),
             isReadyToMaster: isReady,
+            exportReadiness: exportReadiness,
             nextAction: next
         )
     }
@@ -467,9 +521,11 @@ public enum SeasonProgressMatrixEngine {
             forVideoPath: mediaPath.isEmpty ? sourcePath : mediaPath, fallbackTitle: title
         ) + ".en"
         var names = [
-            "\(combined).ass", "\(combined).srt", "\(combined).eng.ass", "\(combined).enm.ass",
+            "\(combined).ass", "\(combined).srt", "\(combined).vtt",
+            "\(combined).eng.ass", "\(combined).enm.ass",
+            "\(combined).eng.vtt", "\(combined).enm.vtt",
             "\(combined).muxed.mkv", "\(combined).subtitled.mkv",
-            "\(standalone).ass", "\(standalone).srt",
+            "\(standalone).ass", "\(standalone).srt", "\(standalone).vtt",
         ]
         var seen: Set<String> = []
         names.removeAll { !seen.insert($0).inserted }
@@ -687,19 +743,59 @@ public enum SeasonProgressMatrixEngine {
 
     // MARK: - Export
 
-    private static func exportCell(_ input: EpisodeProgressInput, gatesPassed: Bool) -> SeasonStageCell {
+    private static func exportCell(_ input: EpisodeProgressInput, gatesPassed: Bool) -> (SeasonStageCell, EpisodeExportReadinessState) {
         let tracks: String? = input.honorificVariantCueCount.map {
             $0 > 0
                 ? "Dual eng/enm available (\(count($0, "cue")) with honorifics)."
                 : "Single track: no honorific variants."
         }
+        if let record = input.latestExportRecord {
+            let file = record.primaryFilename ?? "export"
+            let revisionChanged = input.currentSubtitleRevision.map { $0 != record.subtitleRevision } ?? false
+            if revisionChanged {
+                let detail = [
+                    "Outdated: cues changed since \(file) was exported. Export again to update.",
+                    tracks,
+                ].compactMap { $0 }.joined(separator: " ")
+                return (
+                    SeasonStageCell(stage: .export, state: .warning("Outdated"), detail: detail, isSatisfied: false),
+                    .outdated
+                )
+            }
+            switch record.verificationStatus {
+            case .verified:
+                let detail = ["Verified master \(file).", tracks].compactMap { $0 }.joined(separator: " ")
+                return (
+                    SeasonStageCell(stage: .export, state: .done, detail: detail, isSatisfied: true),
+                    .verified
+                )
+            case .unverifiedExported:
+                let detail = ["Exported \(file) (not yet MKV-verified).", tracks].compactMap { $0 }.joined(separator: " ")
+                return (
+                    SeasonStageCell(stage: .export, state: .done, detail: detail, isSatisfied: true),
+                    .exported
+                )
+            case .verificationFailed(let reason):
+                let detail = ["Verification failed for \(file): \(reason)", tracks].compactMap { $0 }.joined(separator: " ")
+                return (
+                    SeasonStageCell(stage: .export, state: .warning("Outdated"), detail: detail, isSatisfied: false),
+                    .outdated
+                )
+            }
+        }
         if let file = input.exportedFilename {
             let detail = ["Exported \(file) beside the source.", tracks].compactMap { $0 }.joined(separator: " ")
-            return SeasonStageCell(stage: .export, state: .done, detail: detail, isSatisfied: true)
+            return (
+                SeasonStageCell(stage: .export, state: .done, detail: detail, isSatisfied: true),
+                .exported
+            )
         }
         let status = gatesPassed ? "Ready to export." : "Export after the earlier stages pass."
         let detail = [status, tracks].compactMap { $0 }.joined(separator: " ")
-        return SeasonStageCell(stage: .export, state: .notRun, detail: detail, isSatisfied: false)
+        return (
+            SeasonStageCell(stage: .export, state: .notRun, detail: detail, isSatisfied: false),
+            gatesPassed ? .ready : .notReady
+        )
     }
 
     // MARK: - Formatting
