@@ -43,6 +43,11 @@ from multi_lock_on_system_worker.stt_reconcile import (
     reconcile_dialogue_turns,
     stitch_chunk_speakers,
 )
+from multi_lock_on_system_worker.vocal_isolation import (
+    VocalIsolationError,
+    isolate_vocals,
+    normalize_vocal_isolation_mode,
+)
 
 KOTOBA_V22_REPO = "kotoba-tech/kotoba-whisper-v2.2"
 JAPANESE_DEFAULT_MLX_MODEL = KOTOBA_V22_REPO
@@ -1681,6 +1686,11 @@ def _run_stage15_stt(
     if stitching_mode not in STITCHING_MODES:
         stitching_mode = "auto"
     speaker_stitching: dict[str, Any] | None = None
+    vocal_isolation_mode = normalize_vocal_isolation_mode(payload.get("vocalIsolationMode"))
+    vocal_isolation_applied = False
+    vocal_isolation_backend = "none"
+    vocal_isolation_warning: str | None = None
+    vocal_isolation_memory_released = False
 
     if engine == "disabled":
         if on_progress:
@@ -1717,28 +1727,50 @@ def _run_stage15_stt(
     wav_file = Path(audio_wav_path) if audio_wav_path else None
     if wav_file is not None and (wav_file.exists() or wav_file.is_symlink()):
         _check_wav(wav_file)
+
+    effective_wav_file = wav_file
+    if vocal_isolation_mode != "off" and wav_file is not None and wav_file.is_file():
+        if on_progress:
+            on_progress(0.05, 0, 1, f"Isolating vocals before STT ({vocal_isolation_mode})…")
+        try:
+            iso_result = isolate_vocals(
+                wav_file,
+                output_dir / "vocal_isolated",
+                mode=vocal_isolation_mode,
+                on_memory=on_memory,
+            )
+        except VocalIsolationError as exc:
+            raise Stage15ProviderError(f"Vocal isolation failed: {exc}") from exc
+        effective_wav_file = iso_result.output_wav_path
+        vocal_isolation_applied = iso_result.applied
+        vocal_isolation_backend = iso_result.backend
+        vocal_isolation_warning = iso_result.warning
+        vocal_isolation_memory_released = iso_result.memory_released
+        if vocal_isolation_warning and on_progress:
+            on_progress(0.08, 0, 1, f"Warning (vocal_isolation_fallback): {vocal_isolation_warning}")
+
     is_chunked_mode = engine == "cloudSTT" or is_moss
 
     # Build chunk schedule (real WAV slicing when file exists, or virtual chunk list for offline mock tests).
     chunks: list[AudioChunkSpec]
-    if wav_file is not None and wav_file.is_file():
+    if effective_wav_file is not None and effective_wav_file.is_file():
         if is_gemini:
             overlap_seconds = 0
-            chunks = _gemini_chunks(wav_file, scratch / "chunks", diarization)
+            chunks = _gemini_chunks(effective_wav_file, scratch / "chunks", diarization)
         elif engine in {"cloudSTT", "remoteLAN"} and not is_moss:
             overlap_seconds = 0
-            chunks = _openai_chunks(wav_file, scratch / "chunks", model)
+            chunks = _openai_chunks(effective_wav_file, scratch / "chunks", model)
         elif is_chunked_mode:
             chunks = split_wav_chunks(
-                wav_file,
+                effective_wav_file,
                 scratch / "chunks",
                 chunk_duration_seconds=chunk_seconds,
                 overlap_seconds=overlap_seconds,
             )
         else:
-            with wave.open(str(wav_file), "rb") as wf:
+            with wave.open(str(effective_wav_file), "rb") as wf:
                 dur_ms = int(round((wf.getnframes() * 1000.0) / max(1, wf.getframerate())))
-            chunks = [AudioChunkSpec(chunk_index=0, start_offset_ms=0, end_offset_ms=dur_ms, path=str(wav_file))]
+            chunks = [AudioChunkSpec(chunk_index=0, start_offset_ms=0, end_offset_ms=dur_ms, path=str(effective_wav_file))]
     elif mock_responses is not None or provider_call is not None:
         count = max(1, len(mock_responses)) if isinstance(mock_responses, list) and is_chunked_mode else 1
         step_ms = max(1000, (chunk_seconds - overlap_seconds) * 1000)
@@ -2025,7 +2057,7 @@ def _run_stage15_stt(
         chunk_results,
         legacy_merge=_pass1_legacy_merge,
         stitched_merge=_pass1_stitched_merge,
-        wav_file=wav_file,
+        wav_file=effective_wav_file,
         mode=stitching_mode,
         source="primary",
         on_status=_stitch_status(1.0),
@@ -2038,9 +2070,9 @@ def _run_stage15_stt(
         moss_chunk_seconds = 120
         moss_overlap_seconds = 5
         moss_chunks: list[AudioChunkSpec]
-        if wav_file is not None and wav_file.is_file():
+        if effective_wav_file is not None and effective_wav_file.is_file():
             moss_chunks = split_wav_chunks(
-                wav_file,
+                effective_wav_file,
                 scratch / "moss_chunks",
                 chunk_duration_seconds=moss_chunk_seconds,
                 overlap_seconds=moss_overlap_seconds,
@@ -2126,7 +2158,7 @@ def _run_stage15_stt(
                 moss_results,
                 legacy_merge=lambda results: stitch_chunk_speakers(results, overlap_seconds=moss_overlap_seconds),
                 stitched_merge=lambda results: merge_stitched_chunk_segments(results, overlap_seconds=moss_overlap_seconds),
-                wav_file=wav_file,
+                wav_file=effective_wav_file,
                 mode=stitching_mode,
                 source="mossSecondPass",
                 on_status=_stitch_status(0.92),
@@ -2173,9 +2205,13 @@ def _run_stage15_stt(
         "chunksProcessed": len(chunks),
         "completedBatches": len(chunks),
         "totalBatches": len(chunks),
-        "memoryReleased": memory_released,
+        "memoryReleased": memory_released or vocal_isolation_memory_released,
         "pausedRateLimited": False,
+        "vocalIsolationApplied": vocal_isolation_applied,
+        "vocalIsolationBackend": vocal_isolation_backend,
     }
+    if vocal_isolation_warning:
+        result["vocalIsolationWarning"] = vocal_isolation_warning
     if speaker_stitching is not None:
         result["speakerStitching"] = speaker_stitching
     if speaker_centroids:

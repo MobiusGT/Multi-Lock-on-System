@@ -90,6 +90,45 @@ public struct ProjectStorageLayout: Sendable, Equatable {
         return directory
     }
 
+    /// Backup-excluded `Cache/<id>/stage15/vocal_isolated/` directory for opt-in isolated vocal WAVs (12-22).
+    /// Never touches `Projects/` and never mutates raw source media.
+    public func vocalIsolatedCacheDirectory(for id: UUID, create: Bool = true) throws -> URL {
+        let base = try cacheDirectory(for: id, create: create)
+        let stage15 = base.appending(component: "stage15", directoryHint: .isDirectory)
+        let directory = stage15.appending(component: "vocal_isolated", directoryHint: .isDirectory)
+        if create {
+            try Self.ensureDisposable(stage15)
+            try Self.ensureDisposable(directory)
+        } else {
+            try Self.checkDirectory(directory)
+        }
+        return directory
+    }
+
+    /// Backup-excluded `Cache/<id>/reextract/` directory for recaptured frames, temporal medians & slices (12-22).
+    public func reextractCacheDirectory(for id: UUID, create: Bool = true) throws -> URL {
+        let base = try cacheDirectory(for: id, create: create)
+        let directory = base.appending(component: "reextract", directoryHint: .isDirectory)
+        if create {
+            try Self.ensureDisposable(directory)
+        } else {
+            try Self.checkDirectory(directory)
+        }
+        return directory
+    }
+
+    /// Backup-excluded `Cache/<id>/shootout/` directory for Engine Shootout scratch runs (12-22).
+    public func shootoutCacheDirectory(for id: UUID, create: Bool = true) throws -> URL {
+        let base = try cacheDirectory(for: id, create: create)
+        let directory = base.appending(component: "shootout", directoryHint: .isDirectory)
+        if create {
+            try Self.ensureDisposable(directory)
+        } else {
+            try Self.checkDirectory(directory)
+        }
+        return directory
+    }
+
     /// Backup-excluded `Cache/packet_index/` directory for `PsychoFrame.PacketIndexCache`.
     /// Never touches `Projects/`; purged cleanly during global cache purges.
     public func packetIndexCacheDirectory(create: Bool = true) throws -> URL {

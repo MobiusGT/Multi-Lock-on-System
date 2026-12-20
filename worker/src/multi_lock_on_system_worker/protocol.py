@@ -32,6 +32,7 @@ VALID_COMMANDS = frozenset(
         "hygiene_ass",
         "raw_sign_ocr",
         "translate_subtitles",
+        "selective_reextract",
     }
 )
 
@@ -104,6 +105,16 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
         # 11C-3b Level 3 speaker stitching override (auto = WavLM with fallbacks; result ships as `speakerStitching`).
         if str(payload.get("speakerStitchingMode") or "auto").strip().lower() not in ("auto", "spectral", "off"):
             raise ProtocolError("invalid_stt", "Speaker stitching mode must be auto, spectral or off.")
+        # 12-22 opt-in local vocal isolation pre-ASR (default off).
+        if str(payload.get("vocalIsolationMode") or "off").strip().lower() not in (
+            "off",
+            "spectral_vocal_focus",
+            "neural_if_installed",
+        ):
+            raise ProtocolError(
+                "invalid_stt",
+                "Vocal isolation mode must be off, spectral_vocal_focus, or neural_if_installed.",
+            )
 
     if command == "generate_chapters":
         payload = obj.get("generateChapters")
@@ -150,6 +161,26 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
         if not isinstance(payload, dict) or not isinstance(payload.get("cues"), list):
             raise ProtocolError("invalid_translate_subtitles", "Expected translateSubtitles payload with a cues list.")
 
+    if command == "selective_reextract":
+        payload = obj.get("selectiveReextract")
+        if not isinstance(payload, dict):
+            raise ProtocolError("invalid_selective_reextract", "Expected selectiveReextract payload object.")
+        op = str(payload.get("operation") or "").strip().lower()
+        if op not in ("re_ocr", "rebuild_temporal_median", "re_transcribe_slice", "re_run_qa_slice"):
+            raise ProtocolError(
+                "invalid_selective_reextract",
+                "selectiveReextract.operation must be re_ocr, rebuild_temporal_median, re_transcribe_slice, or re_run_qa_slice.",
+            )
+        if str(payload.get("vocalIsolationMode") or "off").strip().lower() not in (
+            "off",
+            "spectral_vocal_focus",
+            "neural_if_installed",
+        ):
+            raise ProtocolError(
+                "invalid_selective_reextract",
+                "selectiveReextract.vocalIsolationMode must be off, spectral_vocal_focus, or neural_if_installed.",
+            )
+
     return obj
 
 
@@ -188,6 +219,7 @@ def emit_event(
     karaoke_result: dict[str, Any] | None = None,
     raw_sign_ocr_result: dict[str, Any] | None = None,
     translate_subtitles_result: dict[str, Any] | None = None,
+    selective_reextract_result: dict[str, Any] | None = None,
     result_key: str | None = None,
     result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
@@ -251,6 +283,8 @@ def emit_event(
         payload["rawSignOCRResult"] = raw_sign_ocr_result
     if translate_subtitles_result is not None:
         payload["translateSubtitlesResult"] = translate_subtitles_result
+    if selective_reextract_result is not None:
+        payload["selectiveReextractResult"] = selective_reextract_result
     if result_key is not None and result is not None:  # table-driven commands (e.g. 12-4 mastering)
         payload[result_key] = result
     if generic_result is not None:

@@ -180,6 +180,8 @@ public struct WorkerLaunchConfiguration: Equatable, Sendable {
             try bind(.primary, payload.baseURL)
         } else if let payload = request.translateSubtitles {
             try bind(.primary, payload.baseURL)
+        } else if let payload = request.selectiveReextract {
+            try bind(.primary, payload.baseURL)
         } else if let base = request.testEngine?.baseURL {
             _ = try RemoteServerDiscovery.validatedBaseURL(base)
         }
@@ -353,7 +355,98 @@ public enum WorkerProcessClient: Sendable {
         if request.command == .rawSignOCR {
             return try prepareRawSignInputs(for: request)
         }
+        if request.command == .selectiveReextract {
+            return try prepareSelectiveReextractInputs(for: request)
+        }
         return (request, nil)
+    }
+
+    /// Stages validated Stage 1 crops inside `Cache/<jobID>/reextract/.../staged_inputs/crops/` (or `shootout/`)
+    /// via `clonefile(CLONE_NOFOLLOW)` so `selective_reextract` stays strictly confined to `outputDir`.
+    private static func prepareSelectiveReextractInputs(for request: WorkerRequest) throws -> (WorkerRequest, URL?) {
+        guard request.command == .selectiveReextract,
+              var payload = request.selectiveReextract,
+              !payload.cues.isEmpty else {
+            return (request, nil)
+        }
+        let rawOutputDir = payload.outputDir
+        guard rawOutputDir.hasPrefix("/"),
+              !rawOutputDir.contains("\0"),
+              !rawOutputDir.split(separator: "/").contains("..") else {
+            return (request, nil)
+        }
+
+        let outputURL = URL(fileURLWithPath: rawOutputDir, isDirectory: true).standardizedFileURL
+        guard let jobUID = UUID(uuidString: payload.jobID),
+              jobUID.uuidString == payload.jobID.uppercased() else {
+            return (request, nil)
+        }
+
+        // Locate ancestor `Cache/<jobID>` cleanly (supports `Cache/<jobID>/reextract[/<run>]` and `Cache/<jobID>/shootout[/<run>]`).
+        var cursor = outputURL
+        var jobDir: URL?
+        for _ in 0..<4 {
+            let parent = cursor.deletingLastPathComponent()
+            if cursor.lastPathComponent == payload.jobID && parent.lastPathComponent == "Cache" {
+                jobDir = cursor
+                break
+            }
+            if parent.path == cursor.path { break }
+            cursor = parent
+        }
+        guard let jobDir else { return (request, nil) }
+
+        try ProjectStorageLayout.checkDirectory(outputURL, create: true)
+        let stage1CropsDir = jobDir.appending(path: "stage1/crops", directoryHint: .isDirectory)
+        let hasStage1Crops = try ProjectStorageLayout.checkDirectory(stage1CropsDir, create: false)
+        let resolvedOutputDir = outputURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedStage1Crops = hasStage1Crops ? stage1CropsDir.resolvingSymlinksInPath().standardizedFileURL.path : nil
+
+        var cropPlans: [(index: Int, source: URL, stagedName: String)] = []
+        if let resolvedStage1Crops {
+            for index in payload.cues.indices {
+                let rawPath = payload.cues[index].cropPath
+                guard rawPath.hasPrefix("/"),
+                      !rawPath.contains("\0"),
+                      !rawPath.split(separator: "/").contains("..") else { continue }
+                let rawURL = URL(fileURLWithPath: rawPath, isDirectory: false)
+                let resolvedRawPath = rawURL.resolvingSymlinksInPath().standardizedFileURL.path
+                if isChildPath(resolvedRawPath, of: resolvedOutputDir) { continue }
+                guard rawURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path == resolvedStage1Crops,
+                      let validated = CropPathResolver.resolve(cropsDir: stage1CropsDir, filename: rawURL.lastPathComponent),
+                      SafeFiles.regular(rawURL, limit: stage2CropByteLimit) else { continue }
+                cropPlans.append((index, validated, validated.lastPathComponent))
+            }
+        }
+
+        guard !cropPlans.isEmpty else {
+            return (request, nil)
+        }
+
+        let stagingDir = outputURL.appending(component: stage2StagedInputsFolder, directoryHint: .isDirectory)
+        try resetStagingDirectory(stagingDir)
+        do {
+            let stagedCropsDir = stagingDir.appending(component: "crops", directoryHint: .isDirectory)
+            try ProjectStorageLayout.checkDirectory(stagedCropsDir, create: true)
+            var stagedByName: [String: String] = [:]
+            for plan in cropPlans {
+                if let existing = stagedByName[plan.stagedName] {
+                    payload.cues[plan.index].cropPath = existing
+                    continue
+                }
+                let destination = stagedCropsDir.appending(component: plan.stagedName, directoryHint: .notDirectory)
+                try stageRegularFile(from: plan.source, to: destination, limit: stage2CropByteLimit)
+                stagedByName[plan.stagedName] = destination.path
+                payload.cues[plan.index].cropPath = destination.path
+            }
+        } catch {
+            cleanupStagedInputs(stagingDir)
+            throw error
+        }
+
+        var updated = request
+        updated.selectiveReextract = payload
+        return (updated, stagingDir)
     }
 
     /// Stages validated raw sign crops inside `Cache/<jobID>/raw_sign_ocr/staged_inputs/crops/` via

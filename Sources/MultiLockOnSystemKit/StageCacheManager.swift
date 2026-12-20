@@ -430,6 +430,10 @@ public struct StageCacheManager: Sendable {
         (try? artifact("stage15/audio.wav", for: jobUID, create: prepareForWrite)) ?? Self.unavailable
     }
 
+    public func stage15VocalIsolatedDirectory(for jobUID: UUID, create: Bool = true) -> URL {
+        (try? storage.vocalIsolatedCacheDirectory(for: jobUID, create: create)) ?? Self.unavailable
+    }
+
     public func stage2OCRURL(for jobUID: UUID) -> URL {
         (try? artifact("stage2/ocr.json", for: jobUID, create: true)) ?? Self.unavailable
     }
@@ -503,7 +507,7 @@ public struct StageCacheManager: Sendable {
         let mossVocabulary = e.stage15EnableMossSecondPass
             ? e.sttVocabulary(preset: inputs.preset, model: ASRModelCapabilities.mossDiarizeRepoID) : []
         let bias = (try? JSONEncoder().encode([hints, vocabulary, mossVocabulary]))?.base64EncodedString() ?? ""
-        let fp15 = sha256Hex([
+        var fp15Parts = [
             "v2",
             "bias=\(bias)",
             "mode=\(e.geminiTranscribeMode)",
@@ -522,7 +526,12 @@ public struct StageCacheManager: Sendable {
             "mossExec=\(e.stage15MossExecutionMode.rawValue)",
             "mossSrv=\(e.stage15MossRemoteServerID?.uuidString ?? "")",
             "mossRec=\(e.stage15MossReconciliationMode.rawValue)",
-        ].joined(separator: "\n"))
+        ]
+        // 12-22: default `.off` keeps pre-12-22 Stage 1.5 caches valid; isolated modes never collide.
+        if e.stage15VocalIsolationMode != .off {
+            fp15Parts.append("vocalIso=\(e.stage15VocalIsolationMode.rawValue)")
+        }
+        let fp15 = sha256Hex(fp15Parts.joined(separator: "\n"))
 
         var fp2Parts = [
             "v1",

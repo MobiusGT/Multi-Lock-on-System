@@ -44,6 +44,10 @@ from multi_lock_on_system_worker.subtitle_translator import (
     SubtitleTranslateError,
     run_translate_subtitles,
 )
+from multi_lock_on_system_worker.selective_reextract import (
+    SelectiveReextractError,
+    run_selective_reextract,
+)
 
 _CANCEL_EVENT = threading.Event()
 
@@ -152,6 +156,12 @@ def handle_request(
         return _handle_translate_subtitles(
             request_id,
             request.get("translateSubtitles") or {},
+            out_stream=out_stream,
+        )
+    if command == "selective_reextract":
+        return _handle_selective_reextract(
+            request_id,
+            request.get("selectiveReextract") or {},
             out_stream=out_stream,
         )
     if command in _MASTERING_COMMANDS:
@@ -951,6 +961,52 @@ def _handle_translate_subtitles(
         "result",
         message=f"Translated {len(result.get('cues') or [])} subtitle cues.",
         translate_subtitles_result=result,
+    )
+
+
+def _handle_selective_reextract(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    def emit(kind: str, **kwargs: Any) -> dict[str, Any]:
+        return emit_event(
+            request_id=request_id,
+            command="selective_reextract",
+            kind=kind,
+            stream=out_stream,
+            **kwargs,
+        )
+
+    try:
+        result = run_selective_reextract(
+            payload,
+            on_progress=lambda fraction, current, total, message: emit(
+                "progress", fraction=fraction, current=current, total=total, message=message
+            ),
+            on_memory=lambda report: emit(
+                "memory",
+                memory_action=", ".join(report.actions),
+                message=f"Released unified memory after {report.stage_label}",
+            ),
+            on_rate_limited=lambda event: emit(
+                "rate_limited",
+                retry_after_seconds=event.retry_after_seconds,
+                completed_batches=event.completed_batches,
+                total_batches=event.total_batches,
+                quota_scope=event.quota_scope,
+                message=event.message,
+            ),
+        )
+    except SelectiveReextractError as exc:
+        return emit("error", error_code=exc.code, message=redact(exc))
+
+    op = str(result.get("operation") or "selective_reextract")
+    return emit(
+        "result",
+        message=f"Selective re-extraction ({op}) complete.",
+        selective_reextract_result=result,
     )
 
 

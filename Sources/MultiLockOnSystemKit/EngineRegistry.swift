@@ -492,6 +492,8 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage15MossExecutionMode: MossSecondPassExecutionMode = .localSequential
     public var stage15MossRemoteServerID: UUID? = nil
     public var stage15MossReconciliationMode: MossDialogueReconciliationMode = .autoHeuristics
+    /// 12-22 opt-in local vocal isolation pre-ASR (default `.off`, included in Stage 1.5 cache key).
+    public var stage15VocalIsolationMode: VocalIsolationMode = .off
 
     // Stage 2
     public var stage2Engine: Stage2VisionEngine = .geminiAPI
@@ -573,6 +575,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage15MossExecutionMode = try c.decodeIfPresent(MossSecondPassExecutionMode.self, forKey: .stage15MossExecutionMode) ?? .localSequential
         stage15MossRemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage15MossRemoteServerID)
         stage15MossReconciliationMode = try c.decodeIfPresent(MossDialogueReconciliationMode.self, forKey: .stage15MossReconciliationMode) ?? .autoHeuristics
+        stage15VocalIsolationMode = try c.decodeIfPresent(VocalIsolationMode.self, forKey: .stage15VocalIsolationMode) ?? .off
 
         stage2Engine = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2Engine) ?? .geminiAPI
         stage2Model = try c.decodeIfPresent(String.self, forKey: .stage2Model) ?? GeminiModelCatalog.defaultVisionModelID

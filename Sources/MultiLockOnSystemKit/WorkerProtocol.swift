@@ -21,6 +21,7 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case hygieneASS = "hygiene_ass"
     case rawSignOCR = "raw_sign_ocr"
     case translateSubtitles = "translate_subtitles"
+    case selectiveReextract = "selective_reextract"
 }
 
 // MARK: - Shared Input Data Types
@@ -279,6 +280,8 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
     public var tieBreakerEngine: String?
     public var tieBreakerModel: String?
     public var tieBreakerBaseURL: String?
+    /// Optional 12-22 local vocal isolation mode (`off` | `spectral_vocal_focus` | `neural_if_installed`).
+    public var vocalIsolationMode: String?
     /// Optional local mock chunk payloads used strictly in offline automated unit/self tests.
     public var mockChunkResponses: [String]?
     public var mockMossChunkResponses: [String]?
@@ -323,6 +326,7 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         tieBreakerEngine: String? = nil,
         tieBreakerModel: String? = nil,
         tieBreakerBaseURL: String? = nil,
+        vocalIsolationMode: String? = nil,
         mockChunkResponses: [String]? = nil,
         mockMossChunkResponses: [String]? = nil,
         mockTieBreakerResponse: String? = nil
@@ -365,6 +369,7 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         self.tieBreakerEngine = tieBreakerEngine
         self.tieBreakerModel = tieBreakerModel
         self.tieBreakerBaseURL = tieBreakerBaseURL
+        self.vocalIsolationMode = vocalIsolationMode
         self.mockChunkResponses = mockChunkResponses
         self.mockMossChunkResponses = mockMossChunkResponses
         self.mockTieBreakerResponse = mockTieBreakerResponse
@@ -399,6 +404,7 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         tieBreakerEngine = try c.decodeIfPresent(String.self, forKey: .tieBreakerEngine)
         tieBreakerModel = try c.decodeIfPresent(String.self, forKey: .tieBreakerModel)
         tieBreakerBaseURL = try c.decodeIfPresent(String.self, forKey: .tieBreakerBaseURL)
+        vocalIsolationMode = try c.decodeIfPresent(String.self, forKey: .vocalIsolationMode)
         mockChunkResponses = try c.decodeIfPresent([String].self, forKey: .mockChunkResponses)
         mockMossChunkResponses = try c.decodeIfPresent([String].self, forKey: .mockMossChunkResponses)
         mockTieBreakerResponse = try c.decodeIfPresent(String.self, forKey: .mockTieBreakerResponse)
@@ -1957,6 +1963,202 @@ public struct WorkerTranslateSubtitlesResult: Equatable, Codable, Sendable {
     }
 }
 
+// MARK: - 12-22 Selective Re-Extraction Payloads
+
+public struct WorkerSelectiveReextractMedianTarget: Equatable, Codable, Sendable {
+    public var cueID: String
+    public var index: Int
+    public var startMs: Int
+    public var endMs: Int
+    public var zone: String
+    public var framePaths: [String]
+    public var stage1Text: String
+
+    public init(
+        cueID: String,
+        index: Int,
+        startMs: Int,
+        endMs: Int,
+        zone: String = "bottom",
+        framePaths: [String],
+        stage1Text: String = ""
+    ) {
+        self.cueID = cueID
+        self.index = index
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.zone = zone
+        self.framePaths = framePaths
+        self.stage1Text = stage1Text
+    }
+}
+
+public struct WorkerSelectiveReextractPayload: Equatable, Codable, Sendable {
+    public var jobID: String
+    /// `re_ocr` | `rebuild_temporal_median` | `re_transcribe_slice` | `re_run_qa_slice`
+    public var operation: String
+    public var engine: String
+    public var model: String
+    public var asrFamily: String?
+    public var mediaResolution: String
+    public var thinkingLevel: String
+    public var temperature: Double
+    public var baseURL: String?
+    public var sourceLanguage: String
+    public var batchSize: Int
+    public var outputDir: String
+    public var cues: [WorkerCueInput]
+    public var medianTargets: [WorkerSelectiveReextractMedianTarget]
+    public var runOCR: Bool
+    public var qaCues: [WorkerQACueInput]
+    public var glossary: [WorkerGlossaryTerm]
+    public var sttSegments: [WorkerSTTSegmentInput]
+    public var characterSheetContext: String?
+    public var audioWavPath: String?
+    public var startMs: Int?
+    public var endMs: Int?
+    public var vocalIsolationMode: String?
+    public var mockBatchResponses: [String]?
+    public var mockChunkResponses: [String]?
+
+    public init(
+        jobID: String,
+        operation: String,
+        engine: String = "geminiAPI",
+        model: String = "gemini-4-hydrogen",
+        asrFamily: String? = nil,
+        mediaResolution: String = "HIGH",
+        thinkingLevel: String = "low",
+        temperature: Double = 0.0,
+        baseURL: String? = nil,
+        sourceLanguage: String = "jpn",
+        batchSize: Int = 12,
+        outputDir: String,
+        cues: [WorkerCueInput] = [],
+        medianTargets: [WorkerSelectiveReextractMedianTarget] = [],
+        runOCR: Bool = true,
+        qaCues: [WorkerQACueInput] = [],
+        glossary: [WorkerGlossaryTerm] = [],
+        sttSegments: [WorkerSTTSegmentInput] = [],
+        characterSheetContext: String? = nil,
+        audioWavPath: String? = nil,
+        startMs: Int? = nil,
+        endMs: Int? = nil,
+        vocalIsolationMode: String? = nil,
+        mockBatchResponses: [String]? = nil,
+        mockChunkResponses: [String]? = nil
+    ) {
+        self.jobID = jobID
+        self.operation = operation
+        self.engine = engine
+        self.model = model
+        self.asrFamily = asrFamily
+        self.mediaResolution = mediaResolution
+        self.thinkingLevel = thinkingLevel
+        self.temperature = temperature
+        self.baseURL = baseURL
+        self.sourceLanguage = sourceLanguage
+        self.batchSize = max(1, min(40, batchSize))
+        self.outputDir = outputDir
+        self.cues = cues
+        self.medianTargets = medianTargets
+        self.runOCR = runOCR
+        self.qaCues = qaCues
+        self.glossary = glossary
+        self.sttSegments = sttSegments
+        self.characterSheetContext = characterSheetContext
+        self.audioWavPath = audioWavPath
+        self.startMs = startMs
+        self.endMs = endMs
+        self.vocalIsolationMode = vocalIsolationMode
+        self.mockBatchResponses = mockBatchResponses
+        self.mockChunkResponses = mockChunkResponses
+    }
+}
+
+public struct WorkerSelectiveReextractRebuiltCrop: Equatable, Codable, Sendable {
+    public var cueID: String
+    public var medianCropPath: String
+    public var frameCount: Int
+
+    public init(cueID: String, medianCropPath: String, frameCount: Int) {
+        self.cueID = cueID
+        self.medianCropPath = medianCropPath
+        self.frameCount = frameCount
+    }
+}
+
+public struct WorkerSelectiveReextractResult: Equatable, Codable, Sendable {
+    public var operation: String
+    public var ocrCues: [WorkerStage2CueOutput]
+    public var rebuiltCrops: [WorkerSelectiveReextractRebuiltCrop]
+    public var sttSegments: [WorkerStage15STTSegmentOutput]
+    public var qaSuggestions: [WorkerStage35QASuggestionOutput]
+    public var sliceStartMs: Int?
+    public var sliceEndMs: Int?
+    public var provider: String
+    public var model: String
+    public var vocalIsolationApplied: Bool?
+    public var vocalIsolationBackend: String?
+    public var vocalIsolationWarning: String?
+    public var elapsedMs: Int
+    public var memoryReleased: Bool
+    public var usage: StageTokenUsage?
+
+    public init(
+        operation: String,
+        ocrCues: [WorkerStage2CueOutput] = [],
+        rebuiltCrops: [WorkerSelectiveReextractRebuiltCrop] = [],
+        sttSegments: [WorkerStage15STTSegmentOutput] = [],
+        qaSuggestions: [WorkerStage35QASuggestionOutput] = [],
+        sliceStartMs: Int? = nil,
+        sliceEndMs: Int? = nil,
+        provider: String = "",
+        model: String = "",
+        vocalIsolationApplied: Bool? = nil,
+        vocalIsolationBackend: String? = nil,
+        vocalIsolationWarning: String? = nil,
+        elapsedMs: Int = 0,
+        memoryReleased: Bool = false,
+        usage: StageTokenUsage? = nil
+    ) {
+        self.operation = operation
+        self.ocrCues = ocrCues
+        self.rebuiltCrops = rebuiltCrops
+        self.sttSegments = sttSegments
+        self.qaSuggestions = qaSuggestions
+        self.sliceStartMs = sliceStartMs
+        self.sliceEndMs = sliceEndMs
+        self.provider = provider
+        self.model = model
+        self.vocalIsolationApplied = vocalIsolationApplied
+        self.vocalIsolationBackend = vocalIsolationBackend
+        self.vocalIsolationWarning = vocalIsolationWarning
+        self.elapsedMs = elapsedMs
+        self.memoryReleased = memoryReleased
+        self.usage = usage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        operation = try c.decode(String.self, forKey: .operation)
+        ocrCues = try c.decodeIfPresent([WorkerStage2CueOutput].self, forKey: .ocrCues) ?? []
+        rebuiltCrops = try c.decodeIfPresent([WorkerSelectiveReextractRebuiltCrop].self, forKey: .rebuiltCrops) ?? []
+        sttSegments = try c.decodeIfPresent([WorkerStage15STTSegmentOutput].self, forKey: .sttSegments) ?? []
+        qaSuggestions = try c.decodeIfPresent([WorkerStage35QASuggestionOutput].self, forKey: .qaSuggestions) ?? []
+        sliceStartMs = try c.decodeIfPresent(Int.self, forKey: .sliceStartMs)
+        sliceEndMs = try c.decodeIfPresent(Int.self, forKey: .sliceEndMs)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        vocalIsolationApplied = try c.decodeIfPresent(Bool.self, forKey: .vocalIsolationApplied)
+        vocalIsolationBackend = try c.decodeIfPresent(String.self, forKey: .vocalIsolationBackend)
+        vocalIsolationWarning = try c.decodeIfPresent(String.self, forKey: .vocalIsolationWarning)
+        elapsedMs = try c.decodeIfPresent(Int.self, forKey: .elapsedMs) ?? 0
+        memoryReleased = try c.decodeIfPresent(Bool.self, forKey: .memoryReleased) ?? false
+        usage = try c.decodeIfPresent(StageTokenUsage.self, forKey: .usage)
+    }
+}
+
 // MARK: - Request Envelope
 
 public struct WorkerRequest: Equatable, Codable, Sendable {
@@ -1984,6 +2186,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var hygieneASS: WorkerHygieneASSPayload?
     public var rawSignOCR: WorkerRawSignOCRPayload?
     public var translateSubtitles: WorkerTranslateSubtitlesPayload?
+    public var selectiveReextract: WorkerSelectiveReextractPayload?
 
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
@@ -2007,7 +2210,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         snapFrameTiming: WorkerSnapFrameTimingPayload? = nil,
         hygieneASS: WorkerHygieneASSPayload? = nil,
         rawSignOCR: WorkerRawSignOCRPayload? = nil,
-        translateSubtitles: WorkerTranslateSubtitlesPayload? = nil
+        translateSubtitles: WorkerTranslateSubtitlesPayload? = nil,
+        selectiveReextract: WorkerSelectiveReextractPayload? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.requestID = requestID
@@ -2031,6 +2235,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         self.hygieneASS = hygieneASS
         self.rawSignOCR = rawSignOCR
         self.translateSubtitles = translateSubtitles
+        self.selectiveReextract = selectiveReextract
     }
 
     public static func testEngine(_ payload: WorkerTestEnginePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
@@ -2107,6 +2312,10 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
 
     public static func translateSubtitles(_ payload: WorkerTranslateSubtitlesPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
         WorkerRequest(requestID: requestID, command: .translateSubtitles, translateSubtitles: payload)
+    }
+
+    public static func selectiveReextract(_ payload: WorkerSelectiveReextractPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .selectiveReextract, selectiveReextract: payload)
     }
 }
 
@@ -2335,6 +2544,10 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
     public var speakerStitching: WorkerSpeakerStitchingReport?
     /// Optional per-episode speaker centroids & representative audition clips (12-14b).
     public var speakerCentroids: [EpisodeSpeakerCentroid]?
+    /// 12-22 opt-in local vocal isolation provenance.
+    public var vocalIsolationApplied: Bool?
+    public var vocalIsolationBackend: String?
+    public var vocalIsolationWarning: String?
 
     public init(
         segments: [WorkerStage15STTSegmentOutput],
@@ -2349,7 +2562,10 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
         retryAfterSeconds: Double? = nil,
         quotaScope: String? = nil,
         speakerStitching: WorkerSpeakerStitchingReport? = nil,
-        speakerCentroids: [EpisodeSpeakerCentroid]? = nil
+        speakerCentroids: [EpisodeSpeakerCentroid]? = nil,
+        vocalIsolationApplied: Bool? = nil,
+        vocalIsolationBackend: String? = nil,
+        vocalIsolationWarning: String? = nil
     ) {
         self.segments = segments
         self.provider = provider
@@ -2364,6 +2580,9 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
         self.quotaScope = quotaScope
         self.speakerStitching = speakerStitching
         self.speakerCentroids = speakerCentroids
+        self.vocalIsolationApplied = vocalIsolationApplied
+        self.vocalIsolationBackend = vocalIsolationBackend
+        self.vocalIsolationWarning = vocalIsolationWarning
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -2381,6 +2600,9 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
         case speakerStitching
         case speakerCentroids
         case speaker_centroids
+        case vocalIsolationApplied
+        case vocalIsolationBackend
+        case vocalIsolationWarning
     }
 
     public init(from decoder: Decoder) throws {
@@ -2399,6 +2621,9 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
         speakerStitching = try c.decodeIfPresent(WorkerSpeakerStitchingReport.self, forKey: .speakerStitching)
         speakerCentroids = try c.decodeIfPresent([EpisodeSpeakerCentroid].self, forKey: .speakerCentroids)
             ?? c.decodeIfPresent([EpisodeSpeakerCentroid].self, forKey: .speaker_centroids)
+        vocalIsolationApplied = try c.decodeIfPresent(Bool.self, forKey: .vocalIsolationApplied)
+        vocalIsolationBackend = try c.decodeIfPresent(String.self, forKey: .vocalIsolationBackend)
+        vocalIsolationWarning = try c.decodeIfPresent(String.self, forKey: .vocalIsolationWarning)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -2416,6 +2641,9 @@ public struct WorkerStage15STTResult: Equatable, Codable, Sendable {
         try c.encodeIfPresent(quotaScope, forKey: .quotaScope)
         try c.encodeIfPresent(speakerStitching, forKey: .speakerStitching)
         try c.encodeIfPresent(speakerCentroids, forKey: .speakerCentroids)
+        try c.encodeIfPresent(vocalIsolationApplied, forKey: .vocalIsolationApplied)
+        try c.encodeIfPresent(vocalIsolationBackend, forKey: .vocalIsolationBackend)
+        try c.encodeIfPresent(vocalIsolationWarning, forKey: .vocalIsolationWarning)
     }
 
     /// Resolves per-episode speaker centroids emitted either at top-level or nested inside `speakerStitching`.
@@ -2962,6 +3190,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var assHygieneResult: WorkerASSHygieneResult?
     public var rawSignOCRResult: WorkerRawSignOCRResult?
     public var translateSubtitlesResult: WorkerTranslateSubtitlesResult?
+    public var selectiveReextractResult: WorkerSelectiveReextractResult?
     public var genericResult: WorkerGenericStageResult?
 
     public var isMasteringExtraMissing: Bool {
@@ -3001,6 +3230,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         assHygieneResult: WorkerASSHygieneResult? = nil,
         rawSignOCRResult: WorkerRawSignOCRResult? = nil,
         translateSubtitlesResult: WorkerTranslateSubtitlesResult? = nil,
+        selectiveReextractResult: WorkerSelectiveReextractResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -3035,6 +3265,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.assHygieneResult = assHygieneResult
         self.rawSignOCRResult = rawSignOCRResult
         self.translateSubtitlesResult = translateSubtitlesResult
+        self.selectiveReextractResult = selectiveReextractResult
         self.genericResult = genericResult
     }
 }
