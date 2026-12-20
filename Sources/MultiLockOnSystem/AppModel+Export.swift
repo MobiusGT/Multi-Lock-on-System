@@ -281,6 +281,7 @@ nonisolated struct ExportContext: Sendable {
         includeASS: Bool,
         includeSRT: Bool,
         includeVTT: Bool,
+        includePGSSUP: Bool = false,
         includeReleaseNotes: Bool,
         includeMKVMux: Bool,
         dualHonorificTracks: [HonorificsExportTrack] = [],
@@ -296,6 +297,7 @@ nonisolated struct ExportContext: Sendable {
             includeASS: includeASS,
             includeSRT: includeSRT,
             includeVTT: includeVTT,
+            includePGSSUP: includePGSSUP,
             includeReleaseNotes: includeReleaseNotes,
             includeMKVMux: includeMKVMux,
             dualHonorificTracks: dualHonorificTracks,
@@ -540,7 +542,7 @@ nonisolated struct ExportContext: Sendable {
             lang: format.isStandalone ? "en" : "",
             track: "English",
             stem: resolvedStem,
-            ext: format.rawValue,
+            ext: format.fileExtension,
             isStandalone: format.isStandalone
         )
         if format.isStandalone {

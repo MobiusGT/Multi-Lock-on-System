@@ -17,6 +17,9 @@ nonisolated struct ExportMasteringRequest: Sendable {
     var excludeSystemFonts = true
     var hygiene = false
     var hygieneMergePaths: [String] = []
+    var includePGSSUP = false
+    var pgsOptions = PGSEncodeOptions()
+    var pgsFontAttachmentPaths: [String] = []
 
     var needsWorker: Bool { snapFrames || collectFonts || hygiene }
 
@@ -69,7 +72,9 @@ nonisolated struct ExportOutcome: Sendable {
 
     var assSidecars: [HonorificSidecar] { sidecars.filter { $0.fileExtension == "ass" } }
     var vttSidecars: [HonorificSidecar] { sidecars.filter { $0.fileExtension == "vtt" } }
+    var supSidecars: [HonorificSidecar] { sidecars.filter { $0.fileExtension == "sup" } }
     var builtASSSidecars: [BuiltTrackSidecar] { builtTrackSidecars.filter { $0.fileExtension == "ass" } }
+    var builtSUPSidecars: [BuiltTrackSidecar] { builtTrackSidecars.filter { $0.fileExtension == "sup" } }
     var assURLs: [URL] {
         if !builtASSSidecars.isEmpty { return builtASSSidecars.map(\.url) }
         return assSidecars.isEmpty ? [result.assURL].compactMap { $0 } : assSidecars.map(\.url)
@@ -150,11 +155,12 @@ extension ExportContext {
         return WorkerSnapFrameTimingPayload(videoPath: videoPath, cues: cues, mode: .snap, outOfBoundsMode: .clamp)
     }
 
-    /// Export with the optional 12-9b dual honorific sidecars and local mastering steps.
+    /// Export with the optional 12-9b dual honorific sidecars, local mastering steps, and pure-Swift PGS (`.sup`) encoding.
     @concurrent
     func exportMastered(to directory: URL, format: SubtitleExportFormat, injectTemplates: Bool,
                         includeKaraoke: Bool, mastering: ExportMasteringRequest,
-                        purgeCache: StageCacheManager?) async throws -> ExportOutcome {
+                        purgeCache: StageCacheManager?,
+                        onPGSProgress: (@Sendable (PGSRasterProgress) -> Void)? = nil) async throws -> ExportOutcome {
         try Task.checkCancellation()
         var request = self
         var report = ExportMasteringReport()
@@ -196,6 +202,7 @@ extension ExportContext {
         let exportsASS = format.isStandalone ? format == .ass : request.options.exportASS
         let exportsSRT = format.isStandalone ? format == .srt : request.options.exportSRT
         let exportsVTT = format.isStandalone ? format == .vtt : request.options.exportVTT
+        let exportsSUP = format.isStandalone ? format == .pgsSUP : (request.options.exportPGSSUP || mastering.includePGSSUP)
         let requestedTrackKinds: [SubtitleOutputTrackKind] = {
             var kinds = mastering.selectedOutputTracks
             if mastering.dualHonorifics && !kinds.contains(.englishHonorifics) {
@@ -203,7 +210,20 @@ extension ExportContext {
             }
             return SubtitleOutputTrackKind.allCases.filter { kinds.contains($0) }
         }()
-        let usesCustomBuilder = mastering.usesTrackBuilder && (exportsASS || exportsSRT || exportsVTT)
+        let usesCustomBuilder = mastering.usesTrackBuilder && (exportsASS || exportsSRT || exportsVTT || exportsSUP)
+
+        let pgsASSOptions: SubtitleExportOptions = {
+            var opts = request.options
+            opts.videoWidth = mastering.pgsOptions.resolution.width
+            opts.videoHeight = mastering.pgsOptions.resolution.height
+            return opts
+        }()
+        let pgsFontSources = exportsSUP
+            ? ASSRasterToPGSService.collectFontSources(
+                fontPaths: mastering.pgsFontAttachmentPaths,
+                fontDirectories: request.fontDirectories
+            )
+            : []
 
         var outcome: ExportOutcome
         if usesCustomBuilder {
@@ -227,6 +247,7 @@ extension ExportContext {
             notesOnly.options.exportASS = false
             notesOnly.options.exportSRT = false
             notesOnly.options.exportVTT = false
+            notesOnly.options.exportPGSSUP = false
             let resultBase: SubtitleExportResult
             if !format.isStandalone && notesOnly.options.exportReleaseNotes {
                 resultBase = try notesOnly.write(to: directory, format: format)
@@ -280,6 +301,29 @@ extension ExportContext {
                     try SubtitleExporter.writeUTF8(content, to: url, directoryPath: directory.path)
                     builtSidecars.append(BuiltTrackSidecar(track: track, url: url, fileExtension: "vtt"))
                 }
+                if exportsSUP {
+                    let name = track.sidecarFilename(
+                        stem: stem,
+                        fileExtension: "sup",
+                        template: request.filenameTemplate,
+                        context: filenameContext,
+                        isMultiTrack: isMultiTrack,
+                        isStandalone: format.isStandalone
+                    )
+                    let url = directory.appending(path: name, directoryHint: .notDirectory)
+                    let script = try track.renderASS(options: pgsASSOptions)
+                    var trackPGSOptions = mastering.pgsOptions
+                    trackPGSOptions.isForced = track.isForced || mastering.pgsOptions.isForced
+                    _ = try await ASSRasterToPGSService.encodeASSToSUP(
+                        script: script,
+                        outputURL: url,
+                        options: trackPGSOptions,
+                        fontSources: pgsFontSources,
+                        trackLabel: isMultiTrack ? track.title : nil,
+                        onProgress: onPGSProgress
+                    )
+                    builtSidecars.append(BuiltTrackSidecar(track: track, url: url, fileExtension: "sup"))
+                }
             }
             var result = resultBase
             let primaryTrack = builtTracks.first(where: \.isDefault) ?? builtTracks[0]
@@ -288,7 +332,7 @@ extension ExportContext {
                 cleanup: request.options.cleanup
             ).count
             outcome = ExportOutcome(result: result, builtTrackSidecars: builtSidecars)
-        } else if let analysis = (mastering.dualHonorifics && (exportsASS || exportsVTT)
+        } else if let analysis = (mastering.dualHonorifics && (exportsASS || exportsVTT || exportsSUP)
             ? try mastering.honorificsEngine.analyze(request.table.honorifics) : nil),
                   analysis.hasHonorificVariants
         {
@@ -302,6 +346,7 @@ extension ExportContext {
             var single = request
             single.options.exportASS = false
             single.options.exportVTT = false
+            single.options.exportPGSSUP = false
             let others = !format.isStandalone && (single.options.exportSRT || single.options.exportReleaseNotes)
             var result = others
                 ? try single.write(to: directory, format: format)
@@ -335,9 +380,69 @@ extension ExportContext {
                     sidecars.append(.init(track: rendered.track, url: url, fileExtension: "vtt"))
                 }
             }
+            if exportsSUP {
+                for rendered in try analysis.renderASS(options: pgsASSOptions) {
+                    try Task.checkCancellation()
+                    let name = rendered.track.sidecarFilename(
+                        stem: stem,
+                        fileExtension: "sup",
+                        template: request.filenameTemplate,
+                        context: filenameContext
+                    )
+                    let url = directory.appending(path: name, directoryHint: .notDirectory)
+                    _ = try await ASSRasterToPGSService.encodeASSToSUP(
+                        script: rendered.script,
+                        outputURL: url,
+                        options: mastering.pgsOptions,
+                        fontSources: pgsFontSources,
+                        trackLabel: rendered.track.title,
+                        onProgress: onPGSProgress
+                    )
+                    sidecars.append(.init(track: rendered.track, url: url, fileExtension: "sup"))
+                }
+            }
             result.exportedCueCount = SubtitleExporter.preparedCues(analysis.tracks[0].cues,
                                                                      cleanup: request.options.cleanup).count
             outcome = ExportOutcome(result: result, sidecars: sidecars)
+        } else if exportsSUP {
+            var textRequest = request
+            textRequest.options.exportPGSSUP = false
+            let hasOtherFormats = !format.isStandalone && (
+                textRequest.options.exportASS
+                    || textRequest.options.exportSRT
+                    || textRequest.options.exportVTT
+                    || textRequest.options.exportReleaseNotes
+            )
+            var result = hasOtherFormats
+                ? try textRequest.write(to: directory, format: format)
+                : SubtitleExportResult(exportedCueCount: 0, skippedNoiseCount: request.table.noise)
+            let prepared = SubtitleExporter.preparedCues(request.table.cues, cleanup: request.options.cleanup)
+            try Task.checkCancellation()
+            guard !prepared.isEmpty else { throw SubtitleExportError.noExportableCues }
+            let script = ASSExporter.render(prepared, options: pgsASSOptions)
+            let resolvedStem = request.stem(for: format)
+            let supContext = ExportFilenameContext(
+                show: request.options.presetName.isEmpty ? request.options.title : request.options.presetName,
+                episodeNumber: ExportFilenameContext.inferEpisodeNumber(from: request.options.title, fallbackStem: resolvedStem),
+                group: request.options.staffCredits?.groupName ?? "",
+                lang: format.isStandalone ? "en" : "",
+                track: "English",
+                stem: resolvedStem,
+                ext: "sup",
+                isStandalone: format.isStandalone
+            )
+            let template = request.filenameTemplate ?? ExportFilenameTemplate()
+            let supURL = template.resolveURL(in: directory, context: supContext)
+            _ = try await ASSRasterToPGSService.encodeASSToSUP(
+                script: script,
+                outputURL: supURL,
+                options: mastering.pgsOptions,
+                fontSources: pgsFontSources,
+                onProgress: onPGSProgress
+            )
+            result.supURL = supURL
+            result.exportedCueCount = prepared.count
+            outcome = ExportOutcome(result: result)
         } else {
             outcome = ExportOutcome(result: try request.write(to: directory, format: format))
         }
@@ -462,7 +567,7 @@ struct ExportHonorificsSection: View {
                 Toggle("Dual Honorifics Tracks (eng + enm)", isOn: $isDualEnabled)
                     .toggleStyle(.checkbox)
                     .font(.callout.weight(.medium))
-                    .help("Write one .ass without honorifics and one with them, and add both to the MKV copy")
+                    .help("Write one .\(fileExtension) without honorifics and one with them, and add both to the MKV copy")
                 InfoPopoverButton(
                     title: "Dual Honorifics Tracks",
                     message: "Writes two English scripts from the same cues. eng removes name honorifics such as -san and -kun. enm keeps them. Each script keeps the OP/ED templates, karaoke and LayoutRes of a single export. When MKV muxing is on, both are added as separate subtitle tracks. \(defaultReason)"

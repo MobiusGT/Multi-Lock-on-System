@@ -353,6 +353,7 @@ public struct MasteringExportTarget: Equatable, Identifiable, Sendable {
         case ass
         case srt
         case vtt
+        case sup
         case mkv
         case releaseNotes
 
@@ -361,6 +362,7 @@ public struct MasteringExportTarget: Equatable, Identifiable, Sendable {
             case .ass: "ass"
             case .srt: "srt"
             case .vtt: "vtt"
+            case .sup: "sup"
             case .mkv: "mkv"
             case .releaseNotes: "md"
             }
@@ -402,6 +404,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
     public var includeASS: Bool
     public var includeSRT: Bool
     public var includeVTT: Bool
+    public var includePGSSUP: Bool
     public var includeReleaseNotes: Bool
     public var includeMKVMux: Bool
     /// Paired honorific tracks (`eng` + `enm`) when Dual Honorifics export is enabled; empty for single-track export.
@@ -427,6 +430,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
         includeASS: Bool = true,
         includeSRT: Bool = false,
         includeVTT: Bool = false,
+        includePGSSUP: Bool = false,
         includeReleaseNotes: Bool = false,
         includeMKVMux: Bool = false,
         dualHonorificTracks: [HonorificsExportTrack] = [],
@@ -449,6 +453,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
         self.includeASS = includeASS
         self.includeSRT = includeSRT
         self.includeVTT = includeVTT
+        self.includePGSSUP = includePGSSUP
         self.includeReleaseNotes = includeReleaseNotes
         self.includeMKVMux = includeMKVMux
         self.dualHonorificTracks = dualHonorificTracks
@@ -473,6 +478,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
             && lhs.includeASS == rhs.includeASS
             && lhs.includeSRT == rhs.includeSRT
             && lhs.includeVTT == rhs.includeVTT
+            && lhs.includePGSSUP == rhs.includePGSSUP
             && lhs.includeReleaseNotes == rhs.includeReleaseNotes
             && lhs.includeMKVMux == rhs.includeMKVMux
             && lhs.dualHonorificTracks.map(\.languageCode) == rhs.dualHonorificTracks.map(\.languageCode)
@@ -507,6 +513,7 @@ public struct MasteringExportPlan: Equatable, Sendable {
 
     public var assTargets: [MasteringExportTarget] { targets.filter { $0.kind == .ass } }
     public var vttTargets: [MasteringExportTarget] { targets.filter { $0.kind == .vtt } }
+    public var supTargets: [MasteringExportTarget] { targets.filter { $0.kind == .sup } }
     public var srtTarget: MasteringExportTarget? { targets.first { $0.kind == .srt } }
     public var mkvTarget: MasteringExportTarget? { targets.first { $0.kind == .mkv } }
     public var releaseNotesTarget: MasteringExportTarget? { targets.first { $0.kind == .releaseNotes } }
@@ -554,6 +561,7 @@ public enum MasteringOperationsEngine: Sendable {
         let exportsASS = request.format.isStandalone ? request.format == .ass : request.includeASS
         let exportsSRT = request.format.isStandalone ? request.format == .srt : request.includeSRT
         let exportsVTT = request.format.isStandalone ? request.format == .vtt : request.includeVTT
+        let exportsSUP = request.format.isStandalone ? request.format == .pgsSUP : request.includePGSSUP
         let exportsNotes = !request.format.isStandalone && request.includeReleaseNotes
         let exportsMKV = !request.format.isStandalone
             && (request.format == .mkv || request.includeMKVMux)
@@ -706,6 +714,46 @@ public enum MasteringOperationsEngine: Sendable {
             }
         }
 
+        if exportsSUP {
+            if hasCustomOutputTracks {
+                let isMulti = request.outputTracks.count > 1
+                for track in request.outputTracks where !track.cues.isEmpty {
+                    let ctx = baseContext(ext: "sup", lang: track.languageCode, track: track.kind.filenameTrackToken)
+                    let filename = track.sidecarFilename(
+                        stem: cleanedStem,
+                        fileExtension: "sup",
+                        template: template.isConfigured ? template : nil,
+                        context: ctx,
+                        isMultiTrack: isMulti,
+                        isStandalone: request.format.isStandalone
+                    )
+                    let url = request.directory.appending(path: filename, directoryHint: .notDirectory)
+                    targets.append(makeTarget(kind: .sup, url: url, languageCode: track.languageCode, trackTitle: track.title))
+                }
+            } else if hasDual {
+                for track in request.dualHonorificTracks {
+                    let ctx = baseContext(ext: "sup", lang: track.languageCode, track: track.title)
+                    let filename = track.sidecarFilename(
+                        stem: cleanedStem,
+                        fileExtension: "sup",
+                        template: template.isConfigured ? template : nil,
+                        context: ctx
+                    )
+                    let url = request.directory.appending(path: filename, directoryHint: .notDirectory)
+                    targets.append(makeTarget(kind: .sup, url: url, languageCode: track.languageCode, trackTitle: track.title))
+                }
+            } else {
+                let ctx = baseContext(
+                    ext: "sup",
+                    lang: request.format.isStandalone ? "en" : "",
+                    track: "English",
+                    isStandalone: request.format.isStandalone
+                )
+                let url = template.resolveURL(in: request.directory, context: ctx)
+                targets.append(makeTarget(kind: .sup, url: url, languageCode: request.format.isStandalone ? "en" : nil, trackTitle: "English"))
+            }
+        }
+
         if exportsNotes {
             let ctx = baseContext(ext: "md", lang: "", track: "Notes", isReleaseNotes: true)
             let url = template.resolveURL(in: request.directory, context: ctx)
@@ -749,7 +797,7 @@ public enum MasteringOperationsEngine: Sendable {
         // Collect deduplicated font dependencies (configured ASS styles + explicitly attached font files).
         var fontDeps: [String] = []
         var seenFonts: Set<String> = []
-        if exportsASS {
+        if exportsASS || exportsSUP {
             let styleFonts = request.assStyleProfile?.fontFamilies ?? [request.defaultASSFontName]
             let speakerFonts = request.speakerStyleOverrides.values.compactMap(\.fontName)
             for family in styleFonts + speakerFonts {
@@ -770,7 +818,7 @@ public enum MasteringOperationsEngine: Sendable {
             targets: targets,
             fontDependencies: fontDeps,
             includesReleaseNotes: exportsNotes,
-            hasDualHonorifics: hasDual && (exportsASS || exportsVTT),
+            hasDualHonorifics: hasDual && (exportsASS || exportsVTT || exportsSUP),
             overwritingPaths: overwriting,
             duplicateFilenameCollisions: duplicates,
             sourceMediaCollisions: sourceCollisions
@@ -1151,6 +1199,8 @@ public enum MasteringOperationsEngine: Sendable {
             switch target.kind {
             case .mkv:
                 bytes += max(sourceVideoByteSize, 1_048_576) + 2_097_152
+            case .sup:
+                bytes += 33_554_432
             case .ass, .srt, .vtt, .releaseNotes:
                 bytes += 262_144
             }

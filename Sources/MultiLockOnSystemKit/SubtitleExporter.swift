@@ -118,6 +118,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     public var exportSRT: Bool
     public var exportASS: Bool
     public var exportVTT: Bool
+    public var exportPGSSUP: Bool
     public var exportReleaseNotes: Bool
     public var videoWidth: Int
     public var videoHeight: Int
@@ -149,6 +150,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         exportSRT: Bool = true,
         exportASS: Bool = true,
         exportVTT: Bool = false,
+        exportPGSSUP: Bool = false,
         exportReleaseNotes: Bool = false,
         videoWidth: Int = 1920,
         videoHeight: Int = 1080,
@@ -169,6 +171,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         self.exportSRT = exportSRT
         self.exportASS = exportASS
         self.exportVTT = exportVTT
+        self.exportPGSSUP = exportPGSSUP
         self.exportReleaseNotes = exportReleaseNotes
         self.videoWidth = max(320, videoWidth)
         self.videoHeight = max(240, videoHeight)
@@ -193,18 +196,20 @@ public struct SubtitleExportResult: Equatable, Sendable {
     public var srtURL: URL?
     public var assURL: URL?
     public var vttURL: URL?
+    public var supURL: URL?
     public var releaseNotesURL: URL?
     public var exportedCueCount: Int
     public var skippedNoiseCount: Int
 
     public var exportedFiles: [URL] {
-        [srtURL, assURL, vttURL, releaseNotesURL].compactMap { $0 }
+        [srtURL, assURL, vttURL, supURL, releaseNotesURL].compactMap { $0 }
     }
 
     public init(
         srtURL: URL? = nil,
         assURL: URL? = nil,
         vttURL: URL? = nil,
+        supURL: URL? = nil,
         releaseNotesURL: URL? = nil,
         exportedCueCount: Int,
         skippedNoiseCount: Int
@@ -212,6 +217,7 @@ public struct SubtitleExportResult: Equatable, Sendable {
         self.srtURL = srtURL
         self.assURL = assURL
         self.vttURL = vttURL
+        self.supURL = supURL
         self.releaseNotesURL = releaseNotesURL
         self.exportedCueCount = exportedCueCount
         self.skippedNoiseCount = skippedNoiseCount
@@ -229,7 +235,7 @@ public enum SubtitleExportError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .noFormatsSelected:
-            "Select at least one output format (.srt, .vtt, .ass, or Release Notes) before exporting."
+            "Select at least one output format (.srt, .vtt, .ass, .sup, or Release Notes) before exporting."
         case .noExportableCues:
             "There are no non-noise subtitle cues with text to export."
         case .destinationNotDirectory(let path):
@@ -834,9 +840,22 @@ public enum ASSExporter: Sendable {
 // MARK: - Unified File Exporter
 
 public enum SubtitleExportFormat: String, CaseIterable, Codable, Sendable {
-    case ass, srt, vtt, combined, mkv
+    case ass, srt, vtt, pgsSUP, combined, mkv
 
-    public var isStandalone: Bool { self == .ass || self == .srt || self == .vtt }
+    public var isStandalone: Bool {
+        self == .ass || self == .srt || self == .vtt || self == .pgsSUP
+    }
+
+    public var fileExtension: String {
+        switch self {
+        case .ass: "ass"
+        case .srt: "srt"
+        case .vtt: "vtt"
+        case .pgsSUP: "sup"
+        case .combined: "ass"
+        case .mkv: "mkv"
+        }
+    }
 }
 
 /// Coordinates atomic UTF-8 export of `.srt`, styled `.ass`, and optional `<stem>_release_notes.md`,

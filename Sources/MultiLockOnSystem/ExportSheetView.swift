@@ -25,7 +25,7 @@ struct ExportedSubtitleFile: Identifiable, Hashable, Sendable, Transferable {
 
     static var transferRepresentation: some TransferRepresentation {
         ProxyRepresentation(exporting: \.fileURL)
-        FileRepresentation(exportedContentType: .plainText) { item in
+        FileRepresentation(exportedContentType: .data) { item in
             SentTransferredFile(item.fileURL)
         }
     }
@@ -48,7 +48,12 @@ struct ExportSheetView: View {
     @State private var includeSRT: Bool = true
     @State private var includeASS: Bool = true
     @State private var includeVTT: Bool = false
+    @State private var includePGSSUP: Bool = false
     @State private var includeReleaseNotes: Bool = false
+    @State private var pgsResolution: PGSResolutionPreset = .hd1080
+    @State private var pgsFrameRate: PGSFrameRate = .fps23_976
+    @State private var pgsAnimationMode: PGSAnimationMode = .auto
+    @State private var pgsProgressText: String? = nil
     @State private var injectOPEDTemplates: Bool = true
     @State private var includeKaraoke: Bool = true
     @State private var destinationURL: URL = FileManager.default.temporaryDirectory
@@ -155,8 +160,8 @@ struct ExportSheetView: View {
 
     private var matchedOPEDTemplates: [MatchedChapterTemplate] { context?.templates ?? [] }
 
-    /// S-057 karaoke merges into the exported `.ass` through `extraASSBundles`.
-    private var includesKaraoke: Bool { exportsASS && includeKaraoke && context?.karaoke != nil }
+    /// S-057 karaoke merges into the exported `.ass` (and `.sup` rasterization) through `extraASSBundles`.
+    private var includesKaraoke: Bool { usesASSRendering && includeKaraoke && context?.karaoke != nil }
 
     private var opedTemplatesPopoverMessage: String {
         let items = matchedOPEDTemplates.map { match in
@@ -177,13 +182,13 @@ struct ExportSheetView: View {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     if hasExportTarget {
                         formatsSection
-                        if exportsASS || exportsVTT {
+                        if exportsASS || exportsVTT || exportsSUP {
                             ExportHonorificsSection(
                                 analysis: honorificAnalysis,
                                 candidates: honorificCandidates,
                                 policy: honorificsPolicy,
                                 stem: context?.stem(for: format) ?? filenameStem,
-                                fileExtension: exportsASS ? "ass" : "vtt",
+                                fileExtension: exportsASS ? "ass" : (exportsSUP ? "sup" : "vtt"),
                                 filenameTemplate: context?.filenameTemplate,
                                 filenameContext: currentFilenameContext,
                                 canEditRules: honorificsPreset != nil && exportTask == nil,
@@ -192,7 +197,7 @@ struct ExportSheetView: View {
                                 onAddRule: addHonorificRule
                             )
                         }
-                        if exportsASS || exportsSRT || exportsVTT {
+                        if exportsASS || exportsSRT || exportsVTT || exportsSUP {
                             ExportOutputTracksSection(
                                 cueCounts: outputTrackCueCounts,
                                 totalCueCount: context?.table.trackBuilderInputs.count ?? 0,
@@ -231,6 +236,10 @@ struct ExportSheetView: View {
                             mkvChaptersSection
                         }
                         destinationSection
+
+                        if let pgsProgressText {
+                            pgsProgressBanner(message: pgsProgressText)
+                        }
 
                         if let errorMessage {
                             errorBanner(message: errorMessage)
@@ -287,13 +296,13 @@ struct ExportSheetView: View {
         .onAppear { model.flushPendingCueEdits() }
         .task(id: model.exportRevision) { await loadContext() }
         .task(id: PreflightKey(revision: loadedRevision, style: styleDraft, cleanup: cleanup,
-                               ass: exportsASS, inject: injectOPEDTemplates, karaoke: includesKaraoke)) {
+                               ass: usesASSRendering, inject: injectOPEDTemplates, karaoke: includesKaraoke)) {
             preflight = nil
             copiedSummary = false
             guard let context else { return }
             do {
                 try await Task.sleep(for: .milliseconds(200))
-                let result = try await context.preflight(style: styleDraft, cleanup: exportCleanup, includeASS: exportsASS,
+                let result = try await context.preflight(style: styleDraft, cleanup: exportCleanup, includeASS: usesASSRendering,
                                                          injectTemplates: injectOPEDTemplates, includeKaraoke: includesKaraoke)
                 try Task.checkCancellation()
                 preflight = result
@@ -304,8 +313,8 @@ struct ExportSheetView: View {
             }
         }
         .task(id: HonorificsKey(revision: loadedRevision, policy: honorificsPolicy,
-                                rules: honorificsPreset?.customHonorifics ?? [], active: exportsASS || exportsVTT)) {
-            guard (exportsASS || exportsVTT), let context else { return }
+                                rules: honorificsPreset?.customHonorifics ?? [], active: exportsASS || exportsVTT || exportsSUP)) {
+            guard (exportsASS || exportsVTT || exportsSUP), let context else { return }
             do {
                 let found = try await ExportContext.analyzeHonorifics(context.table.honorifics, engine: honorificsEngine)
                 try Task.checkCancellation()
@@ -388,7 +397,7 @@ struct ExportSheetView: View {
     }
 
     private var exportsDualHonorifics: Bool {
-        (exportsASS || exportsVTT) && dualHonorifics && honorificAnalysis?.hasHonorificVariants == true
+        (exportsASS || exportsVTT || exportsSUP) && dualHonorifics && honorificAnalysis?.hasHonorificVariants == true
     }
 
     private var orderedSelectedOutputTracks: [SubtitleOutputTrackKind] {
@@ -460,6 +469,7 @@ struct ExportSheetView: View {
             includeASS: includeASS,
             includeSRT: includeSRT,
             includeVTT: includeVTT,
+            includePGSSUP: includePGSSUP,
             includeReleaseNotes: includeReleaseNotes,
             includeMKVMux: alsoMuxMKV,
             dualHonorificTracks: dualTracks,
@@ -517,7 +527,7 @@ struct ExportSheetView: View {
             if let report = preflight {
                 Text("[CHECK] \(report.check) · [TIMING] \(report.timing) · \(report.templateStatus)")
                     .monospacedDigit()
-                if exportsASS { fontStatus(report.fonts) }
+                if usesASSRendering { fontStatus(report.fonts) }
             } else {
                 Text("Checking cues and templates…").foregroundStyle(.secondary)
             }
@@ -756,21 +766,22 @@ struct ExportSheetView: View {
                         case .ass: "ASS Subtitle File (.ass)"
                         case .srt: "SRT Subtitle File (.srt)"
                         case .vtt: "WebVTT Subtitle File (.vtt)"
+                        case .pgsSUP: "Blu-ray PGS (.sup)"
                         case .combined: "Combined / Custom Files"
                         case .mkv: "MKV Mux (.muxed.mkv)"
                         }
                     }
                     .help(help)
-                    InfoPopoverButton(title: "Export Format", message: "ASS preserves styles, placement, staff credits and matching opening and ending templates. SRT keeps dialogue and basic italics. WebVTT (.vtt) exports clean UTF-8 cues with <i> italics and line:10% top placement for Jellyfin and web players. Combined lets you pick multiple formats and release notes. MKV creates a separate video copy alongside the selected subtitles.")
+                    InfoPopoverButton(title: "Export Format", message: "ASS preserves styles, placement, staff credits and matching opening and ending templates. SRT keeps dialogue and basic italics. WebVTT (.vtt) exports clean UTF-8 cues with <i> italics and line:10% top placement for Jellyfin and web players. Blu-ray PGS (.sup) rasterizes styled ASS bitmaps in pure Swift with BT.709 palettes and 90 kHz timing. Combined lets you pick multiple formats and release notes. MKV creates a separate video copy alongside the selected subtitles.")
                 }
                 .onChange(of: format) { _, choice in
                     alsoMuxMKV = choice == .mkv
                     showMuxSection = alsoMuxMKV
-                    if choice == .mkv && !includeASS && !includeSRT && !includeVTT { includeASS = true }
+                    if choice == .mkv && !includeASS && !includeSRT && !includeVTT && !includePGSSUP { includeASS = true }
                 }
                 if format.isStandalone {
                     let previewName = liveExportPlan?.previewFilenames.joined(separator: "  ·  ")
-                        ?? "\(filenameStem).en.\(format.rawValue)"
+                        ?? "\(filenameStem).en.\(format.fileExtension)"
                     Text(previewName)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
@@ -806,9 +817,23 @@ struct ExportSheetView: View {
                         detail: "Aegisub v4+ script matching \(exportWidth)×\(exportHeight) with Default, Top (\\an8), Secondary, and Typeset (\\pos + BGR color) styles.",
                         help: "Export a styled Aegisub-compatible .ass file preserving positioning, italics, dual speakers, and colored signs"
                     )
+
+                    Divider()
+
+                    formatToggleRow(
+                        isOn: $includePGSSUP,
+                        title: "Blu-ray PGS (.sup)",
+                        filename: liveExportPlan?.supTargets.map(\.filename).joined(separator: ", ") ?? "\(filenameStem).sup",
+                        detail: "Pure-Swift HDMV PGS bitmap subtitles rasterized from your ASS styling with BT.709 palettes and exact 90 kHz timestamps.",
+                        help: "Export Blu-ray PGS (.sup) bitmap subtitles (supports Dual eng/enm and Track Builder outputs)"
+                    )
                 }
 
-                if isSubCompareExport && exportsASS && !model.subCompareTracksWithNonDialogueASS.isEmpty {
+                if exportsSUP {
+                    pgsOptionsSection
+                }
+
+                if isSubCompareExport && usesASSRendering && !model.subCompareTracksWithNonDialogueASS.isEmpty {
                     let mergeTracks = model.subCompareTracksWithNonDialogueASS
                     let slotOptions: [Int] = [-1] + mergeTracks.map(\.slotIndex)
                     HStack(spacing: Space.sm) {
@@ -846,7 +871,7 @@ struct ExportSheetView: View {
                     .padding(.leading, Space.xl)
                 }
 
-                if exportsASS && !matchedOPEDTemplates.isEmpty {
+                if usesASSRendering && !matchedOPEDTemplates.isEmpty {
                     HStack(spacing: Space.xs) {
                         Toggle("Inject Show Preset OP/ED .ass Templates (\(matchedOPEDTemplates.count))", isOn: $injectOPEDTemplates)
                             .toggleStyle(.checkbox)
@@ -861,7 +886,7 @@ struct ExportSheetView: View {
                     .padding(.leading, Space.xl)
                 }
 
-                if exportsASS, let karaoke = context?.karaoke {
+                if usesASSRendering, let karaoke = context?.karaoke {
                     karaokeMergeRow(karaoke)
                 }
 
@@ -889,6 +914,96 @@ struct ExportSheetView: View {
                     .strokeBorder(Surface.hairline, lineWidth: 1)
             )
         }
+    }
+
+    private var pgsOptionsSection: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.xs) {
+                Label("Blu-ray PGS Options", systemImage: "photo.on.rectangle.angled")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                InfoPopoverButton(
+                    title: "Blu-ray PGS (.sup) Rasterization",
+                    message: "Renders styled ASS subtitles in pure Swift via PsychoFrame (straight RGBA8) into Blu-ray HDMV PGS bitmaps with BT.709 limited-range palettes, 2-object disjoint region splitting, and exact 90 kHz timestamps.\n\nAuto chooses fast Static Spans for standard dialogue and automatically switches to Frame-Accurate mode when \\fad, \\fade, \\move, \\t, or karaoke \\k tags are present."
+                )
+                Spacer(minLength: 0)
+            }
+
+            Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+                GridRow {
+                    Text("Resolution")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    AdaptiveOptionPicker(
+                        "Resolution",
+                        options: PGSResolutionPreset.allCases,
+                        selection: $pgsResolution,
+                        help: "Target PGS canvas resolution (720p, 1080p default, or 2160p UHD)"
+                    ) { $0.displayLabel }
+                    .disabled(exportTask != nil)
+                    .accessibilityLabel("PGS Canvas Resolution")
+                }
+
+                GridRow {
+                    Text("Frame Rate")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    AdaptiveOptionPicker(
+                        "Frame Rate",
+                        options: PGSFrameRate.exportSheetCases,
+                        selection: $pgsFrameRate,
+                        help: "Blu-ray PCS frame rate and rational frame grid for animated spans"
+                    ) { $0.displayLabel }
+                    .disabled(exportTask != nil)
+                    .accessibilityLabel("PGS Frame Rate")
+                }
+
+                GridRow {
+                    Text("Animated Tag Mode")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    AdaptiveOptionPicker(
+                        "Animated Tag Mode",
+                        options: PGSAnimationMode.allCases,
+                        selection: $pgsAnimationMode,
+                        help: "Auto detects animated ASS tags; Static Spans samples cue boundaries; Frame-Accurate steps every active video frame"
+                    ) { $0.displayLabel }
+                    .disabled(exportTask != nil)
+                    .accessibilityLabel("PGS Animated Tag Mode")
+                }
+            }
+        }
+        .padding(Space.sm)
+        .background(Surface.cardHover, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                .strokeBorder(Surface.hairline, lineWidth: 1)
+        )
+    }
+
+    private func pgsProgressBanner(message: String) -> some View {
+        HStack(spacing: Space.sm) {
+            ProgressView()
+                .controlSize(.small)
+            Text(message)
+                .font(.callout.monospacedDigit())
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: Space.xs)
+            Button("Stop") {
+                exportTask?.cancel()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Cancel PGS bitmap rasterization and delete any partial temporary file")
+            .accessibilityLabel("Stop PGS Rasterization")
+        }
+        .padding(Space.md)
+        .background(Surface.infoFill, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                .strokeBorder(Surface.info.opacity(0.45), lineWidth: 1)
+        )
     }
 
     private func liveFilenamePreviewRow(_ plan: MasteringExportPlan) -> some View {
@@ -2570,11 +2685,23 @@ struct ExportSheetView: View {
         if let ass = result.assURL {
             list.append(ExportedSubtitleFile(fileURL: ass, formatLabel: "ASS v4+", symbol: "textformat.alt"))
         }
+        if let sup = result.supURL {
+            list.append(ExportedSubtitleFile(fileURL: sup, formatLabel: "PGS (.sup)", symbol: "photo.on.rectangle.angled"))
+        }
         for sidecar in sidecars {
-            let label = sidecar.fileExtension == "vtt"
-                ? "VTT · \(sidecar.track.languageCode)"
-                : "ASS · \(sidecar.track.languageCode)"
-            let symbol = sidecar.fileExtension == "vtt" ? "captions.bubble.fill" : "textformat.alt"
+            let label: String
+            let symbol: String
+            switch sidecar.fileExtension {
+            case "vtt":
+                label = "VTT · \(sidecar.track.languageCode)"
+                symbol = "captions.bubble.fill"
+            case "sup":
+                label = "PGS · \(sidecar.track.languageCode)"
+                symbol = "photo.on.rectangle.angled"
+            default:
+                label = "ASS · \(sidecar.track.languageCode)"
+                symbol = "textformat.alt"
+            }
             list.append(ExportedSubtitleFile(fileURL: sidecar.url, formatLabel: label, symbol: symbol))
         }
         for sidecar in builtSidecars {
@@ -2583,6 +2710,7 @@ struct ExportSheetView: View {
             let symbol: String = switch sidecar.fileExtension {
             case "vtt": "captions.bubble.fill"
             case "srt": "captions.bubble"
+            case "sup": "photo.on.rectangle.angled"
             default: "textformat.alt"
             }
             list.append(ExportedSubtitleFile(fileURL: sidecar.url, formatLabel: label, symbol: symbol))
@@ -2611,7 +2739,7 @@ struct ExportSheetView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(focusedField == nil ? .defaultAction : nil)
-            .disabled(exportTask != nil || loadedRevision != model.exportRevision || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && !includeVTT && (!includeReleaseNotes || alsoMuxMKV)) || (liveExportPlan?.hasBlockingCollisions == true))
+            .disabled(exportTask != nil || loadedRevision != model.exportRevision || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && !includeVTT && !includePGSSUP && (!includeReleaseNotes || alsoMuxMKV)) || (liveExportPlan?.hasBlockingCollisions == true))
             .help("Write selected subtitle files to the destination folder (Return)")
         }
         .padding(.horizontal, Space.xl)
@@ -2637,6 +2765,8 @@ struct ExportSheetView: View {
     private var exportsASS: Bool { format.isStandalone ? format == .ass : includeASS }
     private var exportsSRT: Bool { format.isStandalone ? format == .srt : includeSRT }
     private var exportsVTT: Bool { format.isStandalone ? format == .vtt : includeVTT }
+    private var exportsSUP: Bool { format.isStandalone ? format == .pgsSUP : includePGSSUP }
+    private var usesASSRendering: Bool { exportsASS || exportsSUP }
 
     private var exportCleanup: SubtitleCleanupOptions {
         var options = cleanup
@@ -2652,6 +2782,7 @@ struct ExportSheetView: View {
         request.options.exportSRT = includeSRT
         request.options.exportASS = includeASS
         request.options.exportVTT = includeVTT
+        request.options.exportPGSSUP = includePGSSUP
         request.options.exportReleaseNotes = includeReleaseNotes
         request.options.cleanup = exportCleanup
         request.options.assStyle = styleDraft
@@ -2659,8 +2790,14 @@ struct ExportSheetView: View {
 
         let destination = destinationURL
         let selectedFormat = format
-        let inject = exportsASS && injectOPEDTemplates
+        let inject = usesASSRendering && injectOPEDTemplates
         let karaoke = includesKaraoke
+        let activePGSOptions = PGSEncodeOptions(
+            resolution: pgsResolution,
+            frameRate: pgsFrameRate,
+            animationMode: pgsAnimationMode,
+            isForced: false
+        )
         let cache = !request.isComparison && model.autoPurgeHeavyCacheAfterExport ? model.stageCache : nil
         let muxSource = !format.isStandalone && (format == .mkv || alsoMuxMKV) ? request.muxSource : nil
         let plannedMKVURL = liveExportPlan?.mkvTarget?.url
@@ -2689,7 +2826,10 @@ struct ExportSheetView: View {
             collectFonts: masteringOn && masterCollectFonts,
             excludeSystemFonts: masterExcludeSystemFonts,
             hygiene: masteringOn && masterHygiene,
-            hygieneMergePaths: hygieneMergePaths
+            hygieneMergePaths: hygieneMergePaths,
+            includePGSSUP: exportsSUP,
+            pgsOptions: activePGSOptions,
+            pgsFontAttachmentPaths: fonts
         )
         if mastering.needsWorker { mastering.launch = model.makeMasteringLaunch() }
         let shouldVerifyMaster = verifyMuxedMaster
@@ -2704,13 +2844,20 @@ struct ExportSheetView: View {
             defer {
                 isMuxing = false
                 isVerifyingMaster = false
+                pgsProgressText = nil
                 exportTask = nil
             }
             do {
                 let outcome = try await request.exportMastered(
                     to: destination, format: selectedFormat, injectTemplates: inject,
-                    includeKaraoke: karaoke, mastering: mastering, purgeCache: cache
+                    includeKaraoke: karaoke, mastering: mastering, purgeCache: cache,
+                    onPGSProgress: { progress in
+                        Task { @MainActor in
+                            pgsProgressText = progress.message
+                        }
+                    }
                 )
+                pgsProgressText = nil
                 try Task.checkCancellation()
                 if cache != nil { model.cacheRevision &+= 1 }
                 let result = outcome.result
@@ -2737,13 +2884,14 @@ struct ExportSheetView: View {
                         recordedFonts.append(name)
                     }
                 }
-                let muxTracks = outcome.assSidecars
+                let muxTracks = outcome.assSidecars.isEmpty ? outcome.supSidecars : outcome.assSidecars
                 let builtMuxSidecars: [BuiltTrackSidecar] = {
                     guard !outcome.builtTrackSidecars.isEmpty else { return [] }
                     var chosen: [BuiltTrackSidecar] = []
                     for kind in SubtitleOutputTrackKind.allCases {
                         let matching = outcome.builtTrackSidecars.filter { $0.track.kind == kind }
                         if let preferred = matching.first(where: { $0.fileExtension == "ass" })
+                            ?? matching.first(where: { $0.fileExtension == "sup" })
                             ?? matching.first(where: { $0.fileExtension == "srt" })
                             ?? matching.first(where: { $0.fileExtension == "vtt" })
                         {
@@ -2752,7 +2900,7 @@ struct ExportSheetView: View {
                     }
                     return chosen
                 }()
-                let single = result.assURL ?? result.srtURL ?? result.vttURL
+                let single = result.assURL ?? result.supURL ?? result.srtURL ?? result.vttURL
                 let effectiveDefaultLang: String = {
                     if let def = builtMuxSidecars.first(where: { $0.track.isDefault }) {
                         return def.track.languageCode

@@ -1902,7 +1902,7 @@ public enum SubtitleRelayTranslationEngine: Sendable {
             return SRTExporter.render(cues, timingOffsetMs: options.assStyle.globalTimingOffsetMs)
         case .vtt:
             return VTTExporter.render(cues, timingOffsetMs: options.assStyle.globalTimingOffsetMs)
-        case .combined, .mkv:
+        case .combined, .mkv, .pgsSUP:
             return ASSExporter.render(cues, options: options)
         }
     }
