@@ -275,6 +275,8 @@ final class AppModel {
     @ObservationIgnored var seasonIntelligenceGeneration: UInt64 = 0
     /// 12-20a-2 bumped whenever Season Translation Memory or OCR Correction Memory changes (never invalidates Stage Cache or MasteringFingerprint).
     var seasonMemoryRevision: UInt64 = 0
+    /// 12-21b count of locked cues skipped by the most recent batch cue mutation (Smart Rewrap, QC Fix-It, Find & Replace, Split, Bulk Shift, Relay/Recap/TM/OCR Apply).
+    var lastBatchSkippedLockedCount: Int = 0
     // 12-19b Season Progress Matrix (`AppModel+SeasonProgress.swift`), evaluated off the main actor.
     var seasonProgressSummary: SeasonProgressSummary?
     var seasonProgressPresetFilter: UUID?

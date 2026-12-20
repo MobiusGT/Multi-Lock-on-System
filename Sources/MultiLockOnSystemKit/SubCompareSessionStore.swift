@@ -319,20 +319,35 @@ public enum SubCompareConsensusEngine: Sendable {
 
     /// Auto-fills every unreviewed consensus row with the preferred track's (`preferredSlot`, falling back
     /// to first loaded slot) exact punctuation/casing and marks those rows reviewed.
+    /// Skips rows whose text is locked via `CueLockFlags.text`.
     public static func autoFillConsensusRows(
         in rows: [SubCompareRow],
         loadedSlots: [Int],
         preferredSlot: Int
     ) -> (rows: [SubCompareRow], filledCount: Int) {
+        let detailed = autoFillConsensusRowsWithLockReport(in: rows, loadedSlots: loadedSlots, preferredSlot: preferredSlot)
+        return (detailed.rows, detailed.filledCount)
+    }
+
+    public static func autoFillConsensusRowsWithLockReport(
+        in rows: [SubCompareRow],
+        loadedSlots: [Int],
+        preferredSlot: Int
+    ) -> (rows: [SubCompareRow], filledCount: Int, skippedLockedCount: Int) {
         guard loadedSlots.count >= 2, !rows.isEmpty else {
-            return (rows, 0)
+            return (rows, 0, 0)
         }
         var updated = rows
         var filled = 0
+        var skippedLocked = 0
 
         for i in updated.indices {
             if updated[i].isReviewed { continue }
             guard isConsensusRow(updated[i], loadedSlots: loadedSlots) else { continue }
+            if !updated[i].cueLocks.canMutateText {
+                skippedLocked += 1
+                continue
+            }
 
             let chosenSlot = updated[i].cells[preferredSlot] != nil
                 ? preferredSlot
@@ -346,7 +361,7 @@ public enum SubCompareConsensusEngine: Sendable {
             updated[i].isReviewed = true
             filled += 1
         }
-        return (updated, filled)
+        return (updated, filled, skippedLocked)
     }
 
     /// Steps strictly across conflict rows (`status != .identical`), prioritizing unreviewed conflicts first

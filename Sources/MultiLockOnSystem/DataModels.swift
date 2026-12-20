@@ -454,6 +454,14 @@ nonisolated final class SubtitleCue {
     var userApprovedText: Bool = false
     var userApprovedTiming: Bool = false
     var isBookmarked: Bool = false
+    /// 12-21b persisted `CueLockFlags` bitmask (default `0` for transparent SwiftData migration;
+    /// toggling locks never invalidates Stage 1–3.5 caches or `MasteringFingerprint`).
+    var cueLocksRawValue: Int = 0
+
+    var cueLocks: CueLockFlags {
+        get { CueLockFlags(intRawValue: cueLocksRawValue) }
+        set { cueLocksRawValue = newValue.intRawValue }
+    }
 
     var shouldSuppressLowTextConfidenceComment: Bool { userModifiedText || userApprovedText }
     var shouldSuppressLowTimingConfidenceComment: Bool { userModifiedTiming || userApprovedTiming }

@@ -80,6 +80,8 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
     /// 12-18: the event's ASS style when it is known (imported tracks). Nil means the style the
     /// exporter writes for this cue: `Typeset`, `Top` or `Default`.
     public var styleName: String?
+    /// 12-21b independent per-cue locks; cues with `.text` locked are skipped by mechanical text fixes.
+    public var locks: CueLockFlags
 
     public init(
         id: UUID = UUID(),
@@ -90,7 +92,8 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
         text: String,
         isTypeset: Bool = false,
         isNoise: Bool = false,
-        styleName: String? = nil
+        styleName: String? = nil,
+        locks: CueLockFlags = []
     ) {
         self.id = id
         self.index = index
@@ -101,6 +104,7 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
         self.isTypeset = isTypeset
         self.isNoise = isNoise
         self.styleName = styleName
+        self.locks = locks
     }
 
     /// The `[V4+ Styles]` name this event uses.
@@ -108,7 +112,7 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
         styleName ?? (isTypeset ? "Typeset" : (zone == .top ? "Top" : "Default"))
     }
 
-    public init(id: UUID = UUID(), exportable: ExportableSubtitleCue) {
+    public init(id: UUID = UUID(), exportable: ExportableSubtitleCue, locks: CueLockFlags = []) {
         self.id = id
         self.index = exportable.index
         self.startMs = exportable.startMs
@@ -117,6 +121,7 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
         self.text = exportable.text
         self.isTypeset = exportable.isTypeset
         self.isNoise = exportable.isNoise
+        self.locks = locks
     }
 }
 

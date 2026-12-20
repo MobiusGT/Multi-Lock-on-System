@@ -556,11 +556,24 @@ extension AppModel {
             targets[cueID] = suggested
         }
 
+        func isTextLocked(_ source: SeasonEpisodeSource, _ cueID: UUID) -> Bool {
+            switch source {
+            case .extractionJob: fetchCue(uid: cueID)?.cueLocks.isTextLocked ?? false
+            case .comparisonSession: subCompareRows.first { $0.id == cueID }?.cueLocks.isTextLocked ?? false
+            }
+        }
+
+        var skippedLocked = 0
         let changes: [SeasonTextChange] = order.compactMap { cueID in
             guard let source = sources[cueID], let from = original[cueID], let to = targets[cueID], from != to else { return nil }
+            if isTextLocked(source, cueID) {
+                skippedLocked += 1
+                return nil
+            }
             return SeasonTextChange(source: source, cueID: cueID, fromText: from, toText: to,
                                     fromModified: isModified(source, cueID), toModified: true)
         }
+        lastBatchSkippedLockedCount = skippedLocked
         guard !changes.isEmpty else {
             refreshSeasonConsistency()
             return

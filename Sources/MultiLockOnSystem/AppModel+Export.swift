@@ -161,7 +161,8 @@ nonisolated struct ExportCueTable: Sendable {
         rows.map { row in
             SubtitleQCCueInput(
                 id: row.id, index: row.rowIndex, startMs: row.masterStartMs, endMs: row.masterEndMs,
-                zone: row.masterIsTopZone ? .top : .bottom, text: row.masterText, isTypeset: false, isNoise: false
+                zone: row.masterIsTopZone ? .top : .bottom, text: row.masterText, isTypeset: false, isNoise: false,
+                locks: row.cueLocks
             )
         }
     }

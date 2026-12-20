@@ -677,17 +677,27 @@ extension AppModel {
         undoManager: UndoManager? = nil
     ) {
         var previous: [SubCompareRow] = []
+        var skippedLocked = 0
         for update in updates {
             guard let idx = subCompareRows.firstIndex(where: { $0.id == update.id }) else { continue }
             let before = subCompareRows[idx]
+            let locks = before.cueLocks
+            if (update.startMs != before.masterStartMs && !locks.canMutateStart)
+                || (update.endMs != before.masterEndMs && !locks.canMutateEnd) {
+                skippedLocked += 1
+            }
+            let targetStart = locks.canMutateStart ? update.startMs : before.masterStartMs
+            let targetEnd = locks.canMutateEnd ? update.endMs : before.masterEndMs
+            guard targetStart < targetEnd else { continue }
             var after = TimingRecommendationEngine.applyRowTimingOverride(
-                row: before, source: .manual, customStartMs: update.startMs, customEndMs: update.endMs
+                row: before, source: .manual, customStartMs: targetStart, customEndMs: targetEnd
             )
             guard before.masterStartMs != after.masterStartMs || before.masterEndMs != after.masterEndMs else { continue }
             after.userModifiedTiming = true
             subCompareRows[idx] = after
             previous.append(before)
         }
+        lastBatchSkippedLockedCount = skippedLocked
         guard !previous.isEmpty else { return }
         refreshSubCompareLiveSubtitles()
         notifySubCompareMutated()
@@ -735,10 +745,17 @@ extension AppModel {
     ) {
         guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
         let before = subCompareRows[idx]
+        let locks = before.cueLocks
+        let effStart = locks.canMutateStart ? deltaStartMs : 0
+        let effEnd = locks.canMutateEnd ? deltaEndMs : 0
+        if (deltaStartMs != 0 && !locks.canMutateStart) || (deltaEndMs != 0 && !locks.canMutateEnd) {
+            lastBatchSkippedLockedCount = 1
+        }
+        guard effStart != 0 || effEnd != 0 else { return }
         var after = TimingRecommendationEngine.nudgeRowTiming(
             row: before,
-            deltaStartMs: deltaStartMs,
-            deltaEndMs: deltaEndMs
+            deltaStartMs: effStart,
+            deltaEndMs: effEnd
         )
         guard before.masterStartMs != after.masterStartMs || before.masterEndMs != after.masterEndMs else { return }
         after.userModifiedTiming = true
@@ -828,25 +845,32 @@ extension AppModel {
             SubtitleRewrapInput(
                 id: row.id, startMs: row.masterStartMs, endMs: row.masterEndMs, text: row.masterText,
                 isTopZone: row.masterIsTopZone, speaker: row.speakerLabel,
-                isTypeset: reviewSourceInfo(for: row).sign != nil
+                isTypeset: reviewSourceInfo(for: row).sign != nil,
+                locks: row.cueLocks
             )
         }
     }
 
     /// Commits checked line-break proposals to Master text in one `⌘Z` step (with redo).
     /// Review and approval states are kept; the edit counts as user-modified text so realignment
-    /// keeps it.
+    /// keeps it. Locked rows are skipped cleanly and reported in `lastBatchSkippedLockedCount`.
     func applySubCompareSmartRewrap(_ proposals: [SubtitleRewrapProposal], undoManager: UndoManager?) {
         let before = subCompareRows
         var rows = subCompareRows
         var applied = 0
+        var skippedLocked = 0
         for proposal in proposals where !proposal.isMerge {
             guard let index = rows.firstIndex(where: { $0.id == proposal.id }),
                   rows[index].masterText == proposal.originalTexts[0] else { continue }
+            guard rows[index].cueLocks.canMutateText else {
+                skippedLocked += 1
+                continue
+            }
             rows[index].masterText = proposal.proposedText
             rows[index].userModifiedText = true
             applied += 1
         }
+        lastBatchSkippedLockedCount = skippedLocked
         guard applied > 0 else { return }
         subCompareRows = rows
         refreshSubCompareLiveSubtitles()
@@ -873,7 +897,7 @@ extension AppModel {
     func subCompareFindReplaceItems(sessionID: UUID) -> [FindReplaceItem] {
         subCompareRows.map { row in
             FindReplaceItem(id: row.id, cueIndex: row.rowIndex, startMs: row.masterStartMs, text: row.masterText,
-                            episodeID: sessionID, episodeTitle: subCompareSessionTitle)
+                            episodeID: sessionID, episodeTitle: subCompareSessionTitle, locks: row.cueLocks)
         }
     }
 
@@ -888,15 +912,20 @@ extension AppModel {
     }
 
     /// Rewrites Master rows whose text still reads `expectedText` (and flips them to Top when asked).
-    /// Returns the rows before the change, or nil when nothing changed.
-    func rewriteSubCompareMasterRows(_ rewrites: [CueRewrite]) -> (before: [SubCompareRow], applied: Int)? {
+    /// Respects `.text` cue locks and returns `skippedLocked`.
+    func rewriteSubCompareMasterRows(_ rewrites: [CueRewrite]) -> (before: [SubCompareRow], applied: Int, skippedLocked: Int)? {
         let before = subCompareRows
         var rows = subCompareRows
         let positions = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         var applied = 0
+        var skippedLocked = 0
         for rewrite in rewrites {
             guard let index = positions[rewrite.cueID], rows[index].masterText == rewrite.expectedText else { continue }
-            let changesText = rows[index].masterText != rewrite.newText
+            let wantsTextChange = rows[index].masterText != rewrite.newText
+            let changesText = wantsTextChange && rows[index].cueLocks.canMutateText
+            if wantsTextChange && !rows[index].cueLocks.canMutateText {
+                skippedLocked += 1
+            }
             let moves = rewrite.moveToTopZone && !rows[index].masterIsTopZone
             guard changesText || moves else { continue }
             if changesText {
@@ -906,11 +935,44 @@ extension AppModel {
             if moves { rows[index].masterIsTopZone = true }
             applied += 1
         }
-        guard applied > 0 else { return nil }
+        guard applied > 0 else {
+            if skippedLocked > 0 { lastBatchSkippedLockedCount = skippedLocked }
+            return nil
+        }
         subCompareRows = rows
         refreshSubCompareLiveSubtitles()
         notifySubCompareMutated()
-        return (before, applied)
+        return (before, applied, skippedLocked)
+    }
+
+    // MARK: - 12-21b Sub Compare Independent Per-Row Text & Timing Locks (Atomic ⌘Z)
+
+    func toggleSubCompareRowTextLock(rowID: UUID, undoManager: UndoManager? = nil) {
+        guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
+        var next = subCompareRows[idx].cueLocks
+        if next.contains(.text) { next.remove(.text) } else { next.insert(.text) }
+        setSubCompareRowLocks(next, rowID: rowID, actionName: next.contains(.text) ? "Lock Row Text" : "Unlock Row Text", undoManager: undoManager)
+    }
+
+    func toggleSubCompareRowTimingLock(rowID: UUID, undoManager: UndoManager? = nil) {
+        guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
+        var next = subCompareRows[idx].cueLocks
+        if next.isTimingLocked { next.remove(.timing) } else { next.formUnion(.timing) }
+        setSubCompareRowLocks(next, rowID: rowID, actionName: next.isTimingLocked ? "Lock Row Timing" : "Unlock Row Timing", undoManager: undoManager)
+    }
+
+    func setSubCompareRowLocks(_ locks: CueLockFlags, rowID: UUID, actionName: String = "Update Row Locks", undoManager: UndoManager? = nil) {
+        guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
+        let previous = subCompareRows[idx].cueLocks
+        guard previous != locks else { return }
+        subCompareRows[idx].cueLocks = locks
+        notifySubCompareMutated()
+        let epoch = subCompareUndoEpoch
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            guard model.subCompareUndoEpoch == epoch else { return }
+            model.setSubCompareRowLocks(previous, rowID: rowID, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
     }
 
     func restoreSubCompareMasterRows(_ rows: [SubCompareRow]) {

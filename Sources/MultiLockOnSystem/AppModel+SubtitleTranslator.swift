@@ -721,24 +721,38 @@ extension AppModel {
         }
 
         var changes: [JobRelayUndoEntry] = []
+        var skippedLocked = 0
         var nextIndex = (existingCues.map(\.index).max() ?? 0) + 1
 
         for item in items where item.isIncluded {
             let translated = item.translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !translated.isEmpty else { continue }
             if let existing = byUID[item.cueID] {
-                let textChanged = existing.editedText != translated
-                let timingChanged = existing.startMs != item.startMs || existing.endMs != item.endMs
+                let locks = existing.cueLocks
+                let wantsText = existing.editedText != translated
+                let wantsStart = existing.startMs != item.startMs
+                let wantsEnd = existing.endMs != max(item.startMs, item.endMs)
+                if (wantsText && !locks.canMutateText)
+                    || (wantsStart && !locks.canMutateStart)
+                    || (wantsEnd && !locks.canMutateEnd) {
+                    skippedLocked += 1
+                }
+                let nextText = locks.canMutateText ? translated : existing.editedText
+                let nextStart = locks.canMutateStart ? item.startMs : existing.startMs
+                let nextEnd = locks.canMutateEnd ? max(nextStart, item.endMs) : existing.endMs
+                guard nextStart <= nextEnd else { continue }
+                let textChanged = existing.editedText != nextText
+                let timingChanged = existing.startMs != nextStart || existing.endMs != nextEnd
                 guard textChanged || timingChanged else { continue }
                 changes.append(JobRelayUndoEntry(
                     cueUID: existing.uid,
                     wasInserted: false,
                     beforeText: existing.editedText,
-                    afterText: translated,
+                    afterText: nextText,
                     beforeStartMs: existing.startMs,
-                    afterStartMs: item.startMs,
+                    afterStartMs: nextStart,
                     beforeEndMs: existing.endMs,
-                    afterEndMs: item.endMs,
+                    afterEndMs: nextEnd,
                     beforeModifiedText: existing.userModifiedText,
                     beforeModifiedTiming: existing.userModifiedTiming,
                     isItalic: existing.isItalic,
@@ -746,9 +760,9 @@ extension AppModel {
                     isTypeset: existing.isTypeset,
                     speakerLabel: existing.sttSpeakerLabel
                 ))
-                existing.editedText = translated
-                existing.startMs = item.startMs
-                existing.endMs = max(item.startMs, item.endMs)
+                existing.editedText = nextText
+                existing.startMs = nextStart
+                existing.endMs = nextEnd
                 if textChanged { existing.userModifiedText = true }
                 if timingChanged { existing.userModifiedTiming = true }
             } else {
@@ -789,6 +803,7 @@ extension AppModel {
             }
         }
 
+        lastBatchSkippedLockedCount = skippedLocked
         guard !changes.isEmpty else { return 0 }
         reindexCues(for: jobUID)
         job.cueCount = fetchCues(for: jobUID).count
@@ -875,19 +890,33 @@ extension AppModel {
         var rows = before
         let positions = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         var appliedCount = 0
+        var skippedLocked = 0
 
         for item in items where item.isIncluded {
             let translated = item.translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !translated.isEmpty else { continue }
             if let pos = positions[item.cueID] {
-                let textChanged = rows[pos].masterText != translated
-                let timingChanged = rows[pos].masterStartMs != item.startMs || rows[pos].masterEndMs != item.endMs
+                let locks = rows[pos].cueLocks
+                let wantsText = rows[pos].masterText != translated
+                let wantsStart = rows[pos].masterStartMs != item.startMs
+                let wantsEnd = rows[pos].masterEndMs != max(item.startMs, item.endMs)
+                if (wantsText && !locks.canMutateText)
+                    || (wantsStart && !locks.canMutateStart)
+                    || (wantsEnd && !locks.canMutateEnd) {
+                    skippedLocked += 1
+                }
+                let nextText = locks.canMutateText ? translated : rows[pos].masterText
+                let nextStart = locks.canMutateStart ? item.startMs : rows[pos].masterStartMs
+                let nextEnd = locks.canMutateEnd ? max(nextStart, item.endMs) : rows[pos].masterEndMs
+                guard nextStart <= nextEnd else { continue }
+                let textChanged = rows[pos].masterText != nextText
+                let timingChanged = rows[pos].masterStartMs != nextStart || rows[pos].masterEndMs != nextEnd
                 guard textChanged || timingChanged else { continue }
-                rows[pos].masterText = translated
+                rows[pos].masterText = nextText
                 if textChanged { rows[pos].userModifiedText = true }
                 if timingChanged {
-                    rows[pos].masterStartMs = item.startMs
-                    rows[pos].masterEndMs = max(item.startMs, item.endMs)
+                    rows[pos].masterStartMs = nextStart
+                    rows[pos].masterEndMs = nextEnd
                     rows[pos].timingSource = .manual
                     rows[pos].userModifiedTiming = true
                 }
@@ -912,6 +941,7 @@ extension AppModel {
             }
         }
 
+        lastBatchSkippedLockedCount = skippedLocked
         guard appliedCount > 0 else { return 0 }
         rows.sort { lhs, rhs in
             if lhs.masterStartMs != rhs.masterStartMs { return lhs.masterStartMs < rhs.masterStartMs }

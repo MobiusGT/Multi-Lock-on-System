@@ -118,30 +118,57 @@ public struct SubtitleQCFixResolution: Equatable, Sendable {
     public var changesText: Bool { originalText != updatedText }
 }
 
+/// 12-21b batch QC fix proposal output including locked cues cleanly skipped.
+public struct SubtitleQCFixProposalBatch: Equatable, Sendable {
+    public var proposals: [SubtitleQCFixProposal]
+    public var skippedLockedCount: Int
+
+    public init(proposals: [SubtitleQCFixProposal] = [], skippedLockedCount: Int = 0) {
+        self.proposals = proposals
+        self.skippedLockedCount = skippedLockedCount
+    }
+}
+
 /// Proposes fixes only for unambiguous mechanical findings: leaked Japanese punctuation, a same-zone
 /// collision a Top flip clears, unclosed italics and repeated spaces. Never rewrites wording, never
-/// touches `{…}` tags beyond closing italics, skips signs and noise, and never runs on extraction,
+/// touches `{…}` tags beyond closing italics, skips signs, noise and text-locked cues, and never runs on extraction,
 /// import, edit or export: only the explicit **Review Auto-Fixes…** action calls it.
 public enum SubtitleQCFixEngine {
     public static func proposals(
         for cues: [SubtitleQCCueInput],
         globalTimingOffsetMs: Int = 0
     ) -> [SubtitleQCFixProposal] {
+        proposalsWithLockReport(for: cues, globalTimingOffsetMs: globalTimingOffsetMs).proposals
+    }
+
+    public static func proposalsWithLockReport(
+        for cues: [SubtitleQCCueInput],
+        globalTimingOffsetMs: Int = 0
+    ) -> SubtitleQCFixProposalBatch {
         let collisions = Dictionary(
             SubtitleQCLinter.zoneCollisions(cues: cues, globalTimingOffsetMs: globalTimingOffsetMs).map { ($0.promotedCueID, $0) },
             uniquingKeysWith: { first, _ in first }
         )
         var proposals: [SubtitleQCFixProposal] = []
+        var skippedLockedCount = 0
         for cue in cues where !cue.isNoise && !cue.isTypeset {
             if Task.isCancelled { break }
+            var cueHadSkippedLockedFix = false
             for kind in SubtitleQCFixKind.textOrder where isNeeded(kind, in: cue.text) {
                 let after = applying(kind, to: cue.text)
                 guard after != cue.text else { continue }
+                if !cue.locks.canMutateText {
+                    cueHadSkippedLockedFix = true
+                    continue
+                }
                 proposals.append(SubtitleQCFixProposal(
                     cueID: cue.id, cueIndex: cue.index, startMs: cue.startMs, kind: kind, cueText: cue.text,
                     beforeSummary: cue.text, afterSummary: after,
                     mutation: SubtitleQCFixMutation(textChange: SubtitleQCTextChange(before: cue.text, after: after))
                 ))
+            }
+            if cueHadSkippedLockedFix {
+                skippedLockedCount += 1
             }
             if let collision = collisions[cue.id] {
                 proposals.append(SubtitleQCFixProposal(
@@ -153,11 +180,12 @@ public enum SubtitleQCFixEngine {
             }
         }
         let rank = Dictionary(uniqueKeysWithValues: SubtitleQCFixKind.allCases.enumerated().map { ($1, $0) })
-        return proposals.enumerated().sorted { lhs, rhs in
+        let sorted = proposals.enumerated().sorted { lhs, rhs in
             if lhs.element.cueIndex != rhs.element.cueIndex { return lhs.element.cueIndex < rhs.element.cueIndex }
             if lhs.element.kind != rhs.element.kind { return rank[lhs.element.kind, default: 0] < rank[rhs.element.kind, default: 0] }
             return lhs.offset < rhs.offset
         }.map(\.element)
+        return SubtitleQCFixProposalBatch(proposals: sorted, skippedLockedCount: skippedLockedCount)
     }
 
     /// Folds the selected proposals into one change per cue, in first-seen order. Text fixes re-run on the

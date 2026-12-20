@@ -7,7 +7,24 @@ public struct CueLockFlags: OptionSet, Sendable, Codable, Hashable {
     public static let text = Self(rawValue: 1 << 0)
     public static let startTime = Self(rawValue: 1 << 1)
     public static let endTime = Self(rawValue: 1 << 2)
+    public static let timing: Self = [.startTime, .endTime]
     public static let all: Self = [.text, .startTime, .endTime]
+
+    public var canMutateText: Bool { !contains(.text) }
+    public var canMutateStart: Bool { !contains(.startTime) }
+    public var canMutateEnd: Bool { !contains(.endTime) }
+    public var canMutateTiming: Bool { canMutateStart && canMutateEnd }
+
+    public var isTextLocked: Bool { contains(.text) }
+    public var isTimingLocked: Bool { contains(.startTime) || contains(.endTime) }
+
+    /// Persisted `Int` bridge for SwiftData (`SubtitleCue.cueLocksRawValue`) and `SubCompareRow.cueLocksRawValue`.
+    public var intRawValue: Int { Int(rawValue) }
+
+    public init(intRawValue: Int) {
+        let clamped = UInt8(clamping: max(0, intRawValue)) & Self.all.rawValue
+        self.init(rawValue: clamped)
+    }
 }
 
 public struct MutableCueRecord: Sendable, Equatable, Identifiable {

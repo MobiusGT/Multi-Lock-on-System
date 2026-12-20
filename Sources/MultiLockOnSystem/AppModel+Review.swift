@@ -164,13 +164,19 @@ extension AppModel {
         undoManager: UndoManager? = nil
     ) {
         guard let cue = fetchCue(uid: uid) else { return }
+        let locks = cue.cueLocks
+        let effectiveDeltaStart = locks.canMutateStart ? deltaStartMs : 0
+        let effectiveDeltaEnd = locks.canMutateEnd ? deltaEndMs : 0
+        if (deltaStartMs != 0 && !locks.canMutateStart) || (deltaEndMs != 0 && !locks.canMutateEnd) {
+            lastBatchSkippedLockedCount = 1
+        }
         let wasModified = cue.userModifiedTiming
         let prevStart = cue.startMs
         let prevEnd = cue.endMs
 
-        let nextStart = max(0, prevStart + deltaStartMs)
-        let nextEnd = max(nextStart + 150, prevEnd + deltaEndMs)
-        guard nextStart != prevStart || nextEnd != prevEnd else { return }
+        let nextStart = max(0, prevStart + effectiveDeltaStart)
+        let nextEnd = locks.canMutateEnd ? max(nextStart + 150, prevEnd + effectiveDeltaEnd) : prevEnd
+        guard nextStart < nextEnd, nextStart != prevStart || nextEnd != prevEnd else { return }
 
         cue.userModifiedTiming = true
         cue.startMs = nextStart
@@ -193,6 +199,10 @@ extension AppModel {
     func splitCue(uid: UUID, undoManager: UndoManager? = nil) -> UUID? {
         flushPendingCueEdits()
         guard let cue = fetchCue(uid: uid) else { return nil }
+        guard cue.cueLocks.isDisjoint(with: .all) else {
+            lastBatchSkippedLockedCount = 1
+            return nil
+        }
         let origStart = cue.startMs
         let origEnd = cue.endMs
         let origText = cue.editedText
@@ -285,6 +295,10 @@ extension AppModel {
         else { return }
 
         let next = jobCues[pos + 1]
+        guard cue.cueLocks.isDisjoint(with: [.text, .endTime]) && next.cueLocks.isEmpty else {
+            lastBatchSkippedLockedCount = 1
+            return
+        }
         let prevEnd = cue.endMs
         let prevText = cue.editedText
         let prevEngineB = cue.engineBText
@@ -478,6 +492,7 @@ extension AppModel {
         guard let jobCues = try? container.mainContext.fetch(descriptor) else { return (0, 0) }
         var originalTexts: [BatchTextSnapshot] = []
         var totalReplacements = 0
+        var skippedLocked = 0
 
         for cue in jobCues {
             let outcome = FindReplaceEngine.replaceAll(
@@ -487,12 +502,17 @@ extension AppModel {
                 options: options
             )
             if outcome.replacements > 0 && outcome.text != cue.editedText {
+                guard cue.cueLocks.canMutateText else {
+                    skippedLocked += 1
+                    continue
+                }
                 originalTexts.append(BatchTextSnapshot(cue))
                 cue.userModifiedText = true
                 cue.editedText = outcome.text
                 totalReplacements += outcome.replacements
             }
         }
+        lastBatchSkippedLockedCount = skippedLocked
 
         guard !originalTexts.isEmpty else { return (0, 0) }
         do { try container.mainContext.save() } catch {
@@ -621,8 +641,13 @@ extension AppModel {
 
         let cues = fetchCues(for: jobUID)
         var originals: [BatchTextSnapshot] = []
+        var skippedLocked = 0
         for item in updates {
             if let cue = cues.first(where: { $0.uid == item.uid }) {
+                guard cue.cueLocks.canMutateText else {
+                    skippedLocked += 1
+                    continue
+                }
                 originals.append(BatchTextSnapshot(cue))
                 cue.userModifiedText = true
                 cue.editedText = item.updatedText
@@ -630,6 +655,11 @@ extension AppModel {
                     .filter { $0 != CueFlagReason.unknownTerm.rawValue }
                     .joined(separator: "|")
             }
+        }
+        lastBatchSkippedLockedCount = skippedLocked
+        guard !originals.isEmpty else {
+            dismissPendingGlossaryApply()
+            return 0
         }
         updateFlaggedCount(for: jobUID)
         try? container.mainContext.save()
@@ -737,14 +767,15 @@ extension AppModel {
                 isTopZone: cue.zoneRaw == "top", speaker: cue.sttSpeakerLabel,
                 isTypeset: cue.isTypeset || cue.isTypesetSweepProbe,
                 isNoise: cue.isNoise || cue.isMissingLineProbe,
-                isLocked: cue.isDualSpeaker
+                isLocked: cue.isDualSpeaker,
+                locks: cue.cueLocks
             )
         }
     }
 
     /// Commits checked proposals as one undo step. Verified and approval states are kept; text
     /// counts as user-modified per review convention, and a merge also marks its timing modified.
-    /// Proposals whose cue changed since the preview are skipped.
+    /// Proposals whose cue changed since the preview or whose text/timing is locked are skipped.
     func applySmartRewrap(
         _ proposals: [SubtitleRewrapProposal],
         jobUID: UUID,
@@ -757,12 +788,21 @@ extension AppModel {
         var touched: [SmartRewrapCueSnapshot] = []
         var removed: [SmartRewrapRemovedCue] = []
         var deleted = Set<UUID>()
+        var skippedLocked = 0
         for proposal in proposals {
             guard let first = cues[proposal.cueIDs[0]], !deleted.contains(first.uid),
                   first.editedText == proposal.originalTexts[0] else { continue }
+            guard first.cueLocks.canMutateText else {
+                skippedLocked += 1
+                continue
+            }
             if proposal.isMerge {
                 guard let second = cues[proposal.cueIDs[1]], !deleted.contains(second.uid),
                       second.editedText == proposal.originalTexts[1], second.startMs >= first.startMs else { continue }
+                guard first.cueLocks.canMutateEnd && second.cueLocks.isEmpty else {
+                    skippedLocked += 1
+                    continue
+                }
                 touched.append(SmartRewrapCueSnapshot(first))
                 removed.append(SmartRewrapRemovedCue(second))
                 first.editedText = proposal.proposedText
@@ -783,6 +823,7 @@ extension AppModel {
                 first.userModifiedText = true
             }
         }
+        lastBatchSkippedLockedCount = skippedLocked
         guard !touched.isEmpty else { return }
         if removed.isEmpty { updateFlaggedCount(for: jobUID) } else { reindexCues(for: jobUID) }
         try? container.mainContext.save()
@@ -876,7 +917,7 @@ private actor FindReplaceCueReader {
             )
             items += try modelContext.fetch(descriptor).map {
                 FindReplaceItem(id: $0.uid, cueIndex: $0.index, startMs: $0.startMs, text: $0.editedText,
-                                episodeID: episode.id, episodeTitle: episode.title)
+                                episodeID: episode.id, episodeTitle: episode.title, locks: $0.cueLocks)
             }
         }
         return items
@@ -935,7 +976,11 @@ extension AppModel {
     /// QC Fix-It candidates for one job, matching the export sheet's QC inputs. Callers flush pending
     /// edits first when the result feeds a Fix-It sheet.
     func qcInputs(forJob jobUID: UUID) -> [SubtitleQCCueInput] {
-        fetchCues(for: jobUID).map { SubtitleQCCueInput(id: $0.uid, exportable: ExportableSubtitleCue(record: $0)) }
+        fetchCues(for: jobUID).map {
+            var input = SubtitleQCCueInput(id: $0.uid, exportable: ExportableSubtitleCue(record: $0))
+            input.locks = $0.cueLocks
+            return input
+        }
     }
 
     /// Commits checked QC Fix-It proposals as one `⌘Z` step (with redo).
@@ -959,6 +1004,7 @@ extension AppModel {
         flushPendingCueEdits()
         guard !rewrites.isEmpty else { return 0 }
         var applied = 0
+        var skippedLocked = 0
         var snapshots: [CueRewriteSnapshot] = []
         var touchedJobs: [UUID] = []
         var jobRewrites: [UUID: [CueRewrite]] = [:]
@@ -973,7 +1019,11 @@ extension AppModel {
             let before = snapshots.count
             for rewrite in jobRewrites[jobUID] ?? [] {
                 guard let cue = cues[rewrite.cueID], cue.editedText == rewrite.expectedText else { continue }
-                let changesText = cue.editedText != rewrite.newText
+                let wantsTextChange = cue.editedText != rewrite.newText
+                let changesText = wantsTextChange && cue.cueLocks.canMutateText
+                if wantsTextChange && !cue.cueLocks.canMutateText {
+                    skippedLocked += 1
+                }
                 let moves = rewrite.moveToTopZone && cue.zoneRaw != "top"
                 guard changesText || moves else { continue }
                 snapshots.append(CueRewriteSnapshot(cue))
@@ -994,7 +1044,9 @@ extension AppModel {
         if !rowRewrites.isEmpty, let result = rewriteSubCompareMasterRows(rowRewrites) {
             rowsBefore = result.before
             applied += result.applied
+            skippedLocked += result.skippedLocked
         }
+        lastBatchSkippedLockedCount = skippedLocked
         guard applied > 0 else { return 0 }
         if !touchedJobs.isEmpty {
             for jobUID in touchedJobs { updateFlaggedCount(for: jobUID) }
@@ -1212,6 +1264,7 @@ private struct CueUndoSnapshot: Sendable {
     let userApprovedText: Bool
     let userApprovedTiming: Bool
     let isBookmarked: Bool
+    let cueLocksRawValue: Int
 
     @MainActor
     init(from cue: SubtitleCue) {
@@ -1255,6 +1308,7 @@ private struct CueUndoSnapshot: Sendable {
         userApprovedText = cue.userApprovedText
         userApprovedTiming = cue.userApprovedTiming
         isBookmarked = cue.isBookmarked
+        cueLocksRawValue = cue.cueLocksRawValue
     }
 
     @MainActor
@@ -1301,6 +1355,7 @@ private struct CueUndoSnapshot: Sendable {
         cue.userApprovedText = userApprovedText
         cue.userApprovedTiming = userApprovedTiming
         cue.isBookmarked = isBookmarked
+        cue.cueLocksRawValue = cueLocksRawValue
         return cue
     }
 }

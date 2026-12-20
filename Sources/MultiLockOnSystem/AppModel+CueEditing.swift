@@ -65,6 +65,10 @@ extension AppModel {
         undoManager: UndoManager? = nil
     ) -> TranslationRevisionEntry? {
         guard let job = fetchJob(uid: jobUID), let cue = fetchCue(uid: cueUID), cue.jobUID == jobUID else { return nil }
+        guard cue.cueLocks.canMutateText else {
+            lastBatchSkippedLockedCount = 1
+            return nil
+        }
         let text = (revisedTextOverride ?? cue.qaSuggestion).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text != cue.editedText, flushPendingCueEdits() else { return nil }
         let reason = rationaleOverride ?? (cue.qaFlagReason.isEmpty ? "User-approved translation revision" : cue.qaFlagReason)
@@ -214,27 +218,78 @@ extension AppModel {
         undoManager?.setActionName("Approve Timing")
     }
 
+    // MARK: - 12-21b Independent Per-Cue Text & Timing Locks (Atomic ⌘Z, Zero Cache/Fingerprint Churn)
+
+    func toggleCueTextLock(uid: UUID, undoManager: UndoManager? = nil) {
+        guard let cue = fetchCue(uid: uid) else { return }
+        var next = cue.cueLocks
+        if next.contains(.text) { next.remove(.text) } else { next.insert(.text) }
+        setCueLocks(next, uid: uid, actionName: next.contains(.text) ? "Lock Cue Text" : "Unlock Cue Text", undoManager: undoManager)
+    }
+
+    func toggleCueTimingLock(uid: UUID, undoManager: UndoManager? = nil) {
+        guard let cue = fetchCue(uid: uid) else { return }
+        var next = cue.cueLocks
+        if next.isTimingLocked { next.remove(.timing) } else { next.formUnion(.timing) }
+        setCueLocks(next, uid: uid, actionName: next.isTimingLocked ? "Lock Cue Timing" : "Unlock Cue Timing", undoManager: undoManager)
+    }
+
+    func setCueLocks(_ locks: CueLockFlags, uid: UUID, actionName: String = "Update Cue Locks", undoManager: UndoManager? = nil) {
+        guard let cue = fetchCue(uid: uid), flushPendingCueEdits() else { return }
+        let previous = cue.cueLocks
+        guard previous != locks else { return }
+        cue.cueLocks = locks
+        do {
+            try container.mainContext.save()
+        } catch {
+            cue.cueLocks = previous
+            extractionErrorMessage = error.localizedDescription
+            return
+        }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.setCueLocks(previous, uid: uid, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
+    }
+
     /// Atomically updates start/end timestamps across one or more SwiftData cues with full `⌘Z` undo/redo.
+    /// Respects independent `.startTime` / `.endTime` cue locks and records `lastBatchSkippedLockedCount`.
+    @discardableResult
     func applyBatchCueTimings(
         _ updates: [(uid: UUID, startMs: Int, endMs: Int)],
         actionName: String,
         undoManager: UndoManager? = nil
-    ) {
-        guard !updates.isEmpty, flushPendingCueEdits() else { return }
+    ) -> Int {
+        guard !updates.isEmpty, flushPendingCueEdits() else { return 0 }
         var previousSnapshots: [(uid: UUID, startMs: Int, endMs: Int, modified: Bool)] = []
         previousSnapshots.reserveCapacity(updates.count)
+        var skippedLocked = 0
 
         for item in updates {
             guard let cue = fetchCue(uid: item.uid) else { continue }
-            let clampedStart = max(0, min(359_999_999, item.startMs))
-            let clampedEnd = max(clampedStart + 100, min(360_000_000, item.endMs))
+            let locks = cue.cueLocks
+            let wantsStart = item.startMs != cue.startMs
+            let wantsEnd = item.endMs != cue.endMs
+            let blockedStart = wantsStart && !locks.canMutateStart
+            let blockedEnd = wantsEnd && !locks.canMutateEnd
+            if blockedStart || blockedEnd {
+                skippedLocked += 1
+            }
+            let targetStart = locks.canMutateStart ? item.startMs : cue.startMs
+            let targetEnd = locks.canMutateEnd ? item.endMs : cue.endMs
+            let clampedStart = max(0, min(359_999_999, targetStart))
+            let clampedEnd = locks.canMutateEnd
+                ? max(clampedStart + 100, min(360_000_000, targetEnd))
+                : max(0, min(360_000_000, targetEnd))
+            guard clampedStart < clampedEnd else { continue }
             guard cue.startMs != clampedStart || cue.endMs != clampedEnd else { continue }
             previousSnapshots.append((cue.uid, cue.startMs, cue.endMs, cue.userModifiedTiming))
             cue.startMs = clampedStart
             cue.endMs = clampedEnd
             cue.userModifiedTiming = true
         }
-        guard !previousSnapshots.isEmpty else { return }
+        lastBatchSkippedLockedCount = skippedLocked
+        guard !previousSnapshots.isEmpty else { return 0 }
 
         do {
             try container.mainContext.save()
@@ -247,10 +302,11 @@ extension AppModel {
                 }
             }
             extractionErrorMessage = error.localizedDescription
-            return
+            return 0
         }
 
         registerBatchCueTimingUndo(previousSnapshots, actionName: actionName, undoManager: undoManager)
+        return previousSnapshots.count
     }
 
     private func registerBatchCueTimingUndo(

@@ -197,14 +197,21 @@ public struct FindReplaceItem: Identifiable, Equatable, Sendable {
     /// Extraction Job (or Sub Compare session) the cue belongs to. Set for season scope.
     public var episodeID: UUID?
     public var episodeTitle: String?
+    /// 12-21b independent per-cue locks; items with `.text` locked are skipped and counted.
+    public var locks: CueLockFlags
 
-    public init(id: UUID, cueIndex: Int, startMs: Int, text: String, episodeID: UUID? = nil, episodeTitle: String? = nil) {
+    public init(
+        id: UUID, cueIndex: Int, startMs: Int, text: String,
+        episodeID: UUID? = nil, episodeTitle: String? = nil,
+        locks: CueLockFlags = []
+    ) {
         self.id = id
         self.cueIndex = cueIndex
         self.startMs = startMs
         self.text = text
         self.episodeID = episodeID
         self.episodeTitle = episodeTitle
+        self.locks = locks
     }
 }
 
@@ -244,15 +251,18 @@ public struct FindReplacePreview: Equatable, Sendable {
     public var totalMatches: Int
     /// Tag and escape matches skipped across every scanned cue, including cues with no visible match.
     public var totalSkippedTagMatches: Int
+    /// 12-21b cues that matched the query but were skipped because `.text` is locked.
+    public var skippedLockedCount: Int
     public var error: FindReplacePatternError?
 
     public init(
         proposals: [FindReplaceMatchProposal] = [], totalMatches: Int = 0,
-        totalSkippedTagMatches: Int = 0, error: FindReplacePatternError? = nil
+        totalSkippedTagMatches: Int = 0, skippedLockedCount: Int = 0, error: FindReplacePatternError? = nil
     ) {
         self.proposals = proposals
         self.totalMatches = totalMatches
         self.totalSkippedTagMatches = totalSkippedTagMatches
+        self.skippedLockedCount = skippedLockedCount
         self.error = error
     }
 
@@ -327,6 +337,10 @@ public enum ASSTagSafeReplaceEngine {
             let outcome = matcher.apply(item.text)
             preview.totalSkippedTagMatches += outcome.skippedTagMatches
             guard outcome.replacements > 0, outcome.text != item.text else { continue }
+            if !item.locks.canMutateText {
+                preview.skippedLockedCount += 1
+                continue
+            }
             preview.totalMatches += outcome.replacements
             preview.proposals.append(FindReplaceMatchProposal(
                 cueID: item.id, cueIndex: item.cueIndex, startMs: item.startMs,

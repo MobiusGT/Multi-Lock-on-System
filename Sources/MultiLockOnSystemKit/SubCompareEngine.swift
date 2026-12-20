@@ -499,7 +499,14 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
     /// The policy-applied English the spans describe; export uses the evidence only while
     /// `masterText` still equals it and falls back to visible-text detection otherwise.
     public var honorificsSourceText: String?
+    /// 12-21b optional persisted `CueLockFlags` raw bitmask (`nil` / `0` = unlocked, backward-compatible Codable).
+    public var cueLocksRawValue: Int?
     fileprivate var verdict: WorkerConflictVerdict?
+
+    public var cueLocks: CueLockFlags {
+        get { CueLockFlags(intRawValue: cueLocksRawValue ?? 0) }
+        set { cueLocksRawValue = newValue.isEmpty ? nil : newValue.intRawValue }
+    }
 
     public var shouldSuppressLowTextConfidenceComment: Bool { userModifiedText || userApprovedText }
     public var shouldSuppressLowTimingConfidenceComment: Bool { userModifiedTiming || userApprovedTiming }
@@ -618,6 +625,7 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
         englishWithHonorifics = try c.decodeIfPresent(String.self, forKey: .englishWithHonorifics)
         honorificSpans = try c.decodeIfPresent([WorkerHonorificSpan].self, forKey: .honorificSpans)
         honorificsSourceText = try c.decodeIfPresent(String.self, forKey: .honorificsSourceText)
+        cueLocksRawValue = try c.decodeIfPresent(Int.self, forKey: .cueLocksRawValue)
         verdict = try c.decodeIfPresent(WorkerConflictVerdict.self, forKey: .verdict)
     }
 
@@ -1526,6 +1534,7 @@ public enum SubCompareAligner: Sendable {
             } ?? !row.masterText.isEmpty
             guard changedText || changedStyle || row.isReviewed || row.isBookmarked || row.needsRealignmentReview
                     || row.userModifiedText || row.userModifiedTiming || row.userApprovedText || row.userApprovedTiming
+                    || !row.cueLocks.isEmpty
                     || row.timingSource == .manual || !row.aiPolishNote.isEmpty else { continue }
 
             // A pick belongs to its source, even if a different track becomes the anchor.
@@ -1556,7 +1565,7 @@ public enum SubCompareAligner: Sendable {
             edit.ignorePunctuationAndCasingNoise = fresh.ignorePunctuationAndCasingNoise
             edit.needsRealignmentReview = false
             edit.verdict = nil
-            if !edit.userModifiedTiming && !edit.userApprovedTiming && edit.timingSource != .manual {
+            if !edit.userModifiedTiming && !edit.userApprovedTiming && edit.timingSource != .manual && !edit.cueLocks.isTimingLocked {
                 edit.masterStartMs = fresh.masterStartMs
                 edit.masterEndMs = fresh.masterEndMs
                 edit.timingSource = fresh.timingSource
