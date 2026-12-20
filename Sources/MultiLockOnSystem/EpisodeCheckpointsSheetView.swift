@@ -56,6 +56,7 @@ struct EpisodeCheckpointsSheetView: View {
     @State private var pendingDelete: EpisodeCheckpointSummary?
     @State private var copiedPatchNotes = false
     @State private var copyFeedbackTask: Task<Void, Never>?
+    @State private var visualDiffRequest: RenderedSubtitleQCSheetRequest?
 
     private var changes: [CheckpointCueDiff] { session.diff?.changes ?? [] }
 
@@ -118,6 +119,9 @@ struct EpisodeCheckpointsSheetView: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("This permanently removes the checkpoint. Cues in the episode don’t change.")
+        }
+        .sheet(item: $visualDiffRequest) { request in
+            RenderedSubtitleQCSheetView(request: request)
         }
     }
 
@@ -418,6 +422,15 @@ struct EpisodeCheckpointsSheetView: View {
                 .disabled(session.diff == nil || session.isDiffing)
                 .help("Save Markdown v2 patch notes (.md) comparing the current episode against \(baseline.title)")
                 .accessibilityLabel("Export Patch Notes")
+
+                Button {
+                    visualDiffRequest = model.makeCheckpointVisualDiffRequest(for: session)
+                } label: {
+                    Label("Visual Render Diff…", systemImage: "sparkles.rectangle.stack")
+                }
+                .disabled(session.baseline == nil || session.isDiffing)
+                .help("Visually compare the rendered libass subtitle pixels between \(baseline.title) and the current episode")
+                .accessibilityLabel("Visual Render Diff against \(baseline.title)")
 
                 Spacer(minLength: 0)
             }

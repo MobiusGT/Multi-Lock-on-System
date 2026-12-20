@@ -360,6 +360,78 @@ extension AppModel {
         )
     }
 
+    /// 12-15b-2 builds an off-clock rendered visual diff request comparing the selected baseline
+    /// (Checkpoint, Last Exported Master, or `.zgmfx` bundle) against the current episode's rendered ASS.
+    func makeCheckpointVisualDiffRequest(for session: EpisodeCheckpointsSession) -> RenderedSubtitleQCSheetRequest? {
+        guard let baseline = session.baseline else { return nil }
+        let currentCues = currentCheckpointCues(for: session.scope)
+        let preset = checkpointPreset(for: session.scope)
+        let width: Int
+        let height: Int
+        let mediaURL: URL?
+        switch session.scope {
+        case .job(let uid):
+            let job = fetchJob(uid: uid)
+            width = max(1, job?.videoWidth ?? 1920)
+            height = max(1, job?.videoHeight ?? 1080)
+            let path = job?.effectiveMediaPath.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            mediaURL = (!path.isEmpty && FileManager.default.fileExists(atPath: path)) ? URL(fileURLWithPath: path) : nil
+        case .subCompareSession:
+            width = max(1, subCompareVideoWidth)
+            height = max(1, subCompareVideoHeight)
+            mediaURL = subCompareVideoURL
+        }
+
+        func toExportable(_ snapshots: [CheckpointCueSnapshot]) -> [ExportableSubtitleCue] {
+            snapshots.map { snap in
+                ExportableSubtitleCue(
+                    index: snap.index,
+                    startMs: snap.startMs,
+                    endMs: snap.endMs,
+                    zone: snap.zone,
+                    text: snap.text,
+                    isItalic: snap.isItalic,
+                    isDualSpeaker: !(snap.secondaryText ?? "").isEmpty,
+                    secondaryText: snap.secondaryText ?? "",
+                    isNoise: snap.isNoise,
+                    isTypeset: snap.isTypeset,
+                    speakerLabel: snap.speakerLabel ?? ""
+                )
+            }
+        }
+
+        let baseStyle = preset?.assStyleOptions ?? .default
+        let baselineOpts = SubtitleExportOptions(
+            videoWidth: width,
+            videoHeight: height,
+            title: baseline.title,
+            assStyle: baseStyle,
+            assStyleProfile: baseline.carriesTypography ? baseline.styleProfile : preset?.assStyleProfile
+        )
+        let currentOpts = SubtitleExportOptions(
+            videoWidth: width,
+            videoHeight: height,
+            title: session.episodeTitle,
+            assStyle: baseStyle,
+            assStyleProfile: preset?.assStyleProfile
+        )
+        let baselineScript = ASSExporter.render(toExportable(baseline.cues), options: baselineOpts)
+        let currentScript = ASSExporter.render(toExportable(currentCues), options: currentOpts)
+
+        return RenderedSubtitleQCSheetRequest(
+            episodeTitle: session.episodeTitle,
+            primaryLabel: "Current Episode",
+            primaryScript: currentScript,
+            baselineLabel: baseline.title,
+            baselineScript: baselineScript,
+            canvasWidth: width,
+            canvasHeight: height,
+            fontAttachmentPaths: [],
+            mediaURL: mediaURL,
+            initialTab: .visualDiff
+        )
+    }
+
     @discardableResult
     func copyCheckpointPatchNotes(in session: EpisodeCheckpointsSession) -> Bool {
         guard let markdown = checkpointPatchNotesMarkdown(for: session) else { return false }

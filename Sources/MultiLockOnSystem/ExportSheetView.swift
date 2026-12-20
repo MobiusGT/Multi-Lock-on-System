@@ -58,6 +58,7 @@ struct ExportSheetView: View {
     @State private var showQCDetails: Bool = false
     @State private var qcFixableCount = 0
     @State private var qcFixRequest: QCFixItRequest?
+    @State private var renderedQCRequest: RenderedSubtitleQCSheetRequest?
     @State private var alsoMuxMKV: Bool = false
     @State private var showMuxSection: Bool = false
     @State private var muxTrackTitle: String = "English (Multi Lock-on)"
@@ -314,6 +315,9 @@ struct ExportSheetView: View {
                 model.applyQCFixes(proposals, source: request.source, undoManager: mainUndoManager ?? undoManager)
             }
         }
+        .sheet(item: $renderedQCRequest) { request in
+            RenderedSubtitleQCSheetView(request: request)
+        }
         .interactiveDismissDisabled(exportTask != nil)
         .onDisappear {
             exportTask?.cancel()
@@ -431,6 +435,34 @@ struct ExportSheetView: View {
                 }
                 .help("Change only the exported copy. Original cues and approvals stay unchanged.")
                 InfoPopoverButton(title: "Subtitle Cleanup", message: "Signs and translator notes are preserved. Identical cues can merge across gaps up to 500 ms when their styling, speaker, layer and review flags match.")
+                if exportsASS {
+                    Spacer(minLength: Space.xs)
+                    Button("Rendered QC…", systemImage: "eye.circle") {
+                        openRenderedQC(initialTab: .renderedQC)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(exportTask != nil || context == nil)
+                    .help("Sweep rendered libass frames for event collisions, canvas clipping, zero-pixel cues, and font fallbacks")
+                    .accessibilityLabel("Open Rendered Subtitle QC")
+
+                    Button("Font Portability…", systemImage: "textformat.alt") {
+                        openRenderedQC(initialTab: .fontPortability)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(exportTask != nil || context == nil)
+                    .help("Simulate attachments-only playback (allowSystemFontFallback: false) vs. macOS system fonts")
+                    .accessibilityLabel("Open 3-State Font Portability Simulator")
+
+                    if honorificAnalysis?.hasHonorificVariants == true {
+                        Button("Visual Diff (eng/enm)…", systemImage: "sparkles.rectangle.stack") {
+                            openRenderedQC(initialTab: .visualDiff)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(exportTask != nil || context == nil)
+                        .help("Visually compare the rendered eng and enm honorifics tracks pixel-by-pixel")
+                        .accessibilityLabel("Compare rendered eng and enm subtitle variants")
+                    }
+                }
             }
             FullRowDisclosure("Subtitle Cleanup", collapsedTitle: cleanup == .init() ? "Subtitle Cleanup · Off" : "Subtitle Cleanup · On",
                               help: "Choose which changes to make to this export", isExpanded: $showCleanup) {
@@ -1033,6 +1065,55 @@ struct ExportSheetView: View {
                 inputs: model.qcInputs(forJob: context.id), globalTimingOffsetMs: styleDraft.globalTimingOffsetMs
             )
         }
+    }
+
+    /// 12-15b-2 opens Rendered Subtitle QC, 3-State Font Portability, or eng/enm Visual Diff off-clock.
+    private func openRenderedQC(initialTab: RenderedQCSheetTab) {
+        guard exportTask == nil, let context else { return }
+        var draftOptions = context.options
+        draftOptions.assStyle = styleDraft
+        draftOptions.cleanup = exportCleanup
+        if context.isComparison {
+            draftOptions.assStyleMerge = model.resolvedSubCompareASSStyleMerge()
+        }
+        if injectOPEDTemplates {
+            draftOptions.extraASSBundles = context.templates.compactMap {
+                ChapterHelper.loadTemplateBundle(fromPath: $0.templatePath, offsetMs: $0.chapter.startMs)
+            }
+        }
+        let prepared = SubtitleExporter.preparedCues(context.table.cues, cleanup: exportCleanup)
+        guard !prepared.isEmpty else { return }
+
+        let primaryScript: String
+        let primaryLabel: String
+        var baselineScript: String? = nil
+        var baselineLabel: String? = nil
+
+        if let analysis = honorificAnalysis, analysis.hasHonorificVariants,
+           let renderedTracks = try? analysis.renderASS(options: draftOptions),
+           renderedTracks.count >= 2
+        {
+            baselineLabel = "eng (\(renderedTracks[0].track.title))"
+            baselineScript = renderedTracks[0].script
+            primaryLabel = "enm (\(renderedTracks[1].track.title))"
+            primaryScript = renderedTracks[1].script
+        } else {
+            primaryLabel = context.options.title.isEmpty ? "Current ASS" : context.options.title
+            primaryScript = ASSExporter.render(prepared, options: draftOptions)
+        }
+
+        renderedQCRequest = RenderedSubtitleQCSheetRequest(
+            episodeTitle: context.options.title,
+            primaryLabel: primaryLabel,
+            primaryScript: primaryScript,
+            baselineLabel: baselineLabel,
+            baselineScript: baselineScript,
+            canvasWidth: context.options.videoWidth,
+            canvasHeight: context.options.videoHeight,
+            fontAttachmentPaths: muxFontPaths,
+            mediaURL: muxSourceVideoURL,
+            initialTab: initialTab
+        )
     }
 
     private func jumpToQCIssue(_ issue: SubtitleQCIssue) {
