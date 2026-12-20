@@ -101,7 +101,14 @@ final class ExtractionJob {
     var speakerCentroidsJSON: String? = nil
     /// 12-20b-1 optional manual per-cue inclusion/exclusion overrides for the Signs & Songs Track Builder.
     var trackCueInclusionOverridesJSON: String? = nil
+    /// 12-22 optional per-job Vocal Isolation Before STT mode (`nil` inherits global Stage 1.5 setting, defaulting to `.off`).
+    var vocalIsolationModeRawValue: String? = nil
     var createdAt: Date = Date.now
+
+    var vocalIsolationModeOverride: VocalIsolationMode? {
+        get { vocalIsolationModeRawValue.flatMap(VocalIsolationMode.init(rawValue:)) }
+        set { vocalIsolationModeRawValue = newValue?.rawValue }
+    }
 
     var trackCueInclusionOverrides: [TrackCueInclusionOverride] {
         get {

@@ -71,6 +71,8 @@ private struct FlaggedReviewWorkspace: View {
     @State private var rawSignRequest: RawSignTranslationRequest?
     @State private var coverageRequest: CoverageInspectorRequest?
     @State private var splitRequest: IntelligentCueSplitRequest?
+    @State private var reextractRequest: SelectiveReextractionRequest?
+    @State private var shootoutRequest: EngineShootoutRequest?
 
     init(jobID: UUID?) {
         if let jobID {
@@ -318,6 +320,35 @@ private struct FlaggedReviewWorkspace: View {
                     .disabled(activeJobCues.isEmpty)
                     .help("Inspect synchronized 7-lane subtitle coverage, Timing Heatmap, Broadcast CC (.scc / ARIB), and on-device SoundAnalysis SDH")
                     .accessibilityLabel("Coverage and SDH Inspector")
+
+                    Button("Re-Extract Selection…", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") {
+                        model.flushPendingCueEdits()
+                        let cue = selectedCue ?? filteredCues.first ?? activeJobCues.first
+                        let initialIDs = cue.map { [$0.uid] } ?? []
+                        reextractRequest = SelectiveReextractionRequest(
+                            jobUID: jobUID,
+                            initialCueIDs: initialIDs,
+                            initialStartMs: cue?.startMs ?? 0,
+                            initialEndMs: cue?.endMs ?? 5_000,
+                            workspaceTitle: SidebarItem.flaggedReview.title
+                        )
+                    }
+                    .disabled(activeJobCues.isEmpty)
+                    .help("Re-run targeted OCR, frame recapture, temporal median, audio slice STT, or QA on selected cues with Before → After preview and atomic ⌘Z apply")
+                    .accessibilityLabel("Re-Extract Selection")
+
+                    Button("Engine Shootout…", systemImage: "gauge.with.dots.needle.67percent") {
+                        model.flushPendingCueEdits()
+                        let initialIDs = selectedCue.map { [$0.uid] } ?? []
+                        shootoutRequest = EngineShootoutRequest(
+                            jobUID: jobUID,
+                            initialCueIDs: initialIDs,
+                            workspaceTitle: SidebarItem.flaggedReview.title
+                        )
+                    }
+                    .disabled(activeJobCues.isEmpty)
+                    .help("Compare 2+ OCR or STT engines side-by-side with exact WER, CER, normalized CER, and latency scorecards")
+                    .accessibilityLabel("Engine Shootout Benchmark")
                 }
 
                 TheaterQCLaunchButton(scope: rewrapJobUID.map(TheaterQCScope.job), isDisabled: activeJobCues.isEmpty)
@@ -403,6 +434,12 @@ private struct FlaggedReviewWorkspace: View {
                 guard let jobUID = request.jobUID else { return }
                 _ = model.applyIntelligentCueSplit(preview, forJob: jobUID, undoManager: undoManager)
             }
+        }
+        .sheet(item: $reextractRequest) { request in
+            SelectiveReextractionSheetView(request: request)
+        }
+        .sheet(item: $shootoutRequest) { request in
+            EngineShootoutSheetView(request: request)
         }
         .onChange(of: selectedCue?.uid) { _, _ in
             if let cue = selectedCue {

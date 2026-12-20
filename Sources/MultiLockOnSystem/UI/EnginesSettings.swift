@@ -383,6 +383,27 @@ private struct Stage15Card: View {
 
                 STTHintSettings(capabilities: caps)
 
+                HStack(spacing: Space.xs) {
+                    AdaptiveOptionPicker(
+                        "Vocal Isolation Before STT",
+                        options: VocalIsolationMode.allCases,
+                        selection: Binding(
+                            get: { engines.configuration.stage15VocalIsolationMode },
+                            set: { mode in
+                                engines.update(actionName: "Change Vocal Isolation Before STT", undoManager: undoManager) {
+                                    $0.stage15VocalIsolationMode = mode
+                                }
+                            }
+                        ),
+                        help: "Attenuate stereo background music locally before running Stage 1.5 STT. Uses built-in Spectral Vocal Focus with zero downloads, or an already-installed local neural separator offline."
+                    ) { $0.title }
+
+                    InfoPopoverButton(
+                        title: "Optional Vocal Isolation Before STT",
+                        message: "Attenuates heavy BGM and sound effects locally before Stage 1.5 speech recognition without touching raw source media.\n\n• Off (Default): Raw extracted audio track.\n• Spectral Vocal Focus (Local): Fast built-in center-channel + speech-band (85 Hz–8 kHz) isolator. Zero extra dependencies or downloads.\n• Neural (If Installed): Uses a locally installed audio-separator or demucs binary offline, falling back cleanly to Spectral Vocal Focus if unavailable.\n\nIsolated WAVs are stored strictly inside backup-excluded Cache/<id>/stage15/vocal_isolated/ and separated in the Stage 1.5 cache key."
+                    )
+                }
+
                 if !engines.configuration.usesNativeDiarization {
                     FullRowDisclosure(
                         "2nd-Pass MOSS Diarization & Reconciliation",

@@ -112,6 +112,10 @@ struct Stage15RunOutcome: Sendable {
     var speakerStitching: WorkerSpeakerStitchingReport? = nil
     /// 12-14b optional per-episode speaker centroids & representative audition clips.
     var speakerCentroids: [EpisodeSpeakerCentroid] = []
+    /// 12-22 opt-in local vocal isolation provenance.
+    var vocalIsolationApplied: Bool = false
+    var vocalIsolationBackend: String = "none"
+    var vocalIsolationWarning: String? = nil
 }
 
 enum Stage15RunnerError: Error, LocalizedError, Sendable {
@@ -337,6 +341,7 @@ enum Stage15Runner {
             tieBreakerEngine: enableMossSecondPass ? request.tieBreakerEngine : nil,
             tieBreakerModel: enableMossSecondPass ? request.tieBreakerModel : nil,
             tieBreakerBaseURL: enableMossSecondPass ? request.tieBreakerBaseURL : nil,
+            vocalIsolationMode: request.engines.stage15VocalIsolationMode == .off ? nil : request.engines.stage15VocalIsolationMode.rawValue,
             mockChunkResponses: request.mockChunkResponses,
             mockMossChunkResponses: request.mockMossChunkResponses,
             mockTieBreakerResponse: request.mockTieBreakerResponse
@@ -454,7 +459,10 @@ enum Stage15Runner {
             usedCache: false,
             wasCancelled: false,
             speakerStitching: s15.speakerStitching,
-            speakerCentroids: centroids
+            speakerCentroids: centroids,
+            vocalIsolationApplied: s15.vocalIsolationApplied ?? false,
+            vocalIsolationBackend: s15.vocalIsolationBackend ?? "none",
+            vocalIsolationWarning: s15.vocalIsolationWarning
         )
     }
 }

@@ -19,6 +19,7 @@ struct CaptureQueuePage: View {
     @State private var companionTask: Task<Void, Never>?
     @State private var softsubTask: Task<Void, Never>?
     @State private var preFlightRequest: SourcePreFlightRequest?
+    @State private var shootoutRequest: EngineShootoutRequest?
 
     private var filteredJobs: [ExtractionJob] {
         guard !model.searchText.isEmpty else { return jobs }
@@ -512,6 +513,9 @@ struct CaptureQueuePage: View {
         .sheet(item: $preFlightRequest) { request in
             SourcePreFlightSheetView(request: request)
         }
+        .sheet(item: $shootoutRequest) { request in
+            EngineShootoutSheetView(request: request)
+        }
         .task(id: selectedJob?.uid) {
             guard !Task.isCancelled else { return }
             model.frameScrubber.cancelAll()
@@ -544,6 +548,18 @@ struct CaptureQueuePage: View {
                 .disabled(selectedJob == nil)
                 .help("Inspect letterbox/pillarbox Crop Zones, embedded vs. hardsub guidance, commentary audio, Episode 1 season drift, packet integrity, and Contact Sheet")
                 .accessibilityLabel("Source Pre-Flight")
+
+                Button("Engine Shootout…", systemImage: "gauge.with.dots.needle.67percent") {
+                    guard let job = selectedJob else { return }
+                    shootoutRequest = EngineShootoutRequest(
+                        jobUID: job.uid,
+                        initialCueIDs: [],
+                        workspaceTitle: SidebarItem.captureQueue.title
+                    )
+                }
+                .disabled(selectedJob == nil || (selectedJob?.cueCount ?? 0) == 0)
+                .help("Compare 2+ OCR or STT engines side-by-side with exact WER, CER, normalized CER, and latency scorecards")
+                .accessibilityLabel("Engine Shootout Benchmark")
 
                 Toggle(
                     "Season Consistency",
@@ -1010,6 +1026,30 @@ private struct SelectedJobMetadataCard: View {
                                 }
                             )
                         )
+                    }
+                    GridRow {
+                        HStack(spacing: Space.xs) {
+                            Text("Vocal Isolation")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            InfoPopoverButton(
+                                title: "Vocal Isolation Before STT",
+                                message: "Optional local pre-ASR vocal isolation to attenuate heavy BGM before Stage 1.5 transcription. Uses built-in Spectral Vocal Focus with zero downloads, or an already-installed local neural separator offline. Isolated WAVs stay in backup-excluded Cache storage."
+                            )
+                        }
+                        AdaptiveOptionPicker(
+                            "Vocal Isolation Before STT",
+                            options: VocalIsolationMode.allCases,
+                            selection: Binding(
+                                get: { job.vocalIsolationModeOverride ?? .off },
+                                set: { mode in
+                                    job.vocalIsolationModeOverride = mode == .off ? nil : mode
+                                    try? job.modelContext?.save()
+                                }
+                            ),
+                            help: "Attenuate stereo BGM locally before Stage 1.5 STT (zero silent downloads; separated in Stage 1.5 cache key)"
+                        ) { $0.title }
+                        .labelsHidden()
                     }
                 }
             }

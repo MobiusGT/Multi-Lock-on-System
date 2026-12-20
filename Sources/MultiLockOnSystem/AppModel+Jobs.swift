@@ -231,6 +231,12 @@ extension AppModel {
             timingRules: .default,
             glossaryEntries: []
         )
+        var resolvedEngines = engines.configuration.forEpisode(
+            languageOverride: job.sttLanguageOverrideRaw, extraVocabulary: job.sttExtraVocabularyRaw
+        )
+        if let jobVocalMode = job.vocalIsolationModeOverride {
+            resolvedEngines.stage15VocalIsolationMode = jobVocalMode
+        }
         return StageCacheInputs(
             sourcePath: job.sourcePath,
             videoWidth: job.videoWidth,
@@ -239,9 +245,7 @@ extension AppModel {
             selectedAudioTrackIndex: job.selectedAudioTrackIndex,
             audioLanguageTag: job.probedAudioTracks.first { $0.audioIndex == job.selectedAudioTrackIndex }?.languageCode,
             preset: presetSnapshot,
-            engines: engines.configuration.forEpisode(
-                languageOverride: job.sttLanguageOverrideRaw, extraVocabulary: job.sttExtraVocabularyRaw
-            )
+            engines: resolvedEngines
         )
     }
 

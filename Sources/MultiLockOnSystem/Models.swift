@@ -226,6 +226,9 @@ final class AppModel {
     var projectArchiveRestoreSession: ProjectArchiveRestoreSession? = nil
     var projectArchiveNotice: ProjectArchiveNotice? = nil
 
+    // MARK: - 12-22 Selective Re-Extraction & Engine Shootout (`AppModel+SelectiveReextraction.swift`)
+    let selectiveReextractProcessBox = WorkerProcessBox()
+
     var hdrOutputEnabled: Bool {
         get { viewerPreferences.hdrOutputEnabled }
         set { viewerPreferences.setHDROutputEnabled(newValue, for: playbackControllers) }

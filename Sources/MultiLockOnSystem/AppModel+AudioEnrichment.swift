@@ -267,7 +267,8 @@ extension AppModel {
                 }
                 job.status = .completed
                 let stitchingNote = outcome.speakerStitching.map { " · \($0.summaryText)" } ?? ""
-                job.activeStageSummary = "Stage 1.5 STT complete (\(outcome.segments.count) segments)\(stitchingNote)"
+                let vocalNote = outcome.vocalIsolationApplied ? " · Vocal Focus (\(outcome.vocalIsolationBackend))" : ""
+                job.activeStageSummary = "Stage 1.5 STT complete (\(outcome.segments.count) segments)\(stitchingNote)\(vocalNote)"
             }
         }
         try? container.mainContext.save()
