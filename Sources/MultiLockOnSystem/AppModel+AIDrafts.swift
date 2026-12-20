@@ -97,6 +97,7 @@ extension AppModel {
         aiDraftsTask = nil
         aiDraftsProcessBox.terminateTreeAndClear()
         aiDraftsIsGenerating = false
+        cancelRelayTranslation()
     }
 
     func activeAIDraftsPreset() -> ShowPreset? {

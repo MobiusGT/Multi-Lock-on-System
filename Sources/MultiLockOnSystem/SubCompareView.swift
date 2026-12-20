@@ -266,6 +266,13 @@ struct SubComparePage: View {
                     rawSignRequest = model.makeSubCompareRawSignTranslationRequest()
                 }
 
+                Button("Translate Using Transcript…", systemImage: "globe") {
+                    model.handoffSubCompareToTranscriptGroundedRelay()
+                }
+                .disabled(model.subCompareTracks.isEmpty && model.subCompareRows.isEmpty)
+                .help("Open AI Drafts (⌘8) in Mode 2b Transcript-Grounded Relay with this session's foreign track and original transcript (video-optional)")
+                .accessibilityLabel("Translate Using Transcript")
+
                 TheaterQCLaunchButton(
                     scope: .subCompareSession(model.subCompareSessionID), isDisabled: model.subCompareRows.isEmpty
                 )

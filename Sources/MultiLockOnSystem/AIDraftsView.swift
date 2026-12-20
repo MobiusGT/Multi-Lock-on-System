@@ -29,17 +29,131 @@ struct AIDraftsPage: View {
     }
 
     private var subtitleText: String {
-        if model.aiDraftsRows.isEmpty {
-            return "Opt-in English + ASCII Modified Hepburn Romaji .ass drafts"
+        switch model.aiDraftsWorkspaceMode {
+        case .episodeDraft:
+            if model.aiDraftsRows.isEmpty {
+                return AIDraftsWorkspaceMode.episodeDraft.subtitle
+            }
+            let approved = model.aiDraftsRows.filter { $0.userApprovedText || $0.userModifiedText }.count
+            return "\(model.aiDraftsRows.count) draft cues • \(approved) reviewed"
+        case .translateCC, .translateForeignSubs:
+            if model.relayDraftItems.isEmpty {
+                return model.aiDraftsWorkspaceMode.subtitle
+            }
+            let flagged = model.relayDraftItems.filter(\.hasDivergence).count
+            return "\(model.relayDraftItems.count) cues • \(model.relayTargetLanguage.displayName)" + (flagged > 0 ? " • \(flagged) flagged" : "")
         }
-        let approved = model.aiDraftsRows.filter { $0.userApprovedText || $0.userModifiedText }.count
-        return "\(model.aiDraftsRows.count) draft cues • \(approved) reviewed"
     }
 
     var body: some View {
         @Bindable var model = model
 
         VStack(alignment: .leading, spacing: 0) {
+            modeSwitcherBar
+                .overlay(alignment: .bottom) { Divider() }
+
+            if model.aiDraftsWorkspaceMode == .episodeDraft {
+                episodeDraftBody
+            } else {
+                SubtitleTranslatorWorkspaceView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .gridArea("page")
+        .kitMotion(.smooth, value: model.aiDraftsWorkspaceMode)
+        .kitMotion(.smooth, value: model.aiDraftsWarningDismissed)
+        .kitMotion(.smooth, value: showVideoPreview)
+        .onDisappear {
+            // Leaving the page pauses playback; `teardownAllPlaybackControllers()` releases media on close and quit.
+            model.aiDraftsPlayer.pause()
+        }
+        .navigationTitle(SidebarItem.aiDrafts.title)
+        .navigationSubtitle(subtitleText)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                PipelinePresetToolbarMenu()
+            }
+            ToolbarSpacer(.flexible)
+            ToolbarItemGroup {
+                if model.aiDraftsWorkspaceMode == .episodeDraft {
+                    Button("Import Source…", systemImage: "doc.text") {
+                        pickSourceSubtitleFile()
+                    }
+                    .help("Import a Japanese .srt or .ass subtitle file as source cues for AI Draft generation")
+
+                    Button("Attach Video…", systemImage: "film") {
+                        pickCompanionVideoFile()
+                    }
+                    .help("Attach a companion video file for 1-click PsychoFrame live .ass draft preview")
+
+                    Button("Commit to Job", systemImage: "tray.and.arrow.down") {
+                        _ = model.commitAIDraftToActiveJob(undoManager: undoManager)
+                    }
+                    .disabled(model.aiDraftsRows.isEmpty || model.aiDraftsIsGenerating)
+                    .help("Commit edited AI Draft cues into the active job's SwiftData cues (⌘Z to undo)")
+
+                    Button("Export .ass Draft…", systemImage: "square.and.arrow.up") {
+                        model.exportAIDraftASS()
+                    }
+                    .disabled(model.aiDraftsRows.isEmpty || model.aiDraftsIsGenerating)
+                    .help("Export .ass-only AI Draft with DRAFT header and optional ASCII Modified Hepburn Romaji comments")
+                } else {
+                    Button("Preview Diff & Apply…", systemImage: "checkmark.rectangle.stack") {
+                        model.openRelayCheckpointDiffPreview()
+                    }
+                    .disabled(model.relayDraftItems.isEmpty || model.relayIsTranslating || model.resolvedRelayApplyScope == nil)
+                    .help("Preview Before → After changes in Checkpoint Diff and apply as one atomic ⌘Z step")
+
+                    Menu {
+                        Button("Export .ass…", systemImage: "doc.text") {
+                            model.exportRelayStandaloneSubtitles(format: .ass)
+                        }
+                        Button("Export .srt…", systemImage: "doc.plaintext") {
+                            model.exportRelayStandaloneSubtitles(format: .srt)
+                        }
+                        Button("Export .vtt…", systemImage: "captions.bubble") {
+                            model.exportRelayStandaloneSubtitles(format: .vtt)
+                        }
+                    } label: {
+                        Label("Export…", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(model.relayDraftItems.isEmpty || model.relayIsTranslating)
+                    .help("Export standalone translated subtitle files (.ass, .srt, .vtt, plus Dual eng/enm when enabled)")
+                }
+            }
+        }
+    }
+
+    private var modeSwitcherBar: some View {
+        @Bindable var model = model
+        return HStack(spacing: Space.md) {
+            AdaptiveOptionPicker(
+                "Mode",
+                options: AIDraftsWorkspaceMode.allCases,
+                selection: $model.aiDraftsWorkspaceMode,
+                help: "Switch between S-053 Episode Draft, Mode 1 Translate CC, and Mode 2a/2b Translate Foreign Subs"
+            ) { $0.title }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 440)
+            .accessibilityLabel("AI Drafts Workspace Mode")
+
+            Text(model.aiDraftsWorkspaceMode.subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.margin)
+        .padding(.vertical, Space.sm)
+        .gridProbe("ai-drafts-mode-switcher", area: "page")
+    }
+
+    private var episodeDraftBody: some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 0) {
             if !model.aiDraftsWarningDismissed {
                 InlineBanner(
                     symbol: "exclamationmark.triangle.fill",
@@ -90,45 +204,6 @@ struct AIDraftsPage: View {
                     }
                     .padding(Space.margin)
                 }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .gridArea("page")
-        .kitMotion(.smooth, value: model.aiDraftsWarningDismissed)
-        .kitMotion(.smooth, value: showVideoPreview)
-        .onDisappear {
-            // Leaving the page pauses playback; `teardownAllPlaybackControllers()` releases media on close and quit.
-            model.aiDraftsPlayer.pause()
-        }
-        .navigationTitle(SidebarItem.aiDrafts.title)
-        .navigationSubtitle(subtitleText)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                PipelinePresetToolbarMenu()
-            }
-            ToolbarSpacer(.flexible)
-            ToolbarItemGroup {
-                Button("Import Source…", systemImage: "doc.text") {
-                    pickSourceSubtitleFile()
-                }
-                .help("Import a Japanese .srt or .ass subtitle file as source cues for AI Draft generation")
-
-                Button("Attach Video…", systemImage: "film") {
-                    pickCompanionVideoFile()
-                }
-                .help("Attach a companion video file for 1-click PsychoFrame live .ass draft preview")
-
-                Button("Commit to Job", systemImage: "tray.and.arrow.down") {
-                    _ = model.commitAIDraftToActiveJob(undoManager: undoManager)
-                }
-                .disabled(model.aiDraftsRows.isEmpty || model.aiDraftsIsGenerating)
-                .help("Commit edited AI Draft cues into the active job's SwiftData cues (⌘Z to undo)")
-
-                Button("Export .ass Draft…", systemImage: "square.and.arrow.up") {
-                    model.exportAIDraftASS()
-                }
-                .disabled(model.aiDraftsRows.isEmpty || model.aiDraftsIsGenerating)
-                .help("Export .ass-only AI Draft with DRAFT header and optional ASCII Modified Hepburn Romaji comments")
             }
         }
     }

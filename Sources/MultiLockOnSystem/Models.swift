@@ -3,6 +3,7 @@ import Foundation
 import MultiLockOnSystemKit
 import PsychoFrame
 import SwiftData
+import Translation
 
 /// Keep synchronous work off the UI executor without creating an unstructured task.
 nonisolated enum BackgroundIO {
@@ -505,7 +506,8 @@ final class AppModel {
     @ObservationIgnored var timingFixerExtractedPeaksCache: (key: String, peaks: AudioWaveformPeaks, probeStartTime: RationalTime?, durationMs: Int?)? = nil
     @ObservationIgnored var smartDropTask: Task<Void, Never>? = nil
 
-    // MARK: - AI Drafts State (S-053)
+    // MARK: - AI Drafts State (S-053) & Video-Optional Subtitle / Relay Translator (12-20c)
+    var aiDraftsWorkspaceMode: AIDraftsWorkspaceMode = .episodeDraft
     var aiDraftsSourceKind: AIDraftSourceKind = .activeJobSTT
     var aiDraftsImportedCues: [WorkerAIDraftCueInput] = []
     var aiDraftsImportedSourceLabel: String = ""
@@ -523,6 +525,39 @@ final class AppModel {
     @ObservationIgnored var aiDraftsUndoEpoch: UInt64 = 0
     @ObservationIgnored var aiDraftsTask: Task<Void, Never>? = nil
     @ObservationIgnored var aiDraftsProcessBox = WorkerProcessBox()
+
+    // 12-20c Video-Optional Subtitle File & Relay Translator state (hosted inside AI Drafts ⌘8)
+    var relaySourceLanguageCode: String = "jpn"
+    var relayTargetLanguage: RelayTargetLanguage = .english
+    var relayBackend: SubtitleTranslationBackend = .mlsAIProvider
+    var relayTimingAnchor: RelayTimingAnchorMode = .keepForeignSubTiming
+    var relayIncludeSignsAndTypesets: Bool = false
+    var relayDualHonorificsEnabled: Bool = false
+    var relayUseShowPresetContext: Bool = true
+    var relayPrimaryCues: [RelaySourceCue] = []
+    var relayPrimarySourceLabel: String = ""
+    var relayTranscriptCues: [RelaySourceCue] = []
+    var relayTranscriptSourceLabel: String = ""
+    var relayDraftItems: [RelayCueDraftItem] = []
+    var relayOmittedIntervals: [RelayOmittedTranscriptInterval] = []
+    var relaySelectedCueID: UUID? = nil
+    var relayIsTranslating: Bool = false
+    var relayProgressText: String = ""
+    var relayProgressFraction: Double = 0
+    var relayCompletedCues: Int = 0
+    var relayTotalCues: Int = 0
+    var relayLastProviderLabel: String = ""
+    var relayStatusMessage: String? = nil
+    var relayErrorMessage: String? = nil
+    var relayAppleAvailability: AppleTranslationAvailabilityState = .unknown
+    var relayAppleTranslationConfiguration: TranslationSession.Configuration? = nil
+    var relayTargetApplyScope: CheckpointScope? = nil
+    var relayPendingDiffApply: RelayPendingDiffApplySession? = nil
+    @ObservationIgnored var relayTask: Task<Void, Never>? = nil
+    @ObservationIgnored var relayProcessBox = WorkerProcessBox()
+    @ObservationIgnored var relayAvailabilityTask: Task<Void, Never>? = nil
+    @ObservationIgnored var relayAppleRunToken: UInt64 = 0
+    @ObservationIgnored var relayUndoEpoch: UInt64 = 0
 
     // MARK: - Karaoke State (S-057)
     var karaokeJobUID: UUID? = nil

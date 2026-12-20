@@ -62,6 +62,15 @@ nonisolated struct AppleChapter: Sendable {
     var reason: String
 }
 
+@Generable
+nonisolated struct AppleRelayTranslatedCue: Sendable {
+    var number: Int
+    var translatedText: String
+    var honorificsTranslatedText: String
+    var divergenceKind: String
+    var divergenceExplanation: String
+}
+
 nonisolated struct AppleFoundationModelsRunner: Sendable {
     private let generator: any AppleTextGenerating
     init(generator: any AppleTextGenerating = OnDeviceGenerator()) {
@@ -298,5 +307,83 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
         }
         return ChapterGenerationRunOutcome(chapters: ChapterMetadataEngine.normalizeChapters(drafts, durationMs: duration),
             mode: request.mode, provider: request.target.engine, model: request.target.model, memoryReleased: true)
+    }
+
+    @concurrent
+    func translateSubtitles(
+        _ payload: WorkerTranslateSubtitlesPayload,
+        progress: @Sendable (Double) -> Void = { _ in }
+    ) async throws -> WorkerTranslateSubtitlesResult {
+        let lines = payload.cues.map { cue -> String in
+            var parts = ["Text: \(cue.text)"]
+            if let speaker = cue.speakerLabel, !speaker.isEmpty {
+                parts.append("Speaker: \(speaker)")
+            }
+            if !cue.overlappingTranscriptLines.isEmpty {
+                parts.append("Transcript: \(cue.overlappingTranscriptLines.joined(separator: " | "))")
+            }
+            if !cue.referenceForeignLines.isEmpty {
+                parts.append("ForeignRef: \(cue.referenceForeignLines.joined(separator: " | "))")
+            }
+            return parts.joined(separator: " | ")
+        }
+        var taskParts: [String] = [
+            "Translate each numbered subtitle cue into natural \(payload.targetLanguageName) (\(payload.targetLanguageCode)).",
+            "Preserve any ⟪ASS_k⟫ tokens verbatim. Do not output raw ASS braces.",
+            "Return one entry per cue in order with its number.",
+        ]
+        if payload.mode == SubtitleRelayMode.transcriptGroundedRelay.rawValue {
+            taskParts.append("Use Transcript lines as semantic ground truth; set divergenceKind to meaning_divergence, omitted_from_foreign, added_in_foreign, honorifics_or_register_shift, or empty if faithful.")
+        } else {
+            taskParts.append("Leave divergenceKind and divergenceExplanation empty.")
+        }
+        if payload.dualHonorifics {
+            taskParts.append("Set translatedText to idiomatic English without Japanese honorific suffixes and honorificsTranslatedText to English keeping honorifics (-san/-kun/-chan/-sama/-sensei/-senpai).")
+        } else {
+            taskParts.append("Leave honorificsTranslatedText empty.")
+        }
+        if let sheet = payload.characterSheetContext, !sheet.isEmpty {
+            taskParts.append(sheet)
+        }
+        let output = try await batches(
+            [AppleRelayTranslatedCue].self,
+            lines: lines,
+            limit: 6,
+            task: taskParts.joined(separator: "\n"),
+            glossary: payload.glossary,
+            progress: progress
+        )
+        var results: [WorkerTranslateSubtitleCueOutput] = []
+        for (range, batch) in output {
+            guard batch.count == range.count else { throw AppleTextError.invalidOutput }
+            for (offset, item) in batch.enumerated() {
+                try Task.checkCancellation()
+                guard item.number == offset + 1 else { throw AppleTextError.invalidOutput }
+                let sourceCue = payload.cues[range.lowerBound + offset]
+                let translated = item.translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let honorifics = item.honorificsTranslatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                var flags: [WorkerTranslateDivergenceFlag] = []
+                if let kind = RelayDivergenceKind(flexible: item.divergenceKind) {
+                    let explanation = item.divergenceExplanation.trimmingCharacters(in: .whitespacesAndNewlines)
+                    flags.append(WorkerTranslateDivergenceFlag(
+                        kind: kind.rawValue,
+                        explanation: explanation.isEmpty ? kind.title : explanation
+                    ))
+                }
+                results.append(WorkerTranslateSubtitleCueOutput(
+                    id: sourceCue.id,
+                    translatedText: translated.isEmpty ? sourceCue.text : translated,
+                    honorificsTranslatedText: honorifics.isEmpty ? nil : honorifics,
+                    divergenceFlags: flags
+                ))
+            }
+        }
+        return WorkerTranslateSubtitlesResult(
+            cues: results,
+            provider: payload.engine,
+            model: payload.model,
+            batchesProcessed: output.count,
+            memoryReleased: true
+        )
     }
 }
