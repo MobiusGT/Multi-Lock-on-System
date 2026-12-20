@@ -30,6 +30,7 @@ VALID_COMMANDS = frozenset(
         "collect_fonts",
         "snap_frame_timing",
         "hygiene_ass",
+        "raw_sign_ocr",
     }
 )
 
@@ -138,6 +139,11 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
                 or not isinstance(payload.get("mergeScripts", []), list)):
             raise ProtocolError("invalid_hygiene", "Expected hygieneASS.scriptPath or scriptText and a mergeScripts list.")
 
+    if command == "raw_sign_ocr":
+        payload = obj.get("rawSignOCR")
+        if not isinstance(payload, dict) or not isinstance(payload.get("crops"), list):
+            raise ProtocolError("invalid_raw_sign_ocr", "Expected rawSignOCR payload with a crops list.")
+
     return obj
 
 
@@ -174,6 +180,7 @@ def emit_event(
     glossary_extract_result: dict[str, Any] | None = None,
     chapters_result: dict[str, Any] | None = None,
     karaoke_result: dict[str, Any] | None = None,
+    raw_sign_ocr_result: dict[str, Any] | None = None,
     result_key: str | None = None,
     result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
@@ -233,6 +240,8 @@ def emit_event(
         payload["chaptersResult"] = chapters_result
     if karaoke_result is not None:
         payload["karaokeResult"] = karaoke_result
+    if raw_sign_ocr_result is not None:
+        payload["rawSignOCRResult"] = raw_sign_ocr_result
     if result_key is not None and result is not None:  # table-driven commands (e.g. 12-4 mastering)
         payload[result_key] = result
     if generic_result is not None:

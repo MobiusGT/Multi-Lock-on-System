@@ -37,6 +37,7 @@ from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, pars
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
 from multi_lock_on_system_worker.stage15_stt import Stage15ProviderError, run_stage15_stt
 from multi_lock_on_system_worker.stage2_ocr import Stage2ProviderError, run_stage2_ocr
+from multi_lock_on_system_worker.raw_sign_ocr import RawSignOCRError, run_raw_sign_ocr
 from multi_lock_on_system_worker.stage25_enrich import Stage25ProviderError, run_stage25_enrich
 from multi_lock_on_system_worker.stage35_qa import Stage35ProviderError, run_stage35_qa
 
@@ -141,6 +142,8 @@ def handle_request(
         )
     if command == "align_karaoke":
         return _handle_align_karaoke(request_id, request["alignKaraoke"], out_stream=out_stream)
+    if command == "raw_sign_ocr":
+        return _handle_raw_sign_ocr(request_id, request.get("rawSignOCR") or {}, out_stream=out_stream)
     if command in _MASTERING_COMMANDS:
         return _handle_mastering(request_id, command, request, out_stream=out_stream)
 
@@ -860,6 +863,39 @@ def _handle_align_karaoke(
         "result",
         message=f"Aligned {len(result.get('lines') or [])} karaoke lines.",
         karaoke_result=result,
+    )
+
+
+def _handle_raw_sign_ocr(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    """12-20b-2 opt-in Raw Japanese Sign OCR & Translation handler."""
+
+    def emit(kind: str, **kwargs: Any) -> dict[str, Any]:
+        return emit_event(request_id=request_id, command="raw_sign_ocr", kind=kind, stream=out_stream, **kwargs)
+
+    try:
+        result = run_raw_sign_ocr(
+            payload,
+            on_progress=lambda fraction, current, total, message: emit(
+                "progress", fraction=fraction, current=current, total=total, message=message
+            ),
+            on_memory=lambda report: emit(
+                "memory",
+                memory_action=", ".join(report.actions),
+                message=f"Released unified memory after {report.stage_label}",
+            ),
+        )
+    except RawSignOCRError as exc:
+        return emit("error", error_code=exc.code, message=redact(exc))
+
+    return emit(
+        "result",
+        message=f"Processed {len(result.get('signs') or [])} raw Japanese sign crops.",
+        raw_sign_ocr_result=result,
     )
 
 

@@ -19,6 +19,7 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case collectFonts = "collect_fonts"
     case snapFrameTiming = "snap_frame_timing"
     case hygieneASS = "hygiene_ass"
+    case rawSignOCR = "raw_sign_ocr"
 }
 
 // MARK: - Shared Input Data Types
@@ -1598,6 +1599,210 @@ public struct WorkerASSHygieneResult: Equatable, Codable, Sendable {
     public let assText: String?
 }
 
+// MARK: - 12-20b-2 Opt-In Raw Japanese Sign OCR & Translation
+
+/// Semantic sign classification returned by the opt-in `raw_sign_ocr` worker handler.
+public enum RawSignKind: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+    case titleCard = "title_card"
+    case sign = "sign"
+    case caption = "caption"
+    case label = "label"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .titleCard: "Title Card"
+        case .sign: "Sign"
+        case .caption: "Caption"
+        case .label: "Label"
+        }
+    }
+
+    public var typesetCategory: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch raw.lowercased().replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_") {
+        case "title_card", "titlecard", "title":
+            self = .titleCard
+        case "caption", "note":
+            self = .caption
+        case "label", "badge":
+            self = .label
+        default:
+            self = .sign
+        }
+    }
+}
+
+/// One confined sign crop input sent to `raw_sign_ocr`.
+public struct WorkerRawSignCropInput: Equatable, Codable, Sendable {
+    public var signId: String
+    public var cropPath: String
+    public var bboxNormalized: NormalizedRect
+    public var startMs: Int
+    public var endMs: Int
+    public var hintText: String?
+
+    public init(
+        signId: String,
+        cropPath: String,
+        bboxNormalized: NormalizedRect,
+        startMs: Int,
+        endMs: Int,
+        hintText: String? = nil
+    ) {
+        self.signId = signId
+        self.cropPath = cropPath
+        self.bboxNormalized = bboxNormalized.clamped()
+        self.startMs = max(0, startMs)
+        self.endMs = max(max(0, startMs), endMs)
+        self.hintText = hintText
+    }
+}
+
+/// Request payload for the strictly opt-in `raw_sign_ocr` command.
+public struct WorkerRawSignOCRPayload: Equatable, Codable, Sendable {
+    public var jobID: String
+    public var engine: String
+    public var model: String
+    public var targetLanguage: String
+    public var sourceLanguage: String
+    public var mediaResolution: String
+    public var thinkingLevel: String
+    public var temperature: Double
+    public var baseURL: String?
+    public var frameWidth: Int
+    public var frameHeight: Int
+    public var outputDir: String
+    public var glossary: [WorkerGlossaryTerm]
+    public var characterSheetContext: String?
+    public var batchSize: Int
+    public var crops: [WorkerRawSignCropInput]
+    /// Optional local mock JSON responses used strictly in offline automated tests.
+    public var mockResponses: [String]?
+
+    public init(
+        jobID: String,
+        engine: String,
+        model: String,
+        targetLanguage: String = "English",
+        sourceLanguage: String = "jpn",
+        mediaResolution: String = "HIGH",
+        thinkingLevel: String = "low",
+        temperature: Double = 0.0,
+        baseURL: String? = nil,
+        frameWidth: Int = 1920,
+        frameHeight: Int = 1080,
+        outputDir: String,
+        glossary: [WorkerGlossaryTerm] = [],
+        characterSheetContext: String? = nil,
+        batchSize: Int = 8,
+        crops: [WorkerRawSignCropInput],
+        mockResponses: [String]? = nil
+    ) {
+        self.jobID = jobID
+        self.engine = engine
+        self.model = model
+        self.targetLanguage = targetLanguage
+        self.sourceLanguage = sourceLanguage
+        self.mediaResolution = mediaResolution
+        self.thinkingLevel = thinkingLevel
+        self.temperature = temperature
+        self.baseURL = baseURL
+        self.frameWidth = max(2, frameWidth)
+        self.frameHeight = max(2, frameHeight)
+        self.outputDir = outputDir
+        self.glossary = glossary
+        self.characterSheetContext = characterSheetContext
+        self.batchSize = max(1, min(16, batchSize))
+        self.crops = crops
+        self.mockResponses = mockResponses
+    }
+}
+
+/// One structured per-sign OCR & translation record returned by `raw_sign_ocr`.
+public struct WorkerRawSignRecord: Identifiable, Equatable, Codable, Sendable {
+    public var id: String { signId }
+    public var signId: String
+    public var sourceJapanese: String
+    public var translatedText: String
+    public var confidence: Double
+    public var bboxNormalized: NormalizedRect
+    public var startMs: Int
+    public var endMs: Int
+    public var suggestedKind: RawSignKind
+    public var skippedReason: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case signId = "sign_id"
+        case sourceJapanese = "source_japanese"
+        case translatedText = "translated_text"
+        case confidence
+        case bboxNormalized = "bbox_normalized"
+        case startMs = "start_ms"
+        case endMs = "end_ms"
+        case suggestedKind = "suggested_kind"
+        case skippedReason = "skipped_reason"
+    }
+
+    public init(
+        signId: String,
+        sourceJapanese: String,
+        translatedText: String,
+        confidence: Double,
+        bboxNormalized: NormalizedRect,
+        startMs: Int,
+        endMs: Int,
+        suggestedKind: RawSignKind = .sign,
+        skippedReason: String? = nil
+    ) {
+        self.signId = signId
+        self.sourceJapanese = sourceJapanese
+        self.translatedText = translatedText
+        self.confidence = min(1.0, max(0.0, confidence))
+        self.bboxNormalized = bboxNormalized.clamped()
+        self.startMs = max(0, startMs)
+        self.endMs = max(max(0, startMs), endMs)
+        self.suggestedKind = suggestedKind
+        self.skippedReason = skippedReason
+    }
+}
+
+/// Terminal result payload for the opt-in `raw_sign_ocr` worker command.
+public struct WorkerRawSignOCRResult: Equatable, Codable, Sendable {
+    public var signs: [WorkerRawSignRecord]
+    public var provider: String
+    public var model: String
+    public var targetLanguage: String
+    public var frameWidth: Int
+    public var frameHeight: Int
+    public var memoryReleased: Bool
+    public var usage: StageTokenUsage?
+
+    public init(
+        signs: [WorkerRawSignRecord],
+        provider: String,
+        model: String,
+        targetLanguage: String = "English",
+        frameWidth: Int = 1920,
+        frameHeight: Int = 1080,
+        memoryReleased: Bool = false,
+        usage: StageTokenUsage? = nil
+    ) {
+        self.signs = signs
+        self.provider = provider
+        self.model = model
+        self.targetLanguage = targetLanguage
+        self.frameWidth = frameWidth
+        self.frameHeight = frameHeight
+        self.memoryReleased = memoryReleased
+        self.usage = usage
+    }
+}
+
 // MARK: - Request Envelope
 
 public struct WorkerRequest: Equatable, Codable, Sendable {
@@ -1623,6 +1828,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var collectFonts: WorkerCollectFontsPayload?
     public var snapFrameTiming: WorkerSnapFrameTimingPayload?
     public var hygieneASS: WorkerHygieneASSPayload?
+    public var rawSignOCR: WorkerRawSignOCRPayload?
 
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
@@ -1644,7 +1850,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         alignKaraoke: WorkerAlignKaraokePayload? = nil,
         collectFonts: WorkerCollectFontsPayload? = nil,
         snapFrameTiming: WorkerSnapFrameTimingPayload? = nil,
-        hygieneASS: WorkerHygieneASSPayload? = nil
+        hygieneASS: WorkerHygieneASSPayload? = nil,
+        rawSignOCR: WorkerRawSignOCRPayload? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.requestID = requestID
@@ -1666,6 +1873,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
         self.collectFonts = collectFonts
         self.snapFrameTiming = snapFrameTiming
         self.hygieneASS = hygieneASS
+        self.rawSignOCR = rawSignOCR
     }
 
     public static func testEngine(_ payload: WorkerTestEnginePayload, requestID: String = UUID().uuidString) -> WorkerRequest {
@@ -1734,6 +1942,10 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
 
     public static func hygieneASS(_ payload: WorkerHygieneASSPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
         WorkerRequest(requestID: requestID, command: .hygieneASS, hygieneASS: payload)
+    }
+
+    public static func rawSignOCR(_ payload: WorkerRawSignOCRPayload, requestID: String = UUID().uuidString) -> WorkerRequest {
+        WorkerRequest(requestID: requestID, command: .rawSignOCR, rawSignOCR: payload)
     }
 }
 
@@ -2587,6 +2799,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var fontCollectionResult: WorkerFontCollectionResult?
     public var frameTimingResult: WorkerFrameTimingResult?
     public var assHygieneResult: WorkerASSHygieneResult?
+    public var rawSignOCRResult: WorkerRawSignOCRResult?
     public var genericResult: WorkerGenericStageResult?
 
     public var isMasteringExtraMissing: Bool {
@@ -2624,6 +2837,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         fontCollectionResult: WorkerFontCollectionResult? = nil,
         frameTimingResult: WorkerFrameTimingResult? = nil,
         assHygieneResult: WorkerASSHygieneResult? = nil,
+        rawSignOCRResult: WorkerRawSignOCRResult? = nil,
         genericResult: WorkerGenericStageResult? = nil
     ) {
         self.protocolVersion = protocolVersion
@@ -2656,6 +2870,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.fontCollectionResult = fontCollectionResult
         self.frameTimingResult = frameTimingResult
         self.assHygieneResult = assHygieneResult
+        self.rawSignOCRResult = rawSignOCRResult
         self.genericResult = genericResult
     }
 }
