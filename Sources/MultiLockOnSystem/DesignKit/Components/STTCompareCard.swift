@@ -60,6 +60,10 @@ struct STTCompareCard: View {
     let onInsertSTTBelow: (String) -> Void
     var isPolishDisabled: Bool = false
     var onPolishLine: (() -> Void)? = nil
+    var locks: CueLockFlags = []
+    var renderedWidthReport: RenderedCueWidthReport? = nil
+    var onToggleTextLock: (() -> Void)? = nil
+    var onToggleTimingLock: (() -> Void)? = nil
 
     private var hasDivergence: Bool {
         flagReasons.contains(CueFlagReason.sttMeaningDivergence.rawValue)
@@ -173,6 +177,13 @@ struct STTCompareCard: View {
                     if let sourceCue, let onBookmark {
                         ReviewBookmarkButton(marked: sourceCue.isBookmarked, toggle: onBookmark)
                     }
+                    if let onToggleTextLock, let onToggleTimingLock {
+                        CueLockControls(
+                            locks: locks,
+                            onToggleTextLock: onToggleTextLock,
+                            onToggleTimingLock: onToggleTimingLock
+                        )
+                    }
                     Button(action: onToggleAudio) {
                         Label(
                             isPlayingAudio ? "Stop" : "Play",
@@ -206,6 +217,8 @@ struct STTCompareCard: View {
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(cps > 22 ? Surface.warning : .secondary)
+
+                    RenderedWidthOverflowPill(report: renderedWidthReport)
 
                     if let onPolishLine {
                         Button(action: onPolishLine) {

@@ -15,6 +15,10 @@ struct PsychoFramePlayerView: View {
     var onSetEndFromPlayhead: ((Int) -> Void)? = nil
     var onAttachVideo: (() -> Void)? = nil
     var onColorSampled: ((SampledSubtitleColor) -> Void)? = nil
+    /// Optional fixed viewport height (default `224` inline; pass `nil` for flexible pop-out monitors).
+    var viewportHeight: CGFloat? = 224
+    /// Optional external reference frame for Onion-Skin Verify (e.g., Theater QC grab or checkpoint frame).
+    var externalOnionSkinImage: CGImage? = nil
 
     @State private var videoContentRect: CGRect = .zero
     @State private var showCollisionBoxOverlay: Bool = false
@@ -22,6 +26,12 @@ struct PsychoFramePlayerView: View {
     @State private var eyedropperRadius: SubtitleColorSampleRadius = .average3x3
     @State private var lastSampledColor: SampledSubtitleColor? = nil
     @State private var eyedropperError: String? = nil
+    @State private var onionSkinEnabled: Bool = false
+    @State private var onionSkinMode: OnionSkinOverlayMode = .subtitleBand
+    @State private var onionSkinOpacity: Double = 0.45
+    @State private var pinnedOnionSkinImage: CGImage? = nil
+    @State private var isCapturingOnionSkinFrame: Bool = false
+    @State private var onionSkinCaptureTask: Task<Void, Never>? = nil
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
@@ -45,6 +55,16 @@ struct PsychoFramePlayerView: View {
                             if showCollisionBoxOverlay {
                                 SubtitleCollisionOverlay(
                                     engine: controller.engine,
+                                    videoContentRect: videoContentRect
+                                )
+                            }
+                        }
+                        .overlay {
+                            if onionSkinEnabled {
+                                OnionSkinVerifyOverlay(
+                                    mode: onionSkinMode,
+                                    opacity: onionSkinOpacity,
+                                    referenceImage: pinnedOnionSkinImage ?? externalOnionSkinImage,
                                     videoContentRect: videoContentRect
                                 )
                             }
@@ -84,11 +104,26 @@ struct PsychoFramePlayerView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 224)
+            .frame(minHeight: viewportHeight ?? 240, maxHeight: viewportHeight ?? .infinity)
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
                     .strokeBorder(Surface.hairline, lineWidth: 1)
+            }
+
+            if onionSkinEnabled {
+                OnionSkinVerifyControlsBar(
+                    mode: $onionSkinMode,
+                    opacity: $onionSkinOpacity,
+                    hasReferenceFrame: (pinnedOnionSkinImage ?? externalOnionSkinImage) != nil,
+                    isCapturingFrame: isCapturingOnionSkinFrame,
+                    onPinCurrentFrame: { pinCurrentFrameForOnionSkin() },
+                    onClearReferenceFrame: { pinnedOnionSkinImage = nil },
+                    onDismiss: {
+                        onionSkinCaptureTask?.cancel()
+                        onionSkinEnabled = false
+                    }
+                )
             }
 
             if isColorPickingActive {
@@ -166,6 +201,25 @@ struct PsychoFramePlayerView: View {
         .overlay {
             shape.strokeBorder(Surface.hairline, lineWidth: 1)
         }
+        .onDisappear {
+            onionSkinCaptureTask?.cancel()
+            onionSkinCaptureTask = nil
+        }
+    }
+
+    private func pinCurrentFrameForOnionSkin() {
+        guard controller.isFileLoaded, !controller.isPreviewMode else { return }
+        onionSkinCaptureTask?.cancel()
+        isCapturingOnionSkinFrame = true
+        let playheadMs = Double(controller.currentPlayheadMs())
+        let engine = controller.engine
+        onionSkinCaptureTask = Task {
+            defer { isCapturingOnionSkinFrame = false }
+            if let captured = try? await engine.captureFrame(atMs: playheadMs, includeSubtitles: true),
+               !Task.isCancelled {
+                pinnedOnionSkinImage = captured
+            }
+        }
     }
 
     // MARK: - Preview / Empty Stage
@@ -187,6 +241,14 @@ struct PsychoFramePlayerView: View {
                         .truncationMode(.middle)
                 }
                 TitleSafeGuideOverlay(videoContentRect: fitted)
+                if onionSkinEnabled {
+                    OnionSkinVerifyOverlay(
+                        mode: onionSkinMode,
+                        opacity: onionSkinOpacity,
+                        referenceImage: pinnedOnionSkinImage ?? externalOnionSkinImage,
+                        videoContentRect: fitted
+                    )
+                }
                 if isColorPickingActive {
                     VideoFrameEyedropperOverlay(
                         controller: controller,
@@ -386,6 +448,16 @@ struct PsychoFramePlayerView: View {
             .disabled(isTransportDisabled)
             .accessibilityLabel("Collision Boxes")
             .help("Draw rendered libass subtitle bounding boxes and highlight overlapping collisions")
+
+            Toggle(isOn: $onionSkinEnabled) {
+                Label("Onion-Skin Verify", systemImage: "square.2.layers.3d")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .accessibilityLabel("Onion-Skin Verify Overlay")
+            .help("Overlay a translucent reference frame or subtitle band (15%–85% opacity) to verify hardsub alignment and sign placement")
 
             Toggle(isOn: $isColorPickingActive) {
                 Label("Video Eyedropper", systemImage: isColorPickingActive ? "eyedropper.full" : "eyedropper")

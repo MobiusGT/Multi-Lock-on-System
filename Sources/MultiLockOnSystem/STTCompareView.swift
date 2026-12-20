@@ -41,6 +41,7 @@ struct STTComparePage: View {
 private struct STTCompareWorkspace: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.openWindow) private var openWindow
     @Query private var activeJobCues: [SubtitleCue]
     @State private var index = CueReviewIndex()
     @State private var chip: ReviewChip?
@@ -50,6 +51,7 @@ private struct STTCompareWorkspace: View {
     @State private var qcFixRequest: QCFixItRequest?
     @State private var qcFixableCount = 0
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
+    @State private var splitRequest: IntelligentCueSplitRequest?
 
     init(jobID: UUID?) {
         if let jobID {
@@ -100,6 +102,25 @@ private struct STTCompareWorkspace: View {
                     CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [])
                         .padding(.horizontal, Space.margin)
                         .padding(.vertical, Space.sm)
+                }
+                if model.showReviewContextRail {
+                    let railItems = ReviewContextRailCue.neighborhood(
+                        around: selectedCue?.uid,
+                        in: activeJobCues.map {
+                            ReviewContextRailCue(
+                                id: $0.uid, index: $0.index, startMs: $0.startMs, endMs: $0.endMs,
+                                text: $0.editedText, speakerLabel: $0.sttSpeakerLabel,
+                                locks: $0.cueLocks, isSelected: $0.uid == selectedCue?.uid
+                            )
+                        }
+                    )
+                    if !railItems.isEmpty {
+                        ReviewContextRailView(items: railItems) { targetUID in
+                            model.selectedCueUID = targetUID
+                        }
+                        .padding(.horizontal, Space.margin)
+                        .padding(.vertical, Space.sm)
+                    }
                 }
             }
 
@@ -186,9 +207,40 @@ private struct STTCompareWorkspace: View {
                 SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
                     guard let jobUID = rewrapJobUID else { return }
                     model.flushPendingCueEdits()
+                    let job = model.fetchJob(uid: jobUID)
+                    let profile = job.flatMap { model.resolvedPreset(for: $0)?.effectiveASSStyleProfile }
                     rewrapRequest = SmartRewrapRequest(
-                        workspace: SidebarItem.sttCompare.title, inputs: model.smartRewrapInputs(forJob: jobUID), jobUID: jobUID
+                        workspace: SidebarItem.sttCompare.title,
+                        inputs: model.smartRewrapInputs(forJob: jobUID),
+                        jobUID: jobUID,
+                        assStyleProfile: profile,
+                        playResX: max(320, job?.videoWidth ?? ShowPresetASSStyleProfile.referencePlayResX),
+                        playResY: max(240, job?.videoHeight ?? ShowPresetASSStyleProfile.referencePlayResY)
                     )
+                }
+
+                Button {
+                    model.showReviewContextRail.toggle()
+                } label: {
+                    Label("Context Rail", systemImage: "list.bullet.indent")
+                }
+                .disabled(activeJobCues.isEmpty)
+                .help("Show or hide the surrounding-cue Context Rail (2 previous + active + 2 next lines)")
+
+                if let jobUID = rewrapJobUID,
+                   let mediaSource = model.theaterQCMediaSource(for: .job(jobUID))
+                {
+                    Button("Pop Out Monitor", systemImage: "display") {
+                        let jobTitle = model.fetchJob(uid: jobUID)?.title ?? SidebarItem.sttCompare.title
+                        model.preparePopOutVideoPlayer(
+                            title: jobTitle,
+                            source: mediaSource,
+                            initialSeekMs: selectedCue?.startMs,
+                            activeCueText: selectedCue?.editedText
+                        )
+                        openWindow(id: AppWindowID.popOutMonitor)
+                    }
+                    .help("Open the Multi-Monitor Pop-Out Video Player on a second display")
                 }
 
                 if qcFixableCount > 0, let jobUID = rewrapJobUID {
@@ -240,6 +292,17 @@ private struct STTCompareWorkspace: View {
         }
         .sheet(item: $speakerAssignmentRequest) { request in
             EpisodeSpeakerAssignmentSheet(request: request)
+        }
+        .sheet(item: $splitRequest) { request in
+            IntelligentCueSplitSheetView(request: request) { [model, undoManager] preview in
+                guard let jobUID = request.jobUID else { return }
+                _ = model.applyIntelligentCueSplit(preview, forJob: jobUID, undoManager: undoManager)
+            }
+        }
+        .onChange(of: selectedCue?.uid) { _, _ in
+            if let cue = selectedCue {
+                model.syncPopOutVideoPlayer(toMs: cue.startMs, activeCueText: cue.editedText)
+            }
         }
         .task(id: QCFixCountKey(jobUID: rewrapJobUID, revision: model.exportRevision)) {
             // Counts fixable QC findings off the main actor for the toolbar entry. Counting never changes a cue.
@@ -400,7 +463,18 @@ private struct STTCompareWorkspace: View {
                                 model.toggleCueTypeset(uid: cue.uid, undoManager: undoManager)
                             },
                             onSplit: {
-                                model.splitCue(uid: cue.uid, undoManager: undoManager)
+                                splitRequest = IntelligentCueSplitRequest(
+                                    workspace: SidebarItem.sttCompare.title,
+                                    cue: IntelligentCueSplitInput(
+                                        id: cue.uid, startMs: cue.startMs, endMs: cue.endMs,
+                                        text: cue.editedText, locks: cue.cueLocks,
+                                        isTopZone: cue.zoneRaw == "top", speakerLabel: cue.sttSpeakerLabel
+                                    ),
+                                    jobUID: cue.jobUID,
+                                    subCompareRowID: nil,
+                                    mediaSource: model.theaterQCMediaSource(for: .job(cue.jobUID)),
+                                    initialSceneCutsMs: []
+                                )
                             },
                             onMergeNext: {
                                 model.mergeCueWithNext(uid: cue.uid, undoManager: undoManager)
@@ -432,6 +506,14 @@ private struct STTCompareWorkspace: View {
                             isPolishDisabled: model.isCueVectorDrawing(cue),
                             onPolishLine: {
                                 model.openDialoguePolisher(forCueUID: cue.uid)
+                            },
+                            locks: cue.cueLocks,
+                            renderedWidthReport: model.renderedWidthReport(for: cue),
+                            onToggleTextLock: {
+                                model.toggleCueTextLock(uid: cue.uid, undoManager: undoManager)
+                            },
+                            onToggleTimingLock: {
+                                model.toggleCueTimingLock(uid: cue.uid, undoManager: undoManager)
                             }
                         )
                         .id(cue.uid)

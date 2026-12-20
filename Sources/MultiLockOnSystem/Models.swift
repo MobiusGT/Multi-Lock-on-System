@@ -174,6 +174,16 @@ final class AppModel {
     let bdmvPreviewPlayer: PsychoFramePlayerController
     /// 12-20b-2 BT.2390 HDR-Aware Video Frame Eyedropper player (`HDRColorEyedropperControls.swift`).
     let eyedropperPlayer: PsychoFramePlayerController
+    /// 12-21b Multi-Monitor Pop-Out Video Player (`PopOutPlayerWindowView.swift`).
+    let popOutPlayer: PsychoFramePlayerController
+    /// 12-21b Native `GameController` service active strictly while Theater QC is open.
+    let theaterGameController = TheaterQCGameControllerService()
+
+    // MARK: - 12-21b Multi-Monitor Pop-Out & Context Rail State
+    var popOutMonitorMode: PopOutMonitorMode? = nil
+    var isPopOutMonitorOpen: Bool = false
+    var showReviewContextRail: Bool = false
+    @ObservationIgnored var popOutTeardownTask: Task<Void, Never>?
 
     // MARK: - 12-15a Theater QC State (`AppModel+TheaterQC.swift`, `TheaterQCView.swift`)
     var theaterQC: TheaterQCSession? = nil { didSet { syncMenuState() } }
@@ -224,11 +234,76 @@ final class AppModel {
         [
             subComparePlayer, timingFixerPlayer, aiDraftsPlayer, glossarySnippetPlayer, chapterPreviewPlayer,
             karaokePreviewPlayer, assStylePreviewPlayer, theaterQCPlayer, bdmvPreviewPlayer, eyedropperPlayer,
+            popOutPlayer,
         ]
     }
 
+    /// Prepares the multi-monitor Pop-Out Video Monitor for a job or Sub Compare session, pausing all inline players.
+    func preparePopOutVideoPlayer(
+        title: String,
+        source: MediaSource,
+        initialSeekMs: Int? = nil,
+        activeCueText: String? = nil,
+        subtitleScript: String? = nil,
+        fontDirectories: [URL] = []
+    ) {
+        pauseOtherPlaybackControllers(except: popOutPlayer)
+        popOutMonitorMode = .videoPlayer(title: title, activeCueText: activeCueText)
+        let pendingTeardown = popOutTeardownTask
+        let player = popOutPlayer
+        Task { [weak self] in
+            await pendingTeardown?.value
+            guard !Task.isCancelled, let self, case .videoPlayer = self.popOutMonitorMode else { return }
+            if let subtitleScript {
+                player.setLiveASSScript(subtitleScript, slot: .primary)
+            }
+            if player.loadedSource != source || !player.isFileLoaded {
+                player.openVideo(source: source, initialSeekMs: initialSeekMs, projectFontDirectories: fontDirectories)
+            } else if let initialSeekMs {
+                player.seek(toMs: initialSeekMs, exact: true)
+            }
+        }
+    }
+
+    /// Moves an active Theater QC session into the dedicated multi-monitor Pop-Out Monitor window.
+    func preparePopOutTheaterQC(scope requested: TheaterQCScope? = nil) {
+        if theaterQC == nil {
+            openTheaterQC(scope: requested)
+        }
+        guard theaterQC != nil else { return }
+        pauseOtherPlaybackControllers(except: theaterQCPlayer)
+        popOutMonitorMode = .theaterQC
+    }
+
+    /// Keeps the popped-out video monitor synced when stepping cues in Flagged Review, STT Compare, or Sub Compare.
+    func syncPopOutVideoPlayer(toMs ms: Int, activeCueText: String?) {
+        guard isPopOutMonitorOpen, case .videoPlayer(let title, _) = popOutMonitorMode else { return }
+        popOutMonitorMode = .videoPlayer(title: title, activeCueText: activeCueText)
+        if popOutPlayer.isFileLoaded {
+            popOutPlayer.seek(toMs: ms, exact: true)
+        }
+    }
+
+    /// Tears down `popOutPlayer` cleanly when the pop-out window closes (or returns Theater QC cleanly).
+    func handlePopOutMonitorWindowClosed() {
+        let previousMode = popOutMonitorMode
+        popOutMonitorMode = nil
+        isPopOutMonitorOpen = false
+        if case .theaterQC = previousMode {
+            closeTheaterQC()
+        } else {
+            let player = popOutPlayer
+            let prior = popOutTeardownTask
+            popOutTeardownTask = Task {
+                await prior?.value
+                await player.teardown()
+            }
+        }
+    }
+
     func teardownAllPlaybackControllers() async {
-        // The audio-only section player and voice-clip audition service are not PsychoFrame controllers, so stop them here too.
+        // The audio-only section player, voice-clip audition service, and GameController handlers are stopped here too.
+        theaterGameController.stop()
         audioClipPlayer.stop()
         voiceClipAudition.stop()
         _ = subCompareSection.stop(audioPlaying: false, videoPlaying: false)
@@ -936,6 +1011,7 @@ final class AppModel {
         theaterQCPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
         bdmvPreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
         eyedropperPlayer = viewer.makePlayer(audioOutputEnabled: false, packetIndexCache: sharedPacketCache)
+        popOutPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
 
         // Include saves by importers and other windows that share our main context.
         observers.append(NotificationCenter.default.addObserver(

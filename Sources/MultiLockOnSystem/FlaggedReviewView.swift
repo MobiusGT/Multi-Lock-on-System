@@ -58,6 +58,7 @@ struct FlaggedReviewPage: View {
 private struct FlaggedReviewWorkspace: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.openWindow) private var openWindow
     @Query private var activeJobCues: [SubtitleCue]
     @State private var index = CueReviewIndex()
     @State private var chip: ReviewChip?
@@ -69,6 +70,7 @@ private struct FlaggedReviewWorkspace: View {
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
     @State private var rawSignRequest: RawSignTranslationRequest?
     @State private var coverageRequest: CoverageInspectorRequest?
+    @State private var splitRequest: IntelligentCueSplitRequest?
 
     init(jobID: UUID?) {
         if let jobID {
@@ -110,6 +112,29 @@ private struct FlaggedReviewWorkspace: View {
                     CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [])
                         .padding(.horizontal, Space.margin)
                         .padding(.vertical, Space.sm)
+                }
+                if model.showReviewContextRail {
+                    let railItems = ReviewContextRailCue.neighborhood(
+                        around: selectedCue?.uid,
+                        in: activeJobCues.map {
+                            ReviewContextRailCue(
+                                id: $0.uid, index: $0.index, startMs: $0.startMs, endMs: $0.endMs,
+                                text: $0.editedText, speakerLabel: $0.sttSpeakerLabel,
+                                locks: $0.cueLocks, isSelected: $0.uid == selectedCue?.uid
+                            )
+                        }
+                    )
+                    if !railItems.isEmpty {
+                        ReviewContextRailView(items: railItems) { targetUID in
+                            if !filteredCues.contains(where: { $0.uid == targetUID }) {
+                                chip = nil
+                                model.reviewFilter = .allCues
+                            }
+                            model.selectedCueUID = targetUID
+                        }
+                        .padding(.horizontal, Space.margin)
+                        .padding(.vertical, Space.sm)
+                    }
                 }
             }
 
@@ -221,9 +246,40 @@ private struct FlaggedReviewWorkspace: View {
                 SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
                     guard let jobUID = rewrapJobUID else { return }
                     model.flushPendingCueEdits()
+                    let job = model.fetchJob(uid: jobUID)
+                    let profile = job.flatMap { model.resolvedPreset(for: $0)?.effectiveASSStyleProfile }
                     rewrapRequest = SmartRewrapRequest(
-                        workspace: SidebarItem.flaggedReview.title, inputs: model.smartRewrapInputs(forJob: jobUID), jobUID: jobUID
+                        workspace: SidebarItem.flaggedReview.title,
+                        inputs: model.smartRewrapInputs(forJob: jobUID),
+                        jobUID: jobUID,
+                        assStyleProfile: profile,
+                        playResX: max(320, job?.videoWidth ?? ShowPresetASSStyleProfile.referencePlayResX),
+                        playResY: max(240, job?.videoHeight ?? ShowPresetASSStyleProfile.referencePlayResY)
                     )
+                }
+
+                Button {
+                    model.showReviewContextRail.toggle()
+                } label: {
+                    Label("Context Rail", systemImage: "list.bullet.indent")
+                }
+                .disabled(activeJobCues.isEmpty)
+                .help("Show or hide the surrounding-cue Context Rail (2 previous + active + 2 next lines)")
+
+                if let jobUID = rewrapJobUID,
+                   let mediaSource = model.theaterQCMediaSource(for: .job(jobUID))
+                {
+                    Button("Pop Out Monitor", systemImage: "display") {
+                        let jobTitle = model.fetchJob(uid: jobUID)?.title ?? SidebarItem.flaggedReview.title
+                        model.preparePopOutVideoPlayer(
+                            title: jobTitle,
+                            source: mediaSource,
+                            initialSeekMs: selectedCue?.startMs,
+                            activeCueText: selectedCue?.editedText
+                        )
+                        openWindow(id: AppWindowID.popOutMonitor)
+                    }
+                    .help("Open the Multi-Monitor Pop-Out Video Player on a second display")
                 }
 
                 if qcFixableCount > 0, let jobUID = rewrapJobUID {
@@ -321,6 +377,17 @@ private struct FlaggedReviewWorkspace: View {
         }
         .sheet(item: $coverageRequest) { request in
             SubtitleCoverageInspectorSheetView(request: request)
+        }
+        .sheet(item: $splitRequest) { request in
+            IntelligentCueSplitSheetView(request: request) { [model, undoManager] preview in
+                guard let jobUID = request.jobUID else { return }
+                _ = model.applyIntelligentCueSplit(preview, forJob: jobUID, undoManager: undoManager)
+            }
+        }
+        .onChange(of: selectedCue?.uid) { _, _ in
+            if let cue = selectedCue {
+                model.syncPopOutVideoPlayer(toMs: cue.startMs, activeCueText: cue.editedText)
+            }
         }
         .task(id: QCFixCountKey(jobUID: rewrapJobUID, revision: model.exportRevision)) {
             // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a cue.
@@ -471,6 +538,11 @@ private struct FlaggedReviewWorkspace: View {
                     ReviewBookmarkButton(marked: cue.isBookmarked) {
                         model.toggleCueBookmark(uid: cue.uid, undoManager: undoManager)
                     }
+                    CueLockControls(
+                        locks: cue.cueLocks,
+                        onToggleTextLock: { model.toggleCueTextLock(uid: cue.uid, undoManager: undoManager) },
+                        onToggleTimingLock: { model.toggleCueTimingLock(uid: cue.uid, undoManager: undoManager) }
+                    )
                     if let reason = cue.reviewSignReason { ReviewSignTag(reason: reason) }
 
                     if cue.zoneRaw == "top" {
@@ -613,6 +685,8 @@ private struct FlaggedReviewWorkspace: View {
                                 .monospacedDigit()
                                 .foregroundStyle(cue.reviewSignReason == nil && cps > 22 ? Surface.warning : .secondary)
 
+                            RenderedWidthOverflowPill(report: model.renderedWidthReport(for: cue))
+
                             let isDrawing = model.isCueVectorDrawing(cue)
                             Button {
                                 model.openDialoguePolisher(forCueUID: cue.uid)
@@ -708,6 +782,27 @@ private struct FlaggedReviewWorkspace: View {
                             }
 
                             Spacer(minLength: Space.sm)
+
+                            Button {
+                                splitRequest = IntelligentCueSplitRequest(
+                                    workspace: SidebarItem.flaggedReview.title,
+                                    cue: IntelligentCueSplitInput(
+                                        id: cue.uid, startMs: cue.startMs, endMs: cue.endMs,
+                                        text: cue.editedText, locks: cue.cueLocks,
+                                        isTopZone: cue.zoneRaw == "top", speakerLabel: cue.sttSpeakerLabel
+                                    ),
+                                    jobUID: cue.jobUID,
+                                    subCompareRowID: nil,
+                                    mediaSource: model.theaterQCMediaSource(for: .job(cue.jobUID)),
+                                    initialSceneCutsMs: []
+                                )
+                            } label: {
+                                Label("Split Cue…", systemImage: "scissors")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Preview an ASS-tag & scene-cut-aware split of this cue (⌘Z undoable)")
 
                             Button {
                                 model.selectedCueUID = cue.uid

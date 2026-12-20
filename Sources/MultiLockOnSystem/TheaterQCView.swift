@@ -11,18 +11,33 @@ struct TheaterQCView: View {
     @Environment(AppModel.self) private var model
     /// The main window's undo manager, so Theater edits share one `⌘Z` history with the workspaces.
     let undoManager: UndoManager?
+    var isPoppedOut: Bool = false
 
     var body: some View {
         Group {
             if let session = model.theaterQC {
-                TheaterQCStage(session: session, player: model.theaterQCPlayer, undoManager: undoManager)
+                TheaterQCStage(
+                    session: session,
+                    player: model.theaterQCPlayer,
+                    undoManager: undoManager,
+                    isPoppedOut: isPoppedOut
+                )
             } else {
                 Surface.videoCanvas
             }
         }
         .environment(\.colorScheme, .dark)
         .noInitialFocus()
-        .onDisappear { model.closeTheaterQC() }
+        .onAppear {
+            model.startTheaterQCGameController(undoManager: undoManager)
+        }
+        .onDisappear {
+            model.theaterGameController.stop()
+            // When moving from sheet → Pop-Out Monitor window, keep Theater QC alive.
+            if isPoppedOut || model.popOutMonitorMode != .theaterQC {
+                model.closeTheaterQC()
+            }
+        }
     }
 }
 
@@ -51,6 +66,7 @@ private struct TheaterQCStage: View {
     let session: TheaterQCSession
     let player: PsychoFramePlayerController
     let undoManager: UndoManager?
+    let isPoppedOut: Bool
 
     var body: some View {
         HStack(spacing: 0) {
@@ -58,7 +74,7 @@ private struct TheaterQCStage: View {
                 TheaterQCCanvas(session: session, player: player)
 
                 VStack(spacing: Space.md) {
-                    TheaterQCTopHUD(session: session, player: player)
+                    TheaterQCTopHUD(session: session, player: player, isPoppedOut: isPoppedOut)
 
                     if let message = session.statusMessage ?? player.statusNote {
                         Label(message, systemImage: "exclamationmark.triangle")
@@ -86,7 +102,7 @@ private struct TheaterQCStage: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
 
-                    TheaterQCTransportHUD(session: session, player: player)
+                    TheaterQCTransportHUD(session: session, player: player, undoManager: undoManager)
                 }
                 .padding(Space.lg)
                 .kitMotion(.snappy, value: session.transientPill)
@@ -146,11 +162,20 @@ private struct TheaterQCStage: View {
             guard !composing, session.notesLoaded, player.isFileLoaded else { return false }
             model.beginTheaterQCNote()
             return true
+        case .quickMarkNote:
+            guard !composing, session.notesLoaded, player.isFileLoaded else { return false }
+            model.quickMarkTheaterQCNote(undoManager: undoManager)
+            return true
+        case .loopCurrentCue:
+            guard !composing, player.isFileLoaded else { return false }
+            model.toggleTheaterQCLoopCurrentCue()
+            return true
         }
     }
 }
 
 private struct TheaterQCCanvas: View {
+    @Environment(AppModel.self) private var model
     let session: TheaterQCSession
     let player: PsychoFramePlayerController
 
@@ -161,13 +186,83 @@ private struct TheaterQCCanvas: View {
             Surface.videoCanvas
 
             if player.loadedVideoURL != nil, !session.mediaMissing {
-                PsychoFrameViewport(controller: player.engine) { rect in
-                    videoContentRect = rect
-                }
-                .accessibilityLabel("Video")
-                .overlay {
-                    // 12-18 reuses the player's persisted safe-area guide; no second overlay.
-                    TitleSafeGuideOverlay(videoContentRect: videoContentRect)
+                if session.isSideBySideCompareEnabled {
+                    HStack(spacing: Space.sm) {
+                        ZStack(alignment: .topLeading) {
+                            PsychoFrameViewport(controller: player.engine) { rect in
+                                videoContentRect = rect
+                            }
+                            .accessibilityLabel("Live Video")
+                            .overlay {
+                                TitleSafeGuideOverlay(videoContentRect: videoContentRect)
+                            }
+                            StatusBadge(
+                                title: session.activeSlot?.pillTitle ?? "Live",
+                                symbol: "play.tv",
+                                tone: .info
+                            )
+                            .padding(Space.sm)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        ZStack(alignment: .topLeading) {
+                            Surface.videoCanvas
+                            if let refImage = session.sideBySideReferenceImage {
+                                Image(decorative: refImage, scale: 1.0)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            } else if session.isCapturingSideBySideFrame {
+                                ProgressView("Capturing reference frame…")
+                                    .controlSize(.small)
+                                    .padding(Space.md)
+                                    .kitGlassPill()
+                            } else {
+                                ContentUnavailableView(
+                                    "No Reference Frame",
+                                    systemImage: "photo.on.rectangle.angled",
+                                    description: Text("Pin the current frame or compare against a saved QC note grab.")
+                                )
+                            }
+                            HStack(spacing: Space.xs) {
+                                StatusBadge(
+                                    title: session.sideBySideReferenceLabel,
+                                    symbol: "photo.on.rectangle",
+                                    tone: .neutral
+                                )
+                                Button("Pin") {
+                                    model.captureTheaterQCSideBySideReferenceFrame(compareAlternateTrack: false)
+                                }
+                                .controlSize(.mini)
+                                .buttonStyle(.bordered)
+                                .help("Pin the current live playback frame as the comparison reference")
+                                if session.canFlip {
+                                    Button("Alt Track") {
+                                        model.captureTheaterQCSideBySideReferenceFrame(compareAlternateTrack: true)
+                                    }
+                                    .controlSize(.mini)
+                                    .buttonStyle(.bordered)
+                                    .help("Capture the alternate subtitle track (eng / enm) at the current playhead for side-by-side comparison")
+                                }
+                            }
+                            .padding(Space.sm)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                                .strokeBorder(Surface.hairline, lineWidth: 1)
+                        }
+                    }
+                    .padding(.horizontal, Space.sm)
+                } else {
+                    PsychoFrameViewport(controller: player.engine) { rect in
+                        videoContentRect = rect
+                    }
+                    .accessibilityLabel("Video")
+                    .overlay {
+                        // 12-18 reuses the player's persisted safe-area guide; no second overlay.
+                        TitleSafeGuideOverlay(videoContentRect: videoContentRect)
+                    }
                 }
             }
 
@@ -194,8 +289,10 @@ private struct TheaterQCCanvas: View {
 
 private struct TheaterQCTopHUD: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     let session: TheaterQCSession
     let player: PsychoFramePlayerController
+    let isPoppedOut: Bool
 
     private var noteCountTitle: String {
         switch session.notes.count {
@@ -217,6 +314,12 @@ private struct TheaterQCTopHUD: View {
                 trackSwitcher
 
                 TheaterHDRBadge(player: player)
+
+                if let controllerName = model.theaterGameController.connectedControllerName {
+                    StatusBadge(title: controllerName, symbol: "gamecontroller.fill", tone: .info)
+                        .help("Connected Game Controller:\n\(TheaterQCGameControllerService.mappingTooltip)")
+                        .accessibilityLabel("Game controller connected: \(controllerName)")
+                }
 
                 Spacer(minLength: Space.sm)
 
@@ -257,6 +360,28 @@ private struct TheaterQCTopHUD: View {
                 )
 
                 TitleSafeGuideToggle()
+
+                Button {
+                    model.toggleTheaterQCSideBySideCompare()
+                } label: {
+                    Label(
+                        session.isSideBySideCompareEnabled ? "Single View" : "Compare",
+                        systemImage: "rectangle.split.2x1"
+                    )
+                }
+                .tint(session.isSideBySideCompareEnabled ? Palette.accent : nil)
+                .disabled(!player.isFileLoaded || session.draft != nil)
+                .help("Toggle Side-by-Side Frame Compare against a pinned frame, QC note grab, or eng/enm track")
+
+                if !isPoppedOut {
+                    Button {
+                        model.preparePopOutTheaterQC()
+                        openWindow(id: AppWindowID.popOutMonitor)
+                    } label: {
+                        Label("Pop Out", systemImage: "display")
+                    }
+                    .help("Move Theater QC into a dedicated Multi-Monitor Pop-Out window")
+                }
 
                 Button {
                     session.showsDrawer.toggle()
@@ -380,6 +505,7 @@ private struct TheaterQCTransportHUD: View {
     @Environment(AppModel.self) private var model
     let session: TheaterQCSession
     let player: PsychoFramePlayerController
+    let undoManager: UndoManager?
 
     var body: some View {
         let composing = session.draft != nil
@@ -400,11 +526,11 @@ private struct TheaterQCTransportHUD: View {
             HStack(spacing: Space.sm) {
                 Group {
                     Button {
-                        model.jumpTheaterQC(byMs: -AppModel.theaterQCJumpMs)
+                        model.replayTheaterQCBack5s()
                     } label: {
-                        Label("Back 5 Seconds", systemImage: "gobackward.5")
+                        Label("Replay -5 s", systemImage: "gobackward.5")
                     }
-                    .help("Back 5 seconds (⇧←)")
+                    .help("Replay -5 seconds without pausing (⇧← or Gamepad L1)")
 
                     Button {
                         model.stepTheaterQC(frames: -1)
@@ -454,7 +580,29 @@ private struct TheaterQCTransportHUD: View {
                 .disabled(!session.slotsInstalled || composing)
                 .help(session.subtitlesVisible ? "Hide subtitles (S)" : "Show subtitles (S)")
 
+                Button {
+                    model.toggleTheaterQCLoopCurrentCue()
+                } label: {
+                    Label(
+                        session.loopedCueRange != nil ? "Looping Cue" : "Loop Cue",
+                        systemImage: "repeat"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .tint(session.loopedCueRange != nil ? Palette.accent : nil)
+                .disabled(!loaded || composing)
+                .help("Loop playback across the active cue with ±300 ms padding (L or Gamepad Y)")
+
                 Spacer(minLength: Space.sm)
+
+                Button {
+                    model.quickMarkTheaterQCNote(undoManager: undoManager)
+                } label: {
+                    Label("Quick Mark", systemImage: "bookmark.circle")
+                }
+                .buttonStyle(.bordered)
+                .disabled(!loaded || composing || !session.notesLoaded)
+                .help("Drop a timestamped QC note at the live playhead without pausing playback (⇧N or Gamepad B)")
 
                 Button {
                     model.beginTheaterQCNote()
@@ -804,6 +952,16 @@ private struct TheaterQCNoteRow: View {
                 }
                 .help(jumpHelp)
 
+                if note.frameSnapshotRelativePath != nil {
+                    Button {
+                        model.pinTheaterQCNoteFrameForCompare(note)
+                    } label: {
+                        Label("Compare Frame", systemImage: "rectangle.split.2x1")
+                    }
+                    .labelStyle(.iconOnly)
+                    .help("Compare this saved QC note frame side-by-side against live playback")
+                }
+
                 Spacer(minLength: 0)
 
                 Button {
@@ -922,6 +1080,8 @@ enum TheaterQCKey: Equatable {
     case flip
     case subtitles
     case logNote
+    case quickMarkNote
+    case loopCurrentCue
     case escape
     case undo
     case redo
@@ -944,7 +1104,9 @@ enum TheaterQCKey: Equatable {
             switch (key, flags) {
             case ("a", []): self = .flip
             case ("s", []): self = .subtitles
+            case ("l", []): self = .loopCurrentCue
             case ("n", []): self = .logNote
+            case ("n", [.shift]): self = .quickMarkNote
             case ("z", [.command]): self = .undo
             case ("z", [.command, .shift]): self = .redo
             default: return nil

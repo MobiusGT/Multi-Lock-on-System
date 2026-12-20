@@ -51,6 +51,7 @@ struct MultiLockOnSystemApp: App {
                         activeModel?.cancelSeasonProgress()
                         activeModel?.cancelSeasonAutoMaster()
                         activeModel?.cancelTheaterQCBackgroundWork()
+                        activeModel?.theaterGameController.stop()
                         activeModel?.cancelBDMVBackgroundWork()
                         activeModel?.cancelMediaRelinkBackgroundWork()
                         activeModel?.chapterGenerationProcessBox.terminateTreeAndClear()
@@ -75,6 +76,15 @@ struct MultiLockOnSystemApp: App {
             AppCommandSet(model: model, menuState: menuState)
             AppViewHelpCommandSet(model: model, menuState: menuState)
         }
+
+        Window("Video & Theater Monitor", id: AppWindowID.popOutMonitor) {
+            PopOutPlayerWindowView()
+                .environment(model)
+                .themed()
+                .preferredColorScheme(preferredScheme)
+        }
+        .modelContainer(model.container)
+        .defaultSize(width: 960, height: 600)
 
         Settings {
             SettingsView()

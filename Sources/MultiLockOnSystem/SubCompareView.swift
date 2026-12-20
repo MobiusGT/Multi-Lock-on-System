@@ -13,6 +13,7 @@ struct SubComparePage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var chip: ReviewChip?
@@ -34,6 +35,7 @@ struct SubComparePage: View {
     @State private var showJPCCAlignment = false
     @State private var rawSignRequest: RawSignTranslationRequest?
     @State private var coverageRequest: CoverageInspectorRequest?
+    @State private var splitRequest: IntelligentCueSplitRequest?
 
     private struct DiffRequest: Equatable {
         let revision: UInt64
@@ -77,6 +79,99 @@ struct SubComparePage: View {
     }
 
     var body: some View {
+        subCompareRootContent
+            .toolbar { subCompareToolbar }
+            .sheet(isPresented: $showPDFExport) {
+                DiffPDFSheet(visibleIDs: Set(visibleRows.map(\.id)), ignoreNoise: ignorePunctuationAndCasingNoise)
+            }
+            .sheet(item: $rewrapRequest) { request in
+                SmartRewrapSheetView(request: request) { [model, undoManager] proposals in
+                    model.applySubCompareSmartRewrap(proposals, undoManager: undoManager)
+                }
+            }
+            .sheet(item: $qcFixRequest) { request in
+                QCFixItSheetView(request: request) { [model, undoManager] proposals in
+                    model.applyQCFixes(proposals, source: request.source, undoManager: undoManager)
+                }
+            }
+            .sheet(item: $rawSignRequest) { request in
+                RawSignTranslationSheetView(request: request)
+            }
+            .sheet(item: $coverageRequest) { request in
+                SubtitleCoverageInspectorSheetView(request: request)
+            }
+            .sheet(item: $splitRequest) { request in
+                IntelligentCueSplitSheetView(request: request) { [model, undoManager] preview in
+                    _ = model.applyIntelligentSubCompareRowSplit(preview, undoManager: undoManager)
+                }
+            }
+            .task(id: QCFixCountKey(revision: model.exportRevision)) {
+                // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a row.
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                let count = await QCFixItCounter.count(model.subCompareQCInputs())
+                if !Task.isCancelled { qcFixableCount = count }
+            }
+            .task(id: DiffRequest(revision: model.exportRevision, ignoreNoise: ignorePunctuationAndCasingNoise)) {
+                await model.refreshComparisonDiff(ignoreNoise: ignorePunctuationAndCasingNoise)
+            }
+            .onAppear {
+                if Store.isOverridden, !model.subComparePlayer.isPreviewMode {
+                    model.subComparePlayer.setPreviewState(
+                        videoTitle: model.subCompareVideoURL?.lastPathComponent,
+                        currentMs: selectedRow?.masterStartMs ?? 72_400,
+                        durationMs: 1_440_000,
+                        isPlaying: false
+                    )
+                }
+            }
+            .onDisappear {
+                restoreLiveTiming()
+                model.subCompareWaveformTask?.cancel()
+                model.stopSubCompareSectionPlayback()
+                model.subComparePlayer.pause()
+            }
+            .background {
+                ReviewKeyMonitor(tab: .subCompare, handle: triage)
+                    .modifier(SectionPlaybackFinishObserver())
+            }
+            .kitMotion(.smooth, value: model.subCompareShowVideoPane)
+            .kitMotion(.smooth, value: model.subCompareShowWaveformStrip)
+            .onChange(of: model.subComparePlayer.isPlaying) { _, playing in
+                if !playing { restoreLiveTiming() }
+            }
+            .onChange(of: model.subCompareSessionID) {
+                showAIAssist = false
+                chip = nil
+                restoreLiveTiming()
+                consistencyIssues = []
+            }
+            .onChange(of: model.exportRevision, initial: true) { refreshRows() }
+            .onChange(of: model.subCompareTrackRevision) { refreshRows() }
+            .onChange(of: model.subCompareFilter) { refreshRows() }
+            .onChange(of: model.searchText) { refreshRows() }
+            .onChange(of: chip) { refreshRows() }
+            .onChange(of: model.subCompareSelectedRowID) { _, id in
+                if let id, positions[id] == nil, chip != nil { chip = nil }
+                if let row = selectedRow {
+                    model.syncPopOutVideoPlayer(toMs: row.masterStartMs, activeCueText: row.masterText)
+                }
+            }
+            .onChange(of: focusedRowID) { _, id in
+                if let id { model.subCompareSelectedRowID = id }
+            }
+            .task(id: model.exportRevision) {
+                consistencyIssues = []
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                let issues = await model.reviewConsistencyIssues()
+                if !Task.isCancelled { consistencyIssues = issues }
+            }
+            .task(id: WaveformRequest(model: model)) {
+                guard !Task.isCancelled else { return }
+                model.loadSubCompareWaveformForSelectedRow()
+            }
+    }
+
+    private var subCompareRootContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             setupAndControlsDeck
                 .overlay(alignment: .bottom) { Divider() }
@@ -128,6 +223,8 @@ struct SubComparePage: View {
                 embeddedPlayerSection
                     .overlay(alignment: .bottom) { Divider() }
             }
+
+            contextRailSection
 
             if let row = selectedRow,
                let memoryHit = model.seasonMemoryLookup(for: row, in: model.subCompareRows)
@@ -182,12 +279,15 @@ struct SubComparePage: View {
         } isTargeted: { targeted in
             isDropTargeted = targeted
         }
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                PipelinePresetToolbarMenu()
-            }
-            ToolbarSpacer(.flexible)
-            ToolbarItemGroup {
+    }
+
+    @ToolbarContentBuilder
+    private var subCompareToolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            PipelinePresetToolbarMenu()
+        }
+        ToolbarSpacer(.flexible)
+        ToolbarItemGroup {
                 Menu {
                     Button("New Session", systemImage: "plus") {
                         model.newSubCompareSession()
@@ -243,11 +343,36 @@ struct SubComparePage: View {
                 .help("Toggle the ASS-tag-safe Find & Replace bar for Master text with Before → After preview (⌥⌘F)")
 
                 SmartRewrapToolbarButton(isDisabled: model.subCompareRows.isEmpty) {
+                    let profile = model.resolvedSubComparePreset()?.effectiveASSStyleProfile
                     rewrapRequest = SmartRewrapRequest(
                         workspace: SidebarItem.subCompare.title,
                         inputs: model.subCompareSmartRewrapInputs(),
-                        mergeUnavailableReason: "Sub Compare rows mirror aligned tracks, so fragments can't be merged here"
+                        mergeUnavailableReason: "Sub Compare rows mirror aligned tracks, so fragments can't be merged here",
+                        assStyleProfile: profile,
+                        playResX: max(320, model.subCompareVideoWidth),
+                        playResY: max(240, model.subCompareVideoHeight)
                     )
+                }
+
+                Button {
+                    model.showReviewContextRail.toggle()
+                } label: {
+                    Label("Context Rail", systemImage: "list.bullet.indent")
+                }
+                .disabled(model.subCompareRows.isEmpty)
+                .help("Show or hide the surrounding-cue Context Rail (2 previous + active + 2 next lines)")
+
+                if let mediaSource = model.theaterQCMediaSource(for: .subCompareSession(model.subCompareSessionID)) {
+                    Button("Pop Out Monitor", systemImage: "display") {
+                        model.preparePopOutVideoPlayer(
+                            title: model.subCompareSessionTitle,
+                            source: mediaSource,
+                            initialSeekMs: selectedRow?.masterStartMs,
+                            activeCueText: selectedRow?.masterText
+                        )
+                        openWindow(id: AppWindowID.popOutMonitor)
+                    }
+                    .help("Open the Multi-Monitor Pop-Out Video Player on a second display")
                 }
 
                 if qcFixableCount > 0 {
@@ -304,86 +429,33 @@ struct SubComparePage: View {
                 .disabled(model.subCompareRows.isEmpty)
                 .help("Export Master Track to .srt, styled .ass, and optional release notes (⌘E)")
             }
-        }
-        .sheet(isPresented: $showPDFExport) {
-            DiffPDFSheet(visibleIDs: Set(visibleRows.map(\.id)), ignoreNoise: ignorePunctuationAndCasingNoise)
-        }
-        .sheet(item: $rewrapRequest) { request in
-            SmartRewrapSheetView(request: request) { [model, undoManager] proposals in
-                model.applySubCompareSmartRewrap(proposals, undoManager: undoManager)
+    }
+
+    @ViewBuilder
+    private var contextRailSection: some View {
+        if model.showReviewContextRail && !model.subCompareRows.isEmpty {
+            let railItems = ReviewContextRailCue.neighborhood(
+                around: selectedRow?.id,
+                in: model.subCompareRows.map {
+                    ReviewContextRailCue(
+                        id: $0.id, index: $0.rowIndex, startMs: $0.masterStartMs, endMs: $0.masterEndMs,
+                        text: $0.masterText, speakerLabel: $0.speakerLabel,
+                        locks: $0.cueLocks, isSelected: $0.id == selectedRow?.id
+                    )
+                }
+            )
+            if !railItems.isEmpty {
+                ReviewContextRailView(items: railItems) { rowID in
+                    if !model.visibleSubCompareRows.contains(where: { $0.id == rowID }) {
+                        model.subCompareFilter = .all
+                    }
+                    model.subCompareSelectedRowID = rowID
+                    model.seekSubComparePlayer(toRowID: rowID)
+                }
+                .padding(.horizontal, Space.margin)
+                .padding(.vertical, Space.sm)
+                .overlay(alignment: .bottom) { Divider() }
             }
-        }
-        .sheet(item: $qcFixRequest) { request in
-            QCFixItSheetView(request: request) { [model, undoManager] proposals in
-                model.applyQCFixes(proposals, source: request.source, undoManager: undoManager)
-            }
-        }
-        .sheet(item: $rawSignRequest) { request in
-            RawSignTranslationSheetView(request: request)
-        }
-        .sheet(item: $coverageRequest) { request in
-            SubtitleCoverageInspectorSheetView(request: request)
-        }
-        .task(id: QCFixCountKey(revision: model.exportRevision)) {
-            // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a row.
-            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-            let count = await QCFixItCounter.count(model.subCompareQCInputs())
-            if !Task.isCancelled { qcFixableCount = count }
-        }
-        .task(id: DiffRequest(revision: model.exportRevision, ignoreNoise: ignorePunctuationAndCasingNoise)) {
-            await model.refreshComparisonDiff(ignoreNoise: ignorePunctuationAndCasingNoise)
-        }
-        .onAppear {
-            if Store.isOverridden, !model.subComparePlayer.isPreviewMode {
-                model.subComparePlayer.setPreviewState(
-                    videoTitle: model.subCompareVideoURL?.lastPathComponent,
-                    currentMs: selectedRow?.masterStartMs ?? 72_400,
-                    durationMs: 1_440_000,
-                    isPlaying: false
-                )
-            }
-        }
-        .onDisappear {
-            restoreLiveTiming()
-            model.subCompareWaveformTask?.cancel()
-            model.stopSubCompareSectionPlayback()
-            model.subComparePlayer.pause()
-        }
-        .background {
-            ReviewKeyMonitor(tab: .subCompare, handle: triage)
-                .modifier(SectionPlaybackFinishObserver())
-        }
-        .kitMotion(.smooth, value: model.subCompareShowVideoPane)
-        .kitMotion(.smooth, value: model.subCompareShowWaveformStrip)
-        .onChange(of: model.subComparePlayer.isPlaying) { _, playing in
-            if !playing { restoreLiveTiming() }
-        }
-        .onChange(of: model.subCompareSessionID) {
-            showAIAssist = false
-            chip = nil
-            restoreLiveTiming()
-            consistencyIssues = []
-        }
-        .onChange(of: model.exportRevision, initial: true) { refreshRows() }
-        .onChange(of: model.subCompareTrackRevision) { refreshRows() }
-        .onChange(of: model.subCompareFilter) { refreshRows() }
-        .onChange(of: model.searchText) { refreshRows() }
-        .onChange(of: chip) { refreshRows() }
-        .onChange(of: model.subCompareSelectedRowID) { _, id in
-            if let id, positions[id] == nil, chip != nil { chip = nil }
-        }
-        .onChange(of: focusedRowID) { _, id in
-            if let id { model.subCompareSelectedRowID = id }
-        }
-        .task(id: model.exportRevision) {
-            consistencyIssues = []
-            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-            let issues = await model.reviewConsistencyIssues()
-            if !Task.isCancelled { consistencyIssues = issues }
-        }
-        .task(id: WaveformRequest(model: model)) {
-            guard !Task.isCancelled else { return }
-            model.loadSubCompareWaveformForSelectedRow()
         }
     }
 
@@ -1095,7 +1167,21 @@ struct SubComparePage: View {
                             showAITranslation: model.subCompareShowAITranslation,
                             suggestions: model.subComparePolishSuggestions[row.id] ?? [],
                             isPolishing: model.subComparePolishingRowID == row.id,
-                            undoManager: undoManager
+                            undoManager: undoManager,
+                            onRequestSplit: { targetRow in
+                                splitRequest = IntelligentCueSplitRequest(
+                                    workspace: SidebarItem.subCompare.title,
+                                    cue: IntelligentCueSplitInput(
+                                        id: targetRow.id, startMs: targetRow.masterStartMs, endMs: targetRow.masterEndMs,
+                                        text: targetRow.masterText, locks: targetRow.cueLocks,
+                                        isTopZone: targetRow.masterIsTopZone, speakerLabel: targetRow.speakerLabel
+                                    ),
+                                    jobUID: nil,
+                                    subCompareRowID: targetRow.id,
+                                    mediaSource: model.theaterQCMediaSource(for: .subCompareSession(model.subCompareSessionID)),
+                                    initialSceneCutsMs: model.subCompareSceneCutMs
+                                )
+                            }
                         )
                         .id(row.id)
                     }
@@ -1771,6 +1857,7 @@ private struct SubCompareRowCard: View {
     let suggestions: [LinePolishSuggestion]
     let isPolishing: Bool
     let undoManager: UndoManager?
+    var onRequestSplit: ((SubCompareRow) -> Void)? = nil
 
     @State private var showTimingPopover: Bool = false
 
@@ -1869,6 +1956,12 @@ private struct SubCompareRowCard: View {
             ReviewBookmarkButton(marked: row.isBookmarked) {
                 model.toggleSubCompareBookmark(rowID: row.id, undoManager: undoManager)
             }
+            CueLockControls(
+                locks: row.cueLocks,
+                onToggleTextLock: { model.toggleSubCompareRowTextLock(rowID: row.id, undoManager: undoManager) },
+                onToggleTimingLock: { model.toggleSubCompareRowTimingLock(rowID: row.id, undoManager: undoManager) }
+            )
+            RenderedWidthOverflowPill(report: model.renderedWidthReport(for: row))
             if let signReason { ReviewSignTag(reason: signReason) }
 
             Button {
@@ -1916,8 +2009,12 @@ private struct SubCompareRowCard: View {
             .help("Toggle whether this row's Master subtitle line is finalized")
 
             Menu {
-                Button("Split Row") {
-                    model.splitSubCompareRow(rowID: row.id, undoManager: undoManager)
+                Button("Split Cue…") {
+                    if let onRequestSplit {
+                        onRequestSplit(row)
+                    } else {
+                        model.splitSubCompareRow(rowID: row.id, undoManager: undoManager)
+                    }
                 }
                 Button("Merge with Next Row") {
                     model.mergeSubCompareRowWithNext(rowID: row.id, undoManager: undoManager)

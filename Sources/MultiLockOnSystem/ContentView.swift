@@ -158,9 +158,9 @@ struct ContentView: View {
         }
         .sheet(
             isPresented: Binding(
-                get: { model.theaterQC != nil },
+                get: { model.theaterQC != nil && model.popOutMonitorMode != .theaterQC },
                 set: { presented in
-                    if !presented { model.closeTheaterQC() }
+                    if !presented && model.popOutMonitorMode != .theaterQC { model.closeTheaterQC() }
                 }
             )
         ) {

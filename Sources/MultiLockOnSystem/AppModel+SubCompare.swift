@@ -975,6 +975,86 @@ extension AppModel {
         undoManager?.setActionName(actionName)
     }
 
+    /// 12-21b Measures rendered pixel width for a Sub Compare Master row against the resolved Show Preset ASS style profile.
+    func renderedWidthReport(for row: SubCompareRow) -> RenderedCueWidthReport? {
+        guard !row.masterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              reviewSourceInfo(for: row).sign == nil,
+              let preset = resolvedSubComparePreset()
+        else { return nil }
+        let profile = preset.effectiveASSStyleProfile
+        let role: ASSStyleRole = row.masterIsTopZone ? .top : .default
+        return RenderedWidthMeasureEngine.measureCue(
+            row.masterText,
+            profile: profile,
+            role: role,
+            playResX: max(320, subCompareVideoWidth),
+            playResY: max(240, subCompareVideoHeight)
+        )
+    }
+
+    /// 12-21b Applies an approved `CueSplitPreview` onto a Sub Compare Master row in one atomic `⌘Z` step.
+    @discardableResult
+    func applyIntelligentSubCompareRowSplit(
+        _ preview: CueSplitPreview,
+        undoManager: UndoManager? = nil
+    ) -> UUID? {
+        guard preview.canApply, let first = preview.firstHalf, let second = preview.secondHalf else {
+            if preview.blockedByLock { lastBatchSkippedLockedCount = 1 }
+            return nil
+        }
+        guard let idx = subCompareRows.firstIndex(where: { $0.id == preview.originalCue.id }) else { return nil }
+        let original = subCompareRows[idx]
+        guard original.cueLocks.isDisjoint(with: .all) else {
+            lastBatchSkippedLockedCount = 1
+            return nil
+        }
+
+        let before = subCompareRows
+        var rows = before
+        rows[idx].masterStartMs = first.startMs
+        rows[idx].masterEndMs = first.endMs
+        rows[idx].masterText = first.text
+        rows[idx].timingSource = .manual
+        rows[idx].userModifiedText = true
+        rows[idx].userModifiedTiming = true
+
+        let secondID = UUID()
+        let secondRow = SubCompareRow(
+            id: secondID,
+            rowIndex: original.rowIndex + 1,
+            cells: [:],
+            status: .minorDiff,
+            masterText: second.text,
+            masterStartMs: second.startMs,
+            masterEndMs: second.endMs,
+            masterIsItalic: original.masterIsItalic,
+            masterIsTopZone: original.masterIsTopZone,
+            timingSource: .manual,
+            isReviewed: false,
+            originalCC: original.originalCC,
+            romaji: original.romaji,
+            aiTranslation: original.aiTranslation,
+            speakerLabel: original.speakerLabel
+        )
+        rows.insert(secondRow, at: idx + 1)
+        for i in rows.indices { rows[i].rowIndex = i + 1 }
+
+        restoreSubCompareMasterRows(rows)
+        let after = subCompareRows
+        let epoch = subCompareUndoEpoch
+        let sessionID = subCompareSessionID
+        func registerSplitUndo(target: [SubCompareRow], redo: [SubCompareRow], um: UndoManager?) {
+            um?.registerUndo(withTarget: self) { [weak um] model in
+                guard model.subCompareUndoEpoch == epoch, model.subCompareSessionID == sessionID else { return }
+                model.restoreSubCompareMasterRows(target)
+                registerSplitUndo(target: redo, redo: target, um: um)
+            }
+            um?.setActionName("Split Cue")
+        }
+        registerSplitUndo(target: before, redo: after, um: undoManager)
+        return secondID
+    }
+
     func restoreSubCompareMasterRows(_ rows: [SubCompareRow]) {
         subCompareRows = rows
         refreshSubCompareLiveSubtitles()

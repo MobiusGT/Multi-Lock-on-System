@@ -208,6 +208,7 @@ struct FindReplaceBarView: View {
         var parts = ["\(matches) \(matches == 1 ? "match" : "matches") in \(cues) \(cues == 1 ? "cue" : "cues")"]
         if model.findScope == .season, preview.episodeCount > 1 { parts.append("\(preview.episodeCount) episodes") }
         if preview.totalSkippedTagMatches > 0 { parts.append("\(preview.totalSkippedTagMatches) in tags skipped") }
+        if preview.skippedLockedCount > 0 { parts.append("\(preview.skippedLockedCount) locked skipped") }
         return parts.joined(separator: " · ")
     }
 

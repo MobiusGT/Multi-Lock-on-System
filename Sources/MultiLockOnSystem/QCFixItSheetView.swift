@@ -50,6 +50,7 @@ struct QCFixItSheetView: View {
     let onApply: ([SubtitleQCFixProposal]) -> Void
 
     @State private var proposals: [SubtitleQCFixProposal] = []
+    @State private var skippedLockedCount = 0
     @State private var selection: Set<String> = []
     @State private var filter: QCFixFilter = .all
     @State private var isComputing = true
@@ -111,7 +112,11 @@ struct QCFixItSheetView: View {
     private var summary: String {
         if isComputing { return "Checking \(request.workspace)…" }
         let count = proposals.count
-        return count == 1 ? "1 proposed fix in \(request.workspace)" : "\(count) proposed fixes in \(request.workspace)"
+        let base = count == 1 ? "1 proposed fix in \(request.workspace)" : "\(count) proposed fixes in \(request.workspace)"
+        if skippedLockedCount > 0 {
+            return "\(base) · \(skippedLockedCount) locked skipped"
+        }
+        return base
     }
 
     // MARK: Content
@@ -236,14 +241,15 @@ struct QCFixItSheetView: View {
         isComputing = true
         let result = await Self.proposals(request.inputs, offset: request.globalTimingOffsetMs)
         guard !Task.isCancelled else { return }
-        proposals = result
-        selection = Set(result.map(\.id))
+        proposals = result.proposals
+        skippedLockedCount = result.skippedLockedCount
+        selection = Set(result.proposals.map(\.id))
         isComputing = false
     }
 
     @concurrent
-    private nonisolated static func proposals(_ inputs: [SubtitleQCCueInput], offset: Int) async -> [SubtitleQCFixProposal] {
-        SubtitleQCFixEngine.proposals(for: inputs, globalTimingOffsetMs: offset)
+    private nonisolated static func proposals(_ inputs: [SubtitleQCCueInput], offset: Int) async -> SubtitleQCFixProposalBatch {
+        SubtitleQCFixEngine.proposalsWithLockReport(for: inputs, globalTimingOffsetMs: offset)
     }
 }
 

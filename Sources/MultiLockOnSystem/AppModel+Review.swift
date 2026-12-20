@@ -194,6 +194,109 @@ extension AppModel {
         undoManager?.setActionName("Adjust Cue Timing")
     }
 
+    /// 12-21b Measures rendered pixel width for one cue against the active job's Show Preset ASS style profile.
+    func renderedWidthReport(for cue: SubtitleCue) -> RenderedCueWidthReport? {
+        guard !cue.isNoise, !cue.isTypeset,
+              !cue.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let job = fetchJob(uid: cue.jobUID),
+              let preset = resolvedPreset(for: job)
+        else { return nil }
+        let profile = preset.effectiveASSStyleProfile
+        let role: ASSStyleRole = cue.zoneRaw == "top" ? .top : .default
+        return RenderedWidthMeasureEngine.measureCue(
+            cue.editedText,
+            profile: profile,
+            role: role,
+            playResX: max(320, job.videoWidth),
+            playResY: max(240, job.videoHeight)
+        )
+    }
+
+    /// 12-21b Applies an approved `CueSplitPreview` from `IntelligentCueSplitEngine` in one atomic `⌘Z` step.
+    @discardableResult
+    func applyIntelligentCueSplit(
+        _ preview: CueSplitPreview,
+        forJob jobUID: UUID,
+        undoManager: UndoManager? = nil
+    ) -> UUID? {
+        flushPendingCueEdits()
+        guard preview.canApply, let first = preview.firstHalf, let second = preview.secondHalf else {
+            if preview.blockedByLock { lastBatchSkippedLockedCount = 1 }
+            return nil
+        }
+        guard let cue = fetchCue(uid: preview.originalCue.id), cue.jobUID == jobUID else { return nil }
+        guard cue.cueLocks.isDisjoint(with: .all) else {
+            lastBatchSkippedLockedCount = 1
+            return nil
+        }
+
+        let origStart = cue.startMs
+        let origEnd = cue.endMs
+        let origText = cue.editedText
+        let modifiedText = cue.userModifiedText
+        let modifiedTiming = cue.userModifiedTiming
+
+        cue.userModifiedText = true
+        cue.userModifiedTiming = true
+        cue.startMs = first.startMs
+        cue.endMs = first.endMs
+        cue.editedText = first.text
+
+        let newCue = SubtitleCue(
+            jobUID: cue.jobUID,
+            index: cue.index + 1,
+            startMs: second.startMs,
+            endMs: second.endMs,
+            zoneRaw: cue.zoneRaw,
+            engineAText: cue.engineAText,
+            engineBText: second.text,
+            editedText: second.text,
+            isItalic: cue.isItalic,
+            isDualSpeaker: false,
+            isVerified: false,
+            flagReasons: cue.flagReasons,
+            sttOriginal: cue.sttOriginal,
+            sttRomanized: cue.sttRomanized,
+            sttEnglish: cue.sttEnglish,
+            cropFilename: cue.cropFilename,
+            effectiveCropRect: cue.effectiveCropRect
+        )
+        newCue.sttSpeakerLabel = cue.sttSpeakerLabel
+        newCue.userModifiedText = true
+        newCue.userModifiedTiming = true
+        newCue.hasLowTimingConfidence = cue.hasLowTimingConfidence
+        newCue.timingWarningReason = cue.timingWarningReason
+        newCue.stage2Confidence = cue.stage2Confidence
+        let newUID = newCue.uid
+        container.mainContext.insert(newCue)
+        reindexCues(for: cue.jobUID)
+        try? container.mainContext.save()
+        syncMenuState()
+
+        let origUID = cue.uid
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            if let added = model.fetchCue(uid: newUID) {
+                model.container.mainContext.delete(added)
+            }
+            if let restored = model.fetchCue(uid: origUID) {
+                restored.userModifiedText = modifiedText
+                restored.userModifiedTiming = modifiedTiming
+                restored.startMs = origStart
+                restored.endMs = origEnd
+                restored.editedText = origText
+                model.reindexCues(for: restored.jobUID)
+            }
+            try? model.container.mainContext.save()
+            model.syncMenuState()
+            undoManager?.registerUndo(withTarget: model) { [weak undoManager] m in
+                _ = m.applyIntelligentCueSplit(preview, forJob: jobUID, undoManager: undoManager)
+            }
+            undoManager?.setActionName("Split Cue")
+        }
+        undoManager?.setActionName("Split Cue")
+        return newUID
+    }
+
     /// Splits a cue cleanly into two sequential halves at its temporal midpoint, with full `⌘Z` undo.
     @discardableResult
     func splitCue(uid: UUID, undoManager: UndoManager? = nil) -> UUID? {

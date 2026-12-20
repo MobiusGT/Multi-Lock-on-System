@@ -313,6 +313,57 @@ public enum TheaterQCEngine {
         ReleaseNotesBuilder.formatTimestamp(ms)
     }
 
+    /// 12-21b compact `MM:SS.t` timestamp for calm transient Theater QC HUD pills (e.g. `04:12.4`).
+    public static func formatTenthsTimestamp(_ ms: Int) -> String {
+        let clamped = max(0, ms)
+        let hours = clamped / 3_600_000
+        let minutes = (clamped % 3_600_000) / 60_000
+        let seconds = (clamped % 60_000) / 1_000
+        let tenths = (clamped % 1_000) / 100
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d.%d", hours, minutes, seconds, tenths)
+        }
+        return String(format: "%02d:%02d.%d", minutes, seconds, tenths)
+    }
+
+    /// 12-21b Replay -5 s / Skip +5 s clamped target timestamp (always `>= 0` and `<= durationMs` when known).
+    public static func replayTargetMs(from currentMs: Int, deltaMs: Int = -5_000, durationMs: Int = 0) -> Int {
+        var target = max(0, currentMs + deltaMs)
+        if durationMs > 0 {
+            target = min(target, durationMs)
+        }
+        return target
+    }
+
+    /// 12-21b Loop Current Cue playback bounds (`[max(0, startMs - paddingMs), endMs + paddingMs]`, clamped to duration).
+    public static func loopCueBounds(
+        for cue: TheaterQCCueSpan,
+        paddingMs: Int = 300,
+        durationMs: Int = 0
+    ) -> ClosedRange<Int> {
+        let pad = max(0, paddingMs)
+        let start = max(0, cue.startMs - pad)
+        var end = max(start + 100, cue.endMs + pad)
+        if durationMs > 0 {
+            end = min(end, max(start + 100, durationMs))
+        }
+        return start...end
+    }
+
+    /// 12-21b Pure-Swift `GameController` input-to-command mapping for Theater QC Mode.
+    public static func action(for input: TheaterQCGamepadInput) -> TheaterQCGameControllerAction {
+        switch input {
+        case .buttonA: .playPause
+        case .buttonB: .quickMarkNote
+        case .buttonX: .flipTrack
+        case .buttonY: .toggleLoopCue
+        case .leftShoulder: .replayBack5s
+        case .rightShoulder: .skipForward5s
+        case .dpadLeft: .previousCueOrRange
+        case .dpadRight: .nextCueOrRange
+        }
+    }
+
     /// A `## Theater QC Notes` Markdown table for `<filename>_release_notes.md`, in timestamp order.
     /// Returns an empty string when no note qualifies, so appending it changes nothing.
     public static func formatMarkdownSection(notes: [TheaterQCNote], includeResolved: Bool = true) -> String {
@@ -1110,5 +1161,42 @@ public struct TheaterQCViewingProgress: Codable, Equatable, Sendable {
             }
         }
         return result
+    }
+}
+
+// MARK: - 12-21b GameController Action Mapping (Pure Swift, Zero Hardware Requirement)
+
+public enum TheaterQCGamepadInput: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case buttonA
+    case buttonB
+    case buttonX
+    case buttonY
+    case leftShoulder
+    case rightShoulder
+    case dpadLeft
+    case dpadRight
+}
+
+public enum TheaterQCGameControllerAction: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case playPause
+    case quickMarkNote
+    case flipTrack
+    case toggleLoopCue
+    case replayBack5s
+    case skipForward5s
+    case previousCueOrRange
+    case nextCueOrRange
+
+    public var mappingSummary: String {
+        switch self {
+        case .playPause: "A: Play / Pause"
+        case .quickMarkNote: "B: Quick-Mark Note"
+        case .flipTrack: "X: Flip Track (eng / enm)"
+        case .toggleLoopCue: "Y: Loop Current Cue"
+        case .replayBack5s: "L1: Replay -5 s"
+        case .skipForward5s: "R1: Skip +5 s"
+        case .previousCueOrRange: "D-Pad Left: Previous Cue / Range"
+        case .nextCueOrRange: "D-Pad Right: Next Cue / Range"
+        }
     }
 }

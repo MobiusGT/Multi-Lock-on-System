@@ -12,6 +12,10 @@ struct SmartRewrapRequest: Identifiable {
     var jobUID: UUID? = nil
     /// Nil when the workspace can merge flash fragments, else why it can't.
     var mergeUnavailableReason: String? = nil
+    /// 12-21b optional ASS style profile enabling CoreText rendered pixel-width hints & balancing.
+    var assStyleProfile: ShowPresetASSStyleProfile? = nil
+    var playResX: Int = ShowPresetASSStyleProfile.referencePlayResX
+    var playResY: Int = ShowPresetASSStyleProfile.referencePlayResY
 }
 
 /// Toolbar button shared by Flagged Review, STT Compare, Sub Compare and Timing Fixer.
@@ -39,6 +43,7 @@ struct SmartRewrapSheetView: View {
 
     @State private var mergeFragments = false
     @State private var proposals: [SubtitleRewrapProposal] = []
+    @State private var skippedLockedCount: Int = 0
     @State private var selection: Set<UUID> = []
     @State private var isComputing = true
 
@@ -89,7 +94,11 @@ struct SmartRewrapSheetView: View {
     private var summary: String {
         if isComputing { return "Checking \(request.workspace)…" }
         let count = proposals.count
-        return count == 1 ? "1 proposed change in \(request.workspace)" : "\(count) proposed changes in \(request.workspace)"
+        let base = count == 1 ? "1 proposed change in \(request.workspace)" : "\(count) proposed changes in \(request.workspace)"
+        if skippedLockedCount > 0 {
+            return "\(base) · \(skippedLockedCount) locked skipped"
+        }
+        return base
     }
 
     private var mergeOption: some View {
@@ -194,11 +203,18 @@ struct SmartRewrapSheetView: View {
 
     private func recompute() async {
         isComputing = true
-        let options = SubtitleRewrapOptions(mergeShortSameZoneFragments: mergeFragments)
+        let options = SubtitleRewrapOptions(
+            mergeShortSameZoneFragments: mergeFragments,
+            assStyleProfile: request.assStyleProfile,
+            playResX: request.playResX,
+            playResY: request.playResY
+        )
         let inputs = request.inputs
-        guard let result = try? await SubtitleRewrapper.proposals(inputs, options: options), !Task.isCancelled else { return }
-        proposals = result
-        selection = Set(result.map(\.id))
+        guard let result = try? await SubtitleRewrapper.proposalsWithLockReport(inputs, options: options),
+              !Task.isCancelled else { return }
+        proposals = result.proposals
+        skippedLockedCount = result.skippedLockedCount
+        selection = Set(result.proposals.map(\.id))
         isComputing = false
     }
 }
@@ -271,6 +287,11 @@ private struct SmartRewrapProposalRow: View {
                     symbol: "gauge.with.needle", isOver: metrics.charactersPerSecond > 22, isAfter: isAfter
                 )
                 .help("Reading speed in characters per second")
+                if let util = metrics.maxWidthUtilizationFraction {
+                    let pct = Int((util * 100).rounded())
+                    metricBadge("\(pct)% width", symbol: "arrow.left.and.right", isOver: util > 1.0, isAfter: isAfter)
+                        .help(metrics.renderedWidthOverflowHint ?? "CoreText rendered pixel width vs. safe PlayResX width")
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

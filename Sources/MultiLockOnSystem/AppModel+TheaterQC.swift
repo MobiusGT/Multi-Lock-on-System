@@ -95,6 +95,13 @@ final class TheaterQCSession {
     @ObservationIgnored var lastProgressPersistedAtMs: Int64 = 0
     @ObservationIgnored var lastAutoAdvanceTargetMs: Int? = nil
 
+    // 12-21b Theater QC QoL: Loop Current Cue & Side-by-Side Frame Compare
+    var loopedCueRange: ClosedRange<Int>? = nil
+    var isSideBySideCompareEnabled: Bool = false
+    var sideBySideReferenceImage: CGImage? = nil
+    var sideBySideReferenceLabel: String = "Reference Frame"
+    var isCapturingSideBySideFrame: Bool = false
+
     @ObservationIgnored var fontFiles: [URL] = []
 
     init(scope: TheaterQCScope, title: String, mediaURL: URL, store: TheaterQCNoteStore) {
@@ -255,6 +262,7 @@ extension AppModel {
         persistTheaterQCViewingProgressNow(for: session)
         if let draft = session.draft { discardTheaterQCDraft(draft, store: session.store) }
         session.draft = nil
+        theaterGameController.stop()
         theaterQCOpenTask?.cancel()
         theaterQCSlotTask?.cancel()
         theaterQCNotesTask?.cancel()
@@ -273,6 +281,7 @@ extension AppModel {
 
     /// Termination path: cancel slot preparation and any frame grab still running.
     func cancelTheaterQCBackgroundWork() {
+        theaterGameController.stop()
         if let session = theaterQC {
             persistTheaterQCViewingProgressNow(for: session)
         }
@@ -519,6 +528,12 @@ extension AppModel {
 
         if nowMs - session.lastProgressPersistedAtMs >= 5_000 {
             persistTheaterQCViewingProgressNow(for: session)
+        }
+
+        // 1b. Loop Current Cue guard (keeps loop active cleanly even when ticking manually).
+        if let loop = session.loopedCueRange, isPlaying, currentMs >= loop.upperBound {
+            theaterQCPlayer.seek(toMs: loop.lowerBound, exact: true)
+            return
         }
 
         // 2. Filtered range playlist auto-advance.
@@ -847,6 +862,209 @@ extension AppModel {
 
     func seekTheaterQC(toMs ms: Int) {
         theaterQCPlayer.seek(toMs: ms, exact: true)
+    }
+
+    // MARK: 12-21b Theater QC QoL & GameController Actions
+
+    /// Starts native `GameController` bindings strictly while Theater QC is active.
+    func startTheaterQCGameController(undoManager: UndoManager?) {
+        theaterGameController.start { [weak self, weak undoManager] action in
+            self?.handleTheaterQCGameControllerAction(action, undoManager: undoManager)
+        }
+    }
+
+    func handleTheaterQCGameControllerAction(_ action: TheaterQCGameControllerAction, undoManager: UndoManager?) {
+        guard let session = theaterQC, session.draft == nil else { return }
+        switch action {
+        case .playPause:
+            toggleTheaterQCPlayback()
+        case .quickMarkNote:
+            quickMarkTheaterQCNote(undoManager: undoManager)
+        case .flipTrack:
+            flipTheaterQCTrack()
+        case .toggleLoopCue:
+            toggleTheaterQCLoopCurrentCue()
+        case .replayBack5s:
+            replayTheaterQCBack5s()
+        case .skipForward5s:
+            jumpTheaterQC(byMs: Self.theaterQCJumpMs)
+        case .previousCueOrRange:
+            stepTheaterQCCueOrRange(delta: -1)
+        case .nextCueOrRange:
+            stepTheaterQCCueOrRange(delta: 1)
+        }
+    }
+
+    /// Replay -5 s without pausing playback.
+    func replayTheaterQCBack5s() {
+        guard theaterQC?.draft == nil, theaterQCPlayer.isFileLoaded else { return }
+        let target = TheaterQCEngine.replayTargetMs(
+            from: theaterQCPlayer.currentPlayheadMs(),
+            deltaMs: -Self.theaterQCJumpMs,
+            durationMs: theaterQCPlayer.durationMs
+        )
+        theaterQCPlayer.seek(toMs: target, exact: true)
+        showTheaterQCPill("Replay -5 s")
+    }
+
+    /// Toggles looping across the active cue (`[max(0, startMs - 300), endMs + 300]`).
+    func toggleTheaterQCLoopCurrentCue() {
+        guard let session = theaterQC, session.draft == nil, theaterQCPlayer.isFileLoaded else { return }
+        if session.loopedCueRange != nil {
+            session.loopedCueRange = nil
+            theaterQCPlayer.clearABLoop()
+            showTheaterQCPill("Cue Loop Off")
+            return
+        }
+        let cues = session.activeSlot?.cues ?? []
+        let playheadMs = theaterQCPlayer.currentPlayheadMs()
+        guard let active = TheaterQCEngine.matchActiveCue(atMs: playheadMs, in: cues)
+            ?? cues.min(by: { abs($0.startMs - playheadMs) < abs($1.startMs - playheadMs) })
+        else {
+            showTheaterQCPill("No cue to loop")
+            return
+        }
+        let bounds = TheaterQCEngine.loopCueBounds(
+            for: active,
+            paddingMs: 300,
+            durationMs: theaterQCPlayer.durationMs
+        )
+        session.loopedCueRange = bounds
+        theaterQCPlayer.setABLoop(startMs: bounds.lowerBound, endMs: bounds.upperBound)
+        showTheaterQCPill(
+            "Looping Cue · \(TheaterQCEngine.formatTenthsTimestamp(bounds.lowerBound))–\(TheaterQCEngine.formatTenthsTimestamp(bounds.upperBound))"
+        )
+    }
+
+    /// Steps previous/next review range in filtered modes, or previous/next cue in Entire Episode mode.
+    func stepTheaterQCCueOrRange(delta: Int) {
+        guard let session = theaterQC, session.draft == nil, theaterQCPlayer.isFileLoaded else { return }
+        if session.reviewMode != .entireEpisode, !session.reviewPlaylist.ranges.isEmpty {
+            stepTheaterQCRange(delta: delta)
+            return
+        }
+        let cues = session.activeSlot?.cues ?? []
+        guard !cues.isEmpty else { return }
+        let currentMs = theaterQCPlayer.currentPlayheadMs()
+        let target: TheaterQCCueSpan?
+        if delta > 0 {
+            target = cues.first(where: { $0.startMs > currentMs + 150 }) ?? cues.first
+        } else {
+            target = cues.last(where: { $0.startMs < max(0, currentMs - 400) }) ?? cues.last
+        }
+        guard let target else { return }
+        theaterQCPlayer.seek(toMs: target.startMs, exact: true)
+        showTheaterQCPill(TheaterQCEngine.formatTenthsTimestamp(target.startMs))
+    }
+
+    /// Drops a timestamped `TheaterQCNote` at the live playback PTS WITHOUT pausing playback,
+    /// persists it under `Projects/<id>/theater_qc/`, grabs a frame off-clock, and shows a calm pill.
+    @discardableResult
+    func quickMarkTheaterQCNote(undoManager: UndoManager?) -> TheaterQCNote? {
+        guard let session = theaterQC, session.draft == nil, session.notesLoaded,
+              session.playerOpened || theaterQCPlayer.isPreviewMode,
+              theaterQCPlayer.isFileLoaded else { return nil }
+        let ms = theaterQCPlayer.currentPlayheadMs()
+        let slot = session.activeSlot
+        let match = slot.flatMap { TheaterQCEngine.matchActiveCue(atMs: ms, in: $0.cues) }
+        let noteID = UUID()
+        let note = TheaterQCNote(
+            id: noteID,
+            timestampMs: ms,
+            cueID: match?.id,
+            cueTextSnapshot: match?.text ?? "",
+            category: .other,
+            note: "Quick mark",
+            activeTrackLabel: slot?.label ?? ""
+        )
+        theaterQCPendingFrameNoteIDs.insert(noteID)
+        flushPendingCueEdits()
+        insertTheaterQCNote(note, scope: session.scope, store: session.store, undoManager: undoManager)
+        if let cueID = match?.id {
+            switch session.scope {
+            case .job:
+                if let cue = fetchCue(uid: cueID), !cue.isBookmarked {
+                    toggleCueBookmark(uid: cueID, undoManager: undoManager)
+                }
+            case .subCompareSession:
+                if let row = subCompareRows.first(where: { $0.id == cueID }), !row.isBookmarked {
+                    toggleSubCompareBookmark(rowID: cueID, undoManager: undoManager)
+                }
+            }
+        }
+        undoManager?.setActionName("Quick-Mark QC Note")
+        if !theaterQCPlayer.isPreviewMode {
+            startTheaterQCFrameGrab(noteID: noteID, atMs: ms, session: session)
+        }
+        showTheaterQCPill("Note marked at \(TheaterQCEngine.formatTenthsTimestamp(ms))")
+        return note
+    }
+
+    /// Toggles Side-by-Side Frame Compare inside Theater QC; captures a reference frame automatically if none is pinned.
+    func toggleTheaterQCSideBySideCompare() {
+        guard let session = theaterQC else { return }
+        session.isSideBySideCompareEnabled.toggle()
+        if session.isSideBySideCompareEnabled && session.sideBySideReferenceImage == nil {
+            captureTheaterQCSideBySideReferenceFrame(compareAlternateTrack: session.canFlip)
+        }
+    }
+
+    /// Captures the current playback frame (or the alternate `eng`/`enm` live slot at the current PTS)
+    /// into `session.sideBySideReferenceImage` off-clock without disturbing playback.
+    func captureTheaterQCSideBySideReferenceFrame(compareAlternateTrack: Bool = false) {
+        guard let session = theaterQC, theaterQCPlayer.isFileLoaded, !theaterQCPlayer.isPreviewMode else { return }
+        let ms = theaterQCPlayer.currentPlayheadMs()
+        let engine = theaterQCPlayer.engine
+        let currentPos = session.activePosition
+        let targetLabel: String
+        if compareAlternateTrack, let altSlot = session.slots?.slot(currentPos.other) {
+            targetLabel = "\(altSlot.pillTitle) @ \(TheaterQCEngine.formatTenthsTimestamp(ms))"
+        } else {
+            targetLabel = "Pinned Frame @ \(TheaterQCEngine.formatTenthsTimestamp(ms))"
+        }
+        session.isCapturingSideBySideFrame = true
+        Task { [weak self, weak session] in
+            defer { session?.isCapturingSideBySideFrame = false }
+            var captured: CGImage?
+            if compareAlternateTrack, let session, session.canFlip {
+                let altLiveSlot: LiveASSSlot = currentPos.other == .b ? .secondary : .primary
+                let origLiveSlot: LiveASSSlot = currentPos == .b ? .secondary : .primary
+                await engine.setActiveLiveASSSlot(altLiveSlot)
+                captured = try? await engine.captureFrame(atMs: Double(ms), includeSubtitles: true)
+                await engine.setActiveLiveASSSlot(origLiveSlot)
+            } else {
+                captured = try? await engine.captureFrame(atMs: Double(ms), includeSubtitles: true)
+            }
+            guard !Task.isCancelled, let self, let session, self.theaterQC === session else { return }
+            if let captured {
+                session.sideBySideReferenceImage = captured
+                session.sideBySideReferenceLabel = targetLabel
+                session.isSideBySideCompareEnabled = true
+            }
+        }
+    }
+
+    /// Loads a saved Theater QC note's frame grab into Side-by-Side Frame Compare.
+    func pinTheaterQCNoteFrameForCompare(_ note: TheaterQCNote) {
+        guard let session = theaterQC,
+              let relativePath = note.frameSnapshotRelativePath,
+              let url = session.store.frameURL(relativePath: relativePath)
+        else { return }
+        session.isCapturingSideBySideFrame = true
+        let label = "QC Note @ \(TheaterQCEngine.formatTenthsTimestamp(note.timestampMs))"
+        Task { [weak self, weak session] in
+            defer { session?.isCapturingSideBySideFrame = false }
+            let image: CGImage? = await BackgroundIO.run {
+                guard let data = try? Data(contentsOf: url),
+                      let src = CGImageSourceCreateWithData(data as CFData, nil)
+                else { return nil }
+                return CGImageSourceCreateImageAtIndex(src, 0, nil)
+            }
+            guard !Task.isCancelled, let self, let session, self.theaterQC === session, let image else { return }
+            session.sideBySideReferenceImage = image
+            session.sideBySideReferenceLabel = label
+            session.isSideBySideCompareEnabled = true
+        }
     }
 
     // MARK: Log QC Note (N)
