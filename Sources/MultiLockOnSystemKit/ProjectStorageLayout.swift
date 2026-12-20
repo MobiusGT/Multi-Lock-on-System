@@ -44,6 +44,17 @@ public struct ProjectStorageLayout: Sendable, Equatable {
         public var theaterQC: TheaterQCNoteStore { TheaterQCNoteStore(project: self) }
         public var exportHistory: EpisodeExportRecordStore { EpisodeExportRecordStore(project: self) }
         public var translatorNotes: TranslatorNotesStore { TranslatorNotesStore(project: self) }
+        public var lockFileURL: URL { directory.appending(component: ProjectLockGuard.lockFilename, directoryHint: .notDirectory) }
+
+        /// Acquires an advisory non-blocking `flock` on `Projects/<id>/.mls.lock`.
+        public func acquireLock(owner: ProjectLockOwner = .gui) throws -> ProjectLockGuard {
+            try ProjectLockGuard.acquire(projectID: id, layout: layout, owner: owner)
+        }
+
+        /// Executes `body` while holding an exclusive advisory lock on `Projects/<id>/.mls.lock`.
+        public func withLock<T>(owner: ProjectLockOwner = .gui, _ body: () throws -> T) throws -> T {
+            try ProjectLockGuard.withProjectLock(projectID: id, layout: layout, owner: owner, body)
+        }
     }
 
     public func project(_ id: UUID) -> Project { Project(layout: self, id: id) }
