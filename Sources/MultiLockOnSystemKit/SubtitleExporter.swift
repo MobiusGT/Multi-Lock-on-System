@@ -145,6 +145,9 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     public var isAIDraft: Bool
     /// 12-15a Markdown appended to `<stem>_release_notes.md` (Theater QC notes). Empty adds nothing.
     public var releaseNotesAppendix = ""
+    /// 12-21c-2 optional cue-attached Translator Notes. Empty or containing no `.assTopStyle` notes emits
+    /// zero extra styles or dialogue lines in `ASSExporter.render` so golden `.ass` fixtures stay byte-identical.
+    public var translatorNotes: [TranslatorNoteRecord] = []
 
     public init(
         exportSRT: Bool = true,
@@ -166,7 +169,8 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         assStyleMerge: ASSMergeInput? = nil,
         extraASSBundles: [ASSNonDialogueBundle] = [],
         isAIDraft: Bool = false,
-        cleanup: SubtitleCleanupOptions = .init()
+        cleanup: SubtitleCleanupOptions = .init(),
+        translatorNotes: [TranslatorNoteRecord] = []
     ) {
         self.exportSRT = exportSRT
         self.exportASS = exportASS
@@ -188,6 +192,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         self.extraASSBundles = extraASSBundles
         self.cleanup = cleanup
         self.isAIDraft = isAIDraft
+        self.translatorNotes = translatorNotes
     }
 }
 
@@ -601,6 +606,16 @@ public enum ASSExporter: Sendable {
         if !resolvedSpeakers.styleLines.isEmpty {
             lines += resolvedSpeakers.styleLines
         }
+        let visibleTLNotes = TranslatorNotesExporter.visibleASSNotes(from: options.translatorNotes)
+        if !visibleTLNotes.isEmpty {
+            lines.append(
+                TranslatorNotesExporter.assStyleLine(
+                    baseStyle: styleCfg,
+                    styleProfile: profile,
+                    playResY: playResY
+                )
+            )
+        }
         lines += ["", "[Events]", eventFormatLine]
         // A profile's default `\blur` leads each generated override block, so explicit cue tags still win.
         func blurTags(_ role: ASSStyleRole) -> [String] {
@@ -687,6 +702,14 @@ public enum ASSExporter: Sendable {
             } else {
                 lines.append("Dialogue: 0,\(start),\(end),\(style),\(actorName),0,0,0,,\(prefix)\(escapeASSText(cue.text))")
             }
+        }
+
+        if !visibleTLNotes.isEmpty {
+            lines += TranslatorNotesExporter.assDialogueLines(
+                notes: visibleTLNotes,
+                timingOffsetMs: timingOffset,
+                blurTag: profile?.blurTag(for: .top, playResY: playResY)
+            )
         }
 
         var rendered = lines.joined(separator: "\n") + "\n"
@@ -981,14 +1004,19 @@ public enum SubtitleExporter: Sendable {
 
         if options.exportReleaseNotes {
             let target = targetURL(ext: "md", isReleaseNotes: true)
+            let baseNotes = ReleaseNotesBuilder.renderMarkdown(
+                jobTitle: options.title,
+                presetName: options.presetName,
+                sourceLanguage: options.sourceLanguage,
+                revisions: revisions
+            )
+            let withTranslatorNotes = TheaterQCEngine.appendSection(
+                TranslatorNotesExporter.renderReleaseNotesMarkdown(notes: options.translatorNotes),
+                to: baseNotes
+            )
             let content = TheaterQCEngine.appendSection(
                 options.releaseNotesAppendix,
-                to: ReleaseNotesBuilder.renderMarkdown(
-                    jobTitle: options.title,
-                    presetName: options.presetName,
-                    sourceLanguage: options.sourceLanguage,
-                    revisions: revisions
-                )
+                to: withTranslatorNotes
             )
             try writeUTF8(content, to: target, directoryPath: directory.path)
             notesURL = target

@@ -93,6 +93,9 @@ public struct MasteringFingerprintInput: Equatable, Sendable {
     public var speakerStyleOverrides: [String: CharacterDialogueStyleOverride]
     /// 12-20b-1 selected Signs & Songs / multi-track output configuration (`nil` or default single-track omitted for zero churn).
     public var outputTracks: MasteringOutputTracksInput?
+    /// 12-21c-2 visible `.assTopStyle` cue-attached Translator Notes (hidden / release-notes-only notes are excluded
+    /// from the hash so only rendered `.ass` changes affect `MasteringFingerprint`).
+    public var visibleTranslatorNotes: [TranslatorNoteRecord]
 
     public init(
         subtitleRevision: Int,
@@ -105,7 +108,8 @@ public struct MasteringFingerprintInput: Equatable, Sendable {
         sourceMediaFingerprint: String? = nil,
         extraTemplateIdentities: [String] = [],
         speakerStyleOverrides: [String: CharacterDialogueStyleOverride] = [:],
-        outputTracks: MasteringOutputTracksInput? = nil
+        outputTracks: MasteringOutputTracksInput? = nil,
+        visibleTranslatorNotes: [TranslatorNoteRecord] = []
     ) {
         self.subtitleRevision = subtitleRevision
         self.assStyleOptions = assStyleOptions
@@ -121,6 +125,7 @@ public struct MasteringFingerprintInput: Equatable, Sendable {
             !$0.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.value.isEmpty
         }
         self.outputTracks = (outputTracks?.isDefaultSingleTrack == true) ? nil : outputTracks
+        self.visibleTranslatorNotes = TranslatorNotesExporter.visibleASSNotes(from: visibleTranslatorNotes)
     }
 }
 
@@ -249,6 +254,12 @@ public struct MasteringFingerprint: Equatable, Hashable, Codable, Sendable {
                 .sorted()
                 .joined(separator: "\u{1E}")
             payloadLines.append("outputTracks=\(trackKindsPart)\u{1F}\(overridesPart)")
+        }
+
+        // 12-21c-2: Appended only when visible `.assTopStyle` Translator Notes exist so episodes without
+        // rendered TLNotes keep byte-identical fingerprints.
+        if let tlNotesPart = TranslatorNotesExporter.masteringFingerprintPart(for: input.visibleTranslatorNotes) {
+            payloadLines.append("tlNotes=\(tlNotesPart)")
         }
 
         let payload = payloadLines.joined(separator: "\n")
