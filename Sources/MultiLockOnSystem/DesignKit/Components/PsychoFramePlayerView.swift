@@ -14,9 +14,14 @@ struct PsychoFramePlayerView: View {
     var onSetStartFromPlayhead: ((Int) -> Void)? = nil
     var onSetEndFromPlayhead: ((Int) -> Void)? = nil
     var onAttachVideo: (() -> Void)? = nil
+    var onColorSampled: ((SampledSubtitleColor) -> Void)? = nil
 
     @State private var videoContentRect: CGRect = .zero
     @State private var showCollisionBoxOverlay: Bool = false
+    @State private var isColorPickingActive: Bool = false
+    @State private var eyedropperRadius: SubtitleColorSampleRadius = .average3x3
+    @State private var lastSampledColor: SampledSubtitleColor? = nil
+    @State private var eyedropperError: String? = nil
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
@@ -44,6 +49,26 @@ struct PsychoFramePlayerView: View {
                                 )
                             }
                         }
+                        .overlay {
+                            if isColorPickingActive {
+                                VideoFrameEyedropperOverlay(
+                                    controller: controller,
+                                    videoContentRect: videoContentRect,
+                                    sampleRadius: eyedropperRadius,
+                                    samplingSpace: .renderedOutput,
+                                    averagingMode: .linearLight,
+                                    lastSample: lastSampledColor,
+                                    onSampled: { sampled in
+                                        eyedropperError = nil
+                                        lastSampledColor = sampled
+                                        onColorSampled?(sampled)
+                                    },
+                                    onError: { message in
+                                        eyedropperError = message
+                                    }
+                                )
+                            }
+                        }
                     }
 
                     if controller.isLoadingMedia {
@@ -64,6 +89,23 @@ struct PsychoFramePlayerView: View {
             .overlay {
                 RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
                     .strokeBorder(Surface.hairline, lineWidth: 1)
+            }
+
+            if isColorPickingActive {
+                HDRColorSwatchReadout(
+                    sample: lastSampledColor,
+                    sampleRadius: $eyedropperRadius,
+                    errorMessage: eyedropperError,
+                    promptText: "Click any pixel in the video frame to sample BT.2390 SDR-reference ASS color.",
+                    onCopyASSHex: { assHex in
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(assHex, forType: .string)
+                    },
+                    onDismiss: {
+                        isColorPickingActive = false
+                        eyedropperError = nil
+                    }
+                )
             }
 
             if let note = controller.statusNote, !note.isEmpty {
@@ -145,6 +187,24 @@ struct PsychoFramePlayerView: View {
                         .truncationMode(.middle)
                 }
                 TitleSafeGuideOverlay(videoContentRect: fitted)
+                if isColorPickingActive {
+                    VideoFrameEyedropperOverlay(
+                        controller: controller,
+                        videoContentRect: fitted,
+                        sampleRadius: eyedropperRadius,
+                        samplingSpace: .renderedOutput,
+                        averagingMode: .linearLight,
+                        lastSample: lastSampledColor,
+                        onSampled: { sampled in
+                            eyedropperError = nil
+                            lastSampledColor = sampled
+                            onColorSampled?(sampled)
+                        },
+                        onError: { message in
+                            eyedropperError = message
+                        }
+                    )
+                }
             }
         }
     }
@@ -326,6 +386,16 @@ struct PsychoFramePlayerView: View {
             .disabled(isTransportDisabled)
             .accessibilityLabel("Collision Boxes")
             .help("Draw rendered libass subtitle bounding boxes and highlight overlapping collisions")
+
+            Toggle(isOn: $isColorPickingActive) {
+                Label("Video Eyedropper", systemImage: isColorPickingActive ? "eyedropper.full" : "eyedropper")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .accessibilityLabel("BT.2390 Video Frame Eyedropper")
+            .help("Sample any pixel from the video frame as BT.2390 SDR-reference #RRGGBB and ASS &H00BBGGRR without interrupting playback")
 
             // Compact Deinterlace QC pill (reads MediaProbeResult.fieldOrder, keeps decoderPolicy .automatic).
             if controller.isSourceInterlaced || controller.deinterlaceMode == .automatic {

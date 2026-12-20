@@ -39,6 +39,20 @@ struct ASSStyleEditorSection: View {
     private static let coalesceWindow: Duration = .milliseconds(900)
     private static let saveDelay: Duration = .milliseconds(300)
 
+    private enum StyleColorTarget: String, Equatable {
+        case primary
+        case outline
+        case shadow
+
+        var title: String {
+            switch self {
+            case .primary: "Primary"
+            case .outline: "Outline"
+            case .shadow: "Shadow"
+            }
+        }
+    }
+
     @State private var isExpanded = false
     @State private var role: ASSStyleRole = .default
     @State private var draft = ShowPresetASSStyleProfile.mlsDefault()
@@ -48,6 +62,10 @@ struct ASSStyleEditorSection: View {
     @State private var fontNameDraft = ""
     @State private var fontStatus: ASSFontStatus = .checking
     @State private var previewSource: ASSStylePreviewSource?
+    @State private var activeEyedropperTarget: StyleColorTarget? = nil
+    @State private var eyedropperRadius: SubtitleColorSampleRadius = .average3x3
+    @State private var lastSampledColor: SampledSubtitleColor? = nil
+    @State private var eyedropperError: String? = nil
 
     private var style: ASSStyleDefinition { draft[role] }
     private var hasSavedProfile: Bool { savedJSON != nil }
@@ -87,7 +105,26 @@ struct ASSStyleEditorSection: View {
                         profile: draft,
                         role: role,
                         source: previewSource,
-                        player: model.assStylePreviewPlayer
+                        player: model.assStylePreviewPlayer,
+                        isEyedropperActive: activeEyedropperTarget != nil,
+                        eyedropperPrompt: activeEyedropperTarget.map {
+                            "Click any pixel in the preview frame to sample \($0.title) color (\(role.styleName))."
+                        },
+                        sampleRadius: $eyedropperRadius,
+                        lastSample: lastSampledColor,
+                        eyedropperError: eyedropperError,
+                        onColorSampled: { sampled in
+                            eyedropperError = nil
+                            lastSampledColor = sampled
+                            applySampledStyleColor(sampled)
+                        },
+                        onEyedropperError: { message in
+                            eyedropperError = message
+                        },
+                        onDismissEyedropper: {
+                            activeEyedropperTarget = nil
+                            eyedropperError = nil
+                        }
                     )
                     controls
                 }
@@ -107,7 +144,11 @@ struct ASSStyleEditorSection: View {
             fontNameDraft = style.fontName
         }
         .onChange(of: isExpanded) { _, expanded in
-            if !expanded { endSession() }
+            if !expanded {
+                endSession()
+                activeEyedropperTarget = nil
+                eyedropperError = nil
+            }
         }
         .task(id: isExpanded) {
             guard isExpanded else { return }
@@ -247,11 +288,11 @@ struct ASSStyleEditorSection: View {
             GridRow {
                 rowLabel("Colors")
                 HStack(spacing: Space.lg) {
-                    colorPicker("Primary", key: "primary", color: style.primaryColor,
+                    colorPicker("Primary", key: "primary", target: .primary, color: style.primaryColor,
                                 help: "PrimaryColour: the text fill") { $0.primaryColor = $1 }
-                    colorPicker("Outline", key: "outlineColor", color: style.outlineColor,
+                    colorPicker("Outline", key: "outlineColor", target: .outline, color: style.outlineColor,
                                 help: "OutlineColour: the border") { $0.outlineColor = $1 }
-                    colorPicker("Shadow", key: "shadowColor", color: style.backColor,
+                    colorPicker("Shadow", key: "shadowColor", target: .shadow, color: style.backColor,
                                 help: "BackColour: the drop shadow") { $0.backColor = $1 }
                 }
             }
@@ -364,21 +405,72 @@ struct ASSStyleEditorSection: View {
     private func colorPicker(
         _ title: String,
         key: String,
+        target: StyleColorTarget,
         color: ASSColor,
         help: String,
         set: @escaping (inout ASSStyleDefinition, ASSColor) -> Void
     ) -> some View {
-        ColorPicker(
-            title,
-            selection: Binding(
-                get: { color.cgColor },
-                set: { newValue in edit(key, action: "Change \(title) Color") { set(&$0, ASSColor(cgColor: newValue)) } }
-            ),
-            supportsOpacity: true
-        )
-        .help("\(help) (\(color.assHex))")
-        .accessibilityLabel("\(role.styleName) \(title.lowercased()) color")
-        .accessibilityValue(color.assHex)
+        let canPickFromVideo = previewSource != nil && model.assStylePreviewPlayer.isFileLoaded && !model.assStylePreviewPlayer.isLoadingMedia
+        return HStack(spacing: Space.xs) {
+            ColorPicker(
+                title,
+                selection: Binding(
+                    get: { color.cgColor },
+                    set: { newValue in edit(key, action: "Change \(title) Color") { set(&$0, ASSColor(cgColor: newValue)) } }
+                ),
+                supportsOpacity: true
+            )
+            .help("\(help) (\(color.assHex))")
+            .accessibilityLabel("\(role.styleName) \(title.lowercased()) color")
+            .accessibilityValue(color.assHex)
+
+            PickFromVideoFrameButton(
+                roleLabel: "\(role.styleName) \(title)",
+                isDisabled: !canPickFromVideo,
+                disabledReason: previewSource == nil
+                    ? "Queue a video with this Show Preset to sample \(title) color from a frame"
+                    : "Wait for the preview video frame to finish loading before sampling",
+                isActive: activeEyedropperTarget == target
+            ) {
+                if activeEyedropperTarget == target {
+                    activeEyedropperTarget = nil
+                    eyedropperError = nil
+                } else {
+                    activeEyedropperTarget = target
+                    eyedropperError = nil
+                }
+            }
+        }
+    }
+
+    private func applySampledStyleColor(_ sampled: SampledSubtitleColor) {
+        guard let target = activeEyedropperTarget else { return }
+        switch target {
+        case .primary:
+            let sampledColor = ASSColor(
+                red: sampled.assColor.red,
+                green: sampled.assColor.green,
+                blue: sampled.assColor.blue,
+                alpha: style.primaryColor.alpha
+            )
+            edit("primary", action: "Sample Primary Color", coalesce: false) { $0.primaryColor = sampledColor }
+        case .outline:
+            let sampledColor = ASSColor(
+                red: sampled.assColor.red,
+                green: sampled.assColor.green,
+                blue: sampled.assColor.blue,
+                alpha: style.outlineColor.alpha
+            )
+            edit("outlineColor", action: "Sample Outline Color", coalesce: false) { $0.outlineColor = sampledColor }
+        case .shadow:
+            let sampledColor = ASSColor(
+                red: sampled.assColor.red,
+                green: sampled.assColor.green,
+                blue: sampled.assColor.blue,
+                alpha: style.backColor.alpha
+            )
+            edit("shadowColor", action: "Sample Shadow Color", coalesce: false) { $0.backColor = sampledColor }
+        }
     }
 
     private func marginStepper(
@@ -589,8 +681,17 @@ private struct ASSStylePreviewCard: View {
     let role: ASSStyleRole
     let source: ASSStylePreviewSource?
     let player: PsychoFramePlayerController
+    let isEyedropperActive: Bool
+    let eyedropperPrompt: String?
+    @Binding var sampleRadius: SubtitleColorSampleRadius
+    let lastSample: SampledSubtitleColor?
+    let eyedropperError: String?
+    let onColorSampled: (SampledSubtitleColor) -> Void
+    let onEyedropperError: (String) -> Void
+    let onDismissEyedropper: () -> Void
 
     @State private var frameStep = 0
+    @State private var videoContentRect: CGRect = .zero
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
@@ -606,16 +707,41 @@ private struct ASSStylePreviewCard: View {
                             playResY: source.videoHeight,
                             includeTypesetSample: role == .typeset
                         ),
-                        frameMs: source.frameMs(step: frameStep)
+                        frameMs: source.frameMs(step: frameStep),
+                        onVideoRectChange: { rect in
+                            videoContentRect = rect
+                        }
                     )
+                    if isEyedropperActive {
+                        VideoFrameEyedropperOverlay(
+                            controller: player,
+                            videoContentRect: videoContentRect,
+                            sampleRadius: sampleRadius,
+                            samplingSpace: .renderedOutput,
+                            averagingMode: .linearLight,
+                            lastSample: lastSample,
+                            onSampled: onColorSampled,
+                            onError: onEyedropperError
+                        )
+                    }
                 } else {
                     ASSTypographyFallbackPreview(profile: profile, includeTypesetSample: role == .typeset)
                 }
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .clipShape(shape)
-            .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
+            .overlay(shape.strokeBorder(isEyedropperActive ? Palette.accent : Surface.hairline, lineWidth: isEyedropperActive ? 2 : 1))
             .frame(maxWidth: .infinity, maxHeight: LayoutMetric.videoCanvasMaxHeight, alignment: .leading)
+
+            if isEyedropperActive {
+                HDRColorSwatchReadout(
+                    sample: lastSample,
+                    sampleRadius: $sampleRadius,
+                    errorMessage: eyedropperError,
+                    promptText: eyedropperPrompt ?? "Click any pixel in the preview frame to sample its color.",
+                    onDismiss: onDismissEyedropper
+                )
+            }
 
             footer
         }
@@ -658,9 +784,10 @@ private struct ASSStyleVideoPreview: View {
     let source: ASSStylePreviewSource
     let script: String
     let frameMs: Int
+    let onVideoRectChange: (CGRect) -> Void
 
     var body: some View {
-        PsychoFrameViewport(controller: player.engine, onVideoRectChange: nil)
+        PsychoFrameViewport(controller: player.engine, onVideoRectChange: onVideoRectChange)
             .overlay {
                 if player.isLoadingMedia {
                     ProgressView()

@@ -32,6 +32,7 @@ struct SubComparePage: View {
     @State private var qcFixRequest: QCFixItRequest?
     @State private var qcFixableCount = 0
     @State private var showJPCCAlignment = false
+    @State private var rawSignRequest: RawSignTranslationRequest?
 
     private struct DiffRequest: Equatable {
         let revision: UInt64
@@ -258,6 +259,13 @@ struct SubComparePage: View {
                     }
                 }
 
+                RawSignTranslateToolbarButton(
+                    isDisabled: model.subCompareVideoURL == nil
+                        && model.subCompareTracks.compactMap(\.sourceJobUID).isEmpty
+                ) {
+                    rawSignRequest = model.makeSubCompareRawSignTranslationRequest()
+                }
+
                 TheaterQCLaunchButton(
                     scope: .subCompareSession(model.subCompareSessionID), isDisabled: model.subCompareRows.isEmpty
                 )
@@ -291,6 +299,9 @@ struct SubComparePage: View {
             QCFixItSheetView(request: request) { [model, undoManager] proposals in
                 model.applyQCFixes(proposals, source: request.source, undoManager: undoManager)
             }
+        }
+        .sheet(item: $rawSignRequest) { request in
+            RawSignTranslationSheetView(request: request)
         }
         .task(id: QCFixCountKey(revision: model.exportRevision)) {
             // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a row.

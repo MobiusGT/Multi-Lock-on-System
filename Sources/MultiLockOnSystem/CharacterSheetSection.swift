@@ -20,11 +20,23 @@ struct CharacterSheetSection: View {
     @State private var newRelAddresseeID: UUID? = nil
     @State private var newRelPreferredForm: String = ""
     @State private var newRelNote: String = ""
+    private struct CharacterColorPickerSession: Identifiable {
+        let id = UUID()
+        let characterID: UUID
+        let isPrimary: Bool
+        let request: VideoFrameColorPickerRequest
+    }
+
     @State private var capturingCharacterID: UUID? = nil
     @State private var actionError: String? = nil
+    @State private var colorPickerSession: CharacterColorPickerSession? = nil
 
     private var sheet: ShowCharacterSheet {
         preset.characterSheet
+    }
+
+    private var previewVideoSource: ASSStylePreviewSource? {
+        model.assStylePreviewSource(for: preset.uid)
     }
 
     private var hasOnlineMedia: Bool {
@@ -123,6 +135,23 @@ struct CharacterSheetSection: View {
                                     },
                                     onDeleteCharacter: {
                                         removeCharacter(entry.id)
+                                    },
+                                    canPickColorFromVideo: previewVideoSource != nil,
+                                    onPickColorFromVideo: { isPrimary in
+                                        guard let source = previewVideoSource else { return }
+                                        let initialMs = entry.firstAppearanceMs ?? source.frameMs(step: 0)
+                                        let roleLabel = "\(entry.canonicalName) \(isPrimary ? "Primary" : "Outline")"
+                                        colorPickerSession = CharacterColorPickerSession(
+                                            characterID: entry.id,
+                                            isPrimary: isPrimary,
+                                            request: VideoFrameColorPickerRequest(
+                                                title: source.jobTitle,
+                                                roleLabel: roleLabel,
+                                                videoURL: source.url,
+                                                initialTimestampMs: initialMs,
+                                                durationMs: source.durationMs
+                                            )
+                                        )
                                     }
                                 )
                             }
@@ -139,6 +168,11 @@ struct CharacterSheetSection: View {
         }
         .onChange(of: sheet.characters.map(\.id)) { _, _ in
             syncNewRelationshipDefaults()
+        }
+        .sheet(item: $colorPickerSession) { session in
+            VideoFrameColorPickerSheet(request: session.request) { sampled in
+                applySampledCharacterColor(sampled, characterID: session.characterID, isPrimary: session.isPrimary)
+            }
         }
     }
 
@@ -349,6 +383,28 @@ struct CharacterSheetSection: View {
         )
     }
 
+    private func applySampledCharacterColor(
+        _ sampled: SampledSubtitleColor,
+        characterID: UUID,
+        isPrimary: Bool
+    ) {
+        var updated = sheet
+        guard let idx = updated.characters.firstIndex(where: { $0.id == characterID }) else { return }
+        var style = updated.characters[idx].dialogueStyleOverride ?? CharacterDialogueStyleOverride()
+        if isPrimary {
+            style.primaryColorHex = sampled.srgbHex
+        } else {
+            style.outlineColorHex = sampled.srgbHex
+        }
+        updated.characters[idx].dialogueStyleOverride = style.isEmpty ? nil : style
+        model.updatePresetCharacterSheet(
+            updated,
+            for: preset.uid,
+            actionName: isPrimary ? "Sample Speaker Primary Color" : "Sample Speaker Outline Color",
+            undoManager: undoManager
+        )
+    }
+
     private func removeCharacter(_ id: UUID) {
         var updated = sheet
         let deleted = updated.character(byID: id)
@@ -485,6 +541,8 @@ private struct CharacterSheetCardRow: View {
     let onAuditionProfile: (CharacterVoiceProfile) -> Void
     let onDeleteProfile: (UUID) -> Void
     let onDeleteCharacter: () -> Void
+    let canPickColorFromVideo: Bool
+    let onPickColorFromVideo: (Bool) -> Void
 
     @State private var nameDraft: String = ""
     @State private var aliasesDraft: String = ""
@@ -807,6 +865,14 @@ private struct CharacterSheetCardRow: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+
+                            PickFromVideoFrameButton(
+                                roleLabel: "\(entry.canonicalName) Primary",
+                                isDisabled: !canPickColorFromVideo,
+                                disabledReason: "Keep an episode video online for this Show Preset to sample speaker colors from a video frame"
+                            ) {
+                                onPickColorFromVideo(true)
+                            }
                             Spacer(minLength: 0)
                         }
                     }
@@ -858,6 +924,14 @@ private struct CharacterSheetCardRow: View {
                                 Text("Inherit Default")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                            }
+
+                            PickFromVideoFrameButton(
+                                roleLabel: "\(entry.canonicalName) Outline",
+                                isDisabled: !canPickColorFromVideo,
+                                disabledReason: "Keep an episode video online for this Show Preset to sample speaker outline colors from a video frame"
+                            ) {
+                                onPickColorFromVideo(false)
                             }
                             Spacer(minLength: 0)
                         }

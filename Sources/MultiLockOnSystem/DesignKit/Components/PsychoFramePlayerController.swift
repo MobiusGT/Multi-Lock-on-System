@@ -1099,6 +1099,79 @@ final class PsychoFramePlayerController {
         )
     }
 
+    // MARK: - 12-20b-2 BT.2390 HDR-Aware Frame Color Sampling
+
+    /// Samples the currently shown video frame at normalized `[0.0, 1.0]` display coordinates using
+    /// `PsychoFrameController.sampleCurrentFrameColor(at:options:)` on an independent decode cursor,
+    /// without disrupting playback state.
+    func sampleCurrentFrameColor(
+        at normalizedPoint: CGPoint,
+        radius: SubtitleColorSampleRadius = .average3x3,
+        samplingSpace: SubtitleColorSamplingSpace = .renderedOutput,
+        averagingMode: SubtitleColorAveragingMode = .linearLight
+    ) async throws -> SampledSubtitleColor {
+        let clamped = CGPoint(
+            x: min(1.0, max(0.0, normalizedPoint.x.isFinite ? normalizedPoint.x : 0.5)),
+            y: min(1.0, max(0.0, normalizedPoint.y.isFinite ? normalizedPoint.y : 0.5))
+        )
+        if isPreviewMode {
+            // Deterministic synthetic sample in snapshot/preview mode (zero media I/O).
+            return SampledSubtitleColor(
+                srgbHex: "#F4D03F",
+                assHex: "&H003FD0F4",
+                luminanceNits: 245.0,
+                isClipped: false,
+                isOutOfGamut: false,
+                isHDRSource: true,
+                sampleRadius: radius,
+                samplingSpace: samplingSpace,
+                averagingMode: averagingMode,
+                normalizedX: clamped.x,
+                normalizedY: clamped.y
+            )
+        }
+        let options = HDRColorSamplingAdapter.makeOptions(
+            radius: radius,
+            samplingSpace: samplingSpace,
+            averagingMode: averagingMode,
+            colorOverride: engine.colorOverride
+        )
+        let sampled = try await engine.sampleCurrentFrameColor(at: clamped, options: options)
+        return HDRColorSamplingAdapter.convert(sampled)
+    }
+
+    /// Off-clock static frame color sampling via `PsychoFrameTools.sampleFrameColor(source:at:normalizedPoint:options:)`.
+    nonisolated static func sampleFrameColor(
+        source: MediaSource,
+        atMs timestampMs: Int,
+        normalizedPoint: CGPoint,
+        radius: SubtitleColorSampleRadius = .average3x3,
+        samplingSpace: SubtitleColorSamplingSpace = .renderedOutput,
+        averagingMode: SubtitleColorAveragingMode = .linearLight,
+        colorOverride: ColorOverride? = nil
+    ) async throws -> SampledSubtitleColor {
+        let clamped = CGPoint(
+            x: min(1.0, max(0.0, normalizedPoint.x.isFinite ? normalizedPoint.x : 0.5)),
+            y: min(1.0, max(0.0, normalizedPoint.y.isFinite ? normalizedPoint.y : 0.5))
+        )
+        let options = HDRColorSamplingAdapter.makeOptions(
+            radius: radius,
+            samplingSpace: samplingSpace,
+            averagingMode: averagingMode,
+            colorOverride: colorOverride
+        )
+        let target: FrameExtractionTarget = .pts(
+            RationalTime(rawPTS: Int64(max(0, timestampMs)), timebase: Rational(1, 1_000))
+        )
+        let sampled = try await PsychoFrameTools.sampleFrameColor(
+            source: source,
+            at: target,
+            normalizedPoint: clamped,
+            options: options
+        )
+        return HDRColorSamplingAdapter.convert(sampled)
+    }
+
     // MARK: - Internal Helpers
 
     static func playbackMessage(for error: any Error) -> String {
@@ -1311,5 +1384,92 @@ final class PsychoFramePlayerController {
             return "SMPTE 240M"
         }
         return nil
+    }
+}
+
+/// Pure adapter bridging `MultiLockOnSystemKit`'s HDR color sampling types to `PsychoFrame v0.4.2`.
+enum HDRColorSamplingAdapter {
+    nonisolated static func makeOptions(
+        radius: SubtitleColorSampleRadius = .average3x3,
+        samplingSpace: SubtitleColorSamplingSpace = .renderedOutput,
+        averagingMode: SubtitleColorAveragingMode = .linearLight,
+        colorOverride: ColorOverride? = nil
+    ) -> ColorSampleOptions {
+        let pfRadius: ColorSampleRadius = switch radius {
+        case .point1x1: .point1x1
+        case .average3x3: .average3x3
+        case .average5x5: .average5x5
+        }
+        let pfSpace: ColorSamplingSpace = switch samplingSpace {
+        case .renderedOutput: .renderedOutput
+        case .sourceEncoded: .sourceEncoded
+        }
+        let pfMode: ColorAveragingMode = switch averagingMode {
+        case .linearLight: .linearLight
+        case .encodedValues: .encodedValues
+        }
+        return ColorSampleOptions(
+            radius: pfRadius,
+            samplingSpace: pfSpace,
+            averagingMode: pfMode,
+            colorOverride: colorOverride
+        )
+    }
+
+    nonisolated static func convert(_ sampled: SampledFrameColor) -> SampledSubtitleColor {
+        let radius: SubtitleColorSampleRadius = switch sampled.sampleRadius {
+        case .point1x1: .point1x1
+        case .average3x3: .average3x3
+        case .average5x5: .average5x5
+        }
+        let space: SubtitleColorSamplingSpace = switch sampled.samplingSpace {
+        case .renderedOutput: .renderedOutput
+        case .sourceEncoded: .sourceEncoded
+        }
+        let mode: SubtitleColorAveragingMode = switch sampled.averagingMode {
+        case .linearLight: .linearLight
+        case .encodedValues: .encodedValues
+        }
+        let effective = sampled.colorProvenance.effective
+        let isHDR = HDRColorSamplingSupport.isHDRTransferFunction(effective.transferFunction)
+        let summary = HDRColorSamplingSupport.formatProvenanceSummary(
+            isHDRSource: isHDR,
+            luminanceNits: sampled.luminanceNits,
+            primaries: effective.primaries,
+            yCbCrMatrix: effective.yCbCrMatrix
+        )
+        return SampledSubtitleColor(
+            srgbHex: sampled.sdrReferenceSRGB.hex,
+            assHex: sampled.sdrReferenceSRGB.ass,
+            luminanceNits: sampled.luminanceNits,
+            isClipped: sampled.isClipped,
+            isOutOfGamut: sampled.isOutOfGamut,
+            isHDRSource: isHDR,
+            colorProvenanceSummary: summary,
+            sampleRadius: radius,
+            samplingSpace: space,
+            averagingMode: mode,
+            normalizedX: sampled.normalizedPoint.x,
+            normalizedY: sampled.normalizedPoint.y
+        )
+    }
+
+    /// Headless off-clock adapter over an owned `SoftwareVideoFrame`.
+    nonisolated static func sampleFrameColor(
+        in frame: SoftwareVideoFrame,
+        at normalizedPoint: CGPoint,
+        radius: SubtitleColorSampleRadius = .average3x3,
+        samplingSpace: SubtitleColorSamplingSpace = .renderedOutput,
+        averagingMode: SubtitleColorAveragingMode = .linearLight,
+        colorOverride: ColorOverride? = nil
+    ) throws -> SampledSubtitleColor {
+        let options = makeOptions(
+            radius: radius,
+            samplingSpace: samplingSpace,
+            averagingMode: averagingMode,
+            colorOverride: colorOverride
+        )
+        let sampled = try PsychoFrameTools.sampleFrameColor(in: frame, at: normalizedPoint, options: options)
+        return convert(sampled)
     }
 }

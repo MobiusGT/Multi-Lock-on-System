@@ -167,6 +167,8 @@ final class AppModel {
     let theaterQCPlayer: PsychoFramePlayerController
     /// 12-11 Decrypted Blu-ray `BDMV/` playlist picker live preview player (`BDMVPlaylistPickerSheet.swift`).
     let bdmvPreviewPlayer: PsychoFramePlayerController
+    /// 12-20b-2 BT.2390 HDR-Aware Video Frame Eyedropper player (`HDRColorEyedropperControls.swift`).
+    let eyedropperPlayer: PsychoFramePlayerController
 
     // MARK: - 12-15a Theater QC State (`AppModel+TheaterQC.swift`, `TheaterQCView.swift`)
     var theaterQC: TheaterQCSession? = nil { didSet { syncMenuState() } }
@@ -216,7 +218,7 @@ final class AppModel {
     var playbackControllers: [PsychoFramePlayerController] {
         [
             subComparePlayer, timingFixerPlayer, aiDraftsPlayer, glossarySnippetPlayer, chapterPreviewPlayer,
-            karaokePreviewPlayer, assStylePreviewPlayer, theaterQCPlayer, bdmvPreviewPlayer,
+            karaokePreviewPlayer, assStylePreviewPlayer, theaterQCPlayer, bdmvPreviewPlayer, eyedropperPlayer,
         ]
     }
 
@@ -806,6 +808,10 @@ final class AppModel {
     @ObservationIgnored
     var workerProcessBox = WorkerProcessBox()
 
+    /// 12-20b-2 Opt-in Raw Japanese Sign OCR & Translation process handle (`AppModel+RawSigns.swift`).
+    @ObservationIgnored
+    var rawSignProcessBox = WorkerProcessBox()
+
     @ObservationIgnored var inspectionRequest: CacheInspectionRequest?
     @ObservationIgnored var inspectionTask: Task<Void, Never>?
     var cacheInspection: CacheInspection?
@@ -871,6 +877,7 @@ final class AppModel {
         assStylePreviewPlayer = viewer.makePlayer(audioOutputEnabled: false, packetIndexCache: sharedPacketCache)
         theaterQCPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
         bdmvPreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
+        eyedropperPlayer = viewer.makePlayer(audioOutputEnabled: false, packetIndexCache: sharedPacketCache)
 
         // Include saves by importers and other windows that share our main context.
         observers.append(NotificationCenter.default.addObserver(

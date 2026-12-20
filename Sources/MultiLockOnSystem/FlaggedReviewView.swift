@@ -67,6 +67,7 @@ private struct FlaggedReviewWorkspace: View {
     @State private var qcFixRequest: QCFixItRequest?
     @State private var qcFixableCount = 0
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
+    @State private var rawSignRequest: RawSignTranslationRequest?
 
     init(jobID: UUID?) {
         if let jobID {
@@ -240,6 +241,17 @@ private struct FlaggedReviewWorkspace: View {
                     }
                 }
 
+                if let jobUID = rewrapJobUID {
+                    RawSignTranslateToolbarButton(isDisabled: activeJobCues.isEmpty) {
+                        model.flushPendingCueEdits()
+                        rawSignRequest = model.makeRawSignTranslationRequest(
+                            forJob: jobUID,
+                            workspaceTitle: SidebarItem.flaggedReview.title,
+                            initialPlayheadMs: selectedCue?.startMs
+                        )
+                    }
+                }
+
                 TheaterQCLaunchButton(scope: rewrapJobUID.map(TheaterQCScope.job), isDisabled: activeJobCues.isEmpty)
 
                 EpisodeCheckpointsButton(scope: rewrapJobUID.map(CheckpointScope.job), isDisabled: activeJobCues.isEmpty)
@@ -291,6 +303,9 @@ private struct FlaggedReviewWorkspace: View {
         }
         .sheet(item: $speakerAssignmentRequest) { request in
             EpisodeSpeakerAssignmentSheet(request: request)
+        }
+        .sheet(item: $rawSignRequest) { request in
+            RawSignTranslationSheetView(request: request)
         }
         .task(id: QCFixCountKey(jobUID: rewrapJobUID, revision: model.exportRevision)) {
             // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a cue.
