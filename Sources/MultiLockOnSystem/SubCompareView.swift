@@ -33,6 +33,7 @@ struct SubComparePage: View {
     @State private var qcFixableCount = 0
     @State private var showJPCCAlignment = false
     @State private var rawSignRequest: RawSignTranslationRequest?
+    @State private var coverageRequest: CoverageInspectorRequest?
 
     private struct DiffRequest: Equatable {
         let revision: UInt64
@@ -273,6 +274,16 @@ struct SubComparePage: View {
                 .help("Open AI Drafts (⌘8) in Mode 2b Transcript-Grounded Relay with this session's foreign track and original transcript (video-optional)")
                 .accessibilityLabel("Translate Using Transcript")
 
+                Button("Coverage & SDH…", systemImage: "chart.bar.doc.horizontal") {
+                    coverageRequest = CoverageInspectorRequest(
+                        scope: .subCompareSession(model.subCompareSessionID),
+                        workspaceTitle: SidebarItem.subCompare.title
+                    )
+                }
+                .disabled(model.subCompareRows.isEmpty)
+                .help("Inspect synchronized 7-lane subtitle coverage, Timing Heatmap, Broadcast CC (.scc / ARIB), and on-device SoundAnalysis SDH")
+                .accessibilityLabel("Coverage and SDH Inspector")
+
                 TheaterQCLaunchButton(
                     scope: .subCompareSession(model.subCompareSessionID), isDisabled: model.subCompareRows.isEmpty
                 )
@@ -309,6 +320,9 @@ struct SubComparePage: View {
         }
         .sheet(item: $rawSignRequest) { request in
             RawSignTranslationSheetView(request: request)
+        }
+        .sheet(item: $coverageRequest) { request in
+            SubtitleCoverageInspectorSheetView(request: request)
         }
         .task(id: QCFixCountKey(revision: model.exportRevision)) {
             // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a row.
@@ -1364,6 +1378,7 @@ private struct WaveformStripHost: View {
                 load: { [model] in try await model.loadSubCompareDetailWindow(for: $0) }
             ),
             playbackController: model.subComparePlayer,
+            showHeatmap: Bindable(model).magneticTimelinePreferences.showTimingHeatmap,
             onSelect: { [model] in model.seekSubComparePlayer(toRowID: $0) },
             onSeek: { [model] in model.seekAndAuditionSubCompare(atMs: $0, rowID: rowID) },
             onCommit: { [model, undoManager] updates, mode in

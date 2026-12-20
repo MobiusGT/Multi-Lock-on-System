@@ -605,7 +605,7 @@ public enum SubtitleTimingHeatmapEngine: Sendable {
                 : min(1.0, 0.35 + Double(acc.overlapCount) * 0.30)
 
             let cuesPer10Sec = (Double(acc.cueCount) / windowSec) * 10.0
-            let densityScore = cuesPer10Sec <= 2.5
+            let densityScore = (acc.cueCount < 3 || cuesPer10Sec <= 2.5)
                 ? 0.0
                 : min(1.0, (cuesPer10Sec - 2.5) / 6.0)
 

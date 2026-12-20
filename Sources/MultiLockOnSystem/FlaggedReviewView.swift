@@ -68,6 +68,7 @@ private struct FlaggedReviewWorkspace: View {
     @State private var qcFixableCount = 0
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
     @State private var rawSignRequest: RawSignTranslationRequest?
+    @State private var coverageRequest: CoverageInspectorRequest?
 
     init(jobID: UUID?) {
         if let jobID {
@@ -250,6 +251,17 @@ private struct FlaggedReviewWorkspace: View {
                             initialPlayheadMs: selectedCue?.startMs
                         )
                     }
+
+                    Button("Coverage & SDH…", systemImage: "chart.bar.doc.horizontal") {
+                        model.flushPendingCueEdits()
+                        coverageRequest = CoverageInspectorRequest(
+                            scope: .job(jobUID),
+                            workspaceTitle: SidebarItem.flaggedReview.title
+                        )
+                    }
+                    .disabled(activeJobCues.isEmpty)
+                    .help("Inspect synchronized 7-lane subtitle coverage, Timing Heatmap, Broadcast CC (.scc / ARIB), and on-device SoundAnalysis SDH")
+                    .accessibilityLabel("Coverage and SDH Inspector")
                 }
 
                 TheaterQCLaunchButton(scope: rewrapJobUID.map(TheaterQCScope.job), isDisabled: activeJobCues.isEmpty)
@@ -306,6 +318,9 @@ private struct FlaggedReviewWorkspace: View {
         }
         .sheet(item: $rawSignRequest) { request in
             RawSignTranslationSheetView(request: request)
+        }
+        .sheet(item: $coverageRequest) { request in
+            SubtitleCoverageInspectorSheetView(request: request)
         }
         .task(id: QCFixCountKey(jobUID: rewrapJobUID, revision: model.exportRevision)) {
             // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a cue.

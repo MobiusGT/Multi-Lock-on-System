@@ -18,6 +18,7 @@ struct CaptureQueuePage: View {
     @State private var importTask: Task<Void, Never>?
     @State private var companionTask: Task<Void, Never>?
     @State private var softsubTask: Task<Void, Never>?
+    @State private var preFlightRequest: SourcePreFlightRequest?
 
     private var filteredJobs: [ExtractionJob] {
         guard !model.searchText.isEmpty else { return jobs }
@@ -489,6 +490,9 @@ struct CaptureQueuePage: View {
                     .environment(model)
             }
         }
+        .sheet(item: $preFlightRequest) { request in
+            SourcePreFlightSheetView(request: request)
+        }
         .task(id: selectedJob?.uid) {
             guard !Task.isCancelled else { return }
             model.frameScrubber.cancelAll()
@@ -514,6 +518,14 @@ struct CaptureQueuePage: View {
             }
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
+                Button("Pre-Flight…", systemImage: "checklist.checked") {
+                    guard let job = selectedJob else { return }
+                    preFlightRequest = SourcePreFlightRequest(jobUID: job.uid)
+                }
+                .disabled(selectedJob == nil)
+                .help("Inspect letterbox/pillarbox Crop Zones, embedded vs. hardsub guidance, commentary audio, Episode 1 season drift, packet integrity, and Contact Sheet")
+                .accessibilityLabel("Source Pre-Flight")
+
                 Toggle(
                     "Season Consistency",
                     systemImage: "rectangle.stack.badge.person.crop",

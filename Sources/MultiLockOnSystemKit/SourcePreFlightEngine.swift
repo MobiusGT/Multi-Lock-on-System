@@ -307,10 +307,10 @@ public enum CropBlockDetector: Sendable {
             named = "1.85:1"
         } else if abs(activeRatio - 2.00) <= 0.06 {
             named = "2.00:1"
-        } else if abs(activeRatio - 2.35) <= 0.04 {
-            named = "2.35:1"
-        } else if abs(activeRatio - 2.39) <= 0.07 {
+        } else if activeRatio >= 2.37 && activeRatio <= 2.45 {
             named = "2.39:1"
+        } else if activeRatio >= 2.31 && activeRatio < 2.37 {
+            named = "2.35:1"
         } else {
             named = String(format: "%.2f:1", activeRatio)
         }

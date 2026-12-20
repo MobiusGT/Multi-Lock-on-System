@@ -106,11 +106,13 @@ struct MagneticTimelinePreferences: Equatable {
     private static let subCompareKey = "magneticTimeline.showInSubCompare"
     private static let timingFixerKey = "magneticTimeline.showInTimingFixer"
     private static let karaokeKey = "magneticTimeline.showInKaraoke"
+    private static let timingHeatmapKey = "magneticTimeline.showTimingHeatmap"
 
     var snap = MagneticSnapSettings()
     var showInSubCompare = true
     var showInTimingFixer = true
     var showInKaraoke = true
+    var showTimingHeatmap = false
 
     static func load(from defaults: UserDefaults?) -> Self {
         var prefs = Self()
@@ -121,6 +123,7 @@ struct MagneticTimelinePreferences: Equatable {
         prefs.showInSubCompare = defaults.object(forKey: subCompareKey) as? Bool ?? true
         prefs.showInTimingFixer = defaults.object(forKey: timingFixerKey) as? Bool ?? true
         prefs.showInKaraoke = defaults.object(forKey: karaokeKey) as? Bool ?? true
+        prefs.showTimingHeatmap = defaults.object(forKey: timingHeatmapKey) as? Bool ?? false
         return prefs
     }
 
@@ -131,6 +134,7 @@ struct MagneticTimelinePreferences: Equatable {
         defaults.set(showInSubCompare, forKey: Self.subCompareKey)
         defaults.set(showInTimingFixer, forKey: Self.timingFixerKey)
         defaults.set(showInKaraoke, forKey: Self.karaokeKey)
+        defaults.set(showTimingHeatmap, forKey: Self.timingHeatmapKey)
     }
 }
 
@@ -846,6 +850,23 @@ final class AppModel {
     /// 12-20b-2 Opt-in Raw Japanese Sign OCR & Translation process handle (`AppModel+RawSigns.swift`).
     @ObservationIgnored
     var rawSignProcessBox = WorkerProcessBox()
+
+    // MARK: - 12-21a Source Pre-Flight, Broadcast Captions, SoundAnalysis SDH & Coverage Inspector
+    var preFlightReportByJobUID: [UUID: SourcePreFlightReport] = [:]
+    var isRunningPreFlight: Bool = false
+    var preFlightProgressFraction: Double = 0
+    var preFlightProgressText: String = ""
+    var preFlightErrorMessage: String? = nil
+    @ObservationIgnored var preFlightTask: Task<Void, Never>? = nil
+
+    var broadcastCCCuesByScopeID: [UUID: [BroadcastCaptionCue]] = [:]
+    var broadcastCCSourceLabelByScopeID: [UUID: String] = [:]
+    var soundEventsByScopeID: [UUID: [SoundEventCue]] = [:]
+    var isScanningSoundEvents: Bool = false
+    var soundEventScanProgress: Double = 0
+    var soundEventStatusMessage: String? = nil
+    var soundEventErrorMessage: String? = nil
+    @ObservationIgnored var soundEventTask: Task<Void, Never>? = nil
 
     @ObservationIgnored var inspectionRequest: CacheInspectionRequest?
     @ObservationIgnored var inspectionTask: Task<Void, Never>?

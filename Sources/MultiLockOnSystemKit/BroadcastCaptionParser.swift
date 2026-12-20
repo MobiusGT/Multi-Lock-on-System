@@ -710,14 +710,14 @@ public enum ARIBCaptionParser: Sendable {
                     }
                     continue
                 }
-                // Multi-byte G-set designation: ESC '$' <intermediate?> <final>
+                // Multi-byte G-set designation: ESC '$' <intermediate?> <final 0x30..0x7E>
                 if next == 0x24 {
                     i += 2
                     // Optional intermediate byte (0x28..0x2F)
                     if i < raw.count && (0x28...0x2F).contains(raw[i]) {
                         i += 1
                     }
-                    if i < raw.count {
+                    if i < raw.count && (0x30...0x7E).contains(raw[i]) {
                         let finalByte = raw[i]
                         i += 1
                         // 0x42 = JIS X 0208 Kanji, 0x39/0x3A/0x3B = ARIB Kanji / Additional Symbols
@@ -726,10 +726,10 @@ public enum ARIBCaptionParser: Sendable {
                     }
                     continue
                 }
-                // Single-byte G-set designation: ESC '(' / ')' / '*' / '+' <final>
+                // Single-byte G-set designation: ESC '(' / ')' / '*' / '+' <final 0x30..0x7E>
                 if (0x28...0x2F).contains(next) {
                     i += 2
-                    if i < raw.count {
+                    if i < raw.count && (0x30...0x7E).contains(raw[i]) {
                         let finalByte = raw[i]
                         i += 1
                         if finalByte == 0x42 || finalByte == 0x4A || finalByte == 0x30 || finalByte == 0x31 {

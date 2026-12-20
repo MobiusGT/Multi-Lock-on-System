@@ -68,6 +68,9 @@ struct MagneticTimelineView: View {
     var playbackController: PsychoFramePlayerController? = nil
     var playheadFallbackMs: Int = -1
     var title: String = "Magnetic Timeline"
+    /// 12-21a optional persisted toggle for the compact Timing Heatmap strip directly above the lane.
+    var showHeatmap: Binding<Bool>? = nil
+    var heatmapCPSCeiling: Double = 20.0
     let onSelect: (UUID) -> Void
     let onSeek: (Int) -> Void
     let onCommit: ([MagneticCueUpdate], MagneticTimelineEditMode) -> Void
@@ -78,6 +81,7 @@ struct MagneticTimelineView: View {
     @State private var speechEdgeMs: [Int] = []
     /// 12-13: exactly one `resizeLeftRight` push is outstanding while this is true.
     @State private var edgeCursorPushed = false
+    @State private var localShowHeatmap = false
 
     private struct DragSession {
         let hit: MagneticTimelineHit?
@@ -104,9 +108,47 @@ struct MagneticTimelineView: View {
         return context
     }
 
+    private var isHeatmapEnabled: Bool {
+        showHeatmap?.wrappedValue ?? localShowHeatmap
+    }
+
+    private var heatmapBinding: Binding<Bool> {
+        showHeatmap ?? $localShowHeatmap
+    }
+
+    private var viewportHeatmapReport: TimingHeatmapReport {
+        let inputs = cues.map { cue in
+            CoverageCueInput(
+                id: cue.id,
+                startMs: cue.startMs,
+                endMs: cue.endMs,
+                text: cue.label,
+                zone: cue.lane == .top ? .top : .bottom,
+                isTypeset: false,
+                isNoise: false
+            )
+        }
+        let durationMs = max(viewport.endMs, cues.map(\.endMs).max() ?? 1_000)
+        return SubtitleTimingHeatmapEngine.compute(
+            cues: inputs,
+            durationMs: durationMs,
+            bucketCount: 120,
+            cpsCeiling: heatmapCPSCeiling,
+            metricMode: .combined
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
             header
+            if isHeatmapEnabled {
+                SubtitleTimingHeatmapStrip(
+                    report: viewportHeatmapReport,
+                    viewport: viewport,
+                    stripHeight: 12,
+                    onSeek: onSeek
+                )
+            }
             lane
         }
         .onChange(of: pressing) { _, active in if !active { session = nil } }
@@ -134,6 +176,12 @@ struct MagneticTimelineView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: Space.sm)
+            Toggle(isOn: heatmapBinding) {
+                Label("Heatmap", systemImage: "flame")
+            }
+            .toggleStyle(.button)
+            .help("Show or hide the compact Subtitle Timing Heatmap (CPS pressure, overlaps, and duration anomalies) above the timeline")
+            .accessibilityLabel("Timing Heatmap")
             MagneticSnapSettingsButton(settings: $settings)
             InfoPopoverButton(
                 title: "Magnetic Timeline",
