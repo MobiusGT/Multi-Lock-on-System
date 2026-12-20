@@ -576,4 +576,539 @@ public struct TheaterQCNoteStore: Equatable, Sendable {
               SafeFiles.regular(url, limit: Self.frameFileLimit) else { return }
         try? FileManager.default.removeItem(at: url)
     }
+
+    // MARK: 12-20a-2 Persisted Viewing Progress
+
+    public static let viewingProgressFilename = "viewing_progress.json"
+    static let viewingProgressFileLimit = 4 * 1024 * 1024
+
+    public var viewingProgressURL: URL {
+        directory.appending(path: Self.viewingProgressFilename, directoryHint: .notDirectory)
+    }
+
+    /// Loads persisted Theater QC viewing progress from `Projects/<id>/theater_qc/viewing_progress.json`.
+    /// Returns `nil` when absent; throws on symlinks, hard links, or traversal violations.
+    public func loadViewingProgress() throws -> TheaterQCViewingProgress? {
+        try prepare()
+        guard SafeFiles.regular(viewingProgressURL, limit: Self.viewingProgressFileLimit, allowMissing: true) else {
+            throw TheaterQCNoteStoreError.unsafeNotesFile
+        }
+        guard FileManager.default.fileExists(atPath: viewingProgressURL.path) else { return nil }
+        let data = try SafeFiles.read(viewingProgressURL, limit: Self.viewingProgressFileLimit)
+        return try JSONDecoder().decode(TheaterQCViewingProgress.self, from: data)
+    }
+
+    /// Persists Theater QC viewing progress atomically (`0o600`) under `Projects/<id>/theater_qc/`.
+    /// Survives `Clear All Job Cache`.
+    public func saveViewingProgress(_ progress: TheaterQCViewingProgress) throws {
+        try prepare(create: true)
+        guard SafeFiles.regular(viewingProgressURL, limit: Int.max, allowMissing: true) else {
+            throw TheaterQCNoteStoreError.unsafeNotesFile
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(progress)
+        guard data.count <= Self.viewingProgressFileLimit else {
+            throw TheaterQCNoteStoreError.unsafeNotesFile
+        }
+        try data.write(to: viewingProgressURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: viewingProgressURL.path)
+    }
+
+    /// Removes persisted viewing progress if present. Refuses symlinks.
+    public func clearViewingProgress() throws {
+        try prepare()
+        guard SafeFiles.regular(viewingProgressURL, limit: Self.viewingProgressFileLimit, allowMissing: true) else {
+            throw TheaterQCNoteStoreError.unsafeNotesFile
+        }
+        guard FileManager.default.fileExists(atPath: viewingProgressURL.path) else { return }
+        try FileManager.default.removeItem(at: viewingProgressURL)
+    }
+}
+
+// MARK: - 12-20a-2 Theater QC 5-Mode Range Review & Persisted Viewing Progress
+
+/// Five playback scopes for Theater QC Mode.
+public enum TheaterQCReviewMode: String, CaseIterable, Codable, Equatable, Hashable, Identifiable, Sendable {
+    case entireEpisode
+    case changedCuesOnly
+    case unresolvedIssues
+    case timingChangesOnly
+    case typographyChanges
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .entireEpisode: "Entire Episode"
+        case .changedCuesOnly: "Changed Cues Only"
+        case .unresolvedIssues: "Unresolved Issues"
+        case .timingChangesOnly: "Timing Changes Only"
+        case .typographyChanges: "Typography Changes"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .entireEpisode: "film"
+        case .changedCuesOnly: "doc.text.magnifyingglass"
+        case .unresolvedIssues: "exclamationmark.bubble"
+        case .timingChangesOnly: "timer"
+        case .typographyChanges: "textformat"
+        }
+    }
+
+    public var helpText: String {
+        switch self {
+        case .entireEpisode:
+            "Play the entire episode from start to finish."
+        case .changedCuesOnly:
+            "Review only cues changed since the latest Verified Master, export, or selected checkpoint."
+        case .unresolvedIssues:
+            "Jump through open Theater QC notes and flagged cues."
+        case .timingChangesOnly:
+            "Review only cues whose start or end timing changed since the baseline."
+        case .typographyChanges:
+            "Review cues affected by changed ASS styles, zones, italics, or override tags since the baseline."
+        }
+    }
+
+    public var requiresBaseline: Bool {
+        switch self {
+        case .changedCuesOnly, .timingChangesOnly, .typographyChanges: true
+        case .entireEpisode, .unresolvedIssues: false
+        }
+    }
+}
+
+/// One merged playback window in a Theater QC review playlist.
+public struct TheaterPlaybackRange: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: String { "\(startMs)-\(endMs)" }
+    public var startMs: Int
+    public var endMs: Int
+    public var cueIDs: [UUID]
+    public var reasonSummary: String
+
+    public var durationMs: Int { max(0, endMs - startMs) }
+
+    public init(startMs: Int, endMs: Int, cueIDs: [UUID] = [], reasonSummary: String = "") {
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.cueIDs = cueIDs
+        self.reasonSummary = reasonSummary
+    }
+}
+
+/// Ordered, non-overlapping playback ranges built for the active `TheaterQCReviewMode`.
+public struct TheaterQCReviewPlaylist: Equatable, Sendable {
+    public var mode: TheaterQCReviewMode
+    public var ranges: [TheaterPlaybackRange]
+    public var baselineLabel: String?
+
+    public init(mode: TheaterQCReviewMode, ranges: [TheaterPlaybackRange], baselineLabel: String? = nil) {
+        self.mode = mode
+        self.ranges = ranges
+        self.baselineLabel = baselineLabel
+    }
+
+    public var isEmpty: Bool { ranges.isEmpty }
+    public var totalDurationMs: Int { ranges.reduce(0) { $0 + $1.durationMs } }
+
+    /// Concise HUD summary, e.g. `4 ranges · 0:38` or `Entire episode`.
+    public var summaryText: String {
+        if mode == .entireEpisode {
+            return totalDurationMs > 0 ? Self.formatDuration(totalDurationMs) : "Entire episode"
+        }
+        guard !ranges.isEmpty else { return "0 ranges" }
+        let unit = ranges.count == 1 ? "range" : "ranges"
+        return "\(ranges.count) \(unit) · \(Self.formatDuration(totalDurationMs))"
+    }
+
+    public func rangeIndex(atMs ms: Int) -> Int? {
+        ranges.firstIndex { ms >= $0.startMs && ms <= $0.endMs }
+    }
+
+    public func nextRange(afterMs ms: Int) -> TheaterPlaybackRange? {
+        if let idx = rangeIndex(atMs: ms) {
+            return idx + 1 < ranges.count ? ranges[idx + 1] : nil
+        }
+        return ranges.first { $0.startMs > ms }
+    }
+
+    public func previousRange(beforeMs ms: Int) -> TheaterPlaybackRange? {
+        if let idx = rangeIndex(atMs: ms) {
+            if ms - ranges[idx].startMs > 2_000 {
+                return ranges[idx]
+            }
+            return idx > 0 ? ranges[idx - 1] : nil
+        }
+        return ranges.last { $0.endMs < ms }
+    }
+
+    public static func formatDuration(_ ms: Int) -> String {
+        let totalSeconds = max(0, Int((Double(ms) / 1_000.0).rounded()))
+        let hours = totalSeconds / 3_600
+        let minutes = (totalSeconds % 3_600) / 60
+        let seconds = totalSeconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%d:%02d", minutes, seconds)
+    }
+}
+
+/// Pure-Swift inputs for `TheaterQCReviewPlaylistBuilder.build(_:)`.
+public struct TheaterQCReviewPlaylistInput: Equatable, Sendable {
+    public var mode: TheaterQCReviewMode
+    public var currentCues: [CheckpointCueSnapshot]
+    public var baselineCues: [CheckpointCueSnapshot]?
+    public var baselineStyleProfile: ShowPresetASSStyleProfile?
+    public var currentStyleProfile: ShowPresetASSStyleProfile?
+    public var baselineLabel: String?
+    public var openNotes: [TheaterQCNote]
+    public var flaggedCueIDs: Set<UUID>
+    public var videoDurationMs: Int
+    public var preRollMs: Int
+    public var postRollMs: Int
+    public var mergeGapMs: Int
+
+    public init(
+        mode: TheaterQCReviewMode,
+        currentCues: [CheckpointCueSnapshot],
+        baselineCues: [CheckpointCueSnapshot]? = nil,
+        baselineStyleProfile: ShowPresetASSStyleProfile? = nil,
+        currentStyleProfile: ShowPresetASSStyleProfile? = nil,
+        baselineLabel: String? = nil,
+        openNotes: [TheaterQCNote] = [],
+        flaggedCueIDs: Set<UUID> = [],
+        videoDurationMs: Int,
+        preRollMs: Int = TheaterQCReviewPlaylistBuilder.defaultPreRollMs,
+        postRollMs: Int = TheaterQCReviewPlaylistBuilder.defaultPostRollMs,
+        mergeGapMs: Int = TheaterQCReviewPlaylistBuilder.defaultMergeGapMs
+    ) {
+        self.mode = mode
+        self.currentCues = currentCues
+        self.baselineCues = baselineCues
+        self.baselineStyleProfile = baselineStyleProfile
+        self.currentStyleProfile = currentStyleProfile
+        self.baselineLabel = baselineLabel
+        self.openNotes = openNotes
+        self.flaggedCueIDs = flaggedCueIDs
+        self.videoDurationMs = max(0, videoDurationMs)
+        self.preRollMs = max(0, preRollMs)
+        self.postRollMs = max(0, postRollMs)
+        self.mergeGapMs = max(0, mergeGapMs)
+    }
+}
+
+/// Pure-Swift range builder for Theater QC's 5 review modes.
+/// Reuses `CheckpointDiffEngine` for diffing against Verified Masters, exports, or checkpoints.
+public enum TheaterQCReviewPlaylistBuilder: Sendable {
+    public static let defaultPreRollMs = 1_500
+    public static let defaultPostRollMs = 1_500
+    public static let defaultMergeGapMs = 2_000
+
+    public static func build(_ input: TheaterQCReviewPlaylistInput) -> TheaterQCReviewPlaylist {
+        let fallbackDuration = max(
+            input.videoDurationMs,
+            input.currentCues.map(\.endMs).max() ?? 0,
+            (input.baselineCues ?? []).map(\.endMs).max() ?? 0
+        )
+
+        if input.mode == .entireEpisode {
+            let endMs = input.videoDurationMs > 0 ? input.videoDurationMs : fallbackDuration
+            let ranges = endMs > 0
+                ? [TheaterPlaybackRange(startMs: 0, endMs: endMs, cueIDs: [], reasonSummary: "Entire episode")]
+                : []
+            return TheaterQCReviewPlaylist(mode: .entireEpisode, ranges: ranges, baselineLabel: input.baselineLabel)
+        }
+
+        struct RawSpan {
+            let startMs: Int
+            let endMs: Int
+            let cueID: UUID?
+            let reason: String
+        }
+
+        var rawSpans: [RawSpan] = []
+
+        switch input.mode {
+        case .entireEpisode:
+            break
+
+        case .unresolvedIssues:
+            let cuesByID = Dictionary(uniqueKeysWithValues: input.currentCues.map { ($0.id, $0) })
+            for note in input.openNotes where !note.isResolved {
+                if let cid = note.cueID, let cue = cuesByID[cid] {
+                    rawSpans.append(RawSpan(startMs: cue.startMs, endMs: cue.endMs, cueID: cid, reason: "Open QC note (\(note.category.title))"))
+                } else {
+                    rawSpans.append(RawSpan(startMs: note.timestampMs, endMs: note.timestampMs + 1_000, cueID: note.cueID, reason: "Open QC note (\(note.category.title))"))
+                }
+            }
+            for cue in input.currentCues where input.flaggedCueIDs.contains(cue.id) {
+                rawSpans.append(RawSpan(startMs: cue.startMs, endMs: cue.endMs, cueID: cue.id, reason: "Flagged cue"))
+            }
+
+        case .changedCuesOnly:
+            guard let baseline = input.baselineCues else {
+                return TheaterQCReviewPlaylist(mode: input.mode, ranges: [], baselineLabel: input.baselineLabel)
+            }
+            let diff = CheckpointDiffEngine.diff(
+                baseline: baseline,
+                current: input.currentCues,
+                baselineStyleProfile: input.baselineStyleProfile,
+                currentStyleProfile: input.currentStyleProfile
+            )
+            for entry in diff.changes {
+                if let cur = entry.current {
+                    rawSpans.append(RawSpan(startMs: cur.startMs, endMs: cur.endMs, cueID: cur.id, reason: entry.kind.title))
+                } else if let base = entry.baseline {
+                    rawSpans.append(RawSpan(startMs: base.startMs, endMs: base.endMs, cueID: base.id, reason: entry.kind.title))
+                }
+            }
+
+        case .timingChangesOnly:
+            guard let baseline = input.baselineCues else {
+                return TheaterQCReviewPlaylist(mode: input.mode, ranges: [], baselineLabel: input.baselineLabel)
+            }
+            let diff = CheckpointDiffEngine.diff(
+                baseline: baseline,
+                current: input.currentCues,
+                baselineStyleProfile: input.baselineStyleProfile,
+                currentStyleProfile: input.currentStyleProfile
+            )
+            for entry in diff.changes where entry.kind == .timingChanged || entry.kind == .textAndTimingChanged {
+                if let cur = entry.current {
+                    rawSpans.append(RawSpan(startMs: cur.startMs, endMs: cur.endMs, cueID: cur.id, reason: "Timing changed"))
+                } else if let base = entry.baseline {
+                    rawSpans.append(RawSpan(startMs: base.startMs, endMs: base.endMs, cueID: base.id, reason: "Timing changed"))
+                }
+            }
+
+        case .typographyChanges:
+            guard let baseline = input.baselineCues else {
+                return TheaterQCReviewPlaylist(mode: input.mode, ranges: [], baselineLabel: input.baselineLabel)
+            }
+            let diff = CheckpointDiffEngine.diff(
+                baseline: baseline,
+                current: input.currentCues,
+                baselineStyleProfile: input.baselineStyleProfile,
+                currentStyleProfile: input.currentStyleProfile
+            )
+            let changedRoles = changedStyleRoles(
+                baseline: input.baselineStyleProfile,
+                current: input.currentStyleProfile
+            )
+            var includedCueIDs = Set<UUID>()
+
+            for entry in diff.entries {
+                guard let cur = entry.current else { continue }
+                let hasPresentationAttrChange = entry.attributeChanges.contains {
+                    $0 == .italic || $0 == .zone || $0 == .typeset
+                }
+                let hasOverrideChange: Bool = {
+                    guard let base = entry.baseline else { return !overrideBlocks(in: cur.text).isEmpty }
+                    return overrideBlocks(in: base.text) != overrideBlocks(in: cur.text)
+                }()
+                let affectedByStyleProfile = !changedRoles.isEmpty && changedRoles.contains(role(for: cur))
+
+                if hasPresentationAttrChange || hasOverrideChange || affectedByStyleProfile {
+                    if includedCueIDs.insert(cur.id).inserted {
+                        let reason = affectedByStyleProfile ? "Style profile changed" : "Typography / override changed"
+                        rawSpans.append(RawSpan(startMs: cur.startMs, endMs: cur.endMs, cueID: cur.id, reason: reason))
+                    }
+                }
+            }
+        }
+
+        guard !rawSpans.isEmpty else {
+            return TheaterQCReviewPlaylist(mode: input.mode, ranges: [], baselineLabel: input.baselineLabel)
+        }
+
+        let upperBound = input.videoDurationMs > 0 ? input.videoDurationMs : (fallbackDuration + input.postRollMs)
+        let expanded = rawSpans
+            .map { span -> TheaterPlaybackRange in
+                let start = max(0, span.startMs - input.preRollMs)
+                let end = min(upperBound, max(start, span.endMs + input.postRollMs))
+                return TheaterPlaybackRange(
+                    startMs: start,
+                    endMs: end,
+                    cueIDs: span.cueID.map { [$0] } ?? [],
+                    reasonSummary: span.reason
+                )
+            }
+            .sorted { lhs, rhs in
+                if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
+                return lhs.endMs < rhs.endMs
+            }
+
+        var merged: [TheaterPlaybackRange] = []
+        for range in expanded {
+            if var last = merged.last, range.startMs - last.endMs <= input.mergeGapMs {
+                last.endMs = max(last.endMs, range.endMs)
+                for cid in range.cueIDs where !last.cueIDs.contains(cid) {
+                    last.cueIDs.append(cid)
+                }
+                if !range.reasonSummary.isEmpty && !last.reasonSummary.contains(range.reasonSummary) {
+                    last.reasonSummary = last.reasonSummary.isEmpty
+                        ? range.reasonSummary
+                        : "\(last.reasonSummary), \(range.reasonSummary)"
+                }
+                merged[merged.count - 1] = last
+            } else {
+                merged.append(range)
+            }
+        }
+
+        return TheaterQCReviewPlaylist(mode: input.mode, ranges: merged, baselineLabel: input.baselineLabel)
+    }
+
+    private static func overrideBlocks(in text: String) -> [String] {
+        ASSTextLexer.segments(text)
+            .filter { $0.kind == .overrideBlock }
+            .map(\.text)
+    }
+
+    private static func changedStyleRoles(
+        baseline: ShowPresetASSStyleProfile?,
+        current: ShowPresetASSStyleProfile?
+    ) -> Set<ASSStyleRole> {
+        guard baseline != current else { return [] }
+        let baseProfile = baseline ?? .mlsDefault()
+        let curProfile = current ?? .mlsDefault()
+        var roles: Set<ASSStyleRole> = []
+        for role in ASSStyleRole.allCases {
+            if baseProfile[role] != curProfile[role] {
+                roles.insert(role)
+            }
+        }
+        return roles
+    }
+
+    private static func role(for cue: CheckpointCueSnapshot) -> ASSStyleRole {
+        if cue.isTypeset { return .typeset }
+        if cue.zone == .top { return .top }
+        if cue.secondaryText != nil { return .secondary }
+        return .default
+    }
+}
+
+/// One continuous watched interval in normalized zero-based playback milliseconds.
+public struct TheaterWatchedSegment: Codable, Equatable, Hashable, Sendable {
+    public var startMs: Int
+    public var endMs: Int
+
+    public var durationMs: Int { max(0, endMs - startMs) }
+
+    public init(startMs: Int, endMs: Int) {
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+    }
+}
+
+/// Persisted Theater QC viewing progress for one episode/session under `Projects/<id>/theater_qc/`.
+/// Never stored in `Cache/`, never invalidates extraction caches or `MasteringFingerprint`.
+public struct TheaterQCViewingProgress: Codable, Equatable, Sendable {
+    public static let currentSchemaVersion = 1
+    public static let fullViewingThreshold: Double = 0.95
+
+    public var schemaVersion: Int
+    public var lastPositionMs: Int
+    public var videoDurationMs: Int
+    public var watchedSegments: [TheaterWatchedSegment]
+    public var explicitlyMarkedComplete: Bool
+    public var lastReviewedAtMs: Int64
+
+    public init(
+        schemaVersion: Int = TheaterQCViewingProgress.currentSchemaVersion,
+        lastPositionMs: Int = 0,
+        videoDurationMs: Int = 0,
+        watchedSegments: [TheaterWatchedSegment] = [],
+        explicitlyMarkedComplete: Bool = false,
+        lastReviewedAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
+    ) {
+        self.schemaVersion = schemaVersion
+        self.lastPositionMs = max(0, lastPositionMs)
+        self.videoDurationMs = max(0, videoDurationMs)
+        self.watchedSegments = Self.coalesced(watchedSegments)
+        self.explicitlyMarkedComplete = explicitlyMarkedComplete
+        self.lastReviewedAtMs = lastReviewedAtMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, lastPositionMs, videoDurationMs, watchedSegments, explicitlyMarkedComplete, lastReviewedAtMs
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            schemaVersion: try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion,
+            lastPositionMs: try c.decodeIfPresent(Int.self, forKey: .lastPositionMs) ?? 0,
+            videoDurationMs: try c.decodeIfPresent(Int.self, forKey: .videoDurationMs) ?? 0,
+            watchedSegments: try c.decodeIfPresent([TheaterWatchedSegment].self, forKey: .watchedSegments) ?? [],
+            explicitlyMarkedComplete: try c.decodeIfPresent(Bool.self, forKey: .explicitlyMarkedComplete) ?? false,
+            lastReviewedAtMs: try c.decodeIfPresent(Int64.self, forKey: .lastReviewedAtMs) ?? 0
+        )
+    }
+
+    /// Total unique watched milliseconds after coalescing overlapping segments.
+    public var watchedDurationMs: Int {
+        Self.coalesced(watchedSegments, mergeGapMs: 0).reduce(0) { $0 + $1.durationMs }
+    }
+
+    /// Fraction of `videoDurationMs` covered by watched segments (`0...1`).
+    public var watchedFraction: Double {
+        guard videoDurationMs > 0 else { return explicitlyMarkedComplete ? 1.0 : 0.0 }
+        return min(1.0, max(0.0, Double(watchedDurationMs) / Double(videoDurationMs)))
+    }
+
+    /// True once >= 95% of the episode has been watched or the reviewer explicitly confirmed full viewing.
+    public var hasCompletedFullViewing: Bool {
+        explicitlyMarkedComplete || watchedFraction >= Self.fullViewingThreshold
+    }
+
+    /// Records a playback interval and updates `lastPositionMs` & coalesced coverage.
+    public mutating func recordPlayback(
+        from startMs: Int,
+        to endMs: Int,
+        videoDurationMs durationMs: Int,
+        nowMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
+    ) {
+        if durationMs > 0 {
+            self.videoDurationMs = durationMs
+        }
+        let clampedPos = self.videoDurationMs > 0 ? min(max(0, endMs), self.videoDurationMs) : max(0, endMs)
+        self.lastPositionMs = clampedPos
+        self.lastReviewedAtMs = nowMs
+
+        let lo = max(0, min(startMs, endMs))
+        let hi = self.videoDurationMs > 0 ? min(self.videoDurationMs, max(startMs, endMs)) : max(startMs, endMs)
+        if hi > lo {
+            watchedSegments.append(TheaterWatchedSegment(startMs: lo, endMs: hi))
+            watchedSegments = Self.coalesced(watchedSegments)
+        }
+    }
+
+    /// Coalesces overlapping or adjacent segments within `mergeGapMs` (default 1,000 ms).
+    public static func coalesced(
+        _ segments: [TheaterWatchedSegment],
+        mergeGapMs: Int = 1_000
+    ) -> [TheaterWatchedSegment] {
+        let sorted = segments
+            .filter { $0.endMs > $0.startMs }
+            .sorted { lhs, rhs in
+                if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
+                return lhs.endMs < rhs.endMs
+            }
+        var result: [TheaterWatchedSegment] = []
+        for seg in sorted {
+            if var last = result.last, seg.startMs - last.endMs <= max(0, mergeGapMs) {
+                last.endMs = max(last.endMs, seg.endMs)
+                result[result.count - 1] = last
+            } else {
+                result.append(seg)
+            }
+        }
+        return result
+    }
 }

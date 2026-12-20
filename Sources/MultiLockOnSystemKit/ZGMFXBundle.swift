@@ -102,6 +102,10 @@ public struct ZGMFXPreset: Codable, Equatable, Sendable {
     public var staffCredits: ShowStaffCredits? { snapshot.staffCredits }
     /// 12-15b-1 export-only filename template pattern.
     public var exportFilenameTemplate: String? { snapshot.exportFilenameTemplate }
+    /// 12-20a-2 per-show local Season Translation Memory.
+    public var translationMemory: SeasonTranslationMemory? { snapshot.translationMemory }
+    /// 12-20a-2 per-show scoped OCR Correction Memory.
+    public var ocrCorrectionMemory: OCRCorrectionMemory? { snapshot.ocrCorrectionMemory }
 
     /// The typography an import adopts: the bundle's profile when `payload` carries typography
     /// (Same Episode and Season Carryover both do). Nil leaves the local preset's styles untouched.
@@ -136,6 +140,18 @@ public struct ZGMFXPreset: Codable, Equatable, Sendable {
         guard payload.contains(.characterSheet) else { return nil }
         let resolved = effectiveCharacterSheet
         return resolved.isEmpty ? nil : resolved
+    }
+
+    /// The Season Translation Memory an import adopts for Same Episode or Season Carryover payloads.
+    public func translationMemory(applying payload: ZGMFXPayload) -> SeasonTranslationMemory? {
+        guard payload.contains(.seasonMemory), let tm = snapshot.translationMemory, !tm.isEmpty else { return nil }
+        return tm
+    }
+
+    /// The Scoped OCR Correction Memory an import adopts for Same Episode or Season Carryover payloads.
+    public func ocrCorrectionMemory(applying payload: ZGMFXPayload) -> OCRCorrectionMemory? {
+        guard payload.contains(.seasonMemory), let ocr = snapshot.ocrCorrectionMemory, !ocr.isEmpty else { return nil }
+        return ocr
     }
 
     public init(
@@ -529,9 +545,13 @@ public struct ZGMFXPayload: OptionSet, Hashable, Sendable {
     public static let characterSheet = ZGMFXPayload(rawValue: 1 << 8)
     /// 12-15b-1 export-only `[Script Info]` staff credits and filename template.
     public static let exportMetadata = ZGMFXPayload(rawValue: 1 << 9)
+    /// 12-20a-2 Season Translation Memory and Scoped OCR Correction Memory.
+    public static let seasonMemory = ZGMFXPayload(rawValue: 1 << 10)
 
     /// Show-level knowledge that never overwrites episode cues.
-    public static let seasonCarryover: ZGMFXPayload = [.glossary, .customHonorifics, .templates, .signatures, .assStyleProfile, .characterSheet, .exportMetadata]
+    public static let seasonCarryover: ZGMFXPayload = [
+        .glossary, .customHonorifics, .templates, .signatures, .assStyleProfile, .characterSheet, .exportMetadata, .seasonMemory,
+    ]
     public static let all: ZGMFXPayload = [.cues, .karaoke, .preset, .seasonCarryover]
 }
 

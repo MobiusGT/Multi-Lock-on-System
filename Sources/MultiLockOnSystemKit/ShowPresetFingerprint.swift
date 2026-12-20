@@ -130,6 +130,12 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
     /// 12-15b-1 export-only filename template pattern. Deliberately excluded from `presetHash`
     /// and every Stage 1–3.5 cache fingerprint.
     public var exportFilenameTemplate: String?
+    /// 12-20a-2 per-show local Season Translation Memory. Deliberately excluded from `presetHash`,
+    /// every Stage 1–3.5 cache fingerprint, and `MasteringFingerprint`.
+    public var translationMemory: SeasonTranslationMemory?
+    /// 12-20a-2 per-show scoped OCR Correction Memory. Deliberately excluded from `presetHash`,
+    /// every Stage 1–3.5 cache fingerprint, and `MasteringFingerprint`.
+    public var ocrCorrectionMemory: OCRCorrectionMemory?
 
     public init(
         sourceLanguage: String,
@@ -146,7 +152,9 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         assStyleProfile: ShowPresetASSStyleProfile? = nil,
         characterSheet: ShowCharacterSheet? = nil,
         staffCredits: ShowStaffCredits? = nil,
-        exportFilenameTemplate: String? = nil
+        exportFilenameTemplate: String? = nil,
+        translationMemory: SeasonTranslationMemory? = nil,
+        ocrCorrectionMemory: OCRCorrectionMemory? = nil
     ) {
         self.sourceLanguage = sourceLanguage
         self.bottomZone = bottomZone
@@ -164,6 +172,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         self.staffCredits = staffCredits.flatMap { $0.isEmpty ? nil : $0 }
         let trimmedTemplate = exportFilenameTemplate?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.exportFilenameTemplate = (trimmedTemplate?.isEmpty == false) ? trimmedTemplate : nil
+        self.translationMemory = (translationMemory?.isEmpty == true) ? nil : translationMemory
+        self.ocrCorrectionMemory = (ocrCorrectionMemory?.isEmpty == true) ? nil : ocrCorrectionMemory
     }
 
     public init(from decoder: Decoder) throws {
@@ -186,6 +196,10 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         let decodedTemplate = try c.decodeIfPresent(String.self, forKey: .exportFilenameTemplate)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         exportFilenameTemplate = (decodedTemplate?.isEmpty == false) ? decodedTemplate : nil
+        let decodedTM = try c.decodeIfPresent(SeasonTranslationMemory.self, forKey: .translationMemory)
+        translationMemory = (decodedTM?.isEmpty == true) ? nil : decodedTM
+        let decodedOCR = try c.decodeIfPresent(OCRCorrectionMemory.self, forKey: .ocrCorrectionMemory)
+        ocrCorrectionMemory = (decodedOCR?.isEmpty == true) ? nil : decodedOCR
     }
 }
 
@@ -303,6 +317,12 @@ public enum ShowPresetFingerprint: Sendable {
     /// 12-15b-1: Staff Credits and Export Filename Templates only affect export headers and paths,
     /// so no Stage 1–3.5 cache goes stale.
     public static func stagesInvalidatedByExportMetadataChange() -> [PipelineStage] {
+        []
+    }
+
+    /// 12-20a-2: Season Translation Memory and OCR Correction Memory are opt-in review helpers and
+    /// never invalidate Stage 1–3.5 extraction caches or `MasteringFingerprint`.
+    public static func stagesInvalidatedByMemoryChange() -> [PipelineStage] {
         []
     }
 

@@ -287,6 +287,10 @@ public struct EpisodeProgressInput: Equatable, Identifiable, Sendable {
     public var openTheaterQCNotes: Int
     public var resolvedTheaterQCNotes: Int
     public var theaterQCNotesUnreadable: Bool
+    /// 12-20a-2 persisted Theater QC viewing completion (`>= 95%` watched or explicitly marked complete).
+    public var hasCompletedFullViewing: Bool
+    /// 12-20a-2 watched fraction (`0...1`) from `Projects/<id>/theater_qc/viewing_progress.json`.
+    public var watchedFraction: Double
 
     // Pre-Export Subtitle QC
     public var preExportQCErrors: Int
@@ -337,6 +341,8 @@ public struct EpisodeProgressInput: Equatable, Identifiable, Sendable {
         openTheaterQCNotes: Int = 0,
         resolvedTheaterQCNotes: Int = 0,
         theaterQCNotesUnreadable: Bool = false,
+        hasCompletedFullViewing: Bool = false,
+        watchedFraction: Double = 0,
         preExportQCErrors: Int = 0,
         preExportQCWarnings: Int = 0,
         honorificVariantCueCount: Int? = nil,
@@ -373,6 +379,8 @@ public struct EpisodeProgressInput: Equatable, Identifiable, Sendable {
         self.openTheaterQCNotes = max(0, openTheaterQCNotes)
         self.resolvedTheaterQCNotes = max(0, resolvedTheaterQCNotes)
         self.theaterQCNotesUnreadable = theaterQCNotesUnreadable
+        self.hasCompletedFullViewing = hasCompletedFullViewing
+        self.watchedFraction = min(1.0, max(0.0, watchedFraction))
         self.preExportQCErrors = max(0, preExportQCErrors)
         self.preExportQCWarnings = max(0, preExportQCWarnings)
         self.honorificVariantCueCount = honorificVariantCueCount.map { max(0, $0) }
@@ -397,6 +405,7 @@ public struct EpisodeProgressRow: Equatable, Identifiable, Sendable {
     public let cells: [SeasonStageCell]
     public let flaggedCueCount: Int
     public let openTheaterQCNotes: Int
+    public let hasCompletedTheaterViewing: Bool
     public let preExportQCErrors: Int
     public let preExportQCWarnings: Int
     /// Satisfied applicable stages over applicable stages, rounded down, `0...100`.
@@ -518,6 +527,7 @@ public enum SeasonProgressMatrixEngine {
             cells: cells,
             flaggedCueCount: input.flaggedCueCount,
             openTheaterQCNotes: input.openTheaterQCNotes,
+            hasCompletedTheaterViewing: input.hasCompletedFullViewing,
             preExportQCErrors: input.preExportQCErrors,
             preExportQCWarnings: input.preExportQCWarnings,
             completionPercent: min(100, max(0, percent)),
@@ -735,12 +745,22 @@ public enum SeasonProgressMatrixEngine {
             )
         }
         if total > 0 {
-            return SeasonStageCell(stage: .theaterQC, state: .done, detail: "All \(count(total, "QC note")) resolved.", isSatisfied: true)
+            let viewingDetail = input.hasCompletedFullViewing
+                ? "Full viewing completed. All \(count(total, "QC note")) resolved."
+                : "0 open notes (not fully watched). All \(count(total, "QC note")) resolved."
+            return SeasonStageCell(stage: .theaterQC, state: .done, detail: viewingDetail, isSatisfied: true)
         }
         guard extracted else {
             return SeasonStageCell(stage: .theaterQC, state: .notRun, detail: "Theater QC opens after extraction finishes.", isSatisfied: false)
         }
-        return SeasonStageCell(stage: .theaterQC, state: .done, detail: "No open QC notes.", isSatisfied: true)
+        let detail: String = if input.hasCompletedFullViewing {
+            "Full viewing completed. No open QC notes."
+        } else if input.watchedFraction > 0 {
+            "0 open notes (not fully watched — \(Int((input.watchedFraction * 100).rounded()))% watched)."
+        } else {
+            "0 open notes (not fully watched)."
+        }
+        return SeasonStageCell(stage: .theaterQC, state: .done, detail: detail, isSatisfied: true)
     }
 
     private static func preExportCell(_ input: EpisodeProgressInput, extracted: Bool) -> SeasonStageCell {
