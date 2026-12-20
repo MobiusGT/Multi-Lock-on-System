@@ -5,6 +5,7 @@ import SwiftData
 private nonisolated struct ImportProbe: Sendable {
     let item: DiscoveredBatchItem
     let info: ProbedMediaInfo?
+    let fingerprint: ZGMFXMediaFingerprint?
     let error: String?
 }
 
@@ -105,8 +106,26 @@ extension AppModel {
                 job.enableAudioCrossCheck = false
             }
 
+            if item.sourceKind == .dvdVideoTS {
+                job.mediaSourceDescriptor = .dvdTitle(videoTSPath: item.primaryPath, titleIndex: job.dvdTitleNumber)
+            } else {
+                let effectivePath = job.effectiveMediaPath
+                if !effectivePath.isEmpty {
+                    job.mediaSourceDescriptor = .file(
+                        path: URL(fileURLWithPath: effectivePath).standardizedFileURL.path,
+                        provenance: result.fingerprint.map { fp in
+                            .init(
+                                fingerprintSummary: MediaSourceDescriptor.formatFingerprintSummary(fp),
+                                mediaFingerprint: fp
+                            )
+                        }
+                    )
+                }
+            }
+
             container.mainContext.insert(job)
             addedUIDs.append(job.uid)
+            mediaStatusByJobUID[job.uid] = .available
         }
 
         try? container.mainContext.save()
@@ -582,6 +601,7 @@ extension AppModel {
             case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle: item.primaryPath
             case .pgsSup, .vobSubPair: item.companionVideoPath
             case .dvdVideoTS: firstTitleVOB(inVideoTS: URL(fileURLWithPath: item.primaryPath))?.path
+            case .bdmvDisc: nil
             }
             var info: ProbedMediaInfo?
             var message: String?
@@ -594,7 +614,12 @@ extension AppModel {
                     }
                 }
             }
-            results.append(ImportProbe(item: item, info: info, error: message))
+            var fingerprint: ZGMFXMediaFingerprint? = nil
+            if let path, !path.isEmpty, item.sourceKind != .dvdVideoTS && item.sourceKind != .bdmvDisc {
+                let durMs = Int(((info?.durationSeconds ?? 0) * 1000.0).rounded())
+                fingerprint = try? ZGMFXMediaFingerprint.make(fileURL: URL(fileURLWithPath: path), durationMs: durMs)
+            }
+            results.append(ImportProbe(item: item, info: info, fingerprint: fingerprint, error: message))
         }
         return results
     }

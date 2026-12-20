@@ -1508,6 +1508,9 @@ extension AppModel {
                 self.sidebar = .bitmapSubs
                 _ = await self.importBitmapSources(urls: bitmapURLs, undoManager: undoManager)
 
+            case let .bdmvDisc(rootURL, selectedPlaylistID):
+                self.openBDMVPlaylistPicker(url: rootURL, initialPlaylistID: selectedPlaylistID)
+
             case let .captureQueue(videoURLs, batchFolderURL):
                 // Respect active-page context for single-video drops into companion preview workspaces.
                 if videoURLs.count == 1, batchFolderURL == nil, let singleVideo = videoURLs.first {

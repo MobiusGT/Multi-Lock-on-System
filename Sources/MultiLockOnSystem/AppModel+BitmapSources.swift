@@ -1,5 +1,6 @@
 import Foundation
 import MultiLockOnSystemKit
+import PsychoFrame
 import SwiftData
 
 /// One chosen DVD title + subtitle stream + audio track pairing returned by `DVDTitlePickerSheet`.
@@ -441,5 +442,232 @@ extension AppModel {
             try FileManager.default.moveItem(at: temporary, to: destination)
         }
         return destination
+    }
+
+    // MARK: - 12-11 Native PGS / Standalone `.sup` Bitmap Probing
+
+    /// Probes a standalone `.sup` or embedded PGS/VobSub job via `PsychoFrame v0.4.0`'s native
+    /// `extractBitmapSubtitles(_:)` adapter off `@MainActor` without modifying the Python worker fallback.
+    func probeNativeBitmapTrack(for jobUID: UUID) {
+        guard let job = fetchJob(uid: jobUID) else { return }
+        let kind = job.inputSourceKind
+        guard kind == .pgsSup || kind == .mkvEmbeddedBitmap else { return }
+        let path = job.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty else { return }
+        let fileURL = URL(fileURLWithPath: path)
+        let streamIndex: Int? = kind == .mkvEmbeddedBitmap
+            ? job.bitmapSubtitleTracks.first(where: { $0.subtitleIndex == job.selectedSubtitleTrackIndex })?.streamIndex
+            : nil
+
+        nativeBitmapProbeTask?.cancel()
+        isProbingNativeBitmap = true
+        nativeBitmapProbeTask = Task { [weak self] in
+            defer {
+                if !Task.isCancelled {
+                    self?.isProbingNativeBitmap = false
+                    self?.nativeBitmapProbeTask = nil
+                }
+            }
+            do {
+                let probe = try await NativeBitmapSubtitleAdapter.probeSource(
+                    .file(fileURL),
+                    streamIndex: streamIndex
+                )
+                guard let self, !Task.isCancelled else { return }
+                self.nativeBitmapProbeByJobUID[jobUID] = probe
+                if kind == .pgsSup, let canvas = probe.canvasSize, canvas.width > 0, canvas.height > 0,
+                   let target = self.fetchJob(uid: jobUID)
+                {
+                    target.videoWidth = canvas.width
+                    target.videoHeight = canvas.height
+                    target.videoResolution = canvas.formattedResolution
+                    try? self.container.mainContext.save()
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                let mapped = NativeBitmapSubtitleAdapter.mapError(error)
+                self.nativeBitmapProbeByJobUID[jobUID] = NativeBitmapSubtitleTrackProbe(
+                    sourceLabel: fileURL.lastPathComponent,
+                    codecName: kind == .pgsSup ? "hdmv_pgs_subtitle" : job.selectedSubtitleCodec,
+                    canvasSize: nil,
+                    cueCount: 0,
+                    forcedCueCount: 0,
+                    dvdCLUTProvenance: nil,
+                    warningMessage: mapped.localizedDescription
+                )
+            }
+        }
+    }
+}
+
+// MARK: - 12-11 Direct PsychoFrame Native Bitmap Subtitle Bridge
+
+extension NativeBitmapSubtitleAdapter {
+    nonisolated static func mapCLUTProvenance(_ provenance: DVDCLUTProvenance?) -> NativeDVDCLUTProvenance? {
+        guard let provenance else { return nil }
+        switch provenance {
+        case .ifoPalette: return .ifoPalette
+        case .containerMetadata: return .containerMetadata
+        case .defaultFallback: return .defaultFallback
+        }
+    }
+
+    nonisolated static func mapError(_ error: any Error) -> NativeBitmapSubtitleError {
+        if let native = error as? NativeBitmapSubtitleError {
+            return native
+        }
+        if let bitmapError = error as? BitmapSubtitleError {
+            switch bitmapError {
+            case .trackNotFound: return .trackNotFound
+            case .invalidBitmap: return .invalidBitmap
+            case .allocationLimitExceeded: return .allocationLimitExceeded
+            case .collectionLimitExceeded: return .collectionLimitExceeded
+            }
+        }
+        return .extractionFailed(error.localizedDescription)
+    }
+
+    nonisolated static func mapCue(_ cue: BitmapSubtitleCue, index: Int) -> NativeBitmapSubtitleCue {
+        let objects = cue.objects.map { obj in
+            NativeBitmapSubtitleObject(
+                isForced: obj.isForced,
+                placementRect: NativeBitmapPlacementRect(
+                    x: obj.placementRect.origin.x,
+                    y: obj.placementRect.origin.y,
+                    width: obj.placementRect.size.width,
+                    height: obj.placementRect.size.height
+                ),
+                bytesPerRow: obj.bytesPerRow,
+                rgba: obj.rgba
+            )
+        }
+        return mapCue(
+            index: index,
+            startPTS: cue.startTime.rawPTS,
+            startTimebaseNum: cue.startTime.timebase.num,
+            startTimebaseDen: cue.startTime.timebase.den,
+            endPTS: cue.endTime?.rawPTS,
+            endTimebaseNum: cue.endTime?.timebase.num,
+            endTimebaseDen: cue.endTime?.timebase.den,
+            canvasWidth: cue.canvasSize.width,
+            canvasHeight: cue.canvasSize.height,
+            objects: objects,
+            dvdCLUTProvenance: mapCLUTProvenance(cue.dvdCLUTProvenance),
+            dvdPaletteRGBA: cue.dvdPaletteRGBA
+        )
+    }
+
+    /// Streams decoded bitmap cues directly from `PsychoFrameTools.extractBitmapSubtitles(_:)` for
+    /// standalone `.sup`, embedded `pgssub`/`dvdsub`, and `.bdmvPlaylist` streams, preserving exact
+    /// 90 kHz timestamps, clear-screen `endTime`, `isForced`, placement bounds, and `DVDCLUTProvenance`.
+    nonisolated static func extract(
+        source: MediaSource,
+        streamIndex: Int? = nil,
+        forcedOnly: Bool = false,
+        maximumCues: Int = 10_000,
+        maximumBytes: Int = 256 * 1_024 * 1_024
+    ) -> AsyncThrowingStream<NativeBitmapSubtitleCue, Error> {
+        let request = BitmapSubtitleExtractionRequest(
+            source: source,
+            streamIndex: streamIndex,
+            maximumCues: maximumCues,
+            maximumBytes: maximumBytes
+        )
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    var nextIndex = 1
+                    for try await rawCue in PsychoFrameTools.extractBitmapSubtitles(request) {
+                        try Task.checkCancellation()
+                        var mapped = mapCue(rawCue, index: nextIndex)
+                        if forcedOnly {
+                            let forcedObjects = mapped.objects.filter(\.isForced)
+                            guard !forcedObjects.isEmpty else { continue }
+                            mapped.objects = forcedObjects
+                        }
+                        continuation.yield(mapped)
+                        nextIndex += 1
+                    }
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish(throwing: CancellationError())
+                } catch {
+                    continuation.finish(throwing: mapError(error))
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    /// Probes a standalone `.sup`, embedded bitmap track, or `.bdmvPlaylist` stream using `PsychoFrame v0.4.0`
+    /// without retaining RGBA pixel buffers in memory, surfacing `allocationLimitExceeded` gracefully.
+    @concurrent
+    nonisolated static func probeSource(
+        _ source: MediaSource,
+        streamIndex: Int? = nil
+    ) async throws -> NativeBitmapSubtitleTrackProbe {
+        try Task.checkCancellation()
+        let probeResult = try? await PsychoFrameTools.probe(source)
+        let codecName: String = {
+            if let probeResult {
+                if let streamIndex, let track = probeResult.subtitleTracks.first(where: { $0.streamIndex == streamIndex }) {
+                    return track.codec
+                }
+                if let firstSub = probeResult.subtitleTracks.first {
+                    return firstSub.codec
+                }
+                return probeResult.codecName
+            }
+            return "hdmv_pgs_subtitle"
+        }()
+
+        let sourceLabel: String = switch source {
+        case .file(let url): url.lastPathComponent
+        case .dvdTitle(let url, let title, _): "\(url.lastPathComponent) · Title \(title)"
+        case .bdmvPlaylist(_, let playlistID, let angle):
+            MediaSourceDescriptor.formatPlaylistLabel(playlistID: playlistID, angle: angle)
+        }
+
+        var cueCount = 0
+        var forcedCount = 0
+        var canvasSize: NativeBitmapPixelSize? = nil
+        var clutProvenance: NativeDVDCLUTProvenance? = nil
+
+        do {
+            for try await cue in extract(source: source, streamIndex: streamIndex, forcedOnly: false) {
+                try Task.checkCancellation()
+                cueCount += 1
+                if cue.isForced { forcedCount += 1 }
+                if canvasSize == nil, cue.canvasSize.width > 0, cue.canvasSize.height > 0 {
+                    canvasSize = cue.canvasSize
+                }
+                if clutProvenance == nil, let prov = cue.dvdCLUTProvenance {
+                    clutProvenance = prov
+                }
+            }
+            return NativeBitmapSubtitleTrackProbe(
+                sourceLabel: sourceLabel,
+                codecName: codecName,
+                canvasSize: canvasSize,
+                cueCount: cueCount,
+                forcedCueCount: forcedCount,
+                dvdCLUTProvenance: clutProvenance,
+                warningMessage: nil
+            )
+        } catch let err as NativeBitmapSubtitleError where err == .allocationLimitExceeded {
+            return NativeBitmapSubtitleTrackProbe(
+                sourceLabel: sourceLabel,
+                codecName: codecName,
+                canvasSize: canvasSize,
+                cueCount: cueCount,
+                forcedCueCount: forcedCount,
+                dvdCLUTProvenance: clutProvenance,
+                warningMessage: err.localizedDescription
+            )
+        }
     }
 }

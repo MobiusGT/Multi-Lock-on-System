@@ -248,6 +248,7 @@ final class PsychoFramePlayerController {
                 .gopRingBuffer,
                 .exactPTSAudioPeaks,
                 .offClockFrameCapture,
+                .bdmvCatalog,
             ],
             decoderPolicy: .automatic,
             audioOutputEnabled: audioOutputEnabled,
@@ -260,10 +261,15 @@ final class PsychoFramePlayerController {
 
     let engine: PsychoFrameController
     let audioOutputEnabled: Bool
+    /// Optional persistent `Cache/packet_index/` actor shared across app players to avoid SMB re-indexing.
+    let packetIndexCache: PacketIndexCache?
 
     /// Preserved for FFprobe / export inspection alongside `PsychoFrame`'s own `probeResult`.
     var videoInfo: ProbedMediaInfo?
 
+    private(set) var loadedSource: MediaSource? = nil
+    private(set) var loadedSourceLabel: String? = nil
+    private(set) var cachedPacketIndex: VideoPacketIndex? = nil
     private(set) var loadedVideoURL: URL? = nil {
         didSet {
             if loadedVideoURL != oldValue {
@@ -299,18 +305,28 @@ final class PsychoFramePlayerController {
     @ObservationIgnored private var transportTask: Task<Void, Never>? = nil
     @ObservationIgnored private var subtitleTasks: [LiveASSSlot: Task<Void, Never>] = [:]
     @ObservationIgnored private var fontTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var packetIndexTask: Task<Void, Never>? = nil
     @ObservationIgnored private var pendingScripts: [LiveASSSlot: String] = [:]
     @ObservationIgnored private var pendingFontDirectories: [URL] = []
     @ObservationIgnored private var registeredFontURLs: Set<URL> = []
     @ObservationIgnored private var loadGeneration: UInt64 = 0
 
-    init(audioOutputEnabled: Bool = !Store.isOverridden, hdrOutputEnabled: Bool = true) {
+    init(
+        audioOutputEnabled: Bool = !Store.isOverridden,
+        hdrOutputEnabled: Bool = true,
+        packetIndexCache: PacketIndexCache? = nil
+    ) {
         self.audioOutputEnabled = audioOutputEnabled
+        self.packetIndexCache = packetIndexCache
         self.engine = PsychoFrameController(
             configuration: Self.makeConfiguration(
                 audioOutputEnabled: audioOutputEnabled, hdrOutputEnabled: hdrOutputEnabled
             )
         )
+    }
+
+    var effectivePacketIndex: VideoPacketIndex? {
+        engine.packetIndex ?? cachedPacketIndex
     }
 
     // MARK: - Leaf-Isolated Playback Clock & Reactive State
@@ -452,19 +468,63 @@ final class PsychoFramePlayerController {
         openVideo(source: .file(url), initialSeekMs: initialSeekMs, projectFontDirectories: projectFontDirectories)
     }
 
-    /// Reject disc selections before cancelling playback. A standalone M2TS remains a regular file.
-    func openVideo(
-        source: MediaSource,
+    /// Opens a decrypted Blu-ray playlist (`BDMV/`) using `.bdmvCatalog`, reusing `catalog` when already loaded.
+    func openBDMVPlaylist(
+        folderURL: URL,
+        playlistID: Int,
+        angle: Int = 1,
+        catalog: BDMVCatalog? = nil,
         initialSeekMs: Int? = nil,
         projectFontDirectories: [URL] = []
     ) {
-        let url: URL
+        let source: MediaSource = .bdmvPlaylist(
+            folderURL: folderURL,
+            playlistID: playlistID,
+            angle: max(1, angle)
+        )
+        openVideo(
+            source: source,
+            bdmvCatalog: catalog,
+            initialSeekMs: initialSeekMs,
+            projectFontDirectories: projectFontDirectories
+        )
+    }
+
+    /// Opens a local file or decrypted Blu-ray `.bdmvPlaylist` source. Rejects unsupported raw disc folders
+    /// and DVD titles before cancelling active playback. Standalone `.m2ts` files remain regular files.
+    func openVideo(
+        source: MediaSource,
+        bdmvCatalog: BDMVCatalog? = nil,
+        initialSeekMs: Int? = nil,
+        projectFontDirectories: [URL] = []
+    ) {
+        let resolvedSource: MediaSource
+        let displayURL: URL
+        let sourceLabel: String?
+
         switch source {
-        case .file(let file) where file.pathExtension.lowercased() != "mpls" && file.lastPathComponent.lowercased() != "bdmv":
-            url = file
-        case .file, .bdmvPlaylist:
-            statusNote = "Blu-ray folders and playlists aren’t supported. Attach a video file instead."
-            return
+        case .file(let file):
+            if let detected = BDMVLocationDetector.detect(file) {
+                if let playlistID = detected.selectedPlaylistID {
+                    resolvedSource = .bdmvPlaylist(folderURL: detected.discRootURL, playlistID: playlistID, angle: 1)
+                    displayURL = detected.selectedPlaylistFileURL ?? detected.discRootURL
+                    sourceLabel = MediaSourceDescriptor.formatPlaylistLabel(playlistID: playlistID, angle: 1)
+                } else {
+                    statusNote = "Choose a Blu-ray playlist using Open Blu-ray Folder (BDMV)…"
+                    return
+                }
+            } else if file.lastPathComponent.lowercased() == "bdmv" || file.pathExtension.lowercased() == "mpls" {
+                statusNote = "Invalid Blu-ray folder or playlist. Choose a decrypted BDMV folder via Open Blu-ray Folder (BDMV)…"
+                return
+            } else {
+                resolvedSource = .file(file)
+                displayURL = file
+                sourceLabel = file.lastPathComponent
+            }
+        case .bdmvPlaylist(let folderURL, let playlistID, let angle):
+            resolvedSource = source
+            displayURL = bdmvCatalog?.playlist(playlistID)?.fileURL ?? folderURL
+            sourceLabel = MediaSourceDescriptor.formatPlaylistLabel(playlistID: playlistID, angle: angle)
         case .dvdTitle:
             statusNote = "DVD titles can’t be previewed directly. Attach a video file instead."
             return
@@ -476,7 +536,11 @@ final class PsychoFramePlayerController {
         cancelInFlightTasks()
 
         let previousURL = loadedVideoURL
-        loadedVideoURL = url
+        let previousSource = loadedSource
+        loadedSource = resolvedSource
+        loadedSourceLabel = sourceLabel
+        loadedVideoURL = displayURL
+        cachedPacketIndex = nil
         pendingFontDirectories = projectFontDirectories
         isFileLoaded = false
         isLoadingMedia = true
@@ -498,17 +562,26 @@ final class PsychoFramePlayerController {
                 }
             }
             do {
-                if previousURL != nil {
+                if previousURL != nil || previousSource != nil {
                     await self.engine.teardown()
                 }
                 try Task.checkCancellation()
                 guard self.loadGeneration == generation else { return }
 
-                try await self.engine.open(source)
+                switch resolvedSource {
+                case .bdmvPlaylist(let folderURL, let playlistID, let angle):
+                    if let bdmvCatalog {
+                        try await self.engine.load(resolvedSource, bdmvCatalog: bdmvCatalog)
+                    } else {
+                        try await self.engine.openBDMVPlaylist(folderURL, playlistID: playlistID, angle: angle)
+                    }
+                case .file, .dvdTitle:
+                    try await self.engine.open(resolvedSource)
+                }
                 try Task.checkCancellation()
                 guard self.loadGeneration == generation else { return }
 
-                let probed = try await PsychoFrameTools.probe(source)
+                let probed = try await PsychoFrameTools.probe(resolvedSource)
                 try Task.checkCancellation()
                 guard self.loadGeneration == generation else { return }
 
@@ -516,7 +589,7 @@ final class PsychoFramePlayerController {
                 self.isFileLoaded = true
                 self.syncAudioTracks(from: probed)
 
-                // Default dual-audio anime MKVs to Japanese (`jpn`/`ja`) when track 0 is non-Japanese
+                // Default dual-audio anime MKVs / Blu-ray playlists to Japanese (`jpn`/`ja`) when track 0 is non-Japanese
                 // so dialogue playback and `engine.audioPeaks` reflect Japanese audio automatically.
                 if let jpnStreamID = Self.preferredJapaneseAudioStreamIndex(
                     in: self.audioTracks,
@@ -538,7 +611,7 @@ final class PsychoFramePlayerController {
 
                 // Register validated project fonts before loading live ASS scripts.
                 let directoryFonts = await Self.discoverValidatedProjectFonts(
-                    videoURL: url,
+                    videoURL: displayURL,
                     extraDirectories: self.pendingFontDirectories
                 )
                 try Task.checkCancellation()
@@ -563,6 +636,7 @@ final class PsychoFramePlayerController {
                     try? await self.engine.seek(target)
                 }
 
+                self.schedulePersistentPacketIndexLookup(for: resolvedSource, generation: generation)
                 self.audioTrackChangeRevision &+= 1
             } catch is CancellationError {
                 return
@@ -570,6 +644,23 @@ final class PsychoFramePlayerController {
                 guard self.loadGeneration == generation else { return }
                 self.statusNote = Self.playbackMessage(for: error)
             }
+        }
+    }
+
+    private func schedulePersistentPacketIndexLookup(for source: MediaSource, generation: UInt64) {
+        packetIndexTask?.cancel()
+        packetIndexTask = nil
+        guard let cache = packetIndexCache else { return }
+        packetIndexTask = Task(priority: .utility) { [weak self] in
+            // Use `.metadataOnly` so SMB/NAS shares avoid redundant payload reads on cache hits.
+            guard let cached = try? await PsychoFrameTools.indexVideoPacketsCached(
+                for: source,
+                cache: cache,
+                options: PacketIndexCacheOptions(fingerprintMode: .metadataOnly)
+            ) else { return }
+            guard !Task.isCancelled, let self, self.loadGeneration == generation else { return }
+            self.cachedPacketIndex = cached.index
+            self.packetIndexTask = nil
         }
     }
 
@@ -585,7 +676,10 @@ final class PsychoFramePlayerController {
         abLoopStartMs = nil
         abLoopEndMs = nil
         registeredFontURLs.removeAll()
+        cachedPacketIndex = nil
         if !keepVideoReference {
+            loadedSource = nil
+            loadedSourceLabel = nil
             loadedVideoURL = nil
             probeResult = nil
             audioTracks = []
@@ -607,6 +701,8 @@ final class PsychoFramePlayerController {
         subtitleTasks.removeAll()
         fontTask?.cancel()
         fontTask = nil
+        packetIndexTask?.cancel()
+        packetIndexTask = nil
     }
 
     // MARK: - Transport, Scrubbing, Frame Step, Keyframe Jump & Bounded Pre-Roll
@@ -788,7 +884,7 @@ final class PsychoFramePlayerController {
     /// `PsychoFrameController.packetIndex` is ready, falling back cleanly to `ms` while indexing.
     func snapMsToNearestVideoFrame(_ ms: Int) -> Int {
         guard !isPreviewMode,
-              let index = engine.packetIndex,
+              let index = effectivePacketIndex,
               let entry = index.snapToNearestFrame(ms: Double(ms))
         else { return ms }
         let snappedMs = index.rationalTime(for: entry).milliseconds
@@ -994,15 +1090,18 @@ final class PsychoFramePlayerController {
         guard let error = error as? PsychoFrameError else { return error.localizedDescription }
         switch error {
         case .invalidBDMVFolder:
-            return "Invalid Blu-ray folder. Attach a video file instead."
+            return "Invalid Blu-ray folder. Choose a decrypted disc root containing BDMV/, a BDMV folder, or a .mpls playlist."
         case .bdmvPlaylistNotFound(let id):
-            return "Blu-ray playlist \(id) is missing or has no playable clips."
+            return "Blu-ray playlist \(String(format: "%05d", id)).mpls (playlist \(id)) is missing or has no playable clips."
         case .encryptedBDMV:
-            return "Encrypted Blu-ray clips can’t be previewed. Attach an unencrypted video file."
+            return "Encrypted Blu-ray disc or clip detected. Multi Lock-on System only opens decrypted BDMV folders."
         case .bdmvReadFailed:
-            return "Couldn’t read the Blu-ray playlist. Attach a video file instead."
-        case .bdmvAngleOutOfRange, .bdmvChapterRangeInvalid,
-             .dvdUnsupportedInBuildFlavor, .invalidDVDFolder, .dvdEncryptedRequiresCSS,
+            return "Couldn’t read the Blu-ray playlist or transport clips. Verify the BDMV folder is decrypted and readable."
+        case .bdmvAngleOutOfRange(let requested, let available):
+            return "Blu-ray angle \(requested) is out of range (playlist has \(available) \(available == 1 ? "angle" : "angles"))."
+        case .bdmvChapterRangeInvalid(let requested, let available):
+            return "Blu-ray chapter range \(requested.lowerBound)–\(requested.upperBound) is invalid (playlist has \(available) \(available == 1 ? "chapter" : "chapters"))."
+        case .dvdUnsupportedInBuildFlavor, .invalidDVDFolder, .dvdEncryptedRequiresCSS,
              .dvdTitleOutOfRange, .dvdAngleOutOfRange, .dvdChapterRangeInvalid, .dvdReadFailed:
             return error.localizedDescription
         }

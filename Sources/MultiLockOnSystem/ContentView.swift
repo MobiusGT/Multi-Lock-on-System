@@ -189,12 +189,67 @@ struct ContentView: View {
                 .frame(width: LayoutMetric.sheetWide, height: shortcutsSheetHeight)
                 .presentationSizing(.fitted)
         }
+        .sheet(
+            item: Binding(
+                get: { model.bdmvPickerRequest },
+                set: { req in
+                    if req == nil { model.dismissBDMVPlaylistPicker() }
+                }
+            )
+        ) { request in
+            BDMVPlaylistPickerSheet(request: request, undoManager: undoManager)
+                .environment(model)
+        }
+        .sheet(
+            item: Binding(
+                get: { model.seasonRelinkSession },
+                set: { session in
+                    if session == nil {
+                        model.seasonRelinkScanTask?.cancel()
+                        model.seasonRelinkScanTask = nil
+                    }
+                    model.seasonRelinkSession = session
+                }
+            )
+        ) { session in
+            SeasonRelinkPreviewSheet(session: session, undoManager: undoManager)
+                .environment(model)
+        }
+        .alert(
+            "Verify Replacement Media",
+            isPresented: Binding(
+                get: { model.pendingSingleRelinkConfirmation != nil },
+                set: { shown in
+                    if !shown { model.pendingSingleRelinkConfirmation = nil }
+                }
+            ),
+            presenting: model.pendingSingleRelinkConfirmation
+        ) { pending in
+            Button("Relink Anyway") {
+                model.commitSingleRelink(
+                    target: pending.target,
+                    to: pending.verification.candidateURL,
+                    newFingerprint: pending.verification.newFingerprint,
+                    undoManager: undoManager
+                )
+                model.pendingSingleRelinkConfirmation = nil
+            }
+            Button("Cancel", role: .cancel) {
+                model.pendingSingleRelinkConfirmation = nil
+            }
+        } message: { pending in
+            Text(
+                "\(pending.title) → \(pending.verification.candidateURL.lastPathComponent)\n\n"
+                    + pending.verification.warnings.joined(separator: "\n")
+            )
+        }
         .task {
             guard !model.didRunLaunchTasks else { return }
             model.didRunLaunchTasks = true
             SeedData.insertIfRequested(into: model)
             model.restoreInterruptedBatchStateIfNeeded()
             model.restoreLastSubCompareSessionIfNeeded()
+            model.refreshAllJobMediaStatuses()
             model.workerSync.syncSourcesOnLaunch()
             await model.dependencies.probeAll()
             await model.modelCache.refreshAsync()

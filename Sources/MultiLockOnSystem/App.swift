@@ -50,6 +50,8 @@ struct MultiLockOnSystemApp: App {
                         activeModel?.cancelSeasonConsistencyAudit()
                         activeModel?.cancelSeasonProgress()
                         activeModel?.cancelTheaterQCBackgroundWork()
+                        activeModel?.cancelBDMVBackgroundWork()
+                        activeModel?.cancelMediaRelinkBackgroundWork()
                         activeModel?.chapterGenerationProcessBox.terminateTreeAndClear()
                         activeModel?.smartDropTask?.cancel()
                         activeModel?.extractionTask?.cancel()
@@ -115,6 +117,10 @@ struct AppCommandSet: Commands {
                 model.requestAddFolderPanel()
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
+
+            Button("Open Blu-ray Folder (BDMV)…") {
+                model.requestOpenBDMVPanel()
+            }
 
             Divider()
 

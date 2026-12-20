@@ -95,7 +95,29 @@ final class ExtractionJob {
     var enableStage2VLM: Bool = true
     /// Per-job Audio STT + Stage 2.5 cross-check toggle (automatically skipped for standalone VobSub with no companion media).
     var enableAudioCrossCheck: Bool = true
+    /// 12-11 persistent `MediaSourceDescriptor` JSON (optional with nil default for transparent SwiftData migration).
+    var mediaSourceDescriptorJSON: String? = nil
     var createdAt: Date = Date.now
+
+    var mediaSourceDescriptor: MediaSourceDescriptor? {
+        get { MediaSourceDescriptor.decodeJSON(mediaSourceDescriptorJSON) }
+        set { mediaSourceDescriptorJSON = newValue?.encodedJSON() }
+    }
+
+    /// Returns the persisted descriptor or synthesizes one from legacy `sourcePath` / `inputSourceKind`.
+    var resolvedMediaSourceDescriptor: MediaSourceDescriptor? {
+        if let saved = mediaSourceDescriptor {
+            return saved
+        }
+        let media = effectiveMediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !media.isEmpty else { return nil }
+        switch inputSourceKind {
+        case .dvdVideoTS:
+            return .dvdTitle(videoTSPath: media, titleIndex: dvdTitleNumber)
+        default:
+            return .file(path: media)
+        }
+    }
 
     var inputSourceKind: InputSourceKind {
         get { InputSourceKind(rawValue: inputSourceKindRaw) ?? .burnedInVideo }
@@ -105,7 +127,7 @@ final class ExtractionJob {
     /// Resolves the actual audio/video media path to probe or extract audio from (sourcePath for video/MKV/VOB, companionVideoPath for PGS/VobSub).
     var effectiveMediaPath: String {
         switch inputSourceKind {
-        case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle, .dvdVideoTS:
+        case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle, .dvdVideoTS, .bdmvDisc:
             return sourcePath
         case .pgsSup, .vobSubPair:
             return companionVideoPath

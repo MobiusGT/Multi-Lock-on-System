@@ -883,6 +883,7 @@ public struct StageCacheManager: Sendable {
                 if let id = UUID(uuidString: name) { clearJobCache(jobUID: id) }
             }
         }
+        try? storage.clearPacketIndexCache()
     }
 
     public func deleteJob(jobUID: UUID) throws {
@@ -1007,6 +1008,10 @@ public struct StageCacheManager: Sendable {
                values.isDirectory == true, values.isSymbolicLink == false {
                 totalFreed += purgeHeavyCache(for: uid)
             }
+        }
+        if !Task.isCancelled, (try? ProjectStorageLayout.checkDirectory(storage.packetIndexCacheRoot)) == true {
+            totalFreed += directorySizeBytes(at: storage.packetIndexCacheRoot)
+            try? storage.clearPacketIndexCache()
         }
         return totalFreed
     }

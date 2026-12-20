@@ -146,6 +146,20 @@ private struct FlaggedReviewWorkspace: View {
                 .overlay(alignment: .bottom) { Divider() }
             }
 
+            if let jobUID = rewrapJobUID,
+               let mediaStatus = model.mediaStatusByJobUID[jobUID],
+               !mediaStatus.isHealthy
+            {
+                MediaRelinkBanner(
+                    status: mediaStatus,
+                    target: .job(jobUID),
+                    showSeasonRelinkAction: true
+                )
+                .padding(.horizontal, Space.margin)
+                .padding(.vertical, Space.sm)
+                .overlay(alignment: .bottom) { Divider() }
+            }
+
             if activeJobCues.isEmpty {
                 emptyNoCuesView
             } else if filteredCues.isEmpty {
@@ -171,6 +185,11 @@ private struct FlaggedReviewWorkspace: View {
         .onChange(of: activeJobCues, initial: true) { refresh(rebuild: true) }
         .onChange(of: index.revision) { refresh(rebuild: true) }
         .onChange(of: chip) { refresh() }
+        .task(id: rewrapJobUID) {
+            if let uid = rewrapJobUID {
+                model.refreshMediaStatus(for: uid)
+            }
+        }
         .task(id: model.searchText) {
             let query = model.searchText
             if !query.isEmpty {

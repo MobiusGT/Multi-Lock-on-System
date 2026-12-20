@@ -84,7 +84,7 @@ struct PsychoFramePlayerView: View {
             PsychoFrameTimelineScrubber(
                 clock: controller.clock,
                 durationSeconds: controller.durationSeconds,
-                packetIndex: controller.isPreviewMode ? nil : controller.engine.packetIndex,
+                packetIndex: controller.isPreviewMode ? nil : controller.effectivePacketIndex,
                 isPreviewMode: controller.isPreviewMode,
                 previewCurrentMs: controller.isPreviewMode ? controller.currentPlayheadMs() : 0,
                 isEnabled: controller.loadedVideoURL != nil && !controller.isLoadingMedia,
@@ -138,7 +138,7 @@ struct PsychoFramePlayerView: View {
                         .font(.title2)
                         .foregroundStyle(KitInk.scrimText.opacity(0.75))
                         .accessibilityHidden(true)
-                    Text(controller.loadedVideoURL?.lastPathComponent ?? "PsychoFrame Preview")
+                    Text(controller.loadedSourceLabel ?? controller.loadedVideoURL?.lastPathComponent ?? "PsychoFrame Preview")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(KitInk.scrimText.opacity(0.88))
                         .lineLimit(1)

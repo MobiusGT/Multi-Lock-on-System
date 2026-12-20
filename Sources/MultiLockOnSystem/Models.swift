@@ -33,8 +33,15 @@ struct ViewerPreferences {
         defaults?.set(enabled, forKey: Self.titleSafeKey)
     }
 
-    func makePlayer(audioOutputEnabled: Bool = !Store.isOverridden) -> PsychoFramePlayerController {
-        PsychoFramePlayerController(audioOutputEnabled: audioOutputEnabled, hdrOutputEnabled: hdrOutputEnabled)
+    func makePlayer(
+        audioOutputEnabled: Bool = !Store.isOverridden,
+        packetIndexCache: PacketIndexCache? = nil
+    ) -> PsychoFramePlayerController {
+        PsychoFramePlayerController(
+            audioOutputEnabled: audioOutputEnabled,
+            hdrOutputEnabled: hdrOutputEnabled,
+            packetIndexCache: packetIndexCache
+        )
     }
 
     mutating func setHDROutputEnabled(_ enabled: Bool, for players: [PsychoFramePlayerController]) {
@@ -144,6 +151,8 @@ final class AppModel {
     let frameScrubber = FrameScrubberController()
     let audioClipPlayer = AudioClipPlayerService()
     private var viewerPreferences: ViewerPreferences
+    /// 12-11 backup-excluded `Cache/packet_index/` actor shared across app players (SMB-friendly `.metadataOnly` lookups).
+    let packetIndexCache: PacketIndexCache?
     let subComparePlayer: PsychoFramePlayerController
     let timingFixerPlayer: PsychoFramePlayerController
     let aiDraftsPlayer: PsychoFramePlayerController
@@ -154,6 +163,8 @@ final class AppModel {
     let assStylePreviewPlayer: PsychoFramePlayerController
     /// 12-15a Theater QC Mode full-window player with dual live `.ass` slots (`AppModel+TheaterQC.swift`).
     let theaterQCPlayer: PsychoFramePlayerController
+    /// 12-11 Decrypted Blu-ray `BDMV/` playlist picker live preview player (`BDMVPlaylistPickerSheet.swift`).
+    let bdmvPreviewPlayer: PsychoFramePlayerController
 
     // MARK: - 12-15a Theater QC State (`AppModel+TheaterQC.swift`, `TheaterQCView.swift`)
     var theaterQC: TheaterQCSession? = nil { didSet { syncMenuState() } }
@@ -199,7 +210,7 @@ final class AppModel {
     var playbackControllers: [PsychoFramePlayerController] {
         [
             subComparePlayer, timingFixerPlayer, aiDraftsPlayer, glossarySnippetPlayer, chapterPreviewPlayer,
-            karaokePreviewPlayer, assStylePreviewPlayer, theaterQCPlayer,
+            karaokePreviewPlayer, assStylePreviewPlayer, theaterQCPlayer, bdmvPreviewPlayer,
         ]
     }
 
@@ -299,6 +310,13 @@ final class AppModel {
     var subCompareTrackScores: [TrackTimingScore] = []
     var subCompareRecommendedSlot: Int = 0
     var subCompareVideoURL: URL? = nil {
+        didSet {
+            exportRevision &+= 1
+            syncMenuState()
+        }
+    }
+    /// 12-11 unified source descriptor for Sub Compare (supports local files and direct `.bdmvPlaylist` previews).
+    var subCompareMediaSourceDescriptor: MediaSourceDescriptor? = nil {
         didSet {
             exportRevision &+= 1
             syncMenuState()
@@ -646,10 +664,31 @@ final class AppModel {
     var probeErrorMessage: String? = nil
     var addVideoTriggerCount: Int = 0
     var addFolderTriggerCount: Int = 0
+    var openBDMVTriggerCount: Int = 0
     var pendingFolderImportURL: URL? = nil
     var pendingFolderInitialScan: BatchFolderScanResult? = nil
     var dvdPickerJobUID: UUID? = nil
     var dvdPickerMockResult: WorkerDVDInspectResult? = nil
+
+    // MARK: - 12-11 Decrypted Blu-ray BDMV Picker & Lossless Remux (`AppModel+BDMV.swift`)
+    var bdmvPickerRequest: BDMVPickerRequest? = nil
+    var bdmvRemuxSummaryBanner: String? = nil
+    var bdmvRemuxErrorMessage: String? = nil
+    @ObservationIgnored var bdmvRemuxTask: Task<Void, Never>? = nil
+
+    // MARK: - 12-11 Media Relinking & Recovery (`AppModel+MediaRelink.swift`)
+    var mediaStatusByJobUID: [UUID: MediaAvailabilityStatus] = [:]
+    var subCompareMediaStatus: MediaAvailabilityStatus = .available
+    var seasonRelinkSession: SeasonRelinkSession? = nil
+    var pendingSingleRelinkConfirmation: PendingSingleRelinkConfirmation? = nil
+    var relinkNoticeMessage: String? = nil
+    @ObservationIgnored var mediaStatusCheckTask: Task<Void, Never>? = nil
+    @ObservationIgnored var seasonRelinkScanTask: Task<Void, Never>? = nil
+
+    // MARK: - 12-11 Native PGS / Standalone `.sup` Bitmap Probing (`AppModel+BitmapSources.swift`)
+    var nativeBitmapProbeByJobUID: [UUID: NativeBitmapSubtitleTrackProbe] = [:]
+    var isProbingNativeBitmap: Bool = false
+    @ObservationIgnored var nativeBitmapProbeTask: Task<Void, Never>? = nil
     var isBatchRunning: Bool = false {
         didSet {
             syncSleepPreventionActivity()
@@ -769,8 +808,26 @@ final class AppModel {
     }
     var settingsScrollTarget: String? = nil
 
+    static func makePacketIndexCache(in layout: ProjectStorageLayout) -> PacketIndexCache? {
+        guard let dir = try? layout.packetIndexCacheDirectory(create: true) else { return nil }
+        return try? PacketIndexCache(directory: dir)
+    }
+
     init(container: ModelContainer, audioOutputEnabled: Bool = !Store.isOverridden) {
         self.container = container
+        let isEphemeralTestStore = Store.isOverridden || container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+        let cacheBase: URL
+        if isEphemeralTestStore {
+            cacheBase = FileManager.default.temporaryDirectory
+                .appending(path: "MultiLockOnSystem-test-assets", directoryHint: .isDirectory)
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support", directoryHint: .isDirectory)
+            cacheBase = appSupport.appending(path: "Multi Lock-on System", directoryHint: .isDirectory)
+        }
+        let sharedPacketCache = Self.makePacketIndexCache(in: ProjectStorageLayout(baseURL: cacheBase))
+        self.packetIndexCache = sharedPacketCache
+
         let viewer = ViewerPreferences(defaults: Store.isOverridden ? nil : .standard)
         viewerPreferences = viewer
         let waveformDefaults: UserDefaults? = Store.isOverridden ? nil : .standard
@@ -780,14 +837,15 @@ final class AppModel {
             from: waveformDefaults, prefix: SubCompareWaveformPreferences.timingFixerKeyPrefix
         )
         magneticTimelinePreferences = MagneticTimelinePreferences.load(from: waveformDefaults)
-        subComparePlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
-        timingFixerPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
-        aiDraftsPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
-        glossarySnippetPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
-        chapterPreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
-        karaokePreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
-        assStylePreviewPlayer = viewer.makePlayer(audioOutputEnabled: false)
-        theaterQCPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled)
+        subComparePlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
+        timingFixerPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
+        aiDraftsPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
+        glossarySnippetPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
+        chapterPreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
+        karaokePreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
+        assStylePreviewPlayer = viewer.makePlayer(audioOutputEnabled: false, packetIndexCache: sharedPacketCache)
+        theaterQCPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
+        bdmvPreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
 
         // Include saves by importers and other windows that share our main context.
         observers.append(NotificationCenter.default.addObserver(
@@ -823,6 +881,10 @@ final class AppModel {
                 self.cancelDialoguePolisherBackgroundWork()
                 self.cancelSeasonConsistencyAudit()
                 self.cancelTheaterQCBackgroundWork()
+                self.bdmvRemuxTask?.cancel()
+                self.mediaStatusCheckTask?.cancel()
+                self.seasonRelinkScanTask?.cancel()
+                self.nativeBitmapProbeTask?.cancel()
                 self.smartDropTask?.cancel()
                 // Finish already submitted atomic writes before the application exits.
                 self.sessionFiles.sync {}
@@ -882,6 +944,10 @@ final class AppModel {
         theaterQCPillTask?.cancel()
         theaterQCSubtitleTask?.cancel()
         for task in theaterQCFrameTasks.values { task.cancel() }
+        bdmvRemuxTask?.cancel()
+        mediaStatusCheckTask?.cancel()
+        seasonRelinkScanTask?.cancel()
+        nativeBitmapProbeTask?.cancel()
     }
 
     func pipelineStages(for job: ExtractionJob?) -> [PipelineStage] {

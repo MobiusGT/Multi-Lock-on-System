@@ -397,6 +397,7 @@ struct DependenciesSettings: View {
                     guard purgeTask == nil else { return }
                     let cache = model.stageCache
                     purgeTask = Task { [model] in
+                        try? await model.packetIndexCache?.clearAll()
                         _ = await BackgroundIO.run { cache.purgeAllHeavyCaches() }
                         model.cacheRevision &+= 1
                         if !Task.isCancelled { purgeTask = nil }

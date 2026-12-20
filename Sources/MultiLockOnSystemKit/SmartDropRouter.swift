@@ -10,6 +10,8 @@ public enum SmartDropDestination: Equatable, Sendable {
     case bitmapSubs(urls: [URL])
     /// One or more videos (or a multi-episode folder) queued for Capture & Queue extraction.
     case captureQueue(urls: [URL], batchFolderURL: URL? = nil)
+    /// Decrypted Blu-ray disc root, `BDMV/` folder, or `BDMV/PLAYLIST/*.mpls` routed to `BDMVPlaylistPickerSheet`.
+    case bdmvDisc(rootURL: URL, selectedPlaylistID: Int? = nil)
 }
 
 /// Complete result of classifying a set of dropped file/folder URLs.
@@ -51,6 +53,21 @@ public enum SmartDropRouter: Sendable {
         let cap = max(1, maxExpandedFiles)
         let fileURLs = urls.filter(\.isFileURL)
         guard !fileURLs.isEmpty else { return nil }
+
+        // Prioritize decrypted Blu-ray disc roots, BDMV/ folders, and BDMV/PLAYLIST/*.mpls drops
+        // before folder expansion so loose STREAM/*.m2ts clips are never surfaced as video jobs.
+        for candidate in fileURLs {
+            if let detected = BDMVLocationDetector.detect(candidate) {
+                return SmartDropClassification(
+                    destination: .bdmvDisc(
+                        rootURL: detected.discRootURL,
+                        selectedPlaylistID: detected.selectedPlaylistID
+                    ),
+                    expandedFileCount: 1,
+                    wasCapped: false
+                )
+            }
+        }
 
         let fm = FileManager.default
         var expanded: [URL] = []
@@ -105,11 +122,14 @@ public enum SmartDropRouter: Sendable {
         var videos: [URL] = []
         var textSubtitles: [URL] = []
         var bitmapSources: [URL] = []
+        var bdmvDiscs: [BDMVDetectedLocation] = []
 
         for url in expanded {
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
-                if BatchFolderScanner.isVideoTSDirectory(url) {
+                if let bdmv = BDMVLocationDetector.detect(url) {
+                    bdmvDiscs.append(bdmv)
+                } else if BatchFolderScanner.isVideoTSDirectory(url) {
                     bitmapSources.append(url)
                 }
                 continue
@@ -125,7 +145,13 @@ public enum SmartDropRouter: Sendable {
         }
 
         let destination: SmartDropDestination
-        if videos.count == 1 && textSubtitles.count >= 2 {
+        if bdmvDiscs.count == 1 && videos.isEmpty && textSubtitles.isEmpty && bitmapSources.isEmpty {
+            let disc = bdmvDiscs[0]
+            destination = .bdmvDisc(rootURL: disc.discRootURL, selectedPlaylistID: disc.selectedPlaylistID)
+        } else if !bdmvDiscs.isEmpty && textSubtitles.isEmpty {
+            let discURLs = bdmvDiscs.map(\.discRootURL)
+            destination = .captureQueue(urls: videos + bitmapSources + discURLs, batchFolderURL: singleDroppedFolder)
+        } else if videos.count == 1 && textSubtitles.count >= 2 {
             destination = .subCompare(
                 subtitleURLs: Array(textSubtitles.prefix(4)),
                 companionVideoURL: videos[0],
@@ -176,7 +202,10 @@ public enum SmartDropRouter: Sendable {
             var isDir: ObjCBool = false
             guard fileManager.fileExists(atPath: item.path, isDirectory: &isDir) else { return false }
             if isDir.boolValue {
-                return BatchFolderScanner.isVideoTSDirectory(item)
+                return BatchFolderScanner.isVideoTSDirectory(item) || BDMVLocationDetector.isBDMVSource(item)
+            }
+            if BDMVLocationDetector.isInsideBDMVStreamDirectory(item) {
+                return false
             }
             return isSupportedFileExtension(item.pathExtension)
         }

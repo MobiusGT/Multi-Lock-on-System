@@ -106,6 +106,9 @@ struct BatchFolderImportSheet: View {
                         if scanResult.dvdVideoTSCount > 0 {
                             summaryPill("\(scanResult.dvdVideoTSCount) VIDEO_TS", symbol: "opticaldisc.fill")
                         }
+                        if scanResult.bdmvDiscCount > 0 {
+                            summaryPill("\(scanResult.bdmvDiscCount) BDMV", symbol: "opticaldisc.fill")
+                        }
                         if scanResult.alreadyQueuedCount > 0 {
                             summaryPill("\(scanResult.alreadyQueuedCount) already queued", symbol: "checkmark.circle")
                         }
@@ -366,16 +369,23 @@ struct BatchFolderImportSheet: View {
     private func enqueueSelected() {
         let itemsToAdd = chosenItems
         guard !itemsToAdd.isEmpty else { return }
+        let bdmvItems = itemsToAdd.filter { $0.sourceKind == .bdmvDisc }
+        let standardItems = itemsToAdd.filter { $0.sourceKind != .bdmvDisc }
         isEnqueuing = true
         Task {
-            _ = await model.enqueueBatchItems(
-                itemsToAdd,
-                preset: resolvedPreset,
-                autoExport: autoExportOnCompletion,
-                undoManager: undoManager
-            )
+            if !standardItems.isEmpty {
+                _ = await model.enqueueBatchItems(
+                    standardItems,
+                    preset: resolvedPreset,
+                    autoExport: autoExportOnCompletion,
+                    undoManager: undoManager
+                )
+            }
             isEnqueuing = false
             dismiss()
+            if let firstBDMV = bdmvItems.first {
+                model.openBDMVPlaylistPicker(url: URL(fileURLWithPath: firstBDMV.primaryPath))
+            }
         }
     }
 }

@@ -29,6 +29,8 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
     public var originalCCIsTranscript: Bool = false
     /// 12-6a: manual JP CC Offset Nudge in milliseconds.
     public var originalCCNudgeMs: Int = 0
+    /// 12-11: unified persistent media source descriptor (local file, DVD title, or BDMV playlist + provenance).
+    public var mediaSourceDescriptor: MediaSourceDescriptor? = nil
 
     public init(
         id: UUID = UUID(),
@@ -50,7 +52,8 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
         sceneCutMs: [Int] = [],
         trackScores: [TrackTimingScore] = [],
         recommendedTimingSlot: Int = 0,
-        mergeNonDialogueSlot: Int? = nil
+        mergeNonDialogueSlot: Int? = nil,
+        mediaSourceDescriptor: MediaSourceDescriptor? = nil
     ) {
         self.id = id
         self.title = title
@@ -72,6 +75,7 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
         self.trackScores = trackScores
         self.recommendedTimingSlot = recommendedTimingSlot
         self.mergeNonDialogueSlot = mergeNonDialogueSlot
+        self.mediaSourceDescriptor = mediaSourceDescriptor
     }
 
     public init(from decoder: Decoder) throws {
@@ -94,7 +98,7 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
         selectedRowID = try c.decodeIfPresent(UUID.self, forKey: .selectedRowID)
         if let path = try c.decodeIfPresent(String.self, forKey: .attachedVideoPath),
            path.hasPrefix("/"), !path.contains("\0"),
-           SafeFiles.regular(URL(fileURLWithPath: path), limit: Int.max) {
+           SafeFiles.regular(URL(fileURLWithPath: path), limit: Int.max, allowMissing: true) {
             attachedVideoPath = path
         } else {
             attachedVideoPath = nil
@@ -110,6 +114,16 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
         mergeNonDialogueSlot = try c.decodeIfPresent(Int.self, forKey: .mergeNonDialogueSlot)
         originalCCIsTranscript = try c.decodeIfPresent(Bool.self, forKey: .originalCCIsTranscript) ?? false
         originalCCNudgeMs = max(-600_000, min(600_000, try c.decodeIfPresent(Int.self, forKey: .originalCCNudgeMs) ?? 0))
+        if let decodedDescriptor = try c.decodeIfPresent(MediaSourceDescriptor.self, forKey: .mediaSourceDescriptor) {
+            let primary = decodedDescriptor.primaryPath
+            if primary.hasPrefix("/"), !primary.contains("\0") {
+                mediaSourceDescriptor = decodedDescriptor
+            } else {
+                mediaSourceDescriptor = nil
+            }
+        } else {
+            mediaSourceDescriptor = nil
+        }
     }
 
     public var summary: SubCompareSessionSummary {

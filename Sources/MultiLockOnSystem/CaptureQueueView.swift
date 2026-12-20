@@ -162,6 +162,59 @@ struct CaptureQueuePage: View {
         }
     }
 
+    @ViewBuilder
+    private var bdmvAndRelinkBanners: some View {
+        if let summary = model.bdmvRemuxSummaryBanner {
+            InlineBanner(
+                symbol: "opticaldisc.fill",
+                title: "Blu-ray Lossless Remux Ready",
+                detail: summary,
+                tone: .ready,
+                actionTitle: "Dismiss",
+                actionHelp: "Dismiss Blu-ray remux summary"
+            ) {
+                model.bdmvRemuxSummaryBanner = nil
+            }
+            .gridProbe("bdmv-remux-banner", area: "page")
+        }
+
+        if let notice = model.relinkNoticeMessage {
+            InlineBanner(
+                symbol: "link.circle.fill",
+                title: "Media Relinked",
+                detail: notice,
+                tone: .ready,
+                actionTitle: "Dismiss",
+                actionHelp: "Dismiss relink confirmation"
+            ) {
+                model.relinkNoticeMessage = nil
+            }
+            .gridProbe("relink-notice-banner", area: "page")
+        }
+
+        if let job = selectedJob,
+           let status = model.mediaStatusByJobUID[job.uid],
+           !status.isHealthy
+        {
+            MediaRelinkBanner(
+                status: status,
+                target: .job(job.uid),
+                showSeasonRelinkAction: true
+            )
+            .gridProbe("media-relink-banner", area: "page")
+        } else if let missingJob = jobs.first(where: { job in
+            if let status = model.mediaStatusByJobUID[job.uid] { return !status.isHealthy }
+            return false
+        }), let status = model.mediaStatusByJobUID[missingJob.uid] {
+            MediaRelinkBanner(
+                status: status,
+                target: .job(missingJob.uid),
+                showSeasonRelinkAction: true
+            )
+            .gridProbe("media-relink-banner", area: "page")
+        }
+    }
+
     var body: some View {
         Group {
             if jobs.isEmpty {
@@ -171,7 +224,7 @@ struct CaptureQueuePage: View {
                     ContentUnavailableView {
                         Label("No Videos Queued", systemImage: SidebarItem.captureQueue.symbol)
                     } description: {
-                        Text("Drop videos, folders, VobSub (.idx/.sub), VOB+IFO, or DVD VIDEO_TS here to configure zones and extract subtitles.")
+                        Text("Drop videos, folders, decrypted Blu-ray BDMV folders, VobSub (.idx/.sub), VOB+IFO, or DVD VIDEO_TS here to configure zones and extract subtitles.")
                     } actions: {
                         HStack(spacing: Space.sm) {
                             Button("Add Video…") {
@@ -185,6 +238,12 @@ struct CaptureQueuePage: View {
                             }
                             .buttonStyle(.bordered)
                             .help("Recursively scan a folder to batch-import videos, VobSub pairs, and DVD titles (Shift-Command-O)")
+
+                            Button("Open Blu-ray Folder (BDMV)…") {
+                                presentOpenBDMVPanel()
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Inspect a decrypted Blu-ray disc root, BDMV folder, or .mpls playlist to preview or remux episodes")
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -203,6 +262,7 @@ struct CaptureQueuePage: View {
                         rateLimitPausedBanner
                         interruptedBatchBanner
                         zgmfxNoticeBanner
+                        bdmvAndRelinkBanners
                         ExtractionProgressCard()
                             .kitMotion(.gentle, value: model.isExtracting)
 
@@ -390,6 +450,9 @@ struct CaptureQueuePage: View {
         .onChange(of: model.addFolderTriggerCount) { _, _ in
             presentAddFolderPanel()
         }
+        .onChange(of: model.openBDMVTriggerCount) { _, _ in
+            presentOpenBDMVPanel()
+        }
         .sheet(
             isPresented: Binding(
                 get: { model.pendingFolderImportURL != nil },
@@ -430,6 +493,7 @@ struct CaptureQueuePage: View {
             guard !Task.isCancelled else { return }
             model.frameScrubber.cancelAll()
             if let job = selectedJob {
+                model.refreshMediaStatus(for: job.uid)
                 model.ensureFrameLoaded(for: job)
             }
         }
@@ -488,6 +552,11 @@ struct CaptureQueuePage: View {
                 }
                 .help("Scan an entire folder to batch-import videos, VobSub pairs, and VIDEO_TS discs (Shift-Command-O)")
 
+                Button("Open Blu-ray Folder (BDMV)…", systemImage: "opticaldisc") {
+                    presentOpenBDMVPanel()
+                }
+                .help("Open a decrypted Blu-ray disc root, BDMV folder, or .mpls playlist to preview or remux lossless .mkv episodes")
+
                 Button(
                     (model.isExtracting || model.isBatchRunning) ? "Stop" : "Extract",
                     systemImage: (model.isExtracting || model.isBatchRunning) ? "stop.fill" : "play.fill"
@@ -540,7 +609,7 @@ struct CaptureQueuePage: View {
     private func presentAddFolderPanel() {
         let panel = NSOpenPanel()
         panel.title = "Batch Import Folder"
-        panel.message = "Choose a folder containing episodes, VobSub (.idx/.sub) pairs, VOB+IFO files, or a DVD VIDEO_TS folder."
+        panel.message = "Choose a folder containing episodes, VobSub (.idx/.sub) pairs, VOB+IFO files, a DVD VIDEO_TS folder, or a decrypted Blu-ray BDMV folder."
         panel.prompt = "Scan Folder"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -548,8 +617,29 @@ struct CaptureQueuePage: View {
         if panel.runModal() == .OK, let folder = panel.url {
             importTask?.cancel()
             importTask = nil
+            if let detected = BDMVLocationDetector.detect(folder) {
+                model.openBDMVPlaylistPicker(url: detected.discRootURL, initialPlaylistID: detected.selectedPlaylistID)
+                return
+            }
             model.pendingFolderInitialScan = nil
             model.pendingFolderImportURL = folder
+        }
+    }
+
+    private func presentOpenBDMVPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Open Blu-ray Folder (BDMV)"
+        panel.message = "Choose a decrypted Blu-ray disc root folder, BDMV folder, or an individual .mpls playlist inside BDMV/PLAYLIST."
+        panel.prompt = "Inspect Blu-ray"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [
+            .folder,
+            UTType(filenameExtension: "mpls") ?? .data,
+        ]
+        if panel.runModal() == .OK, let url = panel.url {
+            model.openBDMVPlaylistPicker(url: url)
         }
     }
 
@@ -693,6 +783,13 @@ private struct SelectedJobMetadataCard: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(job.sourcePath)
+                    if let playlistLabel = job.mediaSourceDescriptor?.provenance?.playlistLabel,
+                       !playlistLabel.isEmpty
+                    {
+                        StatusBadge(title: playlistLabel, symbol: "opticaldisc", tone: .neutral)
+                            .fixedSize()
+                            .help(job.mediaSourceDescriptor?.displayLabel ?? playlistLabel)
+                    }
                     Spacer()
                     TheaterQCLaunchButton(scope: .job(job.uid))
                         .labelStyle(.iconOnly)

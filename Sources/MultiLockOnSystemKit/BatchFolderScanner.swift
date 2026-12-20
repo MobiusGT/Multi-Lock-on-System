@@ -8,9 +8,10 @@ public enum InputSourceKind: String, CaseIterable, Codable, Sendable {
     case vobSubPair = "vobsub_pair"
     case vobIfoSingle = "vob_ifo_single"
     case dvdVideoTS = "dvd_video_ts"
+    case bdmvDisc = "bdmv_disc"
 
     public var isBitmapSubtitle: Bool {
-        self != .burnedInVideo
+        self != .burnedInVideo && self != .bdmvDisc
     }
 
     public var badgeTitle: String {
@@ -21,6 +22,7 @@ public enum InputSourceKind: String, CaseIterable, Codable, Sendable {
         case .vobSubPair: "VobSub"
         case .vobIfoSingle: "VOB+IFO"
         case .dvdVideoTS: "VIDEO_TS"
+        case .bdmvDisc: "Blu-ray BDMV"
         }
     }
 
@@ -32,6 +34,7 @@ public enum InputSourceKind: String, CaseIterable, Codable, Sendable {
         case .vobSubPair: "captions.bubble"
         case .vobIfoSingle: "opticaldisc"
         case .dvdVideoTS: "opticaldisc.fill"
+        case .bdmvDisc: "opticaldisc.fill"
         }
     }
 }
@@ -75,7 +78,7 @@ public struct DiscoveredBatchItem: Identifiable, Equatable, Codable, Sendable {
 
     public var hasCompanionAudioOrVideo: Bool {
         switch sourceKind {
-        case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle, .dvdVideoTS:
+        case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle, .dvdVideoTS, .bdmvDisc:
             return true
         case .pgsSup, .vobSubPair:
             return !(companionVideoPath ?? "").isEmpty
@@ -105,6 +108,8 @@ public struct DiscoveredBatchItem: Identifiable, Equatable, Codable, Sendable {
             return "DVD VOB (default palette)"
         case .dvdVideoTS:
             return "DVD VIDEO_TS folder"
+        case .bdmvDisc:
+            return "Decrypted Blu-ray BDMV folder (pick playlists)"
         }
     }
 }
@@ -120,6 +125,7 @@ public struct BatchFolderScanResult: Equatable, Sendable {
     public var vobSubPairCount: Int { items.filter { $0.sourceKind == .vobSubPair }.count }
     public var vobIfoCount: Int { items.filter { $0.sourceKind == .vobIfoSingle }.count }
     public var dvdVideoTSCount: Int { items.filter { $0.sourceKind == .dvdVideoTS }.count }
+    public var bdmvDiscCount: Int { items.filter { $0.sourceKind == .bdmvDisc }.count }
     public var alreadyQueuedCount: Int { items.filter(\.isAlreadyQueued).count }
 
     public init(rootFolder: URL, includeSubfolders: Bool, items: [DiscoveredBatchItem]) {
@@ -169,6 +175,22 @@ public enum BatchFolderScanner: Sendable {
 
         var items: [DiscoveredBatchItem] = []
 
+        // Direct Blu-ray disc root or BDMV/ folder dropped or chosen directly.
+        if let bdmv = BDMVLocationDetector.detect(standardizedRoot) {
+            let rootPath = bdmv.discRootURL.standardizedFileURL.path
+            items.append(
+                DiscoveredBatchItem(
+                    displayName: "\(bdmv.discLabel) (BDMV)",
+                    sourceKind: .bdmvDisc,
+                    primaryPath: rootPath,
+                    relativeFolderPath: "",
+                    isAlreadyQueued: normalizedExisting.contains(rootPath),
+                    isLikelyExtra: false
+                )
+            )
+            return BatchFolderScanResult(rootFolder: standardizedRoot, includeSubfolders: includeSubfolders, items: items)
+        }
+
         // Direct VIDEO_TS folder dropped or chosen directly.
         if isVideoTSDirectory(standardizedRoot) {
             let parentName = standardizedRoot.deletingLastPathComponent().lastPathComponent
@@ -204,7 +226,23 @@ public enum BatchFolderScanner: Sendable {
                 var isDir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: child.path, isDirectory: &isDir) else { continue }
                 if isDir.boolValue {
-                    if isVideoTSDirectory(child) {
+                    if let bdmv = BDMVLocationDetector.detect(child) {
+                        let rootPath = bdmv.discRootURL.standardizedFileURL.path
+                        let rel = relativeFolder(of: child.deletingLastPathComponent(), root: standardizedRoot)
+                        let label = "\(bdmv.discLabel) (BDMV)"
+                        if !items.contains(where: { $0.sourceKind == .bdmvDisc && $0.primaryPath == rootPath }) {
+                            items.append(
+                                DiscoveredBatchItem(
+                                    displayName: label,
+                                    sourceKind: .bdmvDisc,
+                                    primaryPath: rootPath,
+                                    relativeFolderPath: rel,
+                                    isAlreadyQueued: normalizedExisting.contains(rootPath),
+                                    isLikelyExtra: looksLikeExtra(name: label, relativeFolder: rel)
+                                )
+                            )
+                        }
+                    } else if isVideoTSDirectory(child) {
                         let rel = relativeFolder(of: child.deletingLastPathComponent(), root: standardizedRoot)
                         let dvdLabel = child.lastPathComponent.caseInsensitiveCompare("VIDEO_TS") == .orderedSame
                             ? "\(child.deletingLastPathComponent().lastPathComponent) (VIDEO_TS)"
@@ -270,7 +308,21 @@ public enum BatchFolderScanner: Sendable {
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
             if isDir.boolValue {
-                if isVideoTSDirectory(url) {
+                if let bdmv = BDMVLocationDetector.detect(url) {
+                    let rootPath = bdmv.discRootURL.standardizedFileURL.path
+                    if !dvdItems.contains(where: { $0.sourceKind == .bdmvDisc && $0.primaryPath == rootPath }) {
+                        dvdItems.append(
+                            DiscoveredBatchItem(
+                                displayName: "\(bdmv.discLabel) (BDMV)",
+                                sourceKind: .bdmvDisc,
+                                primaryPath: rootPath,
+                                relativeFolderPath: "",
+                                isAlreadyQueued: normalizedExisting.contains(rootPath),
+                                isLikelyExtra: false
+                            )
+                        )
+                    }
+                } else if isVideoTSDirectory(url) {
                     let parentName = url.deletingLastPathComponent().lastPathComponent
                     let label = parentName.isEmpty || parentName == "/" ? url.lastPathComponent : "\(parentName) (VIDEO_TS)"
                     dvdItems.append(
@@ -285,6 +337,25 @@ public enum BatchFolderScanner: Sendable {
                     )
                 }
             } else {
+                if let bdmv = BDMVLocationDetector.detect(url) {
+                    let rootPath = bdmv.discRootURL.standardizedFileURL.path
+                    if !dvdItems.contains(where: { $0.sourceKind == .bdmvDisc && $0.primaryPath == rootPath }) {
+                        dvdItems.append(
+                            DiscoveredBatchItem(
+                                displayName: "\(bdmv.discLabel) (BDMV)",
+                                sourceKind: .bdmvDisc,
+                                primaryPath: rootPath,
+                                relativeFolderPath: "",
+                                isAlreadyQueued: normalizedExisting.contains(rootPath),
+                                isLikelyExtra: false
+                            )
+                        )
+                    }
+                    continue
+                }
+                if BDMVLocationDetector.isInsideBDMVStreamDirectory(url) {
+                    continue
+                }
                 let parent = url.deletingLastPathComponent().standardizedFileURL
                 byDir[parent, default: []].append(url)
             }
@@ -493,10 +564,13 @@ public enum BatchFolderScanner: Sendable {
             )
         }
 
-        // 3. Remaining standalone video files (skipping any video already auto-paired to a VobSub job).
+        // 3. Remaining standalone video files (skipping any video already auto-paired to a VobSub job
+        //    and never emitting loose transport clips from inside a Blu-ray BDMV/STREAM/ folder).
         for file in sortedFiles where videoExtensions.contains(file.pathExtension.lowercased()) {
             let stdVideo = file.standardizedFileURL
-            guard !consumedVideoPaths.contains(stdVideo.path) else { continue }
+            guard !consumedVideoPaths.contains(stdVideo.path),
+                  !BDMVLocationDetector.isInsideBDMVStreamDirectory(stdVideo)
+            else { continue }
             items.append(
                 DiscoveredBatchItem(
                     displayName: stdVideo.lastPathComponent,

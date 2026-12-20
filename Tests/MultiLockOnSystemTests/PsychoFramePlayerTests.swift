@@ -8,8 +8,8 @@ import Testing
 @Suite("PsychoFrame viewer")
 @MainActor
 struct PsychoFramePlayerTests {
-    @Test func versionAndViewerPreferences() async throws {
-        #expect(PsychoFrame.version == "0.2.0")
+    @Test func versionCapabilitiesAndViewerPreferences() async throws {
+        #expect(PsychoFrame.version == "0.4.0")
         let suite = "MLS-Viewer-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -25,7 +25,12 @@ struct PsychoFramePlayerTests {
             #expect(!config.audioOutputEnabled)
             #expect(config.embeddedSubtitlePolicy == .off)
             #expect(config.decoderPolicy == .automatic)
-            #expect(!config.isEnabled(.bdmvCatalog))
+            // 12-11: .bdmvCatalog enabled; deferred wave capabilities stay disabled.
+            #expect(config.isEnabled(.bdmvCatalog))
+            #expect(!config.isEnabled(.assBatchInspection))
+            #expect(!config.isEnabled(.autoAlignment))
+            #expect(!config.isEnabled(.hdrStillExport))
+            #expect(!config.isEnabled(.videoScopes))
             #expect(player.engine.hdrOutputMode == .standardDynamicRange)
         }
 
@@ -38,6 +43,34 @@ struct PsychoFramePlayerTests {
         #expect(players.allSatisfy { $0.engine.hdrOutputEnabled })
         #expect(ViewerPreferences(defaults: defaults).hdrOutputEnabled)
         for player in players + [restored] { await player.teardown() }
+    }
+
+    @Test func packetIndexCacheConfinedToBackupExcludedCacheDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(component: "mls-packet-cache-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let layout = ProjectStorageLayout(baseURL: root)
+        let projectID = UUID()
+        let humanFile = try layout.project(projectID).directory(for: .checkpoints, create: true)
+            .appending(component: "keep.json")
+        try Data("human".utf8).write(to: humanFile)
+
+        let cacheDir = try layout.packetIndexCacheDirectory(create: true)
+        #expect(cacheDir.path.hasPrefix(layout.cacheRoot.path + "/"))
+        #expect(cacheDir.lastPathComponent == "packet_index")
+        #expect(try cacheDir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        #expect(try layout.projectsRoot.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true)
+
+        let cache = try #require(AppModel.makePacketIndexCache(in: layout))
+        let stats = try await cache.statistics()
+        #expect(stats.totalBytes == 0)
+
+        // StageCacheManager cache purge clears Cache/packet_index/ while keeping Projects/ intact.
+        let stageCache = StageCacheManager(rootDirectory: root)
+        _ = stageCache.purgeAllHeavyCaches()
+        #expect(!FileManager.default.fileExists(atPath: cacheDir.path))
+        #expect(try Data(contentsOf: humanFile) == Data("human".utf8))
     }
 
     @Test(.enabled(if: DependencyResolver.resolve(tool: .ffmpeg).executablePath != nil))
@@ -95,28 +128,37 @@ struct PsychoFramePlayerTests {
         await player.teardown()
     }
 
-    @Test func bluRaySelectionsLeaveCurrentPreviewAlone() async {
+    @Test func dvdSelectionsStillLeaveCurrentPreviewAloneWhileBDMVPlaylistIsAccepted() async {
         let player = PsychoFramePlayerController(audioOutputEnabled: false)
         player.setPreviewState(videoTitle: "Current.m2ts")
         let original = player.loadedVideoURL
-        let folder = URL(fileURLWithPath: "/tmp/BDMV", isDirectory: true)
-        let sources: [MediaSource] = [
-            .bdmvPlaylist(folderURL: folder, playlistID: 7, angle: 2),
-            .file(folder), .file(folder.appending(path: "PLAYLIST/00007.MPLS"))
-        ]
-        for source in sources {
-            player.openVideo(source: source)
-            #expect(player.statusNote?.contains("Blu-ray") == true)
-            #expect(player.loadedVideoURL == original)
-            #expect(player.isFileLoaded && !player.isLoadingMedia)
-        }
+
+        // DVD titles remain rejected before cancelling current preview.
+        let dvdFolder = URL(fileURLWithPath: "/tmp/VIDEO_TS", isDirectory: true)
+        player.openVideo(source: .dvdTitle(folderURL: dvdFolder, titleIndex: 1))
+        #expect(player.statusNote?.contains("DVD") == true)
+        #expect(player.loadedVideoURL == original)
+        #expect(player.isFileLoaded && !player.isLoadingMedia)
+
+        // Raw BDMV folder without a playlist ID prompts the user to pick a playlist without disrupting playback.
+        let rawBDMV = URL(fileURLWithPath: "/tmp/BDMV", isDirectory: true)
+        player.openVideo(source: .file(rawBDMV))
+        #expect(player.statusNote?.contains("Blu-ray") == true)
+        #expect(player.loadedVideoURL == original)
+        #expect(player.isFileLoaded && !player.isLoadingMedia)
+
+        // Explicit .bdmvPlaylist lifts the 12-2 rejection guard and begins loading via .bdmvCatalog.
+        let playlistSource = MediaSource.bdmvPlaylist(folderURL: rawBDMV, playlistID: 7, angle: 2)
+        player.openVideo(source: playlistSource)
+        #expect(player.loadedSource == playlistSource)
+        #expect(player.loadedSourceLabel == "00007.mpls · Angle 2")
         await player.teardown()
     }
 
     @Test(arguments: [
         (PsychoFrameError.invalidBDMVFolder("detail"), "folder"),
         (.bdmvPlaylistNotFound(7), "7"),
-        (.encryptedBDMV("detail"), "Encrypted"),
+        (.encryptedBDMV("detail"), "decrypted"),
         (.bdmvReadFailed("detail"), "read"),
         (.bdmvAngleOutOfRange(requested: 3, available: 2), "angle 3"),
         (.bdmvChapterRangeInvalid(requested: 2...5, available: 3), "chapter range")

@@ -1225,6 +1225,8 @@ extension AppModel {
         subCompareAudioTracks = []
         subCompareSTTLanguageOverride = nil
         subCompareVideoURL = url
+        subCompareMediaSourceDescriptor = .file(path: url.standardizedFileURL.path)
+        subCompareMediaStatus = .available
         subCompareErrorMessage = nil
         subComparePlayer.openVideo(
             url: url,
@@ -1247,10 +1249,12 @@ extension AppModel {
             defer {
                 if self.subCompareAttachProcessBox === box { self.subCompareAttachTask = nil }
             }
+            var probedDurationMs = 0
             if let ffprobePath, !ffprobePath.isEmpty {
                 let probed = try? await MediaProbeService.probe(videoURL: url, ffprobePath: ffprobePath, processBox: box)
                 guard self.subCompareSessionID == sessionID, !Task.isCancelled else { return }
                 if let probed {
+                    probedDurationMs = Int((probed.durationSeconds * 1000.0).rounded())
                     self.subComparePlayer.videoInfo = probed
                     self.subCompareAudioTracks = probed.audioTracks
                     self.subCompareVideoWidth = max(320, probed.width)
@@ -1270,6 +1274,22 @@ extension AppModel {
                         }
                     }
                 }
+            }
+            let capturedDurationMs = probedDurationMs
+            let fp = await BackgroundIO.run {
+                try? ZGMFXMediaFingerprint.make(fileURL: url, durationMs: capturedDurationMs)
+            }
+            if let fp, !Task.isCancelled, self.subCompareSessionID == sessionID,
+               self.subCompareVideoURL?.standardizedFileURL == url.standardizedFileURL
+            {
+                self.subCompareMediaSourceDescriptor = .file(
+                    path: url.standardizedFileURL.path,
+                    provenance: .init(
+                        fingerprintSummary: MediaSourceDescriptor.formatFingerprintSummary(fp),
+                        mediaFingerprint: fp
+                    )
+                )
+                self.notifySubCompareMutated()
             }
 
             let directory = cacheRoot.appending(path: "cache/scene_cuts", directoryHint: .isDirectory)
@@ -1296,6 +1316,39 @@ extension AppModel {
             self.recomputeSubCompareTimingScores(reapplyMode: false)
             self.notifySubCompareMutated()
         }
+    }
+
+    /// 12-11 Direct Blu-ray `.bdmvPlaylist` preview in `Sub Compare` without requiring lossless `.mkv` remux.
+    func attachBDMVPlaylistToSubCompare(
+        descriptor: MediaSourceDescriptor,
+        catalog: BDMVCatalog? = nil
+    ) {
+        guard case let .bdmvPlaylist(rootPath, playlistID, angle, _) = descriptor.kind else { return }
+        cancelSubCompareBackgroundWork()
+        subCompareSceneCutMs = []
+        subCompareChapters = []
+        subCompareHasOrderedChapters = false
+        subCompareAudioTracks = []
+        subCompareSTTLanguageOverride = nil
+
+        let rootURL = URL(fileURLWithPath: rootPath)
+        subCompareMediaSourceDescriptor = descriptor
+        subCompareVideoURL = catalog?.playlist(playlistID)?.fileURL ?? rootURL
+        subCompareMediaStatus = .available
+        subCompareShowVideoPane = true
+        subCompareErrorMessage = nil
+        subCompareStatusMessage = "Loaded Blu-ray preview: \(descriptor.displayLabel)."
+        pauseOtherPlaybackControllers(except: subComparePlayer)
+        subComparePlayer.openBDMVPlaylist(
+            folderURL: rootURL,
+            playlistID: playlistID,
+            angle: angle,
+            catalog: catalog,
+            initialSeekMs: subCompareSelectedRow?.masterStartMs,
+            projectFontDirectories: subCompareProjectFontDirectories()
+        )
+        refreshSubCompareLiveSubtitles()
+        notifySubCompareMutated()
     }
 
     @concurrent
@@ -2567,7 +2620,12 @@ extension AppModel {
             pinnedTimingSlot: subComparePinnedTimingSlot,
             rows: subCompareRows,
             selectedRowID: subCompareSelectedRowID,
-            attachedVideoPath: subCompareVideoURL?.path,
+            attachedVideoPath: {
+                if let desc = subCompareMediaSourceDescriptor, case .bdmvPlaylist = desc.kind {
+                    return nil
+                }
+                return subCompareVideoURL?.path
+            }(),
             videoWidth: subCompareVideoWidth,
             videoHeight: subCompareVideoHeight,
             originalCCSourceLabel: subCompareOriginalCCSourceLabel,
@@ -2575,7 +2633,8 @@ extension AppModel {
             sceneCutMs: subCompareSceneCutMs,
             trackScores: subCompareTrackScores,
             recommendedTimingSlot: subCompareRecommendedSlot,
-            mergeNonDialogueSlot: subCompareMergeNonDialogueSlot
+            mergeNonDialogueSlot: subCompareMergeNonDialogueSlot,
+            mediaSourceDescriptor: subCompareMediaSourceDescriptor
         )
         session.conflictVerdicts = subCompareVerdicts
         session.originalCCIsTranscript = subCompareOriginalCCIsTranscript
@@ -2668,7 +2727,7 @@ extension AppModel {
     func applySubCompareSession(_ session: SubCompareSession) {
         cancelSubCompareImports()
         cancelSubCompareBackgroundWork()
-        let willReopenVideo = (session.attachedVideoPath?.isEmpty == false) && !Store.isOverridden
+        let willReopenVideo = (session.attachedVideoPath?.isEmpty == false || session.mediaSourceDescriptor != nil) && !Store.isOverridden
         if !willReopenVideo {
             let player = subComparePlayer
             Task { await player.teardown() }
@@ -2709,21 +2768,51 @@ extension AppModel {
         subComparePolishSuggestions = [:]
         subCompareErrorMessage = nil
 
-        // SubCompareSession decoding already validated the attached path with SafeFiles.
-        if let path = session.attachedVideoPath, !path.isEmpty {
+        subCompareMediaSourceDescriptor = session.mediaSourceDescriptor
+        if let descriptor = session.mediaSourceDescriptor,
+           case let .bdmvPlaylist(rootPath, playlistID, angle, _) = descriptor.kind
+        {
+            let rootURL = URL(fileURLWithPath: rootPath)
+            subCompareVideoURL = rootURL
+            let exists = BDMVLocationDetector.detect(rootURL) != nil
+            subCompareMediaStatus = exists ? .available : .missing(expectedPath: rootPath)
+            if exists, !Store.isOverridden {
+                subComparePlayer.openBDMVPlaylist(
+                    folderURL: rootURL,
+                    playlistID: playlistID,
+                    angle: angle,
+                    initialSeekMs: subCompareSelectedRow?.masterStartMs,
+                    projectFontDirectories: subCompareProjectFontDirectories()
+                )
+                refreshSubCompareLiveSubtitles()
+            } else if !exists {
+                let player = subComparePlayer
+                Task { await player.teardown() }
+            }
+        } else if let path = session.attachedVideoPath, !path.isEmpty {
             let url = URL(fileURLWithPath: path)
             subCompareVideoURL = url
-            if !Store.isOverridden {
+            if subCompareMediaSourceDescriptor == nil {
+                subCompareMediaSourceDescriptor = .file(path: path)
+            }
+            let exists = FileManager.default.fileExists(atPath: path)
+            subCompareMediaStatus = exists ? .available : .missing(expectedPath: path)
+            if exists, !Store.isOverridden {
                 subComparePlayer.openVideo(
                     url: url,
                     initialSeekMs: subCompareSelectedRow?.masterStartMs,
                     projectFontDirectories: subCompareProjectFontDirectories()
                 )
                 refreshSubCompareLiveSubtitles()
+            } else if !exists {
+                let player = subComparePlayer
+                Task { await player.teardown() }
             }
         } else {
             subCompareVideoURL = nil
+            subCompareMediaStatus = .available
         }
+        refreshSubCompareMediaStatus()
         // Rebuild the JP CC status pill. Pairing is deterministic, so saved verdicts stay valid.
         if !subCompareOriginalCCCues.isEmpty, !subCompareOriginalCCIsTranscript {
             alignSubCompareReference(keepVerdicts: true)
@@ -2761,6 +2850,8 @@ extension AppModel {
         subCompareTrackScores = []
         subCompareRecommendedSlot = 0
         subCompareVideoURL = nil
+        subCompareMediaSourceDescriptor = nil
+        subCompareMediaStatus = .available
         subCompareVideoWidth = 1920
         subCompareVideoHeight = 1080
         subCompareOriginalCCSourceLabel = nil

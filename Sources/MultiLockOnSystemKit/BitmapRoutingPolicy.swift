@@ -39,7 +39,7 @@ public enum BitmapRoutingPolicy: Sendable {
     ) -> BitmapPipelinePlan {
         let isBitmap = sourceKind.isBitmapSubtitle
         let audioAvailable: Bool = switch sourceKind {
-        case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle, .dvdVideoTS:
+        case .burnedInVideo, .mkvEmbeddedBitmap, .vobIfoSingle, .dvdVideoTS, .bdmvDisc:
             true
         case .pgsSup, .vobSubPair:
             hasCompanionAudioMedia

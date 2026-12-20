@@ -70,6 +70,13 @@ struct BitmapSubsPage: View {
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .gridArea("page")
                 }
+                .task(id: "\(job.uid.uuidString)-\(job.selectedSubtitleTrackIndex)") {
+                    guard !Store.isOverridden,
+                          (job.inputSourceKind == .pgsSup || job.inputSourceKind == .mkvEmbeddedBitmap),
+                          model.nativeBitmapProbeByJobUID[job.uid] == nil
+                    else { return }
+                    model.probeNativeBitmapTrack(for: job.uid)
+                }
             } else {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     ContentUnavailableView {
@@ -268,6 +275,36 @@ struct BitmapSubsPage: View {
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
                                     .help("Inspect IFO/VobSub tables to pick DVD PGC title(s), subtitle stream, and audio stream")
+                                }
+                            }
+                            if job.inputSourceKind == .pgsSup || job.inputSourceKind == .mkvEmbeddedBitmap {
+                                Button(model.isProbingNativeBitmap ? "Inspecting…" : "Inspect Native Track") {
+                                    model.probeNativeBitmapTrack(for: job.uid)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(model.isProbingNativeBitmap)
+                                .help("Inspect PGS/.sup cues, forced flags, canvas size, and DVD palette provenance directly via PsychoFrame")
+                            }
+                        }
+                    }
+
+                    if let nativeProbe = model.nativeBitmapProbeByJobUID[job.uid] {
+                        GridRow {
+                            Text("Native Probe")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) { // grid: ok compact probe summary
+                                if let warning = nativeProbe.warningMessage {
+                                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(Surface.warning)
+                                } else {
+                                    StatusBadge(
+                                        title: nativeProbe.summaryText,
+                                        symbol: "sparkles.tv",
+                                        tone: .ready
+                                    )
                                 }
                             }
                         }

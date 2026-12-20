@@ -14,6 +14,7 @@ public struct ProjectStorageLayout: Sendable, Equatable {
 
     public var projectsRoot: URL { baseURL.appending(component: "Projects", directoryHint: .isDirectory) }
     public var cacheRoot: URL { baseURL.appending(component: "Cache", directoryHint: .isDirectory) }
+    public var packetIndexCacheRoot: URL { cacheRoot.appending(component: "packet_index", directoryHint: .isDirectory) }
     var legacyJobs: URL { baseURL.appending(component: "jobs", directoryHint: .isDirectory) }
     var sessions: URL { baseURL.appending(component: "sub_compare_sessions", directoryHint: .isDirectory) }
 
@@ -72,6 +73,29 @@ public struct ProjectStorageLayout: Sendable, Equatable {
             try Self.checkDirectory(directory)
         }
         return directory
+    }
+
+    /// Backup-excluded `Cache/packet_index/` directory for `PsychoFrame.PacketIndexCache`.
+    /// Never touches `Projects/`; purged cleanly during global cache purges.
+    public func packetIndexCacheDirectory(create: Bool = true) throws -> URL {
+        let directory = packetIndexCacheRoot
+        if create {
+            try Self.ensureDisposable(cacheRoot)
+            try Self.ensureDisposable(directory)
+        } else {
+            try Self.checkDirectory(directory)
+        }
+        return directory
+    }
+
+    /// Removes cached `PsychoFrame` packet index records under `Cache/packet_index/` without touching `Projects/`.
+    public func clearPacketIndexCache() throws {
+        try Self.migrationLock.withLock { _ in
+            let directory = packetIndexCacheRoot
+            if try Self.checkDirectory(directory) {
+                try Self.files.removeItem(at: directory)
+            }
+        }
     }
 
     private static func ensureDisposable(_ directory: URL) throws {

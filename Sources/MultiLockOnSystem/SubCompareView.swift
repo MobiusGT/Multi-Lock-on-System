@@ -99,6 +99,18 @@ struct SubComparePage: View {
                 .overlay(alignment: .bottom) { Divider() }
             }
 
+            if !model.subCompareMediaStatus.isHealthy {
+                MediaRelinkBanner(
+                    status: model.subCompareMediaStatus,
+                    target: .subCompare,
+                    showSeasonRelinkAction: true
+                )
+                .padding(.horizontal, Space.margin)
+                .padding(.vertical, Space.sm)
+                .gridProbe("sub-compare-media-relink", area: "page")
+                .overlay(alignment: .bottom) { Divider() }
+            }
+
             if model.showFindReplaceBar && !model.subCompareRows.isEmpty {
                 FindReplaceBarView(source: .subCompare(sessionID: model.subCompareSessionID)) { rowID in
                     if !model.visibleSubCompareRows.contains(where: { $0.id == rowID }) {
@@ -909,8 +921,15 @@ struct SubComparePage: View {
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.md) {
                 Label(
-                    model.subCompareVideoURL?.lastPathComponent ?? "Embedded Video Preview (PsychoFrame)",
-                    systemImage: "play.rectangle.fill"
+                    model.subCompareMediaSourceDescriptor?.displayLabel
+                        ?? model.subCompareVideoURL?.lastPathComponent
+                        ?? "Embedded Video Preview (PsychoFrame)",
+                    systemImage: {
+                        if let desc = model.subCompareMediaSourceDescriptor, case .bdmvPlaylist = desc.kind {
+                            return "opticaldisc.fill"
+                        }
+                        return "play.rectangle.fill"
+                    }()
                 )
                 .font(.callout.weight(.medium))
                 .lineLimit(1)

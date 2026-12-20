@@ -103,14 +103,42 @@ extension AppModel {
 
     // MARK: Availability
 
+    /// Resolves the `MediaSource` Theater QC should play (supports local files and decrypted `.bdmvPlaylist`).
+    func theaterQCMediaSource(for scope: TheaterQCScope) -> MediaSource? {
+        switch scope {
+        case .job(let uid):
+            guard let job = fetchJob(uid: uid) else { return nil }
+            if let desc = job.mediaSourceDescriptor,
+               case let .bdmvPlaylist(rootPath, playlistID, angle, _) = desc.kind
+            {
+                return .bdmvPlaylist(folderURL: URL(fileURLWithPath: rootPath), playlistID: playlistID, angle: angle)
+            }
+            return Self.theaterQCPlayableURL(path: job.effectiveMediaPath, kind: job.inputSourceKind).map(MediaSource.file)
+        case .subCompareSession(let id):
+            guard id == subCompareSessionID, !subCompareRows.isEmpty else { return nil }
+            if let desc = subCompareMediaSourceDescriptor,
+               case let .bdmvPlaylist(rootPath, playlistID, angle, _) = desc.kind
+            {
+                return .bdmvPlaylist(folderURL: URL(fileURLWithPath: rootPath), playlistID: playlistID, angle: angle)
+            }
+            return subCompareVideoURL.map(MediaSource.file)
+        }
+    }
+
     /// The video Theater QC would play, or nil when the scope has nothing playable.
     func theaterQCMediaURL(for scope: TheaterQCScope) -> URL? {
         switch scope {
         case .job(let uid):
             guard let job = fetchJob(uid: uid) else { return nil }
+            if let desc = job.mediaSourceDescriptor, case .bdmvPlaylist(let rootPath, _, _, _) = desc.kind {
+                return URL(fileURLWithPath: rootPath)
+            }
             return Self.theaterQCPlayableURL(path: job.effectiveMediaPath, kind: job.inputSourceKind)
         case .subCompareSession(let id):
             guard id == subCompareSessionID, !subCompareRows.isEmpty else { return nil }
+            if let desc = subCompareMediaSourceDescriptor, case .bdmvPlaylist(let rootPath, _, _, _) = desc.kind {
+                return URL(fileURLWithPath: rootPath)
+            }
             return subCompareVideoURL
         }
     }
@@ -177,7 +205,16 @@ extension AppModel {
         let session = TheaterQCSession(scope: scope, title: title, mediaURL: url, store: theaterQCStore(for: scope))
         theaterQC = session
 
-        if FileManager.default.fileExists(atPath: url.path) {
+        let mediaSource = theaterQCMediaSource(for: scope) ?? .file(url)
+        let isAvailable: Bool = switch mediaSource {
+        case .bdmvPlaylist(let folderURL, _, _):
+            BDMVLocationDetector.detect(folderURL) != nil
+        case .file(let fileURL):
+            FileManager.default.fileExists(atPath: fileURL.path)
+        case .dvdTitle:
+            false
+        }
+        if isAvailable {
             let fonts = theaterQCFontDirectories(scope: scope, mediaURL: url)
             let seek = initialSeekMs.map { max(0, $0 - Self.theaterQCPreRollMs) }
             let pendingTeardown = theaterQCTeardownTask
@@ -185,7 +222,7 @@ extension AppModel {
                 // A quick close → reopen must not let the previous teardown cancel this load.
                 await pendingTeardown?.value
                 guard !Task.isCancelled, let self, let session, self.theaterQC === session else { return }
-                self.theaterQCPlayer.openVideo(url: url, initialSeekMs: seek, projectFontDirectories: fonts)
+                self.theaterQCPlayer.openVideo(source: mediaSource, initialSeekMs: seek, projectFontDirectories: fonts)
                 session.playerOpened = true
             }
         } else {
