@@ -76,6 +76,19 @@ public struct ProjectStorageLayout: Sendable, Equatable {
         return directory
     }
 
+    /// Backup-excluded `Cache/<id>/preflight/` directory for Pre-Flight contact sheets and frame diagnostics.
+    /// Never touches `Projects/`; purged cleanly during job or global cache purges.
+    public func preflightCacheDirectory(for id: UUID, create: Bool = true) throws -> URL {
+        let base = try cacheDirectory(for: id, create: create)
+        let directory = base.appending(component: "preflight", directoryHint: .isDirectory)
+        if create {
+            try Self.ensureDisposable(directory)
+        } else {
+            try Self.checkDirectory(directory)
+        }
+        return directory
+    }
+
     /// Backup-excluded `Cache/packet_index/` directory for `PsychoFrame.PacketIndexCache`.
     /// Never touches `Projects/`; purged cleanly during global cache purges.
     public func packetIndexCacheDirectory(create: Bool = true) throws -> URL {
