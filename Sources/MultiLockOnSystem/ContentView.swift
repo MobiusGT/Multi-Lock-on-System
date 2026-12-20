@@ -1,3 +1,5 @@
+@preconcurrency import CoreSpotlight
+import MultiLockOnSystemKit
 import SwiftData
 import SwiftUI
 
@@ -93,6 +95,14 @@ struct ContentView: View {
         }
         .dropDestination(for: URL.self) { items, _ in
             model.handleSmartDrop(urls: items, from: model.sidebar, undoManager: undoManager)
+        }
+        .onContinueUserActivity(CSSearchableItemActionType) { activity in
+            _ = model.handleSpotlightActivity(activity)
+        }
+        .onOpenURL { url in
+            if let link = SpotlightDeepLink.parse(url: url) {
+                _ = model.openSpotlightDeepLink(link)
+            }
         }
         .onChange(of: model.sidebar) { _, newValue in
             if let newValue {

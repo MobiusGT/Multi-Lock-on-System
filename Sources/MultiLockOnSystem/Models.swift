@@ -229,6 +229,10 @@ final class AppModel {
     // MARK: - 12-22 Selective Re-Extraction & Engine Shootout (`AppModel+SelectiveReextraction.swift`)
     let selectiveReextractProcessBox = WorkerProcessBox()
 
+    // MARK: - 12-16b CoreSpotlight Opt-In Indexing (`CoreSpotlightIndexService.swift`, `AppModel+Jobs.swift`)
+    let spotlightIndexService: CoreSpotlightIndexService
+    @ObservationIgnored var spotlightTasks: [UUID: Task<Void, Never>] = [:]
+
     var hdrOutputEnabled: Bool {
         get { viewerPreferences.hdrOutputEnabled }
         set { viewerPreferences.setHDROutputEnabled(newValue, for: playbackControllers) }
@@ -993,11 +997,15 @@ final class AppModel {
     init(
         container: ModelContainer,
         audioOutputEnabled: Bool = !Store.isOverridden,
-        assetsRootOverride: URL? = nil
+        assetsRootOverride: URL? = nil,
+        spotlightClient: (any SpotlightIndexClient)? = nil
     ) {
         self.container = container
         self.assetsRootOverride = assetsRootOverride
         let isEphemeralTestStore = Store.isOverridden || container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+        let resolvedSpotlightClient: any SpotlightIndexClient = spotlightClient
+            ?? (isEphemeralTestStore ? NoOpSpotlightIndexClient() : CoreSpotlightIndexClient())
+        self.spotlightIndexService = CoreSpotlightIndexService(client: resolvedSpotlightClient)
         let cacheBase: URL
         if let assetsRootOverride {
             cacheBase = assetsRootOverride
@@ -1135,6 +1143,7 @@ final class AppModel {
         seasonRelinkScanTask?.cancel()
         nativeBitmapProbeTask?.cancel()
         for task in translatorNotesLoadTasks.values { task.cancel() }
+        for task in spotlightTasks.values { task.cancel() }
         spreadsheetImportSession?.task?.cancel()
         projectArchiveRestoreSession?.task?.cancel()
     }

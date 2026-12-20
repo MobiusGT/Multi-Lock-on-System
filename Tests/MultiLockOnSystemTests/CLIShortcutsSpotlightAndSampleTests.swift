@@ -1,0 +1,442 @@
+import AppIntents
+@preconcurrency import CoreSpotlight
+import Foundation
+@testable import MultiLockOnSystem
+import MultiLockOnSystemKit
+import SwiftData
+import Synchronization
+import Testing
+
+@Suite("12-16 CLI, Shortcuts, CoreSpotlight & CC0 Sample Project")
+struct CLIShortcutsSpotlightAndSampleTests {
+    // MARK: - Helpers
+
+    private func makeTempDirectory(prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "\(prefix)-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @MainActor
+    private func makeTestModel(
+        assetsRoot: URL,
+        spotlightClient: any SpotlightIndexClient
+    ) throws -> AppModel {
+        let config = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(
+            for: ExtractionJob.self,
+            SubtitleCue.self,
+            ShowPreset.self,
+            configurations: config
+        )
+        return AppModel(
+            container: container,
+            audioOutputEnabled: false,
+            assetsRootOverride: assetsRoot,
+            spotlightClient: spotlightClient
+        )
+    }
+
+    private final class MockSpotlightIndexClient: SpotlightIndexClient, Sendable {
+        struct State: Sendable {
+            var indexedBatches: [[SpotlightIndexDocument]] = []
+            var deletedDomains: [String] = []
+        }
+
+        private let state = Mutex(State())
+
+        func index(documents: [SpotlightIndexDocument]) async throws {
+            state.withLock { $0.indexedBatches.append(documents) }
+        }
+
+        func delete(domainIdentifiers: [String]) async throws {
+            state.withLock { $0.deletedDomains.append(contentsOf: domainIdentifiers) }
+        }
+
+        var snapshot: State {
+            state.withLock { $0 }
+        }
+    }
+
+    // MARK: - 1. ProjectLockGuard
+
+    @Test("ProjectLockGuard enforces non-blocking GUI/CLI exclusivity and rejects Cache/")
+    func projectLockGuardExclusivityAndCacheRejection() throws {
+        let root = try makeTempDirectory(prefix: "mls-lock-test")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let layout = ProjectStorageLayout(baseURL: root)
+        let projectID = UUID()
+
+        // 1. Acquire succeeds on unlocked Projects/<id>/
+        let guiLock = try ProjectLockGuard.acquire(projectID: projectID, layout: layout, owner: .gui)
+        #expect(guiLock.isLocked)
+        #expect(guiLock.lockFileURL.path.contains("/Projects/\(projectID.uuidString)/.mls.lock"))
+        let metadata = ProjectLockGuard.inspectMetadata(at: guiLock.lockFileURL)
+        #expect(metadata?.owner == .gui)
+        #expect(metadata?.pid == getpid())
+
+        // 2. Concurrent CLI acquire fails immediately with .lockedByAnotherProcess
+        do {
+            _ = try ProjectLockGuard.acquire(projectID: projectID, layout: layout, owner: .cli)
+            Issue.record("Expected second concurrent lock acquisition to fail")
+        } catch let error as ProjectLockError {
+            if case .lockedByAnotherProcess(let desc) = error {
+                #expect(desc.contains("GUI"))
+            } else {
+                Issue.record("Unexpected ProjectLockError: \(error)")
+            }
+        }
+
+        // 3. Releasing allows immediate re-acquisition
+        guiLock.release()
+        #expect(!guiLock.isLocked)
+
+        let cliLock = try ProjectLockGuard.acquire(projectID: projectID, layout: layout, owner: .cli)
+        #expect(cliLock.isLocked)
+        #expect(ProjectLockGuard.inspectMetadata(at: cliLock.lockFileURL)?.owner == .cli)
+        cliLock.release()
+
+        // 4. Rejects Cache/ directories
+        let cacheDir = try layout.cacheDirectory(for: projectID, create: true)
+        do {
+            _ = try ProjectLockGuard.acquire(projectDirectory: cacheDir, owner: .cli)
+            Issue.record("Expected Cache/ lock acquisition to be rejected")
+        } catch let error as ProjectLockError {
+            if case .cacheDirectoryNotAllowed = error {
+                // Expected
+            } else {
+                Issue.record("Expected cacheDirectoryNotAllowed, got \(error)")
+            }
+        }
+    }
+
+    // MARK: - 2. Headless mls-cli Engine
+
+    @Test("mls-cli executes --version, sample, qc, export (with enm), verify-archive, and lock conflict")
+    func headlessCLIEndToEndSubcommands() throws {
+        let root = try makeTempDirectory(prefix: "mls-cli-test")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // --version
+        let versionRes = MLSCLICommandEngine.run(arguments: ["--version"])
+        #expect(versionRes.exitCode == .success)
+        #expect(versionRes.stdout.contains("mls-cli 1.2.0"))
+
+        // sample --output-dir
+        let sampleDir = root.appending(path: "sample_out", directoryHint: .isDirectory)
+        let sampleRes = MLSCLICommandEngine.run(arguments: ["sample", "--output-dir", sampleDir.path, "--json"])
+        #expect(sampleRes.exitCode == .success)
+        let sampleJSON = try JSONDecoder().decode(BundledSampleExportResult.self, from: Data(sampleRes.stdout.utf8))
+        #expect(sampleJSON.cueCount == 12)
+        #expect(sampleJSON.translatorNoteCount == 1)
+        #expect(FileManager.default.fileExists(atPath: sampleJSON.assPath))
+        #expect(FileManager.default.fileExists(atPath: sampleJSON.srtPath))
+        #expect(FileManager.default.fileExists(atPath: sampleJSON.presetJSONPath))
+        #expect(FileManager.default.fileExists(atPath: sampleJSON.licensePath))
+
+        // qc --max-cps 20 --json
+        let qcRes = MLSCLICommandEngine.run(arguments: ["qc", sampleJSON.assPath, "--max-cps", "20", "--json"])
+        #expect(qcRes.exitCode == .success)
+        let qcReport = try JSONDecoder().decode(MLSCLIQCJSONReport.self, from: Data(qcRes.stdout.utf8))
+        #expect(qcReport.cueCount == 12)
+        #expect(!qcReport.isClean)
+        #expect(qcReport.findings.contains(where: { $0.category == SubtitleQCCategory.readingSpeed.rawValue }))
+
+        // export .ass -> .vtt with --honorifics-enm (preserves .enm.vtt sidecar)
+        let exportDir = root.appending(path: "exports", directoryHint: .isDirectory)
+        let vttOut = exportDir.appending(path: "episode01.vtt", directoryHint: .notDirectory)
+        let vttRes = MLSCLICommandEngine.run(arguments: [
+            "export", sampleJSON.assPath, "--format", "vtt", "--output", vttOut.path, "--honorifics-enm", "--json",
+        ])
+        #expect(vttRes.exitCode == .success)
+        let vttReport = try JSONDecoder().decode(MLSCLIExportJSONReport.self, from: Data(vttRes.stdout.utf8))
+        #expect(vttReport.exportedFiles.count == 2)
+        let enmVTT = exportDir.appending(path: "episode01.enm.vtt", directoryHint: .notDirectory)
+        #expect(FileManager.default.fileExists(atPath: vttOut.path))
+        #expect(FileManager.default.fileExists(atPath: enmVTT.path))
+        let enmVTTContent = try String(contentsOf: enmVTT, encoding: .utf8)
+        #expect(enmVTTContent.hasPrefix("WEBVTT"))
+        #expect(enmVTTContent.contains("Ren-senpai"))
+        #expect(enmVTTContent.contains("Hana-san"))
+
+        // export .ass -> .srt
+        let srtOut = exportDir.appending(path: "episode01.srt", directoryHint: .notDirectory)
+        let srtRes = MLSCLICommandEngine.run(arguments: [
+            "export", sampleJSON.assPath, "--format", "srt", "--output", srtOut.path,
+        ])
+        #expect(srtRes.exitCode == .success)
+        #expect(FileManager.default.fileExists(atPath: srtOut.path))
+
+        // Lock conflict exit code 2 when GUI holds ProjectLockGuard on --project-dir
+        let layout = ProjectStorageLayout(baseURL: root.appending(path: "app_support", directoryHint: .isDirectory))
+        let lockedProjectID = UUID()
+        let guiGuard = try ProjectLockGuard.acquire(projectID: lockedProjectID, layout: layout, owner: .gui)
+        defer { guiGuard.release() }
+
+        let conflictOut = exportDir.appending(path: "blocked.srt", directoryHint: .notDirectory)
+        let conflictRes = MLSCLICommandEngine.run(arguments: [
+            "export", sampleJSON.assPath,
+            "--format", "srt",
+            "--output", conflictOut.path,
+            "--project-dir", layout.project(lockedProjectID).directory.path,
+        ])
+        #expect(conflictRes.exitCode == .usageOrLockConflict)
+        #expect(conflictRes.stderr.contains("locked"))
+        #expect(!FileManager.default.fileExists(atPath: conflictOut.path))
+
+        // verify-archive: valid vs tampered
+        let archiveURL = root.appending(path: "backup.mlosarchive", directoryHint: .notDirectory)
+        let archiveProjectID = UUID()
+        let snapshot = ProjectArchiveStateSnapshot(
+            job: ArchivedExtractionJob(uid: archiveProjectID, title: "Archive Episode", sourcePath: "/tmp/ep01.mkv", cueCount: 1),
+            cues: [ArchivedSubtitleCue(jobUID: archiveProjectID, index: 1, startMs: 1_000, endMs: 3_000, editedText: "Hello!")]
+        )
+        _ = try ProjectArchiveEngine.createArchive(
+            projectID: archiveProjectID,
+            projectTitle: "Archive Episode",
+            episodeTitle: "Archive Episode",
+            appVersion: "1.2.0",
+            stateSnapshot: snapshot,
+            storageLayout: layout,
+            to: archiveURL
+        )
+
+        let verifyOK = MLSCLICommandEngine.run(arguments: ["verify-archive", archiveURL.path, "--json"])
+        #expect(verifyOK.exitCode == .success)
+        let okReport = try JSONDecoder().decode(MLSCLIVerifyArchiveJSONReport.self, from: Data(verifyOK.stdout.utf8))
+        #expect(okReport.verified)
+        #expect(okReport.cueCount == 1)
+
+        // Tamper one entry inside the ZIP to break SHA-256 manifest digest
+        let tamperedURL = root.appending(path: "tampered.mlosarchive", directoryHint: .notDirectory)
+        var entries = try SafeZipArchive.read(from: archiveURL)
+        if let idx = entries.firstIndex(where: { $0.path == "snapshot/project_state.json" }) {
+            var modified = entries[idx].data
+            modified.append(0x20)
+            entries[idx] = SafeZipEntry(path: entries[idx].path, data: modified, compressionMethod: .deflated)
+        }
+        try SafeZipArchive.write(entries: entries, to: tamperedURL)
+
+        let verifyBad = MLSCLICommandEngine.run(arguments: ["verify-archive", tamperedURL.path, "--json"])
+        #expect(verifyBad.exitCode == .error)
+        let badReport = try JSONDecoder().decode(MLSCLIVerifyArchiveJSONReport.self, from: Data(verifyBad.stdout.utf8))
+        #expect(!badReport.verified)
+    }
+
+    // MARK: - 3. CoreSpotlight Opt-In, Deep Links & Deletion Cleanup
+
+    @Test("SpotlightIndexEngine enforces opt-in, strips ASS tags, and parses deep links")
+    func spotlightEngineOptInAndDeepLinkRoundTrip() {
+        let projectID = UUID()
+        let cueID = UUID()
+        let cue = SpotlightCueInput(
+            id: cueID,
+            index: 1,
+            startMs: 1_250,
+            endMs: 3_500,
+            text: "{\\an8\\i1}Rooftop\\NSignal{\\i0}",
+            originalText: "屋上の合図",
+            speakerLabel: "Hana"
+        )
+
+        // Opt-out returns zero items
+        let disabledInput = SpotlightProjectInput(
+            projectID: projectID,
+            title: "Episode 01",
+            presetName: "Rooftop Signal",
+            isSpotlightIndexingEnabled: false,
+            cues: [cue]
+        )
+        #expect(SpotlightIndexEngine.buildDocuments(for: disabledInput).isEmpty)
+
+        // Opt-in returns project + cue with clean ASS-stripped text and stable IDs
+        let enabledInput = SpotlightProjectInput(
+            projectID: projectID,
+            title: "Episode 01",
+            presetName: "Rooftop Signal",
+            isSpotlightIndexingEnabled: true,
+            cues: [cue]
+        )
+        let docs = SpotlightIndexEngine.buildDocuments(for: enabledInput)
+        #expect(docs.count == 2)
+        let expectedDomain = "mls.project.\(projectID.uuidString.lowercased())"
+        #expect(docs.allSatisfy { $0.domainIdentifier == expectedDomain })
+
+        let cueDoc = docs.first(where: { $0.kind == .cue })
+        #expect(cueDoc?.uniqueIdentifier == "mls.cue.\(projectID.uuidString.lowercased()).\(cueID.uuidString.lowercased())")
+        #expect(cueDoc?.subtitleText.contains("Rooftop Signal") == true)
+        #expect(cueDoc?.subtitleText.contains("\\an8") == false)
+        #expect(cueDoc?.subtitleText.contains("{") == false)
+
+        // Deep-link round trip (uniqueIdentifier and mls:// URL)
+        let parsedID = cueDoc.flatMap { SpotlightDeepLink.parse(uniqueIdentifier: $0.uniqueIdentifier) }
+        #expect(parsedID == SpotlightDeepLink(projectID: projectID, cueID: cueID))
+
+        let parsedURL = cueDoc.flatMap { SpotlightDeepLink.parse(url: $0.deepLinkURL) }
+        #expect(parsedURL == SpotlightDeepLink(projectID: projectID, cueID: cueID))
+    }
+
+    @Test("AppModel Spotlight toggle off and project deletion guarantee domain removal")
+    @MainActor
+    func appModelSpotlightToggleAndDeleteCleanup() async throws {
+        let root = try makeTempDirectory(prefix: "mls-spotlight-app")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let mockClient = MockSpotlightIndexClient()
+        let model = try makeTestModel(assetsRoot: root, spotlightClient: mockClient)
+
+        let job = model.openBundledCC0SampleProject()
+        let cues = model.fetchCues(for: job.uid)
+        let expectedDomain = SpotlightIndexEngine.domainIdentifier(for: job.uid)
+
+        // Default is strictly opt-in (false)
+        #expect(!job.isSpotlightIndexingEnabled)
+        #expect(mockClient.snapshot.indexedBatches.isEmpty)
+
+        // Enable Spotlight -> indexes project + 12 cues
+        model.setSpotlightIndexingEnabled(true, for: job.uid)
+        await model.waitForSpotlightTasks()
+        #expect(job.isSpotlightIndexingEnabled)
+        #expect(mockClient.snapshot.indexedBatches.count == 1)
+        #expect(mockClient.snapshot.indexedBatches[0].count == cues.count + 1)
+
+        // Deep-link activation routes directly to matching job + cue
+        let targetCue = try #require(cues.first(where: { $0.index == 7 }))
+        let activity = NSUserActivity(activityType: CSSearchableItemActionType)
+        activity.userInfo = [
+            CSSearchableItemActivityIdentifier: SpotlightDeepLink.cueUniqueIdentifier(projectID: job.uid, cueID: targetCue.uid),
+        ]
+        #expect(model.handleSpotlightActivity(activity))
+        #expect(model.selectedJobUID == job.uid)
+        #expect(model.selectedCueUID == targetCue.uid)
+        #expect(model.sidebar == .flaggedReview)
+
+        // Toggle Spotlight OFF -> deletes domain and emits zero new index batches
+        let deletedBeforeOff = mockClient.snapshot.deletedDomains.count
+        model.setSpotlightIndexingEnabled(false, for: job.uid)
+        await model.waitForSpotlightTasks()
+        #expect(!job.isSpotlightIndexingEnabled)
+        #expect(mockClient.snapshot.indexedBatches.count == 1)
+        #expect(mockClient.snapshot.deletedDomains.count == deletedBeforeOff + 1)
+        #expect(mockClient.snapshot.deletedDomains.last == expectedDomain)
+
+        // Re-enable then delete job -> guarantees domain removal on project deletion
+        model.setSpotlightIndexingEnabled(true, for: job.uid)
+        await model.waitForSpotlightTasks()
+        let deletedBeforeRemove = mockClient.snapshot.deletedDomains.count
+
+        model.deleteJob(uid: job.uid)
+        await model.waitForSpotlightTasks()
+        #expect(mockClient.snapshot.deletedDomains.count == deletedBeforeRemove + 1)
+        #expect(mockClient.snapshot.deletedDomains.last == expectedDomain)
+    }
+
+    // MARK: - 4. Bundled CC0 Sample Project & Non-AI AppIntents
+
+    @Test("Bundled CC0 Sample Project materializes cleanly offline without touching existing projects")
+    @MainActor
+    func bundledCC0SampleMaterializationOffline() throws {
+        let root = try makeTempDirectory(prefix: "mls-sample-app")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sample = BundledSampleProjectEngine.makeSampleProject()
+        #expect(sample.title == "MLS Sample — Rooftop Signal (CC0)")
+        #expect(sample.cues.count == 12)
+        #expect(sample.cues.count(where: { $0.isTypeset && $0.zone == .top }) == 2)
+        #expect(sample.cues.contains(where: { $0.text.contains("Ren-senpai") }))
+        #expect(sample.cues.contains(where: { $0.text.contains("Hana-san") }))
+        #expect(sample.cues.contains(where: { $0.isItalic && $0.text.contains("♪") }))
+        #expect(sample.translatorNotes.count == 1)
+        #expect(sample.preset.characterSheet.characters.count == 2)
+        #expect(sample.preset.characterSheet.relationships.count == 2)
+        #expect(sample.preset.glossaryEntries.count >= 4)
+        #expect(sample.preset.assStyleOptions.assFontName == "Helvetica Neue")
+        #expect(BundledSampleProjectEngine.cc0NoticeText.contains("CC0 1.0 Universal"))
+
+        // Verify intentional QC cue triggers SubtitleQCLinter immediately
+        let qcReport = SubtitleQCLinter.lint(
+            cues: sample.cues.map {
+                SubtitleQCCueInput(
+                    id: $0.id,
+                    index: $0.index,
+                    startMs: $0.startMs,
+                    endMs: $0.endMs,
+                    zone: $0.zone,
+                    text: $0.text,
+                    isTypeset: $0.isTypeset
+                )
+            }
+        )
+        #expect(!qcReport.isClean)
+        #expect(qcReport.fixableIssueCount >= 1)
+
+        // Materialize in AppModel while an existing user project is present
+        let model = try makeTestModel(assetsRoot: root, spotlightClient: NoOpSpotlightIndexClient())
+        let existingJob = ExtractionJob(title: "Existing User Episode", sourcePath: "/tmp/user_ep.mkv")
+        model.container.mainContext.insert(existingJob)
+        try model.container.mainContext.save()
+
+        let created = model.openBundledCC0SampleProject()
+        #expect(created.title == BundledSampleProjectEngine.sampleTitle)
+        #expect(model.fetchJob(uid: existingJob.uid)?.title == "Existing User Episode")
+        #expect(model.fetchCues(for: created.uid).count == 12)
+        #expect(model.translatorNotesByProject[created.uid]?.count == 1)
+    }
+
+    @Test("Non-AI AppIntents execute deterministically offline")
+    @MainActor
+    func nonAIAppIntentsExecuteOffline() async throws {
+        let root = try makeTempDirectory(prefix: "mls-intents-test")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. CreateCC0SampleBundleIntent
+        let sampleDir = root.appending(path: "intent_sample", directoryHint: .isDirectory)
+        let createIntent = CreateCC0SampleBundleIntent(outputFolderPath: sampleDir.path)
+        let createResult = try await createIntent.perform()
+        #expect(createResult.value?.contains("12 cues") == true)
+
+        let assURL = sampleDir.appending(path: "\(BundledSampleProjectEngine.sampleStem).ass", directoryHint: .notDirectory)
+        #expect(FileManager.default.fileExists(atPath: assURL.path))
+
+        // 2. RunSubtitleQCLintIntent
+        let qcIntent = RunSubtitleQCLintIntent(subtitleFile: IntentFile(fileURL: assURL), maxCPS: 20.0)
+        let qcResult = try await qcIntent.perform()
+        #expect(qcResult.value?.contains("12 cues") == true)
+
+        // 3. ConvertSubtitleFormatIntent (preserving .enm.vtt sidecar)
+        let vttURL = root.appending(path: "converted.vtt", directoryHint: .notDirectory)
+        let convertIntent = ConvertSubtitleFormatIntent(
+            subtitleFile: IntentFile(fileURL: assURL),
+            format: .vtt,
+            outputPath: vttURL.path,
+            includeHonorificsENM: true
+        )
+        let convertResult = try await convertIntent.perform()
+        #expect(convertResult.value?.contains(".enm.vtt") == true)
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "converted.enm.vtt").path))
+
+        // 4. VerifyProjectArchiveIntent
+        let layout = ProjectStorageLayout(baseURL: root.appending(path: "store", directoryHint: .isDirectory))
+        let archiveURL = root.appending(path: "intent_check.mlosarchive", directoryHint: .notDirectory)
+        let projectID = UUID()
+        _ = try ProjectArchiveEngine.createArchive(
+            projectID: projectID,
+            projectTitle: "Intent Archive",
+            episodeTitle: "Intent Archive",
+            appVersion: "1.2.0",
+            stateSnapshot: ProjectArchiveStateSnapshot(
+                job: ArchivedExtractionJob(uid: projectID, title: "Intent Archive", sourcePath: "/tmp/a.mkv", cueCount: 1),
+                cues: [ArchivedSubtitleCue(jobUID: projectID, index: 1, startMs: 0, endMs: 1_500, editedText: "Line one")]
+            ),
+            storageLayout: layout,
+            to: archiveURL
+        )
+
+        let verifyIntent = VerifyProjectArchiveIntent(archiveFile: IntentFile(fileURL: archiveURL))
+        let verifyResult = try await verifyIntent.perform()
+        #expect(verifyResult.value?.contains("Verified intent_check.mlosarchive") == true)
+        #expect(verifyResult.value?.contains("1 cues") == true)
+    }
+}

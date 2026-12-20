@@ -103,6 +103,8 @@ final class ExtractionJob {
     var trackCueInclusionOverridesJSON: String? = nil
     /// 12-22 optional per-job Vocal Isolation Before STT mode (`nil` inherits global Stage 1.5 setting, defaulting to `.off`).
     var vocalIsolationModeRawValue: String? = nil
+    /// 12-16b explicit per-project opt-in for macOS CoreSpotlight indexing (default `false`; never affects Stage caches or `MasteringFingerprint`).
+    var isSpotlightIndexingEnabled: Bool = false
     var createdAt: Date = Date.now
 
     var vocalIsolationModeOverride: VocalIsolationMode? {

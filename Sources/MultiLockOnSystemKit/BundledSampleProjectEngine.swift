@@ -257,9 +257,9 @@ public enum BundledSampleProjectEngine: Sendable {
         let assStyleOptions = ASSStyleOptions(
             assFontName: "Helvetica Neue",
             assFontSize: 48,
-            assOutlineWidth: 2.2,
+            assOutlineWidth: 2.0,
             assShadowDepth: 1.0,
-            assMarginV: 42,
+            assMarginV: 40,
             globalTimingOffsetMs: 0
         )
         let assStyleProfile = ShowPresetASSStyleProfile.mlsDefault(from: assStyleOptions)

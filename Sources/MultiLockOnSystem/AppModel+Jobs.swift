@@ -1,3 +1,4 @@
+@preconcurrency import CoreSpotlight
 import Foundation
 import MultiLockOnSystemKit
 import SwiftData
@@ -133,11 +134,216 @@ extension AppModel {
                 Task { @MainActor in self?.extractionErrorMessage = message }
             }
         }
+        removeSpotlightIndex(for: uid)
         if selectedJobUID == uid {
             selectedJobUID = firstJob()?.uid
         }
         cacheRevision &+= 1
         syncMenuState()
+    }
+
+    // MARK: - 12-16b CoreSpotlight Per-Project Opt-In & Deep-Link Activation
+
+    func setSpotlightIndexingEnabled(
+        _ enabled: Bool,
+        for jobUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let job = fetchJob(uid: jobUID) else { return }
+        let previous = job.isSpotlightIndexingEnabled
+        guard previous != enabled else { return }
+        job.isSpotlightIndexingEnabled = enabled
+        try? container.mainContext.save()
+        syncSpotlightIndex(for: jobUID)
+
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.setSpotlightIndexingEnabled(previous, for: jobUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName(enabled ? "Enable Spotlight Indexing" : "Disable Spotlight Indexing")
+    }
+
+    func spotlightProjectInput(for jobUID: UUID) -> SpotlightProjectInput? {
+        guard let job = fetchJob(uid: jobUID) else { return nil }
+        let cues = fetchCues(for: jobUID).map { cue in
+            SpotlightCueInput(
+                id: cue.uid,
+                index: cue.index,
+                startMs: cue.startMs,
+                endMs: cue.endMs,
+                text: cue.editedText,
+                originalText: cue.sttOriginal,
+                speakerLabel: cue.sttSpeakerLabel,
+                isTypeset: cue.isTypeset,
+                isNoise: cue.isNoise
+            )
+        }
+        return SpotlightProjectInput(
+            projectID: job.uid,
+            title: job.title,
+            presetName: job.presetName,
+            isSpotlightIndexingEnabled: job.isSpotlightIndexingEnabled,
+            cues: cues
+        )
+    }
+
+    func syncSpotlightIndex(for jobUID: UUID) {
+        spotlightTasks[jobUID]?.cancel()
+        let service = spotlightIndexService
+        if let input = spotlightProjectInput(for: jobUID) {
+            spotlightTasks[jobUID] = Task { [weak self] in
+                try? await service.syncProject(input)
+                await MainActor.run {
+                    if self?.spotlightTasks[jobUID]?.isCancelled == false {
+                        self?.spotlightTasks[jobUID] = nil
+                    }
+                }
+            }
+        } else {
+            removeSpotlightIndex(for: jobUID)
+        }
+    }
+
+    func removeSpotlightIndex(for projectID: UUID) {
+        spotlightTasks[projectID]?.cancel()
+        let service = spotlightIndexService
+        spotlightTasks[projectID] = Task { [weak self] in
+            try? await service.removeProject(projectID: projectID)
+            await MainActor.run {
+                if self?.spotlightTasks[projectID]?.isCancelled == false {
+                    self?.spotlightTasks[projectID] = nil
+                }
+            }
+        }
+    }
+
+    func waitForSpotlightTasks() async {
+        let active = Array(spotlightTasks.values)
+        for task in active {
+            await task.value
+        }
+    }
+
+    @discardableResult
+    func handleSpotlightActivity(_ userActivity: NSUserActivity) -> Bool {
+        guard userActivity.activityType == CSSearchableItemActionType,
+              let identifier = userActivity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+              let deepLink = SpotlightDeepLink.parse(uniqueIdentifier: identifier)
+        else { return false }
+        return openSpotlightDeepLink(deepLink)
+    }
+
+    @discardableResult
+    func openSpotlightDeepLink(_ deepLink: SpotlightDeepLink) -> Bool {
+        guard let job = fetchJob(uid: deepLink.projectID) else { return false }
+        selectedJobUID = job.uid
+        if let cueID = deepLink.cueID,
+           let cue = fetchCue(uid: cueID),
+           cue.jobUID == job.uid
+        {
+            selectedCueUID = cue.uid
+            if !cue.isFlagged {
+                reviewFilter = .allCues
+            }
+            sidebar = .flaggedReview
+        } else {
+            sidebar = .captureQueue
+        }
+        syncMenuState()
+        return true
+    }
+
+    // MARK: - 12-16b Bundled CC0 Sample Project (1-Click Offline Launcher)
+
+    /// Materializes the 100% original CC0 sample project into SwiftData and `Projects/<id>/` offline
+    /// without touching any existing user projects.
+    @discardableResult
+    func openBundledCC0SampleProject() -> ExtractionJob {
+        let sample = BundledSampleProjectEngine.makeSampleProject()
+
+        let preset: ShowPreset
+        if let existing = fetchPresets().first(where: { $0.name == sample.preset.name }) {
+            preset = existing
+        } else {
+            let created = ShowPreset(
+                name: sample.preset.name,
+                sourceLanguage: sample.preset.sourceLanguage,
+                hasTopZone: sample.preset.hasTopZone,
+                assStyleOptions: sample.preset.assStyleOptions,
+                glossaryEntries: sample.preset.glossaryEntries
+            )
+            created.honorificsPolicy = sample.preset.honorificsPolicy
+            created.characterSheet = sample.preset.characterSheet
+            created.assStyleProfile = sample.preset.assStyleProfile
+            created.staffCredits = sample.preset.staffCredits
+            container.mainContext.insert(created)
+            preset = created
+        }
+
+        let nextOrder = (fetchJobs().map(\.queueOrder).max() ?? -1) + 1
+        let flaggedCount = sample.cues.count { !$0.isVerified }
+        let job = ExtractionJob(
+            uid: sample.projectID,
+            title: sample.title,
+            sourcePath: "",
+            status: .completed,
+            selectedAudioTrackIndex: 0,
+            selectedAudioTrackLabel: "Offline CC0 Sample (No Video Required)",
+            presetUID: preset.uid,
+            presetName: preset.name,
+            cueCount: sample.cues.count,
+            flaggedCount: flaggedCount,
+            durationSeconds: sample.durationSeconds,
+            videoCodec: "offline",
+            videoWidth: sample.videoWidth,
+            videoHeight: sample.videoHeight,
+            frameRate: sample.frameRate
+        )
+        job.queueOrder = nextOrder
+        job.activeStageSummary = "CC0 Sample Ready (Offline)"
+        job.isSpotlightIndexingEnabled = false
+        container.mainContext.insert(job)
+
+        for spec in sample.cues {
+            let cue = SubtitleCue(
+                uid: spec.id,
+                jobUID: sample.projectID,
+                index: spec.index,
+                startMs: spec.startMs,
+                endMs: spec.endMs,
+                zoneRaw: spec.zone.rawValue,
+                engineAText: spec.text,
+                engineBText: spec.text,
+                editedText: spec.text,
+                isItalic: spec.isItalic,
+                isVerified: spec.isVerified,
+                flagReasons: spec.flagReasons,
+                sttOriginal: spec.sttOriginal,
+                sttRomanized: spec.sttRomanized,
+                sttEnglish: spec.sttEnglish,
+                qaNote: spec.qaNote
+            )
+            cue.sttSpeakerLabel = spec.speakerLabel
+            cue.isTypeset = spec.isTypeset
+            cue.typesetCategory = spec.typesetCategory
+            container.mainContext.insert(cue)
+        }
+
+        try? container.mainContext.save()
+
+        let notes = sample.translatorNotes
+        let notesStore = TranslatorNotesStore.forJob(sample.projectID, rootDirectory: presetAssetsRootDirectory)
+        translatorNotesByProject[sample.projectID] = notes
+        translatorNotesRevision &+= 1
+        enqueueCacheWrite { _ in
+            try? notesStore.save(notes)
+        }
+
+        selectedJobUID = job.uid
+        selectedCueUID = sample.cues.first?.id
+        sidebar = .captureQueue
+        invalidateExportContext()
+        syncMenuState()
+        return job
     }
 
     func selectAudioTrack(

@@ -265,6 +265,13 @@ struct CaptureQueuePage: View {
                             }
                             .buttonStyle(.bordered)
                             .help("Restore a SHA-256 verified .mlosarchive complete project backup into your library")
+
+                            Button("Open CC0 Sample Project") {
+                                _ = model.openBundledCC0SampleProject()
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Open Bundled CC0 Sample Project")
+                            .help("Load a 100% original CC0 12-cue anime sample project offline with Character Sheet, Glossary, Translator Note, and QC demo cue")
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -431,6 +438,9 @@ struct CaptureQueuePage: View {
                                 },
                                 onOpenInBitmapSubs: {
                                     model.openJobInBitmapSubs(job.uid, undoManager: undoManager)
+                                },
+                                onToggleSpotlightIndexing: { enabled in
+                                    model.setSpotlightIndexingEnabled(enabled, for: job.uid, undoManager: undoManager)
                                 }
                             )
                             .gridProbe("metadata", area: "page")
@@ -598,6 +608,13 @@ struct CaptureQueuePage: View {
                         model.presentRestoreProjectArchivePanel()
                     }
                     .help("Verify SHA-256 digests and restore a complete .mlosarchive backup")
+
+                    Divider()
+
+                    Button("Open CC0 Sample Project", systemImage: "sparkles.rectangle.stack") {
+                        _ = model.openBundledCC0SampleProject()
+                    }
+                    .help("Create a fresh offline copy of the 100% original CC0 sample project without touching existing projects")
                 }
                 .accessibilityLabel("Project Bundle and Archive")
                 .help("Export or import .zgmfx bundles and SHA-256 verified .mlosarchive complete project backups")
@@ -825,6 +842,7 @@ private struct SelectedJobMetadataCard: View {
     let onAttachCompanionMedia: () -> Void
     let onDetachCompanionMedia: () -> Void
     let onOpenInBitmapSubs: () -> Void
+    let onToggleSpotlightIndexing: (Bool) -> Void
 
     private var tracks: [AudioTrackInfo] {
         job.probedAudioTracks
@@ -1050,6 +1068,28 @@ private struct SelectedJobMetadataCard: View {
                             help: "Attenuate stereo BGM locally before Stage 1.5 STT (zero silent downloads; separated in Stage 1.5 cache key)"
                         ) { $0.title }
                         .labelsHidden()
+                    }
+                    GridRow {
+                        HStack(spacing: Space.xs) {
+                            Text("Spotlight")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            InfoPopoverButton(
+                                title: "Index in Spotlight",
+                                message: "Opt in per project to index this episode's title and subtitle cues in macOS Spotlight. Turning this off or deleting the project immediately removes all indexed items."
+                            )
+                        }
+                        Toggle(
+                            "Index in Spotlight",
+                            isOn: Binding(
+                                get: { job.isSpotlightIndexingEnabled },
+                                set: { onToggleSpotlightIndexing($0) }
+                            )
+                        )
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .accessibilityLabel("Index in Spotlight")
+                        .help("Opt in to index this project and its cues in macOS Spotlight; turning off or deleting the project removes its entries immediately")
                     }
                 }
             }

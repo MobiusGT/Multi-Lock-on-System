@@ -134,6 +134,10 @@ struct AppCommandSet: Commands {
                 model.requestOpenBDMVPanel()
             }
 
+            Button("Open CC0 Sample Project") {
+                _ = model.openBundledCC0SampleProject()
+            }
+
             Divider()
 
             Button("Export…") {

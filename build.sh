@@ -42,7 +42,9 @@ swift build --arch arm64 -c "$config" --package-path "$here" --scratch-path "$sc
 grep -E "error|warning|Build complete" "$build_log" | grep -v "^\[" || true
 rm -f "$build_log"
 [[ "$build_ok" == 1 ]] || { echo "build failed"; exit 1; }
-bin=$(swift build --arch arm64 -c "$config" --package-path "$here" --scratch-path "$scratch" --show-bin-path)/$target_name
+bin_dir=$(swift build --arch arm64 -c "$config" --package-path "$here" --scratch-path "$scratch" --show-bin-path)
+bin="$bin_dir/$target_name"
+cli_bin="$bin_dir/mls-cli"
 [[ -x "$bin" ]] || { echo "build failed"; exit 1; }
 stale=$(find "$here/Sources" -name '*.swift' -newer "$bin" | head -1)
 if [[ -n "$stale" ]]; then
@@ -66,22 +68,50 @@ if [[ "$built_archs" != "arm64" ]]; then
 fi
 
 # Remove build-machine search paths before signing.
-rpaths=$(otool -l "$exe" | awk '
-  $1 == "cmd" { in_rpath = ($2 == "LC_RPATH") }
-  in_rpath && $1 == "path" {
-    sub(/^[[:space:]]*path[[:space:]]+/, "")
-    sub(/ \(offset [0-9]+\)$/, "")
-    if (!seen[$0]++) print
-  }
-')
-while IFS= read -r rpath; do
-  case "$rpath" in
-    @executable_path/../Frameworks) continue ;;
-    "$scratch"|"$scratch"/*|"$HOME"|"$HOME"/*|/tmp|/tmp/*|/private/tmp|/private/tmp/*)
-      install_name_tool -delete_rpath "$rpath" "$exe"
-      ;;
-  esac
-done <<< "$rpaths"
+strip_build_rpaths() {
+  local target_bin="$1"
+  local rpaths
+  rpaths=$(otool -l "$target_bin" | awk '
+    $1 == "cmd" { in_rpath = ($2 == "LC_RPATH") }
+    in_rpath && $1 == "path" {
+      sub(/^[[:space:]]*path[[:space:]]+/, "")
+      sub(/ \(offset [0-9]+\)$/, "")
+      if (!seen[$0]++) print
+    }
+  ')
+  while IFS= read -r rpath; do
+    case "$rpath" in
+      @executable_path/../Frameworks) continue ;;
+      "$scratch"|"$scratch"/*|"$HOME"|"$HOME"/*|/tmp|/tmp/*|/private/tmp|/private/tmp/*)
+        install_name_tool -delete_rpath "$rpath" "$target_bin"
+        ;;
+    esac
+  done <<< "$rpaths"
+}
+strip_build_rpaths "$exe"
+
+# Stage headless mls-cli alongside MultiLockOnSystem when built.
+cli_exe=""
+if [[ -x "$cli_bin" ]]; then
+  cli_exe="$app/Contents/MacOS/mls-cli"
+  cp "$cli_bin" "$cli_exe"
+  cli_archs=$(lipo -archs "$cli_exe")
+  if [[ "$cli_archs" != "arm64" ]]; then
+    echo "error: expected arm64-only mls-cli binary, got: $cli_archs" >&2
+    exit 1
+  fi
+  strip_build_rpaths "$cli_exe"
+fi
+
+# Preserve SwiftPM-generated AppIntents metadata when emitted.
+for intents_meta in \
+  "$bin_dir/Metadata.appintents" \
+  "$bin_dir/${target_name}_${target_name}.bundle/Metadata.appintents"; do
+  if [[ -d "$intents_meta" ]]; then
+    cp -R "$intents_meta" "$app/Contents/Resources/Metadata.appintents"
+    break
+  fi
+done
 
 sed -e "s/__BUILD__/$(date +%Y%m%d%H%M)/" "$here/Info.plist.in" > "$app/Contents/Info.plist"
 
@@ -150,6 +180,13 @@ if [[ "$identity" == "-" ]]; then
 fi
 if (( release_signing )); then
   sign_args+=(--options runtime --timestamp --entitlements "$here/tools/entitlements.plist")
+fi
+if [[ -n "$cli_exe" && -x "$cli_exe" ]]; then
+  codesign "${sign_args[@]}" "$cli_exe" || {
+    rc=$?
+    echo "error: mls-cli signing failed (exit $rc)" >&2
+    exit "$rc"
+  }
 fi
 codesign "${sign_args[@]}" "$app" || {
   rc=$?
