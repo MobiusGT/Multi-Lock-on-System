@@ -215,6 +215,38 @@ struct ContentView: View {
             SeasonRelinkPreviewSheet(session: session, undoManager: undoManager)
                 .environment(model)
         }
+        .sheet(
+            item: Binding(
+                get: { model.spreadsheetImportSession },
+                set: { session in
+                    if session == nil { model.closeSpreadsheetImportSession() }
+                }
+            )
+        ) { session in
+            SpreadsheetRoundTripSheetView(session: session, undoManager: undoManager)
+                .environment(model)
+        }
+        .sheet(
+            item: Binding(
+                get: { model.projectArchiveExportSession },
+                set: { model.projectArchiveExportSession = $0 }
+            )
+        ) { session in
+            ProjectArchiveExportSheetView(session: session)
+                .environment(model)
+        }
+        .sheet(
+            item: Binding(
+                get: { model.projectArchiveRestoreSession },
+                set: { session in
+                    if session == nil { model.projectArchiveRestoreSession?.task?.cancel() }
+                    model.projectArchiveRestoreSession = session
+                }
+            )
+        ) { session in
+            ProjectArchiveRestoreSheetView(session: session)
+                .environment(model)
+        }
         .alert(
             "Verify Replacement Media",
             isPresented: Binding(

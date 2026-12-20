@@ -273,6 +273,8 @@ nonisolated struct ExportContext: Sendable {
     var customHonorifics: [CustomHonorificRule] = []
     /// 12-20b-1 persisted manual per-cue inclusion/exclusion overrides for the Signs & Songs Track Builder.
     var trackCueOverrides: [TrackCueInclusionOverride] = []
+    /// 12-21c-2 cue-attached Translator Notes store under `Projects/<id>/translator_notes/notes.json`.
+    var translatorNotesStore: TranslatorNotesStore?
 
     /// Builds a deterministic Kit `MasteringExportPlan` for filename preview, collision checks, and writing.
     func makeExportPlan(
@@ -361,7 +363,8 @@ nonisolated struct ExportContext: Sendable {
             ),
             sourceMediaFingerprint: resolvedSourceFP,
             speakerStyleOverrides: options.speakerStyleOverrides ?? [:],
-            outputTracks: outputTracks
+            outputTracks: outputTracks,
+            visibleTranslatorNotes: options.translatorNotes
         )
         let fp = MasteringOperationsEngine.computeMasteringFingerprint(input)
         let summary = MasteringExportInputsSummary(
@@ -417,14 +420,23 @@ nonisolated struct ExportContext: Sendable {
     }
 
     /// 12-18: Release Notes start checked when there is something to write: approved translation
-    /// revisions (or Sub Compare picks), or logged Theater QC notes that the export will append.
-    static func defaultIncludesReleaseNotes(revisionCount: Int, theaterQCNoteCount: Int, includeTheaterQCNotes: Bool) -> Bool {
-        revisionCount > 0 || (includeTheaterQCNotes && theaterQCNoteCount > 0)
+    /// revisions (or Sub Compare picks), logged Theater QC notes, or Release Notes translator notes.
+    static func defaultIncludesReleaseNotes(
+        revisionCount: Int,
+        theaterQCNoteCount: Int,
+        includeTheaterQCNotes: Bool,
+        releaseNotesTranslatorCount: Int = 0
+    ) -> Bool {
+        revisionCount > 0 || (includeTheaterQCNotes && theaterQCNoteCount > 0) || releaseNotesTranslatorCount > 0
     }
 
     var defaultIncludesReleaseNotes: Bool {
-        Self.defaultIncludesReleaseNotes(
-            revisionCount: revisions.count, theaterQCNoteCount: theaterQCNoteCount, includeTheaterQCNotes: includeTheaterQCNotes
+        let releaseTLCount = options.translatorNotes.count { $0.visibility == .releaseNotesMarkdown }
+        return Self.defaultIncludesReleaseNotes(
+            revisionCount: revisions.count,
+            theaterQCNoteCount: theaterQCNoteCount,
+            includeTheaterQCNotes: includeTheaterQCNotes,
+            releaseNotesTranslatorCount: releaseTLCount
         )
     }
 
@@ -519,6 +531,9 @@ nonisolated struct ExportContext: Sendable {
             if includeTheaterQCNotes {
                 snapshot.options.releaseNotesAppendix = TheaterQCEngine.formatMarkdownSection(notes: notes)
             }
+        }
+        if let tlStore = translatorNotesStore, let tlNotes = try? tlStore.load() {
+            snapshot.options.translatorNotes = tlNotes
         }
         if snapshot.directory == nil, let trackPath {
             let parent = URL(fileURLWithPath: trackPath).deletingLastPathComponent()
@@ -705,6 +720,8 @@ extension AppModel {
             )
             context.theaterQCStore = theaterQCStore(for: .subCompareSession(subCompareSessionID))
             context.includeTheaterQCNotes = theaterQCIncludeInReleaseNotes
+            context.translatorNotesStore = translatorNotesStore(for: subCompareSessionID)
+            context.options.translatorNotes = loadTranslatorNotesSync(for: subCompareSessionID)
             context.exportRecordStore = EpisodeExportRecordStore.forSubCompareSession(
                 subCompareSessionID, rootDirectory: presetAssetsRootDirectory
             )
@@ -749,6 +766,8 @@ extension AppModel {
         )
         context.theaterQCStore = theaterQCStore(for: .job(job.uid))
         context.includeTheaterQCNotes = theaterQCIncludeInReleaseNotes
+        context.translatorNotesStore = translatorNotesStore(for: job.uid)
+        context.options.translatorNotes = loadTranslatorNotesSync(for: job.uid)
         context.exportRecordStore = EpisodeExportRecordStore.forJob(job.uid, rootDirectory: presetAssetsRootDirectory)
         context.filenameTemplate = preset?.resolvedExportFilenameTemplate
         context.sourceVideoInfo = job.probedMediaInfo

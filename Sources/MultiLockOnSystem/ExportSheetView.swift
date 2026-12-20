@@ -902,6 +902,63 @@ struct ExportSheetView: View {
                     )
                 }
 
+                if let tlSummary = translatorNotesSummary {
+                    Divider()
+                    HStack(spacing: Space.sm) {
+                        Label("Cue Translator Notes", systemImage: "note.text")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        if tlSummary.assTop > 0 {
+                            StatusBadge(title: "\(tlSummary.assTop) ASS Top (TLNote)", symbol: "captions.bubble", tone: .info)
+                        }
+                        if tlSummary.releaseNotes > 0 {
+                            StatusBadge(title: "\(tlSummary.releaseNotes) Release Notes", symbol: "doc.text", tone: .ready)
+                        }
+                        if tlSummary.hidden > 0 {
+                            StatusBadge(title: "\(tlSummary.hidden) Internal", symbol: "eye.slash", tone: .neutral)
+                        }
+                        Spacer()
+                    }
+                }
+
+                Divider()
+                HStack(spacing: Space.sm) {
+                    Label("Spreadsheet Round-Trip", systemImage: "tablecells")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Export .xlsx…") {
+                        if let scope = currentExportScope {
+                            model.presentExportSpreadsheetPanel(scope: scope, format: .xlsx)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(context == nil)
+                    .help("Export cues with stable UUIDs, baseline hashes, locks, and translator notes to Excel (.xlsx)")
+
+                    Button("Export .csv…") {
+                        if let scope = currentExportScope {
+                            model.presentExportSpreadsheetPanel(scope: scope, format: .csv)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(context == nil)
+                    .help("Export cues with stable UUIDs and baseline hashes to UTF-8 CSV (.csv)")
+
+                    Button("Import Spreadsheet…") {
+                        if let scope = currentExportScope {
+                            dismiss()
+                            model.presentImportSpreadsheetPanel(scope: scope)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(context == nil)
+                    .help("Re-import a .csv or .xlsx file with stale-translation conflict resolution and Checkpoint Diff preview")
+                }
+
                 if let plan = liveExportPlan, !plan.targets.isEmpty {
                     Divider()
                     liveFilenamePreviewRow(plan)
@@ -1043,10 +1100,26 @@ struct ExportSheetView: View {
         }
     }
 
+    private var currentExportScope: CheckpointScope? {
+        guard let context else { return nil }
+        return context.isComparison ? .subCompareSession(context.id) : .job(context.id)
+    }
+
+    private var translatorNotesSummary: (assTop: Int, releaseNotes: Int, hidden: Int)? {
+        guard let notes = context?.options.translatorNotes, !notes.isEmpty else { return nil }
+        let assTop = notes.count { $0.visibility == .assTopStyle }
+        let releaseNotes = notes.count { $0.visibility == .releaseNotesMarkdown }
+        let hidden = notes.count { $0.visibility == .hiddenInternal }
+        return (assTop, releaseNotes, hidden)
+    }
+
     private var releaseNotesDetail: String {
         var parts: [String] = []
         if revisionCount > 0 {
             parts.append("\(revisionCount) \(isSubCompareExport ? "track selection / AI polish note" : "approved translation revision")\(revisionCount == 1 ? "" : "s")")
+        }
+        if let tlSummary = translatorNotesSummary, tlSummary.releaseNotes > 0 {
+            parts.append("\(tlSummary.releaseNotes) translator \(tlSummary.releaseNotes == 1 ? "note" : "notes")")
         }
         if theaterQCNoteCount > 0 {
             parts.append("\(theaterQCNoteCount) Theater QC \(theaterQCNoteCount == 1 ? "note" : "notes")")

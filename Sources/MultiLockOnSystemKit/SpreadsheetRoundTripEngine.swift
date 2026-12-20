@@ -779,25 +779,26 @@ public enum SpreadsheetRoundTripEngine: Sendable {
 
         var rows: [[String]] = []
         var currentRow: [String] = []
-        var field = ""
+        var field = String.UnicodeScalarView()
         var inQuotes = false
-        var idx = text.startIndex
+        let scalars = text.unicodeScalars
+        var idx = scalars.startIndex
 
-        while idx < text.endIndex {
-            let ch = text[idx]
+        while idx < scalars.endIndex {
+            let ch = scalars[idx]
             if inQuotes {
                 if ch == "\"" {
-                    let next = text.index(after: idx)
-                    if next < text.endIndex, text[next] == "\"" {
+                    let next = scalars.index(after: idx)
+                    if next < scalars.endIndex, scalars[next] == "\"" {
                         field.append("\"")
-                        idx = text.index(after: next)
+                        idx = scalars.index(after: next)
                     } else {
                         inQuotes = false
                         idx = next
                     }
                 } else {
                     field.append(ch)
-                    idx = text.index(after: idx)
+                    idx = scalars.index(after: idx)
                 }
             } else {
                 switch ch {
@@ -807,31 +808,31 @@ public enum SpreadsheetRoundTripEngine: Sendable {
                     } else {
                         field.append(ch)
                     }
-                    idx = text.index(after: idx)
+                    idx = scalars.index(after: idx)
                 case ",":
-                    currentRow.append(field)
-                    field = ""
-                    idx = text.index(after: idx)
+                    currentRow.append(String(field))
+                    field = String.UnicodeScalarView()
+                    idx = scalars.index(after: idx)
                 case "\r":
-                    currentRow.append(field)
-                    field = ""
+                    currentRow.append(String(field))
+                    field = String.UnicodeScalarView()
                     rows.append(currentRow)
                     currentRow = []
-                    let next = text.index(after: idx)
-                    if next < text.endIndex, text[next] == "\n" {
-                        idx = text.index(after: next)
+                    let next = scalars.index(after: idx)
+                    if next < scalars.endIndex, scalars[next] == "\n" {
+                        idx = scalars.index(after: next)
                     } else {
                         idx = next
                     }
                 case "\n":
-                    currentRow.append(field)
-                    field = ""
+                    currentRow.append(String(field))
+                    field = String.UnicodeScalarView()
                     rows.append(currentRow)
                     currentRow = []
-                    idx = text.index(after: idx)
+                    idx = scalars.index(after: idx)
                 default:
                     field.append(ch)
-                    idx = text.index(after: idx)
+                    idx = scalars.index(after: idx)
                 }
             }
         }
@@ -840,7 +841,7 @@ public enum SpreadsheetRoundTripEngine: Sendable {
             throw SpreadsheetRoundTripError.invalidCSV("unterminated quoted field")
         }
         if !field.isEmpty || !currentRow.isEmpty {
-            currentRow.append(field)
+            currentRow.append(String(field))
             rows.append(currentRow)
         }
         return rows

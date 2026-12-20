@@ -145,6 +145,7 @@ struct MagneticTimelinePreferences: Equatable {
 @Observable
 final class AppModel {
     let container: ModelContainer
+    let assetsRootOverride: URL?
     let dependencies = DependencyManager()
     let workerSync = WorkerSyncService()
     let modelCache = ModelCacheManager()
@@ -215,6 +216,15 @@ final class AppModel {
 
     // MARK: - 12-19a Checkpoints & Diff (`AppModel+Checkpoints.swift`, `EpisodeCheckpointsSheetView.swift`)
     var episodeCheckpoints: EpisodeCheckpointsSession? = nil
+
+    // MARK: - 12-21c-2 Translator Notes, Spreadsheet Round-Trip & Complete Project Archive
+    var translatorNotesByProject: [UUID: [TranslatorNoteRecord]] = [:]
+    var translatorNotesRevision: UInt64 = 0
+    @ObservationIgnored var translatorNotesLoadTasks: [UUID: Task<Void, Never>] = [:]
+    var spreadsheetImportSession: SpreadsheetImportSession? = nil
+    var projectArchiveExportSession: ProjectArchiveExportSession? = nil
+    var projectArchiveRestoreSession: ProjectArchiveRestoreSession? = nil
+    var projectArchiveNotice: ProjectArchiveNotice? = nil
 
     var hdrOutputEnabled: Bool {
         get { viewerPreferences.hdrOutputEnabled }
@@ -977,11 +987,18 @@ final class AppModel {
         return try? PacketIndexCache(directory: dir)
     }
 
-    init(container: ModelContainer, audioOutputEnabled: Bool = !Store.isOverridden) {
+    init(
+        container: ModelContainer,
+        audioOutputEnabled: Bool = !Store.isOverridden,
+        assetsRootOverride: URL? = nil
+    ) {
         self.container = container
+        self.assetsRootOverride = assetsRootOverride
         let isEphemeralTestStore = Store.isOverridden || container.configurations.allSatisfy(\.isStoredInMemoryOnly)
         let cacheBase: URL
-        if isEphemeralTestStore {
+        if let assetsRootOverride {
+            cacheBase = assetsRootOverride
+        } else if isEphemeralTestStore {
             cacheBase = FileManager.default.temporaryDirectory
                 .appending(path: "MultiLockOnSystem-test-assets", directoryHint: .isDirectory)
         } else {
@@ -1114,6 +1131,9 @@ final class AppModel {
         mediaStatusCheckTask?.cancel()
         seasonRelinkScanTask?.cancel()
         nativeBitmapProbeTask?.cancel()
+        for task in translatorNotesLoadTasks.values { task.cancel() }
+        spreadsheetImportSession?.task?.cancel()
+        projectArchiveRestoreSession?.task?.cancel()
     }
 
     func pipelineStages(for job: ExtractionJob?) -> [PipelineStage] {

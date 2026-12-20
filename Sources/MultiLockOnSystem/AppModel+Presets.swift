@@ -970,6 +970,9 @@ extension AppModel {
     /// Root folder for persisted preset and job assets, isolated to `/tmp` whenever
     /// `APP_STORE` is overridden for tests or snapshots.
     var presetAssetsRootDirectory: URL {
+        if let assetsRootOverride {
+            return assetsRootOverride
+        }
         if Store.isOverridden {
             return FileManager.default.temporaryDirectory
                 .appending(path: "MultiLockOnSystem-test-assets", directoryHint: .isDirectory)

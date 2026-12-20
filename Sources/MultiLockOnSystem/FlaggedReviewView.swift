@@ -324,6 +324,26 @@ private struct FlaggedReviewWorkspace: View {
 
                 EpisodeCheckpointsButton(scope: rewrapJobUID.map(CheckpointScope.job), isDisabled: activeJobCues.isEmpty)
 
+                if let jobUID = rewrapJobUID {
+                    Menu {
+                        Button("Export Spreadsheet (.xlsx)…", systemImage: "tablecells.badge.ellipsis") {
+                            model.presentExportSpreadsheetPanel(scope: .job(jobUID), format: .xlsx)
+                        }
+                        Button("Export Spreadsheet (.csv)…", systemImage: "doc.plaintext") {
+                            model.presentExportSpreadsheetPanel(scope: .job(jobUID), format: .csv)
+                        }
+                        Divider()
+                        Button("Import Spreadsheet (.csv / .xlsx)…", systemImage: "square.and.arrow.down") {
+                            model.presentImportSpreadsheetPanel(scope: .job(jobUID))
+                        }
+                    } label: {
+                        Label("Spreadsheet", systemImage: "tablecells")
+                    }
+                    .disabled(activeJobCues.isEmpty)
+                    .help("Export or re-import .csv / .xlsx spreadsheets with stale-translation conflict resolution and atomic ⌘Z diff apply")
+                    .accessibilityLabel("Spreadsheet round-trip menu")
+                }
+
                 if let jobUID = selectedCue?.jobUID ?? model.selectedJobUID {
                     Button {
                         model.runStage3Cleanup(for: jobUID)
@@ -542,6 +562,14 @@ private struct FlaggedReviewWorkspace: View {
                         locks: cue.cueLocks,
                         onToggleTextLock: { model.toggleCueTextLock(uid: cue.uid, undoManager: undoManager) },
                         onToggleTimingLock: { model.toggleCueTimingLock(uid: cue.uid, undoManager: undoManager) }
+                    )
+                    TranslatorNoteCueButton(
+                        projectID: cue.jobUID,
+                        cueID: cue.uid,
+                        startMs: cue.startMs,
+                        endMs: cue.endMs,
+                        cueIndex: cue.index,
+                        customUndoManager: undoManager
                     )
                     if let reason = cue.reviewSignReason { ReviewSignTag(reason: reason) }
 

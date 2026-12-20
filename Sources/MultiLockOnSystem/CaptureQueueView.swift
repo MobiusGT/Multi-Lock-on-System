@@ -161,6 +161,19 @@ struct CaptureQueuePage: View {
             }
             .gridProbe("zgmfx-banner", area: "page")
         }
+        if let archiveNotice = model.projectArchiveNotice {
+            InlineBanner(
+                symbol: archiveNotice.isError ? "exclamationmark.triangle.fill" : "archivebox.fill",
+                title: archiveNotice.title,
+                detail: archiveNotice.message,
+                tone: archiveNotice.isError ? .error : .ready,
+                actionTitle: "Dismiss",
+                actionHelp: "Dismiss project archive status message"
+            ) {
+                model.projectArchiveNotice = nil
+            }
+            .gridProbe("project-archive-banner", area: "page")
+        }
     }
 
     @ViewBuilder
@@ -245,6 +258,12 @@ struct CaptureQueuePage: View {
                             }
                             .buttonStyle(.bordered)
                             .help("Inspect a decrypted Blu-ray disc root, BDMV folder, or .mpls playlist to preview or remux episodes")
+
+                            Button("Restore Archive…") {
+                                model.presentRestoreProjectArchivePanel()
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Restore a SHA-256 verified .mlosarchive complete project backup into your library")
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -542,17 +561,30 @@ struct CaptureQueuePage: View {
                     Button("Export .zgmfx Project Bundle…", systemImage: "square.and.arrow.up") {
                         ZGMFXBundlePanels.presentExport(model: model)
                     }
-                    .disabled(model.isExportingZGMFX)
+                    .disabled(selectedJob == nil || model.isExportingZGMFX)
                     .help("Save the selected job's cues, karaoke state, show preset, glossary, OP/ED templates and theme signatures as a .zgmfx bundle")
 
                     Button("Import .zgmfx Project Bundle…", systemImage: "square.and.arrow.down") {
                         ZGMFXBundlePanels.presentImport(model: model)
                     }
+                    .disabled(selectedJob == nil)
                     .help("Review a .zgmfx bundle against the selected job, then apply it as a Same Episode import or a Season Carryover")
+
+                    Divider()
+
+                    Button("Export Project Archive (.mlosarchive)…", systemImage: "archivebox.fill") {
+                        model.openProjectArchiveExportSheet(for: selectedJob)
+                    }
+                    .disabled(selectedJob == nil)
+                    .help("Package live cues, unsnapshotted edits, Show Preset, checkpoints, Theater QC notes, export history, and translator notes into a SHA-256 verified .mlosarchive")
+
+                    Button("Restore Project Archive…", systemImage: "arrow.uturn.down.square") {
+                        model.presentRestoreProjectArchivePanel()
+                    }
+                    .help("Verify SHA-256 digests and restore a complete .mlosarchive backup")
                 }
-                .disabled(selectedJob == nil)
-                .accessibilityLabel("Project Bundle")
-                .help("Export or import a .zgmfx project bundle for the selected job")
+                .accessibilityLabel("Project Bundle and Archive")
+                .help("Export or import .zgmfx bundles and SHA-256 verified .mlosarchive complete project backups")
 
                 Button("Add Video…", systemImage: "plus") {
                     presentAddVideoPanel()

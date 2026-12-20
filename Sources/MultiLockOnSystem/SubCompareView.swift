@@ -1961,6 +1961,14 @@ private struct SubCompareRowCard: View {
                 onToggleTextLock: { model.toggleSubCompareRowTextLock(rowID: row.id, undoManager: undoManager) },
                 onToggleTimingLock: { model.toggleSubCompareRowTimingLock(rowID: row.id, undoManager: undoManager) }
             )
+            TranslatorNoteCueButton(
+                projectID: model.subCompareSessionID,
+                cueID: row.id,
+                startMs: row.masterStartMs,
+                endMs: row.masterEndMs,
+                cueIndex: row.rowIndex,
+                customUndoManager: undoManager
+            )
             RenderedWidthOverflowPill(report: model.renderedWidthReport(for: row))
             if let signReason { ReviewSignTag(reason: signReason) }
 

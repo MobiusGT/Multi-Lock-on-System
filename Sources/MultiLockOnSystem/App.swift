@@ -156,6 +156,33 @@ struct AppCommandSet: Commands {
             }
             .disabled(!menuState.hasSelectedJob)
 
+            Menu("Spreadsheet Round-Trip") {
+                Button("Export Spreadsheet (.xlsx)…") {
+                    model.presentExportSpreadsheetPanel(format: .xlsx)
+                }
+                Button("Export Spreadsheet (.csv)…") {
+                    model.presentExportSpreadsheetPanel(format: .csv)
+                }
+                Divider()
+                Button("Import Spreadsheet (.csv / .xlsx)…") {
+                    model.presentImportSpreadsheetPanel()
+                }
+            }
+            .disabled(!menuState.hasAnyCues && !(menuState.isSubCompareActive && menuState.hasSubCompareRows))
+
+            Menu("Project Archive (.mlosarchive)") {
+                Button("Export Project Archive (.mlosarchive)…") {
+                    model.sidebar = .captureQueue
+                    model.openProjectArchiveExportSheet()
+                }
+                .disabled(!menuState.hasSelectedJob)
+
+                Button("Restore Project Archive…") {
+                    model.sidebar = .captureQueue
+                    model.presentRestoreProjectArchivePanel()
+                }
+            }
+
             Divider()
 
             // 12-19a: ⌥⌘K. ⌘K stays reserved for the Command Palette.
