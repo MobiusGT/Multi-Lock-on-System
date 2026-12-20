@@ -9,6 +9,9 @@ nonisolated struct ExportMasteringRequest: Sendable {
     var launch: WorkerLaunchConfiguration?
     var dualHonorifics = false
     var honorificsEngine = HonorificsExportEngine()
+    var honorificsPolicy: HonorificsPolicy = .flagMismatches
+    var selectedOutputTracks: [SubtitleOutputTrackKind] = [.englishFullDialogue]
+    var trackCueOverrides: [TrackCueInclusionOverride] = []
     var snapFrames = false
     var collectFonts = false
     var excludeSystemFonts = true
@@ -16,6 +19,11 @@ nonisolated struct ExportMasteringRequest: Sendable {
     var hygieneMergePaths: [String] = []
 
     var needsWorker: Bool { snapFrames || collectFonts || hygiene }
+
+    var usesTrackBuilder: Bool {
+        let normalized = SubtitleOutputTrackKind.allCases.filter { selectedOutputTracks.contains($0) }
+        return normalized != [.englishFullDialogue] || !trackCueOverrides.isEmpty
+    }
 }
 
 nonisolated struct HonorificSidecar: Sendable {
@@ -24,6 +32,18 @@ nonisolated struct HonorificSidecar: Sendable {
     let fileExtension: String
 
     init(track: HonorificsExportTrack, url: URL, fileExtension: String = "ass") {
+        self.track = track
+        self.url = url
+        self.fileExtension = fileExtension
+    }
+}
+
+nonisolated struct BuiltTrackSidecar: Sendable {
+    let track: BuiltSubtitleTrack
+    let url: URL
+    let fileExtension: String
+
+    init(track: BuiltSubtitleTrack, url: URL, fileExtension: String = "ass") {
         self.track = track
         self.url = url
         self.fileExtension = fileExtension
@@ -44,12 +64,19 @@ nonisolated struct ExportMasteringReport: Sendable {
 nonisolated struct ExportOutcome: Sendable {
     var result: SubtitleExportResult
     var sidecars: [HonorificSidecar] = []
+    var builtTrackSidecars: [BuiltTrackSidecar] = []
     var mastering = ExportMasteringReport()
 
     var assSidecars: [HonorificSidecar] { sidecars.filter { $0.fileExtension == "ass" } }
     var vttSidecars: [HonorificSidecar] { sidecars.filter { $0.fileExtension == "vtt" } }
-    var assURLs: [URL] { assSidecars.isEmpty ? [result.assURL].compactMap { $0 } : assSidecars.map(\.url) }
-    var allWrittenURLs: [URL] { result.exportedFiles + sidecars.map(\.url) }
+    var builtASSSidecars: [BuiltTrackSidecar] { builtTrackSidecars.filter { $0.fileExtension == "ass" } }
+    var assURLs: [URL] {
+        if !builtASSSidecars.isEmpty { return builtASSSidecars.map(\.url) }
+        return assSidecars.isEmpty ? [result.assURL].compactMap { $0 } : assSidecars.map(\.url)
+    }
+    var allWrittenURLs: [URL] {
+        result.exportedFiles + sidecars.map(\.url) + builtTrackSidecars.map(\.url)
+    }
 }
 
 nonisolated enum MasteringRunner {
@@ -104,6 +131,12 @@ extension ExportContext {
             return HonorificsExportCue(snapshot.table.cues[position], id: input.id,
                                        englishWithHonorifics: input.englishWithHonorifics,
                                        honorificSpans: input.honorificSpans)
+        }
+        snapshot.table.trackBuilderInputs = snapshot.table.trackBuilderInputs.enumerated().map { position, input in
+            guard changes[position] != nil, snapshot.table.cues.indices.contains(position) else { return input }
+            var copy = input
+            copy.cue = snapshot.table.cues[position]
+            return copy
         }
         return snapshot
     }
@@ -161,11 +194,104 @@ extension ExportContext {
         try Task.checkCancellation()
 
         let exportsASS = format.isStandalone ? format == .ass : request.options.exportASS
+        let exportsSRT = format.isStandalone ? format == .srt : request.options.exportSRT
         let exportsVTT = format.isStandalone ? format == .vtt : request.options.exportVTT
-        let analysis = mastering.dualHonorifics && (exportsASS || exportsVTT)
-            ? try mastering.honorificsEngine.analyze(request.table.honorifics) : nil
+        let requestedTrackKinds: [SubtitleOutputTrackKind] = {
+            var kinds = mastering.selectedOutputTracks
+            if mastering.dualHonorifics && !kinds.contains(.englishHonorifics) {
+                kinds.append(.englishHonorifics)
+            }
+            return SubtitleOutputTrackKind.allCases.filter { kinds.contains($0) }
+        }()
+        let usesCustomBuilder = mastering.usesTrackBuilder && (exportsASS || exportsSRT || exportsVTT)
+
         var outcome: ExportOutcome
-        if let analysis, analysis.hasHonorificVariants {
+        if usesCustomBuilder {
+            let builtTracks = try SubtitleTrackBuilderEngine.buildTracks(
+                requestedTrackKinds,
+                from: request.table.trackBuilderInputs,
+                overrides: mastering.trackCueOverrides,
+                honorificsEngine: mastering.honorificsEngine,
+                honorificsPolicy: mastering.honorificsPolicy
+            ).filter { !$0.cues.isEmpty }
+            guard !builtTracks.isEmpty else { throw SubtitleExportError.noExportableCues }
+
+            let stem = request.stem(for: format)
+            let filenameContext = ExportFilenameContext(
+                show: request.options.presetName.isEmpty ? request.options.title : request.options.presetName,
+                episodeNumber: ExportFilenameContext.inferEpisodeNumber(from: request.options.title, fallbackStem: stem),
+                group: request.options.staffCredits?.groupName ?? "",
+                stem: stem
+            )
+            var notesOnly = request
+            notesOnly.options.exportASS = false
+            notesOnly.options.exportSRT = false
+            notesOnly.options.exportVTT = false
+            let resultBase: SubtitleExportResult
+            if !format.isStandalone && notesOnly.options.exportReleaseNotes {
+                resultBase = try notesOnly.write(to: directory, format: format)
+            } else {
+                resultBase = SubtitleExportResult(exportedCueCount: 0, skippedNoiseCount: request.table.noise)
+            }
+
+            let isMultiTrack = builtTracks.count > 1
+            var builtSidecars: [BuiltTrackSidecar] = []
+            for track in builtTracks {
+                try Task.checkCancellation()
+                if exportsSRT {
+                    let name = track.sidecarFilename(
+                        stem: stem,
+                        fileExtension: "srt",
+                        template: request.filenameTemplate,
+                        context: filenameContext,
+                        isMultiTrack: isMultiTrack,
+                        isStandalone: format.isStandalone
+                    )
+                    let url = directory.appending(path: name, directoryHint: .notDirectory)
+                    let content = try track.renderSRT(options: request.options)
+                    try SubtitleExporter.writeUTF8(content, to: url, directoryPath: directory.path)
+                    builtSidecars.append(BuiltTrackSidecar(track: track, url: url, fileExtension: "srt"))
+                }
+                if exportsASS {
+                    let name = track.sidecarFilename(
+                        stem: stem,
+                        fileExtension: "ass",
+                        template: request.filenameTemplate,
+                        context: filenameContext,
+                        isMultiTrack: isMultiTrack,
+                        isStandalone: format.isStandalone
+                    )
+                    let url = directory.appending(path: name, directoryHint: .notDirectory)
+                    let content = try track.renderASS(options: request.options)
+                    try SubtitleExporter.writeUTF8(content, to: url, directoryPath: directory.path)
+                    builtSidecars.append(BuiltTrackSidecar(track: track, url: url, fileExtension: "ass"))
+                }
+                if exportsVTT {
+                    let name = track.sidecarFilename(
+                        stem: stem,
+                        fileExtension: "vtt",
+                        template: request.filenameTemplate,
+                        context: filenameContext,
+                        isMultiTrack: isMultiTrack,
+                        isStandalone: format.isStandalone
+                    )
+                    let url = directory.appending(path: name, directoryHint: .notDirectory)
+                    let content = try track.renderVTT(options: request.options)
+                    try SubtitleExporter.writeUTF8(content, to: url, directoryPath: directory.path)
+                    builtSidecars.append(BuiltTrackSidecar(track: track, url: url, fileExtension: "vtt"))
+                }
+            }
+            var result = resultBase
+            let primaryTrack = builtTracks.first(where: \.isDefault) ?? builtTracks[0]
+            result.exportedCueCount = SubtitleExporter.preparedCues(
+                primaryTrack.cues,
+                cleanup: request.options.cleanup
+            ).count
+            outcome = ExportOutcome(result: result, builtTrackSidecars: builtSidecars)
+        } else if let analysis = (mastering.dualHonorifics && (exportsASS || exportsVTT)
+            ? try mastering.honorificsEngine.analyze(request.table.honorifics) : nil),
+                  analysis.hasHonorificVariants
+        {
             let stem = request.stem(for: format)
             let filenameContext = ExportFilenameContext(
                 show: request.options.presetName.isEmpty ? request.options.title : request.options.presetName,
@@ -577,5 +703,389 @@ struct ExportMasteringSection: View {
         }
         .font(.caption)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: - Output Tracks (Signs & Songs Builder) Section (12-20b-1)
+
+struct ExportOutputTracksSection: View {
+    let cueCounts: [SubtitleOutputTrackKind: Int]
+    let totalCueCount: Int
+    let overrideCount: Int
+    let isExporting: Bool
+    @Binding var selectedTracks: Set<SubtitleOutputTrackKind>
+    @Binding var isExpanded: Bool
+    let onCustomizeCueInclusion: () -> Void
+
+    private var activeTrackCount: Int {
+        SubtitleOutputTrackKind.allCases.count { kind in
+            selectedTracks.contains(kind) && (cueCounts[kind] ?? 0) > 0
+        }
+    }
+
+    private var collapsedSummary: String {
+        let overrideBadge = overrideCount > 0 ? " · \(overrideCount) override\(overrideCount == 1 ? "" : "s")" : ""
+        let countLabel = "\(activeTrackCount) track\(activeTrackCount == 1 ? "" : "s") selected"
+        return "Output Tracks (Signs & Songs Builder · \(countLabel)\(overrideBadge))"
+    }
+
+    var body: some View {
+        FullRowDisclosure(
+            "Output Tracks (Signs & Songs Builder)",
+            collapsedTitle: collapsedSummary,
+            help: "Choose which independent subtitle tracks to export and mux (Full Dialogue, Honorifics, Signs & Songs, Signs Only, Japanese, Romaji)",
+            isExpanded: $isExpanded
+        ) {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                HStack(spacing: Space.xs) {
+                    Text("Build independent sidecar and MKV tracks from your cues without mutating dialogue or timing.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    InfoPopoverButton(
+                        title: "Signs & Songs Track Builder",
+                        message: "Select any combination of the six independent tracks:\n• English Full Dialogue (eng)\n• English Full Dialogue with Honorifics (enm)\n• English Signs & Songs (eng — signs, typesets, forced cues, foreign lines, and OP/ED songs)\n• English Signs Only (eng — signs and forced cues, excluding songs)\n• Japanese Original (jpn — when STT/CC source text is available)\n• Romaji (jpn, Japanese (Romaji) — when romanized text is available)\n\nUse Customize Cue Inclusion… to manually include or exclude individual cues on any track (⌘Z undoable)."
+                    )
+                    Spacer(minLength: 0)
+                }
+
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    ForEach(SubtitleOutputTrackKind.allCases) { kind in
+                        trackRow(kind)
+                    }
+                }
+
+                Divider()
+
+                HStack(spacing: Space.sm) {
+                    Button("Customize Cue Inclusion…", systemImage: "checklist") {
+                        onCustomizeCueInclusion()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isExporting || totalCueCount == 0)
+                    .help("Manually include or exclude individual cues for each output track without changing cue text or timing (⌘Z to undo)")
+                    .accessibilityLabel("Customize Cue Inclusion per Output Track")
+
+                    if overrideCount > 0 {
+                        StatusBadge(
+                            title: "\(overrideCount) manual \(overrideCount == 1 ? "override" : "overrides")",
+                            symbol: "slider.horizontal.3",
+                            tone: .info
+                        )
+                    }
+
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(Space.md)
+        .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                .strokeBorder(Surface.hairline, lineWidth: 1)
+        )
+    }
+
+    private func trackRow(_ kind: SubtitleOutputTrackKind) -> some View {
+        let count = cueCounts[kind] ?? 0
+        let unavailableAlternate = kind.requiresAlternateSourceText && count == 0
+        let emptyTrack = count == 0
+        let isSelected = Binding<Bool>(
+            get: { selectedTracks.contains(kind) && !unavailableAlternate },
+            set: { enabled in
+                if enabled {
+                    selectedTracks.insert(kind)
+                } else {
+                    // Keep at least one track selected.
+                    if selectedTracks.count > 1 {
+                        selectedTracks.remove(kind)
+                    }
+                }
+            }
+        )
+        let rowHelp: String = {
+            if unavailableAlternate {
+                return kind == .japaneseOriginal
+                    ? "Unavailable: no Japanese STT or closed-caption source text is present on these cues."
+                    : "Unavailable: no Romaji text or lyrics are present on these cues."
+            }
+            if emptyTrack {
+                return "0 cues matched automatically. Open Customize Cue Inclusion… to include specific cues."
+            }
+            return kind.summary
+        }()
+
+        return HStack(spacing: Space.sm) {
+            Toggle(isOn: isSelected) {
+                HStack(spacing: Space.sm) {
+                    Text(kind.displayName)
+                        .font(.callout)
+                        .foregroundStyle(emptyTrack ? .secondary : .primary)
+                    Text(kind.languageCode)
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, Space.xs)
+                        .padding(.vertical, 2)
+                        .background(Surface.cardHover, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+                }
+            }
+            .toggleStyle(.checkbox)
+            .disabled(isExporting || unavailableAlternate || (emptyTrack && !selectedTracks.contains(kind)))
+            .accessibilityLabel("\(kind.displayName), \(count) cues")
+
+            Spacer(minLength: Space.xs)
+
+            Text("\(count) \(count == 1 ? "cue" : "cues")")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(emptyTrack ? .tertiary : .secondary)
+        }
+        .opacity(unavailableAlternate ? 0.55 : 1.0)
+        .help(rowHelp)
+    }
+}
+
+// MARK: - Per-Cue Track Inclusion Customization Sheet (12-20b-1)
+
+struct TrackCueInclusionSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let inputs: [TrackBuilderCueInput]
+    let overrides: [TrackCueInclusionOverride]
+    let onCommitOverrides: ([TrackCueInclusionOverride], String) -> Void
+
+    @State private var selectedTrack: SubtitleOutputTrackKind = .englishSignsAndSongs
+    @State private var searchQuery: String = ""
+    @State private var showOverridesOnly: Bool = false
+
+    private var countsByTrack: [SubtitleOutputTrackKind: Int] {
+        SubtitleTrackBuilderEngine.availableCueCounts(for: inputs, overrides: overrides)
+    }
+
+    private var filteredInputs: [TrackBuilderCueInput] {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return inputs.filter { input in
+            if showOverridesOnly && overrideFor(cueID: input.id) == nil {
+                return false
+            }
+            guard !trimmed.isEmpty else { return true }
+            if input.cue.text.localizedCaseInsensitiveContains(trimmed) { return true }
+            if input.cue.speakerLabel.localizedCaseInsensitiveContains(trimmed) { return true }
+            if input.cue.typesetCategory.localizedCaseInsensitiveContains(trimmed) { return true }
+            if let jp = input.sttJapanese, jp.localizedCaseInsensitiveContains(trimmed) { return true }
+            if let romaji = input.resolvedRomajiText, romaji.localizedCaseInsensitiveContains(trimmed) { return true }
+            return false
+        }
+    }
+
+    private var trackOverrideCount: Int {
+        overrides.count { $0.trackKind == selectedTrack }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: Space.sm) {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text("Customize Cue Inclusion")
+                        .font(.title3.weight(.semibold))
+                    Text("Override which cues appear in each output track without editing dialogue text or timing (⌘Z to undo).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: Space.sm)
+                Button("Done") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, Space.lg)
+            .padding(.vertical, Space.md)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: Space.sm) {
+                HStack(spacing: Space.sm) {
+                    AdaptiveOptionPicker(
+                        "Track",
+                        options: SubtitleOutputTrackKind.allCases,
+                        selection: $selectedTrack,
+                        help: "Choose which output track to customize cue inclusion for"
+                    ) { kind in
+                        let count = countsByTrack[kind] ?? 0
+                        return "\(kind.displayName) (\(count))"
+                    }
+                    .frame(maxWidth: 320)
+
+                    TextField("Filter cues…", text: $searchQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Filter cues by text, speaker, or sign category")
+
+                    Toggle("Overrides Only", isOn: $showOverridesOnly)
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .help("Show only cues with manual inclusion overrides for this track")
+                }
+
+                HStack(spacing: Space.sm) {
+                    Text(selectedTrack.summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: Space.xs)
+                    if trackOverrideCount > 0 {
+                        Button("Reset Track Overrides (\(trackOverrideCount))") {
+                            let next = overrides.filter { $0.trackKind != selectedTrack }
+                            onCommitOverrides(next, "Reset \(selectedTrack.displayName) Overrides")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Restore default automatic classification for \(selectedTrack.displayName)")
+                    }
+                    if !overrides.isEmpty {
+                        Button("Reset All") {
+                            onCommitOverrides([], "Reset All Track Overrides")
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .help("Remove all manual per-cue overrides across all tracks")
+                    }
+                }
+            }
+            .padding(.horizontal, Space.lg)
+            .padding(.vertical, Space.md)
+
+            Divider()
+
+            if filteredInputs.isEmpty {
+                ContentUnavailableView(
+                    "No Matching Cues",
+                    systemImage: "line.3.horizontal.decrease.circle",
+                    description: Text(showOverridesOnly
+                        ? "No manual overrides are set for \(selectedTrack.displayName)."
+                        : "Adjust the filter query to view cues.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: Space.xs) {
+                        ForEach(filteredInputs) { input in
+                            cueOverrideRow(input)
+                        }
+                    }
+                    .padding(Space.md)
+                }
+            }
+        }
+        .frame(width: LayoutMetric.sheetWide, height: 520) // grid: ok modal sheet proportion
+        .noInitialFocus()
+    }
+
+    private func cueOverrideRow(_ input: TrackBuilderCueInput) -> some View {
+        let hasText = SubtitleTrackBuilderEngine.hasSourceText(input, for: selectedTrack)
+        let defaultIncluded = SubtitleTrackBuilderEngine.defaultIncludes(input, in: selectedTrack)
+        let explicit = overrideFor(cueID: input.id)
+        let effective = SubtitleTrackBuilderEngine.effectiveIncludes(
+            input,
+            in: selectedTrack,
+            overrides: overrides
+        )
+        let previewText: String = {
+            switch selectedTrack {
+            case .japaneseOriginal:
+                input.sttJapanese ?? "(No Japanese source text)"
+            case .romaji:
+                input.resolvedRomajiText ?? "(No Romaji text)"
+            case .englishHonorifics:
+                input.englishWithHonorifics ?? input.cue.text
+            case .englishFullDialogue, .englishSignsAndSongs, .englishSignsOnly:
+                input.cue.text
+            }
+        }()
+
+        return HStack(alignment: .center, spacing: Space.sm) {
+            Toggle(
+                isOn: Binding(
+                    get: { effective },
+                    set: { newValue in
+                        toggleOverride(cueID: input.id, included: newValue, defaultIncluded: defaultIncluded)
+                    }
+                )
+            ) {
+                EmptyView()
+            }
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+            .disabled(!hasText)
+            .accessibilityLabel("Include cue #\(input.cue.index) in \(selectedTrack.displayName)")
+
+            Text("#\(input.cue.index)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 40, alignment: .trailing)
+
+            Text(SubtitleCue.formatMs(input.cue.startMs))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 68, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(previewText.replacingOccurrences(of: "\n", with: " "))
+                    .font(.callout)
+                    .foregroundStyle(hasText ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                HStack(spacing: Space.xs) {
+                    if SubtitleTrackBuilderEngine.isSongOrKaraoke(input) {
+                        StatusBadge(title: "Song", symbol: "music.note", tone: .info)
+                    } else if SubtitleTrackBuilderEngine.isSignOrTypeset(input) {
+                        StatusBadge(title: "Sign", symbol: "signpost.right", tone: .neutral)
+                    }
+                    if input.isForced {
+                        StatusBadge(title: "Forced", symbol: "exclamationmark.circle", tone: .warning)
+                    }
+                    if !input.cue.speakerLabel.isEmpty {
+                        Text(input.cue.speakerLabel)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    if explicit != nil {
+                        StatusBadge(title: effective ? "Manual +" : "Manual −", symbol: "hand.point.up.left", tone: .ready)
+                    }
+                }
+            }
+
+            Spacer(minLength: Space.xs)
+
+            if explicit != nil {
+                Button("Reset") {
+                    let next = overrides.filter { !($0.cueID == input.id && $0.trackKind == selectedTrack) }
+                    onCommitOverrides(next, "Reset Cue Inclusion Override")
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Restore default automatic inclusion for cue #\(input.cue.index)")
+            }
+        }
+        .padding(.horizontal, Space.sm)
+        .padding(.vertical, Space.xs)
+        .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                .strokeBorder(explicit != nil ? Palette.accent.opacity(0.45) : Surface.hairline, lineWidth: 1)
+        )
+        .opacity(hasText ? 1.0 : 0.6)
+    }
+
+    private func overrideFor(cueID: UUID) -> TrackCueInclusionOverride? {
+        overrides.last { $0.cueID == cueID && $0.trackKind == selectedTrack }
+    }
+
+    private func toggleOverride(cueID: UUID, included: Bool, defaultIncluded: Bool) {
+        var next = overrides.filter { !($0.cueID == cueID && $0.trackKind == selectedTrack) }
+        if included != defaultIncluded {
+            next.append(TrackCueInclusionOverride(cueID: cueID, trackKind: selectedTrack, included: included))
+        }
+        onCommitOverrides(next, included ? "Include Cue in \(selectedTrack.displayName)" : "Exclude Cue from \(selectedTrack.displayName)")
     }
 }

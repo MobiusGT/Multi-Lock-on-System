@@ -291,6 +291,7 @@ extension AppModel {
 
         preset.characterSheet = newSheet
         try? container.mainContext.save()
+        invalidateExportContext()
 
         guard registersUndo, let undoManager else { return }
         undoManager.registerUndo(withTarget: self) { [weak undoManager] model in

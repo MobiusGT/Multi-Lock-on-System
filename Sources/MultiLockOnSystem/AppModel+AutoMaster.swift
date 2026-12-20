@@ -124,6 +124,7 @@ nonisolated struct AutoMasterJobSnapshot: Sendable {
     let runsStage2: Bool
     let assStyleOptions: ASSStyleOptions
     let assStyleProfile: ShowPresetASSStyleProfile?
+    let speakerStyleOverrides: [String: CharacterDialogueStyleOverride]
     let staffCredits: ShowStaffCredits?
     let filenameTemplate: ExportFilenameTemplate?
     let honorificsPolicy: HonorificsPolicy
@@ -746,6 +747,7 @@ extension AppModel {
                 runsStage2: plan.runsStage2VLM,
                 assStyleOptions: preset?.assStyleOptions ?? .default,
                 assStyleProfile: preset?.assStyleProfile,
+                speakerStyleOverrides: preset?.characterSheet.speakerDialogueStyleOverrides ?? [:],
                 staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits },
                 filenameTemplate: preset?.resolvedExportFilenameTemplate,
                 honorificsPolicy: preset?.honorificsPolicy ?? .flagMismatches,
@@ -905,6 +907,7 @@ extension AppModel {
             filenameTemplate: snapshot.filenameTemplate,
             fontAttachmentPaths: [],
             assStyleProfile: snapshot.assStyleProfile,
+            speakerStyleOverrides: snapshot.speakerStyleOverrides,
             defaultASSFontName: snapshot.assStyleOptions.assFontName,
             policy: config.policy
         )
@@ -928,7 +931,8 @@ extension AppModel {
                 defaultTrackLanguage: defaultTrackLang,
                 customHonorifics: snapshot.customHonorifics
             ),
-            sourceMediaFingerprint: sourceFP
+            sourceMediaFingerprint: sourceFP,
+            speakerStyleOverrides: snapshot.speakerStyleOverrides
         )
         let fingerprint = MasteringOperationsEngine.computeMasteringFingerprint(fpInput).hex
 
@@ -1000,6 +1004,7 @@ extension AppModel {
             sourceLanguage: snapshot.cacheInputs.preset.sourceLanguage,
             assStyle: snapshot.assStyleOptions,
             assStyleProfile: snapshot.assStyleProfile,
+            speakerStyleOverrides: snapshot.speakerStyleOverrides.isEmpty ? nil : snapshot.speakerStyleOverrides,
             staffCredits: snapshot.staffCredits,
             filenameTemplate: snapshot.filenameTemplate
         )

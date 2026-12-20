@@ -121,6 +121,13 @@ struct ExportSheetView: View {
     @State private var masteringExtraMissing = false
     @State private var lastMastering: ExportMasteringReport?
     @State private var lastSidecars: [HonorificSidecar] = []
+    // 12-20b-1 Signs & Songs Track Builder state
+    @State private var selectedOutputTracks: Set<SubtitleOutputTrackKind> = [.englishFullDialogue]
+    @State private var trackCueOverrides: [TrackCueInclusionOverride] = []
+    @State private var showOutputTracksSection = false
+    @State private var showCueInclusionSheet = false
+    @State private var trackOverrideUndoAnchor = TrackOverrideUndoAnchor()
+    @State private var lastBuiltTrackSidecars: [BuiltTrackSidecar] = []
 
     private var isSubCompareExport: Bool {
         model.sidebar == .subCompare && !model.subCompareRows.isEmpty
@@ -183,6 +190,17 @@ struct ExportSheetView: View {
                                 isDualEnabled: $dualHonorifics,
                                 showDiscovery: $showHonorificDiscovery,
                                 onAddRule: addHonorificRule
+                            )
+                        }
+                        if exportsASS || exportsSRT || exportsVTT {
+                            ExportOutputTracksSection(
+                                cueCounts: outputTrackCueCounts,
+                                totalCueCount: context?.table.trackBuilderInputs.count ?? 0,
+                                overrideCount: trackCueOverrides.count,
+                                isExporting: exportTask != nil,
+                                selectedTracks: $selectedOutputTracks,
+                                isExpanded: $showOutputTracksSection,
+                                onCustomizeCueInclusion: { showCueInclusionSheet = true }
                             )
                         }
                         preflightSection
@@ -318,6 +336,30 @@ struct ExportSheetView: View {
         .sheet(item: $renderedQCRequest) { request in
             RenderedSubtitleQCSheetView(request: request)
         }
+        .sheet(isPresented: $showCueInclusionSheet) {
+            TrackCueInclusionSheet(
+                inputs: context?.table.trackBuilderInputs ?? [],
+                overrides: trackCueOverrides,
+                onCommitOverrides: { updated, actionName in
+                    applyTrackOverridesWithUndo(updated, actionName: actionName)
+                }
+            )
+        }
+        .onChange(of: dualHonorifics) { _, enabled in
+            if enabled {
+                if !selectedOutputTracks.contains(.englishHonorifics) {
+                    selectedOutputTracks.insert(.englishHonorifics)
+                }
+            } else if selectedOutputTracks.contains(.englishHonorifics), selectedOutputTracks.count > 1 {
+                selectedOutputTracks.remove(.englishHonorifics)
+            }
+        }
+        .onChange(of: selectedOutputTracks) { _, tracks in
+            let wantsHonorifics = tracks.contains(.englishHonorifics)
+            if dualHonorifics != wantsHonorifics && honorificAnalysis?.hasHonorificVariants == true {
+                dualHonorifics = wantsHonorifics
+            }
+        }
         .interactiveDismissDisabled(exportTask != nil)
         .onDisappear {
             exportTask?.cancel()
@@ -349,6 +391,45 @@ struct ExportSheetView: View {
         (exportsASS || exportsVTT) && dualHonorifics && honorificAnalysis?.hasHonorificVariants == true
     }
 
+    private var orderedSelectedOutputTracks: [SubtitleOutputTrackKind] {
+        var tracks = selectedOutputTracks
+        if exportsDualHonorifics {
+            tracks.insert(.englishHonorifics)
+        }
+        let ordered = SubtitleOutputTrackKind.allCases.filter { tracks.contains($0) }
+        return ordered.isEmpty ? [.englishFullDialogue] : ordered
+    }
+
+    private var outputTrackCueCounts: [SubtitleOutputTrackKind: Int] {
+        guard let context else { return [:] }
+        return SubtitleTrackBuilderEngine.availableCueCounts(
+            for: context.table.trackBuilderInputs,
+            overrides: trackCueOverrides
+        )
+    }
+
+    private var usesCustomOutputTracks: Bool {
+        orderedSelectedOutputTracks != [.englishFullDialogue] || !trackCueOverrides.isEmpty
+    }
+
+    private func applyTrackOverridesWithUndo(_ nextOverrides: [TrackCueInclusionOverride], actionName: String) {
+        let previous = trackCueOverrides
+        guard previous != nextOverrides else { return }
+        trackCueOverrides = nextOverrides
+        if let context, !context.isComparison {
+            model.updateTrackCueInclusionOverrides(nextOverrides, forJobUID: context.id)
+        }
+        if let manager = undoManager ?? mainUndoManager {
+            trackOverrideUndoAnchor.register(
+                previous: previous,
+                actionName: actionName,
+                undoManager: manager
+            ) { restored in
+                applyTrackOverridesWithUndo(restored, actionName: actionName)
+            }
+        }
+    }
+
     private var currentFilenameContext: ExportFilenameContext? {
         guard let context else { return nil }
         let stem = context.stem(for: format)
@@ -363,6 +444,16 @@ struct ExportSheetView: View {
     private var liveExportPlan: MasteringExportPlan? {
         guard let context else { return nil }
         let dualTracks = exportsDualHonorifics ? (honorificAnalysis?.tracks ?? []) : []
+        let plannedOutputTracks: [BuiltSubtitleTrack] = {
+            guard usesCustomOutputTracks else { return [] }
+            return (try? SubtitleTrackBuilderEngine.buildTracks(
+                orderedSelectedOutputTracks,
+                from: context.table.trackBuilderInputs,
+                overrides: trackCueOverrides,
+                honorificsEngine: honorificsEngine,
+                honorificsPolicy: honorificsPolicy
+            )) ?? []
+        }()
         return context.makeExportPlan(
             directory: destinationURL,
             format: format,
@@ -372,6 +463,7 @@ struct ExportSheetView: View {
             includeReleaseNotes: includeReleaseNotes,
             includeMKVMux: alsoMuxMKV,
             dualHonorificTracks: dualTracks,
+            outputTracks: plannedOutputTracks,
             fontAttachmentPaths: muxFontPaths
         )
     }
@@ -577,6 +669,9 @@ struct ExportSheetView: View {
                 honorificCandidates = []
                 lastMastering = nil
                 lastSidecars = []
+                lastBuiltTrackSidecars = []
+                selectedOutputTracks = [.englishFullDialogue]
+                trackCueOverrides = prepared.trackCueOverrides
                 includeKaraoke = prepared.karaoke?.matches(mediaPath: prepared.mediaPath) ?? false
                 muxFontPaths.removeAll()
                 destinationURL = prepared.directory ?? FileManager.default.temporaryDirectory
@@ -2380,7 +2475,7 @@ struct ExportSheetView: View {
     // MARK: - Exported Files & Transferable Drag-Out Chips
 
     private func exportedFilesSection(result: SubtitleExportResult) -> some View {
-        let items = draggableItems(for: result, sidecars: lastSidecars)
+        let items = draggableItems(for: result, sidecars: lastSidecars, builtSidecars: lastBuiltTrackSidecars)
 
         return VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.sm) {
@@ -2394,7 +2489,9 @@ struct ExportSheetView: View {
                 Spacer()
 
                 Button("Reveal in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting(result.exportedFiles + lastSidecars.map(\.url))
+                    NSWorkspace.shared.activateFileViewerSelecting(
+                        result.exportedFiles + lastSidecars.map(\.url) + lastBuiltTrackSidecars.map(\.url)
+                    )
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -2458,7 +2555,11 @@ struct ExportSheetView: View {
         .help("Drag \(item.filename) to Finder, Aegisub, or another app — or click to reveal in Finder")
     }
 
-    private func draggableItems(for result: SubtitleExportResult, sidecars: [HonorificSidecar]) -> [ExportedSubtitleFile] {
+    private func draggableItems(
+        for result: SubtitleExportResult,
+        sidecars: [HonorificSidecar],
+        builtSidecars: [BuiltTrackSidecar] = []
+    ) -> [ExportedSubtitleFile] {
         var list: [ExportedSubtitleFile] = []
         if let srt = result.srtURL {
             list.append(ExportedSubtitleFile(fileURL: srt, formatLabel: "SRT", symbol: "captions.bubble"))
@@ -2474,6 +2575,16 @@ struct ExportSheetView: View {
                 ? "VTT · \(sidecar.track.languageCode)"
                 : "ASS · \(sidecar.track.languageCode)"
             let symbol = sidecar.fileExtension == "vtt" ? "captions.bubble.fill" : "textformat.alt"
+            list.append(ExportedSubtitleFile(fileURL: sidecar.url, formatLabel: label, symbol: symbol))
+        }
+        for sidecar in builtSidecars {
+            let extLabel = sidecar.fileExtension.uppercased()
+            let label = "\(extLabel) · \(sidecar.track.kind.filenameTrackToken)"
+            let symbol: String = switch sidecar.fileExtension {
+            case "vtt": "captions.bubble.fill"
+            case "srt": "captions.bubble"
+            default: "textformat.alt"
+            }
             list.append(ExportedSubtitleFile(fileURL: sidecar.url, formatLabel: label, symbol: symbol))
         }
         if let notes = result.releaseNotesURL {
@@ -2524,6 +2635,7 @@ struct ExportSheetView: View {
     }
 
     private var exportsASS: Bool { format.isStandalone ? format == .ass : includeASS }
+    private var exportsSRT: Bool { format.isStandalone ? format == .srt : includeSRT }
     private var exportsVTT: Bool { format.isStandalone ? format == .vtt : includeVTT }
 
     private var exportCleanup: SubtitleCleanupOptions {
@@ -2564,9 +2676,15 @@ struct ExportSheetView: View {
         let hasOrdered = request.hasOrderedChapters
         let allowOrderedOverwrite = orderedChaptersUnlocked
         let masteringOn = masteringAvailable
+        let selectedTrackKinds = orderedSelectedOutputTracks
+        let activeOverrides = trackCueOverrides
+        let activeHonorificsPolicy = honorificsPolicy
         var mastering = ExportMasteringRequest(
             dualHonorifics: exportsDualHonorifics,
             honorificsEngine: honorificsEngine,
+            honorificsPolicy: activeHonorificsPolicy,
+            selectedOutputTracks: selectedTrackKinds,
+            trackCueOverrides: activeOverrides,
             snapFrames: masteringOn && masterSnapFrames && request.muxSource != nil,
             collectFonts: masteringOn && masterCollectFonts,
             excludeSystemFonts: masterExcludeSystemFonts,
@@ -2598,6 +2716,7 @@ struct ExportSheetView: View {
                 let result = outcome.result
                 lastResult = result
                 lastSidecars = outcome.sidecars
+                lastBuiltTrackSidecars = outcome.builtTrackSidecars
                 lastMastering = mastering.needsWorker ? outcome.mastering : nil
                 if outcome.mastering.extraMissing { masteringExtraMissing = true }
                 errorMessage = nil
@@ -2619,27 +2738,49 @@ struct ExportSheetView: View {
                     }
                 }
                 let muxTracks = outcome.assSidecars
+                let builtMuxSidecars: [BuiltTrackSidecar] = {
+                    guard !outcome.builtTrackSidecars.isEmpty else { return [] }
+                    var chosen: [BuiltTrackSidecar] = []
+                    for kind in SubtitleOutputTrackKind.allCases {
+                        let matching = outcome.builtTrackSidecars.filter { $0.track.kind == kind }
+                        if let preferred = matching.first(where: { $0.fileExtension == "ass" })
+                            ?? matching.first(where: { $0.fileExtension == "srt" })
+                            ?? matching.first(where: { $0.fileExtension == "vtt" })
+                        {
+                            chosen.append(preferred)
+                        }
+                    }
+                    return chosen
+                }()
                 let single = result.assURL ?? result.srtURL ?? result.vttURL
                 let effectiveDefaultLang: String = {
+                    if let def = builtMuxSidecars.first(where: { $0.track.isDefault }) {
+                        return def.track.languageCode
+                    }
                     if let def = muxTracks.first(where: { $0.track.isDefault }) {
                         return def.track.languageCode
                     }
                     return language
                 }()
                 let finalAttachments = attachments
+                let outputTracksFP = MasteringOutputTracksInput(
+                    selectedTracks: selectedTrackKinds,
+                    overrides: activeOverrides
+                )
                 let computedFP = await BackgroundIO.run {
                     request.computeMasteringFingerprint(
-                        dualHonorifics: !muxTracks.isEmpty,
+                        dualHonorifics: !muxTracks.isEmpty || selectedTrackKinds.contains(.englishHonorifics),
                         defaultTrackLanguage: effectiveDefaultLang,
                         chapters: chaptersForMux,
-                        fontAttachmentPaths: finalAttachments
+                        fontAttachmentPaths: finalAttachments,
+                        outputTracks: outputTracksFP
                     )
                 }
 
                 var finalVerificationStatus: ExportVerificationStatus = .unverifiedExported
                 var finalVerificationReport: MasterVerificationReport? = nil
 
-                if let source = muxSource, single != nil || !muxTracks.isEmpty {
+                if let source = muxSource, single != nil || !muxTracks.isEmpty || !builtMuxSidecars.isEmpty {
                     isMuxing = true
                     let output = plannedMKVURL.map {
                         MasteringOperationsEngine.safeMKVOutputURL(
@@ -2657,7 +2798,9 @@ struct ExportSheetView: View {
                         chapters: chaptersForMux, allowOrderedChapterOverwrite: allowOrderedOverwrite,
                         outputURL: output
                     )
-                    let subtitleInputs: [MKVSubtitleTrackInput] = if muxTracks.isEmpty, let single {
+                    let subtitleInputs: [MKVSubtitleTrackInput] = if !builtMuxSidecars.isEmpty {
+                        builtMuxSidecars.map { $0.track.muxInput(url: $0.url) }
+                    } else if muxTracks.isEmpty, let single {
                         [MKVSubtitleTrackInput(url: single, title: title, languageCode: language, isDefault: defaultTrack, isForced: forced)]
                     } else {
                         muxTracks.map { $0.track.muxInput(url: $0.url) }
@@ -2838,6 +2981,21 @@ private final class ChapterDraftUndoAnchor: NSObject {
         actionName: String,
         undoManager: UndoManager,
         apply: @escaping @MainActor ([ChapterDraft]) -> Void
+    ) {
+        undoManager.registerUndo(withTarget: self) { _ in
+            apply(previous)
+        }
+        undoManager.setActionName(actionName)
+    }
+}
+
+/// `@MainActor` NSObject anchor for registering `⌘Z` undo steps on `TrackCueInclusionOverride` edits.
+private final class TrackOverrideUndoAnchor: NSObject {
+    func register(
+        previous: [TrackCueInclusionOverride],
+        actionName: String,
+        undoManager: UndoManager,
+        apply: @escaping @MainActor ([TrackCueInclusionOverride]) -> Void
     ) {
         undoManager.registerUndo(withTarget: self) { _ in
             apply(previous)

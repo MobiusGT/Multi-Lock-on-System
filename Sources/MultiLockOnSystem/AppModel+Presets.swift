@@ -1264,6 +1264,9 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
                 strings += [
                     entry.japaneseName, entry.japaneseReading, entry.honorificPreference,
                     entry.firstPersonPronoun, entry.firstAppearanceEpisode,
+                    entry.dialogueStyleOverride?.fontName,
+                    entry.dialogueStyleOverride?.primaryColorHex,
+                    entry.dialogueStyleOverride?.outlineColorHex,
                 ].compactMap { $0 }
                 for profile in entry.voiceProfiles {
                     strings += [profile.label]

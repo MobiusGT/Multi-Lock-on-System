@@ -581,6 +581,161 @@ public enum ASSStyleStarterPreset: String, CaseIterable, Codable, Identifiable, 
     }
 }
 
+// MARK: - Speaker-Aware Dialogue Style Override (12-20b-1)
+
+/// Optional per-character ASS dialogue style overrides layered over the show's base `Default` style.
+/// Export-only: updates `MasteringFingerprint` when edited, never invalidates Stage 1–3.5 extraction caches.
+public struct CharacterDialogueStyleOverride: Hashable, Equatable, Sendable {
+    /// Optional primary text fill color (`#RRGGBB` or `&HAABBGGRR`). `nil` inherits the show's `Default` style.
+    public var primaryColorHex: String?
+    /// Optional outline/border color (`#RRGGBB` or `&HAABBGGRR`). `nil` inherits the show's `Default` style.
+    public var outlineColorHex: String?
+    /// Optional font family override. `nil` inherits the show's `Default` style.
+    public var fontName: String?
+    /// Optional italic override (`true`/`false`). `nil` inherits the show's `Default` style.
+    public var isItalic: Bool?
+    /// Optional bold override (`true`/`false`). `nil` inherits the show's `Default` style.
+    public var isBold: Bool?
+
+    public init(
+        primaryColorHex: String? = nil,
+        outlineColorHex: String? = nil,
+        fontName: String? = nil,
+        isItalic: Bool? = nil,
+        isBold: Bool? = nil
+    ) {
+        self.primaryColorHex = Self.normalizedHex(primaryColorHex)
+        self.outlineColorHex = Self.normalizedHex(outlineColorHex)
+        self.fontName = Self.sanitizedFontName(fontName)
+        self.isItalic = isItalic
+        self.isBold = isBold
+    }
+
+    /// True when no override field is set.
+    public var isEmpty: Bool {
+        primaryColorHex == nil
+            && outlineColorHex == nil
+            && fontName == nil
+            && isItalic == nil
+            && isBold == nil
+    }
+
+    public var primaryColor: ASSColor? { Self.parseColor(primaryColorHex) }
+    public var outlineColor: ASSColor? { Self.parseColor(outlineColorHex) }
+
+    /// Produces a resolved `ASSStyleDefinition` by applying non-nil fields over `base`.
+    public func resolvedStyleDefinition(over base: ASSStyleDefinition) -> ASSStyleDefinition {
+        var resolved = base
+        if let font = Self.sanitizedFontName(fontName) {
+            resolved.fontName = font
+        }
+        if let primary = primaryColor {
+            resolved.primaryColor = primary
+        }
+        if let outline = outlineColor {
+            resolved.outlineColor = outline
+        }
+        if let isBold {
+            resolved.bold = isBold
+        }
+        if let isItalic {
+            resolved.italic = isItalic
+        }
+        resolved.clamp()
+        return resolved
+    }
+
+    /// Deterministic sanitized ASS `[V4+ Styles]` name (e.g. `Speaker_Haru_Sato`), strictly stripping
+    /// ASS delimiters (`,`, `{`, `}`, `;`), newlines, and control characters.
+    public static func sanitizedASSStyleName(forCharacterName raw: String) -> String {
+        let stripped = raw
+            .components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
+            .joined(separator: " ")
+        var scalars = String.UnicodeScalarView()
+        var lastWasUnderscore = false
+        for scalar in stripped.unicodeScalars {
+            if scalar == "," || scalar == "{" || scalar == "}" || scalar == ";" || scalar == "\\" {
+                continue
+            }
+            if CharacterSet.alphanumerics.contains(scalar) {
+                scalars.append(scalar)
+                lastWasUnderscore = false
+            } else if !lastWasUnderscore {
+                scalars.append("_")
+                lastWasUnderscore = true
+            }
+        }
+        var token = String(scalars).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        if token.count > 48 {
+            token = String(token.prefix(48)).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        }
+        return token.isEmpty ? "Speaker_Custom" : "Speaker_\(token)"
+    }
+
+    /// Parses `#RRGGBB`, `RRGGBB`, or `&HAABBGGRR`/`&HBBGGRR` into an `ASSColor`.
+    public static func parseColor(_ raw: String?) -> ASSColor? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.hasPrefix("&") {
+            return ASSColor(assHex: trimmed)
+        }
+        let hex = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+        guard hex.count == 6,
+              hex.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              let value = UInt32(hex, radix: 16)
+        else { return nil }
+        return ASSColor(
+            red: UInt8((value >> 16) & 0xFF),
+            green: UInt8((value >> 8) & 0xFF),
+            blue: UInt8(value & 0xFF),
+            alpha: 0x00
+        )
+    }
+
+    /// Normalizes a color string to `#RRGGBB` (when opaque) or `&HAABBGGRR` (when translucent), or `nil` if invalid.
+    public static func normalizedHex(_ raw: String?) -> String? {
+        guard let color = parseColor(raw) else { return nil }
+        return hexString(from: color)
+    }
+
+    /// Formats an `ASSColor` as `#RRGGBB` when opaque, or `&HAABBGGRR` when translucent.
+    public static func hexString(from color: ASSColor) -> String {
+        if color.alpha == 0x00 {
+            return String(format: "#%02X%02X%02X", color.red, color.green, color.blue)
+        }
+        return color.assHex
+    }
+
+    /// Strips control characters, newlines, and ASS commas from an optional font family override.
+    public static func sanitizedFontName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let cleaned = raw
+            .components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
+            .joined(separator: " ")
+            .replacingOccurrences(of: ",", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+}
+
+extension CharacterDialogueStyleOverride: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case primaryColorHex, outlineColorHex, fontName, isItalic, isBold
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            primaryColorHex: try c.decodeIfPresent(String.self, forKey: .primaryColorHex),
+            outlineColorHex: try c.decodeIfPresent(String.self, forKey: .outlineColorHex),
+            fontName: try c.decodeIfPresent(String.self, forKey: .fontName),
+            isItalic: try c.decodeIfPresent(Bool.self, forKey: .isItalic),
+            isBold: try c.decodeIfPresent(Bool.self, forKey: .isBold)
+        )
+    }
+}
+
 // MARK: - Helpers
 
 /// Locale-independent ASS number formatting: at most two decimals, no trailing zeros (`2.4`, `48`).

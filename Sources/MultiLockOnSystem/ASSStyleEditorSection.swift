@@ -557,7 +557,7 @@ enum ASSFontStatus: Equatable {
 }
 
 /// Isolated so the long family list is not rebuilt on every slider tick.
-private struct InstalledFontMenu: View, Equatable {
+struct InstalledFontMenu: View, Equatable {
     let families: [String]
     let onPick: (String) -> Void
 

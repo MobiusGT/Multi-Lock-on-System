@@ -79,6 +79,8 @@ nonisolated struct ExportCueTable: Sendable {
     var cues: [ExportableSubtitleCue] = []
     /// Mirrors `cues` one-to-one for the dual `eng` / `enm` analysis.
     var honorifics: [HonorificsExportCue] = []
+    /// 12-20b-1 mirrors `cues` one-to-one for the Signs & Songs Track Builder.
+    var trackBuilderInputs: [TrackBuilderCueInput] = []
     var inputs: [SubtitleQCCueInput] = []
     var chapterCues: [WorkerChapterCueInput] = []
     /// 12-15b-1 canonical snapshots saved into `EpisodeExportRecord` and hashed for `subtitleRevision`.
@@ -94,6 +96,7 @@ nonisolated struct ExportCueTable: Sendable {
     init(_ records: [SubtitleCue]) {
         cues.reserveCapacity(records.count)
         honorifics.reserveCapacity(records.count)
+        trackBuilderInputs.reserveCapacity(records.count)
         inputs.reserveCapacity(records.count)
         chapterCues.reserveCapacity(records.count)
         checkpointCues.reserveCapacity(records.count)
@@ -101,7 +104,19 @@ nonisolated struct ExportCueTable: Sendable {
             if Task.isCancelled { break }
             let value = ExportableSubtitleCue(record: cue)
             cues.append(value)
-            honorifics.append(CueHonorificEvidence.exportCue(value, id: cue.uid.uuidString, json: cue.sttHonorificsJSON))
+            let honCue = CueHonorificEvidence.exportCue(value, id: cue.uid.uuidString, json: cue.sttHonorificsJSON)
+            honorifics.append(honCue)
+            trackBuilderInputs.append(
+                TrackBuilderCueInput(
+                    id: cue.uid,
+                    cue: value,
+                    isForced: cue.isForced,
+                    sttJapanese: cue.sttOriginal,
+                    romajiText: cue.sttRomanized,
+                    englishWithHonorifics: honCue.englishWithHonorifics,
+                    honorificSpans: honCue.honorificSpans
+                )
+            )
             inputs.append(SubtitleQCCueInput(id: cue.uid, exportable: value))
             checkpointCues.append(
                 CheckpointCueSnapshot(
@@ -163,8 +178,20 @@ nonisolated struct ExportCueTable: Sendable {
                 return HonorificsExportCue(cue, id: row.id.uuidString, englishWithHonorifics: evidence.englishWithHonorifics,
                                            honorificSpans: evidence.spans)
             }
+            trackBuilderInputs = zip(exported, cues).map { row, cue in
+                let evidence = row.applicableHonorificEvidence
+                return TrackBuilderCueInput(
+                    id: row.id,
+                    cue: cue,
+                    sttJapanese: row.originalCC,
+                    romajiText: row.romaji,
+                    englishWithHonorifics: evidence?.englishWithHonorifics,
+                    honorificSpans: evidence?.spans ?? []
+                )
+            }
         } else {
             honorifics = cues.map { HonorificsExportCue($0) }
+            trackBuilderInputs = cues.map { TrackBuilderCueInput(cue: $0) }
         }
         exportable = cues.count
         inputs = Self.qcInputs(rows: rows)
@@ -243,6 +270,8 @@ nonisolated struct ExportContext: Sendable {
     var sourceVideoInfo: ProbedMediaInfo?
     /// 12-15b-2 custom Show Preset honorifics included in `MasteringFingerprint`.
     var customHonorifics: [CustomHonorificRule] = []
+    /// 12-20b-1 persisted manual per-cue inclusion/exclusion overrides for the Signs & Songs Track Builder.
+    var trackCueOverrides: [TrackCueInclusionOverride] = []
 
     /// Builds a deterministic Kit `MasteringExportPlan` for filename preview, collision checks, and writing.
     func makeExportPlan(
@@ -254,6 +283,7 @@ nonisolated struct ExportContext: Sendable {
         includeReleaseNotes: Bool,
         includeMKVMux: Bool,
         dualHonorificTracks: [HonorificsExportTrack] = [],
+        outputTracks: [BuiltSubtitleTrack] = [],
         fontAttachmentPaths: [String] = [],
         policy: MasteringPolicy = .standard
     ) -> MasteringExportPlan {
@@ -268,6 +298,7 @@ nonisolated struct ExportContext: Sendable {
             includeReleaseNotes: includeReleaseNotes,
             includeMKVMux: includeMKVMux,
             dualHonorificTracks: dualHonorificTracks,
+            outputTracks: outputTracks,
             stem: resolvedStem,
             showName: options.presetName,
             episodeTitle: options.title,
@@ -276,6 +307,7 @@ nonisolated struct ExportContext: Sendable {
             filenameTemplate: filenameTemplate,
             fontAttachmentPaths: fontAttachmentPaths,
             assStyleProfile: options.assStyleProfile,
+            speakerStyleOverrides: options.speakerStyleOverrides ?? [:],
             defaultASSFontName: options.assStyle.assFontName,
             policy: policy
         )
@@ -288,7 +320,8 @@ nonisolated struct ExportContext: Sendable {
         defaultTrackLanguage: String? = nil,
         chapters chapterDrafts: [ChapterDraft]? = nil,
         fontAttachmentPaths: [String] = [],
-        sourceFingerprintOverride: String? = nil
+        sourceFingerprintOverride: String? = nil,
+        outputTracks: MasteringOutputTracksInput? = nil
     ) -> (fingerprint: MasteringFingerprint, sourceFingerprint: String?, summary: MasteringExportInputsSummary) {
         let resolvedSourceFP: String? = {
             if let override = sourceFingerprintOverride, !override.isEmpty { return override }
@@ -323,7 +356,9 @@ nonisolated struct ExportContext: Sendable {
                 defaultTrackLanguage: resolvedDefaultLang,
                 customHonorifics: customHonorifics
             ),
-            sourceMediaFingerprint: resolvedSourceFP
+            sourceMediaFingerprint: resolvedSourceFP,
+            speakerStyleOverrides: options.speakerStyleOverrides ?? [:],
+            outputTracks: outputTracks
         )
         let fp = MasteringOperationsEngine.computeMasteringFingerprint(input)
         let summary = MasteringExportInputsSummary(
@@ -642,6 +677,7 @@ extension AppModel {
             let glossaryTerms = (preset?.glossaryEntries ?? []).map {
                 WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
             }
+            let speakerStyles = preset?.characterSheet.speakerDialogueStyleOverrides ?? [:]
             var context = ExportContext(
                 id: subCompareSessionID, isComparison: true, sourcePath: path, mediaPath: path,
                 trackPath: subCompareTracks.compactMap(\.sourcePath).first,
@@ -657,6 +693,7 @@ extension AppModel {
                     title: subCompareSessionTitle, presetName: preset?.name ?? "Master Comparison",
                     sourceLanguage: preset?.sourceLanguage ?? "jpn", assStyle: preset?.assStyleOptions ?? .default,
                     assStyleProfile: preset?.assStyleProfile,
+                    speakerStyleOverrides: speakerStyles.isEmpty ? nil : speakerStyles,
                     staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits },
                     filenameTemplate: preset?.resolvedExportFilenameTemplate,
                     assStyleMerge: resolvedSubCompareASSStyleMerge()
@@ -685,6 +722,7 @@ extension AppModel {
             }
             return []
         }()
+        let speakerStyles = preset?.characterSheet.speakerDialogueStyleOverrides ?? [:]
         var context = ExportContext(
             id: job.uid, isComparison: false, sourcePath: job.sourcePath, mediaPath: job.effectiveMediaPath,
             trackPath: nil, revisions: job.translationRevisions, chapters: job.probedChapters,
@@ -700,6 +738,7 @@ extension AppModel {
                 presetName: job.presetName, sourceLanguage: preset?.sourceLanguage ?? "jpn",
                 assStyle: preset?.assStyleOptions ?? .default,
                 assStyleProfile: preset?.assStyleProfile,
+                speakerStyleOverrides: speakerStyles.isEmpty ? nil : speakerStyles,
                 staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits },
                 filenameTemplate: preset?.resolvedExportFilenameTemplate
             ),
@@ -711,7 +750,19 @@ extension AppModel {
         context.filenameTemplate = preset?.resolvedExportFilenameTemplate
         context.sourceVideoInfo = job.probedMediaInfo
         context.customHonorifics = preset?.customHonorifics ?? []
+        context.trackCueOverrides = job.trackCueInclusionOverrides
         return context
+    }
+
+    /// 12-20b-1 persists manual per-cue inclusion/exclusion overrides on the owning `ExtractionJob`.
+    func updateTrackCueInclusionOverrides(
+        _ overrides: [TrackCueInclusionOverride],
+        forJobUID jobUID: UUID
+    ) {
+        guard let job = fetchJob(uid: jobUID) else { return }
+        guard job.trackCueInclusionOverrides != overrides else { return }
+        job.trackCueInclusionOverrides = overrides
+        try? container.mainContext.save()
     }
 
     /// Synchronous compatibility entry points for the isolated app self-test.

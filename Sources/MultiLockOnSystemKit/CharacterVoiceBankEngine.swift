@@ -293,6 +293,8 @@ public struct CharacterSheetEntry: Identifiable, Equatable, Hashable, Codable, S
     public var firstAppearanceEpisode: String?
     public var firstAppearanceMs: Int?
     public var voiceProfiles: [CharacterVoiceProfile]
+    /// 12-20b-1 optional per-character ASS dialogue style overrides layered over the show's base `Default` style.
+    public var dialogueStyleOverride: CharacterDialogueStyleOverride?
 
     public init(
         id: UUID = UUID(),
@@ -306,7 +308,8 @@ public struct CharacterSheetEntry: Identifiable, Equatable, Hashable, Codable, S
         speechRegisterAndMannerisms: String = "",
         firstAppearanceEpisode: String? = nil,
         firstAppearanceMs: Int? = nil,
-        voiceProfiles: [CharacterVoiceProfile] = []
+        voiceProfiles: [CharacterVoiceProfile] = [],
+        dialogueStyleOverride: CharacterDialogueStyleOverride? = nil
     ) {
         self.id = id
         self.canonicalName = canonicalName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -320,6 +323,7 @@ public struct CharacterSheetEntry: Identifiable, Equatable, Hashable, Codable, S
         self.firstAppearanceEpisode = Self.cleanOptional(firstAppearanceEpisode)
         self.firstAppearanceMs = firstAppearanceMs.map { max(0, $0) }
         self.voiceProfiles = voiceProfiles
+        self.dialogueStyleOverride = (dialogueStyleOverride?.isEmpty == false) ? dialogueStyleOverride : nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -336,7 +340,8 @@ public struct CharacterSheetEntry: Identifiable, Equatable, Hashable, Codable, S
             speechRegisterAndMannerisms: try c.decodeIfPresent(String.self, forKey: .speechRegisterAndMannerisms) ?? "",
             firstAppearanceEpisode: try c.decodeIfPresent(String.self, forKey: .firstAppearanceEpisode),
             firstAppearanceMs: try c.decodeIfPresent(Int.self, forKey: .firstAppearanceMs),
-            voiceProfiles: try c.decodeIfPresent([CharacterVoiceProfile].self, forKey: .voiceProfiles) ?? []
+            voiceProfiles: try c.decodeIfPresent([CharacterVoiceProfile].self, forKey: .voiceProfiles) ?? [],
+            dialogueStyleOverride: try c.decodeIfPresent(CharacterDialogueStyleOverride.self, forKey: .dialogueStyleOverride)
         )
     }
 
@@ -443,6 +448,31 @@ public struct ShowCharacterSheet: Equatable, Hashable, Codable, Sendable {
 
     public var confirmedVoiceProfileCount: Int {
         characters.reduce(0) { $0 + $1.confirmedVoiceProfiles.count }
+    }
+
+    /// 12-20b-1 map of active speaker dialogue style overrides keyed by canonical character name, aliases,
+    /// and Japanese name so `ASSExporter` and `MasteringFingerprint` resolve every attributed cue cleanly.
+    public var speakerDialogueStyleOverrides: [String: CharacterDialogueStyleOverride] {
+        var result: [String: CharacterDialogueStyleOverride] = [:]
+        for character in characters {
+            guard let override = character.dialogueStyleOverride, !override.isEmpty else { continue }
+            let canonical = character.canonicalName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !canonical.isEmpty {
+                result[canonical] = override
+            }
+            for alias in character.aliases {
+                let cleaned = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty, result[cleaned] == nil {
+                    result[cleaned] = override
+                }
+            }
+            if let jp = character.japaneseName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !jp.isEmpty, result[jp] == nil
+            {
+                result[jp] = override
+            }
+        }
+        return result
     }
 
     public func character(byID id: UUID) -> CharacterSheetEntry? {
@@ -581,6 +611,12 @@ public struct ShowCharacterSheet: Equatable, Hashable, Codable, Sendable {
                 if target.firstAppearanceEpisode == nil {
                     target.firstAppearanceEpisode = incomingChar.firstAppearanceEpisode
                     target.firstAppearanceMs = incomingChar.firstAppearanceMs
+                }
+                if target.dialogueStyleOverride == nil,
+                   let incomingStyle = incomingChar.dialogueStyleOverride,
+                   !incomingStyle.isEmpty
+                {
+                    target.dialogueStyleOverride = incomingStyle
                 }
 
                 // Merge confirmed voice profiles without overwriting locally confirmed centroids of the same ID.

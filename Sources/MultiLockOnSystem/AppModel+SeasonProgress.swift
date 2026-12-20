@@ -60,6 +60,7 @@ nonisolated struct SeasonProgressJobSnapshot: Sendable {
     let globalTimingOffsetMs: Int
     let assStyleOptions: ASSStyleOptions
     let assStyleProfile: ShowPresetASSStyleProfile?
+    let speakerStyleOverrides: [String: CharacterDialogueStyleOverride]
     let staffCredits: ShowStaffCredits?
     let chapters: [MediaChapter]
     let honorificsPolicy: HonorificsPolicy
@@ -172,6 +173,7 @@ extension AppModel {
                 globalTimingOffsetMs: preset?.assStyleOptions.globalTimingOffsetMs ?? 0,
                 assStyleOptions: preset?.assStyleOptions ?? .default,
                 assStyleProfile: preset?.assStyleProfile,
+                speakerStyleOverrides: preset?.characterSheet.speakerDialogueStyleOverrides ?? [:],
                 staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits },
                 chapters: chapters,
                 honorificsPolicy: preset?.honorificsPolicy ?? .flagMismatches,
@@ -279,7 +281,8 @@ extension AppModel {
                         defaultTrackLanguage: defaultLang,
                         customHonorifics: snapshot.customHonorifics
                     ),
-                    sourceMediaFingerprint: sourceFP
+                    sourceMediaFingerprint: sourceFP,
+                    speakerStyleOverrides: snapshot.speakerStyleOverrides
                 )
                 input.currentMasteringFingerprint = MasteringOperationsEngine.computeMasteringFingerprint(fpInput).hex
             }

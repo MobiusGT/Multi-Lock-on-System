@@ -99,7 +99,27 @@ final class ExtractionJob {
     var mediaSourceDescriptorJSON: String? = nil
     /// 12-14b optional Stage 1.5 `[EpisodeSpeakerCentroid]` JSON (nil for pre-12-14b jobs or non-diarized runs).
     var speakerCentroidsJSON: String? = nil
+    /// 12-20b-1 optional manual per-cue inclusion/exclusion overrides for the Signs & Songs Track Builder.
+    var trackCueInclusionOverridesJSON: String? = nil
     var createdAt: Date = Date.now
+
+    var trackCueInclusionOverrides: [TrackCueInclusionOverride] {
+        get {
+            guard let data = trackCueInclusionOverridesJSON?.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode([TrackCueInclusionOverride].self, from: data)
+            else { return [] }
+            return decoded
+        }
+        set {
+            if newValue.isEmpty {
+                trackCueInclusionOverridesJSON = nil
+            } else if let data = try? JSONEncoder().encode(newValue),
+                      let json = String(data: data, encoding: .utf8)
+            {
+                trackCueInclusionOverridesJSON = json
+            }
+        }
+    }
 
     var speakerCentroids: [EpisodeSpeakerCentroid] {
         get {

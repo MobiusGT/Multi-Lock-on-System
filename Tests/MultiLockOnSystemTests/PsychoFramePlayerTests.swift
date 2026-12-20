@@ -9,7 +9,7 @@ import Testing
 @MainActor
 struct PsychoFramePlayerTests {
     @Test func versionCapabilitiesAndViewerPreferences() async throws {
-        #expect(PsychoFrame.version == "0.4.1")
+        #expect(PsychoFrame.version == "0.4.2")
         let suite = "MLS-Viewer-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }

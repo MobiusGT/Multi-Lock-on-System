@@ -89,6 +89,10 @@ public struct MasteringFingerprintInput: Equatable, Sendable {
     public var honorifics: MasteringHonorificsInput
     public var sourceMediaFingerprint: String?
     public var extraTemplateIdentities: [String]
+    /// 12-20b-1 active per-character dialogue style overrides (empty dictionary omitted from hash for zero churn).
+    public var speakerStyleOverrides: [String: CharacterDialogueStyleOverride]
+    /// 12-20b-1 selected Signs & Songs / multi-track output configuration (`nil` or default single-track omitted for zero churn).
+    public var outputTracks: MasteringOutputTracksInput?
 
     public init(
         subtitleRevision: Int,
@@ -99,7 +103,9 @@ public struct MasteringFingerprintInput: Equatable, Sendable {
         fontAttachments: [MasteringFontAttachmentInput] = [],
         honorifics: MasteringHonorificsInput = MasteringHonorificsInput(),
         sourceMediaFingerprint: String? = nil,
-        extraTemplateIdentities: [String] = []
+        extraTemplateIdentities: [String] = [],
+        speakerStyleOverrides: [String: CharacterDialogueStyleOverride] = [:],
+        outputTracks: MasteringOutputTracksInput? = nil
     ) {
         self.subtitleRevision = subtitleRevision
         self.assStyleOptions = assStyleOptions
@@ -111,6 +117,10 @@ public struct MasteringFingerprintInput: Equatable, Sendable {
         let cleanedMedia = sourceMediaFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.sourceMediaFingerprint = (cleanedMedia?.isEmpty == false) ? cleanedMedia : nil
         self.extraTemplateIdentities = extraTemplateIdentities
+        self.speakerStyleOverrides = speakerStyleOverrides.filter {
+            !$0.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.value.isEmpty
+        }
+        self.outputTracks = (outputTracks?.isDefaultSingleTrack == true) ? nil : outputTracks
     }
 }
 
@@ -194,7 +204,7 @@ public struct MasteringFingerprint: Equatable, Hashable, Codable, Sendable {
             "\(styleOpts.globalTimingOffsetMs)",
         ].joined(separator: "|")
 
-        let payload = [
+        var payloadLines = [
             "mls-mastering-fp-v1",
             "subRev=\(input.subtitleRevision)",
             "styleOpts=\(styleOptsPart)",
@@ -208,7 +218,40 @@ public struct MasteringFingerprint: Equatable, Hashable, Codable, Sendable {
             "honorificsCustom=\(customHonorificsPart)",
             "sourceMedia=\(input.sourceMediaFingerprint ?? "")",
             "templates=\(templatesPart)",
-        ].joined(separator: "\n")
+        ]
+
+        // 12-20b-1: Appended only when active so existing pre-12-20b-1 Verified Masters without
+        // speaker styles or custom track builder selections stay byte-identical.
+        let activeSpeakerStyles = input.speakerStyleOverrides
+            .compactMap { key, override -> String? in
+                let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !trimmed.isEmpty, !override.isEmpty else { return nil }
+                let boldToken = override.isBold.map { $0 ? "1" : "0" } ?? ""
+                let italicToken = override.isItalic.map { $0 ? "1" : "0" } ?? ""
+                return [
+                    trimmed,
+                    override.primaryColorHex ?? "",
+                    override.outlineColorHex ?? "",
+                    override.fontName ?? "",
+                    boldToken,
+                    italicToken,
+                ].joined(separator: "|")
+            }
+            .sorted()
+        if !activeSpeakerStyles.isEmpty {
+            payloadLines.append("speakerStyles=\(activeSpeakerStyles.joined(separator: "\u{1E}"))")
+        }
+
+        if let tracks = input.outputTracks, !tracks.isDefaultSingleTrack {
+            let trackKindsPart = tracks.selectedTracks.map(\.rawValue).joined(separator: ",")
+            let overridesPart = tracks.overrides
+                .map { "\($0.cueID.uuidString.lowercased())|\($0.trackKind.rawValue)|\($0.included ? 1 : 0)" }
+                .sorted()
+                .joined(separator: "\u{1E}")
+            payloadLines.append("outputTracks=\(trackKindsPart)\u{1F}\(overridesPart)")
+        }
+
+        let payload = payloadLines.joined(separator: "\n")
 
         let digest = SHA256.hash(data: Data(payload.utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
@@ -363,6 +406,8 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
     public var includeMKVMux: Bool
     /// Paired honorific tracks (`eng` + `enm`) when Dual Honorifics export is enabled; empty for single-track export.
     public var dualHonorificTracks: [HonorificsExportTrack]
+    /// 12-20b-1 multi-track Signs & Songs / Japanese / Romaji tracks when custom track selection is active.
+    public var outputTracks: [BuiltSubtitleTrack]
     public var stem: String
     public var showName: String
     public var episodeTitle: String
@@ -371,6 +416,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
     public var filenameTemplate: ExportFilenameTemplate?
     public var fontAttachmentPaths: [String]
     public var assStyleProfile: ShowPresetASSStyleProfile?
+    public var speakerStyleOverrides: [String: CharacterDialogueStyleOverride]
     public var defaultASSFontName: String
     public var policy: MasteringPolicy
 
@@ -384,6 +430,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
         includeReleaseNotes: Bool = false,
         includeMKVMux: Bool = false,
         dualHonorificTracks: [HonorificsExportTrack] = [],
+        outputTracks: [BuiltSubtitleTrack] = [],
         stem: String,
         showName: String = "",
         episodeTitle: String = "",
@@ -392,6 +439,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
         filenameTemplate: ExportFilenameTemplate? = nil,
         fontAttachmentPaths: [String] = [],
         assStyleProfile: ShowPresetASSStyleProfile? = nil,
+        speakerStyleOverrides: [String: CharacterDialogueStyleOverride] = [:],
         defaultASSFontName: String = "Arial",
         policy: MasteringPolicy = .standard
     ) {
@@ -404,6 +452,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
         self.includeReleaseNotes = includeReleaseNotes
         self.includeMKVMux = includeMKVMux
         self.dualHonorificTracks = dualHonorificTracks
+        self.outputTracks = outputTracks
         self.stem = stem
         self.showName = showName
         self.episodeTitle = episodeTitle
@@ -412,6 +461,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
         self.filenameTemplate = filenameTemplate
         self.fontAttachmentPaths = fontAttachmentPaths
         self.assStyleProfile = assStyleProfile
+        self.speakerStyleOverrides = speakerStyleOverrides
         self.defaultASSFontName = defaultASSFontName
         self.policy = policy
     }
@@ -426,6 +476,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
             && lhs.includeReleaseNotes == rhs.includeReleaseNotes
             && lhs.includeMKVMux == rhs.includeMKVMux
             && lhs.dualHonorificTracks.map(\.languageCode) == rhs.dualHonorificTracks.map(\.languageCode)
+            && lhs.outputTracks.map(\.kind) == rhs.outputTracks.map(\.kind)
             && lhs.stem == rhs.stem
             && lhs.showName == rhs.showName
             && lhs.episodeTitle == rhs.episodeTitle
@@ -434,6 +485,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
             && lhs.filenameTemplate == rhs.filenameTemplate
             && lhs.fontAttachmentPaths == rhs.fontAttachmentPaths
             && lhs.assStyleProfile == rhs.assStyleProfile
+            && lhs.speakerStyleOverrides == rhs.speakerStyleOverrides
             && lhs.defaultASSFontName == rhs.defaultASSFontName
             && lhs.policy == rhs.policy
     }
@@ -506,7 +558,11 @@ public enum MasteringOperationsEngine: Sendable {
         let exportsMKV = !request.format.isStandalone
             && (request.format == .mkv || request.includeMKVMux)
             && request.sourceVideoURL != nil
+        let hasCustomOutputTracks = !request.outputTracks.isEmpty
+            && !(request.outputTracks.count == 1 && request.outputTracks[0].kind == .englishFullDialogue)
         let hasDual = request.dualHonorificTracks.count >= 2
+            || (request.outputTracks.contains(where: { $0.kind == .englishFullDialogue })
+                && request.outputTracks.contains(where: { $0.kind == .englishHonorifics }))
 
         func baseContext(ext: String, lang: String, track: String, isStandalone: Bool = false, isReleaseNotes: Bool = false, isMuxedMKV: Bool = false) -> ExportFilenameContext {
             ExportFilenameContext(
@@ -543,18 +599,50 @@ public enum MasteringOperationsEngine: Sendable {
         var targets: [MasteringExportTarget] = []
 
         if exportsSRT {
-            let ctx = baseContext(
-                ext: "srt",
-                lang: request.format.isStandalone ? "en" : "",
-                track: "English",
-                isStandalone: request.format.isStandalone
-            )
-            let url = template.resolveURL(in: request.directory, context: ctx)
-            targets.append(makeTarget(kind: .srt, url: url, languageCode: request.format.isStandalone ? "en" : nil, trackTitle: "English"))
+            if hasCustomOutputTracks {
+                let isMulti = request.outputTracks.count > 1
+                for track in request.outputTracks where !track.cues.isEmpty {
+                    let ctx = baseContext(ext: "srt", lang: track.languageCode, track: track.kind.filenameTrackToken)
+                    let filename = track.sidecarFilename(
+                        stem: cleanedStem,
+                        fileExtension: "srt",
+                        template: template.isConfigured ? template : nil,
+                        context: ctx,
+                        isMultiTrack: isMulti,
+                        isStandalone: request.format.isStandalone
+                    )
+                    let url = request.directory.appending(path: filename, directoryHint: .notDirectory)
+                    targets.append(makeTarget(kind: .srt, url: url, languageCode: track.languageCode, trackTitle: track.title))
+                }
+            } else {
+                let ctx = baseContext(
+                    ext: "srt",
+                    lang: request.format.isStandalone ? "en" : "",
+                    track: "English",
+                    isStandalone: request.format.isStandalone
+                )
+                let url = template.resolveURL(in: request.directory, context: ctx)
+                targets.append(makeTarget(kind: .srt, url: url, languageCode: request.format.isStandalone ? "en" : nil, trackTitle: "English"))
+            }
         }
 
         if exportsASS {
-            if hasDual {
+            if hasCustomOutputTracks {
+                let isMulti = request.outputTracks.count > 1
+                for track in request.outputTracks where !track.cues.isEmpty {
+                    let ctx = baseContext(ext: "ass", lang: track.languageCode, track: track.kind.filenameTrackToken)
+                    let filename = track.sidecarFilename(
+                        stem: cleanedStem,
+                        fileExtension: "ass",
+                        template: template.isConfigured ? template : nil,
+                        context: ctx,
+                        isMultiTrack: isMulti,
+                        isStandalone: request.format.isStandalone
+                    )
+                    let url = request.directory.appending(path: filename, directoryHint: .notDirectory)
+                    targets.append(makeTarget(kind: .ass, url: url, languageCode: track.languageCode, trackTitle: track.title))
+                }
+            } else if hasDual {
                 for track in request.dualHonorificTracks {
                     let ctx = baseContext(ext: "ass", lang: track.languageCode, track: track.title)
                     let filename = track.sidecarFilename(
@@ -579,7 +667,22 @@ public enum MasteringOperationsEngine: Sendable {
         }
 
         if exportsVTT {
-            if hasDual {
+            if hasCustomOutputTracks {
+                let isMulti = request.outputTracks.count > 1
+                for track in request.outputTracks where !track.cues.isEmpty {
+                    let ctx = baseContext(ext: "vtt", lang: track.languageCode, track: track.kind.filenameTrackToken)
+                    let filename = track.sidecarFilename(
+                        stem: cleanedStem,
+                        fileExtension: "vtt",
+                        template: template.isConfigured ? template : nil,
+                        context: ctx,
+                        isMultiTrack: isMulti,
+                        isStandalone: request.format.isStandalone
+                    )
+                    let url = request.directory.appending(path: filename, directoryHint: .notDirectory)
+                    targets.append(makeTarget(kind: .vtt, url: url, languageCode: track.languageCode, trackTitle: track.title))
+                }
+            } else if hasDual {
                 for track in request.dualHonorificTracks {
                     let ctx = baseContext(ext: "vtt", lang: track.languageCode, track: track.title)
                     let filename = track.sidecarFilename(
@@ -648,7 +751,8 @@ public enum MasteringOperationsEngine: Sendable {
         var seenFonts: Set<String> = []
         if exportsASS {
             let styleFonts = request.assStyleProfile?.fontFamilies ?? [request.defaultASSFontName]
-            for family in styleFonts {
+            let speakerFonts = request.speakerStyleOverrides.values.compactMap(\.fontName)
+            for family in styleFonts + speakerFonts {
                 let cleaned = family.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !cleaned.isEmpty, seenFonts.insert(cleaned.lowercased()).inserted {
                     fontDeps.append(cleaned)

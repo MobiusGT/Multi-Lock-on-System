@@ -13,6 +13,7 @@ struct CharacterSheetSection: View {
 
     @State private var isExpanded: Bool = true
     @State private var expandedCharacterIDs: Set<UUID> = []
+    @State private var expandedStyleCharacterIDs: Set<UUID> = []
     @State private var expandedProfileCharacterIDs: Set<UUID> = []
     @State private var newCharacterName: String = ""
     @State private var newRelSpeakerID: UUID? = nil
@@ -80,6 +81,13 @@ struct CharacterSheetSection: View {
                                         set: { expanded in
                                             if expanded { expandedCharacterIDs.insert(entry.id) }
                                             else { expandedCharacterIDs.remove(entry.id) }
+                                        }
+                                    ),
+                                    isStyleExpanded: Binding(
+                                        get: { expandedStyleCharacterIDs.contains(entry.id) },
+                                        set: { expanded in
+                                            if expanded { expandedStyleCharacterIDs.insert(entry.id) }
+                                            else { expandedStyleCharacterIDs.remove(entry.id) }
                                         }
                                     ),
                                     isProfilesExpanded: Binding(
@@ -359,6 +367,7 @@ struct CharacterSheetSection: View {
             )
         }
         expandedCharacterIDs.remove(id)
+        expandedStyleCharacterIDs.remove(id)
         expandedProfileCharacterIDs.remove(id)
     }
 
@@ -468,6 +477,7 @@ private struct CharacterSheetCardRow: View {
     let hasOnlineMedia: Bool
     let isCapturingThumbnail: Bool
     @Binding var isExpanded: Bool
+    @Binding var isStyleExpanded: Bool
     @Binding var isProfilesExpanded: Bool
     let onCommitEntry: (CharacterSheetEntry) -> Void
     let onCaptureThumbnail: () -> Void
@@ -483,6 +493,7 @@ private struct CharacterSheetCardRow: View {
     @State private var honorificDraft: String = ""
     @State private var pronounDraft: String = ""
     @State private var voiceNoteDraft: String = ""
+    @State private var styleFontDraft: String = ""
 
     private var thumbnailImage: NSImage? {
         guard let filename = entry.faceThumbnailFilename,
@@ -497,6 +508,9 @@ private struct CharacterSheetCardRow: View {
         let confirmed = entry.confirmedVoiceProfiles.count
         if confirmed > 0 {
             parts.append("\(confirmed) confirmed \(confirmed == 1 ? "voice" : "voices")")
+        }
+        if entry.dialogueStyleOverride != nil {
+            parts.append("Custom ASS style")
         }
         if !entry.speechRegisterAndMannerisms.isEmpty {
             let preview = String(entry.speechRegisterAndMannerisms.prefix(48))
@@ -517,6 +531,7 @@ private struct CharacterSheetCardRow: View {
                 VStack(alignment: .leading, spacing: Space.md) {
                     faceAndActionsRow
                     identityFieldsGrid
+                    speakerStyleSection
                     voiceProfilesSection
                 }
                 .padding(.top, Space.xs)
@@ -528,6 +543,10 @@ private struct CharacterSheetCardRow: View {
         .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
         .onAppear(perform: loadDrafts)
         .onChange(of: entry) { _, _ in loadDrafts() }
+        .task(id: isStyleExpanded) {
+            guard isStyleExpanded else { return }
+            FontFamilyCatalog.shared.loadIfNeeded()
+        }
     }
 
     private var faceAndActionsRow: some View {
@@ -702,6 +721,236 @@ private struct CharacterSheetCardRow: View {
         }
     }
 
+    private var speakerStyleSummary: String {
+        guard let style = entry.dialogueStyleOverride, !style.isEmpty else {
+            return "Speaker Dialogue Style (Inherit Show Default)"
+        }
+        var parts: [String] = []
+        if let primary = style.primaryColorHex { parts.append("Fill \(primary)") }
+        if let outline = style.outlineColorHex { parts.append("Outline \(outline)") }
+        if let font = style.fontName { parts.append(font) }
+        if let bold = style.isBold { parts.append(bold ? "Bold" : "Regular") }
+        if let italic = style.isItalic { parts.append(italic ? "Italic" : "Roman") }
+        return "Speaker Dialogue Style (\(parts.joined(separator: " · ")))"
+    }
+
+    private var speakerStyleSection: some View {
+        let current = entry.dialogueStyleOverride
+        let hasOverride = current != nil && current?.isEmpty == false
+        let styleName = CharacterDialogueStyleOverride.sanitizedASSStyleName(forCharacterName: entry.canonicalName)
+
+        return FullRowDisclosure(
+            "Speaker Dialogue Style",
+            collapsedTitle: speakerStyleSummary,
+            help: "Assign optional ASS dialogue color, font, bold, or italic overrides for \(entry.canonicalName) (⌘Z undoable; never invalidates Stage 1–3.5 caches)",
+            isExpanded: $isStyleExpanded
+        ) {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                HStack(spacing: Space.xs) {
+                    Text("Overrides the show’s Default dialogue style for lines attributed to \(entry.canonicalName). Signs, Top, and Karaoke styles stay untouched.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    InfoPopoverButton(
+                        title: "Speaker-Aware ASS Dialogue Style",
+                        message: "When any override is configured, ASS export writes a dedicated \(styleName) entry in [V4+ Styles] only when \(entry.canonicalName) appears in exported dialogue.\n\nUpdates MasteringFingerprint (marking older Verified Masters Outdated) without ever invalidating Stage 1–3.5 extraction caches."
+                    )
+                    Spacer(minLength: 0)
+                }
+
+                Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+                    GridRow {
+                        Text("Primary Color")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: Space.sm) {
+                            Toggle(
+                                "Custom",
+                                isOn: Binding(
+                                    get: { current?.primaryColorHex != nil },
+                                    set: { enabled in
+                                        updateDialogueStyleOverride { style in
+                                            style.primaryColorHex = enabled
+                                                ? (style.primaryColorHex ?? CharacterDialogueStyleOverride.hexString(from: .solidWhite))
+                                                : nil
+                                        }
+                                    }
+                                )
+                            )
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+                            .accessibilityLabel("\(entry.canonicalName) custom primary color")
+
+                            if let hex = current?.primaryColorHex,
+                               let assColor = CharacterDialogueStyleOverride.parseColor(hex)
+                            {
+                                ColorPicker(
+                                    "Primary",
+                                    selection: Binding(
+                                        get: { assColor.cgColor },
+                                        set: { newCGColor in
+                                            let nextHex = CharacterDialogueStyleOverride.hexString(from: ASSColor(cgColor: newCGColor))
+                                            updateDialogueStyleOverride { $0.primaryColorHex = nextHex }
+                                        }
+                                    ),
+                                    supportsOpacity: false
+                                )
+                                .labelsHidden()
+                                .accessibilityLabel("\(entry.canonicalName) primary fill color")
+                                .help("Dialogue text fill color for \(entry.canonicalName) (\(hex))")
+
+                                Text(hex)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Inherit Default")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+
+                    GridRow {
+                        Text("Outline Color")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: Space.sm) {
+                            Toggle(
+                                "Custom",
+                                isOn: Binding(
+                                    get: { current?.outlineColorHex != nil },
+                                    set: { enabled in
+                                        updateDialogueStyleOverride { style in
+                                            style.outlineColorHex = enabled
+                                                ? (style.outlineColorHex ?? CharacterDialogueStyleOverride.hexString(from: .solidBlack))
+                                                : nil
+                                        }
+                                    }
+                                )
+                            )
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+                            .accessibilityLabel("\(entry.canonicalName) custom outline color")
+
+                            if let hex = current?.outlineColorHex,
+                               let assColor = CharacterDialogueStyleOverride.parseColor(hex)
+                            {
+                                ColorPicker(
+                                    "Outline",
+                                    selection: Binding(
+                                        get: { assColor.cgColor },
+                                        set: { newCGColor in
+                                            let nextHex = CharacterDialogueStyleOverride.hexString(from: ASSColor(cgColor: newCGColor))
+                                            updateDialogueStyleOverride { $0.outlineColorHex = nextHex }
+                                        }
+                                    ),
+                                    supportsOpacity: false
+                                )
+                                .labelsHidden()
+                                .accessibilityLabel("\(entry.canonicalName) outline border color")
+                                .help("Dialogue outline border color for \(entry.canonicalName) (\(hex))")
+
+                                Text(hex)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Inherit Default")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+
+                    GridRow {
+                        Text("Font Override")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: Space.sm) {
+                            TextField("Inherit show default font", text: $styleFontDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit {
+                                    updateDialogueStyleOverride { $0.fontName = CharacterDialogueStyleOverride.sanitizedFontName(styleFontDraft) }
+                                }
+                                .accessibilityLabel("\(entry.canonicalName) dialogue font override")
+                                .help("Optional ASS font family override for \(entry.canonicalName). Press Return to apply (⌘Z to undo).")
+
+                            InstalledFontMenu(families: FontFamilyCatalog.shared.families) { family in
+                                styleFontDraft = family
+                                updateDialogueStyleOverride { $0.fontName = CharacterDialogueStyleOverride.sanitizedFontName(family) }
+                            }
+                            .equatable()
+                        }
+                    }
+
+                    GridRow {
+                        Text("Weight & Style")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: Space.md) {
+                            AdaptiveOptionPicker(
+                                "Bold",
+                                options: SpeakerStyleTriState.allCases,
+                                selection: Binding(
+                                    get: { SpeakerStyleTriState(current?.isBold) },
+                                    set: { choice in
+                                        updateDialogueStyleOverride { $0.isBold = choice.boolValue }
+                                    }
+                                ),
+                                help: "Inherit show Default bold weight, force Bold On, or force Bold Off"
+                            ) { $0.label(for: "Bold") }
+                            .controlSize(.small)
+                            .accessibilityLabel("\(entry.canonicalName) bold override")
+
+                            AdaptiveOptionPicker(
+                                "Italic",
+                                options: SpeakerStyleTriState.allCases,
+                                selection: Binding(
+                                    get: { SpeakerStyleTriState(current?.isItalic) },
+                                    set: { choice in
+                                        updateDialogueStyleOverride { $0.isItalic = choice.boolValue }
+                                    }
+                                ),
+                                help: "Inherit show Default italic style, force Italic On, or force Italic Off"
+                            ) { $0.label(for: "Italic") }
+                            .controlSize(.small)
+                            .accessibilityLabel("\(entry.canonicalName) italic override")
+
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+
+                HStack(spacing: Space.sm) {
+                    Text("ASS Style: \(styleName)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: Space.xs)
+                    Button("Clear Override") {
+                        styleFontDraft = ""
+                        var updated = buildUpdatedEntry()
+                        updated.dialogueStyleOverride = nil
+                        onCommitEntry(updated)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!hasOverride)
+                    .help("Remove all speaker-specific ASS style overrides for \(entry.canonicalName) (⌘Z to undo)")
+                    .accessibilityLabel("Clear Speaker Dialogue Style Override for \(entry.canonicalName)")
+                }
+            }
+        }
+    }
+
+    private func updateDialogueStyleOverride(_ mutate: (inout CharacterDialogueStyleOverride) -> Void) {
+        var next = entry.dialogueStyleOverride ?? CharacterDialogueStyleOverride()
+        mutate(&next)
+        var updated = buildUpdatedEntry()
+        updated.dialogueStyleOverride = next.isEmpty ? nil : next
+        onCommitEntry(updated)
+    }
+
     private var voiceProfilesSection: some View {
         let count = entry.voiceProfiles.count
         return FullRowDisclosure(
@@ -805,6 +1054,7 @@ private struct CharacterSheetCardRow: View {
         honorificDraft = entry.honorificPreference ?? ""
         pronounDraft = entry.firstPersonPronoun ?? ""
         voiceNoteDraft = entry.speechRegisterAndMannerisms
+        styleFontDraft = entry.dialogueStyleOverride?.fontName ?? ""
     }
 
     private func buildUpdatedEntry() -> CharacterSheetEntry {
@@ -824,7 +1074,8 @@ private struct CharacterSheetCardRow: View {
             speechRegisterAndMannerisms: voiceNoteDraft,
             firstAppearanceEpisode: entry.firstAppearanceEpisode,
             firstAppearanceMs: entry.firstAppearanceMs,
-            voiceProfiles: entry.voiceProfiles
+            voiceProfiles: entry.voiceProfiles,
+            dialogueStyleOverride: entry.dialogueStyleOverride
         )
     }
 
@@ -917,5 +1168,35 @@ private struct RelationshipRuleRow: View {
                 honorificNote: noteDraft
             )
         )
+    }
+}
+
+private enum SpeakerStyleTriState: String, CaseIterable, Hashable {
+    case inherit
+    case on
+    case off
+
+    init(_ value: Bool?) {
+        switch value {
+        case nil: self = .inherit
+        case true?: self = .on
+        case false?: self = .off
+        }
+    }
+
+    var boolValue: Bool? {
+        switch self {
+        case .inherit: nil
+        case .on: true
+        case .off: false
+        }
+    }
+
+    func label(for trait: String) -> String {
+        switch self {
+        case .inherit: "Inherit"
+        case .on: "\(trait) On"
+        case .off: "\(trait) Off"
+        }
     }
 }

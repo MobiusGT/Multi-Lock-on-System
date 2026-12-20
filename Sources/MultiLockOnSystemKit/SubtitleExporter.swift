@@ -128,6 +128,9 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     /// 12-14a per-show `Default`/`Top`/`Secondary`/`Typeset` typography. `nil` keeps the built-in styles
     /// derived from `assStyle` byte for byte; `assStyle.globalTimingOffsetMs` applies either way.
     public var assStyleProfile: ShowPresetASSStyleProfile?
+    /// 12-20b-1 optional per-character ASS dialogue style overrides keyed by canonical character name or alias.
+    /// `nil` or empty emits zero extra styles so legacy golden fixtures stay byte-identical.
+    public var speakerStyleOverrides: [String: CharacterDialogueStyleOverride]?
     /// 12-15b-1 per-show `[Script Info]` staff credits. `nil` or empty emits zero extra lines so
     /// legacy golden fixtures stay byte-identical.
     public var staffCredits: ShowStaffCredits?
@@ -154,6 +157,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         sourceLanguage: String = "jpn",
         assStyle: ASSStyleOptions = .default,
         assStyleProfile: ShowPresetASSStyleProfile? = nil,
+        speakerStyleOverrides: [String: CharacterDialogueStyleOverride]? = nil,
         staffCredits: ShowStaffCredits? = nil,
         filenameTemplate: ExportFilenameTemplate? = nil,
         filenameContext: ExportFilenameContext? = nil,
@@ -173,6 +177,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         self.sourceLanguage = sourceLanguage
         self.assStyle = assStyle
         self.assStyleProfile = assStyleProfile
+        self.speakerStyleOverrides = speakerStyleOverrides
         self.staffCredits = staffCredits
         self.filenameTemplate = filenameTemplate
         self.filenameContext = filenameContext
@@ -518,7 +523,8 @@ public enum ASSExporter: Sendable {
 
     public static func render(
         _ cues: [ExportableSubtitleCue],
-        options: SubtitleExportOptions = SubtitleExportOptions()
+        options: SubtitleExportOptions = SubtitleExportOptions(),
+        speakerStyleOverrides: [String: CharacterDialogueStyleOverride]? = nil
     ) -> String {
         let playResX = max(320, options.videoWidth)
         let playResY = max(240, options.videoHeight)
@@ -536,6 +542,18 @@ public enum ASSExporter: Sendable {
         let secondaryMarginV = max(marginV + defaultFontSize + 10, Int((Double(styleCfg.assMarginV + styleCfg.assFontSize + 16) * scale).rounded()))
 
         let safeTitle = sanitizeHeaderField(options.title.isEmpty ? "Untitled" : options.title)
+        let valid = filterAndSort(cues)
+
+        // 12-20b-1 Speaker-Aware Subtitle Styling:
+        // Resolve extra `[V4+ Styles]` lines ONLY for characters with a non-empty override who actually
+        // appear in exported dialogue cues (leaving Signs/Typeset, Top, Secondary, and Karaoke untouched).
+        let effectiveSpeakerMap = speakerStyleOverrides ?? options.speakerStyleOverrides ?? [:]
+        let resolvedSpeakers = resolveSpeakerStyles(
+            for: valid,
+            overrides: effectiveSpeakerMap,
+            baseStyle: options.assStyleProfile?.defaultStyle ?? ShowPresetASSStyleProfile.mlsDefault(from: styleCfg).defaultStyle,
+            playResY: playResY
+        )
 
         // `LayoutResX/Y` always mirror `PlayResX/Y` so libass 0.17+ scales the master and every merged
         // `assStyleMerge` / `extraASSBundles` package (which leave `[Script Info]` untouched) identically.
@@ -574,6 +592,9 @@ public enum ASSExporter: Sendable {
                 "Style: Secondary,\(safeFontName),\(defaultFontSize),&H00E8F4FF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(secondaryMarginV),1",
             ]
         }
+        if !resolvedSpeakers.styleLines.isEmpty {
+            lines += resolvedSpeakers.styleLines
+        }
         lines += ["", "[Events]", eventFormatLine]
         // A profile's default `\blur` leads each generated override block, so explicit cue tags still win.
         func blurTags(_ role: ASSStyleRole) -> [String] {
@@ -581,14 +602,19 @@ public enum ASSExporter: Sendable {
         }
 
         let timingOffset = styleCfg.globalTimingOffsetMs
-        let valid = filterAndSort(cues)
-        for cue in valid {
+        for (cueOffset, cue) in valid.enumerated() {
             let shiftedStart = min(SubtitleTime.limit - 10, max(0, SubtitleTime.clamp(cue.startMs) + SubtitleTime.clamp(timingOffset)))
             let shiftedEnd = max(shiftedStart + 10, SubtitleTime.clamp(cue.endMs) + SubtitleTime.clamp(timingOffset))
             let start = formatTimestamp(shiftedStart)
             let end = formatTimestamp(shiftedEnd)
 
-            let style = cue.isTypeset ? "Typeset" : (cue.zone == .top ? "Top" : "Default")
+            let style: String = if cue.isTypeset {
+                "Typeset"
+            } else if cue.zone == .top {
+                "Top"
+            } else {
+                resolvedSpeakers.styleByCueOffset[cueOffset] ?? "Default"
+            }
             let actorName = sanitizeEventName(cue.speakerLabel)
             let comment = "Comment: 0,\(start),\(end),\(style),"
             if cue.hasLowTextConfidence && !(cue.userModifiedText || cue.userApprovedText) {
@@ -719,6 +745,89 @@ public enum ASSExporter: Sendable {
             .replacingOccurrences(of: "\r", with: "")
             .replacingOccurrences(of: "\n", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private struct ResolvedSpeakerStyles {
+        let styleLines: [String]
+        let styleByCueOffset: [Int: String]
+    }
+
+    private static func resolveSpeakerStyles(
+        for cues: [ExportableSubtitleCue],
+        overrides: [String: CharacterDialogueStyleOverride],
+        baseStyle: ASSStyleDefinition,
+        playResY: Int
+    ) -> ResolvedSpeakerStyles {
+        let activeEntries: [(key: String, lowerKey: String, override: CharacterDialogueStyleOverride)] = overrides
+            .compactMap { rawKey, override in
+                let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, !override.isEmpty else { return nil }
+                return (trimmed, trimmed.lowercased(), override)
+            }
+            .sorted { $0.key < $1.key }
+        guard !activeEntries.isEmpty else {
+            return ResolvedSpeakerStyles(styleLines: [], styleByCueOffset: [:])
+        }
+
+        var exactLookup: [String: (key: String, override: CharacterDialogueStyleOverride)] = [:]
+        var lowerLookup: [String: (key: String, override: CharacterDialogueStyleOverride)] = [:]
+        for entry in activeEntries {
+            exactLookup[entry.key] = (entry.key, entry.override)
+            if lowerLookup[entry.lowerKey] == nil {
+                lowerLookup[entry.lowerKey] = (entry.key, entry.override)
+            }
+        }
+
+        // First pass: find which matched keys actually appear on eligible dialogue cues.
+        var matchedKeyByOffset: [Int: String] = [:]
+        var usedKeys: [String: CharacterDialogueStyleOverride] = [:]
+        for (offset, cue) in cues.enumerated() {
+            guard !cue.isTypeset, cue.zone != .top else { continue }
+            let actor = cue.speakerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !actor.isEmpty else { continue }
+            if let hit = exactLookup[actor] ?? lowerLookup[actor.lowercased()] {
+                matchedKeyByOffset[offset] = hit.key
+                usedKeys[hit.key] = hit.override
+            }
+        }
+        guard !usedKeys.isEmpty else {
+            return ResolvedSpeakerStyles(styleLines: [], styleByCueOffset: [:])
+        }
+
+        // Assign deterministic, collision-free ASS style names to used keys only.
+        let sortedUsedKeys = usedKeys.keys.sorted()
+        var assignedNameByKey: [String: String] = [:]
+        var reservedNames: Set<String> = ["default", "top", "typeset", "secondary"]
+        for key in sortedUsedKeys {
+            let baseName = CharacterDialogueStyleOverride.sanitizedASSStyleName(forCharacterName: key)
+            var candidate = baseName
+            var suffix = 2
+            while reservedNames.contains(candidate.lowercased()) {
+                candidate = "\(baseName)_\(suffix)"
+                suffix += 1
+            }
+            reservedNames.insert(candidate.lowercased())
+            assignedNameByKey[key] = candidate
+        }
+
+        let scale = ShowPresetASSStyleProfile.scale(forPlayResY: playResY)
+        let styleLines: [String] = sortedUsedKeys
+            .compactMap { key -> (name: String, line: String)? in
+                guard let styleName = assignedNameByKey[key], let override = usedKeys[key] else { return nil }
+                let resolved = override.resolvedStyleDefinition(over: baseStyle)
+                return (styleName, resolved.styleLine(name: styleName, scale: scale))
+            }
+            .sorted { $0.name < $1.name }
+            .map(\.line)
+
+        var styleByOffset: [Int: String] = [:]
+        styleByOffset.reserveCapacity(matchedKeyByOffset.count)
+        for (offset, key) in matchedKeyByOffset {
+            if let styleName = assignedNameByKey[key] {
+                styleByOffset[offset] = styleName
+            }
+        }
+        return ResolvedSpeakerStyles(styleLines: styleLines, styleByCueOffset: styleByOffset)
     }
 }
 
