@@ -432,9 +432,9 @@ struct ReviewErgonomicsAndTheaterQoLTests {
         #expect(neighborhood.map(\.index) == [2, 3, 4, 5, 6])
         #expect(neighborhood.first(where: \.isSelected)?.index == 4)
 
-        // Preserve 9 sidebar tabs & ⌘K unbound
+        // Preserve 9 sidebar tabs & ⌘K palette
         #expect(SidebarItem.allCases.count == 9)
         let cmdK = KeyboardShortcutsCatalog.allEntries.filter { $0.keyCaps == ["⌘", "K"] }
-        #expect(cmdK.isEmpty)
+        #expect(cmdK.map(\.id) == ["view.command-palette"])
     }
 }

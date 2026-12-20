@@ -29,13 +29,8 @@ struct SubComparePage: View {
     @State private var showAIAssist = false
     @State private var ignorePunctuationAndCasingNoise = false
     @State private var showPDFExport = false
-    @State private var rewrapRequest: SmartRewrapRequest?
-    @State private var qcFixRequest: QCFixItRequest?
     @State private var qcFixableCount = 0
     @State private var showJPCCAlignment = false
-    @State private var rawSignRequest: RawSignTranslationRequest?
-    @State private var coverageRequest: CoverageInspectorRequest?
-    @State private var splitRequest: IntelligentCueSplitRequest?
 
     private struct DiffRequest: Equatable {
         let revision: UInt64
@@ -83,27 +78,6 @@ struct SubComparePage: View {
             .toolbar { subCompareToolbar }
             .sheet(isPresented: $showPDFExport) {
                 DiffPDFSheet(visibleIDs: Set(visibleRows.map(\.id)), ignoreNoise: ignorePunctuationAndCasingNoise)
-            }
-            .sheet(item: $rewrapRequest) { request in
-                SmartRewrapSheetView(request: request) { [model, undoManager] proposals in
-                    model.applySubCompareSmartRewrap(proposals, undoManager: undoManager)
-                }
-            }
-            .sheet(item: $qcFixRequest) { request in
-                QCFixItSheetView(request: request) { [model, undoManager] proposals in
-                    model.applyQCFixes(proposals, source: request.source, undoManager: undoManager)
-                }
-            }
-            .sheet(item: $rawSignRequest) { request in
-                RawSignTranslationSheetView(request: request)
-            }
-            .sheet(item: $coverageRequest) { request in
-                SubtitleCoverageInspectorSheetView(request: request)
-            }
-            .sheet(item: $splitRequest) { request in
-                IntelligentCueSplitSheetView(request: request) { [model, undoManager] preview in
-                    _ = model.applyIntelligentSubCompareRowSplit(preview, undoManager: undoManager)
-                }
             }
             .task(id: QCFixCountKey(revision: model.exportRevision)) {
                 // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a row.
@@ -343,15 +317,7 @@ struct SubComparePage: View {
                 .help("Toggle the ASS-tag-safe Find & Replace bar for Master text with Before → After preview (⌥⌘F)")
 
                 SmartRewrapToolbarButton(isDisabled: model.subCompareRows.isEmpty) {
-                    let profile = model.resolvedSubComparePreset()?.effectiveASSStyleProfile
-                    rewrapRequest = SmartRewrapRequest(
-                        workspace: SidebarItem.subCompare.title,
-                        inputs: model.subCompareSmartRewrapInputs(),
-                        mergeUnavailableReason: "Sub Compare rows mirror aligned tracks, so fragments can't be merged here",
-                        assStyleProfile: profile,
-                        playResX: max(320, model.subCompareVideoWidth),
-                        playResY: max(240, model.subCompareVideoHeight)
-                    )
+                    model.openRewrap(for: .subCompareSession(model.subCompareSessionID))
                 }
 
                 Button {
@@ -377,11 +343,7 @@ struct SubComparePage: View {
 
                 if qcFixableCount > 0 {
                     QCFixItToolbarButton(fixableCount: qcFixableCount) {
-                        qcFixRequest = QCFixItRequest(
-                            workspace: SidebarItem.subCompare.title,
-                            source: .subCompare(sessionID: model.subCompareSessionID),
-                            inputs: model.subCompareQCInputs()
-                        )
+                        model.openQCFixes(for: .subCompareSession(model.subCompareSessionID))
                     }
                 }
 
@@ -389,7 +351,7 @@ struct SubComparePage: View {
                     isDisabled: model.subCompareVideoURL == nil
                         && model.subCompareTracks.compactMap(\.sourceJobUID).isEmpty
                 ) {
-                    rawSignRequest = model.makeSubCompareRawSignTranslationRequest()
+                    model.openRawSigns(for: .subCompareSession(model.subCompareSessionID))
                 }
 
                 Button("Translate Using Transcript…", systemImage: "globe") {
@@ -400,10 +362,7 @@ struct SubComparePage: View {
                 .accessibilityLabel("Translate Using Transcript")
 
                 Button("Coverage & SDH…", systemImage: "chart.bar.doc.horizontal") {
-                    coverageRequest = CoverageInspectorRequest(
-                        scope: .subCompareSession(model.subCompareSessionID),
-                        workspaceTitle: SidebarItem.subCompare.title
-                    )
+                    model.openCoverage(for: .subCompareSession(model.subCompareSessionID))
                 }
                 .disabled(model.subCompareRows.isEmpty)
                 .help("Inspect synchronized 7-lane subtitle coverage, Timing Heatmap, Broadcast CC (.scc / ARIB), and on-device SoundAnalysis SDH")
@@ -1169,18 +1128,7 @@ struct SubComparePage: View {
                             isPolishing: model.subComparePolishingRowID == row.id,
                             undoManager: undoManager,
                             onRequestSplit: { targetRow in
-                                splitRequest = IntelligentCueSplitRequest(
-                                    workspace: SidebarItem.subCompare.title,
-                                    cue: IntelligentCueSplitInput(
-                                        id: targetRow.id, startMs: targetRow.masterStartMs, endMs: targetRow.masterEndMs,
-                                        text: targetRow.masterText, locks: targetRow.cueLocks,
-                                        isTopZone: targetRow.masterIsTopZone, speakerLabel: targetRow.speakerLabel
-                                    ),
-                                    jobUID: nil,
-                                    subCompareRowID: targetRow.id,
-                                    mediaSource: model.theaterQCMediaSource(for: .subCompareSession(model.subCompareSessionID)),
-                                    initialSceneCutsMs: model.subCompareSceneCutMs
-                                )
+                                model.openSplit(targetRow)
                             }
                         )
                         .id(row.id)

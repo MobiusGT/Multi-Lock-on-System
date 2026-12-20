@@ -5,8 +5,7 @@ import Foundation
 // Every entry mirrors a binding that exists in the app today: `App.swift` menu commands, the
 // `ReviewKey` monitor (Flagged Review, STT Compare, Sub Compare, Timing Fixer), `TheaterQCKey`,
 // view-level `.keyboardShortcut`/`.onKeyPress` handlers (Capture & Queue, Flagged Review, Karaoke,
-// `VideoCropOverlay`) and `MagneticTimelineView` drag modifiers. ⌘K is reserved for the Command Palette
-// and must not appear here. Update an entry whenever its binding changes.
+// `VideoCropOverlay`) and `MagneticTimelineView` drag modifiers. Update an entry whenever its binding changes.
 
 /// Where a shortcut works. `.global` works from every workspace.
 public enum ShortcutScope: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -171,6 +170,12 @@ public enum KeyboardShortcutsCatalog {
     public static let allEntries: [ShortcutEntry] = navigation + pipelineAndFiles + reviewAndTriage
         + playbackAndWaveform + timelineAndCrop + theaterQC + editingAndTools
 
+    public static func duplicateGlobalShortcuts() -> [String] {
+        Dictionary(grouping: allEntries.filter(\.isGlobal)) { normalizedCombo($0.keyComboText.uppercased()) }
+            .compactMap { $0.value.count > 1 ? $0.key : nil }
+            .sorted()
+    }
+
     // MARK: Navigation (`App.swift` View and Help menus, Settings scene, sidebar and inspector commands)
 
     private static let navigation: [ShortcutEntry] = {
@@ -209,6 +214,11 @@ public enum KeyboardShortcutsCatalog {
             ShortcutEntry(
                 id: "app.settings", title: "Settings…", detail: "Open Dependencies, Engines and Appearance settings.",
                 keyCaps: ["⌘", ","], category: .navigation
+            ),
+            ShortcutEntry(
+                id: "view.command-palette", title: "Open Command Palette",
+                detail: "Search workspaces and run commands for the current selection.",
+                keyCaps: ["⌘", "K"], category: .navigation
             ),
             ShortcutEntry(
                 id: "help.keyboard-shortcuts", title: "Keyboard Shortcuts…",

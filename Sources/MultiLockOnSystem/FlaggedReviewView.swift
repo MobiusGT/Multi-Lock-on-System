@@ -64,15 +64,8 @@ private struct FlaggedReviewWorkspace: View {
     @State private var chip: ReviewChip?
     @State private var showWaveform = false
     @State private var search = ""
-    @State private var rewrapRequest: SmartRewrapRequest?
-    @State private var qcFixRequest: QCFixItRequest?
     @State private var qcFixableCount = 0
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
-    @State private var rawSignRequest: RawSignTranslationRequest?
-    @State private var coverageRequest: CoverageInspectorRequest?
-    @State private var splitRequest: IntelligentCueSplitRequest?
-    @State private var reextractRequest: SelectiveReextractionRequest?
-    @State private var shootoutRequest: EngineShootoutRequest?
 
     init(jobID: UUID?) {
         if let jobID {
@@ -247,17 +240,7 @@ private struct FlaggedReviewWorkspace: View {
 
                 SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
                     guard let jobUID = rewrapJobUID else { return }
-                    model.flushPendingCueEdits()
-                    let job = model.fetchJob(uid: jobUID)
-                    let profile = job.flatMap { model.resolvedPreset(for: $0)?.effectiveASSStyleProfile }
-                    rewrapRequest = SmartRewrapRequest(
-                        workspace: SidebarItem.flaggedReview.title,
-                        inputs: model.smartRewrapInputs(forJob: jobUID),
-                        jobUID: jobUID,
-                        assStyleProfile: profile,
-                        playResX: max(320, job?.videoWidth ?? ShowPresetASSStyleProfile.referencePlayResX),
-                        playResY: max(240, job?.videoHeight ?? ShowPresetASSStyleProfile.referencePlayResY)
-                    )
+                    model.openRewrap(for: .job(jobUID))
                 }
 
                 Button {
@@ -286,10 +269,7 @@ private struct FlaggedReviewWorkspace: View {
 
                 if qcFixableCount > 0, let jobUID = rewrapJobUID {
                     QCFixItToolbarButton(fixableCount: qcFixableCount) {
-                        model.flushPendingCueEdits()
-                        qcFixRequest = QCFixItRequest(
-                            workspace: SidebarItem.flaggedReview.title, source: .job(jobUID), inputs: model.qcInputs(forJob: jobUID)
-                        )
+                        model.openQCFixes(for: .job(jobUID))
                     }
                 }
 
@@ -302,49 +282,26 @@ private struct FlaggedReviewWorkspace: View {
 
                 if let jobUID = rewrapJobUID {
                     RawSignTranslateToolbarButton(isDisabled: activeJobCues.isEmpty) {
-                        model.flushPendingCueEdits()
-                        rawSignRequest = model.makeRawSignTranslationRequest(
-                            forJob: jobUID,
-                            workspaceTitle: SidebarItem.flaggedReview.title,
-                            initialPlayheadMs: selectedCue?.startMs
-                        )
+                        model.openRawSigns(for: .job(jobUID), playhead: selectedCue?.startMs)
                     }
 
                     Button("Coverage & SDH…", systemImage: "chart.bar.doc.horizontal") {
-                        model.flushPendingCueEdits()
-                        coverageRequest = CoverageInspectorRequest(
-                            scope: .job(jobUID),
-                            workspaceTitle: SidebarItem.flaggedReview.title
-                        )
+                        model.openCoverage(for: .job(jobUID))
                     }
                     .disabled(activeJobCues.isEmpty)
                     .help("Inspect synchronized 7-lane subtitle coverage, Timing Heatmap, Broadcast CC (.scc / ARIB), and on-device SoundAnalysis SDH")
                     .accessibilityLabel("Coverage and SDH Inspector")
 
                     Button("Re-Extract Selection…", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") {
-                        model.flushPendingCueEdits()
                         let cue = selectedCue ?? filteredCues.first ?? activeJobCues.first
-                        let initialIDs = cue.map { [$0.uid] } ?? []
-                        reextractRequest = SelectiveReextractionRequest(
-                            jobUID: jobUID,
-                            initialCueIDs: initialIDs,
-                            initialStartMs: cue?.startMs ?? 0,
-                            initialEndMs: cue?.endMs ?? 5_000,
-                            workspaceTitle: SidebarItem.flaggedReview.title
-                        )
+                        model.openReextraction(jobUID: jobUID, cue: cue)
                     }
                     .disabled(activeJobCues.isEmpty)
                     .help("Re-run targeted OCR, frame recapture, temporal median, audio slice STT, or QA on selected cues with Before → After preview and atomic ⌘Z apply")
                     .accessibilityLabel("Re-Extract Selection")
 
                     Button("Engine Shootout…", systemImage: "gauge.with.dots.needle.67percent") {
-                        model.flushPendingCueEdits()
-                        let initialIDs = selectedCue.map { [$0.uid] } ?? []
-                        shootoutRequest = EngineShootoutRequest(
-                            jobUID: jobUID,
-                            initialCueIDs: initialIDs,
-                            workspaceTitle: SidebarItem.flaggedReview.title
-                        )
+                        model.openShootout(jobUID: jobUID, cue: selectedCue)
                     }
                     .disabled(activeJobCues.isEmpty)
                     .help("Compare 2+ OCR or STT engines side-by-side with exact WER, CER, normalized CER, and latency scorecards")
@@ -409,37 +366,8 @@ private struct FlaggedReviewWorkspace: View {
             guard !isEditorFocused else { return .ignored }
             return triage(.step(1)) ? .handled : .ignored
         }
-        .sheet(item: $rewrapRequest) { request in
-            SmartRewrapSheetView(request: request) { [model, undoManager] proposals in
-                guard let jobUID = request.jobUID else { return }
-                model.applySmartRewrap(proposals, jobUID: jobUID, undoManager: undoManager)
-            }
-        }
-        .sheet(item: $qcFixRequest) { request in
-            QCFixItSheetView(request: request) { [model, undoManager] proposals in
-                model.applyQCFixes(proposals, source: request.source, undoManager: undoManager)
-            }
-        }
         .sheet(item: $speakerAssignmentRequest) { request in
             EpisodeSpeakerAssignmentSheet(request: request)
-        }
-        .sheet(item: $rawSignRequest) { request in
-            RawSignTranslationSheetView(request: request)
-        }
-        .sheet(item: $coverageRequest) { request in
-            SubtitleCoverageInspectorSheetView(request: request)
-        }
-        .sheet(item: $splitRequest) { request in
-            IntelligentCueSplitSheetView(request: request) { [model, undoManager] preview in
-                guard let jobUID = request.jobUID else { return }
-                _ = model.applyIntelligentCueSplit(preview, forJob: jobUID, undoManager: undoManager)
-            }
-        }
-        .sheet(item: $reextractRequest) { request in
-            SelectiveReextractionSheetView(request: request)
-        }
-        .sheet(item: $shootoutRequest) { request in
-            EngineShootoutSheetView(request: request)
         }
         .onChange(of: selectedCue?.uid) { _, _ in
             if let cue = selectedCue {
@@ -849,18 +777,7 @@ private struct FlaggedReviewWorkspace: View {
                             Spacer(minLength: Space.sm)
 
                             Button {
-                                splitRequest = IntelligentCueSplitRequest(
-                                    workspace: SidebarItem.flaggedReview.title,
-                                    cue: IntelligentCueSplitInput(
-                                        id: cue.uid, startMs: cue.startMs, endMs: cue.endMs,
-                                        text: cue.editedText, locks: cue.cueLocks,
-                                        isTopZone: cue.zoneRaw == "top", speakerLabel: cue.sttSpeakerLabel
-                                    ),
-                                    jobUID: cue.jobUID,
-                                    subCompareRowID: nil,
-                                    mediaSource: model.theaterQCMediaSource(for: .job(cue.jobUID)),
-                                    initialSceneCutsMs: []
-                                )
+                                model.openSplit(cue)
                             } label: {
                                 Label("Split Cue…", systemImage: "scissors")
                                     .font(.caption)
@@ -1136,7 +1053,6 @@ private struct ReviewCueRow: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-        let fill: Color = isSelected ? (appearsActive ? Palette.accentSoft : Surface.card) : Color.clear
         let stroke: Color = isSelected ? (appearsActive ? Palette.accent : Surface.hairline) : Surface.hairline.opacity(0.6)
 
         Button(action: onSelect) {
@@ -1179,7 +1095,9 @@ private struct ReviewCueRow: View {
             .padding(.horizontal, Space.md)
             .padding(.vertical, Space.sm)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(fill, in: shape)
+            .background {
+                if isSelected { shape.fill(appearsActive ? Palette.accentSoft : Surface.card) }
+            }
             .overlay(shape.strokeBorder(stroke, lineWidth: isSelected ? 1.5 : 1))
             .contentShape(shape)
         }

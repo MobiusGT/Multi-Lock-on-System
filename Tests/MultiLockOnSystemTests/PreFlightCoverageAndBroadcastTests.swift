@@ -485,13 +485,13 @@ struct PreFlightCoverageAndBroadcastTests {
         #expect(overlapsOnly.buckets[8].score > 0.5)
     }
 
-    // MARK: - 6. Architecture Invariants (9 Tabs, ⌘K Unbound, Unused PsychoFrame Capabilities Off)
+    // MARK: - 6. Architecture Invariants (9 Tabs, ⌘K Palette, Unused PsychoFrame Capabilities Off)
 
-    @Test("Preserves 9 sidebar tabs, keeps ⌘K unbound, and keeps deferred PsychoFrame capabilities disabled")
+    @Test("Preserves 9 sidebar tabs, binds ⌘K to the palette, and keeps deferred PsychoFrame capabilities disabled")
     @MainActor
     func architectureInvariants() {
         #expect(SidebarItem.allCases.count == 9)
-        #expect(!KeyboardShortcutsCatalog.allEntries.contains { $0.keyComboText == "⌘K" })
+        #expect(KeyboardShortcutsCatalog.allEntries.filter { $0.keyComboText == "⌘K" }.map(\.id) == ["view.command-palette"])
 
         let config = PsychoFramePlayerController.makeConfiguration(audioOutputEnabled: false, hdrOutputEnabled: true)
         #expect(!config.enabledCapabilities.contains(.autoAlignment))

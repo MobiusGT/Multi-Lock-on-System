@@ -18,8 +18,6 @@ struct CaptureQueuePage: View {
     @State private var importTask: Task<Void, Never>?
     @State private var companionTask: Task<Void, Never>?
     @State private var softsubTask: Task<Void, Never>?
-    @State private var preFlightRequest: SourcePreFlightRequest?
-    @State private var shootoutRequest: EngineShootoutRequest?
 
     private var filteredJobs: [ExtractionJob] {
         guard !model.searchText.isEmpty else { return jobs }
@@ -520,12 +518,6 @@ struct CaptureQueuePage: View {
                     .environment(model)
             }
         }
-        .sheet(item: $preFlightRequest) { request in
-            SourcePreFlightSheetView(request: request)
-        }
-        .sheet(item: $shootoutRequest) { request in
-            EngineShootoutSheetView(request: request)
-        }
         .task(id: selectedJob?.uid) {
             guard !Task.isCancelled else { return }
             model.frameScrubber.cancelAll()
@@ -553,7 +545,7 @@ struct CaptureQueuePage: View {
             ToolbarItemGroup {
                 Button("Pre-Flight…", systemImage: "checklist.checked") {
                     guard let job = selectedJob else { return }
-                    preFlightRequest = SourcePreFlightRequest(jobUID: job.uid)
+                    model.workspaceSheet = .preFlight(SourcePreFlightRequest(jobUID: job.uid))
                 }
                 .disabled(selectedJob == nil)
                 .help("Inspect letterbox/pillarbox Crop Zones, embedded vs. hardsub guidance, commentary audio, Episode 1 season drift, packet integrity, and Contact Sheet")
@@ -561,11 +553,7 @@ struct CaptureQueuePage: View {
 
                 Button("Engine Shootout…", systemImage: "gauge.with.dots.needle.67percent") {
                     guard let job = selectedJob else { return }
-                    shootoutRequest = EngineShootoutRequest(
-                        jobUID: job.uid,
-                        initialCueIDs: [],
-                        workspaceTitle: SidebarItem.captureQueue.title
-                    )
+                    model.openShootout(jobUID: job.uid, cue: nil)
                 }
                 .disabled(selectedJob == nil || (selectedJob?.cueCount ?? 0) == 0)
                 .help("Compare 2+ OCR or STT engines side-by-side with exact WER, CER, normalized CER, and latency scorecards")

@@ -27,7 +27,7 @@ extension AppModel {
             showKeyboardShortcuts = false
             return
         }
-        guard !NSApp.windows.contains(where: { $0.attachedSheet != nil }) else {
+        guard !isCommandPalettePresented, !hasPresentedCommandSheet else {
             NSSound.beep()
             return
         }

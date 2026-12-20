@@ -614,9 +614,9 @@ struct SubtitleRelayTranslatorTests {
         #expect(model.subCompareRows.map(\.masterText) == ["Hello", "Thank you"])
     }
 
-    @Test("Sidebar preserves 9 tabs and ⌘K remains unbound")
+    @Test("Sidebar preserves 9 tabs and ⌘K opens the palette")
     func architectureInvariantsPreserved() {
         #expect(SidebarItem.allCases.count == 9)
-        #expect(!KeyboardShortcutsCatalog.allEntries.contains { $0.keyComboText == "⌘K" })
+        #expect(KeyboardShortcutsCatalog.allEntries.filter { $0.keyComboText == "⌘K" }.map(\.id) == ["view.command-palette"])
     }
 }

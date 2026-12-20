@@ -43,6 +43,8 @@ struct ExportSheetView: View {
     @Environment(\.undoManager) private var undoManager
     /// 12-18 the main window's undo manager, so QC Fix-It changes share one `⌘Z` history with the workspaces.
     var mainUndoManager: UndoManager? = nil
+    var startInRenderedQC = false
+    @State private var didOpenRenderedQC = false
 
     @State private var format: SubtitleExportFormat = .ass
     @State private var includeSRT: Bool = true
@@ -699,6 +701,10 @@ struct ExportSheetView: View {
             if context == nil { errorMessage = nil }
             context = prepared
             loadedRevision = revision
+            if startInRenderedQC && !didOpenRenderedQC {
+                didOpenRenderedQC = true
+                openRenderedQC(initialTab: .renderedQC)
+            }
             await refreshQCReport()
         } catch is CancellationError {
             return

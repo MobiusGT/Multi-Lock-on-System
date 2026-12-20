@@ -47,13 +47,8 @@ private struct STTCompareWorkspace: View {
     @State private var chip: ReviewChip?
     @State private var showWaveform = false
     @State private var search = ""
-    @State private var rewrapRequest: SmartRewrapRequest?
-    @State private var qcFixRequest: QCFixItRequest?
     @State private var qcFixableCount = 0
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
-    @State private var splitRequest: IntelligentCueSplitRequest?
-    @State private var reextractRequest: SelectiveReextractionRequest?
-    @State private var shootoutRequest: EngineShootoutRequest?
 
     init(jobID: UUID?) {
         if let jobID {
@@ -208,17 +203,7 @@ private struct STTCompareWorkspace: View {
 
                 SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
                     guard let jobUID = rewrapJobUID else { return }
-                    model.flushPendingCueEdits()
-                    let job = model.fetchJob(uid: jobUID)
-                    let profile = job.flatMap { model.resolvedPreset(for: $0)?.effectiveASSStyleProfile }
-                    rewrapRequest = SmartRewrapRequest(
-                        workspace: SidebarItem.sttCompare.title,
-                        inputs: model.smartRewrapInputs(forJob: jobUID),
-                        jobUID: jobUID,
-                        assStyleProfile: profile,
-                        playResX: max(320, job?.videoWidth ?? ShowPresetASSStyleProfile.referencePlayResX),
-                        playResY: max(240, job?.videoHeight ?? ShowPresetASSStyleProfile.referencePlayResY)
-                    )
+                    model.openRewrap(for: .job(jobUID))
                 }
 
                 Button {
@@ -247,10 +232,7 @@ private struct STTCompareWorkspace: View {
 
                 if qcFixableCount > 0, let jobUID = rewrapJobUID {
                     QCFixItToolbarButton(fixableCount: qcFixableCount) {
-                        model.flushPendingCueEdits()
-                        qcFixRequest = QCFixItRequest(
-                            workspace: SidebarItem.sttCompare.title, source: .job(jobUID), inputs: model.qcInputs(forJob: jobUID)
-                        )
+                        model.openQCFixes(for: .job(jobUID))
                     }
                 }
 
@@ -263,29 +245,15 @@ private struct STTCompareWorkspace: View {
 
                 if let jobUID = rewrapJobUID {
                     Button("Re-Extract Selection…", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") {
-                        model.flushPendingCueEdits()
                         let cue = selectedCue ?? alignedCues.first ?? activeJobCues.first
-                        let initialIDs = cue.map { [$0.uid] } ?? []
-                        reextractRequest = SelectiveReextractionRequest(
-                            jobUID: jobUID,
-                            initialCueIDs: initialIDs,
-                            initialStartMs: cue?.startMs ?? 0,
-                            initialEndMs: cue?.endMs ?? 5_000,
-                            workspaceTitle: SidebarItem.sttCompare.title
-                        )
+                        model.openReextraction(jobUID: jobUID, cue: cue)
                     }
                     .disabled(activeJobCues.isEmpty)
                     .help("Re-run targeted OCR, frame recapture, temporal median, audio slice STT, or QA on selected cues with Before → After preview and atomic ⌘Z apply")
                     .accessibilityLabel("Re-Extract Selection")
 
                     Button("Engine Shootout…", systemImage: "gauge.with.dots.needle.67percent") {
-                        model.flushPendingCueEdits()
-                        let initialIDs = selectedCue.map { [$0.uid] } ?? []
-                        shootoutRequest = EngineShootoutRequest(
-                            jobUID: jobUID,
-                            initialCueIDs: initialIDs,
-                            workspaceTitle: SidebarItem.sttCompare.title
-                        )
+                        model.openShootout(jobUID: jobUID, cue: selectedCue)
                     }
                     .disabled(activeJobCues.isEmpty)
                     .help("Compare 2+ OCR or STT engines side-by-side with exact WER, CER, normalized CER, and latency scorecards")
@@ -312,31 +280,8 @@ private struct STTCompareWorkspace: View {
             if let newValue { model.selectedCueUID = newValue }
             else { model.flushPendingCueEdits() }
         }
-        .sheet(item: $rewrapRequest) { request in
-            SmartRewrapSheetView(request: request) { [model, undoManager] proposals in
-                guard let jobUID = request.jobUID else { return }
-                model.applySmartRewrap(proposals, jobUID: jobUID, undoManager: undoManager)
-            }
-        }
-        .sheet(item: $qcFixRequest) { request in
-            QCFixItSheetView(request: request) { [model, undoManager] proposals in
-                model.applyQCFixes(proposals, source: request.source, undoManager: undoManager)
-            }
-        }
         .sheet(item: $speakerAssignmentRequest) { request in
             EpisodeSpeakerAssignmentSheet(request: request)
-        }
-        .sheet(item: $splitRequest) { request in
-            IntelligentCueSplitSheetView(request: request) { [model, undoManager] preview in
-                guard let jobUID = request.jobUID else { return }
-                _ = model.applyIntelligentCueSplit(preview, forJob: jobUID, undoManager: undoManager)
-            }
-        }
-        .sheet(item: $reextractRequest) { request in
-            SelectiveReextractionSheetView(request: request)
-        }
-        .sheet(item: $shootoutRequest) { request in
-            EngineShootoutSheetView(request: request)
         }
         .onChange(of: selectedCue?.uid) { _, _ in
             if let cue = selectedCue {
@@ -502,18 +447,7 @@ private struct STTCompareWorkspace: View {
                                 model.toggleCueTypeset(uid: cue.uid, undoManager: undoManager)
                             },
                             onSplit: {
-                                splitRequest = IntelligentCueSplitRequest(
-                                    workspace: SidebarItem.sttCompare.title,
-                                    cue: IntelligentCueSplitInput(
-                                        id: cue.uid, startMs: cue.startMs, endMs: cue.endMs,
-                                        text: cue.editedText, locks: cue.cueLocks,
-                                        isTopZone: cue.zoneRaw == "top", speakerLabel: cue.sttSpeakerLabel
-                                    ),
-                                    jobUID: cue.jobUID,
-                                    subCompareRowID: nil,
-                                    mediaSource: model.theaterQCMediaSource(for: .job(cue.jobUID)),
-                                    initialSceneCutsMs: []
-                                )
+                                model.openSplit(cue)
                             },
                             onMergeNext: {
                                 model.mergeCueWithNext(uid: cue.uid, undoManager: undoManager)

@@ -201,6 +201,7 @@ struct PsychoFramePlayerView: View {
         .overlay {
             shape.strokeBorder(Surface.hairline, lineWidth: 1)
         }
+        .preference(key: OnionSkinControl.self, value: isTransportDisabled ? nil : $onionSkinEnabled)
         .onDisappear {
             onionSkinCaptureTask?.cancel()
             onionSkinCaptureTask = nil

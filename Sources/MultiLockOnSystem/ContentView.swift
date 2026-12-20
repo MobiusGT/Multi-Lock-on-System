@@ -9,7 +9,6 @@ struct ContentView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.undoManager) private var undoManager
     @SceneStorage("sidebar.selection") private var storedSidebarRaw: String = SidebarItem.captureQueue.rawValue
-    @State private var showExportSheet: Bool = false
     /// 12-15a Theater QC fills the window, inset by one section margin.
     @State private var windowSize: CGSize = .zero
 
@@ -33,10 +32,10 @@ struct ContentView: View {
         max(LayoutMetric.sheetRegular, min(windowSize.height, LayoutMetric.windowDefaultHeight) - Space.section * 4)
     }
 
-    var body: some View {
+    private var workspace: some View {
         @Bindable var model = model
 
-        Group {
+        return Group {
             if model.showKitGallery {
                 KitGalleryView()
             } else {
@@ -110,12 +109,10 @@ struct ContentView: View {
             }
         }
         .onChange(of: model.exportTriggerCount) { _, _ in
-            if model.sidebar == .subCompare && !model.subCompareRows.isEmpty {
-                showExportSheet = true
-                return
-            }
-            guard model.activeExportJob() != nil else { return }
-            showExportSheet = true
+            guard !model.isCommandPalettePresented, model.workspaceSheet == nil,
+                  (model.sidebar == .subCompare && !model.subCompareRows.isEmpty) || model.activeExportJob() != nil
+            else { return }
+            model.workspaceSheet = .export(renderedQC: false)
         }
         .task(id: scenePhase == .active && model.engines.configuration.stage15Engine == .appleSpeechAnalyzer) {
             if scenePhase == .active { await model.engines.refreshSpeechInventory() }
@@ -139,10 +136,18 @@ struct ContentView: View {
         } message: { issue in
             Text(issue.detail)
         }
-        .sheet(isPresented: $showExportSheet) {
-            ExportSheetView(mainUndoManager: undoManager)
+        .overlayPreferenceValue(OnionSkinControl.self) { control in
+            CommandPalettePresenter(onionSkin: control)
+        }
+        .sheet(item: $model.workspaceSheet) { sheet in
+            sheet.content(model: model, undoManager: undoManager)
                 .environment(model)
         }
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        workspace
         .sheet(
             item: Binding(
                 get: { model.zgmfxImportSession },

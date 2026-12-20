@@ -380,6 +380,9 @@ final class AppModel {
     var seasonAutoMasterSession: SeasonAutoMasterSession? = nil
     // 12-19b Help > Keyboard Shortcuts… (⌘/) HUD (`KeyboardShortcutsHUDView.swift`).
     var showKeyboardShortcuts = false
+    var isCommandPalettePresented = false
+    var recentCommandPaletteIDs: [CommandPaletteCommandID] = []
+    var workspaceSheet: WorkspaceSheet?
     var reviewFilter: ReviewFilter = .flaggedOnly
     var sttCompareLayout: STTCompareLayoutMode = .cards
     var showSTTOriginal: Bool = true
@@ -1234,7 +1237,7 @@ final class AppModel {
         return (try? container.mainContext.fetch(descriptor)) ?? []
     }
 
-    private func hasCues(for jobUID: UUID) -> Bool {
+    func hasCues(for jobUID: UUID) -> Bool {
         var descriptor = FetchDescriptor<SubtitleCue>(predicate: #Predicate { $0.jobUID == jobUID })
         descriptor.fetchLimit = 1
         return ((try? container.mainContext.fetchCount(descriptor)) ?? 0) > 0

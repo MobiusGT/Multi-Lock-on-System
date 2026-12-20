@@ -21,7 +21,6 @@ struct TimingFixerPage: View {
     /// Peak + RMS window, mirrored pixel-for-pixel by the Magnetic Timeline lane.
     @State private var axis: WaveformViewport?
     @State private var axisWindow: AudioWaveformDetailWindow?
-    @State private var rewrapRequest: SmartRewrapRequest?
 
     private var visibleCues: [TimingFixerCueState] {
         model.timingFixerVisibleCueStates
@@ -166,9 +165,7 @@ struct TimingFixerPage: View {
                 .help("Attach the matching single video file for PsychoFrame A/B preview, frame snapping, and local waveform audit")
 
                 SmartRewrapToolbarButton(isDisabled: model.timingFixerCues.isEmpty) {
-                    rewrapRequest = SmartRewrapRequest(
-                        workspace: SidebarItem.timingFixer.title, inputs: model.timingFixerSmartRewrapInputs()
-                    )
+                    model.openTimingRewrap()
                 }
 
                 Menu {
@@ -189,11 +186,6 @@ struct TimingFixerPage: View {
         }
         .background {
             ReviewKeyMonitor(tab: .timingFixer, handle: triage)
-        }
-        .sheet(item: $rewrapRequest) { request in
-            SmartRewrapSheetView(request: request) { [model, undoManager] proposals in
-                model.applyTimingFixerSmartRewrap(proposals, undoManager: undoManager)
-            }
         }
         .onAppear {
             if Store.isOverridden, !model.timingFixerPlayer.isPreviewMode {

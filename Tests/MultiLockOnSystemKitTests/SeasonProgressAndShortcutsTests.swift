@@ -255,9 +255,9 @@ struct KeyboardShortcutsCatalogTests {
         }
     }
 
-    @Test("⌘K stays unbound for the Command Palette")
-    func commandKIsReserved() {
-        #expect(!Self.entries.contains { $0.keyCaps == ["⌘", "K"] })
+    @Test("⌘K stays assigned to the Command Palette")
+    func commandKOpensPalette() {
+        #expect(Self.entries.filter { $0.keyCaps == ["⌘", "K"] }.map(\.id) == ["view.command-palette"])
         #expect(Self.entries.first { $0.keyCaps == ["⌥", "⌘", "K"] }?.id == "file.checkpoints")
     }
 

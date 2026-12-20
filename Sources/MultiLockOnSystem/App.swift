@@ -144,7 +144,7 @@ struct AppCommandSet: Commands {
                 model.exportTriggerCount += 1
             }
             .keyboardShortcut("e", modifiers: [.command])
-            .disabled(!menuState.hasAnyCues && !menuState.hasSubCompareRows)
+            .disabled(model.isCommandPalettePresented || (!menuState.hasAnyCues && !menuState.hasSubCompareRows))
 
             Divider()
 
@@ -189,22 +189,18 @@ struct AppCommandSet: Commands {
 
             Divider()
 
-            // 12-19a: ⌥⌘K. ⌘K stays reserved for the Command Palette.
             Button("Checkpoints & Diff…") {
                 model.openEpisodeCheckpoints()
             }
             .keyboardShortcut("k", modifiers: [.command, .option])
+            .disabled(model.isCommandPalettePresented)
             .disabled(!menuState.hasAnyCues && !(menuState.isSubCompareActive && menuState.hasSubCompareRows))
         }
 
         CommandGroup(after: .textEditing) {
             Divider()
             Button("Find and Replace…") {
-                // 12-18: Sub Compare hosts the bar for Master text too.
-                if model.sidebar != .flaggedReview && model.sidebar != .sttCompare && model.sidebar != .subCompare {
-                    model.sidebar = .flaggedReview
-                }
-                model.showFindReplaceBar.toggle()
+                model.toggleFindReplace()
             }
             .keyboardShortcut("f", modifiers: [.command, .option])
             .disabled(!menuState.hasAnyCues && !(menuState.isSubCompareActive && menuState.hasSubCompareRows))
@@ -454,16 +450,20 @@ struct AppViewHelpCommandSet: Commands {
             .disabled(abs(menuState.textScale - 1.0) < 0.01)
 
             Divider()
+            Button("Command Palette…") {
+                model.toggleCommandPalette()
+            }
+            .keyboardShortcut("k", modifiers: .command)
+
             Button("Theater QC Mode…") {
                 model.openTheaterQC()
             }
             .keyboardShortcut("t", modifiers: [.control, .command])
-            .disabled(!theaterQCMenu.canOpen)
+            .disabled(model.isCommandPalettePresented || !theaterQCMenu.canOpen)
         }
 
         CommandGroup(after: .help) {
             Divider()
-            // 12-19b: ⌘/. ⌘K stays reserved for the Command Palette.
             Button("Keyboard Shortcuts…") {
                 model.toggleKeyboardShortcuts()
             }
