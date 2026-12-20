@@ -257,6 +257,8 @@ final class AppModel {
     var isComputingSeasonProgress = false
     @ObservationIgnored var seasonProgressTask: Task<Void, Never>?
     @ObservationIgnored var seasonProgressGeneration: UInt64 = 0
+    // 12-15b-2 Season Auto-Master Queue (`AppModel+AutoMaster.swift`, `SeasonAutoMasterSheetView.swift`).
+    var seasonAutoMasterSession: SeasonAutoMasterSession? = nil
     // 12-19b Help > Keyboard Shortcuts… (⌘/) HUD (`KeyboardShortcutsHUDView.swift`).
     var showKeyboardShortcuts = false
     var reviewFilter: ReviewFilter = .flaggedOnly

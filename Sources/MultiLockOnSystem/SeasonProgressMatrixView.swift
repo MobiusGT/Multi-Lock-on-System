@@ -111,6 +111,15 @@ struct SeasonProgressMatrixView: View {
                     .accessibilityLabel("Checking season progress")
             }
             Spacer(minLength: Space.sm)
+            Button("Auto-Master Season…", systemImage: "film.stack") {
+                model.openSeasonAutoMaster(presetFilterID: model.seasonProgressPresetFilter)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(jobs.isEmpty)
+            .help("Run a zero-side-effect Season Dry Run and sequentially master & verify ready episodes")
+            .accessibilityLabel("Open Season Auto-Master")
+
             Button("Refresh", systemImage: "arrow.clockwise") {
                 model.refreshSeasonProgress()
             }

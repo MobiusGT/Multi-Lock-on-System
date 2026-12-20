@@ -763,7 +763,602 @@ public enum MasteringOperationsEngine: Sendable {
         MasteringFingerprint.compute(input)
     }
 
+    // MARK: - 12-15b-2 Strict Unattended Auto-Master Readiness & Season Dry Run
+
+    /// Evaluates strict unattended mastering readiness for one episode under `.draft`, `.standard`, or `.strict`.
+    /// Unlike `SeasonProgressMatrixEngine`'s lenient dashboard hints, unattended Auto-Master refuses corrupt
+    /// project stores, missing media, and (under `.strict`) stale required stages or unapproved lines.
+    public static func evaluateAutoMasterReadiness(
+        _ input: AutoMasterEpisodeInput,
+        policy: MasteringPolicy
+    ) -> MasteringReadinessEvaluation {
+        var blocking: [String] = []
+        var advisory: [String] = []
+
+        if input.readiness.exportableCueCount == 0 {
+            blocking.append("No exportable subtitle cues.")
+        }
+
+        let requiresVideo = !input.planRequest.format.isStandalone
+            && (input.planRequest.format == .mkv || input.planRequest.includeMKVMux)
+        if requiresVideo && (!input.readiness.hasSourceVideo || !input.sourceVideoReadable) {
+            blocking.append("Source video file is missing or unreadable for MKV mastering.")
+        }
+
+        if input.alreadyVerifiedMatchingFingerprint {
+            return MasteringReadinessEvaluation(
+                policy: policy,
+                blockingReasons: ["Already has a current Verified Master matching this Mastering Fingerprint."],
+                advisoryWarnings: []
+            )
+        }
+
+        switch policy {
+        case .draft:
+            // Draft allows advisory QC issues, flagged cues, open Theater QC notes, and stale stages.
+            let base = evaluateReadiness(input.readiness, policy: .draft)
+            advisory.append(contentsOf: base.advisoryWarnings)
+            if input.theaterQCStoreUnreadable {
+                advisory.append("Theater QC notes store could not be read.")
+            }
+            if !input.staleRequiredStages.isEmpty {
+                advisory.append("\(input.staleRequiredStages.count) required extraction stage(s) are stale.")
+            }
+
+        case .standard:
+            if !input.incompleteRequiredStages.isEmpty {
+                let names = input.incompleteRequiredStages.map(\.title).joined(separator: ", ")
+                blocking.append("Required extraction stage(s) incomplete: \(names).")
+            }
+            if input.theaterQCStoreUnreadable {
+                blocking.append("Theater QC notes store is unreadable or corrupt.")
+            }
+            if input.exportHistoryStoreUnreadable {
+                blocking.append("Export history store is unreadable or corrupt.")
+            }
+            let base = evaluateReadiness(input.readiness, policy: .standard)
+            for reason in base.blockingReasons where !blocking.contains(reason) {
+                blocking.append(reason)
+            }
+            advisory.append(contentsOf: base.advisoryWarnings)
+            if !input.staleRequiredStages.isEmpty {
+                let names = input.staleRequiredStages.map(\.title).joined(separator: ", ")
+                advisory.append("Stale extraction cache(s): \(names).")
+            }
+
+        case .strict:
+            if !input.incompleteRequiredStages.isEmpty {
+                let names = input.incompleteRequiredStages.map(\.title).joined(separator: ", ")
+                blocking.append("Required extraction stage(s) incomplete: \(names).")
+            }
+            if !input.staleRequiredStages.isEmpty {
+                let names = input.staleRequiredStages.map(\.title).joined(separator: ", ")
+                blocking.append("Stale required extraction stage(s) under Strict policy: \(names).")
+            }
+            if input.theaterQCStoreUnreadable {
+                blocking.append("Theater QC notes store is unreadable or corrupt (never treated as satisfied under Strict policy).")
+            }
+            if input.checkpointsStoreUnreadable {
+                blocking.append("Checkpoints store under Projects/ is unreadable or corrupt under Strict policy.")
+            }
+            if input.exportHistoryStoreUnreadable {
+                blocking.append("Export history store under Projects/ is unreadable or corrupt under Strict policy.")
+            }
+            let base = evaluateReadiness(input.readiness, policy: .strict)
+            for reason in base.blockingReasons where !blocking.contains(reason) {
+                blocking.append(reason)
+            }
+            advisory.append(contentsOf: base.advisoryWarnings)
+            if input.requireAllTextApprovedInStrict && input.unapprovedTextCueCount > 0 {
+                blocking.append("\(input.unapprovedTextCueCount) cue\(input.unapprovedTextCueCount == 1 ? "" : "s") still need Text Approval under Strict policy.")
+            }
+            if input.requireAllTimingApprovedInStrict && input.unapprovedTimingCueCount > 0 {
+                blocking.append("\(input.unapprovedTimingCueCount) cue\(input.unapprovedTimingCueCount == 1 ? "" : "s") still need Timing Approval under Strict policy.")
+            }
+        }
+
+        return MasteringReadinessEvaluation(policy: policy, blockingReasons: blocking, advisoryWarnings: advisory)
+    }
+
+    /// Zero-side-effect Season Dry Run planner. Writes ZERO files and ZERO `EpisodeExportRecord` entries.
+    /// Computes per-episode action (`willMaster` vs `willSkip`), resolved filenames, estimated bytes vs.
+    /// destination volume free space, and season-wide duplicate filename & source-media collisions.
+    public static func buildSeasonDryRunPlan(
+        episodes inputs: [AutoMasterEpisodeInput],
+        policy: MasteringPolicy,
+        fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) },
+        availableVolumeBytes: (URL) -> Int64? = defaultAvailableVolumeBytes
+    ) -> SeasonDryRunPlan {
+        // Build canonical set of EVERY episode's source video path across the season so no episode can
+        // ever clobber another episode's source video either.
+        var sourcePathsByCanonical: [String: String] = [:]
+        for input in inputs {
+            if let sourceURL = input.planRequest.sourceVideoURL {
+                let key = canonicalPathKey(sourceURL)
+                sourcePathsByCanonical[key] = input.episodeTitle
+            }
+        }
+
+        var exportPlans: [UUID: MasteringExportPlan] = [:]
+        var evaluations: [UUID: MasteringReadinessEvaluation] = [:]
+        var targetPathOccurrences: [String: [(jobID: UUID, title: String, url: URL)]] = [:]
+
+        for input in inputs {
+            let plan = buildExportPlan(input.planRequest, fileExists: fileExists)
+            let evaluation = evaluateAutoMasterReadiness(input, policy: policy)
+            exportPlans[input.jobID] = plan
+            evaluations[input.jobID] = evaluation
+
+            for target in plan.targets {
+                let key = canonicalPathKey(target.url)
+                targetPathOccurrences[key, default: []].append((input.jobID, input.episodeTitle, target.url))
+            }
+        }
+
+        var collisions: [SeasonDryRunCollision] = []
+        var collisionReasonsByJob: [UUID: [String]] = [:]
+
+        // 1. Season-wide duplicate output filenames / paths across episodes (or within one episode).
+        for (pathKey, occurrences) in targetPathOccurrences.sorted(by: { $0.key < $1.key }) where occurrences.count > 1 {
+            let sampleURL = occurrences[0].url
+            let titles = Array(Set(occurrences.map(\.title))).sorted()
+            collisions.append(
+                SeasonDryRunCollision(
+                    id: "dup:\(pathKey)",
+                    kind: .duplicateOutputFilename,
+                    path: sampleURL.path,
+                    filename: sampleURL.lastPathComponent,
+                    involvedEpisodeTitles: titles
+                )
+            )
+            let reason = "Filename collision: multiple episodes resolve to “\(sampleURL.lastPathComponent)”."
+            for occ in occurrences {
+                if collisionReasonsByJob[occ.jobID]?.contains(reason) != true {
+                    collisionReasonsByJob[occ.jobID, default: []].append(reason)
+                }
+            }
+        }
+
+        // 2. Any planned target path colliding with ANY episode's source video path.
+        for input in inputs {
+            guard let plan = exportPlans[input.jobID] else { continue }
+            for target in plan.targets {
+                let key = canonicalPathKey(target.url)
+                if let ownerTitle = sourcePathsByCanonical[key] {
+                    let collisionID = "src:\(input.jobID.uuidString):\(key)"
+                    collisions.append(
+                        SeasonDryRunCollision(
+                            id: collisionID,
+                            kind: .collidesWithSourceMedia,
+                            path: target.url.path,
+                            filename: target.filename,
+                            involvedEpisodeTitles: Array(Set([input.episodeTitle, ownerTitle])).sorted()
+                        )
+                    )
+                    let reason = "Target “\(target.filename)” collides with source video for \(ownerTitle)."
+                    if collisionReasonsByJob[input.jobID]?.contains(reason) != true {
+                        collisionReasonsByJob[input.jobID, default: []].append(reason)
+                    }
+                }
+            }
+        }
+
+        // 3. Assemble episode dry-run entries & estimate total bytes for episodes that willMaster.
+        var episodePlans: [SeasonDryRunEpisodePlan] = []
+        episodePlans.reserveCapacity(inputs.count)
+        var totalEstimatedBytes: Int64 = 0
+        var firstWritableDirectory: URL?
+
+        for input in inputs {
+            let plan = exportPlans[input.jobID] ?? MasteringExportPlan()
+            let evaluation = evaluations[input.jobID] ?? MasteringReadinessEvaluation(policy: policy)
+            let jobCollisions = collisionReasonsByJob[input.jobID] ?? []
+            var allBlockers = evaluation.blockingReasons + jobCollisions
+            if plan.targets.isEmpty && allBlockers.isEmpty {
+                allBlockers.append("No output formats are selected.")
+            }
+
+            let estimatedBytes = estimateOutputBytes(plan: plan, sourceVideoByteSize: input.sourceVideoByteSize)
+            let action: SeasonDryRunAction
+            if allBlockers.isEmpty {
+                action = .willMaster
+                totalEstimatedBytes += estimatedBytes
+                if firstWritableDirectory == nil {
+                    firstWritableDirectory = input.planRequest.directory
+                }
+            } else {
+                action = .willSkip(reasons: allBlockers)
+            }
+
+            episodePlans.append(
+                SeasonDryRunEpisodePlan(
+                    jobID: input.jobID,
+                    episodeTitle: input.episodeTitle,
+                    presetName: input.presetName,
+                    action: action,
+                    policyEvaluation: evaluation,
+                    exportPlan: plan,
+                    targetDirectory: input.planRequest.directory,
+                    resolvedFilenames: plan.previewFilenames,
+                    estimatedOutputBytes: estimatedBytes,
+                    masteringFingerprint: input.masteringFingerprint
+                )
+            )
+        }
+
+        let probeDir = firstWritableDirectory ?? inputs.first?.planRequest.directory
+        let freeBytes = probeDir.flatMap(availableVolumeBytes)
+
+        return SeasonDryRunPlan(
+            policy: policy,
+            episodes: episodePlans,
+            collisions: collisions,
+            totalEstimatedBytes: totalEstimatedBytes,
+            destinationFreeBytes: freeBytes
+        )
+    }
+
+    /// Evaluates thermal state and Low Power Mode to determine calm batching behavior between episodes.
+    public static func thermalBatchDecision(
+        thermalState: ProcessInfo.ThermalState,
+        isLowPowerMode: Bool,
+        pauseOnLowPowerMode: Bool
+    ) -> AutoMasterThermalAction {
+        switch thermalState {
+        case .critical:
+            return .pauseForThermalCritical(
+                reason: "macOS thermal state is Critical — Auto-Master paused automatically to protect hardware. Waiting for thermals to cool or click Resume."
+            )
+        case .serious:
+            return .cooldown(
+                seconds: 15,
+                reason: "macOS thermal state is Serious — inserting a 15-second cool-down pause before the next episode."
+            )
+        case .nominal, .fair:
+            if isLowPowerMode && pauseOnLowPowerMode {
+                return .pauseForLowPowerMode(
+                    reason: "macOS Low Power Mode is active — Auto-Master paused (disable Pause on Low Power Mode or click Resume to continue)."
+                )
+            }
+            return .proceed
+        @unknown default:
+            return .proceed
+        }
+    }
+
+    public static func defaultAvailableVolumeBytes(for directory: URL) -> Int64? {
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+        let existingDir = FileManager.default.fileExists(atPath: directory.path)
+            ? directory
+            : directory.deletingLastPathComponent()
+        guard let values = try? existingDir.resourceValues(forKeys: keys) else { return nil }
+        if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 {
+            return important
+        }
+        if let regular = values.volumeAvailableCapacity, regular > 0 {
+            return Int64(regular)
+        }
+        return nil
+    }
+
+    private static func estimateOutputBytes(plan: MasteringExportPlan, sourceVideoByteSize: Int64) -> Int64 {
+        var bytes: Int64 = 0
+        for target in plan.targets {
+            switch target.kind {
+            case .mkv:
+                bytes += max(sourceVideoByteSize, 1_048_576) + 2_097_152
+            case .ass, .srt, .vtt, .releaseNotes:
+                bytes += 262_144
+            }
+        }
+        return bytes
+    }
+
+    private static func canonicalPathKey(_ url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+    }
+
     private static func isSamePath(_ a: URL, _ b: URL) -> Bool {
         a.standardizedFileURL.resolvingSymlinksInPath().path == b.standardizedFileURL.resolvingSymlinksInPath().path
     }
+}
+
+// MARK: - 12-15b-2 Season Auto-Master & Dry Run Domain Types
+
+/// Full pure-Swift snapshot of one episode evaluated for unattended Season Auto-Master.
+public struct AutoMasterEpisodeInput: Equatable, Identifiable, Sendable {
+    public var id: UUID { jobID }
+    public var jobID: UUID
+    public var episodeTitle: String
+    public var presetName: String
+    public var planRequest: MasteringExportPlanRequest
+    public var readiness: MasteringReadinessSnapshot
+    public var sourceVideoReadable: Bool
+    public var sourceVideoByteSize: Int64
+    public var theaterQCStoreUnreadable: Bool
+    public var checkpointsStoreUnreadable: Bool
+    public var exportHistoryStoreUnreadable: Bool
+    public var staleRequiredStages: [PipelineStage]
+    public var incompleteRequiredStages: [PipelineStage]
+    public var unapprovedTextCueCount: Int
+    public var unapprovedTimingCueCount: Int
+    public var requireAllTextApprovedInStrict: Bool
+    public var requireAllTimingApprovedInStrict: Bool
+    public var masteringFingerprint: String
+    public var alreadyVerifiedMatchingFingerprint: Bool
+
+    public init(
+        jobID: UUID = UUID(),
+        episodeTitle: String,
+        presetName: String = "Default",
+        planRequest: MasteringExportPlanRequest,
+        readiness: MasteringReadinessSnapshot,
+        sourceVideoReadable: Bool = true,
+        sourceVideoByteSize: Int64 = 0,
+        theaterQCStoreUnreadable: Bool = false,
+        checkpointsStoreUnreadable: Bool = false,
+        exportHistoryStoreUnreadable: Bool = false,
+        staleRequiredStages: [PipelineStage] = [],
+        incompleteRequiredStages: [PipelineStage] = [],
+        unapprovedTextCueCount: Int = 0,
+        unapprovedTimingCueCount: Int = 0,
+        requireAllTextApprovedInStrict: Bool = false,
+        requireAllTimingApprovedInStrict: Bool = false,
+        masteringFingerprint: String = "",
+        alreadyVerifiedMatchingFingerprint: Bool = false
+    ) {
+        self.jobID = jobID
+        self.episodeTitle = episodeTitle
+        self.presetName = presetName
+        self.planRequest = planRequest
+        self.readiness = readiness
+        self.sourceVideoReadable = sourceVideoReadable
+        self.sourceVideoByteSize = max(0, sourceVideoByteSize)
+        self.theaterQCStoreUnreadable = theaterQCStoreUnreadable
+        self.checkpointsStoreUnreadable = checkpointsStoreUnreadable
+        self.exportHistoryStoreUnreadable = exportHistoryStoreUnreadable
+        self.staleRequiredStages = staleRequiredStages
+        self.incompleteRequiredStages = incompleteRequiredStages
+        self.unapprovedTextCueCount = max(0, unapprovedTextCueCount)
+        self.unapprovedTimingCueCount = max(0, unapprovedTimingCueCount)
+        self.requireAllTextApprovedInStrict = requireAllTextApprovedInStrict
+        self.requireAllTimingApprovedInStrict = requireAllTimingApprovedInStrict
+        self.masteringFingerprint = masteringFingerprint
+        self.alreadyVerifiedMatchingFingerprint = alreadyVerifiedMatchingFingerprint
+    }
+}
+
+/// Per-episode action resolved by a zero-side-effect Season Dry Run.
+public enum SeasonDryRunAction: Equatable, Hashable, Codable, Sendable {
+    case willMaster
+    case willSkip(reasons: [String])
+
+    public var isWillMaster: Bool {
+        if case .willMaster = self { return true }
+        return false
+    }
+
+    public var skipReasons: [String] {
+        if case .willSkip(let reasons) = self { return reasons }
+        return []
+    }
+}
+
+/// Season-wide filename or source-media collision discovered during Dry Run.
+public struct SeasonDryRunCollision: Equatable, Hashable, Codable, Identifiable, Sendable {
+    public enum Kind: String, Codable, Hashable, Sendable {
+        case duplicateOutputFilename = "duplicate_output_filename"
+        case collidesWithSourceMedia = "collides_with_source_media"
+    }
+
+    public var id: String
+    public var kind: Kind
+    public var path: String
+    public var filename: String
+    public var involvedEpisodeTitles: [String]
+
+    public init(id: String, kind: Kind, path: String, filename: String, involvedEpisodeTitles: [String]) {
+        self.id = id
+        self.kind = kind
+        self.path = path
+        self.filename = filename
+        self.involvedEpisodeTitles = involvedEpisodeTitles
+    }
+}
+
+/// Dry Run resolution for one episode.
+public struct SeasonDryRunEpisodePlan: Equatable, Identifiable, Sendable {
+    public var id: UUID { jobID }
+    public var jobID: UUID
+    public var episodeTitle: String
+    public var presetName: String
+    public var action: SeasonDryRunAction
+    public var policyEvaluation: MasteringReadinessEvaluation
+    public var exportPlan: MasteringExportPlan
+    public var targetDirectory: URL
+    public var resolvedFilenames: [String]
+    public var estimatedOutputBytes: Int64
+    public var masteringFingerprint: String
+
+    public init(
+        jobID: UUID,
+        episodeTitle: String,
+        presetName: String,
+        action: SeasonDryRunAction,
+        policyEvaluation: MasteringReadinessEvaluation,
+        exportPlan: MasteringExportPlan,
+        targetDirectory: URL,
+        resolvedFilenames: [String],
+        estimatedOutputBytes: Int64,
+        masteringFingerprint: String
+    ) {
+        self.jobID = jobID
+        self.episodeTitle = episodeTitle
+        self.presetName = presetName
+        self.action = action
+        self.policyEvaluation = policyEvaluation
+        self.exportPlan = exportPlan
+        self.targetDirectory = targetDirectory
+        self.resolvedFilenames = resolvedFilenames
+        self.estimatedOutputBytes = max(0, estimatedOutputBytes)
+        self.masteringFingerprint = masteringFingerprint
+    }
+}
+
+/// Complete Season Dry Run plan computed with zero filesystem writes and zero history records.
+public struct SeasonDryRunPlan: Equatable, Sendable {
+    public var policy: MasteringPolicy
+    public var episodes: [SeasonDryRunEpisodePlan]
+    public var collisions: [SeasonDryRunCollision]
+    public var totalEstimatedBytes: Int64
+    public var destinationFreeBytes: Int64?
+
+    public init(
+        policy: MasteringPolicy,
+        episodes: [SeasonDryRunEpisodePlan],
+        collisions: [SeasonDryRunCollision] = [],
+        totalEstimatedBytes: Int64 = 0,
+        destinationFreeBytes: Int64? = nil
+    ) {
+        self.policy = policy
+        self.episodes = episodes
+        self.collisions = collisions
+        self.totalEstimatedBytes = max(0, totalEstimatedBytes)
+        self.destinationFreeBytes = destinationFreeBytes
+    }
+
+    public var willMasterCount: Int { episodes.count(where: { $0.action.isWillMaster }) }
+    public var willSkipCount: Int { episodes.count(where: { !$0.action.isWillMaster }) }
+    public var hasBlockingCollisions: Bool { !collisions.isEmpty }
+    public var hasInsufficientDiskSpace: Bool {
+        guard let free = destinationFreeBytes else { return false }
+        return totalEstimatedBytes > free
+    }
+}
+
+/// Distinct outcome for one episode processed by the Season Auto-Master queue.
+public enum SeasonAutoMasterEpisodeOutcome: Equatable, Hashable, Codable, Sendable {
+    case verified
+    case exportedUnverified
+    case skipped(reasons: [String])
+    case failed(reason: String)
+
+    public var title: String {
+        switch self {
+        case .verified: "Verified"
+        case .exportedUnverified: "Exported (Unverified)"
+        case .skipped: "Skipped"
+        case .failed: "Failed"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .verified: "checkmark.seal.fill"
+        case .exportedUnverified: "checkmark.circle.fill"
+        case .skipped: "arrow.uturn.right.circle"
+        case .failed: "xmark.octagon.fill"
+        }
+    }
+
+    public var isFailed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    public var detailText: String {
+        switch self {
+        case .verified: "Verified MKV master promoted cleanly."
+        case .exportedUnverified: "Exported without MKV verification."
+        case .skipped(let reasons): reasons.joined(separator: " ")
+        case .failed(let reason): reason
+        }
+    }
+}
+
+/// Per-episode outcome recorded inside a `SeasonAutoMasterRunSummary`.
+public struct SeasonAutoMasterEpisodeResult: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: UUID { jobID }
+    public var jobID: UUID
+    public var episodeTitle: String
+    public var presetName: String
+    public var outcome: SeasonAutoMasterEpisodeOutcome
+    public var outputFilenames: [String]
+    public var masteringFingerprint: String
+    public var verificationReport: MasterVerificationReport?
+    public var fontPortabilityState: FontPortabilityState?
+    public var completedAtMs: Int64
+
+    public init(
+        jobID: UUID,
+        episodeTitle: String,
+        presetName: String,
+        outcome: SeasonAutoMasterEpisodeOutcome,
+        outputFilenames: [String] = [],
+        masteringFingerprint: String = "",
+        verificationReport: MasterVerificationReport? = nil,
+        fontPortabilityState: FontPortabilityState? = nil,
+        completedAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
+    ) {
+        self.jobID = jobID
+        self.episodeTitle = episodeTitle
+        self.presetName = presetName
+        self.outcome = outcome
+        self.outputFilenames = outputFilenames
+        self.masteringFingerprint = masteringFingerprint
+        self.verificationReport = verificationReport
+        self.fontPortabilityState = fontPortabilityState
+        self.completedAtMs = completedAtMs
+    }
+}
+
+/// Summary of one Season Auto-Master queue run, strictly separating Verified, Exported (Unverified),
+/// Skipped, and Failed episode counts.
+public struct SeasonAutoMasterRunSummary: Codable, Equatable, Hashable, Sendable {
+    public var runID: UUID
+    public var startedAtMs: Int64
+    public var finishedAtMs: Int64
+    public var policy: MasteringPolicy
+    public var wasCancelled: Bool
+    public var results: [SeasonAutoMasterEpisodeResult]
+
+    public init(
+        runID: UUID = UUID(),
+        startedAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now),
+        finishedAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now),
+        policy: MasteringPolicy,
+        wasCancelled: Bool = false,
+        results: [SeasonAutoMasterEpisodeResult] = []
+    ) {
+        self.runID = runID
+        self.startedAtMs = startedAtMs
+        self.finishedAtMs = finishedAtMs
+        self.policy = policy
+        self.wasCancelled = wasCancelled
+        self.results = results
+    }
+
+    public var verifiedCount: Int {
+        results.count { if case .verified = $0.outcome { true } else { false } }
+    }
+    public var exportedUnverifiedCount: Int {
+        results.count { if case .exportedUnverified = $0.outcome { true } else { false } }
+    }
+    public var skippedCount: Int {
+        results.count { if case .skipped = $0.outcome { true } else { false } }
+    }
+    public var failedCount: Int {
+        results.count { if case .failed = $0.outcome { true } else { false } }
+    }
+    public var failedJobIDs: [UUID] {
+        results.filter(\.outcome.isFailed).map(\.jobID)
+    }
+}
+
+/// Thermal & Low Power Mode pacing action evaluated before each episode in the Season Auto-Master queue.
+public enum AutoMasterThermalAction: Equatable, Sendable {
+    case proceed
+    case cooldown(seconds: Int, reason: String)
+    case pauseForThermalCritical(reason: String)
+    case pauseForLowPowerMode(reason: String)
 }

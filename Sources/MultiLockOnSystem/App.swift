@@ -49,6 +49,7 @@ struct MultiLockOnSystemApp: App {
                         activeModel?.cancelDialoguePolisherBackgroundWork()
                         activeModel?.cancelSeasonConsistencyAudit()
                         activeModel?.cancelSeasonProgress()
+                        activeModel?.cancelSeasonAutoMaster()
                         activeModel?.cancelTheaterQCBackgroundWork()
                         activeModel?.cancelBDMVBackgroundWork()
                         activeModel?.cancelMediaRelinkBackgroundWork()

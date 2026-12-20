@@ -68,6 +68,17 @@ struct SeasonConsistencyPanel: View {
         }
         .kitMotion(.gentle, value: model.isAuditingSeason)
         .kitMotion(.smooth, value: mode)
+        .sheet(
+            item: Binding(
+                get: { model.seasonAutoMasterSession },
+                set: { next in
+                    if next == nil { model.closeSeasonAutoMaster() }
+                }
+            )
+        ) { session in
+            SeasonAutoMasterSheetView(session: session)
+                .environment(model)
+        }
     }
 
     // MARK: Consistency Drift
@@ -134,6 +145,15 @@ struct SeasonConsistencyPanel: View {
                     .lineLimit(1)
             }
             Spacer(minLength: Space.sm)
+            Button("Auto-Master Season…", systemImage: "film.stack") {
+                model.openSeasonAutoMaster(presetFilterID: model.seasonConsistencyAnchorPresetUID)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(jobs.isEmpty)
+            .help("Open Season Auto-Master for Dry Run, policy gating, and verified batch mastering")
+            .accessibilityLabel("Open Season Auto-Master")
+
             Button("Re-run Audit", systemImage: "arrow.clockwise") {
                 model.refreshSeasonConsistency()
             }
