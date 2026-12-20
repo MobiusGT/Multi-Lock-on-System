@@ -72,7 +72,13 @@ struct ExportSheetView: View {
     @State private var copiedSummary = false
     @State private var muxFontPaths: [String] = []
     @State private var isMuxing: Bool = false
+    @State private var isVerifyingMaster: Bool = false
+    @State private var verifyMuxedMaster: Bool = true
+    @State private var includeAudioQCInVerification: Bool = false
     @State private var muxedResult: MKVMuxResult? = nil
+    @State private var lastVerificationReport: MasterVerificationReport? = nil
+    @State private var showVerificationDetails: Bool = false
+    @State private var historySaveWarning: String? = nil
     @State private var muxErrorMessage: String? = nil
     @State private var exportTask: Task<Void, Never>?
     @State private var context: ExportContext?
@@ -221,6 +227,23 @@ struct ExportSheetView: View {
                             muxErrorBanner(message: muxErrorMessage)
                         } else if let muxedResult {
                             muxedConfirmationBanner(result: muxedResult)
+                        }
+
+                        if let report = lastVerificationReport {
+                            verificationReportBanner(report)
+                        }
+
+                        if let historySaveWarning {
+                            InlineBanner(
+                                symbol: "exclamationmark.triangle.fill",
+                                title: "Export History Not Saved",
+                                detail: historySaveWarning,
+                                tone: .warning,
+                                actionTitle: "Dismiss",
+                                actionHelp: "Dismiss export history save warning"
+                            ) {
+                                self.historySaveWarning = nil
+                            }
                         }
                     } else if let errorMessage {
                         errorBanner(message: errorMessage)
@@ -1296,6 +1319,34 @@ struct ExportSheetView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .help(mkvPreview)
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            HStack(spacing: Space.xs) {
+                                Toggle("Verify Staged Master Before Promotion", isOn: $verifyMuxedMaster)
+                                    .toggleStyle(.checkbox)
+                                    .font(.callout.weight(.medium))
+                                    .help("Mux to a temporary MKV, reopen and verify streams, duration, subtitle flags, font attachments, chapters, cue bounds, and rendered ASS frames before replacing any existing master")
+                                InfoPopoverButton(
+                                    title: "Verified Master Export",
+                                    message: "Writes the MKV to a hidden staged file first, then verifies all streams, container duration, subtitle track languages (including eng and enm), default/forced flags, attached fonts, chapters, cue bounds, and representative libass renders.\n\nIf verification fails or is cancelled, the staged file is deleted and any previous master stays untouched."
+                                )
+                            }
+                            if verifyMuxedMaster {
+                                HStack(spacing: Space.xs) {
+                                    Toggle("Include Read-Only Audio QC (EBU R128 / True Peak)", isOn: $includeAudioQCInVerification)
+                                        .toggleStyle(.checkbox)
+                                        .font(.caption)
+                                        .padding(.leading, Space.xl)
+                                        .help("Measure integrated LUFS, loudness range (LRA), 4× True Peak (dBTP), clipping, silence spans, and L/R balance on the staged MKV without modifying audio")
+                                    InfoPopoverButton(
+                                        title: "Read-Only Audio QC",
+                                        message: "Runs PsychoFrame's ITU-R BS.1770 / EBU R128 analyzer on the muxed audio stream and saves LUFS, LRA, True Peak (dBTP), and channel diagnostics in the verification report. Strictly read-only — audio is never re-encoded or modified."
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2006,7 +2057,9 @@ struct ExportSheetView: View {
         HStack(spacing: Space.sm) {
             ProgressView()
                 .controlSize(.small)
-            Text("Muxing \(filenameStem).muxed.mkv via \(resolvedMkvmergePath != nil ? "mkvmerge" : "ffmpeg")…")
+            Text(isVerifyingMaster
+                ? "Verifying staged MKV master before promotion…"
+                : "Muxing \(filenameStem).muxed.mkv via \(resolvedMkvmergePath != nil ? "mkvmerge" : "ffmpeg")…")
                 .font(.callout)
             Spacer()
             Button("Cancel") {
@@ -2014,7 +2067,7 @@ struct ExportSheetView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .help("Cancel MKV muxing and remove any partial output file")
+            .help("Cancel MKV muxing and remove any staged output file")
         }
         .padding(Space.md)
         .background(Surface.infoFill, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
@@ -2022,6 +2075,69 @@ struct ExportSheetView: View {
             RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
                 .strokeBorder(Surface.info.opacity(0.45), lineWidth: 1)
         )
+    }
+
+    private func verificationReportBanner(_ report: MasterVerificationReport) -> some View {
+        let tone: StatusTone = report.passed ? .ready : .error
+        let title = report.passed ? "Verified Master Passed" : "Staged Master Verification Failed (Prior Master Preserved)"
+        return VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.sm) {
+                StatusBadge(
+                    title: report.passed ? "Verified" : "Failed",
+                    symbol: report.passed ? "checkmark.seal.fill" : "xmark.seal.fill",
+                    tone: tone
+                )
+                Text(report.summary)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: Space.xs)
+            }
+            if let audioQC = report.audioQC {
+                Label("Audio QC (Read-Only): \(audioQC.compactMetricsLabel)", systemImage: "waveform.badge.magnifyingglass")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            FullRowDisclosure(
+                title,
+                collapsedTitle: "Verification Checks (\(report.passedCheckCount) passed · \(report.warningCheckCount) advisory · \(report.failedCheckCount) failed)",
+                help: "Expand to inspect each pre-promotion verification check",
+                isExpanded: $showVerificationDetails
+            ) {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    ForEach(report.checks) { check in
+                        HStack(alignment: .top, spacing: Space.sm) {
+                            Image(systemName: check.outcome.symbol)
+                                .foregroundStyle(verificationCheckForeground(check.outcome))
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(check.kind.title)
+                                    .font(.caption.weight(.semibold))
+                                Text(check.summary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(Space.md)
+        .background(report.passed ? Surface.successFill : Surface.dangerFill, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                .strokeBorder((report.passed ? Surface.success : Surface.danger).opacity(0.45), lineWidth: 1)
+        )
+    }
+
+    private func verificationCheckForeground(_ outcome: MasterVerificationCheckOutcome) -> Color {
+        switch outcome {
+        case .passed: Surface.success
+        case .warning: Surface.warning
+        case .failed: Surface.danger
+        case .skipped: .secondary
+        }
     }
 
     private func muxErrorBanner(message: String) -> some View {
@@ -2377,6 +2493,8 @@ struct ExportSheetView: View {
             hygieneMergePaths: hygieneMergePaths
         )
         if mastering.needsWorker { mastering.launch = model.makeMasteringLaunch() }
+        let shouldVerifyMaster = verifyMuxedMaster
+        let runAudioQC = verifyMuxedMaster && includeAudioQCInVerification
         let chaptersForMux: [ChapterDraft]? = (includeChaptersInMux && !chapterDrafts.isEmpty && (!hasOrdered || allowOrderedOverwrite))
             ? ChapterMetadataEngine.normalizeChapters(
                 chapterDrafts,
@@ -2386,6 +2504,7 @@ struct ExportSheetView: View {
         exportTask = Task { [request] in
             defer {
                 isMuxing = false
+                isVerifyingMaster = false
                 exportTask = nil
             }
             do {
@@ -2402,6 +2521,8 @@ struct ExportSheetView: View {
                 if outcome.mastering.extraMissing { masteringExtraMissing = true }
                 errorMessage = nil
                 muxedResult = nil
+                lastVerificationReport = nil
+                historySaveWarning = nil
                 muxErrorMessage = nil
                 var attachments = fonts
                 for path in outcome.mastering.fontPaths where !attachments.contains(path) { attachments.append(path) }
@@ -2418,6 +2539,25 @@ struct ExportSheetView: View {
                 }
                 let muxTracks = outcome.assSidecars
                 let single = result.assURL ?? result.srtURL ?? result.vttURL
+                let effectiveDefaultLang: String = {
+                    if let def = muxTracks.first(where: { $0.track.isDefault }) {
+                        return def.track.languageCode
+                    }
+                    return language
+                }()
+                let finalAttachments = attachments
+                let computedFP = await BackgroundIO.run {
+                    request.computeMasteringFingerprint(
+                        dualHonorifics: !muxTracks.isEmpty,
+                        defaultTrackLanguage: effectiveDefaultLang,
+                        chapters: chaptersForMux,
+                        fontAttachmentPaths: finalAttachments
+                    )
+                }
+
+                var finalVerificationStatus: ExportVerificationStatus = .unverifiedExported
+                var finalVerificationReport: MasterVerificationReport? = nil
+
                 if let source = muxSource, single != nil || !muxTracks.isEmpty {
                     isMuxing = true
                     let output = plannedMKVURL.map {
@@ -2436,55 +2576,154 @@ struct ExportSheetView: View {
                         chapters: chaptersForMux, allowOrderedChapterOverwrite: allowOrderedOverwrite,
                         outputURL: output
                     )
+                    let subtitleInputs: [MKVSubtitleTrackInput] = if muxTracks.isEmpty, let single {
+                        [MKVSubtitleTrackInput(url: single, title: title, languageCode: language, isDefault: defaultTrack, isForced: forced)]
+                    } else {
+                        muxTracks.map { $0.track.muxInput(url: $0.url) }
+                    }
                     do {
-                        let muxed: MKVMuxResult
-                        if muxTracks.isEmpty, let single {
-                            muxed = try await MKVMuxer.mux(
-                                sourceVideoURL: source, subtitleURL: single, options: options,
-                                mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
-                                sourceHasOrderedChapters: hasOrdered
+                        if shouldVerifyMaster {
+                            let renderChecks: [ExpectedASSRenderCheck] = await BackgroundIO.run {
+                                let timestamps = VerifiedMasterEngine.representativeSampleTimestampsMs(
+                                    from: request.table.cues,
+                                    globalTimingOffsetMs: request.options.assStyle.globalTimingOffsetMs
+                                )
+                                return outcome.assURLs.compactMap { url -> ExpectedASSRenderCheck? in
+                                    guard let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else { return nil }
+                                    return ExpectedASSRenderCheck(
+                                        label: url.lastPathComponent,
+                                        script: text,
+                                        sampleTimestampsMs: timestamps
+                                    )
+                                }
+                            }
+                            let maxCueEndMs = request.table.cues
+                                .filter { !$0.isNoise }
+                                .map { max(0, $0.endMs + request.options.assStyle.globalTimingOffsetMs) }
+                                .max() ?? 0
+                            let expectation = MasterVerificationExpectation(
+                                outputFilename: output.lastPathComponent,
+                                sourceVideoInfo: request.sourceVideoInfo,
+                                expectedSubtitleTracks: subtitleInputs.map(ExpectedMKVSubtitleTrack.init),
+                                expectedFontAttachmentFilenames: attachments.map { URL(fileURLWithPath: $0).lastPathComponent },
+                                expectedChapters: chaptersForMux ?? [],
+                                maxCueEndMs: maxCueEndMs,
+                                assRenderChecks: renderChecks,
+                                canvasWidth: request.options.videoWidth,
+                                canvasHeight: request.options.videoHeight,
+                                fontAttachmentPaths: attachments,
+                                runAudioQC: runAudioQC
                             )
+                            let (muxed, report) = try await MKVMuxer.muxAndVerify(
+                                sourceVideoURL: source,
+                                subtitleTracks: subtitleInputs,
+                                options: options,
+                                mkvmergePath: mkvmerge,
+                                ffmpegPath: ffmpeg,
+                                ffprobePath: ffprobe,
+                                sourceHasOrderedChapters: hasOrdered
+                            ) { stagedURL, _ in
+                                await MainActor.run { isVerifyingMaster = true }
+                                return try await VerifiedMasterEngine.verifyStagedMKVWithPsychoFrame(
+                                    at: stagedURL,
+                                    expectation: expectation,
+                                    ffprobePath: ffprobe
+                                )
+                            }
+                            try Task.checkCancellation()
+                            muxedResult = muxed
+                            lastVerificationReport = report
+                            finalVerificationReport = report
+                            finalVerificationStatus = .verified
+                            writtenPaths.append(muxed.outputURL.path)
                         } else {
-                            muxed = try await MKVMuxer.mux(
-                                sourceVideoURL: source, subtitleTracks: muxTracks.map { $0.track.muxInput(url: $0.url) },
-                                options: options, mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+                            let muxed = try await MKVMuxer.mux(
+                                sourceVideoURL: source,
+                                subtitleTracks: subtitleInputs,
+                                options: options,
+                                mkvmergePath: mkvmerge,
+                                ffmpegPath: ffmpeg,
+                                ffprobePath: ffprobe,
                                 sourceHasOrderedChapters: hasOrdered
                             )
+                            try Task.checkCancellation()
+                            muxedResult = muxed
+                            writtenPaths.append(muxed.outputURL.path)
                         }
-                        try Task.checkCancellation()
-                        muxedResult = muxed
-                        writtenPaths.append(muxed.outputURL.path)
+                    } catch let verificationError as VerifiedMasterError {
+                        if let report = verificationError.report {
+                            lastVerificationReport = report
+                            showVerificationDetails = true
+                            let failedPaths = writtenPaths
+                            let finalFonts = recordedFonts
+                            do {
+                                _ = try await BackgroundIO.run {
+                                    try request.recordExportHistory(
+                                        format: .mkv,
+                                        destinationPaths: failedPaths,
+                                        fontDependencies: finalFonts,
+                                        masteringPolicy: .standard,
+                                        verificationStatus: .verificationFailed(report.summary),
+                                        masteringFingerprint: computedFP.fingerprint.hex,
+                                        sourceFingerprintOverride: computedFP.sourceFingerprint,
+                                        verificationReport: report,
+                                        masteringInputsSummary: computedFP.summary
+                                    )
+                                }
+                                model.exportHistoryRevision &+= 1
+                            } catch {
+                                historySaveWarning = error.localizedDescription
+                            }
+                        }
+                        throw verificationError
                     } catch {
                         // Subtitles were already written to disk before muxing failed; persist their export record.
                         let subtitlePaths = writtenPaths
                         let finalFonts = recordedFonts
-                        await BackgroundIO.run {
-                            request.recordExportHistory(
-                                format: selectedFormat,
-                                destinationPaths: subtitlePaths,
-                                fontDependencies: finalFonts,
-                                masteringPolicy: .standard,
-                                verificationStatus: .unverifiedExported
-                            )
+                        do {
+                            _ = try await BackgroundIO.run {
+                                try request.recordExportHistory(
+                                    format: selectedFormat,
+                                    destinationPaths: subtitlePaths,
+                                    fontDependencies: finalFonts,
+                                    masteringPolicy: .standard,
+                                    verificationStatus: .unverifiedExported,
+                                    masteringFingerprint: computedFP.fingerprint.hex,
+                                    sourceFingerprintOverride: computedFP.sourceFingerprint,
+                                    masteringInputsSummary: computedFP.summary
+                                )
+                            }
+                            model.exportHistoryRevision &+= 1
+                        } catch {
+                            historySaveWarning = error.localizedDescription
                         }
-                        model.exportHistoryRevision &+= 1
                         throw error
                     }
                 }
                 let finalPaths = writtenPaths
                 let finalFonts = recordedFonts
                 let recordedFormat: SubtitleExportFormat = muxedResult != nil ? .mkv : selectedFormat
-                await BackgroundIO.run {
-                    request.recordExportHistory(
-                        format: recordedFormat,
-                        destinationPaths: finalPaths,
-                        fontDependencies: finalFonts,
-                        masteringPolicy: .standard,
-                        verificationStatus: .unverifiedExported
-                    )
+                let statusToRecord = finalVerificationStatus
+                let reportToRecord = finalVerificationReport
+                do {
+                    _ = try await BackgroundIO.run {
+                        try request.recordExportHistory(
+                            format: recordedFormat,
+                            destinationPaths: finalPaths,
+                            fontDependencies: finalFonts,
+                            masteringPolicy: .standard,
+                            verificationStatus: statusToRecord,
+                            masteringFingerprint: computedFP.fingerprint.hex,
+                            sourceFingerprintOverride: computedFP.sourceFingerprint,
+                            verificationReport: reportToRecord,
+                            masteringInputsSummary: computedFP.summary
+                        )
+                    }
+                    model.exportHistoryRevision &+= 1
+                } catch {
+                    historySaveWarning = error.localizedDescription
                 }
-                model.exportHistoryRevision &+= 1
-            } catch MKVMuxError.cancelled, is CancellationError {
+            } catch MKVMuxError.cancelled, VerifiedMasterError.cancelled, is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }

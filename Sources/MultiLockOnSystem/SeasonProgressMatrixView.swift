@@ -25,6 +25,7 @@ extension SeasonStageTone {
         switch self {
         case .success: .ready
         case .warning: .warning
+        case .error: .error
         case .attention, .progress: .info
         case .neutral: .neutral
         }
@@ -45,7 +46,9 @@ struct SeasonProgressMatrixView: View {
         jobs.map {
             "\($0.uid)|\($0.title)|\($0.cueCount)|\($0.flaggedCount)|\($0.statusRaw)|\($0.staleStagesRaw)|\($0.presetUID?.uuidString ?? $0.presetName)"
         }
-        + presets.map { "\($0.uid)|\($0.name)|\($0.openingTemplateASSPath ?? "")|\($0.endingTemplateASSPath ?? "")" }
+        + presets.map {
+            "\($0.uid)|\($0.name)|\($0.openingTemplateASSPath ?? "")|\($0.endingTemplateASSPath ?? "")|\($0.assStyleProfileJSON ?? "")|\($0.staffCreditsJSON ?? "")|\($0.honorificsPolicyRaw)|\($0.customHonorificsJSON)"
+        }
         + ["\(model.cacheRevision)|\(model.exportRevision)|\(model.exportHistoryRevision)|\(model.isExtracting)|\(model.activeRunningStage?.rawValue ?? "")"]
     }
 
@@ -313,12 +316,28 @@ struct SeasonProgressMatrixView: View {
                     .font(.callout.weight(.medium))
                     .foregroundStyle(StatusTone.ready.foreground)
                     .help(isVerified
-                        ? "\(row.episodeTitle) has a verified master matching the current cues"
-                        : "\(row.episodeTitle) is exported and matches the current cues")
-                    .accessibilityLabel("\(row.episodeTitle) is \(labelTitle.lowercased())")
+                        ? "\(row.episodeTitle) has a verified MKV master matching the current mastering inputs"
+                        : "\(row.episodeTitle) is exported (unverified) and matches the current mastering inputs")
+                    .accessibilityLabel("\(row.episodeTitle) is \(row.exportReadiness.title.lowercased())")
             } else {
-                let buttonTitle = (action == .exportMaster && row.exportReadiness == .outdated) ? "Re-Export" : action.title
-                let buttonSymbol = (action == .exportMaster && row.exportReadiness == .outdated) ? "clock.arrow.circlepath" : action.symbol
+                let buttonTitle: String = {
+                    guard action == .exportMaster else { return action.title }
+                    switch row.exportReadiness {
+                    case .outdated: return "Re-Export"
+                    case .verificationFailed: return "Retry Verify"
+                    case .missingOutput: return "Re-Export"
+                    default: return action.title
+                    }
+                }()
+                let buttonSymbol: String = {
+                    guard action == .exportMaster else { return action.symbol }
+                    switch row.exportReadiness {
+                    case .outdated: return "clock.arrow.circlepath"
+                    case .verificationFailed: return "xmark.seal.fill"
+                    case .missingOutput: return "questionmark.folder.fill"
+                    default: return action.symbol
+                    }
+                }()
                 Button(buttonTitle, systemImage: buttonSymbol) {
                     model.performSeasonNextAction(action, jobID: row.jobID)
                 }
@@ -338,9 +357,16 @@ struct SeasonProgressMatrixView: View {
         case .resolveTheaterQC: "Open \(row.episodeTitle) in Theater QC Mode to resolve \(row.openTheaterQCNotes) open notes"
         case .fixPreExportQC: "Open the export sheet for \(row.episodeTitle) to fix its Pre-Export Subtitle QC errors"
         case .exportMaster:
-            row.exportReadiness == .outdated
-                ? "Cues changed since the last export of \(row.episodeTitle). Open the export sheet to re-export."
-                : "Open the export sheet for \(row.episodeTitle)"
+            switch row.exportReadiness {
+            case .outdated:
+                "Mastering inputs changed since the last export of \(row.episodeTitle). Open the export sheet to re-export."
+            case .verificationFailed:
+                "Last MKV master verification failed for \(row.episodeTitle). Open the export sheet to inspect and retry."
+            case .missingOutput:
+                "The recorded master file for \(row.episodeTitle) is missing on disk. Open the export sheet to re-export."
+            default:
+                "Open the export sheet for \(row.episodeTitle)"
+            }
         case .ready: action.detail
         }
     }

@@ -55,8 +55,15 @@ nonisolated struct SeasonProgressJobSnapshot: Sendable {
     let endingTemplatePath: String?
     let sourcePath: String
     let mediaPath: String
+    let durationMs: Int
     let createdAt: Date
     let globalTimingOffsetMs: Int
+    let assStyleOptions: ASSStyleOptions
+    let assStyleProfile: ShowPresetASSStyleProfile?
+    let staffCredits: ShowStaffCredits?
+    let chapters: [MediaChapter]
+    let honorificsPolicy: HonorificsPolicy
+    let customHonorifics: [CustomHonorificRule]
     let honorificsEngine: HonorificsExportEngine
 }
 
@@ -160,8 +167,15 @@ extension AppModel {
                 endingTemplatePath: preset?.endingTemplateASSPath,
                 sourcePath: job.sourcePath,
                 mediaPath: job.effectiveMediaPath,
+                durationMs: max(0, Int((job.durationSeconds * 1_000).rounded())),
                 createdAt: job.createdAt,
                 globalTimingOffsetMs: preset?.assStyleOptions.globalTimingOffsetMs ?? 0,
+                assStyleOptions: preset?.assStyleOptions ?? .default,
+                assStyleProfile: preset?.assStyleProfile,
+                staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits },
+                chapters: chapters,
+                honorificsPolicy: preset?.honorificsPolicy ?? .flagMismatches,
+                customHonorifics: preset?.customHonorifics ?? [],
                 honorificsEngine: HonorificsExportEngine(
                     policy: preset?.honorificsPolicy ?? .flagMismatches,
                     customHonorifics: preset?.customHonorifics ?? [],
@@ -225,8 +239,53 @@ extension AppModel {
                 }
                 input.themeSignatureCount = signatureCounts[presetID] ?? 0
             }
-            input.latestExportRecord = try? EpisodeExportRecordStore.forJob(input.jobID, rootDirectory: rootDirectory).latest()
-            if input.latestExportRecord == nil {
+            let records = (try? EpisodeExportRecordStore.forJob(input.jobID, rootDirectory: rootDirectory).list()) ?? []
+            input.exportRecords = records
+            input.latestExportRecord = records.first
+
+            if let currentRevision = input.currentSubtitleRevision {
+                let referenceRecord = EpisodeExportRecordStore.resolveEffectiveRecord(
+                    from: records,
+                    currentMasteringFingerprint: nil,
+                    currentSubtitleRevision: currentRevision
+                ) ?? records.first
+                let summary = referenceRecord?.masteringInputsSummary
+                let sourceFP: String? = {
+                    let path = snapshot.mediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return nil }
+                    return (try? ZGMFXMediaFingerprint.make(
+                        fileURL: URL(fileURLWithPath: path), durationMs: snapshot.durationMs
+                    ))?.partialHash
+                }()
+                let chapterInputs = summary?.exportedChapters ?? snapshot.chapters.map(MasteringChapterInput.init)
+                let fontInputs = (summary?.fontAttachmentPaths ?? []).map(MasteringFontAttachmentInput.from(filePath:))
+                let defaultLang = summary?.defaultTrackLanguage
+                    ?? ((summary?.dualHonorificsEnabled == true && snapshot.honorificsPolicy == .keep) ? "enm" : "eng")
+                let fpInput = MasteringFingerprintInput(
+                    subtitleRevision: currentRevision,
+                    assStyleOptions: snapshot.assStyleOptions,
+                    assStyleProfile: snapshot.assStyleProfile,
+                    staffCredits: snapshot.staffCredits,
+                    chapters: chapterInputs,
+                    fontAttachments: fontInputs,
+                    honorifics: MasteringHonorificsInput(
+                        dualTracksEnabled: summary?.dualHonorificsEnabled ?? false,
+                        policy: snapshot.honorificsPolicy,
+                        defaultTrackLanguage: defaultLang,
+                        customHonorifics: snapshot.customHonorifics
+                    ),
+                    sourceMediaFingerprint: sourceFP
+                )
+                input.currentMasteringFingerprint = MasteringOperationsEngine.computeMasteringFingerprint(fpInput).hex
+            }
+
+            if let effective = EpisodeExportRecordStore.resolveEffectiveRecord(
+                from: records,
+                currentMasteringFingerprint: input.currentMasteringFingerprint,
+                currentSubtitleRevision: input.currentSubtitleRevision
+            ) {
+                input.recordedOutputExistsOnDisk = effective.recordedOutputExistsOnDisk()
+            } else {
                 input.exportedFilename = exportedFilename(for: snapshot)
             }
             inputs.append(input)

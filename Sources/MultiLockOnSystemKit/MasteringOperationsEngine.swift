@@ -1,4 +1,220 @@
+import CryptoKit
 import Foundation
+
+// MARK: - Deterministic Mastering Fingerprint (12-15b-2)
+
+/// Canonical representation of one font attachment included in a `MasteringFingerprint`.
+public struct MasteringFontAttachmentInput: Equatable, Hashable, Codable, Sendable {
+    public var filename: String
+    public var byteSize: Int64?
+    public var contentHash: String?
+
+    public init(filename: String, byteSize: Int64? = nil, contentHash: String? = nil) {
+        self.filename = URL(fileURLWithPath: filename).lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.byteSize = byteSize.map { max(0, $0) }
+        let trimmedHash = contentHash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.contentHash = (trimmedHash?.isEmpty == false) ? trimmedHash : nil
+    }
+
+    /// Reads a local font file to compute its deterministic byte size and SHA-256 content hash.
+    /// Falls back gracefully to filename-only identity when the file is unreadable or absent.
+    public static func from(filePath: String) -> MasteringFontAttachmentInput {
+        let url = URL(fileURLWithPath: filePath)
+        let name = url.lastPathComponent
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attrs[.size] as? NSNumber)?.int64Value,
+              let data = try? Data(contentsOf: url, options: .mappedIfSafe)
+        else {
+            return MasteringFontAttachmentInput(filename: name)
+        }
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return MasteringFontAttachmentInput(filename: name, byteSize: size, contentHash: hash)
+    }
+}
+
+/// Canonical representation of one chapter entry included in a `MasteringFingerprint`.
+public struct MasteringChapterInput: Equatable, Hashable, Codable, Sendable {
+    public var title: String
+    public var startMs: Int
+    public var endMs: Int
+    public var kind: MediaChapterKind
+
+    public init(title: String, startMs: Int, endMs: Int, kind: MediaChapterKind = .other) {
+        self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.kind = kind
+    }
+
+    public init(_ draft: ChapterDraft) {
+        self.init(title: draft.title, startMs: draft.startMs, endMs: draft.endMs, kind: draft.kind)
+    }
+
+    public init(_ chapter: MediaChapter) {
+        self.init(title: chapter.title, startMs: chapter.startMs, endMs: chapter.endMs, kind: chapter.kind)
+    }
+}
+
+/// Honorifics export mode & default track selection included in a `MasteringFingerprint`.
+public struct MasteringHonorificsInput: Equatable, Hashable, Codable, Sendable {
+    public var dualTracksEnabled: Bool
+    public var policy: HonorificsPolicy
+    public var defaultTrackLanguage: String
+    public var customHonorifics: [CustomHonorificRule]
+
+    public init(
+        dualTracksEnabled: Bool = false,
+        policy: HonorificsPolicy = .flagMismatches,
+        defaultTrackLanguage: String = "eng",
+        customHonorifics: [CustomHonorificRule] = []
+    ) {
+        self.dualTracksEnabled = dualTracksEnabled
+        self.policy = policy
+        let canonical = ISO639Language.canonical(defaultTrackLanguage) ?? defaultTrackLanguage.lowercased()
+        self.defaultTrackLanguage = canonical.isEmpty ? "eng" : canonical
+        self.customHonorifics = customHonorifics
+    }
+}
+
+/// Every output-affecting mastering input hashed into `MasteringFingerprint`.
+/// Completely decoupled from `StageCacheManager` Stage 1–3.5 extraction fingerprints and UI appearance settings.
+public struct MasteringFingerprintInput: Equatable, Sendable {
+    public var subtitleRevision: Int
+    public var assStyleOptions: ASSStyleOptions
+    public var assStyleProfile: ShowPresetASSStyleProfile?
+    public var staffCredits: ShowStaffCredits?
+    public var chapters: [MasteringChapterInput]
+    public var fontAttachments: [MasteringFontAttachmentInput]
+    public var honorifics: MasteringHonorificsInput
+    public var sourceMediaFingerprint: String?
+    public var extraTemplateIdentities: [String]
+
+    public init(
+        subtitleRevision: Int,
+        assStyleOptions: ASSStyleOptions = .default,
+        assStyleProfile: ShowPresetASSStyleProfile? = nil,
+        staffCredits: ShowStaffCredits? = nil,
+        chapters: [MasteringChapterInput] = [],
+        fontAttachments: [MasteringFontAttachmentInput] = [],
+        honorifics: MasteringHonorificsInput = MasteringHonorificsInput(),
+        sourceMediaFingerprint: String? = nil,
+        extraTemplateIdentities: [String] = []
+    ) {
+        self.subtitleRevision = subtitleRevision
+        self.assStyleOptions = assStyleOptions
+        self.assStyleProfile = assStyleProfile
+        self.staffCredits = (staffCredits?.isEmpty == true) ? nil : staffCredits
+        self.chapters = chapters
+        self.fontAttachments = fontAttachments
+        self.honorifics = honorifics
+        let cleanedMedia = sourceMediaFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.sourceMediaFingerprint = (cleanedMedia?.isEmpty == false) ? cleanedMedia : nil
+        self.extraTemplateIdentities = extraTemplateIdentities
+    }
+}
+
+/// Deterministic SHA-256 hex digest covering every output-affecting mastering input.
+/// Flipping any covered mastering input marks an existing master `Outdated` without invalidating Stage 1–3.5 caches.
+public struct MasteringFingerprint: Equatable, Hashable, Codable, Sendable {
+    public let hex: String
+
+    public init(hex: String) {
+        self.hex = hex.lowercased()
+    }
+
+    /// Compact 12-character hex prefix for UI badges and release reports.
+    public var shortPrefix: String { String(hex.prefix(12)) }
+
+    public static func compute(_ input: MasteringFingerprintInput) -> MasteringFingerprint {
+        let locale = Locale(identifier: "en_US_POSIX")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+
+        let profileJSON: String = {
+            guard let profile = input.assStyleProfile,
+                  let data = try? encoder.encode(profile),
+                  let text = String(data: data, encoding: .utf8)
+            else { return "" }
+            return text
+        }()
+
+        let credits = (input.staffCredits?.isEmpty == true) ? nil : input.staffCredits
+        let creditsPart: String = {
+            guard let credits else { return "" }
+            return [
+                credits.translation ?? "",
+                credits.editing ?? "",
+                credits.timing ?? "",
+                credits.qc ?? "",
+                credits.groupName ?? "",
+            ].joined(separator: "\u{1F}")
+        }()
+
+        let chaptersPart = input.chapters
+            .sorted {
+                if $0.startMs != $1.startMs { return $0.startMs < $1.startMs }
+                if $0.endMs != $1.endMs { return $0.endMs < $1.endMs }
+                return $0.title < $1.title
+            }
+            .map { "\($0.startMs)|\($0.endMs)|\($0.kind.rawValue)|\($0.title)" }
+            .joined(separator: "\u{1E}")
+
+        let fontsPart = input.fontAttachments
+            .sorted {
+                let l = $0.filename.lowercased()
+                let r = $1.filename.lowercased()
+                if l != r { return l < r }
+                if ($0.contentHash ?? "") != ($1.contentHash ?? "") {
+                    return ($0.contentHash ?? "") < ($1.contentHash ?? "")
+                }
+                return ($0.byteSize ?? -1) < ($1.byteSize ?? -1)
+            }
+            .map { "\($0.filename.lowercased())|\($0.byteSize.map(String.init) ?? "")|\($0.contentHash ?? "")" }
+            .joined(separator: "\u{1E}")
+
+        let customHonorificsPart = input.honorifics.customHonorifics
+            .map { "\(CustomHonorificRule.normalizedSuffix($0.suffix).lowercased())|\($0.action.rawValue)|\($0.replacement)" }
+            .sorted()
+            .joined(separator: "\u{1E}")
+
+        let templatesPart = input.extraTemplateIdentities
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .sorted()
+            .joined(separator: "\u{1E}")
+
+        let styleOpts = input.assStyleOptions
+        let styleOptsPart = [
+            styleOpts.assFontName,
+            "\(styleOpts.assFontSize)",
+            String(format: "%.3f", locale: locale, styleOpts.assOutlineWidth),
+            String(format: "%.3f", locale: locale, styleOpts.assShadowDepth),
+            "\(styleOpts.assMarginV)",
+            "\(styleOpts.globalTimingOffsetMs)",
+        ].joined(separator: "|")
+
+        let payload = [
+            "mls-mastering-fp-v1",
+            "subRev=\(input.subtitleRevision)",
+            "styleOpts=\(styleOptsPart)",
+            "styleProfile=\(profileJSON)",
+            "credits=\(creditsPart)",
+            "chapters=\(chaptersPart)",
+            "fonts=\(fontsPart)",
+            "honorificsDual=\(input.honorifics.dualTracksEnabled ? 1 : 0)",
+            "honorificsPolicy=\(input.honorifics.policy.rawValue)",
+            "honorificsDefault=\(input.honorifics.defaultTrackLanguage)",
+            "honorificsCustom=\(customHonorificsPart)",
+            "sourceMedia=\(input.sourceMediaFingerprint ?? "")",
+            "templates=\(templatesPart)",
+        ].joined(separator: "\n")
+
+        let digest = SHA256.hash(data: Data(payload.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return MasteringFingerprint(hex: hex)
+    }
+}
 
 // MARK: - Mastering Policy (12-15b-1, shared with 12-15b-2 & 12-16 CLI)
 
@@ -540,6 +756,11 @@ public enum MasteringOperationsEngine: Sendable {
             return candidate
         }
         return MKVMuxer.defaultOutputURL(forSourceVideo: sourceVideoURL, inDirectory: directory, stem: fallbackStem)
+    }
+
+    /// Computes the deterministic `MasteringFingerprint` covering every output-affecting mastering input.
+    public static func computeMasteringFingerprint(_ input: MasteringFingerprintInput) -> MasteringFingerprint {
+        MasteringFingerprint.compute(input)
     }
 
     private static func isSamePath(_ a: URL, _ b: URL) -> Bool {

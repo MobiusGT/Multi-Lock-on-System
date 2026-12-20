@@ -9,7 +9,7 @@ import Testing
 @MainActor
 struct PsychoFramePlayerTests {
     @Test func versionCapabilitiesAndViewerPreferences() async throws {
-        #expect(PsychoFrame.version == "0.4.0")
+        #expect(PsychoFrame.version == "0.4.1")
         let suite = "MLS-Viewer-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -25,9 +25,9 @@ struct PsychoFramePlayerTests {
             #expect(!config.audioOutputEnabled)
             #expect(config.embeddedSubtitlePolicy == .off)
             #expect(config.decoderPolicy == .automatic)
-            // 12-11: .bdmvCatalog enabled; deferred wave capabilities stay disabled.
+            // 12-15b-2: .bdmvCatalog + .assBatchInspection enabled; deferred wave capabilities stay disabled.
             #expect(config.isEnabled(.bdmvCatalog))
-            #expect(!config.isEnabled(.assBatchInspection))
+            #expect(config.isEnabled(.assBatchInspection))
             #expect(!config.isEnabled(.autoAlignment))
             #expect(!config.isEnabled(.hdrStillExport))
             #expect(!config.isEnabled(.videoScopes))

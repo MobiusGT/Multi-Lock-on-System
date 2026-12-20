@@ -239,6 +239,10 @@ nonisolated struct ExportContext: Sendable {
     var exportRecordStore: EpisodeExportRecordStore?
     /// 12-15b-1 optional Show Preset filename template (`nil` uses legacy MLS naming).
     var filenameTemplate: ExportFilenameTemplate?
+    /// 12-15b-2 source container metadata for staged MKV master verification.
+    var sourceVideoInfo: ProbedMediaInfo?
+    /// 12-15b-2 custom Show Preset honorifics included in `MasteringFingerprint`.
+    var customHonorifics: [CustomHonorificRule] = []
 
     /// Builds a deterministic Kit `MasteringExportPlan` for filename preview, collision checks, and writing.
     func makeExportPlan(
@@ -278,16 +282,80 @@ nonisolated struct ExportContext: Sendable {
         return MasteringOperationsEngine.buildExportPlan(request)
     }
 
+    /// Computes the deterministic `MasteringFingerprint` covering every output-affecting mastering input.
+    func computeMasteringFingerprint(
+        dualHonorifics: Bool = false,
+        defaultTrackLanguage: String? = nil,
+        chapters chapterDrafts: [ChapterDraft]? = nil,
+        fontAttachmentPaths: [String] = [],
+        sourceFingerprintOverride: String? = nil
+    ) -> (fingerprint: MasteringFingerprint, sourceFingerprint: String?, summary: MasteringExportInputsSummary) {
+        let resolvedSourceFP: String? = {
+            if let override = sourceFingerprintOverride, !override.isEmpty { return override }
+            let path = mediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return nil }
+            return (try? ZGMFXMediaFingerprint.make(fileURL: URL(fileURLWithPath: path), durationMs: effectiveDurationMs))?.partialHash
+        }()
+
+        let resolvedDefaultLang: String = {
+            if let explicit = defaultTrackLanguage?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return ISO639Language.canonical(explicit) ?? explicit.lowercased()
+            }
+            return (dualHonorifics && policy == .keep) ? "enm" : "eng"
+        }()
+
+        let chapterInputs: [MasteringChapterInput] = if let chapterDrafts {
+            chapterDrafts.map(MasteringChapterInput.init)
+        } else {
+            chapters.map(MasteringChapterInput.init)
+        }
+        let fontInputs = fontAttachmentPaths.map(MasteringFontAttachmentInput.from(filePath:))
+        let input = MasteringFingerprintInput(
+            subtitleRevision: table.subtitleRevision,
+            assStyleOptions: options.assStyle,
+            assStyleProfile: options.assStyleProfile,
+            staffCredits: options.staffCredits,
+            chapters: chapterInputs,
+            fontAttachments: fontInputs,
+            honorifics: MasteringHonorificsInput(
+                dualTracksEnabled: dualHonorifics,
+                policy: policy,
+                defaultTrackLanguage: resolvedDefaultLang,
+                customHonorifics: customHonorifics
+            ),
+            sourceMediaFingerprint: resolvedSourceFP
+        )
+        let fp = MasteringOperationsEngine.computeMasteringFingerprint(input)
+        let summary = MasteringExportInputsSummary(
+            dualHonorificsEnabled: dualHonorifics,
+            defaultTrackLanguage: resolvedDefaultLang,
+            fontAttachmentPaths: fontAttachmentPaths,
+            exportedChapters: chapterDrafts != nil ? chapterInputs : nil
+        )
+        return (fp, resolvedSourceFP, summary)
+    }
+
     /// Builds and saves an `EpisodeExportRecord` atomically under `Projects/<id>/export_history/`.
+    /// Throws cleanly on persistence failure instead of suppressing store errors.
+    @discardableResult
     func recordExportHistory(
         format: SubtitleExportFormat,
         destinationPaths: [String],
         fontDependencies: [String] = [],
         masteringPolicy: MasteringPolicy? = nil,
-        verificationStatus: ExportVerificationStatus = .unverifiedExported
-    ) {
-        guard let store = exportRecordStore, !destinationPaths.isEmpty else { return }
-        let fingerprint: String? = {
+        verificationStatus: ExportVerificationStatus = .unverifiedExported,
+        masteringFingerprint: String? = nil,
+        sourceFingerprintOverride: String? = nil,
+        verificationReport: MasterVerificationReport? = nil,
+        masteringInputsSummary: MasteringExportInputsSummary? = nil
+    ) throws -> EpisodeExportRecord? {
+        guard let store = exportRecordStore, !destinationPaths.isEmpty else { return nil }
+        let computed = masteringFingerprint == nil
+            ? computeMasteringFingerprint(sourceFingerprintOverride: sourceFingerprintOverride)
+            : nil
+        let resolvedSourceFP: String? = {
+            if let override = sourceFingerprintOverride, !override.isEmpty { return override }
+            if let computedFP = computed?.sourceFingerprint { return computedFP }
             let path = mediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return nil }
             return (try? ZGMFXMediaFingerprint.make(fileURL: URL(fileURLWithPath: path), durationMs: effectiveDurationMs))?.partialHash
@@ -295,15 +363,19 @@ nonisolated struct ExportContext: Sendable {
         let record = EpisodeExportRecord(
             format: format,
             destinationPaths: destinationPaths,
-            sourceFingerprint: fingerprint,
+            sourceFingerprint: resolvedSourceFP,
             subtitleRevision: table.subtitleRevision,
             cuesSnapshot: table.checkpointCues,
             assStyleProfile: options.assStyleProfile,
             fontDependencies: fontDependencies,
             masteringPolicy: masteringPolicy,
-            verificationStatus: verificationStatus
+            verificationStatus: verificationStatus,
+            masteringFingerprint: masteringFingerprint ?? computed?.fingerprint.hex,
+            verificationReport: verificationReport,
+            masteringInputsSummary: masteringInputsSummary ?? computed?.summary
         )
-        try? store.save(record)
+        try store.save(record)
+        return record
     }
 
     /// 12-18: Release Notes start checked when there is something to write: approved translation
@@ -470,7 +542,7 @@ nonisolated struct ExportContext: Sendable {
             includeReleaseNotes: request.options.exportReleaseNotes,
             includeMKVMux: false
         )
-        request.recordExportHistory(
+        try request.recordExportHistory(
             format: format,
             destinationPaths: result.exportedFiles.map(\.path),
             fontDependencies: plan.fontDependencies
@@ -597,6 +669,8 @@ extension AppModel {
                 subCompareSessionID, rootDirectory: presetAssetsRootDirectory
             )
             context.filenameTemplate = preset?.resolvedExportFilenameTemplate
+            context.sourceVideoInfo = subComparePlayer.videoInfo
+            context.customHonorifics = preset?.customHonorifics ?? []
             return context
         }
         let target = if let jobUID { fetchJob(uid: jobUID) } else { activeExportJob() }
@@ -635,6 +709,8 @@ extension AppModel {
         context.includeTheaterQCNotes = theaterQCIncludeInReleaseNotes
         context.exportRecordStore = EpisodeExportRecordStore.forJob(job.uid, rootDirectory: presetAssetsRootDirectory)
         context.filenameTemplate = preset?.resolvedExportFilenameTemplate
+        context.sourceVideoInfo = job.probedMediaInfo
+        context.customHonorifics = preset?.customHonorifics ?? []
         return context
     }
 
@@ -659,7 +735,7 @@ extension AppModel {
         context.options.assStyle = styleOverride ?? context.options.assStyle
         context.options.extraASSBundles = extraASSBundles
         let result = try context.write(to: directory, format: format)
-        context.recordExportHistory(
+        try context.recordExportHistory(
             format: format,
             destinationPaths: result.exportedFiles.map(\.path),
             fontDependencies: context.options.assStyleProfile?.fontFamilies ?? [context.options.assStyle.assFontName]
@@ -690,7 +766,7 @@ extension AppModel {
         context.options.assStyle = styleOverride ?? context.options.assStyle
         context.options.extraASSBundles = extraASSBundles
         let result = try context.write(to: directory, format: format)
-        context.recordExportHistory(
+        try context.recordExportHistory(
             format: format,
             destinationPaths: result.exportedFiles.map(\.path),
             fontDependencies: context.options.assStyleProfile?.fontFamilies ?? [context.options.assStyle.assFontName]
@@ -777,5 +853,216 @@ extension AppModel {
         ctx.interpolationQuality = .medium
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
         return ctx.makeImage()
+    }
+}
+
+// MARK: - 12-15b-2 VerifiedMasterEngine PsychoFrame v0.4.1 Bridge
+
+extension VerifiedMasterEngine {
+    /// Reopens a staged MKV via `PsychoFrameTools.probe` (plus optional `ffprobe` attachment metadata),
+    /// spot-checks representative ASS frames via `PsychoFrameTools.inspectASS` (dormant video path),
+    /// and optionally runs read-only ITU-R BS.1770 / EBU R128 `PsychoFrameTools.inspectAudio`.
+    @concurrent
+    nonisolated static func verifyStagedMKVWithPsychoFrame(
+        at stagedURL: URL,
+        expectation: MasterVerificationExpectation,
+        ffprobePath: String? = nil
+    ) async throws -> MasterVerificationReport {
+        let probeClosure: @Sendable (URL) async throws -> MasterProbeEvidence = { url in
+            try await probeMKVWithPsychoFrame(url, ffprobePath: ffprobePath)
+        }
+        let inspectClosure: @Sendable (ExpectedASSRenderCheck, Int, Int, [String]) async throws -> MasterASSRenderProbeResult = { check, width, height, fontPaths in
+            try await inspectASSRenderProbe(check, width: width, height: height, fontPaths: fontPaths)
+        }
+        let audioClosure: (@Sendable (URL, Int?) async throws -> AudioQCSummary)?
+        if expectation.runAudioQC {
+            audioClosure = { url, trackIndex in
+                try await inspectAudioQCWithPsychoFrame(url, audioTrackIndex: trackIndex)
+            }
+        } else {
+            audioClosure = nil
+        }
+        return try await verifyStagedMKV(
+            at: stagedURL,
+            expectation: expectation,
+            probeMKV: probeClosure,
+            inspectASS: inspectClosure,
+            inspectAudioQC: audioClosure
+        )
+    }
+
+    /// Probes the staged MKV using native `PsychoFrameTools.probe` and supplements container attachments
+    /// from `ffprobe` when available.
+    @concurrent
+    nonisolated static func probeMKVWithPsychoFrame(
+        _ stagedURL: URL,
+        ffprobePath: String? = nil
+    ) async throws -> MasterProbeEvidence {
+        try Task.checkCancellation()
+        let pfProbe = try await PsychoFrameTools.probe(.file(stagedURL))
+        try Task.checkCancellation()
+
+        var ffprobeInfo: ProbedMediaInfo?
+        if let ffprobePath, !ffprobePath.isEmpty, FileManager.default.isExecutableFile(atPath: ffprobePath) {
+            if let proc = try? await LocalProcessBox().run(
+                executable: ffprobePath,
+                arguments: FFprobeParser.arguments(for: stagedURL.path),
+                timeout: 30
+            ), proc.status == 0 {
+                ffprobeInfo = try? FFprobeParser.parse(jsonData: proc.stdout)
+            }
+        }
+        try Task.checkCancellation()
+
+        let durationSeconds: Double = {
+            if let dur = pfProbe.duration {
+                let sec = PsychoFrameWaveformSlicer.seconds(from: dur)
+                if sec.isFinite && sec > 0 { return sec }
+            }
+            return ffprobeInfo?.durationSeconds ?? 0
+        }()
+
+        let audioTracks: [AudioTrackInfo] = pfProbe.audioTracks.enumerated().map { ordinal, track in
+            AudioTrackInfo(
+                streamIndex: track.streamIndex,
+                audioIndex: ordinal,
+                codecName: track.codec,
+                languageCode: track.languageCode,
+                title: track.title,
+                channels: track.channels ?? 2,
+                channelLayout: track.channelLayout,
+                isDefault: track.isDefault
+            )
+        }
+
+        let subtitleTracks: [SubtitleTrackInfo] = pfProbe.subtitleTracks.enumerated().map { ordinal, track in
+            SubtitleTrackInfo(
+                streamIndex: track.streamIndex,
+                subtitleIndex: ordinal,
+                codecName: track.codec,
+                languageCode: track.languageCode,
+                title: track.title,
+                isDefault: track.isDefault,
+                isForced: track.isForced
+            )
+        }
+
+        let chapters: [MultiLockOnSystemKit.MediaChapter] = pfProbe.chapters.enumerated().map { idx, ch in
+            let startSec = max(0, PsychoFrameWaveformSlicer.seconds(from: ch.start))
+            let endSec = ch.end.map { max(startSec, PsychoFrameWaveformSlicer.seconds(from: $0)) } ?? startSec
+            let title = (ch.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return MultiLockOnSystemKit.MediaChapter(
+                id: Int(ch.id),
+                title: title.isEmpty ? "Chapter \(idx + 1)" : title,
+                startMs: Int((startSec * 1_000.0).rounded()),
+                endMs: Int((endSec * 1_000.0).rounded())
+            )
+        }
+
+        let videoStreamCount = pfProbe.codedSize != nil ? 1 : (ffprobeInfo?.videoCodec.isEmpty == false ? 1 : 0)
+        let videoCodec = pfProbe.codedSize != nil ? pfProbe.codecName : ffprobeInfo?.videoCodec
+        let attachments = ffprobeInfo?.attachmentFilenames.compactMap { $0 } ?? []
+
+        return MasterProbeEvidence(
+            videoCodec: videoCodec,
+            videoStreamCount: videoStreamCount,
+            audioTracks: audioTracks.isEmpty ? (ffprobeInfo?.audioTracks ?? []) : audioTracks,
+            subtitleTracks: subtitleTracks.isEmpty ? (ffprobeInfo?.subtitleTracks ?? []) : subtitleTracks,
+            attachmentFilenames: attachments,
+            chapters: chapters.isEmpty ? (ffprobeInfo?.chapters ?? []) : chapters,
+            durationSeconds: durationSeconds
+        )
+    }
+
+    /// Runs `PsychoFrameTools.inspectASS` on representative timestamps (dormant video path, `mediaSource: nil`)
+    /// to confirm the exported `.ass` parses and rasterizes without fatal `libass` errors.
+    @concurrent
+    nonisolated static func inspectASSRenderProbe(
+        _ check: ExpectedASSRenderCheck,
+        width: Int,
+        height: Int,
+        fontPaths: [String]
+    ) async throws -> MasterASSRenderProbeResult {
+        try Task.checkCancellation()
+        var fontSources: [ASSFontSource] = []
+        for path in fontPaths {
+            try Task.checkCancellation()
+            let url = URL(fileURLWithPath: path)
+            if let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty {
+                fontSources.append(.data(name: url.lastPathComponent, data: data))
+            }
+        }
+        let times: ASSSampleTimes = check.sampleTimestampsMs.isEmpty
+            ? .midpoints
+            : .timestamps(check.sampleTimestampsMs.map { RationalTime(rawPTS: Int64(max(0, $0)), timebase: Rational(1, 1_000)) })
+
+        let request = ASSBatchInspectionRequest(
+            script: .string(check.script),
+            canvasSize: VideoSize(width: max(1, width), height: max(1, height)),
+            times: times,
+            fonts: fontSources,
+            mediaSource: nil,
+            includeCompositedFrame: false,
+            allowSystemFontFallback: true,
+            configuration: PsychoFramePlayerController.makeBatchInspectionConfiguration()
+        )
+        var count = 0
+        for try await _ in PsychoFrameTools.inspectASS(request) {
+            try Task.checkCancellation()
+            count += 1
+            if count >= 24 { break }
+        }
+        return MasterASSRenderProbeResult(label: check.label, sampledFrameCount: count, passed: true)
+    }
+
+    /// Strictly read-only ITU-R BS.1770 / EBU R128 `PsychoFrameTools.inspectAudio` measurement on the staged MKV.
+    @concurrent
+    nonisolated static func inspectAudioQCWithPsychoFrame(
+        _ stagedURL: URL,
+        audioTrackIndex: Int? = nil
+    ) async throws -> AudioQCSummary {
+        try Task.checkCancellation()
+        let request = PCMExtractionRequest(
+            source: .file(stagedURL),
+            audioTrackIndex: audioTrackIndex,
+            targetSampleRate: 48_000,
+            channelLayout: .native,
+            sampleFormat: .float32
+        )
+        let inspection = try await PsychoFrameTools.inspectAudio(request)
+        try Task.checkCancellation()
+        return mapAudioInspection(inspection)
+    }
+
+    nonisolated static func mapAudioInspection(_ inspection: AudioInspection) -> AudioQCSummary {
+        let channels = inspection.channels.map { ch in
+            let totalSilence = ch.silenceSpans.reduce(0.0) { $0 + max(0, $1.endSeconds - $1.startSeconds) }
+            return AudioQCChannelSummary(
+                speaker: ch.speaker,
+                rmsDBFS: ch.rmsDBFS,
+                samplePeakDBFS: ch.samplePeakDBFS,
+                truePeakDBTP: ch.truePeakDBTP,
+                clippingCount: ch.clippingCount,
+                truePeakOverCount: ch.truePeakOverCount,
+                silenceSpanCount: ch.silenceSpans.count,
+                totalSilenceSeconds: totalSilence
+            )
+        }
+        let maxTruePeak = channels.compactMap(\.truePeakDBTP).max()
+        let totalClips = channels.reduce(0) { $0 + $1.clippingCount }
+        let totalOvers = channels.reduce(0) { $0 + $1.truePeakOverCount }
+        return AudioQCSummary(
+            integratedLUFS: inspection.loudness.integratedLUFS,
+            maxMomentaryLUFS: inspection.loudness.maxMomentaryLUFS,
+            maxShortTermLUFS: inspection.loudness.maxShortTermLUFS,
+            loudnessRangeLU: inspection.loudness.loudnessRangeLU,
+            isLRAUnstable: inspection.loudness.isLRAUnstable,
+            maxTruePeakDBTP: maxTruePeak,
+            totalClippingCount: totalClips,
+            totalTruePeakOverCount: totalOvers,
+            leftRightImbalanceDB: inspection.leftRightImbalanceDB,
+            channels: channels,
+            layoutDiagnostics: inspection.layoutDiagnostics
+        )
     }
 }

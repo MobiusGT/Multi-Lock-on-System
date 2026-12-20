@@ -55,6 +55,28 @@ extension ExportVerificationStatus: Codable {
     }
 }
 
+/// Optional lightweight snapshot of export-time mastering choices stored inside `EpisodeExportRecord`
+/// so `SeasonProgressMatrix` can recompute the episode's live `MasteringFingerprint` against the exact
+/// font files, honorifics mode, and chapter mode used for that export without false positives.
+public struct MasteringExportInputsSummary: Codable, Equatable, Hashable, Sendable {
+    public var dualHonorificsEnabled: Bool
+    public var defaultTrackLanguage: String
+    public var fontAttachmentPaths: [String]
+    public var exportedChapters: [MasteringChapterInput]?
+
+    public init(
+        dualHonorificsEnabled: Bool = false,
+        defaultTrackLanguage: String = "eng",
+        fontAttachmentPaths: [String] = [],
+        exportedChapters: [MasteringChapterInput]? = nil
+    ) {
+        self.dualHonorificsEnabled = dualHonorificsEnabled
+        self.defaultTrackLanguage = defaultTrackLanguage
+        self.fontAttachmentPaths = fontAttachmentPaths
+        self.exportedChapters = exportedChapters
+    }
+}
+
 /// Persisted record of one completed episode export under `Projects/<id>/export_history/<UUID>.json`.
 /// Survives `Clear All Job Cache`, tracks the exported subtitle revision and cue baseline for
 /// `SeasonProgressMatrixEngine` (`Ready → Exported → Verified → Outdated`) and `12-20a` diffing.
@@ -73,6 +95,12 @@ public struct EpisodeExportRecord: Codable, Equatable, Identifiable, Sendable {
     public var fontDependencies: [String]
     public var masteringPolicy: MasteringPolicy?
     public var verificationStatus: ExportVerificationStatus
+    /// 12-15b-2 deterministic SHA-256 hex digest covering every output-affecting mastering input.
+    public var masteringFingerprint: String?
+    /// 12-15b-2 structured 8-check verification report (including optional read-only AudioQC metrics).
+    public var verificationReport: MasterVerificationReport?
+    /// 12-15b-2 export-time mastering options used to recompute live `MasteringFingerprint` cleanly.
+    public var masteringInputsSummary: MasteringExportInputsSummary?
 
     public init(
         id: UUID = UUID(),
@@ -85,7 +113,10 @@ public struct EpisodeExportRecord: Codable, Equatable, Identifiable, Sendable {
         assStyleProfile: ShowPresetASSStyleProfile? = nil,
         fontDependencies: [String] = [],
         masteringPolicy: MasteringPolicy? = nil,
-        verificationStatus: ExportVerificationStatus = .unverifiedExported
+        verificationStatus: ExportVerificationStatus = .unverifiedExported,
+        masteringFingerprint: String? = nil,
+        verificationReport: MasterVerificationReport? = nil,
+        masteringInputsSummary: MasteringExportInputsSummary? = nil
     ) {
         self.schemaVersion = Self.currentSchemaVersion
         self.id = id
@@ -99,11 +130,16 @@ public struct EpisodeExportRecord: Codable, Equatable, Identifiable, Sendable {
         self.fontDependencies = fontDependencies
         self.masteringPolicy = masteringPolicy
         self.verificationStatus = verificationStatus
+        let cleanedFP = masteringFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.masteringFingerprint = (cleanedFP?.isEmpty == false) ? cleanedFP : nil
+        self.verificationReport = verificationReport
+        self.masteringInputsSummary = masteringInputsSummary
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, id, exportedAtMs, format, destinationPaths, sourceFingerprint
         case subtitleRevision, cuesSnapshot, assStyleProfile, fontDependencies, masteringPolicy, verificationStatus
+        case masteringFingerprint, verificationReport, masteringInputsSummary
     }
 
     public init(from decoder: any Decoder) throws {
@@ -120,6 +156,11 @@ public struct EpisodeExportRecord: Codable, Equatable, Identifiable, Sendable {
         fontDependencies = try c.decodeIfPresent([String].self, forKey: .fontDependencies) ?? []
         masteringPolicy = try c.decodeIfPresent(MasteringPolicy.self, forKey: .masteringPolicy)
         verificationStatus = try c.decodeIfPresent(ExportVerificationStatus.self, forKey: .verificationStatus) ?? .unverifiedExported
+        let decodedFP = try c.decodeIfPresent(String.self, forKey: .masteringFingerprint)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        masteringFingerprint = (decodedFP?.isEmpty == false) ? decodedFP : nil
+        verificationReport = try c.decodeIfPresent(MasterVerificationReport.self, forKey: .verificationReport)
+        masteringInputsSummary = try c.decodeIfPresent(MasteringExportInputsSummary.self, forKey: .masteringInputsSummary)
     }
 
     public var exportedAt: Date {
@@ -127,7 +168,52 @@ public struct EpisodeExportRecord: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var primaryFilename: String? {
-        destinationPaths.first.map { URL(fileURLWithPath: $0).lastPathComponent }
+        if let mkv = mkvOutputPath {
+            return URL(fileURLWithPath: mkv).lastPathComponent
+        }
+        return destinationPaths.first.map { URL(fileURLWithPath: $0).lastPathComponent }
+    }
+
+    /// True when this export record produced (or attempted to produce) a muxed `.mkv` master.
+    public var includesMKVOutput: Bool {
+        format == .mkv || mkvOutputPath != nil
+    }
+
+    /// The muxed `.mkv` path recorded in `destinationPaths`, when present.
+    public var mkvOutputPath: String? {
+        destinationPaths.first { URL(fileURLWithPath: $0).pathExtension.lowercased() == "mkv" }
+    }
+
+    /// The primary output file path whose presence on disk validates this export record.
+    public var primaryOutputPath: String? {
+        mkvOutputPath ?? destinationPaths.first
+    }
+
+    /// Checks whether this record still matches the episode's current mastering state.
+    /// Compares `masteringFingerprint` when both sides provide it, falling back to `subtitleRevision`
+    /// for pre-12-15b-2 records.
+    public func matchesCurrentState(
+        masteringFingerprint currentFingerprint: String?,
+        subtitleRevision currentRevision: Int?
+    ) -> Bool {
+        if let currentFP = currentFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !currentFP.isEmpty,
+           let recordedFP = masteringFingerprint, !recordedFP.isEmpty
+        {
+            return currentFP == recordedFP
+        }
+        if let currentRevision {
+            return currentRevision == subtitleRevision
+        }
+        return true
+    }
+
+    /// Returns true when the recorded primary master/output path still exists on disk.
+    public func recordedOutputExistsOnDisk(
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> Bool {
+        guard let path = primaryOutputPath, !path.isEmpty else { return false }
+        return fileExists(path)
     }
 
     /// Deterministic positive `Int` revision hash over canonical cue content so revision comparisons
@@ -309,6 +395,42 @@ public struct EpisodeExportRecordStore: Equatable, Sendable {
     /// Returns the most recent readable export record, or `nil` when none have been saved.
     public func latest() throws -> EpisodeExportRecord? {
         try list().first
+    }
+
+    /// Sidecar-vs-MKV Baseline Protection:
+    /// Resolves the authoritative export baseline from newest-first `records` so a subsequent sidecar-only
+    /// export (`.ass`/`.srt`/`.vtt`) recorded in `export_history/` NEVER silently displaces or downgrades
+    /// an episode's latest **Verified MKV** master unless the Mastering Fingerprint (or cue revision) changed.
+    public static func resolveEffectiveRecord(
+        from records: [EpisodeExportRecord],
+        currentMasteringFingerprint: String? = nil,
+        currentSubtitleRevision: Int? = nil
+    ) -> EpisodeExportRecord? {
+        let ordered = newestFirst(records)
+        guard let latest = ordered.first else { return nil }
+        // An MKV master, a verified export, or an explicit verification failure always takes precedence.
+        if latest.includesMKVOutput || latest.verificationStatus.isVerified || latest.verificationStatus.failureReason != nil {
+            return latest
+        }
+        // `latest` is a sidecar-only unverified export: keep the latest Verified MKV baseline if still current.
+        if let verifiedMKV = ordered.first(where: { $0.includesMKVOutput && $0.verificationStatus.isVerified }) {
+            let matchesCurrent: Bool
+            if currentMasteringFingerprint != nil || currentSubtitleRevision != nil {
+                matchesCurrent = verifiedMKV.matchesCurrentState(
+                    masteringFingerprint: currentMasteringFingerprint,
+                    subtitleRevision: currentSubtitleRevision
+                )
+            } else {
+                matchesCurrent = verifiedMKV.matchesCurrentState(
+                    masteringFingerprint: latest.masteringFingerprint,
+                    subtitleRevision: latest.subtitleRevision
+                )
+            }
+            if matchesCurrent {
+                return verifiedMKV
+            }
+        }
+        return latest
     }
 
     public func delete(id: UUID) throws {

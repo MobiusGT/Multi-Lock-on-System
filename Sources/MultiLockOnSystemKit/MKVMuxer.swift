@@ -297,6 +297,38 @@ public enum MKVMuxer: Sendable {
         ffprobePath: String? = nil,
         sourceHasOrderedChapters: Bool = false
     ) async throws -> MKVMuxResult {
+        try await muxAndVerify(
+            sourceVideoURL: sourceVideoURL,
+            subtitleTracks: subtitleTracks,
+            options: options,
+            mkvmergePath: mkvmergePath,
+            ffmpegPath: ffmpegPath,
+            existingSubtitleStreamCount: existingSubtitleStreamCount,
+            existingAttachmentStreamCount: existingAttachmentStreamCount,
+            ffprobePath: ffprobePath,
+            sourceHasOrderedChapters: sourceHasOrderedChapters,
+            verifyStaged: { _, _ in () }
+        ).mux
+    }
+
+    /// Stage the complete mux in a hidden partial `.mkv` in the destination folder, run `verifyStaged`
+    /// against that staged file BEFORE touching or replacing `options.outputURL`, and atomically promote
+    /// only when verification succeeds and the task is not cancelled.
+    /// On verification failure or cancellation, deletes the staged temp file and preserves any existing
+    /// prior master at `options.outputURL` completely untouched.
+    @concurrent
+    public static func muxAndVerify<VerificationOutput: Sendable>(
+        sourceVideoURL: URL,
+        subtitleTracks: [MKVSubtitleTrackInput],
+        options: MKVMuxOptions,
+        mkvmergePath: String?,
+        ffmpegPath: String?,
+        existingSubtitleStreamCount: Int? = nil,
+        existingAttachmentStreamCount: Int? = nil,
+        ffprobePath: String? = nil,
+        sourceHasOrderedChapters: Bool = false,
+        verifyStaged: @Sendable (URL, MKVMuxEngine) async throws -> VerificationOutput
+    ) async throws -> (mux: MKVMuxResult, verification: VerificationOutput) {
         try Task.checkCancellation()
 
         let fm = FileManager.default
@@ -446,19 +478,26 @@ public enum MKVMuxer: Sendable {
             }
 
             try Task.checkCancellation()
+            // Run pre-promotion verification against the staged temp file BEFORE touching options.outputURL.
+            let verification = try await verifyStaged(partialURL, chosenEngine)
+            try Task.checkCancellation()
             if try checkDestination(cleanedOptions.outputURL, source: sourceVideoURL) {
                 _ = try fm.replaceItemAt(cleanedOptions.outputURL, withItemAt: partialURL)
             } else {
                 try fm.moveItem(at: partialURL, to: cleanedOptions.outputURL)
             }
 
-            return MKVMuxResult(
+            let muxResult = MKVMuxResult(
                 outputURL: cleanedOptions.outputURL,
                 engineUsed: chosenEngine,
                 attachedFontCount: validFonts.count,
                 muxedChapterCount: normalizedChapters.count
             )
+            return (muxResult, verification)
         } catch is CancellationError {
+            try? fm.removeItem(at: partialURL)
+            throw MKVMuxError.cancelled
+        } catch let err as VerifiedMasterError where err == .cancelled {
             try? fm.removeItem(at: partialURL)
             throw MKVMuxError.cancelled
         } catch {

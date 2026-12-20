@@ -53,6 +53,7 @@ public enum SeasonProgressStage: String, CaseIterable, Identifiable, Codable, Se
 public enum SeasonStageTone: String, Sendable {
     case success
     case warning
+    case error
     case attention
     case progress
     case neutral
@@ -192,26 +193,32 @@ public enum EpisodeTemplateStatus: String, Codable, Sendable {
     case ready
 }
 
-/// The four post-gating export lifecycle states (plus `.notReady` while upstream blockers exist).
+/// Post-gating export lifecycle states (plus `.notReady` while upstream blockers exist).
 public enum EpisodeExportReadinessState: String, CaseIterable, Codable, Equatable, Sendable {
     /// Upstream extraction, review, Theater QC, or Pre-Export QC blockers remain.
     case notReady
     /// Zero blockers, not exported yet.
     case ready
-    /// Exported matching the current subtitle revision, not yet MKV-verified.
+    /// Exported matching the current mastering inputs, not yet MKV-verified.
     case exported
-    /// Verified master matching the current subtitle revision.
+    /// Verified MKV master matching the current mastering inputs.
     case verified
-    /// Exported previously, but subtitle cues/revision changed (or verification failed) since export.
+    /// Latest MKV verification attempt failed for the current mastering inputs.
+    case verificationFailed
+    /// Exported previously, but mastering inputs (cues, typography, credits, chapters, fonts, honorifics, or source media) changed.
     case outdated
+    /// Recorded master output path no longer exists on disk.
+    case missingOutput
 
     public var title: String {
         switch self {
         case .notReady: "Not Ready"
         case .ready: "Ready"
-        case .exported: "Exported"
+        case .exported: "Exported (Unverified)"
         case .verified: "Verified"
+        case .verificationFailed: "Verification Failed"
         case .outdated: "Outdated"
+        case .missingOutput: "Missing Output"
         }
     }
 
@@ -221,7 +228,9 @@ public enum EpisodeExportReadinessState: String, CaseIterable, Codable, Equatabl
         case .ready: "square.and.arrow.up"
         case .exported: "checkmark.circle.fill"
         case .verified: "checkmark.seal.fill"
+        case .verificationFailed: "xmark.seal.fill"
         case .outdated: "clock.arrow.circlepath"
+        case .missingOutput: "questionmark.folder.fill"
         }
     }
 
@@ -230,7 +239,8 @@ public enum EpisodeExportReadinessState: String, CaseIterable, Codable, Equatabl
         case .notReady: .neutral
         case .ready: .progress
         case .exported, .verified: .success
-        case .outdated: .warning
+        case .verificationFailed: .error
+        case .outdated, .missingOutput: .warning
         }
     }
 }
@@ -290,8 +300,15 @@ public struct EpisodeProgressInput: Equatable, Identifiable, Sendable {
     public var exportedFilename: String?
     /// 12-15b-1 newest persisted export record from `Projects/<id>/export_history/`.
     public var latestExportRecord: EpisodeExportRecord?
+    /// 12-15b-2 full persisted export history (newest-first) for Sidecar-vs-MKV Verified baseline protection.
+    /// When non-empty, takes precedence over `latestExportRecord`.
+    public var exportRecords: [EpisodeExportRecord]
     /// 12-15b-1 deterministic subtitle revision hash of the episode's current cues.
     public var currentSubtitleRevision: Int?
+    /// 12-15b-2 deterministic `MasteringFingerprint.hex` of the episode's current output-affecting mastering inputs.
+    public var currentMasteringFingerprint: String?
+    /// 12-15b-2 whether the resolved export record's recorded output path still exists on disk (`nil` skips disk check).
+    public var recordedOutputExistsOnDisk: Bool?
 
     public init(
         jobID: UUID = UUID(),
@@ -325,7 +342,10 @@ public struct EpisodeProgressInput: Equatable, Identifiable, Sendable {
         honorificVariantCueCount: Int? = nil,
         exportedFilename: String? = nil,
         latestExportRecord: EpisodeExportRecord? = nil,
-        currentSubtitleRevision: Int? = nil
+        exportRecords: [EpisodeExportRecord] = [],
+        currentSubtitleRevision: Int? = nil,
+        currentMasteringFingerprint: String? = nil,
+        recordedOutputExistsOnDisk: Bool? = nil
     ) {
         self.jobID = jobID
         self.episodeTitle = episodeTitle
@@ -358,7 +378,10 @@ public struct EpisodeProgressInput: Equatable, Identifiable, Sendable {
         self.honorificVariantCueCount = honorificVariantCueCount.map { max(0, $0) }
         self.exportedFilename = exportedFilename
         self.latestExportRecord = latestExportRecord
+        self.exportRecords = exportRecords
         self.currentSubtitleRevision = currentSubtitleRevision
+        self.currentMasteringFingerprint = currentMasteringFingerprint
+        self.recordedOutputExistsOnDisk = recordedOutputExistsOnDisk
     }
 }
 
@@ -749,12 +772,25 @@ public enum SeasonProgressMatrixEngine {
                 ? "Dual eng/enm available (\(count($0, "cue")) with honorifics)."
                 : "Single track: no honorific variants."
         }
-        if let record = input.latestExportRecord {
+        let resolvedRecord: EpisodeExportRecord? = if !input.exportRecords.isEmpty {
+            EpisodeExportRecordStore.resolveEffectiveRecord(
+                from: input.exportRecords,
+                currentMasteringFingerprint: input.currentMasteringFingerprint,
+                currentSubtitleRevision: input.currentSubtitleRevision
+            )
+        } else {
+            input.latestExportRecord
+        }
+
+        if let record = resolvedRecord {
             let file = record.primaryFilename ?? "export"
-            let revisionChanged = input.currentSubtitleRevision.map { $0 != record.subtitleRevision } ?? false
-            if revisionChanged {
+            let matchesCurrent = record.matchesCurrentState(
+                masteringFingerprint: input.currentMasteringFingerprint,
+                subtitleRevision: input.currentSubtitleRevision
+            )
+            if !matchesCurrent {
                 let detail = [
-                    "Outdated: cues changed since \(file) was exported. Export again to update.",
+                    "Outdated: mastering inputs changed since \(file) was exported. Export again to update.",
                     tracks,
                 ].compactMap { $0 }.joined(separator: " ")
                 return (
@@ -763,28 +799,48 @@ public enum SeasonProgressMatrixEngine {
                 )
             }
             switch record.verificationStatus {
+            case .verificationFailed(let reason):
+                let detail = ["Verification failed for \(file): \(reason)", tracks].compactMap { $0 }.joined(separator: " ")
+                return (
+                    SeasonStageCell(stage: .export, state: .warning("Verification failed"), detail: detail, isSatisfied: false),
+                    .verificationFailed
+                )
             case .verified:
+                if input.recordedOutputExistsOnDisk == false {
+                    let detail = [
+                        "Missing output: recorded verified master \(file) no longer exists on disk.",
+                        tracks,
+                    ].compactMap { $0 }.joined(separator: " ")
+                    return (
+                        SeasonStageCell(stage: .export, state: .warning("Missing output"), detail: detail, isSatisfied: false),
+                        .missingOutput
+                    )
+                }
                 let detail = ["Verified master \(file).", tracks].compactMap { $0 }.joined(separator: " ")
                 return (
                     SeasonStageCell(stage: .export, state: .done, detail: detail, isSatisfied: true),
                     .verified
                 )
             case .unverifiedExported:
-                let detail = ["Exported \(file) (not yet MKV-verified).", tracks].compactMap { $0 }.joined(separator: " ")
+                if input.recordedOutputExistsOnDisk == false {
+                    let detail = [
+                        "Missing output: recorded export \(file) no longer exists on disk.",
+                        tracks,
+                    ].compactMap { $0 }.joined(separator: " ")
+                    return (
+                        SeasonStageCell(stage: .export, state: .warning("Missing output"), detail: detail, isSatisfied: false),
+                        .missingOutput
+                    )
+                }
+                let detail = ["Exported \(file) (Unverified).", tracks].compactMap { $0 }.joined(separator: " ")
                 return (
                     SeasonStageCell(stage: .export, state: .done, detail: detail, isSatisfied: true),
                     .exported
                 )
-            case .verificationFailed(let reason):
-                let detail = ["Verification failed for \(file): \(reason)", tracks].compactMap { $0 }.joined(separator: " ")
-                return (
-                    SeasonStageCell(stage: .export, state: .warning("Outdated"), detail: detail, isSatisfied: false),
-                    .outdated
-                )
             }
         }
         if let file = input.exportedFilename {
-            let detail = ["Exported \(file) beside the source.", tracks].compactMap { $0 }.joined(separator: " ")
+            let detail = ["Exported \(file) beside the source (Unverified).", tracks].compactMap { $0 }.joined(separator: " ")
             return (
                 SeasonStageCell(stage: .export, state: .done, detail: detail, isSatisfied: true),
                 .exported

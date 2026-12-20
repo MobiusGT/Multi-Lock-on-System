@@ -249,6 +249,7 @@ final class PsychoFramePlayerController {
                 .exactPTSAudioPeaks,
                 .offClockFrameCapture,
                 .bdmvCatalog,
+                .assBatchInspection,
             ],
             decoderPolicy: .automatic,
             audioOutputEnabled: audioOutputEnabled,
@@ -256,6 +257,20 @@ final class PsychoFramePlayerController {
             viewportDisplayPolicy: .init(cropMode: .mkvPixelCrop, aspectMode: .displayDAR),
             hdrOutputEnabled: hdrOutputEnabled,
             embeddedSubtitlePolicy: .off
+        )
+    }
+
+    /// Headless off-clock configuration enabling strictly `.assBatchInspection` for rendered subtitle QC,
+    /// font portability simulation, visual diffing, and staged MKV verification.
+    nonisolated static func makeBatchInspectionConfiguration(
+        resourceBudget: ResourceBudgetConfiguration? = nil
+    ) -> PsychoFrameConfiguration {
+        PsychoFrameConfiguration(
+            enabledCapabilities: [.assBatchInspection],
+            decoderPolicy: .automatic,
+            audioOutputEnabled: false,
+            embeddedSubtitlePolicy: .off,
+            resourceBudget: resourceBudget
         )
     }
 
