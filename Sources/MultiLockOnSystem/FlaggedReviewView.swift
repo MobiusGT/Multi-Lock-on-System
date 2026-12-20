@@ -705,6 +705,28 @@ private struct FlaggedReviewWorkspace: View {
                 }
                 .kitConfidenceOutline(review.confidence)
 
+                if let memoryHit = model.seasonMemoryLookup(for: cue, in: activeJobCues) {
+                    SeasonMemorySuggestionCard(
+                        lookup: memoryHit.result,
+                        currentText: cue.editedText,
+                        onApply: { text in
+                            model.applySeasonTranslationMemorySuggestion(
+                                text,
+                                toCueUID: cue.uid,
+                                undoManager: undoManager
+                            )
+                        },
+                        onDismiss: { match in
+                            model.dismissTranslationMemorySuggestion(
+                                sourceText: memoryHit.query.sourceText,
+                                translatedText: match.entry.translatedText,
+                                for: memoryHit.presetUID,
+                                undoManager: undoManager
+                            )
+                        }
+                    )
+                }
+
                 // 3. Inline A/B OCR Diff Strip (`DesignKit`)
                 OCRDiffStrip(
                     engineAText: cue.engineAText,

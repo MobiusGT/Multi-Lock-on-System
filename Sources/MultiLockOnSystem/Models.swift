@@ -187,7 +187,11 @@ final class AppModel {
     @ObservationIgnored var theaterQCNotesTask: Task<Void, Never>?
     @ObservationIgnored var theaterQCPillTask: Task<Void, Never>?
     @ObservationIgnored var theaterQCSubtitleTask: Task<Void, Never>?
+    @ObservationIgnored var theaterQCProgressTask: Task<Void, Never>?
+    @ObservationIgnored var theaterQCBaselineTask: Task<Void, Never>?
     @ObservationIgnored var theaterQCFrameTasks: [UUID: Task<Void, Never>] = [:]
+    /// 12-20a-2 bumped when Theater QC viewing progress updates so Season Progress Matrix refreshes.
+    var theaterQCViewingRevision: UInt64 = 0
     /// Saved notes whose frame grab is still running, and finished paths kept for redo.
     @ObservationIgnored var theaterQCPendingFrameNoteIDs = Set<UUID>()
     @ObservationIgnored var theaterQCFramePaths: [UUID: String] = [:]
@@ -250,6 +254,20 @@ final class AppModel {
     var isAuditingSeason = false
     @ObservationIgnored var seasonConsistencyTask: Task<Void, Never>?
     @ObservationIgnored var seasonConsistencyGeneration: UInt64 = 0
+    // 12-20a-2 Season Intelligence (Local Semantic Search, Recaps & OP/ED Version Clusters).
+    var seasonIntelligenceRecaps: [RecapMatchSpan] = []
+    var seasonIntelligenceOPEDReport: OPEDVersionReport = .empty
+    var seasonSearchDocuments: [SemanticSearchCueDocument] = []
+    var seasonSearchQuery: String = ""
+    var seasonSearchSpeakerFilter: String = ""
+    var seasonSearchEpisodeFilter: UUID? = nil
+    var seasonSearchApprovedOnly: Bool = false
+    var seasonSearchResults: [SemanticSearchResult] = []
+    var isComputingSeasonIntelligence: Bool = false
+    @ObservationIgnored var seasonIntelligenceTask: Task<Void, Never>?
+    @ObservationIgnored var seasonIntelligenceGeneration: UInt64 = 0
+    /// 12-20a-2 bumped whenever Season Translation Memory or OCR Correction Memory changes (never invalidates Stage Cache or MasteringFingerprint).
+    var seasonMemoryRevision: UInt64 = 0
     // 12-19b Season Progress Matrix (`AppModel+SeasonProgress.swift`), evaluated off the main actor.
     var seasonProgressSummary: SeasonProgressSummary?
     var seasonProgressPresetFilter: UUID?

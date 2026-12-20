@@ -206,33 +206,129 @@ private struct TheaterQCTopHUD: View {
     }
 
     var body: some View {
-        HStack(spacing: Space.md) {
-            Label(session.title, systemImage: "theatermasks")
-                .font(.headline)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(session.mediaURL.lastPathComponent)
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.md) {
+                Label(session.title, systemImage: "theatermasks")
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(session.mediaURL.lastPathComponent)
 
-            trackSwitcher
+                trackSwitcher
 
-            TheaterHDRBadge(player: player)
+                TheaterHDRBadge(player: player)
 
-            Spacer(minLength: Space.sm)
+                Spacer(minLength: Space.sm)
 
-            TitleSafeGuideToggle()
+                if session.viewingProgress.lastPositionMs > 0 {
+                    let resumeLabel = SeasonTranslationMemoryEngine.formatCompactTimestamp(session.viewingProgress.lastPositionMs)
+                    Button {
+                        model.resumeTheaterQCFromSavedPosition()
+                    } label: {
+                        Label("Resume at \(resumeLabel)", systemImage: "arrow.counterclockwise.circle")
+                    }
+                    .controlSize(.small)
+                    .disabled(!player.isFileLoaded || session.draft != nil)
+                    .help("Seek to your saved Theater QC position (\(resumeLabel))")
+                    .accessibilityLabel("Resume playback at \(resumeLabel)")
+                }
 
-            Button {
-                session.showsDrawer.toggle()
-            } label: {
-                Label(noteCountTitle, systemImage: "note.text")
+                Button {
+                    model.toggleTheaterQCFullViewingCompleted()
+                } label: {
+                    let completed = session.viewingProgress.hasCompletedFullViewing
+                    let pct = Int((session.viewingProgress.watchedFraction * 100).rounded())
+                    StatusBadge(
+                        title: completed ? "Full Viewing Completed" : (pct > 0 ? "\(pct)% Watched" : "Not Fully Watched"),
+                        symbol: completed ? "checkmark.seal.fill" : "eye",
+                        tone: completed ? .ready : .neutral
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(
+                    session.viewingProgress.hasCompletedFullViewing
+                        ? "Full viewing completed (saved in Projects/). Click to toggle manual completion."
+                        : "Watching 95% of the episode marks full viewing completed automatically. Click to confirm manually."
+                )
+                .accessibilityLabel(
+                    session.viewingProgress.hasCompletedFullViewing
+                        ? "Full viewing completed"
+                        : "Mark full viewing completed"
+                )
+
+                TitleSafeGuideToggle()
+
+                Button {
+                    session.showsDrawer.toggle()
+                } label: {
+                    Label(noteCountTitle, systemImage: "note.text")
+                }
+                .help(session.showsDrawer ? "Hide the QC Notes drawer" : "Show the QC Notes drawer")
+                .accessibilityLabel(session.showsDrawer ? "Hide QC Notes" : "Show QC Notes")
+
+                Button("Done") {
+                    model.closeTheaterQC()
+                }
+                .help("Close Theater QC Mode (Esc)")
             }
-            .help(session.showsDrawer ? "Hide the QC Notes drawer" : "Show the QC Notes drawer")
-            .accessibilityLabel(session.showsDrawer ? "Hide QC Notes" : "Show QC Notes")
 
-            Button("Done") {
-                model.closeTheaterQC()
+            HStack(spacing: Space.sm) {
+                AdaptiveOptionPicker(
+                    "Review Mode",
+                    options: TheaterQCReviewMode.allCases,
+                    selection: Binding(
+                        get: { session.reviewMode },
+                        set: { model.setTheaterQCReviewMode($0) }
+                    ),
+                    help: session.reviewMode.helpText
+                ) { $0.title }
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(session.draft != nil)
+                .accessibilityLabel("Theater QC Review Mode")
+
+                if session.reviewMode != .entireEpisode {
+                    StatusBadge(
+                        title: session.reviewPlaylist.summaryText,
+                        symbol: session.reviewMode.symbolName,
+                        tone: session.reviewPlaylist.isEmpty ? .neutral : .info
+                    )
+                    .help(
+                        session.baselineLabel.map { "Comparing against \($0)" }
+                            ?? session.reviewMode.helpText
+                    )
+
+                    if let baseline = session.baselineLabel, session.reviewMode.requiresBaseline {
+                        Text("vs. \(baseline)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Button {
+                        model.stepTheaterQCRange(delta: -1)
+                    } label: {
+                        Label("Previous Range", systemImage: "backward.end.fill")
+                    }
+                    .controlSize(.small)
+                    .disabled(session.reviewPlaylist.isEmpty || !player.isFileLoaded || session.draft != nil)
+                    .help("Jump to the previous review range")
+                    .accessibilityLabel("Previous review range")
+
+                    Button {
+                        model.stepTheaterQCRange(delta: 1)
+                    } label: {
+                        Label("Next Range", systemImage: "forward.end.fill")
+                    }
+                    .controlSize(.small)
+                    .disabled(session.reviewPlaylist.isEmpty || !player.isFileLoaded || session.draft != nil)
+                    .help("Jump to the next review range")
+                    .accessibilityLabel("Next review range")
+                }
+
+                Spacer(minLength: 0)
             }
-            .help("Close Theater QC Mode (Esc)")
         }
         .padding(.horizontal, Space.lg)
         .padding(.vertical, Space.sm)
@@ -293,7 +389,10 @@ private struct TheaterQCTransportHUD: View {
                 clock: player.clock,
                 durationMs: player.durationMs,
                 tickMs: session.notes.map(\.timestampMs),
+                highlightedRanges: session.reviewMode == .entireEpisode ? [] : session.reviewPlaylist.ranges,
+                isPlaying: player.isPlaying,
                 isEnabled: loaded && !composing,
+                onTick: { ms, playing in model.handleTheaterQCPlaybackTick(currentMs: ms, isPlaying: playing) },
                 onScrub: { player.seekCoalesced(toSeconds: Double($0) / 1_000, exact: false) },
                 onCommit: { model.seekTheaterQC(toMs: $0) }
             )
@@ -385,12 +484,15 @@ private struct TheaterPlayPauseButton: View {
     }
 }
 
-/// The only view in Theater QC that observes `PlaybackClock`. Marks show logged QC notes.
+/// The only view in Theater QC that observes `PlaybackClock`. Marks show logged QC notes and active review ranges.
 private struct TheaterQCScrubber: View {
     let clock: PlaybackClock
     let durationMs: Int
     let tickMs: [Int]
+    let highlightedRanges: [TheaterPlaybackRange]
+    let isPlaying: Bool
     let isEnabled: Bool
+    let onTick: (Int, Bool) -> Void
     let onScrub: (Int) -> Void
     let onCommit: (Int) -> Void
 
@@ -420,6 +522,12 @@ private struct TheaterQCScrubber: View {
                         .frame(width: fill, height: Space.xs)
                     Canvas { context, size in
                         guard total > 0 else { return }
+                        for range in highlightedRanges {
+                            let startX = size.width * min(1, max(0, CGFloat(range.startMs) / CGFloat(total)))
+                            let endX = size.width * min(1, max(0, CGFloat(range.endMs) / CGFloat(total)))
+                            let band = CGRect(x: startX, y: (size.height - Space.xs) / 2, width: max(2, endX - startX), height: Space.xs)
+                            context.fill(Path(roundedRect: band, cornerRadius: 2), with: .color(Palette.accent.opacity(0.65)))
+                        }
                         for ms in tickMs {
                             let x = size.width * min(1, max(0, CGFloat(ms) / CGFloat(total)))
                             let mark = CGRect(x: x - 1, y: 0, width: 2, height: size.height)
@@ -467,7 +575,9 @@ private struct TheaterQCScrubber: View {
         .task(id: ObjectIdentifier(clock)) {
             for await time in clock.times(every: .milliseconds(33)) {
                 if dragMs == nil, time.seconds.isFinite {
-                    currentMs = max(0, Int((time.seconds * 1_000).rounded()))
+                    let ms = max(0, Int((time.seconds * 1_000).rounded()))
+                    currentMs = ms
+                    onTick(ms, isPlaying)
                 }
             }
         }

@@ -81,6 +81,20 @@ final class TheaterQCSession {
     var showsDrawer = false
     var transientPill: String?
 
+    // 12-20a-2 5-mode range review playlist & persisted viewing progress
+    var reviewMode: TheaterQCReviewMode = .entireEpisode
+    var reviewPlaylist: TheaterQCReviewPlaylist = TheaterQCReviewPlaylist(mode: .entireEpisode, ranges: [])
+    var activeRangeIndex: Int? = nil
+    var baselineCues: [CheckpointCueSnapshot]? = nil
+    var baselineStyleProfile: ShowPresetASSStyleProfile? = nil
+    var baselineLabel: String? = nil
+    var baselineLoaded = false
+    var viewingProgress: TheaterQCViewingProgress = TheaterQCViewingProgress()
+    var viewingProgressLoaded = false
+    @ObservationIgnored var lastPlaybackTickMs: Int? = nil
+    @ObservationIgnored var lastProgressPersistedAtMs: Int64 = 0
+    @ObservationIgnored var lastAutoAdvanceTargetMs: Int? = nil
+
     @ObservationIgnored var fontFiles: [URL] = []
 
     init(scope: TheaterQCScope, title: String, mediaURL: URL, store: TheaterQCNoteStore) {
@@ -230,12 +244,15 @@ extension AppModel {
             session.statusMessage = "The video file isn’t available. Reconnect its drive or relink the episode."
         }
         loadTheaterQCNotes(session)
+        loadTheaterQCViewingProgress(session)
+        loadTheaterQCBaseline(session)
         prepareTheaterQCSlots(session)
     }
 
     /// Dismisses Theater QC and releases its decoder. Safe to call more than once.
     func closeTheaterQC() {
         guard let session = theaterQC else { return }
+        persistTheaterQCViewingProgressNow(for: session)
         if let draft = session.draft { discardTheaterQCDraft(draft, store: session.store) }
         session.draft = nil
         theaterQCOpenTask?.cancel()
@@ -243,6 +260,8 @@ extension AppModel {
         theaterQCNotesTask?.cancel()
         theaterQCPillTask?.cancel()
         theaterQCSubtitleTask?.cancel()
+        theaterQCProgressTask?.cancel()
+        theaterQCBaselineTask?.cancel()
         theaterQC = nil
         let player = theaterQCPlayer
         let previous = theaterQCTeardownTask
@@ -254,11 +273,16 @@ extension AppModel {
 
     /// Termination path: cancel slot preparation and any frame grab still running.
     func cancelTheaterQCBackgroundWork() {
+        if let session = theaterQC {
+            persistTheaterQCViewingProgressNow(for: session)
+        }
         theaterQCOpenTask?.cancel()
         theaterQCSlotTask?.cancel()
         theaterQCNotesTask?.cancel()
         theaterQCPillTask?.cancel()
         theaterQCSubtitleTask?.cancel()
+        theaterQCProgressTask?.cancel()
+        theaterQCBaselineTask?.cancel()
         for task in theaterQCFrameTasks.values { task.cancel() }
         theaterQCFrameTasks.removeAll()
     }
@@ -311,7 +335,234 @@ extension AppModel {
                 session.statusMessage = "Couldn’t read saved QC notes: \(error.localizedDescription)"
             }
             session.notesLoaded = true
+            self.rebuildTheaterQCPlaylist(for: session)
         }
+    }
+
+    // MARK: 12-20a-2 5-Mode Range Playlist & Persisted Viewing Progress
+
+    private func loadTheaterQCViewingProgress(_ session: TheaterQCSession) {
+        let store = session.store
+        let queue = cacheFiles
+        theaterQCProgressTask?.cancel()
+        theaterQCProgressTask = Task { [weak self, weak session] in
+            let loaded: TheaterQCViewingProgress? = await withCheckedContinuation { continuation in
+                queue.async { continuation.resume(returning: (try? store.loadViewingProgress()) ?? nil) }
+            }
+            guard !Task.isCancelled, let self, let session, self.theaterQC === session else { return }
+            if let loaded {
+                session.viewingProgress = loaded
+            }
+            session.viewingProgressLoaded = true
+        }
+    }
+
+    /// Loads the latest Verified MKV / effective export baseline, falling back to the newest saved checkpoint.
+    private func loadTheaterQCBaseline(_ session: TheaterQCSession) {
+        let projectID: UUID = switch session.scope {
+        case .job(let id), .subCompareSession(let id): id
+        }
+        let root = presetAssetsRootDirectory
+        theaterQCBaselineTask?.cancel()
+        theaterQCBaselineTask = Task { [weak self, weak session] in
+            let loaded: (cues: [CheckpointCueSnapshot], style: ShowPresetASSStyleProfile?, label: String)? =
+                await BackgroundIO.run {
+                    let project = ProjectStorageLayout(baseURL: root).project(projectID)
+                    if let records = try? project.exportHistory.list(),
+                       let effective = EpisodeExportRecordStore.resolveEffectiveRecord(from: records),
+                       !effective.cuesSnapshot.isEmpty
+                    {
+                        let tag = effective.verificationStatus.isVerified
+                            ? "Last Verified Master"
+                            : "Last Export"
+                        return (effective.cuesSnapshot, effective.assStyleProfile, tag)
+                    }
+                    if let newest = (try? project.checkpoints.list())?.first,
+                       let cp = try? project.checkpoints.load(id: newest.id)
+                    {
+                        return (cp.cues, cp.assStyleProfile, cp.name)
+                    }
+                    return nil
+                }
+            guard !Task.isCancelled, let self, let session, self.theaterQC === session else { return }
+            session.baselineCues = loaded?.cues
+            session.baselineStyleProfile = loaded?.style
+            session.baselineLabel = loaded?.label
+            session.baselineLoaded = true
+            self.rebuildTheaterQCPlaylist(for: session)
+        }
+    }
+
+    func rebuildTheaterQCPlaylist(for session: TheaterQCSession) {
+        let currentCues: [CheckpointCueSnapshot]
+        let currentStyle: ShowPresetASSStyleProfile?
+        let flaggedIDs: Set<UUID>
+        let fallbackDurationMs: Int
+
+        switch session.scope {
+        case .job(let uid):
+            let cues = fetchCues(for: uid).sorted { $0.index < $1.index }
+            currentCues = cues.map(CheckpointCueSnapshot.init(record:))
+            flaggedIDs = Set(cues.filter(\.isFlagged).map(\.uid))
+            let job = fetchJob(uid: uid)
+            currentStyle = job.flatMap { resolvedPreset(for: $0) }?.assStyleProfile
+            fallbackDurationMs = max(0, Int(((job?.durationSeconds ?? 0) * 1_000).rounded()))
+        case .subCompareSession:
+            currentCues = subCompareRows.map(CheckpointCueSnapshot.init(row:))
+            flaggedIDs = Set(subCompareRows.filter { $0.status == .majorDiff || $0.needsRealignmentReview }.map(\.id))
+            currentStyle = resolvedSubComparePreset()?.assStyleProfile
+            fallbackDurationMs = 0
+        }
+
+        let durationMs = theaterQCPlayer.durationMs > 0 ? theaterQCPlayer.durationMs : fallbackDurationMs
+        let input = TheaterQCReviewPlaylistInput(
+            mode: session.reviewMode,
+            currentCues: currentCues,
+            baselineCues: session.baselineCues,
+            baselineStyleProfile: session.baselineStyleProfile,
+            currentStyleProfile: currentStyle,
+            baselineLabel: session.baselineLabel,
+            openNotes: session.notes.filter { !$0.isResolved },
+            flaggedCueIDs: flaggedIDs,
+            videoDurationMs: durationMs
+        )
+        let playlist = TheaterQCReviewPlaylistBuilder.build(input)
+        session.reviewPlaylist = playlist
+        let currentMs = theaterQCPlayer.currentPlayheadMs()
+        session.activeRangeIndex = playlist.rangeIndex(atMs: currentMs) ?? (playlist.ranges.isEmpty ? nil : 0)
+    }
+
+    func setTheaterQCReviewMode(_ mode: TheaterQCReviewMode) {
+        guard let session = theaterQC else { return }
+        session.reviewMode = mode
+        session.lastAutoAdvanceTargetMs = nil
+        rebuildTheaterQCPlaylist(for: session)
+        if mode != .entireEpisode, let first = session.reviewPlaylist.ranges.first, theaterQCPlayer.isFileLoaded {
+            session.activeRangeIndex = 0
+            theaterQCPlayer.seek(toMs: first.startMs, exact: true)
+            showTheaterQCPill("\(mode.title) · \(session.reviewPlaylist.summaryText)")
+        } else if mode != .entireEpisode, session.reviewPlaylist.ranges.isEmpty {
+            let reason = (mode.requiresBaseline && session.baselineCues == nil)
+                ? "No saved export or checkpoint baseline yet."
+                : "No matching ranges for \(mode.title)."
+            showTheaterQCPill(reason)
+        } else {
+            showTheaterQCPill(mode.title)
+        }
+    }
+
+    func stepTheaterQCRange(delta: Int) {
+        guard let session = theaterQC, !session.reviewPlaylist.ranges.isEmpty, theaterQCPlayer.isFileLoaded else { return }
+        let ranges = session.reviewPlaylist.ranges
+        let currentMs = theaterQCPlayer.currentPlayheadMs()
+        let nextRange: TheaterPlaybackRange?
+        if delta > 0 {
+            nextRange = session.reviewPlaylist.nextRange(afterMs: currentMs) ?? ranges.first
+        } else {
+            nextRange = session.reviewPlaylist.previousRange(beforeMs: currentMs) ?? ranges.last
+        }
+        guard let target = nextRange, let idx = ranges.firstIndex(of: target) else { return }
+        session.activeRangeIndex = idx
+        session.lastAutoAdvanceTargetMs = nil
+        theaterQCPlayer.seek(toMs: target.startMs, exact: true)
+        showTheaterQCPill("Range \(idx + 1) of \(ranges.count)")
+    }
+
+    func resumeTheaterQCFromSavedPosition() {
+        guard let session = theaterQC, theaterQCPlayer.isFileLoaded else { return }
+        let pos = session.viewingProgress.lastPositionMs
+        guard pos > 0 else { return }
+        theaterQCPlayer.seek(toMs: pos, exact: true)
+        showTheaterQCPill("Resumed at \(SeasonTranslationMemoryEngine.formatCompactTimestamp(pos))")
+    }
+
+    func toggleTheaterQCFullViewingCompleted() {
+        guard let session = theaterQC else { return }
+        var progress = session.viewingProgress
+        progress.explicitlyMarkedComplete.toggle()
+        progress.lastReviewedAtMs = EpisodeCheckpoint.milliseconds(since1970: .now)
+        session.viewingProgress = progress
+        persistTheaterQCViewingProgressNow(for: session)
+        showTheaterQCPill(
+            progress.hasCompletedFullViewing
+                ? "Marked Full Viewing Completed"
+                : "Unmarked Full Viewing"
+        )
+    }
+
+    /// Called by the leaf `TheaterQCScrubber` clock observer: updates viewing coverage and
+    /// automatically advances across review ranges in filtered modes.
+    func handleTheaterQCPlaybackTick(currentMs: Int, isPlaying: Bool) {
+        guard let session = theaterQC, session.playerOpened, theaterQCPlayer.isFileLoaded else { return }
+        let durationMs = theaterQCPlayer.durationMs
+        let nowMs = EpisodeCheckpoint.milliseconds(since1970: .now)
+
+        // 1. Track viewing coverage while playing forward continuously.
+        if let prev = session.lastPlaybackTickMs, isPlaying {
+            let delta = currentMs - prev
+            if delta > 0 && delta <= 2_500 {
+                session.viewingProgress.recordPlayback(
+                    from: prev,
+                    to: currentMs,
+                    videoDurationMs: durationMs,
+                    nowMs: nowMs
+                )
+            } else {
+                session.viewingProgress.lastPositionMs = max(0, currentMs)
+                if durationMs > 0 { session.viewingProgress.videoDurationMs = durationMs }
+            }
+        } else if currentMs > 0 {
+            session.viewingProgress.lastPositionMs = currentMs
+            if durationMs > 0 { session.viewingProgress.videoDurationMs = durationMs }
+        }
+        session.lastPlaybackTickMs = currentMs
+
+        if nowMs - session.lastProgressPersistedAtMs >= 5_000 {
+            persistTheaterQCViewingProgressNow(for: session)
+        }
+
+        // 2. Filtered range playlist auto-advance.
+        guard session.reviewMode != .entireEpisode else { return }
+        let ranges = session.reviewPlaylist.ranges
+        guard !ranges.isEmpty else { return }
+
+        if let activeIdx = session.reviewPlaylist.rangeIndex(atMs: currentMs) {
+            session.activeRangeIndex = activeIdx
+            session.lastAutoAdvanceTargetMs = nil
+            return
+        }
+
+        guard isPlaying else { return }
+        if let currentIdx = session.activeRangeIndex, currentIdx < ranges.count {
+            let currentRange = ranges[currentIdx]
+            if currentMs > currentRange.endMs {
+                let nextIdx = currentIdx + 1
+                if nextIdx < ranges.count {
+                    let target = ranges[nextIdx].startMs
+                    if session.lastAutoAdvanceTargetMs != target {
+                        session.lastAutoAdvanceTargetMs = target
+                        session.activeRangeIndex = nextIdx
+                        theaterQCPlayer.seek(toMs: target, exact: true)
+                        showTheaterQCPill("Range \(nextIdx + 1) of \(ranges.count)")
+                    }
+                } else {
+                    theaterQCPlayer.pause()
+                    persistTheaterQCViewingProgressNow(for: session)
+                    showTheaterQCPill("Finished \(ranges.count) \(ranges.count == 1 ? "range" : "ranges")")
+                }
+            }
+        }
+    }
+
+    private func persistTheaterQCViewingProgressNow(for session: TheaterQCSession) {
+        guard session.viewingProgressLoaded else { return }
+        let progress = session.viewingProgress
+        guard progress.lastPositionMs > 0 || !progress.watchedSegments.isEmpty || progress.explicitlyMarkedComplete else {
+            return
+        }
+        session.lastProgressPersistedAtMs = EpisodeCheckpoint.milliseconds(since1970: .now)
+        enqueueTheaterQCStoreWork(session.store) { try $0.saveViewingProgress(progress) }
+        theaterQCViewingRevision &+= 1
     }
 
     /// Mirrors `enqueueCacheWrite`: serial and off the main actor, synchronous for isolated test stores.
@@ -349,6 +600,7 @@ extension AppModel {
         if note.frameSnapshotRelativePath == nil { note.frameSnapshotRelativePath = theaterQCFramePaths[note.id] }
         if let session = theaterQC, session.scope == scope {
             session.notes = TheaterQCNoteStore.ordered(session.notes.filter { $0.id != note.id } + [note])
+            rebuildTheaterQCPlaylist(for: session)
         }
         let saved = note
         enqueueTheaterQCStoreWork(store) { try $0.append(saved) }
@@ -365,6 +617,7 @@ extension AppModel {
         if let session = theaterQC, session.scope == scope {
             current = session.notes.first { $0.id == note.id } ?? note
             session.notes.removeAll { $0.id == note.id }
+            rebuildTheaterQCPlaylist(for: session)
         }
         let id = note.id
         enqueueTheaterQCStoreWork(store) { try $0.delete(id: id) }
@@ -381,6 +634,7 @@ extension AppModel {
         if let session = theaterQC, session.scope == scope,
            let index = session.notes.firstIndex(where: { $0.id == noteID }) {
             session.notes[index].isResolved = resolved
+            rebuildTheaterQCPlaylist(for: session)
         }
         enqueueTheaterQCStoreWork(store) { try $0.setResolved(resolved, id: noteID) }
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
@@ -516,6 +770,7 @@ extension AppModel {
             }
         }
         applyTheaterQCSubtitleState()
+        rebuildTheaterQCPlaylist(for: session)
         showTheaterQCPill(slots.slot(slots.preferred).pillTitle)
     }
 

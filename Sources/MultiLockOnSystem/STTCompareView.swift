@@ -110,6 +110,33 @@ private struct STTCompareWorkspace: View {
                 .overlay(alignment: .bottom) { Divider() }
             }
 
+            if let cue = selectedCue,
+               let memoryHit = model.seasonMemoryLookup(for: cue, in: activeJobCues)
+            {
+                SeasonMemorySuggestionCard(
+                    lookup: memoryHit.result,
+                    currentText: cue.editedText,
+                    onApply: { text in
+                        model.applySeasonTranslationMemorySuggestion(
+                            text,
+                            toCueUID: cue.uid,
+                            undoManager: undoManager
+                        )
+                    },
+                    onDismiss: { match in
+                        model.dismissTranslationMemorySuggestion(
+                            sourceText: memoryHit.query.sourceText,
+                            translatedText: match.entry.translatedText,
+                            for: memoryHit.presetUID,
+                            undoManager: undoManager
+                        )
+                    }
+                )
+                .padding(.horizontal, Space.margin)
+                .padding(.vertical, Space.sm)
+                .overlay(alignment: .bottom) { Divider() }
+            }
+
             if alignedCues.isEmpty {
                 emptyStateView
             } else if model.sttCompareLayout == .cards {

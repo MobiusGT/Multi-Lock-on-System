@@ -369,6 +369,12 @@ extension AppModel {
                     }
                     existing.characterSheet = restored
                 }
+                if let incomingTM = incoming.translationMemory, !incomingTM.isEmpty {
+                    existing.translationMemory = incomingTM
+                }
+                if let incomingOCR = incoming.ocrCorrectionMemory, !incomingOCR.isEmpty {
+                    existing.ocrCorrectionMemory = incomingOCR
+                }
             } else {
                 existing.glossaryEntries = Self.mergedByKey(existing.glossaryEntries, snapshot.glossaryEntries) {
                     $0.term.lowercased()
@@ -378,6 +384,12 @@ extension AppModel {
                 }
                 if !incomingSheet.isEmpty {
                     existing.characterSheet = existing.characterSheet.mergingCarryover(from: incomingSheet)
+                }
+                if let incomingTM = incoming.translationMemory, !incomingTM.isEmpty {
+                    existing.translationMemory = existing.translationMemory.mergingCarryover(from: incomingTM)
+                }
+                if let incomingOCR = incoming.ocrCorrectionMemory, !incomingOCR.isEmpty {
+                    existing.ocrCorrectionMemory = existing.ocrCorrectionMemory.mergingCarryover(from: incomingOCR)
                 }
             }
             return existing
@@ -402,6 +414,12 @@ extension AppModel {
             created.staffCredits = credits
         }
         created.exportFilenameTemplate = snapshot.exportFilenameTemplate
+        if let incomingTM = snapshot.translationMemory, !incomingTM.isEmpty {
+            created.translationMemory = incomingTM
+        }
+        if let incomingOCR = snapshot.ocrCorrectionMemory, !incomingOCR.isEmpty {
+            created.ocrCorrectionMemory = incomingOCR
+        }
         created.honorificsPolicy = incoming.honorificsPolicy
         container.mainContext.insert(created)
         if !incomingSheet.isEmpty {

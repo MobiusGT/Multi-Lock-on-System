@@ -127,6 +127,33 @@ struct SubComparePage: View {
                     .overlay(alignment: .bottom) { Divider() }
             }
 
+            if let row = selectedRow,
+               let memoryHit = model.seasonMemoryLookup(for: row, in: model.subCompareRows)
+            {
+                SeasonMemorySuggestionCard(
+                    lookup: memoryHit.result,
+                    currentText: row.masterText,
+                    onApply: { text in
+                        model.applySeasonTranslationMemorySuggestion(
+                            text,
+                            toSubCompareRowID: row.id,
+                            undoManager: undoManager
+                        )
+                    },
+                    onDismiss: { match in
+                        model.dismissTranslationMemorySuggestion(
+                            sourceText: memoryHit.query.sourceText,
+                            translatedText: match.entry.translatedText,
+                            for: memoryHit.presetUID,
+                            undoManager: undoManager
+                        )
+                    }
+                )
+                .padding(.horizontal, Space.margin)
+                .padding(.vertical, Space.sm)
+                .overlay(alignment: .bottom) { Divider() }
+            }
+
             if model.subCompareTracks.isEmpty && model.subCompareRows.isEmpty {
                 emptyWorkspaceState
             } else if visibleRows.isEmpty {

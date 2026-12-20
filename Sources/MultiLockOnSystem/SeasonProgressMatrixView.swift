@@ -49,7 +49,7 @@ struct SeasonProgressMatrixView: View {
         + presets.map {
             "\($0.uid)|\($0.name)|\($0.openingTemplateASSPath ?? "")|\($0.endingTemplateASSPath ?? "")|\($0.assStyleProfileJSON ?? "")|\($0.staffCreditsJSON ?? "")|\($0.honorificsPolicyRaw)|\($0.customHonorificsJSON)"
         }
-        + ["\(model.cacheRevision)|\(model.exportRevision)|\(model.exportHistoryRevision)|\(model.isExtracting)|\(model.activeRunningStage?.rawValue ?? "")"]
+        + ["\(model.cacheRevision)|\(model.exportRevision)|\(model.exportHistoryRevision)|\(model.theaterQCViewingRevision)|\(model.isExtracting)|\(model.activeRunningStage?.rawValue ?? "")"]
     }
 
     var body: some View {

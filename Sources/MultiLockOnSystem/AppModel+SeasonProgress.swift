@@ -224,9 +224,14 @@ extension AppModel {
             try Task.checkCancellation()
 
             do {
-                let notes = try TheaterQCNoteStore.forJob(input.jobID, rootDirectory: rootDirectory).load()
+                let theaterStore = TheaterQCNoteStore.forJob(input.jobID, rootDirectory: rootDirectory)
+                let notes = try theaterStore.load()
                 input.openTheaterQCNotes = notes.count { !$0.isResolved }
                 input.resolvedTheaterQCNotes = notes.count(where: \.isResolved)
+                if let progress = try? theaterStore.loadViewingProgress() {
+                    input.hasCompletedFullViewing = progress.hasCompletedFullViewing
+                    input.watchedFraction = progress.watchedFraction
+                }
             } catch {
                 input.theaterQCNotesUnreadable = true
             }

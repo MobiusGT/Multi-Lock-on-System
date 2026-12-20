@@ -114,6 +114,10 @@ extension AppModel {
         updateFlaggedCount(for: cue.jobUID)
         selectedCueUID = nextSelection
         try? container.mainContext.save()
+        recordApprovedTranslationMemory(for: cue)
+        if !cue.engineAText.isEmpty && cue.engineAText != cue.editedText {
+            observeManualOCREdit(before: cue.engineAText, after: cue.editedText, for: cue)
+        }
         syncMenuState()
 
         undoManager?.registerUndo(withTarget: self) { model in
@@ -951,7 +955,7 @@ extension AppModel {
     /// session, and registers a single undo (with redo). Verified and approval states are kept; changed
     /// text counts as user-modified.
     @discardableResult
-    private func applyCueRewrites(_ rewrites: [CueRewrite], actionName: String, undoManager: UndoManager?) -> Int {
+    func applyCueRewrites(_ rewrites: [CueRewrite], actionName: String, undoManager: UndoManager?) -> Int {
         flushPendingCueEdits()
         guard !rewrites.isEmpty else { return 0 }
         var applied = 0

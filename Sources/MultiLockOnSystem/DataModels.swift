@@ -614,6 +614,12 @@ final class ShowPreset {
     var staffCreditsJSON: String? = nil
     /// 12-15b-1 optional `ExportFilenameTemplate` pattern. Nil uses legacy MLS filenames; excluded from Stage 1–3.5 caches.
     var exportFilenameTemplate: String? = nil
+    /// 12-20a-2 JSON `SeasonTranslationMemory`. Optional with nil default for transparent SwiftData migration;
+    /// excluded from Stage 1–3.5 extraction caches and `MasteringFingerprint`.
+    var translationMemoryJSON: String? = nil
+    /// 12-20a-2 JSON `OCRCorrectionMemory`. Optional with nil default for transparent SwiftData migration;
+    /// excluded from Stage 1–3.5 extraction caches and `MasteringFingerprint`.
+    var ocrCorrectionMemoryJSON: String? = nil
     var createdAt: Date = Date.now
 
     var bottomZone: NormalizedRect {
@@ -859,9 +865,53 @@ final class ShowPreset {
         return ExportFilenameTemplate(pattern: raw)
     }
 
+    /// 12-20a-2 per-show local Season Translation Memory. Never invalidates Stage 1–3.5 caches or `MasteringFingerprint`.
+    var translationMemory: SeasonTranslationMemory {
+        get {
+            guard let data = translationMemoryJSON?.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(SeasonTranslationMemory.self, from: data)
+            else { return .empty }
+            return decoded
+        }
+        set {
+            if newValue.isEmpty {
+                translationMemoryJSON = nil
+            } else {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                if let data = try? encoder.encode(newValue), let json = String(data: data, encoding: .utf8) {
+                    translationMemoryJSON = json
+                }
+            }
+        }
+    }
+
+    /// 12-20a-2 per-show scoped OCR Correction Memory. Never invalidates Stage 1–3.5 caches or `MasteringFingerprint`.
+    var ocrCorrectionMemory: OCRCorrectionMemory {
+        get {
+            guard let data = ocrCorrectionMemoryJSON?.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(OCRCorrectionMemory.self, from: data)
+            else { return .empty }
+            return decoded
+        }
+        set {
+            if newValue.isEmpty {
+                ocrCorrectionMemoryJSON = nil
+            } else {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                if let data = try? encoder.encode(newValue), let json = String(data: data, encoding: .utf8) {
+                    ocrCorrectionMemoryJSON = json
+                }
+            }
+        }
+    }
+
     var snapshot: ShowPresetSnapshot {
         let portableSheet = characterSheet.strippingLocalThumbnailFilenames()
         let credits = staffCredits
+        let tm = translationMemory
+        let ocr = ocrCorrectionMemory
         return ShowPresetSnapshot(
             sourceLanguage: sourceLanguage,
             bottomZone: bottomZone,
@@ -877,7 +927,9 @@ final class ShowPreset {
             assStyleProfile: assStyleProfile,
             characterSheet: portableSheet.isEmpty ? nil : portableSheet,
             staffCredits: credits.isEmpty ? nil : credits,
-            exportFilenameTemplate: exportFilenameTemplate
+            exportFilenameTemplate: exportFilenameTemplate,
+            translationMemory: tm.isEmpty ? nil : tm,
+            ocrCorrectionMemory: ocr.isEmpty ? nil : ocr
         )
     }
 

@@ -18,6 +18,50 @@ private actor SeasonCueReader {
         }
         return out
     }
+
+    func readIntelligenceCues(jobUIDs: [UUID]) throws -> [UUID: [SeasonIntelligenceCueSnapshot]] {
+        var out: [UUID: [SeasonIntelligenceCueSnapshot]] = [:]
+        for jobUID in jobUIDs {
+            try Task.checkCancellation()
+            let descriptor = FetchDescriptor<SubtitleCue>(
+                predicate: #Predicate { $0.jobUID == jobUID }, sortBy: [SortDescriptor(\.index)]
+            )
+            out[jobUID] = try modelContext.fetch(descriptor).compactMap { cue in
+                guard !cue.isNoise else { return nil }
+                return SeasonIntelligenceCueSnapshot(
+                    id: cue.uid,
+                    index: cue.index,
+                    startMs: cue.startMs,
+                    endMs: cue.endMs,
+                    text: cue.editedText,
+                    sourceText: cue.sttOriginal,
+                    speakerLabel: cue.sttSpeakerLabel,
+                    isApproved: cue.isVerified || cue.userApprovedText
+                )
+            }
+        }
+        return out
+    }
+}
+
+private nonisolated struct SeasonIntelligenceCueSnapshot: Sendable {
+    let id: UUID
+    let index: Int
+    let startMs: Int
+    let endMs: Int
+    let text: String
+    let sourceText: String
+    let speakerLabel: String
+    let isApproved: Bool
+}
+
+private nonisolated struct SeasonIntelligenceEpisodeSnapshot: Sendable {
+    let id: UUID
+    let source: SeasonEpisodeSource
+    let title: String
+    let presetUID: UUID?
+    let chapters: [MediaChapter]
+    let preloadedCues: [SeasonIntelligenceCueSnapshot]
 }
 
 /// One season scope: Show Presets linked by a shared glossary term, audited together.
@@ -114,6 +158,14 @@ extension AppModel {
         seasonConsistencyTask = nil
         seasonConsistencyGeneration &+= 1
         isAuditingSeason = false
+        cancelSeasonIntelligence()
+    }
+
+    func cancelSeasonIntelligence() {
+        seasonIntelligenceTask?.cancel()
+        seasonIntelligenceTask = nil
+        seasonIntelligenceGeneration &+= 1
+        isComputingSeasonIntelligence = false
     }
 
     /// Snapshots the scope on the main actor, then reads cues and audits off it. A newer request supersedes this one.
@@ -185,6 +237,241 @@ extension AppModel {
                 self.seasonConsistencyTask = nil
             }
         }
+        refreshSeasonIntelligence(scope: scope, jobs: jobs, presets: presets)
+    }
+
+    // MARK: 12-20a-2 Season Intelligence (Semantic Search, Recaps & OP/ED Version Clusters)
+
+    private func refreshSeasonIntelligence(
+        scope: SeasonScopeChoice,
+        jobs: [ExtractionJob],
+        presets: [ShowPreset]
+    ) {
+        cancelSeasonIntelligence()
+        let generation = seasonIntelligenceGeneration
+        var episodeSnapshots: [SeasonIntelligenceEpisodeSnapshot] = []
+        var jobUIDs: [UUID] = []
+
+        for job in jobs where isSeasonAuditable(job) {
+            guard let preset = seasonPreset(for: job, presets: presets), scope.memberIDs.contains(preset.uid) else { continue }
+            jobUIDs.append(job.uid)
+            episodeSnapshots.append(
+                SeasonIntelligenceEpisodeSnapshot(
+                    id: job.uid,
+                    source: .extractionJob,
+                    title: job.title,
+                    presetUID: preset.uid,
+                    chapters: job.probedChapters,
+                    preloadedCues: []
+                )
+            )
+        }
+        if seasonIncludesSubCompareSession, let preset = resolvedSubComparePreset(), scope.memberIDs.contains(preset.uid) {
+            let preloaded = subCompareRows.enumerated().map { idx, row in
+                SeasonIntelligenceCueSnapshot(
+                    id: row.id,
+                    index: idx + 1,
+                    startMs: row.masterStartMs,
+                    endMs: row.masterEndMs,
+                    text: row.masterText,
+                    sourceText: row.originalCC,
+                    speakerLabel: "",
+                    isApproved: row.isReviewed
+                )
+            }
+            episodeSnapshots.append(
+                SeasonIntelligenceEpisodeSnapshot(
+                    id: subCompareSessionID,
+                    source: .comparisonSession,
+                    title: "\(subCompareSessionTitle) (Sub Compare)",
+                    presetUID: preset.uid,
+                    chapters: subCompareChapters,
+                    preloadedCues: preloaded
+                )
+            )
+        }
+
+        guard !episodeSnapshots.isEmpty else {
+            seasonSearchDocuments = []
+            seasonSearchResults = []
+            seasonIntelligenceRecaps = []
+            seasonIntelligenceOPEDReport = .empty
+            return
+        }
+
+        isComputingSeasonIntelligence = true
+        let container = container
+        let root = presetAssetsRootDirectory
+        let snapshots = episodeSnapshots
+
+        seasonIntelligenceTask = Task { [weak self] in
+            do {
+                let jobCues = try await SeasonCueReader(modelContainer: container).readIntelligenceCues(jobUIDs: jobUIDs)
+                let computed = try await Self.computeSeasonIntelligence(
+                    episodes: snapshots,
+                    jobCues: jobCues,
+                    rootDirectory: root
+                )
+                guard !Task.isCancelled, let self, self.seasonIntelligenceGeneration == generation else { return }
+                self.seasonSearchDocuments = computed.documents
+                self.seasonIntelligenceRecaps = computed.recaps
+                self.seasonIntelligenceOPEDReport = computed.opedReport
+                self.isComputingSeasonIntelligence = false
+                self.seasonIntelligenceTask = nil
+                if !self.seasonSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.runSeasonSemanticSearch()
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, self.seasonIntelligenceGeneration == generation else { return }
+                self.isComputingSeasonIntelligence = false
+                self.seasonIntelligenceTask = nil
+            }
+        }
+    }
+
+    @concurrent
+    nonisolated private static func computeSeasonIntelligence(
+        episodes: [SeasonIntelligenceEpisodeSnapshot],
+        jobCues: [UUID: [SeasonIntelligenceCueSnapshot]],
+        rootDirectory: URL
+    ) async throws -> (
+        documents: [SemanticSearchCueDocument],
+        recaps: [RecapMatchSpan],
+        opedReport: OPEDVersionReport
+    ) {
+        let store = ZGMFXLocalStore(rootDirectory: rootDirectory)
+        var signaturesByPreset: [UUID: [AcousticThemeSignature]] = [:]
+        var documents: [SemanticSearchCueDocument] = []
+        var recapInputs: [RecapEpisodeInput] = []
+        var opedInputs: [OPEDEpisodeInput] = []
+
+        for ep in episodes {
+            try Task.checkCancellation()
+            let cues = ep.source == .extractionJob ? (jobCues[ep.id] ?? []) : ep.preloadedCues
+            let sigs: [AcousticThemeSignature] = {
+                guard let pid = ep.presetUID else { return [] }
+                if let cached = signaturesByPreset[pid] { return cached }
+                let loaded = store.loadSignatures(presetUID: pid)
+                signaturesByPreset[pid] = loaded
+                return loaded
+            }()
+
+            for cue in cues {
+                documents.append(
+                    SemanticSearchCueDocument(
+                        id: cue.id,
+                        episodeID: ep.id,
+                        episodeTitle: ep.title,
+                        source: ep.source,
+                        timestampMs: cue.startMs,
+                        speakerLabel: cue.speakerLabel.isEmpty ? nil : cue.speakerLabel,
+                        text: cue.text,
+                        sourceText: cue.sourceText.isEmpty ? nil : cue.sourceText,
+                        isApproved: cue.isApproved
+                    )
+                )
+            }
+
+            if ep.source == .extractionJob {
+                recapInputs.append(
+                    RecapEpisodeInput(
+                        id: ep.id,
+                        episodeTitle: ep.title,
+                        cues: cues.map {
+                            RecapCueInput(
+                                id: $0.id,
+                                index: $0.index,
+                                startMs: $0.startMs,
+                                endMs: $0.endMs,
+                                sourceText: $0.sourceText,
+                                translatedText: $0.text,
+                                isReviewedOrApproved: $0.isApproved
+                            )
+                        },
+                        acousticSignatures: sigs
+                    )
+                )
+            }
+
+            for chapter in ep.chapters where chapter.kind == .opening || chapter.kind == .ending {
+                let kind: OPEDKind = chapter.kind == .opening ? .opening : .ending
+                let lyrics = cues
+                    .filter { $0.startMs >= chapter.startMs - 500 && $0.endMs <= chapter.endMs + 500 }
+                    .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let matchingSig = sigs.first { sig in
+                    let upper = sig.label.uppercased()
+                    return kind == .opening ? upper.contains("OP") : upper.contains("ED")
+                }
+                opedInputs.append(
+                    OPEDEpisodeInput(
+                        episodeID: ep.id,
+                        episodeTitle: ep.title,
+                        kind: kind,
+                        startMs: chapter.startMs,
+                        endMs: chapter.endMs,
+                        lyricLines: lyrics,
+                        acousticSignature: matchingSig
+                    )
+                )
+            }
+        }
+
+        try Task.checkCancellation()
+        let recaps = RecapSceneRecognizer.detectAcrossSeason(episodes: recapInputs)
+        let opedReport = OPEDVersionDetector.analyze(opedInputs)
+        return (documents, recaps, opedReport)
+    }
+
+    /// Runs 100% local on-device semantic subtitle search over `seasonSearchDocuments`.
+    func runSeasonSemanticSearch() {
+        let query = seasonSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            seasonSearchResults = []
+            return
+        }
+        let filter = SemanticSearchFilter(
+            speaker: seasonSearchSpeakerFilter,
+            episodeID: seasonSearchEpisodeFilter,
+            approvedOnly: seasonSearchApprovedOnly
+        )
+        seasonSearchResults = LocalSemanticSubtitleSearchEngine.search(
+            query: query,
+            in: seasonSearchDocuments,
+            filter: filter,
+            limit: 40
+        )
+    }
+
+    /// Applies opt-in reviewed prior-episode translations for a detected recap/flashback span
+    /// in one single atomic `⌘Z` undo step.
+    @discardableResult
+    func applyRecapSpanTranslations(
+        _ span: RecapMatchSpan,
+        undoManager: UndoManager? = nil
+    ) -> Int {
+        let changes = span.proposedTranslations.filter { $0.currentText != $0.proposedText }
+        guard !changes.isEmpty, flushPendingCueEdits() else { return 0 }
+        let rewrites = changes.map { item in
+            CueRewrite(
+                source: .job(span.targetEpisodeID),
+                cueID: item.targetCueID,
+                expectedText: item.currentText,
+                newText: item.proposedText
+            )
+        }
+        let applied = applyCueRewrites(
+            rewrites,
+            actionName: "Apply Recap Translations (\(changes.count))",
+            undoManager: undoManager
+        )
+        if applied > 0 {
+            invalidateExportContext()
+            refreshSeasonConsistency()
+        }
+        return applied
     }
 
     // MARK: Jump to Episode / Cue

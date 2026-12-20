@@ -28,6 +28,10 @@ struct SeasonConsistencyPanel: View {
     @State private var mode: SeasonPanelMode = .consistencyDrift
     @State private var showFixGroups = true
     @State private var collapsedCategories: Set<SeasonFindingCategory> = []
+    @State private var showSemanticSearch = false
+    @State private var showRecapsSection = false
+    @State private var showOPEDClustersSection = false
+    @State private var expandedRecapSpanIDs: Set<String> = []
 
     /// Re-audit when the queue's settled episodes or their Show Presets change.
     private var auditKey: [String] {
@@ -206,6 +210,9 @@ struct SeasonConsistencyPanel: View {
                         }
                     }
                 }
+                semanticSearchSection(report)
+                recapsSection
+                opedClustersSection
             }
         } else {
             HStack(spacing: Space.sm) {
@@ -345,6 +352,295 @@ struct SeasonConsistencyPanel: View {
             .padding(.top, Space.xs)
         }
         .gridProbe("season-\(category.rawValue)", area: "season-consistency")
+    }
+
+    // MARK: 12-20a-2 Season Intelligence Sections
+
+    private func semanticSearchSection(_ report: SeasonConsistencyReport) -> some View {
+        let countLabel = model.seasonSearchResults.isEmpty
+            ? "Local Semantic Subtitle Search"
+            : "Local Semantic Subtitle Search (\(model.seasonSearchResults.count) matches)"
+        return FullRowDisclosure(
+            "Local Semantic Subtitle Search",
+            collapsedTitle: countLabel,
+            help: "Search all indexed cues across this season on-device using NaturalLanguage embeddings and BM25 fallback",
+            isExpanded: $showSemanticSearch
+        ) {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                HStack(spacing: Space.sm) {
+                    TextField(
+                        "Search dialogue by meaning or keyword…",
+                        text: Binding(
+                            get: { model.seasonSearchQuery },
+                            set: { next in
+                                model.seasonSearchQuery = next
+                                model.runSeasonSemanticSearch()
+                            }
+                        )
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .help("100% on-device semantic search across all episodes in this season")
+
+                    TextField(
+                        "Speaker (optional)",
+                        text: Binding(
+                            get: { model.seasonSearchSpeakerFilter },
+                            set: { next in
+                                model.seasonSearchSpeakerFilter = next
+                                model.runSeasonSemanticSearch()
+                            }
+                        )
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .frame(width: 140)
+
+                    Toggle(
+                        "Approved Only",
+                        isOn: Binding(
+                            get: { model.seasonSearchApprovedOnly },
+                            set: { next in
+                                model.seasonSearchApprovedOnly = next
+                                model.runSeasonSemanticSearch()
+                            }
+                        )
+                    )
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+
+                if report.episodes.count > 1 {
+                    let episodeOptions: [UUID?] = [nil] + report.episodes.map(\.id)
+                    AdaptiveOptionPicker(
+                        "Episode",
+                        options: episodeOptions,
+                        selection: Binding(
+                            get: { model.seasonSearchEpisodeFilter },
+                            set: { next in
+                                model.seasonSearchEpisodeFilter = next
+                                model.runSeasonSemanticSearch()
+                            }
+                        ),
+                        help: "Limit search results to a single episode or search the whole season"
+                    ) { epID in
+                        guard let epID, let ep = report.episodes.first(where: { $0.id == epID }) else {
+                            return "All Episodes (\(report.episodes.count))"
+                        }
+                        return ep.title
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+
+                if model.seasonSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("Indexed \(model.seasonSearchDocuments.count) cues locally. Type a phrase or concept to search on-device.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if model.seasonSearchResults.isEmpty {
+                    Text("No matching dialogue found for “\(model.seasonSearchQuery)”.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: Space.xs) {
+                        ForEach(model.seasonSearchResults.prefix(20)) { result in
+                            let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
+                            HStack(alignment: .top, spacing: Space.sm) {
+                                VStack(alignment: .leading, spacing: Space.xs) {
+                                    Text(result.matchedText)
+                                        .font(.callout)
+                                        .lineLimit(2)
+                                    HStack(spacing: Space.xs) {
+                                        Text("\(result.episodeTitle) · \(SeasonTranslationMemoryEngine.formatCompactTimestamp(result.timestampMs))")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                        if let speaker = result.speakerLabel, !speaker.isEmpty {
+                                            StatusBadge(title: speaker, symbol: "person", tone: .neutral)
+                                        }
+                                        Text("\(Int((result.score * 100).rounded()))%")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer(minLength: Space.sm)
+                                Button("Jump") {
+                                    model.jumpToSeasonEpisode(
+                                        result.episodeID,
+                                        source: result.source,
+                                        cueID: result.cueID
+                                    )
+                                }
+                                .controlSize(.small)
+                                .help("Jump to this cue in \(result.episodeTitle)")
+                            }
+                            .padding(Space.sm)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Surface.card, in: shape)
+                            .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
+                        }
+                    }
+                }
+            }
+            .padding(.top, Space.xs)
+        }
+        .gridProbe("season-semantic-search", area: "season-consistency")
+    }
+
+    private var recapsSection: some View {
+        let count = model.seasonIntelligenceRecaps.count
+        return FullRowDisclosure(
+            "Recap & Repeated Scenes",
+            collapsedTitle: count == 0 ? "Recap & Repeated Scenes (None)" : "Recap & Repeated Scenes (\(count))",
+            help: "Detects contiguous multi-line repeated dialogue sequences across prior episodes. Apply reviewed prior-episode translations strictly opt-in (⌘Z).",
+            isExpanded: $showRecapsSection
+        ) {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                if model.seasonIntelligenceRecaps.isEmpty {
+                    Text("No repeated 3+ line recap or flashback sequences detected across this season.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(model.seasonIntelligenceRecaps) { span in
+                        recapSpanCard(span)
+                    }
+                }
+            }
+            .padding(.top, Space.xs)
+        }
+        .gridProbe("season-recaps", area: "season-consistency")
+    }
+
+    private func recapSpanCard(_ span: RecapMatchSpan) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
+        let diffCount = span.proposedTranslations.count { $0.currentText != $0.proposedText }
+        let isExpanded = expandedRecapSpanIDs.contains(span.id)
+        return VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(alignment: .top, spacing: Space.sm) {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text("\(span.targetEpisodeTitle) @ \(SeasonTranslationMemoryEngine.formatCompactTimestamp(span.targetStartMs)) ← \(span.sourceEpisodeTitle) @ \(SeasonTranslationMemoryEngine.formatCompactTimestamp(span.sourceTimestampMs))")
+                        .font(.callout.weight(.medium))
+                    HStack(spacing: Space.xs) {
+                        StatusBadge(
+                            title: "\(span.targetCueIDs.count) lines · \(Int((span.averageSimilarity * 100).rounded()))%",
+                            symbol: "arrow.triangle.2.circlepath",
+                            tone: .info
+                        )
+                        if span.acousticCorroborated {
+                            StatusBadge(title: "Audio Match", symbol: "waveform", tone: .ready)
+                        }
+                    }
+                }
+                Spacer(minLength: Space.sm)
+                HStack(spacing: Space.xs) {
+                    Button(isExpanded ? "Hide Preview" : "Preview") {
+                        if isExpanded { expandedRecapSpanIDs.remove(span.id) } else { expandedRecapSpanIDs.insert(span.id) }
+                    }
+                    .controlSize(.small)
+                    .help("Inspect Before → After translations for this repeated sequence")
+
+                    Button("Apply Reviewed (\(diffCount))") {
+                        _ = model.applyRecapSpanTranslations(span, undoManager: undoManager)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(diffCount == 0)
+                    .help(
+                        diffCount == 0
+                            ? "All lines in this recap already match the prior episode"
+                            : "Apply \(diffCount) prior-episode translations in one atomic Command-Z undo step"
+                    )
+                }
+                .fixedSize()
+            }
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    ForEach(span.proposedTranslations) { item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("#\(item.targetCueIndex) · \(SeasonTranslationMemoryEngine.formatCompactTimestamp(item.targetStartMs))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            if item.currentText != item.proposedText {
+                                Text(item.currentText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .strikethrough()
+                                Text(item.proposedText)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(StatusTone.ready.foreground)
+                            } else {
+                                Text(item.currentText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .padding(.top, Space.xs)
+            }
+        }
+        .padding(Space.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Surface.card, in: shape)
+        .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
+    }
+
+    private var opedClustersSection: some View {
+        let report = model.seasonIntelligenceOPEDReport
+        let clusterCount = report.clusters.count
+        return FullRowDisclosure(
+            "OP / ED Version Clusters",
+            collapsedTitle: clusterCount == 0 ? "OP / ED Version Clusters (None)" : "OP / ED Version Clusters (\(clusterCount))",
+            help: "Read-only version clusters across season OP and ED chapters using acoustic theme signatures and lyric similarity",
+            isExpanded: $showOPEDClustersSection
+        ) {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                if report.isEmpty {
+                    Text("No OP or ED chapters detected across episodes in this season.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(report.clusters) { cluster in
+                        let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            HStack(spacing: Space.xs) {
+                                Text(cluster.label)
+                                    .font(.callout.weight(.medium))
+                                if cluster.isMajorityCluster {
+                                    StatusBadge(title: "Primary", symbol: "checkmark.seal", tone: .ready)
+                                } else {
+                                    StatusBadge(title: "Divergent Version", symbol: "exclamationmark.triangle", tone: .warning)
+                                }
+                                Spacer(minLength: 0)
+                                Text("\(cluster.episodeIDs.count) \(cluster.episodeIDs.count == 1 ? "ep" : "eps")")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            ForEach(cluster.lyricVariations) { variation in
+                                HStack(spacing: Space.xs) {
+                                    StatusBadge(
+                                        title: variation.label,
+                                        symbol: "text.badge.star",
+                                        tone: .warning
+                                    )
+                                    Text("\(Int((variation.lyricSimilarity * 100).rounded()))% lyric match")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(Space.sm)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Surface.card, in: shape)
+                        .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
+                    }
+                }
+            }
+            .padding(.top, Space.xs)
+        }
+        .gridProbe("season-oped-clusters", area: "season-consistency")
     }
 }
 

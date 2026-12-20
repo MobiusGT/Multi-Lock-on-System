@@ -937,14 +937,19 @@ extension AppModel {
         notifySubCompareMutated()
 
         let epoch = subCompareUndoEpoch
-        undoManager?.registerUndo(withTarget: self) { [weak self] _ in
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
             guard let model = self, model.subCompareUndoEpoch == epoch else { return }
             if let i = model.subCompareRows.firstIndex(where: { $0.id == rowID }) {
+                let currentText = model.subCompareRows[i].masterText
                 model.subCompareRows[i].masterText = previous
                 model.subCompareRows[i].isReviewed = previousReviewed
                 model.subCompareRows[i].userModifiedText = previousModified
                 model.refreshSubCompareLiveSubtitles()
                 model.notifySubCompareMutated()
+                undoManager?.registerUndo(withTarget: model) { [weak model, weak undoManager] _ in
+                    guard let target = model, target.subCompareUndoEpoch == epoch else { return }
+                    target.updateSubCompareMasterText(rowID: rowID, text: currentText, undoManager: undoManager)
+                }
             }
         }
         undoManager?.setActionName("Edit Master Subtitle")

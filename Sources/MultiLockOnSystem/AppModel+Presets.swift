@@ -59,6 +59,8 @@ extension AppModel {
         let snapshotASSStyleProfileJSON = preset.assStyleProfileJSON
         let snapshotStaffCreditsJSON = preset.staffCreditsJSON
         let snapshotExportFilenameTemplate = preset.exportFilenameTemplate
+        let snapshotTranslationMemoryJSON = preset.translationMemoryJSON
+        let snapshotOCRCorrectionMemoryJSON = preset.ocrCorrectionMemoryJSON
         preset.portableStyles = [:]
         preset.characterSheet = .empty
         let snapshotName = preset.name
@@ -101,6 +103,8 @@ extension AppModel {
             restored.assStyleProfileJSON = snapshotASSStyleProfileJSON
             restored.staffCreditsJSON = snapshotStaffCreditsJSON
             restored.exportFilenameTemplate = snapshotExportFilenameTemplate
+            restored.translationMemoryJSON = snapshotTranslationMemoryJSON
+            restored.ocrCorrectionMemoryJSON = snapshotOCRCorrectionMemoryJSON
             restored.honorificsPolicy = honorificsPolicy
             restored.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
             restored.openingTemplateASSPath = openingTemplateASSPath
@@ -179,6 +183,8 @@ extension AppModel {
         duplicate.assStyleProfileJSON = source.assStyleProfileJSON
         duplicate.staffCreditsJSON = source.staffCreditsJSON
         duplicate.exportFilenameTemplate = source.exportFilenameTemplate
+        duplicate.translationMemoryJSON = source.translationMemoryJSON
+        duplicate.ocrCorrectionMemoryJSON = source.ocrCorrectionMemoryJSON
         container.mainContext.insert(duplicate)
         try? container.mainContext.save()
         selectedPresetUID = copyUID
@@ -311,6 +317,250 @@ extension AppModel {
             model.updatePresetExportFilenameTemplate(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Update Filename Template")
+    }
+
+    // MARK: - 12-20a-2 Season Translation Memory & Scoped OCR Correction Memory
+
+    /// Updates per-show Season Translation Memory as one undoable step.
+    /// Never invalidates Stage 1–3.5 extraction caches or `MasteringFingerprint`.
+    func updatePresetTranslationMemory(
+        _ newMemory: SeasonTranslationMemory,
+        for presetUID: UUID,
+        actionName: String = "Update Season Translation Memory",
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.translationMemory
+        guard previous != newMemory else { return }
+        preset.translationMemory = newMemory
+        try? container.mainContext.save()
+        seasonMemoryRevision &+= 1
+
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.updatePresetTranslationMemory(previous, for: presetUID, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
+    }
+
+    /// Passively records a reviewed/verified translation into the show's local Translation Memory.
+    /// Never mutates cues, never invalidates extraction caches or `MasteringFingerprint`.
+    func recordApprovedTranslationMemory(for cue: SubtitleCue, in jobCues: [SubtitleCue]? = nil) {
+        guard !cue.isNoise, let job = fetchJob(uid: cue.jobUID), let preset = resolvedPreset(for: job) else { return }
+        let source = cue.sttOriginal.trimmingCharacters(in: .whitespacesAndNewlines)
+        let translated = cue.editedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty, !translated.isEmpty else { return }
+
+        let ordered = (jobCues ?? fetchCues(for: cue.jobUID)).sorted { $0.index < $1.index }
+        let idx = ordered.firstIndex(where: { $0.uid == cue.uid })
+        let prevSource = idx.flatMap { $0 > 0 ? ordered[$0 - 1].sttOriginal : nil }
+        let nextSource = idx.flatMap { $0 + 1 < ordered.count ? ordered[$0 + 1].sttOriginal : nil }
+
+        var memory = preset.translationMemory
+        memory.upsert(
+            TranslationMemoryEntry(
+                sourceText: source,
+                translatedText: translated,
+                speakerLabel: cue.sttSpeakerLabel,
+                prevSourceContext: prevSource,
+                nextSourceContext: nextSource,
+                episodeTitle: job.title,
+                timestampMs: cue.startMs,
+                isTrustedApproved: cue.isVerified || cue.userApprovedText,
+                kind: .dialogue
+            )
+        )
+        preset.translationMemory = memory
+        try? container.mainContext.save()
+        seasonMemoryRevision &+= 1
+    }
+
+    /// Persists manual dismissal of a `(source, translation)` TM suggestion without cache churn.
+    func dismissTranslationMemorySuggestion(
+        sourceText: String,
+        translatedText: String,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        var updated = preset.translationMemory
+        updated.reject(sourceText: sourceText, translatedText: translatedText)
+        updatePresetTranslationMemory(
+            updated,
+            for: presetUID,
+            actionName: "Dismiss Translation Memory Suggestion",
+            undoManager: undoManager
+        )
+    }
+
+    /// Builds a context-aware TM lookup for a job cue (reading its Show Preset's local memory).
+    func seasonMemoryLookup(
+        for cue: SubtitleCue,
+        in orderedCues: [SubtitleCue]
+    ) -> (presetUID: UUID, query: TranslationMemoryQuery, result: TranslationMemoryLookupResult)? {
+        _ = seasonMemoryRevision
+        guard !cue.isNoise, let job = fetchJob(uid: cue.jobUID), let preset = resolvedPreset(for: job) else { return nil }
+        let memory = preset.translationMemory
+        guard !memory.entries.isEmpty else { return nil }
+        let source = cue.sttOriginal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty else { return nil }
+
+        let idx = orderedCues.firstIndex(where: { $0.uid == cue.uid })
+        let prevSource = idx.flatMap { $0 > 0 ? orderedCues[$0 - 1].sttOriginal : nil }
+        let nextSource = idx.flatMap { $0 + 1 < orderedCues.count ? orderedCues[$0 + 1].sttOriginal : nil }
+
+        let query = TranslationMemoryQuery(
+            sourceText: source,
+            speakerLabel: cue.sttSpeakerLabel,
+            prevSourceContext: prevSource,
+            nextSourceContext: nextSource,
+            excludeEpisodeTitle: job.title,
+            excludeTimestampMs: cue.startMs
+        )
+        let result = SeasonTranslationMemoryEngine.lookup(query, in: memory)
+        guard !result.matches.isEmpty else { return nil }
+        return (preset.uid, query, result)
+    }
+
+    /// Builds a context-aware TM lookup for a Sub Compare row.
+    func seasonMemoryLookup(
+        for row: SubCompareRow,
+        in rows: [SubCompareRow]
+    ) -> (presetUID: UUID, query: TranslationMemoryQuery, result: TranslationMemoryLookupResult)? {
+        _ = seasonMemoryRevision
+        guard let preset = resolvedSubComparePreset() else { return nil }
+        let memory = preset.translationMemory
+        guard !memory.entries.isEmpty else { return nil }
+        let source = row.originalCC.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty else { return nil }
+
+        let idx = rows.firstIndex(where: { $0.id == row.id })
+        let prevSource = idx.flatMap { $0 > 0 ? rows[$0 - 1].originalCC : nil }
+        let nextSource = idx.flatMap { $0 + 1 < rows.count ? rows[$0 + 1].originalCC : nil }
+
+        let query = TranslationMemoryQuery(
+            sourceText: source,
+            speakerLabel: nil,
+            prevSourceContext: prevSource,
+            nextSourceContext: nextSource,
+            excludeEpisodeTitle: subCompareSessionTitle,
+            excludeTimestampMs: row.masterStartMs
+        )
+        let result = SeasonTranslationMemoryEngine.lookup(query, in: memory)
+        guard !result.matches.isEmpty else { return nil }
+        return (preset.uid, query, result)
+    }
+
+    /// Applies an opt-in Translation Memory suggestion to a job cue in one atomic `⌘Z` step.
+    func applySeasonTranslationMemorySuggestion(
+        _ translatedText: String,
+        toCueUID uid: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard flushPendingCueEdits(), let cue = fetchCue(uid: uid), cue.editedText != translatedText else { return }
+        updateCueText(
+            uid: uid,
+            newText: translatedText,
+            logReleaseNoteIfTracked: true,
+            rationale: "Applied Season Translation Memory suggestion",
+            undoManager: undoManager
+        )
+        flushPendingCueEdits()
+        invalidateExportContext()
+        undoManager?.setActionName("Apply Season Memory Suggestion")
+    }
+
+    /// Applies an opt-in Translation Memory suggestion to a Sub Compare Master row in one atomic `⌘Z` step.
+    func applySeasonTranslationMemorySuggestion(
+        _ translatedText: String,
+        toSubCompareRowID rowID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        updateSubCompareMasterText(rowID: rowID, text: translatedText, undoManager: undoManager)
+        undoManager?.setActionName("Apply Season Memory Suggestion")
+    }
+
+    /// Updates per-show Scoped OCR Correction Memory as one undoable step.
+    /// Never invalidates Stage 1–3.5 extraction caches or `MasteringFingerprint`.
+    func updatePresetOCRCorrectionMemory(
+        _ newMemory: OCRCorrectionMemory,
+        for presetUID: UUID,
+        actionName: String = "Update OCR Correction Memory",
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.ocrCorrectionMemory
+        guard previous != newMemory else { return }
+        preset.ocrCorrectionMemory = newMemory
+        try? container.mainContext.save()
+        seasonMemoryRevision &+= 1
+
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.updatePresetOCRCorrectionMemory(previous, for: presetUID, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
+    }
+
+    /// Passively observes a manual OCR edit for the per-show learner (proposes candidate rules at `count >= 2`).
+    /// Never mutates cues, never invalidates Stage 1–3.5 extraction caches or `MasteringFingerprint`.
+    func observeManualOCREdit(before: String, after: String, for cue: SubtitleCue) {
+        guard before != after,
+              let job = fetchJob(uid: cue.jobUID),
+              let preset = resolvedPreset(for: job) else { return }
+        let scope = OCRCorrectionScope(
+            sourceReleaseTag: nil,
+            visualStyleTag: cue.zoneRaw,
+            ocrEngine: engines.configuration.stage2Engine.rawValue,
+            languageCode: preset.sourceLanguage
+        )
+        var memory = preset.ocrCorrectionMemory
+        _ = OCRCorrectionMemoryEngine.observeManualEdit(
+            before: before,
+            after: after,
+            scope: scope,
+            into: &memory
+        )
+        if memory != preset.ocrCorrectionMemory {
+            preset.ocrCorrectionMemory = memory
+            try? container.mainContext.save()
+            seasonMemoryRevision &+= 1
+        }
+    }
+
+    /// Builds active `OCRCorrectionScope` for a job & Show Preset when previewing learned OCR fixes.
+    func activeOCRCorrectionScope(for job: ExtractionJob?, preset: ShowPreset) -> OCRCorrectionScope {
+        OCRCorrectionScope(
+            sourceReleaseTag: nil,
+            visualStyleTag: nil,
+            ocrEngine: engines.configuration.stage2Engine.rawValue,
+            languageCode: preset.sourceLanguage
+        )
+    }
+
+    /// Applies user-selected opt-in OCR correction proposals to `jobUID` in one single atomic `⌘Z` undo step.
+    @discardableResult
+    func applyOCRCorrectionProposals(
+        _ proposals: [OCRCorrectionProposal],
+        jobUID: UUID,
+        undoManager: UndoManager? = nil
+    ) -> Int {
+        guard !proposals.isEmpty, flushPendingCueEdits() else { return 0 }
+        let rewrites = proposals.map { proposal in
+            CueRewrite(
+                source: .job(jobUID),
+                cueID: proposal.cueID,
+                expectedText: proposal.beforeText,
+                newText: proposal.afterText
+            )
+        }
+        let applied = applyCueRewrites(
+            rewrites,
+            actionName: "Apply Learned OCR Fixes (\(proposals.count))",
+            undoManager: undoManager
+        )
+        if applied > 0 {
+            invalidateExportContext()
+        }
+        return applied
     }
 
     /// Episode video for the ASS Typography live preview: the newest job on this preset whose video file
@@ -870,12 +1120,17 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
     var staffCredits: ShowStaffCredits? = nil
     /// 12-15b-1 export-only filename template pattern. Omitted from JSON when nil/empty.
     var exportFilenameTemplate: String? = nil
+    /// 12-20a-2 local Season Translation Memory. Omitted from JSON when nil/empty.
+    var translationMemory: SeasonTranslationMemory? = nil
+    /// 12-20a-2 scoped OCR Correction Memory. Omitted from JSON when nil/empty.
+    var ocrCorrectionMemory: OCRCorrectionMemory? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, name, sourceLanguage, hasTopZone, bottomZone, topZone, exclusionMasks
         case timingRules, assStyle, glossaryEntries, honorificsPolicy, skipOPEDChaptersInOCR
         case ignoredSignStyles, openingStyles, endingStyles, characterVoiceNotes, customHonorifics
         case assStyleProfile, characterSheet, staffCredits, exportFilenameTemplate
+        case translationMemory, ocrCorrectionMemory
     }
 
     init(
@@ -899,7 +1154,9 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         assStyleProfile: ShowPresetASSStyleProfile? = nil,
         characterSheet: ShowCharacterSheet? = nil,
         staffCredits: ShowStaffCredits? = nil,
-        exportFilenameTemplate: String? = nil
+        exportFilenameTemplate: String? = nil,
+        translationMemory: SeasonTranslationMemory? = nil,
+        ocrCorrectionMemory: OCRCorrectionMemory? = nil
     ) {
         self.version = version
         self.name = name
@@ -923,6 +1180,8 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         self.staffCredits = staffCredits.flatMap { $0.isEmpty ? nil : $0 }
         let trimmedTemplate = exportFilenameTemplate?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.exportFilenameTemplate = (trimmedTemplate?.isEmpty == false) ? trimmedTemplate : nil
+        self.translationMemory = (translationMemory?.isEmpty == true) ? nil : translationMemory
+        self.ocrCorrectionMemory = (ocrCorrectionMemory?.isEmpty == true) ? nil : ocrCorrectionMemory
     }
 
     init(from decoder: Decoder) throws {
@@ -951,6 +1210,10 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         let decodedTemplate = try c.decodeIfPresent(String.self, forKey: .exportFilenameTemplate)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         exportFilenameTemplate = (decodedTemplate?.isEmpty == false) ? decodedTemplate : nil
+        let decodedTM = try c.decodeIfPresent(SeasonTranslationMemory.self, forKey: .translationMemory)
+        translationMemory = (decodedTM?.isEmpty == true) ? nil : decodedTM
+        let decodedOCR = try c.decodeIfPresent(OCRCorrectionMemory.self, forKey: .ocrCorrectionMemory)
+        ocrCorrectionMemory = (decodedOCR?.isEmpty == true) ? nil : decodedOCR
     }
 
     nonisolated enum BundleError: LocalizedError {
@@ -1020,6 +1283,27 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         }
         if let exportFilenameTemplate {
             strings.append(exportFilenameTemplate)
+        }
+        if let translationMemory {
+            guard Set(translationMemory.entries.map(\.id)).count == translationMemory.entries.count else {
+                throw BundleError.invalid
+            }
+            for entry in translationMemory.entries {
+                strings += [entry.sourceText, entry.translatedText, entry.episodeTitle]
+                strings += [entry.speakerLabel, entry.prevSourceContext, entry.nextSourceContext].compactMap { $0 }
+            }
+        }
+        if let ocrCorrectionMemory {
+            guard Set(ocrCorrectionMemory.rules.map(\.id)).count == ocrCorrectionMemory.rules.count else {
+                throw BundleError.invalid
+            }
+            for rule in ocrCorrectionMemory.rules {
+                strings += [rule.pattern, rule.replacement]
+                strings += [
+                    rule.scope.sourceReleaseTag, rule.scope.visualStyleTag,
+                    rule.scope.ocrEngine, rule.scope.languageCode,
+                ].compactMap { $0 }
+            }
         }
         for value in strings {
             try Task.checkCancellation()
@@ -1122,7 +1406,9 @@ extension ShowPreset {
             assStyleProfile: assStyleProfile,
             characterSheet: portableSheet.isEmpty ? nil : portableSheet,
             staffCredits: credits.isEmpty ? nil : credits,
-            exportFilenameTemplate: exportFilenameTemplate
+            exportFilenameTemplate: exportFilenameTemplate,
+            translationMemory: translationMemory.isEmpty ? nil : translationMemory,
+            ocrCorrectionMemory: ocrCorrectionMemory.isEmpty ? nil : ocrCorrectionMemory
         )
     }
 }
@@ -1152,6 +1438,12 @@ extension AppModel {
             preset.staffCredits = credits
         }
         preset.exportFilenameTemplate = bundle.exportFilenameTemplate
+        if let tm = bundle.translationMemory, !tm.isEmpty {
+            preset.translationMemory = tm
+        }
+        if let ocr = bundle.ocrCorrectionMemory, !ocr.isEmpty {
+            preset.ocrCorrectionMemory = ocr
+        }
         let context = container.mainContext
         context.insert(preset)
         do { try context.save() } catch {
