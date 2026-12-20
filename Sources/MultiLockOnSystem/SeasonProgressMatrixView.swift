@@ -120,6 +120,22 @@ struct SeasonProgressMatrixView: View {
             .help("Run a zero-side-effect Season Dry Run and sequentially master & verify ready episodes")
             .accessibilityLabel("Open Season Auto-Master")
 
+            Menu {
+                Button("Markdown (.md)…", systemImage: "doc.richtext") {
+                    model.exportSeasonReleaseReportFromProgressMatrix(format: .markdown)
+                }
+                Button("JSON (.json)…", systemImage: "curlybraces") {
+                    model.exportSeasonReleaseReportFromProgressMatrix(format: .json)
+                }
+            } label: {
+                Label("Release Report…", systemImage: "doc.text.magnifyingglass")
+            }
+            .menuStyle(.borderedButton)
+            .controlSize(.small)
+            .disabled(jobs.isEmpty)
+            .help("Export multi-episode release documentation as Markdown or deterministic JSON")
+            .accessibilityLabel("Export Season Release Report")
+
             Button("Refresh", systemImage: "arrow.clockwise") {
                 model.refreshSeasonProgress()
             }

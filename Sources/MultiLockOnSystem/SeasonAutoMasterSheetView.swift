@@ -43,6 +43,19 @@ struct SeasonAutoMasterSheetView: View {
                         }
                     }
 
+                    if let notice = session.reportExportNotice {
+                        InlineBanner(
+                            symbol: "checkmark.circle.fill",
+                            title: "Release Report Exported",
+                            detail: notice,
+                            tone: .ready,
+                            actionTitle: "Dismiss",
+                            actionHelp: "Dismiss release report confirmation"
+                        ) {
+                            session.reportExportNotice = nil
+                        }
+                    }
+
                     if let thermalBanner = session.thermalStatusBanner {
                         thermalStatusCard(thermalBanner)
                     }
@@ -490,6 +503,23 @@ struct SeasonAutoMasterSheetView: View {
             .help("Close Season Auto-Master (Escape)")
 
             Spacer()
+
+            if !session.isRunning {
+                Menu {
+                    Button("Markdown (.md)…", systemImage: "doc.richtext") {
+                        model.exportSeasonReleaseReport(format: .markdown, fromAutoMasterSession: session)
+                    }
+                    Button("JSON (.json)…", systemImage: "curlybraces") {
+                        model.exportSeasonReleaseReport(format: .json, fromAutoMasterSession: session)
+                    }
+                } label: {
+                    Label("Export Release Report…", systemImage: "square.and.arrow.up")
+                }
+                .menuStyle(.borderedButton)
+                .disabled(session.runSummary == nil && session.dryRunPlan == nil)
+                .help("Export multi-episode release documentation as human-readable Markdown or versioned JSON")
+                .accessibilityLabel("Export Season Release Report")
+            }
 
             if session.isRunning {
                 Button("Stop Queue", role: .destructive) {

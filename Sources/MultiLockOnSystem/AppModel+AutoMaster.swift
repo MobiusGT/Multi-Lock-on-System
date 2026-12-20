@@ -1,8 +1,10 @@
+import AppKit
 import Foundation
 import MultiLockOnSystemKit
 import Observation
 import PsychoFrame
 import SwiftData
+import UniformTypeIdentifiers
 
 // MARK: - 12-15b-2 Season Auto-Master Queue & Thermal/Battery-Aware Batching
 
@@ -50,6 +52,33 @@ nonisolated struct AutoMasterCueDigest: Sendable {
     let flaggedCount: Int
     let unapprovedTextCount: Int
     let unapprovedTimingCount: Int
+}
+
+/// Output format for multi-episode season release documentation (`12-15b-2`).
+nonisolated enum SeasonReleaseReportFormat: String, CaseIterable, Sendable {
+    case markdown
+    case json
+
+    var fileExtension: String {
+        switch self {
+        case .markdown: "md"
+        case .json: "json"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .markdown: "Markdown (.md)"
+        case .json: "JSON (.json)"
+        }
+    }
+
+    var utType: UTType {
+        switch self {
+        case .markdown: UTType(filenameExtension: "md") ?? .plainText
+        case .json: .json
+        }
+    }
 }
 
 /// User-configurable options for one Season Auto-Master Dry Run / Queue run.
@@ -124,6 +153,7 @@ final class SeasonAutoMasterSession: Identifiable {
     var totalQueuedCount = 0
     var progressDetail = ""
     var runSummary: SeasonAutoMasterRunSummary?
+    var reportExportNotice: String?
     var errorMessage: String?
 
     @ObservationIgnored var thermalResumeRequested = false
@@ -452,6 +482,187 @@ extension AppModel {
 
     func stopSeasonAutoMaster() {
         seasonAutoMasterSession?.queueTask?.cancel()
+    }
+
+    // MARK: Multi-Episode Release Report Export (Markdown + Deterministic JSON)
+
+    func exportSeasonReleaseReport(
+        format: SeasonReleaseReportFormat,
+        fromAutoMasterSession session: SeasonAutoMasterSession
+    ) {
+        guard !session.isRunning else { return }
+        session.errorMessage = nil
+        session.reportExportNotice = nil
+
+        let presets = fetchPresets()
+        let seasonTitle: String = {
+            if let filterID = session.presetFilterID,
+               let preset = presets.first(where: { $0.uid == filterID })
+            {
+                return preset.name
+            }
+            let uniqueNames = Set(session.dryRunPlan?.episodes.map(\.presetName) ?? [])
+            if uniqueNames.count == 1, let sole = uniqueNames.first {
+                return sole
+            }
+            return "Season Release"
+        }()
+
+        if let summary = session.runSummary {
+            let report = SeasonReleaseReportGenerator.buildReport(
+                seasonTitle: seasonTitle,
+                from: summary
+            )
+            saveSeasonReleaseReportWithPanel(
+                report,
+                format: format,
+                onSuccess: { [weak session] savedURL in
+                    session?.reportExportNotice = "Saved \(savedURL.lastPathComponent)."
+                },
+                onFailure: { [weak session] message in
+                    session?.errorMessage = message
+                }
+            )
+            return
+        }
+
+        // Before a run completes, fall back to persisted export history for the scoped episodes.
+        exportSeasonReleaseReportFromProgressMatrix(
+            format: format,
+            presetFilterID: session.presetFilterID,
+            onSuccess: { [weak session] savedURL in
+                session?.reportExportNotice = "Saved \(savedURL.lastPathComponent)."
+            },
+            onFailure: { [weak session] message in
+                session?.errorMessage = message
+            }
+        )
+    }
+
+    func exportSeasonReleaseReportFromProgressMatrix(
+        format: SeasonReleaseReportFormat,
+        presetFilterID: UUID? = nil,
+        onSuccess: ((URL) -> Void)? = nil,
+        onFailure: ((String) -> Void)? = nil
+    ) {
+        let effectiveFilter = presetFilterID ?? seasonProgressPresetFilter
+        let full = seasonProgressSummary ?? .empty
+        let filtered = full.filtered(presetID: effectiveFilter)
+        let presets = fetchPresets()
+        let seasonTitle: String = {
+            if let effectiveFilter,
+               let preset = presets.first(where: { $0.uid == effectiveFilter })
+            {
+                return preset.name
+            }
+            if filtered.presets.count == 1 {
+                return filtered.presets[0].name
+            }
+            return "Season Release"
+        }()
+
+        // Snapshot job IDs on MainActor; if summary hasn't loaded yet, build minimal fallback rows.
+        let rows: SeasonProgressSummary
+        if !filtered.rows.isEmpty {
+            rows = filtered
+        } else {
+            let snapshots = autoMasterJobSnapshots(presetFilterID: effectiveFilter)
+            let fallbackInputs = snapshots.map { snap in
+                EpisodeProgressInput(
+                    jobID: snap.jobID,
+                    episodeTitle: snap.title,
+                    presetID: snap.presetID,
+                    presetName: snap.presetName,
+                    phase: snap.phase
+                )
+            }
+            rows = SeasonProgressSummary(rows: fallbackInputs.map(SeasonProgressMatrixEngine.evaluate))
+        }
+
+        let jobIDs = rows.rows.map(\.jobID)
+        let root = presetAssetsRootDirectory
+
+        Task { [weak self] in
+            do {
+                let effectiveRecords: [UUID: EpisodeExportRecord] = try await BackgroundIO.run {
+                    var map: [UUID: EpisodeExportRecord] = [:]
+                    for jobID in jobIDs {
+                        try Task.checkCancellation()
+                        let records = (try? EpisodeExportRecordStore.forJob(jobID, rootDirectory: root).list()) ?? []
+                        if let effective = EpisodeExportRecordStore.resolveEffectiveRecord(from: records) {
+                            map[jobID] = effective
+                        }
+                    }
+                    return map
+                }
+                guard let self else { return }
+                let report = SeasonReleaseReportGenerator.buildReport(
+                    seasonTitle: seasonTitle,
+                    from: rows,
+                    effectiveRecordsByJob: effectiveRecords
+                )
+                self.saveSeasonReleaseReportWithPanel(
+                    report,
+                    format: format,
+                    onSuccess: { savedURL in
+                        onSuccess?(savedURL)
+                    },
+                    onFailure: { [weak self] message in
+                        if let onFailure {
+                            onFailure(message)
+                        } else {
+                            self?.seasonProgressErrorMessage = message
+                        }
+                    }
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                let message = "Could not build release report: \(error.localizedDescription)"
+                if let onFailure {
+                    onFailure(message)
+                } else {
+                    self?.seasonProgressErrorMessage = message
+                }
+            }
+        }
+    }
+
+    private func saveSeasonReleaseReportWithPanel(
+        _ report: SeasonReleaseReport,
+        format: SeasonReleaseReportFormat,
+        onSuccess: @escaping (URL) -> Void,
+        onFailure: @escaping (String) -> Void
+    ) {
+        let panel = NSSavePanel()
+        panel.title = "Export Season Release Report (\(format.title))"
+        panel.allowedContentTypes = [format.utType]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = SeasonReleaseReportGenerator.suggestedFilename(
+            seasonTitle: report.seasonTitle,
+            fileExtension: format.fileExtension
+        )
+
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        Task {
+            do {
+                try await BackgroundIO.run {
+                    let payload: Data
+                    switch format {
+                    case .markdown:
+                        payload = Data(SeasonReleaseReportGenerator.renderMarkdown(report).utf8)
+                    case .json:
+                        payload = try SeasonReleaseReportGenerator.renderJSONData(report)
+                    }
+                    try payload.write(to: destination, options: .atomic)
+                }
+                onSuccess(destination)
+            } catch {
+                onFailure("Could not save release report to \(destination.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
     }
 
     // MARK: Thermal & Battery Pacing
