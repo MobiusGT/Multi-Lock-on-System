@@ -1101,3 +1101,174 @@ extension ZGMFXBundle {
     /// The bundle's `ShowPreset.assStyleProfile`; nil for built-in styles or a bundle without a preset.
     public var checkpointStyleProfile: ShowPresetASSStyleProfile? { preset?.assStyleProfile }
 }
+
+// MARK: - 12-20a-1 v2 Patch Notes Formatter
+
+/// Formats a `CheckpointDiffResult` into clean, shareable Markdown `v2` patch notes.
+/// Pure Swift, deterministic, and safe for clipboard sharing or `.md` export.
+public enum CheckpointPatchNotesFormatter: Sendable {
+    public static func format(
+        diff: CheckpointDiffResult,
+        baselineLabel: String,
+        episodeTitle: String
+    ) -> String {
+        let title = singleLine(episodeTitle).nilIfEmpty ?? "Episode"
+        let baseline = singleLine(baselineLabel).nilIfEmpty ?? "Baseline"
+
+        var lines: [String] = [
+            "# v2 Patch Notes — \(title)",
+            "",
+            "Baseline: \(baseline)",
+            "",
+        ]
+
+        guard diff.hasDifferences else {
+            lines.append("No changes since \(baseline).")
+            lines.append("")
+            return lines.joined(separator: "\n")
+        }
+
+        lines.append("## Summary")
+        lines.append("")
+        lines.append("- **Text Revisions:** \(diff.summary.textTotal)")
+        lines.append("- **Timing Adjustments:** \(diff.summary.timingTotal)")
+        lines.append("- **Added Cues:** \(diff.summary.added)")
+        lines.append("- **Removed Cues:** \(diff.summary.removed)")
+        lines.append("- **ASS Typography Updated:** \(diff.styleProfileChanged ? "Yes" : "No")")
+
+        let textEntries = diff.entries.filter { $0.kind == .textChanged || $0.kind == .textAndTimingChanged }
+        if !textEntries.isEmpty {
+            lines.append("")
+            lines.append("## Text Revisions")
+            lines.append("")
+            lines.append("| Timestamp | Before | After | Details |")
+            lines.append("| --- | --- | --- | --- |")
+            for entry in textEntries {
+                let timestamp = "`\(formatTimestamp(entry.startMs))`"
+                let before = escapeMarkdownCell(clipped(entry.baseline?.text ?? "")).nilIfEmpty ?? "—"
+                let after = escapeMarkdownCell(clipped(entry.current?.text ?? "")).nilIfEmpty ?? "—"
+                var detailParts: [String] = []
+                if !entry.attributeChanges.isEmpty {
+                    detailParts.append(entry.attributeChanges.map(\.title).joined(separator: ", "))
+                }
+                if entry.kind == .textAndTimingChanged {
+                    detailParts.append(formatDelta(startDeltaMs: entry.startDeltaMs, endDeltaMs: entry.endDeltaMs))
+                }
+                let details = detailParts.isEmpty ? "—" : escapeMarkdownCell(detailParts.joined(separator: "; "))
+                lines.append("| \(timestamp) | \(before) | \(after) | \(details) |")
+            }
+        }
+
+        let timingEntries = diff.entries.filter { $0.kind == .timingChanged || $0.kind == .textAndTimingChanged }
+        if !timingEntries.isEmpty {
+            lines.append("")
+            lines.append("## Timing Adjustments")
+            lines.append("")
+            lines.append("| Timestamp | Baseline → Current | Δstart / Δend | Cue |")
+            lines.append("| --- | --- | --- | --- |")
+            for entry in timingEntries {
+                let timestamp = "`\(formatTimestamp(entry.startMs))`"
+                let beforeSpan = entry.baseline.map { "`\(formatTimestamp($0.startMs))–\(formatTimestamp($0.endMs))`" } ?? "—"
+                let afterSpan = entry.current.map { "`\(formatTimestamp($0.startMs))–\(formatTimestamp($0.endMs))`" } ?? "—"
+                let delta = formatDelta(startDeltaMs: entry.startDeltaMs, endDeltaMs: entry.endDeltaMs)
+                let cueText = escapeMarkdownCell(clipped(entry.current?.text ?? entry.baseline?.text ?? "")).nilIfEmpty ?? "—"
+                lines.append("| \(timestamp) | \(beforeSpan) → \(afterSpan) | \(delta) | \(cueText) |")
+            }
+        }
+
+        let addedEntries = diff.entries.filter { $0.kind == .addedInCurrent }
+        if !addedEntries.isEmpty {
+            lines.append("")
+            lines.append("## Added Cues")
+            lines.append("")
+            lines.append("| Timestamp | Span | Text |")
+            lines.append("| --- | --- | --- |")
+            for entry in addedEntries {
+                let timestamp = "`\(formatTimestamp(entry.startMs))`"
+                let span = entry.current.map { "`\(formatTimestamp($0.startMs))–\(formatTimestamp($0.endMs))`" } ?? "—"
+                let text = escapeMarkdownCell(clipped(entry.current?.text ?? "")).nilIfEmpty ?? "—"
+                lines.append("| \(timestamp) | \(span) | \(text) |")
+            }
+        }
+
+        let removedEntries = diff.entries.filter { $0.kind == .removedFromCurrent }
+        if !removedEntries.isEmpty {
+            lines.append("")
+            lines.append("## Removed Cues")
+            lines.append("")
+            lines.append("| Timestamp | Span | Text |")
+            lines.append("| --- | --- | --- |")
+            for entry in removedEntries {
+                let timestamp = "`\(formatTimestamp(entry.startMs))`"
+                let span = entry.baseline.map { "`\(formatTimestamp($0.startMs))–\(formatTimestamp($0.endMs))`" } ?? "—"
+                let text = escapeMarkdownCell(clipped(entry.baseline?.text ?? "")).nilIfEmpty ?? "—"
+                lines.append("| \(timestamp) | \(span) | \(text) |")
+            }
+        }
+
+        if diff.styleProfileChanged {
+            lines.append("")
+            lines.append("## ASS Typography")
+            lines.append("")
+            lines.append("- **ASS Typography Updated:** Show Preset ASS style profile differs from \(baseline).")
+        }
+
+        lines.append("")
+        return lines.joined(separator: "\n")
+    }
+
+    public static func formatTimestamp(_ ms: Int) -> String {
+        let clamped = max(0, ms)
+        let hours = clamped / 3_600_000
+        let minutes = (clamped % 3_600_000) / 60_000
+        let seconds = (clamped % 60_000) / 1_000
+        let millis = clamped % 1_000
+        return String(format: "%02d:%02d:%02d.%03d", hours, minutes, seconds, millis)
+    }
+
+    public static func escapeMarkdownCell(_ text: String) -> String {
+        text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "|", with: "\\|")
+            .replacingOccurrences(of: "\r\n", with: "<br>")
+            .replacingOccurrences(of: "\n", with: "<br>")
+            .replacingOccurrences(of: "\r", with: "<br>")
+    }
+
+    public static func suggestedFilename(episodeTitle: String) -> String {
+        let cleaned = singleLine(episodeTitle)
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ._"))
+        let stem = cleaned.isEmpty ? "episode" : String(cleaned.prefix(80))
+        return "\(stem)_v2_patch_notes.md"
+    }
+
+    private static func formatDelta(startDeltaMs: Int, endDeltaMs: Int) -> String {
+        "Δstart \(signed(startDeltaMs)) ms / Δend \(signed(endDeltaMs)) ms"
+    }
+
+    private static func signed(_ value: Int) -> String {
+        value > 0 ? "+\(value)" : "\(value)"
+    }
+
+    private static func singleLine(_ raw: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in raw.unicodeScalars {
+            let breaks = CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar)
+            scalars.append(breaks ? " " : scalar)
+        }
+        return String(scalars).trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func clipped(_ text: String, limit: Int = 140) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > limit else { return trimmed }
+        return String(trimmed.prefix(max(1, limit - 1))) + "…"
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}

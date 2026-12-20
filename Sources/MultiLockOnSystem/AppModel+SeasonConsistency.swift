@@ -139,9 +139,8 @@ extension AppModel {
             episodes.append(SeasonEpisodeInput(
                 id: job.uid, source: .extractionJob, title: job.title, presetName: preset.name,
                 honorificsPolicy: preset.honorificsPolicy, glossary: preset.glossaryEntries,
-                exportOptions: SubtitleExportOptions(
-                    videoWidth: job.videoWidth, videoHeight: job.videoHeight, title: job.title,
-                    presetName: preset.name, sourceLanguage: preset.sourceLanguage, assStyle: preset.assStyleOptions
+                exportOptions: Self.makeSeasonConsistencyExportOptions(
+                    videoWidth: job.videoWidth, videoHeight: job.videoHeight, title: job.title, preset: preset
                 ),
                 cues: []
             ))
@@ -155,9 +154,8 @@ extension AppModel {
             episodes.append(SeasonEpisodeInput(
                 id: subCompareSessionID, source: .comparisonSession, title: title, presetName: preset.name,
                 honorificsPolicy: preset.honorificsPolicy, glossary: preset.glossaryEntries,
-                exportOptions: SubtitleExportOptions(
-                    videoWidth: subCompareVideoWidth, videoHeight: subCompareVideoHeight, title: title,
-                    presetName: preset.name, sourceLanguage: preset.sourceLanguage, assStyle: preset.assStyleOptions
+                exportOptions: Self.makeSeasonConsistencyExportOptions(
+                    videoWidth: subCompareVideoWidth, videoHeight: subCompareVideoHeight, title: title, preset: preset
                 ),
                 cues: cues
             ))
@@ -321,5 +319,23 @@ extension AppModel {
         }
         undoManager?.setActionName(actionName)
         refreshSeasonConsistency()
+    }
+
+    static func makeSeasonConsistencyExportOptions(
+        videoWidth: Int,
+        videoHeight: Int,
+        title: String,
+        preset: ShowPreset?
+    ) -> SubtitleExportOptions {
+        SubtitleExportOptions(
+            videoWidth: videoWidth,
+            videoHeight: videoHeight,
+            title: title,
+            presetName: preset?.name ?? "Default",
+            sourceLanguage: preset?.sourceLanguage ?? "jpn",
+            assStyle: preset?.assStyleOptions ?? .default,
+            assStyleProfile: preset?.assStyleProfile,
+            staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits }
+        )
     }
 }

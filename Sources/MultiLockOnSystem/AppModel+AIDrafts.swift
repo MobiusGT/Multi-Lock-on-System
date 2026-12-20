@@ -680,17 +680,11 @@ extension AppModel {
 
         guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
 
-        let options = SubtitleExportOptions(
-            exportSRT: false,
-            exportASS: true,
-            exportReleaseNotes: false,
+        let options = Self.makeAIDraftExportOptions(
             videoWidth: job?.videoWidth ?? subCompareVideoWidth,
             videoHeight: job?.videoHeight ?? subCompareVideoHeight,
             title: job?.title ?? "AI Draft",
-            presetName: preset?.name ?? "Default",
-            sourceLanguage: preset?.sourceLanguage ?? "jpn",
-            assStyle: preset?.assStyleOptions ?? .default,
-            isAIDraft: true
+            preset: preset
         )
 
         do {
@@ -710,5 +704,27 @@ extension AppModel {
         } catch {
             aiDraftsErrorMessage = error.localizedDescription
         }
+    }
+
+    static func makeAIDraftExportOptions(
+        videoWidth: Int,
+        videoHeight: Int,
+        title: String,
+        preset: ShowPreset?
+    ) -> SubtitleExportOptions {
+        SubtitleExportOptions(
+            exportSRT: false,
+            exportASS: true,
+            exportReleaseNotes: false,
+            videoWidth: videoWidth,
+            videoHeight: videoHeight,
+            title: title,
+            presetName: preset?.name ?? "Default",
+            sourceLanguage: preset?.sourceLanguage ?? "jpn",
+            assStyle: preset?.assStyleOptions ?? .default,
+            assStyleProfile: preset?.assStyleProfile,
+            staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits },
+            isAIDraft: true
+        )
     }
 }

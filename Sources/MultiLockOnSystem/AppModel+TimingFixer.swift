@@ -1385,15 +1385,13 @@ extension AppModel {
         let exportables = makeTimingFixerExportableCues(applySuggestions: false, auditMap: timingFixerAuditByCueID)
         let width = max(320, timingFixerVideoInfo?.width ?? 1920)
         let height = max(240, timingFixerVideoInfo?.height ?? 1080)
-        let style = resolvedTimingFixerPreset()?.assStyleOptions ?? .default
-        let options = SubtitleExportOptions(
-            exportSRT: !asASS,
-            exportASS: asASS,
-            exportReleaseNotes: false,
+        let preset = resolvedTimingFixerPreset()
+        let options = Self.makeTimingFixerExportOptions(
+            asASS: asASS,
             videoWidth: width,
             videoHeight: height,
             title: timingFixerSourceLabel.isEmpty ? "Timing Fixer Export" : timingFixerSourceLabel,
-            assStyle: style
+            preset: preset
         )
 
         let rendered = asASS
@@ -1407,6 +1405,28 @@ extension AppModel {
         } catch {
             timingFixerErrorMessage = "Could not export subtitles: \(error.localizedDescription)"
         }
+    }
+
+    static func makeTimingFixerExportOptions(
+        asASS: Bool,
+        videoWidth: Int,
+        videoHeight: Int,
+        title: String,
+        preset: ShowPreset?
+    ) -> SubtitleExportOptions {
+        SubtitleExportOptions(
+            exportSRT: !asASS,
+            exportASS: asASS,
+            exportReleaseNotes: false,
+            videoWidth: videoWidth,
+            videoHeight: videoHeight,
+            title: title,
+            presetName: preset?.name ?? "Default",
+            sourceLanguage: preset?.sourceLanguage ?? "jpn",
+            assStyle: preset?.assStyleOptions ?? .default,
+            assStyleProfile: preset?.assStyleProfile,
+            staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits }
+        )
     }
 
     // MARK: - Internal Helpers

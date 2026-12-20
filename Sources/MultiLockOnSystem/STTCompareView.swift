@@ -47,6 +47,8 @@ private struct STTCompareWorkspace: View {
     @State private var showWaveform = false
     @State private var search = ""
     @State private var rewrapRequest: SmartRewrapRequest?
+    @State private var qcFixRequest: QCFixItRequest?
+    @State private var qcFixableCount = 0
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
 
     init(jobID: UUID?) {
@@ -162,6 +164,15 @@ private struct STTCompareWorkspace: View {
                     )
                 }
 
+                if qcFixableCount > 0, let jobUID = rewrapJobUID {
+                    QCFixItToolbarButton(fixableCount: qcFixableCount) {
+                        model.flushPendingCueEdits()
+                        qcFixRequest = QCFixItRequest(
+                            workspace: SidebarItem.sttCompare.title, source: .job(jobUID), inputs: model.qcInputs(forJob: jobUID)
+                        )
+                    }
+                }
+
                 if let jobUID = rewrapJobUID, model.hasDiarizedSpeakers(for: jobUID) {
                     EpisodeSpeakersToolbarButton(isDisabled: activeJobCues.isEmpty) {
                         model.flushPendingCueEdits()
@@ -195,8 +206,26 @@ private struct STTCompareWorkspace: View {
                 model.applySmartRewrap(proposals, jobUID: jobUID, undoManager: undoManager)
             }
         }
+        .sheet(item: $qcFixRequest) { request in
+            QCFixItSheetView(request: request) { [model, undoManager] proposals in
+                model.applyQCFixes(proposals, source: request.source, undoManager: undoManager)
+            }
+        }
         .sheet(item: $speakerAssignmentRequest) { request in
             EpisodeSpeakerAssignmentSheet(request: request)
+        }
+        .task(id: QCFixCountKey(jobUID: rewrapJobUID, revision: model.exportRevision)) {
+            // Counts fixable QC findings off the main actor for the toolbar entry. Counting never changes a cue.
+            guard let jobUID = rewrapJobUID else {
+                qcFixableCount = 0
+                return
+            }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            let inputs = activeJobCues.filter { $0.jobUID == jobUID }.map {
+                SubtitleQCCueInput(id: $0.uid, exportable: ExportableSubtitleCue(record: $0))
+            }
+            let count = await QCFixItCounter.count(inputs)
+            if !Task.isCancelled { qcFixableCount = count }
         }
         .sheet(item: $inspectingCue) { cue in
             fullFrameInspectionSheet(for: cue)
@@ -212,6 +241,11 @@ private struct STTCompareWorkspace: View {
                     inspectedFrame = image
                 }
         }
+    }
+
+    private struct QCFixCountKey: Equatable {
+        let jobUID: UUID?
+        let revision: UInt64
     }
 
     // MARK: - Top Controls Header (Layout Switch + STT Layer Toggle Pills)

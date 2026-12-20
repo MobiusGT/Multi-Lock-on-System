@@ -3,6 +3,7 @@ import Foundation
 import MultiLockOnSystemKit
 import Observation
 import SwiftData
+import UniformTypeIdentifiers
 
 // MARK: - 12-19a Named Episode Checkpoints, Visual Diff and Strictly Manual Selective Rollback
 
@@ -19,11 +20,12 @@ enum CheckpointScope: Hashable, Sendable {
     }
 }
 
-/// What the Visual Diff column compares the live episode against: a saved checkpoint or an external
-/// `.zgmfx` bundle read into memory (the bundle itself is never written).
+/// What the Visual Diff column compares the live episode against: a saved checkpoint, the latest
+/// persisted export record ("Last Exported Master"), or an external `.zgmfx` bundle read into memory.
 struct CheckpointBaseline: Sendable {
     enum Origin: Hashable, Sendable {
         case checkpoint(UUID)
+        case exportedMaster(UUID)
         case zgmfxBundle(URL)
     }
 
@@ -37,6 +39,11 @@ struct CheckpointBaseline: Sendable {
 
     var isExternal: Bool {
         if case .zgmfxBundle = origin { return true }
+        return false
+    }
+
+    var isExportedMaster: Bool {
+        if case .exportedMaster = origin { return true }
         return false
     }
 
@@ -58,10 +65,12 @@ final class EpisodeCheckpointsSession: Identifiable {
     let scope: CheckpointScope
     let episodeTitle: String
     let store: EpisodeCheckpointStore
+    let exportRecordStore: EpisodeExportRecordStore
     /// The Show Preset whose typography a restore can change, if any.
     let presetName: String?
 
     var checkpoints: [EpisodeCheckpointSummary] = []
+    var latestExportRecord: EpisodeExportRecord?
     var isLoadingList = true
     var baseline: CheckpointBaseline?
     var isLoadingBaseline = false
@@ -75,10 +84,17 @@ final class EpisodeCheckpointsSession: Identifiable {
     @ObservationIgnored var diffTask: Task<Void, Never>?
     @ObservationIgnored var diffGeneration: UInt64 = 0
 
-    init(scope: CheckpointScope, episodeTitle: String, store: EpisodeCheckpointStore, presetName: String?) {
+    init(
+        scope: CheckpointScope,
+        episodeTitle: String,
+        store: EpisodeCheckpointStore,
+        exportRecordStore: EpisodeExportRecordStore,
+        presetName: String?
+    ) {
         self.scope = scope
         self.episodeTitle = episodeTitle
         self.store = store
+        self.exportRecordStore = exportRecordStore
         self.presetName = presetName
     }
 
@@ -123,6 +139,12 @@ extension AppModel {
         }
     }
 
+    func exportRecordStore(for scope: CheckpointScope) -> EpisodeExportRecordStore {
+        switch scope {
+        case .job(let id), .subCompareSession(let id): projectStorage.project(id).exportHistory
+        }
+    }
+
     /// The Show Preset export uses for this scope; its `assStyleProfile` is what checkpoints capture.
     func checkpointPreset(for scope: CheckpointScope) -> ShowPreset? {
         switch scope {
@@ -162,7 +184,10 @@ extension AppModel {
         case .subCompareSession: title = subCompareSessionTitle
         }
         let session = EpisodeCheckpointsSession(
-            scope: scope, episodeTitle: title, store: checkpointStore(for: scope),
+            scope: scope,
+            episodeTitle: title,
+            store: checkpointStore(for: scope),
+            exportRecordStore: exportRecordStore(for: scope),
             presetName: checkpointPreset(for: scope)?.name
         )
         episodeCheckpoints = session
@@ -182,20 +207,30 @@ extension AppModel {
     func reloadCheckpointList(_ session: EpisodeCheckpointsSession, selectNewest: Bool = false) {
         session.listTask?.cancel()
         let store = session.store
+        let exportStore = session.exportRecordStore
         session.listTask = Task { [weak self, weak session] in
-            let result: Result<[EpisodeCheckpointSummary], any Error>
+            let result: Result<([EpisodeCheckpointSummary], EpisodeExportRecord?), any Error>
             do {
-                result = .success(try await BackgroundIO.run { try store.list() })
+                result = .success(try await BackgroundIO.run {
+                    let summaries = try store.list()
+                    let latestExport = try? exportStore.latest()
+                    return (summaries, latestExport)
+                })
             } catch {
                 result = .failure(error)
             }
             guard let self, let session, !Task.isCancelled, self.episodeCheckpoints === session else { return }
             session.isLoadingList = false
             switch result {
-            case .success(let list):
+            case .success(let (list, latestExport)):
                 session.checkpoints = list
-                if selectNewest, session.baseline == nil, let newest = list.first {
-                    self.selectCheckpointBaseline(id: newest.id, in: session)
+                session.latestExportRecord = latestExport
+                if selectNewest, session.baseline == nil {
+                    if let newest = list.first {
+                        self.selectCheckpointBaseline(id: newest.id, in: session)
+                    } else if let latestExport {
+                        self.selectExportedMasterBaseline(latestExport, in: session)
+                    }
                 }
             case .failure(let error):
                 session.errorMessage = "Couldn’t read this episode’s checkpoints. \(error.localizedDescription)"
@@ -292,6 +327,65 @@ extension AppModel {
             )
         } failure: { error in
             "Couldn’t open the checkpoint. \(error.localizedDescription)"
+        }
+    }
+
+    /// Selects the latest persisted `EpisodeExportRecord` as a read-only comparison baseline so users
+    /// can diff current cues straight against what they released and generate `v2` patch notes.
+    func selectExportedMasterBaseline(_ record: EpisodeExportRecord, in session: EpisodeCheckpointsSession) {
+        session.baselineTask?.cancel()
+        session.isLoadingBaseline = false
+        session.errorMessage = nil
+        let kind = session.scope.sourceKind
+        session.baseline = CheckpointBaseline(
+            origin: .exportedMaster(record.id),
+            title: "Last Exported Master",
+            createdAtMs: record.exportedAtMs,
+            cues: record.cuesSnapshot.map { $0.representable(in: kind) },
+            styleProfile: record.assStyleProfile,
+            carriesTypography: true
+        )
+        session.diff = nil
+        refreshCheckpointDiff(session)
+    }
+
+    // MARK: v2 Patch Notes
+
+    func checkpointPatchNotesMarkdown(for session: EpisodeCheckpointsSession) -> String? {
+        guard let baseline = session.baseline, let diff = session.diff else { return nil }
+        return CheckpointPatchNotesFormatter.format(
+            diff: diff,
+            baselineLabel: baseline.title,
+            episodeTitle: session.episodeTitle
+        )
+    }
+
+    @discardableResult
+    func copyCheckpointPatchNotes(in session: EpisodeCheckpointsSession) -> Bool {
+        guard let markdown = checkpointPatchNotesMarkdown(for: session) else { return false }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        return pasteboard.setString(markdown, forType: .string)
+    }
+
+    func exportCheckpointPatchNotes(in session: EpisodeCheckpointsSession) {
+        guard let baseline = session.baseline, let markdown = checkpointPatchNotesMarkdown(for: session) else { return }
+        let panel = NSSavePanel()
+        panel.title = "Export v2 Patch Notes"
+        panel.message = "Save Markdown v2 patch notes comparing \(session.episodeTitle) against \(baseline.title)."
+        panel.nameFieldStringValue = CheckpointPatchNotesFormatter.suggestedFilename(episodeTitle: session.episodeTitle)
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { [weak session] in
+            do {
+                try await BackgroundIO.run {
+                    try markdown.write(to: url, atomically: true, encoding: .utf8)
+                }
+                session?.errorMessage = nil
+            } catch {
+                session?.errorMessage = "Couldn’t save v2 patch notes. \(error.localizedDescription)"
+            }
         }
     }
 
@@ -413,7 +507,11 @@ extension AppModel {
                 presetUID: preset.uid, previous: preset.assStyleProfile, restored: baseline.styleProfile
             )
         }
-        let source = baseline.isExternal ? ".zgmfx Bundle" : "Checkpoint"
+        let source: String = switch baseline.origin {
+        case .checkpoint: "Checkpoint"
+        case .exportedMaster: "Last Exported Master"
+        case .zgmfxBundle: ".zgmfx Bundle"
+        }
         let actionName = plan.cueCount == 0
             ? "Restore ASS Typography from \(source)"
             : "Restore \(plan.cueCount == 1 ? "Cue" : "\(plan.cueCount) Cues") from \(source)"

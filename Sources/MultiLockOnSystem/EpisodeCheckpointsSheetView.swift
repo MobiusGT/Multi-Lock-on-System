@@ -54,6 +54,8 @@ struct EpisodeCheckpointsSheetView: View {
     @State private var renamingID: UUID?
     @State private var renameText = ""
     @State private var pendingDelete: EpisodeCheckpointSummary?
+    @State private var copiedPatchNotes = false
+    @State private var copyFeedbackTask: Task<Void, Never>?
 
     private var changes: [CheckpointCueDiff] { session.diff?.changes ?? [] }
 
@@ -93,6 +95,11 @@ struct EpisodeCheckpointsSheetView: View {
             checked.removeAll()
             modes.removeAll()
             restoreTypography = false
+            copiedPatchNotes = false
+        }
+        .onDisappear {
+            copyFeedbackTask?.cancel()
+            copyFeedbackTask = nil
         }
         .onChange(of: session.diff) {
             let live = Set(changes.map(\.id))
@@ -145,6 +152,10 @@ struct EpisodeCheckpointsSheetView: View {
     private var snapshotsColumn: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             saveBar
+            if let latestExport = session.latestExportRecord {
+                Divider()
+                exportedMasterSection(latestExport)
+            }
             Divider()
             Text("Saved Checkpoints")
                 .font(.caption.weight(.semibold))
@@ -154,6 +165,44 @@ struct EpisodeCheckpointsSheetView: View {
             externalSection
         }
         .padding(Space.lg)
+    }
+
+    private func exportedMasterSection(_ record: EpisodeExportRecord) -> some View {
+        let isSelected = session.baseline?.origin == .exportedMaster(record.id)
+        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        let dateText = record.exportedAt.formatted(date: .abbreviated, time: .standard)
+        let subtitle = record.primaryFilename.map { "\(dateText) · \(record.cuesSnapshot.count) cues · \($0)" }
+            ?? "\(dateText) · \(record.cuesSnapshot.count) cues"
+        return VStack(alignment: .leading, spacing: Space.xs) {
+            Text("Released Baseline")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Button {
+                model.selectExportedMasterBaseline(record, in: session)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Last Exported Master", systemImage: "checkmark.seal")
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+                .padding(Space.sm)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background {
+                if isSelected { shape.fill(Surface.cardHover) }
+            }
+            .overlay(shape.strokeBorder(isSelected ? Palette.accent : Surface.hairline, lineWidth: 1))
+            .help("Compare the current episode directly against the last exported master release")
+            .accessibilityLabel("Last Exported Master, \(record.cuesSnapshot.count) cues, exported \(dateText)")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        }
     }
 
     private var saveBar: some View {
@@ -348,8 +397,43 @@ struct EpisodeCheckpointsSheetView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            HStack(spacing: Space.sm) {
+                Button {
+                    copyPatchNotes()
+                } label: {
+                    Label(
+                        copiedPatchNotes ? "Copied v2 Patch Notes" : "Copy v2 Patch Notes",
+                        systemImage: copiedPatchNotes ? "checkmark" : "doc.on.doc"
+                    )
+                }
+                .disabled(session.diff == nil || session.isDiffing)
+                .help("Copy shareable Markdown v2 patch notes comparing the current episode against \(baseline.title)")
+                .accessibilityLabel("Copy v2 Patch Notes")
+
+                Button {
+                    model.exportCheckpointPatchNotes(in: session)
+                } label: {
+                    Label("Export Patch Notes…", systemImage: "square.and.arrow.up")
+                }
+                .disabled(session.diff == nil || session.isDiffing)
+                .help("Save Markdown v2 patch notes (.md) comparing the current episode against \(baseline.title)")
+                .accessibilityLabel("Export Patch Notes")
+
+                Spacer(minLength: 0)
+            }
+            .controlSize(.small)
         }
         .gridProbe("checkpoints-diff-header", area: "checkpoints-sheet", edge: "diff")
+    }
+
+    private func copyPatchNotes() {
+        guard model.copyCheckpointPatchNotes(in: session) else { return }
+        copiedPatchNotes = true
+        copyFeedbackTask?.cancel()
+        copyFeedbackTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copiedPatchNotes = false }
+        }
     }
 
     private func typographyBanner(_ baseline: CheckpointBaseline) -> some View {

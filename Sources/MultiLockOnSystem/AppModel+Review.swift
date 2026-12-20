@@ -393,12 +393,16 @@ extension AppModel {
         let jobCues = fetchCues(for: jobUID)
         let updatedGlossary = preset.glossaryEntries
         let checker = NSSpellChecker.shared
+        let spellcheckLanguage = SpellcheckLanguageResolver.resolve(
+            preset.sourceLanguage,
+            availableLanguages: checker.availableLanguages
+        )
         for cue in jobCues where cue.flagReasons.contains(CueFlagReason.unknownTerm.rawValue) {
             let remaining = SubtitleCleanupEngine.detectUnknownTerms(
                 in: cue.editedText,
                 glossary: updatedGlossary
             ) { word in
-                checker.checkSpelling(of: word, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+                checker.checkSpelling(of: word, startingAt: 0, language: spellcheckLanguage, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
             }
             if remaining.isEmpty {
                 cue.flagReasonsRaw = cue.flagReasons
@@ -657,13 +661,18 @@ extension AppModel {
 
     func unknownTermsForCue(_ cue: SubtitleCue) -> [String] {
         guard let job = fetchJob(uid: cue.jobUID) else { return [] }
-        let glossary = resolvedPreset(for: job)?.glossaryEntries ?? []
+        let preset = resolvedPreset(for: job)
+        let glossary = preset?.glossaryEntries ?? []
         let checker = NSSpellChecker.shared
+        let spellcheckLanguage = SpellcheckLanguageResolver.resolve(
+            preset?.sourceLanguage,
+            availableLanguages: checker.availableLanguages
+        )
         return SubtitleCleanupEngine.detectUnknownTerms(
             in: cue.editedText,
             glossary: glossary
         ) { word in
-            checker.checkSpelling(of: word, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+            checker.checkSpelling(of: word, startingAt: 0, language: spellcheckLanguage, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
         }
     }
 

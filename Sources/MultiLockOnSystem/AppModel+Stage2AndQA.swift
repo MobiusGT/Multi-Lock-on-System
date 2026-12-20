@@ -412,9 +412,13 @@ extension AppModel {
 
         // 2. Clean text & run multi-signal A/B cross-check using macOS NSSpellChecker + Show Glossary.
         let spellChecker = NSSpellChecker.shared
+        let spellcheckLanguage = SpellcheckLanguageResolver.resolve(
+            preset?.sourceLanguage,
+            availableLanguages: spellChecker.availableLanguages
+        )
         let wordValidator: ((String) -> Bool)? = checkUnknownTerms
             ? { word in
-                let range = spellChecker.checkSpelling(of: word, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
+                let range = spellChecker.checkSpelling(of: word, startingAt: 0, language: spellcheckLanguage, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
                 return range.location == NSNotFound
             }
             : nil
