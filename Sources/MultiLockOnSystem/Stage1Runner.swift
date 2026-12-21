@@ -13,13 +13,16 @@ struct Stage1ProgressUpdate: Equatable, Sendable {
     let totalFrames: Int
     let fraction: Double
     let message: String
+    let watchdogEvent: Stage1Watchdog.Event
 
     nonisolated init(
         scannedFrames: Int,
         totalFrames: Int,
         fraction: Double? = nil,
-        message: String
+        message: String,
+        watchdogEvent: Stage1Watchdog.Event = .progress
     ) {
+        self.watchdogEvent = watchdogEvent
         self.scannedFrames = scannedFrames
         self.totalFrames = totalFrames
         if let fraction {
@@ -179,7 +182,7 @@ enum Stage1Runner {
                     scannedFrames: 0,
                     totalFrames: totalEstimatedFrames,
                     fraction: 0.01,
-                    message: skipSummary
+                    message: skipSummary, watchdogEvent: .message
                 )
             )
         }
@@ -240,6 +243,20 @@ enum Stage1Runner {
         var cachedCues: [CachedStage1Cue] = []
         cachedCues.reserveCapacity(cueCount)
 
+        let scanned = totalScanned
+        let accurateStarted = OSAllocatedUnfairLock(initialState: false)
+        let beginAccurate: @Sendable () -> Void = {
+            let first = accurateStarted.withLock { started in
+                guard !started else { return false }
+                started = true
+                return true
+            }
+            if first {
+                onProgress(Stage1ProgressUpdate(scannedFrames: scanned, totalFrames: scanned, fraction: 0.65,
+                                                message: "Starting accurate text recognition…", watchdogEvent: .accurateStartup))
+            }
+        }
+
         // Bounded 4-way concurrent cue refinement + temporal-median compositing so 24-minute episodes
         // saturate Apple Silicon decode + Vision cores while keeping memory strictly bounded.
         if cueCount > 0 {
@@ -266,6 +283,7 @@ enum Stage1Runner {
                         let refined = await refineAndCompositeCue(
                             cue: cue,
                             cueIndex: idx + 1,
+                            beginAccurate: beginAccurate,
                             baseZone: baseZone,
                             exclusionMasks: masks,
                             maxVideoMs: maxVideoMs,
@@ -311,6 +329,7 @@ enum Stage1Runner {
                             let refined = await refineAndCompositeCue(
                                 cue: cue,
                                 cueIndex: idx + 1,
+                                beginAccurate: beginAccurate,
                                 baseZone: baseZone,
                                 exclusionMasks: masks,
                                 maxVideoMs: maxVideoMs,
@@ -342,20 +361,19 @@ enum Stage1Runner {
            !Task.isCancelled
         {
             let sweepStart = ContinuousClock.now
-            onProgress(
-                Stage1ProgressUpdate(
-                    scannedFrames: totalScanned,
-                    totalFrames: max(1, totalScanned),
-                    fraction: 0.90,
-                    message: "Running full-frame Typeset Sweep…"
-                )
-            )
+            let sweepProgress: @Sendable () -> Void = {
+                onProgress(Stage1ProgressUpdate(scannedFrames: scanned, totalFrames: max(1, scanned),
+                                                fraction: 0.90, message: "Running full-frame Typeset Sweep…"))
+            }
+            sweepProgress()
             let sweepCues = await runTypesetSweep(
                 request: request,
                 existingCues: cachedCues,
                 exclusionMasks: masks,
                 maxVideoMs: maxVideoMs,
                 startingCueIndex: cachedCues.count + 1,
+                beginAccurate: beginAccurate,
+                progress: sweepProgress,
                 preferVideoToolbox: useVideoToolboxForRun,
                 cacheManager: cacheManager,
                 processBox: processBox
@@ -425,6 +443,7 @@ enum Stage1Runner {
     private nonisolated static func refineAndCompositeCue(
         cue: ClusteredCue,
         cueIndex: Int,
+        beginAccurate: @Sendable () -> Void,
         baseZone: CropNormRect,
         exclusionMasks: [CropNormRect],
         maxVideoMs: Int,
@@ -565,6 +584,7 @@ enum Stage1Runner {
         )
 
         if let initialCrop = composited, !isFrameDelta, !Task.isCancelled {
+            beginAccurate()
             let (ocr, report) = autoreleasepool {
                 let ocr = recognizeText(
                     in: initialCrop.image,
@@ -1161,6 +1181,8 @@ enum Stage1Runner {
         exclusionMasks: [CropNormRect],
         maxVideoMs: Int,
         startingCueIndex: Int,
+        beginAccurate: @escaping @Sendable () -> Void,
+        progress: @escaping @Sendable () -> Void,
         preferVideoToolbox: Bool,
         cacheManager: StageCacheManager,
         processBox: ActiveProcessBox
@@ -1173,6 +1195,8 @@ enum Stage1Runner {
             topZone: topZone,
             exclusionMasks: exclusionMasks,
             sweepFPS: sweepFPS,
+            beginAccurate: beginAccurate,
+            progress: progress,
             useVideoToolbox: preferVideoToolbox,
             processBox: processBox
         )
@@ -1264,6 +1288,7 @@ enum Stage1Runner {
                         request: request,
                         processBox: processBox
                     ) {
+                        beginAccurate()
                         let accurateOCR = recognizeText(
                             in: comp.image,
                             sourceLanguage: request.preset.sourceLanguage,
@@ -1306,6 +1331,7 @@ enum Stage1Runner {
             }
             while let item = await group.next() {
                 if let item { indexed.append(item) }
+                progress()
                 if Task.isCancelled {
                     group.cancelAll()
                     break
@@ -1325,6 +1351,8 @@ enum Stage1Runner {
         topZone: CropNormRect?,
         exclusionMasks: [CropNormRect],
         sweepFPS: Double,
+        beginAccurate: @escaping @Sendable () -> Void,
+        progress: @escaping @Sendable () -> Void,
         useVideoToolbox: Bool,
         processBox: ActiveProcessBox
     ) -> [TypesetBoxObservation] {
@@ -1397,6 +1425,7 @@ enum Stage1Runner {
             )
             let sourceLang = request.preset.sourceLanguage
             let scriptFilter = request.engines.stage1TypesetScriptFilter
+            if scriptFilter != .latinOnly { beginAccurate() }
 
             DispatchQueue.concurrentPerform(iterations: batchSnapshot.count) { i in
                 guard !Task.isCancelled else { return }
@@ -1419,6 +1448,7 @@ enum Stage1Runner {
                 }
             }
 
+            progress()
             let orderedHits = slotBox.withLock { $0 }
             for hits in orderedHits where !hits.isEmpty {
                 observations.append(contentsOf: hits)
@@ -1472,6 +1502,8 @@ enum Stage1Runner {
                 topZone: topZone,
                 exclusionMasks: exclusionMasks,
                 sweepFPS: sweepFPS,
+                beginAccurate: beginAccurate,
+                progress: progress,
                 useVideoToolbox: false,
                 processBox: processBox
             )

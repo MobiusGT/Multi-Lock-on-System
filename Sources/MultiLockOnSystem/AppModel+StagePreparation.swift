@@ -85,7 +85,9 @@ extension AppModel {
             await prior?.value
             await self?.waitForCacheWrites()
             guard let self, !Task.isCancelled, self.extractionRunToken == token else { return }
-            async let readiness: Void = self.engines.refreshReadiness(for: stages, modelCache: self.modelCache)
+            let fixture = SelfTest.fixtureReadiness
+            async let readiness: Void = fixture == nil
+                ? self.engines.refreshReadiness(for: stages, modelCache: self.modelCache) : ()
             let prepared = await snapshot.load(
                 cache: stageCache, jobUID: jobUID, stage: stage, stale: stale,
                 forceRerun: forceRerun, dvdTitle: dvdTitle
@@ -108,7 +110,7 @@ extension AppModel {
                 self.extractionErrorMessage = "The job changed while its cache was loading. Start extraction again."
                 return
             }
-            if let issue = self.firstPipelineIssue(stages: stages, bitmap: bitmap, inputs: snapshot.inputs) {
+            if let issue = self.firstPipelineIssue(stages: stages, bitmap: bitmap, inputs: snapshot.inputs, fixture: fixture) {
                 self.pipelineIssue = issue
                 self.extractionErrorMessage = issue.detail
                 return

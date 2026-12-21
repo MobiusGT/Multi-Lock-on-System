@@ -62,7 +62,7 @@ final class WorkerSyncService {
 
     var runtimeDirectory: URL {
         if Store.isOverridden {
-            return URL(fileURLWithPath: "/tmp/MultiLockOnSystem-test-worker", isDirectory: true)
+            return Store.url.appendingPathExtension("test-worker")
         }
         return AppConstants.workerDirectory()
     }

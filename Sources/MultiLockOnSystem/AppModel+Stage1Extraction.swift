@@ -170,13 +170,17 @@ extension AppModel {
         extractionJobUID = jobUID
         extractionProcessBox = ActiveProcessBox()
         let processBox = extractionProcessBox
-        startScanWatchdog(token: token)
+        startScanWatchdog(token: token, usesVision: request.engines.stage1Engine == .appleVision)
         let progressHandler: @Sendable (Stage1ProgressUpdate) -> Void = { [weak self] update in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                // The optional typeset sweep reports only its start and finish.
-                if update.fraction >= 0.90 { self.cancelScanWatchdog() }
-                else { self.scanDeadline = .now + .seconds(30) }
+                let previous = self.scanTimeout?.deadline
+                self.scanTimeout?.observe(update.watchdogEvent, now: .now)
+                // The first real frame or cue shortens the startup sleep. Later progress
+                // can extend the existing timer without creating a task for every frame.
+                if let previous, let deadline = self.scanTimeout?.deadline, deadline < previous {
+                    self.armScanWatchdog(token: token)
+                }
                 self.extractionProgressFraction = update.fraction
                 self.extractionProgressText = update.message
             }
@@ -214,16 +218,21 @@ extension AppModel {
         }
     }
 
-    private func startScanWatchdog(token: UInt64) {
-        cancelScanWatchdog()
-        scanDeadline = .now + .seconds(30)
+    func startScanWatchdog(token: UInt64, usesVision: Bool) {
+        scanTimeout = Stage1Watchdog(now: .now, usesVision: usesVision)
+        armScanWatchdog(token: token)
+    }
+
+    private func armScanWatchdog(token: UInt64) {
+        scanWatchdog?.cancel()
         scanWatchdog = Task { [weak self] in
-            while let deadline = self?.scanDeadline {
+            while let deadline = self?.scanTimeout?.deadline {
                 do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                guard !Task.isCancelled, let self, self.extractionRunToken == token else { return }
-                guard self.scanDeadline == deadline else { continue }
+                guard !Task.isCancelled, let self, self.extractionRunToken == token,
+                      let timer = self.scanTimeout else { return }
+                guard timer.expired(now: .now) else { continue }
                 self.stopExtraction()
-                self.extractionErrorMessage = "Stage 1 stopped after 30 seconds without scan progress."
+                self.extractionErrorMessage = "Stage 1 stopped after \(timer.allowance.components.seconds) seconds without scan progress."
                 return
             }
         }
@@ -232,7 +241,8 @@ extension AppModel {
     private func cancelScanWatchdog() {
         scanWatchdog?.cancel()
         scanWatchdog = nil
-        scanDeadline = nil
+        scanTimeout?.cancel()
+        scanTimeout = nil
     }
 
     func stopExtraction() {

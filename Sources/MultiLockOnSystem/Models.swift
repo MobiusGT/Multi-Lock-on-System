@@ -981,7 +981,7 @@ final class AppModel {
     }
 
     @ObservationIgnored var scanWatchdog: Task<Void, Never>?
-    @ObservationIgnored var scanDeadline: ContinuousClock.Instant?
+    @ObservationIgnored var scanTimeout: Stage1Watchdog?
     @ObservationIgnored var extractionRunToken: UInt64 = 0
     @ObservationIgnored var extractionJobUID: UUID?
 
@@ -1246,9 +1246,10 @@ final class AppModel {
     }
 
     func firstPipelineIssue(stages: [PipelineStage], language: String = "jpn", bitmap: Bool = false,
-                            inputs: StageCacheInputs? = nil) -> EngineCheck? {
+                            inputs: StageCacheInputs? = nil, fixture: EngineReadinessContext? = nil) -> EngineCheck? {
         let config = inputs?.engines ?? engines.configuration
-        var context = engines.readinessContext(modelCache, language: inputs?.preset.sourceLanguage ?? language)
+        let isolated = fixture != nil && SelfTest.requested && Store.isOverridden
+        var context = (isolated ? fixture : nil) ?? engines.readinessContext(modelCache, language: inputs?.preset.sourceLanguage ?? language)
         context.audioLanguageTag = inputs?.audioLanguageTag
         if let issue = EngineRegistry.firstIssue(in: stages, config: config, context: context) {
             return issue

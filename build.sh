@@ -31,9 +31,6 @@ identity="${SIGN_IDENTITY:-}"
 if (( release_signing )); then
   identity="${identity:-${DEVELOPER_ID_APP:-}}"
 fi
-if [[ -z "$identity" ]]; then
-  identity=$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 -o '"Apple Development: [^"]*"' | tr -d '"' || true)
-fi
 [[ -n "$identity" ]] || identity=-
 
 build_log=$(mktemp)
@@ -45,7 +42,11 @@ rm -f "$build_log"
 bin_dir=$(swift build --arch arm64 -c "$config" --package-path "$here" --scratch-path "$scratch" --show-bin-path)
 bin="$bin_dir/$target_name"
 cli_bin="$bin_dir/mls-cli"
-[[ -x "$bin" ]] || { echo "build failed"; exit 1; }
+for product in "$bin" "$cli_bin"; do
+  [[ -x "$product" ]] || { echo "error: missing required executable $product" >&2; exit 1; }
+  archs=$(lipo -archs "$product")
+  [[ "$archs" == arm64 ]] || { echo "error: expected arm64-only $product, got $archs" >&2; exit 1; }
+done
 stale=$(find "$here/Sources" -name '*.swift' -newer "$bin" | head -1)
 if [[ -n "$stale" ]]; then
   echo "build failed: binary is older than $stale"
@@ -61,11 +62,6 @@ app="$stage_dir/$display_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 exe="$app/Contents/MacOS/$target_name"
 cp "$bin" "$exe"
-built_archs=$(lipo -archs "$exe")
-if [[ "$built_archs" != "arm64" ]]; then
-  echo "error: expected arm64-only binary, got: $built_archs" >&2
-  exit 1
-fi
 
 # Remove build-machine search paths before signing.
 strip_build_rpaths() {
@@ -90,28 +86,51 @@ strip_build_rpaths() {
 }
 strip_build_rpaths "$exe"
 
-# Stage headless mls-cli alongside MultiLockOnSystem when built.
-cli_exe=""
-if [[ -x "$cli_bin" ]]; then
-  cli_exe="$app/Contents/MacOS/mls-cli"
-  cp "$cli_bin" "$cli_exe"
-  cli_archs=$(lipo -archs "$cli_exe")
-  if [[ "$cli_archs" != "arm64" ]]; then
-    echo "error: expected arm64-only mls-cli binary, got: $cli_archs" >&2
-    exit 1
-  fi
-  strip_build_rpaths "$cli_exe"
-fi
+cli_exe="$app/Contents/MacOS/mls-cli"
+cp "$cli_bin" "$cli_exe"
+strip_build_rpaths "$cli_exe"
 
-# Preserve SwiftPM-generated AppIntents metadata when emitted.
+# SwiftPM may emit only compiler constants. Extract from this configuration's app
+# target exclusively so the CLI, tests and stale products cannot supply metadata.
+resources="$app/Contents/Resources"
+actions="Metadata.appintents/extract.actionsdata"
 for intents_meta in \
-  "$bin_dir/Metadata.appintents" \
-  "$bin_dir/${target_name}_${target_name}.bundle/Metadata.appintents"; do
-  if [[ -d "$intents_meta" ]]; then
-    cp -R "$intents_meta" "$app/Contents/Resources/Metadata.appintents"
+  "$bin_dir/${target_name}_${target_name}.bundle" "$bin_dir"; do
+  if [[ -s "$intents_meta/$actions" && ! "$intents_meta/$actions" -ot "$bin" ]] && \
+     grep -aq 'RunSubtitleQCLintIntent' "$intents_meta/$actions"; then
+    cp -R "$intents_meta/Metadata.appintents" "$resources/"
     break
   fi
 done
+if [[ ! -s "$resources/$actions" ]]; then
+  configuration=Release
+  [[ "$config" != debug ]] || configuration=Debug
+  objects="$scratch/out/Intermediates.noindex/$target_name.build/$configuration/$target_name-p.build/Objects-normal/arm64"
+  [[ -d "$objects" ]] || objects="$bin_dir/$target_name.build"
+  constants="$stage_dir/app-constants.txt"
+  sources="$stage_dir/app-sources.txt"
+  if [[ -d "$objects" ]]; then
+    find "$objects" -type f -name '*.swiftconstvalues' | sort > "$constants"
+  fi
+  [[ -s "$constants" ]] || {
+    echo "error: no Metadata.appintents or $target_name compiler constants at $objects. Clean and rebuild with full Xcode selected." >&2
+    exit 1
+  }
+  find "$here/Sources/$target_name" -type f -name '*.swift' | sort > "$sources"
+  xcrun appintentsmetadataprocessor --output "$resources" \
+    --toolchain-dir "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain" \
+    --module-name "$target_name" --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" \
+    --xcode-version "$(xcodebuild -version | awk '/Build version/ {print $3}')" \
+    --platform-family macOS --deployment-target 27.0 --target-triple arm64-apple-macos27.0 \
+    --source-file-list "$sources" --swift-const-vals-list "$constants" || {
+      echo "error: app intent extraction failed. Check the selected Xcode toolchain and MLSAppIntents.swift." >&2
+      exit 1
+    }
+fi
+[[ -s "$resources/$actions" ]] || {
+  echo "error: missing or empty $actions. Check MLSAppIntents.swift and the application target's compiler constants." >&2
+  exit 1
+}
 
 sed -e "s/__BUILD__/$(date +%Y%m%d%H%M)/" "$here/Info.plist.in" > "$app/Contents/Info.plist"
 
@@ -175,25 +194,20 @@ fi
 
 xattr -cr "$app"
 sign_args=(--force --sign "$identity")
-if [[ "$identity" == "-" ]]; then
-  echo "warning: signing ad-hoc (-). Set SIGN_IDENTITY for certificate signing." >&2
-fi
 if (( release_signing )); then
   sign_args+=(--options runtime --timestamp --entitlements "$here/tools/entitlements.plist")
 fi
-if [[ -n "$cli_exe" && -x "$cli_exe" ]]; then
-  codesign "${sign_args[@]}" "$cli_exe" || {
-    rc=$?
-    echo "error: mls-cli signing failed (exit $rc)" >&2
-    exit "$rc"
-  }
-fi
+codesign "${sign_args[@]}" "$cli_exe" || {
+  rc=$?
+  echo "error: mls-cli signing failed (exit $rc)" >&2
+  exit "$rc"
+}
 codesign "${sign_args[@]}" "$app" || {
   rc=$?
   echo "error: app signing failed (exit $rc)" >&2
   exit "$rc"
 }
-codesign --verify --strict --verbose=2 "$app"
+"$here/tools/check-bundle.sh" "$app"
 
 # Swap existing bundles atomically on macOS. The EXIT trap removes the old copy.
 /usr/bin/python3 - "$app" "$installed_app" <<'PY'

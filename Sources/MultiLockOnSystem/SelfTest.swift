@@ -13,6 +13,21 @@ enum SelfTest {
     static var exitCode: Int32 = 0
     private static var failures = 0
     private static var count = 0
+    private static weak var checkingModel: AppModel?
+    private static var python: String { ProcessInfo.processInfo.environment["MLS_SELFTEST_PYTHON"] ?? "" }
+
+    // Inherited only by the preparation task of this particular mocked launch.
+    @TaskLocal nonisolated static var fixtureReadiness: EngineReadinessContext?
+
+    private static func runFixture(_ model: AppModel, start: () -> Void) async {
+        var readiness = EngineReadinessContext()
+        readiness.worker.hasInterpreter = FileManager.default.isExecutableFile(atPath: python)
+        readiness.worker.extras = [.romanize]
+        readiness.worker.hasDictionary = true
+        readiness.keys = [.gemini]
+        $fixtureReadiness.withValue(readiness) { start() }
+        await model.waitForExtraction()
+    }
 
     static func runIfRequested(model: AppModel, openSettings: OpenSettingsAction) {
         guard requested else { return }
@@ -23,6 +38,12 @@ enum SelfTest {
             return
         }
 
+        guard FileManager.default.isExecutableFile(atPath: python) else {
+            print("SELFTEST FAIL Missing worker interpreter. Run tools/selftest.sh with MLS_SELFTEST_PYTHON.")
+            finish(code: 1)
+            return
+        }
+        checkingModel = model
         Task {
             try? await Task.sleep(for: .seconds(0.5))
 
@@ -132,7 +153,7 @@ enum SelfTest {
             try? FileManager.default.createDirectory(at: fakeVenv, withIntermediateDirectories: true)
             await model.workerSync.resetEnvironment(dependencies: model.dependencies, rebuildAfterReset: false)
             check("Reset Environment deletes .venv cleanly", !FileManager.default.fileExists(atPath: fakeVenv.path))
-            try? FileManager.default.removeItem(at: testWorkerDir)
+            // Keep the synced package and its manifest for the stale-source test below.
 
             // 9. S-005: Local Model Cache verify and delete updates presence to Not Downloaded
             if let kotoba = LocalModelSpec.catalog.first {
@@ -295,7 +316,7 @@ enum SelfTest {
 
             // 13. S-008: Live multi-audio MKV import, ffprobe stream detection, auto-match & manual pin
             if let ffmpegPath = model.dependencies.probes[.ffmpeg]?.executablePath {
-                let sampleMKV = URL(fileURLWithPath: "/tmp/MultiLockOnSystem-selftest-multiaudio.mkv")
+                let sampleMKV = FileManager.default.temporaryDirectory.appending(path: "MultiLockOnSystem-selftest-multiaudio.mkv")
                 try? FileManager.default.removeItem(at: sampleMKV)
                 let genOK = await Self.generateTestMultiAudioMKV(ffmpegPath: ffmpegPath, outputURL: sampleMKV)
                 check("Generated live multi-audio test MKV via ffmpeg lavfi", genOK)
@@ -675,6 +696,8 @@ enum SelfTest {
                         if let jobUID = added.first,
                            let job = model.fetchJobs().first(where: { $0.uid == jobUID })
                         {
+                            job.enableAudioCrossCheck = false
+                            job.enableStage2VLM = false
                             model.startStage1Extraction(for: job.uid, forceRerun: true)
                             await model.waitForExtraction()
 
@@ -748,8 +771,10 @@ enum SelfTest {
                             )
 
                             // S-017 & S-018: Stage 2 contact sheet + strict JSON schema + memory handoff + cache persistence
-                            let repoWorkerVenvPython = "/Users/mobius/Desktop/Multi-Lock-on-System/worker/.venv/bin/python"
-                            if FileManager.default.isExecutableFile(atPath: repoWorkerVenvPython), detected.count >= 2 {
+                            let repoWorkerVenvPython = SelfTest.python
+                            let beforeWorkerChecks = count
+                            if detected.count >= 2 {
+                                job.enableStage2VLM = true
                                 let s2Launch = WorkerLaunchConfiguration(
                                     executablePath: repoWorkerVenvPython,
                                     arguments: ["-m", "multi_lock_on_system_worker.main", "--stdio"],
@@ -797,14 +822,15 @@ enum SelfTest {
                                 if let mockJSONData = try? JSONSerialization.data(withJSONObject: ["cues": mockItems]),
                                    let mockJSON = String(data: mockJSONData, encoding: .utf8)
                                 {
-                                    model.startStage2Extraction(
-                                        for: job.uid,
-                                        forceRerun: true,
-                                        launchOverride: s2Launch,
-                                        mockBatchResponses: ["{malformed-first-attempt", mockJSON],
-                                        mockRecropResponses: [recropMock]
-                                    )
-                                    await model.waitForExtraction()
+                                    await runFixture(model) {
+                                        model.startStage2Extraction(
+                                            for: job.uid,
+                                            forceRerun: true,
+                                            launchOverride: s2Launch,
+                                            mockBatchResponses: ["{malformed-first-attempt", mockJSON],
+                                            mockRecropResponses: [recropMock]
+                                        )
+                                    }
 
                                     let s2States = model.stageCacheStates(for: job)
                                     let s2Cached = model.stageCache.loadStage2OCR(jobUID: job.uid) ?? []
@@ -830,15 +856,17 @@ enum SelfTest {
                                         "recropExists=\(FileManager.default.fileExists(atPath: recropURL.path))"
                                     )
 
+                                    job.enableAudioCrossCheck = true
                                     // S-019: Live Stage 1.5 Audio STT round-trip + stage15/stt.json cache
                                     let sttMock = #"{"segments":[{"start_ms":500,"end_ms":2000,"text":"全リレー稼働。"},{"start_ms":2600,"end_ms":4300,"text":"軌道司令部より通信。"}]}"#
-                                    model.startStage15Extraction(
-                                        for: job.uid,
-                                        forceRerun: true,
-                                        launchOverride: s2Launch,
-                                        mockChunkResponses: [sttMock]
-                                    )
-                                    await model.waitForExtraction()
+                                    await runFixture(model) {
+                                        model.startStage15Extraction(
+                                            for: job.uid,
+                                            forceRerun: true,
+                                            launchOverride: s2Launch,
+                                            mockChunkResponses: [sttMock]
+                                        )
+                                    }
                                     let s15States = model.stageCacheStates(for: job)
                                     let s15Cached = model.stageCache.loadStage15STT(jobUID: job.uid) ?? []
                                     let wavURL = model.stageCache.stage15AudioURL(for: job.uid)
@@ -859,13 +887,14 @@ enum SelfTest {
                                         if let enrichData = try? JSONSerialization.data(withJSONObject: ["segments": enrichMockItems]),
                                            let enrichJSON = String(data: enrichData, encoding: .utf8)
                                         {
-                                            model.startStage25Extraction(
-                                                for: job.uid,
-                                                forceRerun: true,
-                                                launchOverride: s2Launch,
-                                                mockBatchResponses: [enrichJSON]
-                                            )
-                                            await model.waitForExtraction()
+                                            await runFixture(model) {
+                                                model.startStage25Extraction(
+                                                    for: job.uid,
+                                                    forceRerun: true,
+                                                    launchOverride: s2Launch,
+                                                    mockBatchResponses: [enrichJSON]
+                                                )
+                                            }
                                             let s25States = model.stageCacheStates(for: job)
                                             let s25Cached = model.stageCache.loadStage25Enrichment(jobUID: job.uid) ?? []
                                             let alignedCues = model.fetchCues().filter { $0.jobUID == job.uid }.sorted { $0.index < $1.index }
@@ -897,13 +926,14 @@ enum SelfTest {
                                                 if let qaData = try? JSONSerialization.data(withJSONObject: qaPayload),
                                                    let qaJSON = String(data: qaData, encoding: .utf8)
                                                 {
-                                                    model.startStage35Extraction(
-                                                        for: job.uid,
-                                                        forceRerun: true,
-                                                        launchOverride: s2Launch,
-                                                        mockBatchResponses: [qaJSON]
-                                                    )
-                                                    await model.waitForExtraction()
+                                                    await runFixture(model) {
+                                                        model.startStage35Extraction(
+                                                            for: job.uid,
+                                                            forceRerun: true,
+                                                            launchOverride: s2Launch,
+                                                            mockBatchResponses: [qaJSON]
+                                                        )
+                                                    }
                                                     let s35States = model.stageCacheStates(for: job)
                                                     check(
                                                         "Stage 3.5 QA writes advisory AI suggestion without mutating SubtitleCue.editedText",
@@ -933,17 +963,25 @@ enum SelfTest {
                                 }
                             }
 
+                            if count - beforeWorkerChecks != 6 {
+                                check("All six mocked OCR, STT, enrichment and QA checks ran", false,
+                                      "executed=\(count - beforeWorkerChecks), detected=\(detected.count)")
+                            }
+
                             // Verify Stop (⌘.) cancels an in-flight Stage 1 scan in under 1 second
                             let stopClock = ContinuousClock()
+                            job.enableAudioCrossCheck = false
+                            job.enableStage2VLM = false
                             model.startStage1Extraction(for: job.uid, forceRerun: true)
                             try? await Task.sleep(for: .milliseconds(40))
+                            let wasScanning = model.isExtracting && model.activeRunningStage == .stage1CueDetection
                             let stopStart = stopClock.now
                             model.stopExtraction()
                             await model.waitForExtraction()
                             let stopElapsed = stopClock.now - stopStart
                             check(
                                 "Stage 1 Stop (⌘.) cancels cleanly within 1 second and restores standby Dock icon",
-                                !model.isExtracting && stopElapsed < .seconds(1) && !isWarmActiveIcon(NSApp.applicationIconImage),
+                                wasScanning && !model.isExtracting && stopElapsed < .seconds(1) && !isWarmActiveIcon(NSApp.applicationIconImage),
                                 "elapsed=\(stopElapsed)"
                             )
 
@@ -1508,12 +1546,13 @@ enum SelfTest {
                 check(
                     "S-027 Sequential batch isolates single-job failure with inline error and completes subsequent job",
                     failedOK && completedOK,
-                    "failedStatus=\(failedStatusStr), okStatus=\(okStatusStr), cues=\(cuesCount)"
+                    "failedStatus=\(failedStatusStr), okStatus=\(okStatusStr), cues=\(cuesCount), error=\(completedBatchJob?.lastErrorMessage ?? "")"
                 )
                 check(
                     "S-027 Auto-Export writes .srt and styled .ass beside completed batch job",
                     FileManager.default.fileExists(atPath: autoSRT.path)
-                        && FileManager.default.fileExists(atPath: autoASS.path)
+                        && FileManager.default.fileExists(atPath: autoASS.path),
+                    completedBatchJob?.lastErrorMessage ?? ""
                 )
             }
 
@@ -1531,9 +1570,7 @@ enum SelfTest {
         companionMKVURL: URL,
         batchPreset: ShowPreset?
     ) async {
-        let repoWorkerVenvPython = "/Users/mobius/Desktop/Multi-Lock-on-System/worker/.venv/bin/python"
-        guard FileManager.default.isExecutableFile(atPath: repoWorkerVenvPython) else { return }
-
+        let repoWorkerVenvPython = SelfTest.python
         model.workerSync.syncSourcesOnLaunch()
         let s28Launch = WorkerLaunchConfiguration(
             executablePath: repoWorkerVenvPython,
@@ -1690,6 +1727,7 @@ enum SelfTest {
         vobSubJob.companionSubPath = subURL.path
         vobSubJob.companionVideoPath = ""
         vobSubJob.enableAudioCrossCheck = false
+        vobSubJob.enableStage2VLM = false
         vobSubJob.dvdSubtitleStreamID = 0x20
         model.container.mainContext.insert(vobSubJob)
         try? model.container.mainContext.save()
@@ -1708,8 +1746,9 @@ enum SelfTest {
         )
 
         // Stage 1 Bitmap Ingestion (bypasses FFmpeg video scan -> renders PNGs -> Apple Vision Engine A)
-        model.startStage1Extraction(for: vobSubJob.uid, forceRerun: true, launchOverride: s28Launch)
-        await model.waitForExtraction()
+        await runFixture(model) {
+            model.startStage1Extraction(for: vobSubJob.uid, forceRerun: true, launchOverride: s28Launch)
+        }
         let bitmapCues = model.fetchCues()
             .filter { $0.jobUID == vobSubJob.uid }
             .sorted { $0.index < $1.index }
@@ -1731,14 +1770,16 @@ enum SelfTest {
 
         // Feed decoded bitmap cues seamlessly into Stage 2 + Export (.srt & .ass with Top \an8)
         if bitmapCues.count == 2 {
+            vobSubJob.enableStage2VLM = true
             let s2BitmapMock = ##"{"cues":[{"id":"#001","text":"Hold fire for Veda.","confidence":0.99},{"id":"#002","text":"SECTOR SEVEN","confidence":0.98}]}"##
-            model.startStage2Extraction(
-                for: vobSubJob.uid,
-                forceRerun: true,
-                launchOverride: s28Launch,
-                mockBatchResponses: [s2BitmapMock]
-            )
-            await model.waitForExtraction()
+            await runFixture(model) {
+                model.startStage2Extraction(
+                    for: vobSubJob.uid,
+                    forceRerun: true,
+                    launchOverride: s28Launch,
+                    mockBatchResponses: [s2BitmapMock]
+                )
+            }
 
             let exportOut = dvdTmpDir.appending(path: "export", directoryHint: .isDirectory)
             try? FileManager.default.createDirectory(at: exportOut, withIntermediateDirectories: true)
@@ -1753,7 +1794,8 @@ enum SelfTest {
                 let srtOut = exported.srtURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
                 check(
                     "S-028 Decoded VobSub flows cleanly through Stage 2 into .srt and .ass with Top \\an8 preserved",
-                    srtOut.contains("Hold fire for Veda.")
+                    model.stageCache.loadStage2OCR(jobUID: vobSubJob.uid)?.count == 2
+                        && srtOut.contains("Hold fire for Veda.")
                         && assOut.contains("Hold fire for Veda.")
                         && assOut.contains("Top,,0,0,0,,{\\an8}SECTOR SEVEN"),
                     "srtLen=\(srtOut.count), assLen=\(assOut.count)"
@@ -1761,6 +1803,8 @@ enum SelfTest {
             } else {
                 check("S-028 Exported VobSub .srt and .ass", false)
             }
+        } else {
+            check("S-028 Stage 2 and export require both bitmap cues", false)
         }
 
         // Attach / Detach companion media toggles Audio STT eligibility cleanly
@@ -1832,7 +1876,7 @@ enum SelfTest {
         try? FileManager.default.createDirectory(at: m7TmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: m7TmpDir) }
 
-        let repoVenvPythonPath = "/Users/mobius/Desktop/Multi-Lock-on-System/worker/.venv/bin/python"
+        let repoVenvPythonPath = SelfTest.python
         model.workerSync.syncSourcesOnLaunch()
         let runtimeWorkerSrc = model.workerSync.runtimeDirectory.appending(path: "src", directoryHint: .isDirectory)
 
@@ -2263,7 +2307,7 @@ enum SelfTest {
 
         // S-034: JP CC direct Stage 2.5 enrichment (skipping Whisper!) + live polish_line CJK guard
         let uvPath = model.dependencies.probes[.uv]?.executablePath
-        let repoWorkerVenvPython = "/Users/mobius/Desktop/Multi-Lock-on-System/worker/.venv/bin/python"
+        let repoWorkerVenvPython = SelfTest.python
         let workerLaunch: WorkerLaunchConfiguration? = model.workerSync.makeLaunchConfiguration(uvPath: uvPath)
             ?? (FileManager.default.isExecutableFile(atPath: repoWorkerVenvPython)
                 ? WorkerLaunchConfiguration(
@@ -2507,8 +2551,11 @@ enum SelfTest {
 
     private static func check(_ name: String, _ ok: Bool, _ detail: String = "") {
         count += 1
-        if !ok { failures += 1 }
-        print(ok ? "PASS \(name)" : "FAIL \(name)\(detail.isEmpty ? "" : ": \(detail)")")
+        if ok { print("PASS \(name)"); return }
+        failures += 1
+        let evidence = [detail, checkingModel?.pipelineIssue?.detail, checkingModel?.extractionErrorMessage]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        print("FAIL \(name) \(evidence)")
     }
 
     private static func isWarmActiveIcon(_ image: NSImage?) -> Bool {

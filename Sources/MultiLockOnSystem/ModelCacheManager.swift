@@ -109,7 +109,7 @@ final class ModelCacheManager {
             return URL(fileURLWithPath: custom, isDirectory: true)
         }
         if Store.isOverridden {
-            return URL(fileURLWithPath: "/tmp/MultiLockOnSystem-test-models", isDirectory: true)
+            return Store.url.appendingPathExtension("test-models")
         }
         return AppConstants.modelsDirectory()
     }

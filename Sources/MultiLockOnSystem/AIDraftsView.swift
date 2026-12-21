@@ -146,9 +146,9 @@ struct AIDraftsPage: View {
 
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.sm)
         .gridProbe("ai-drafts-mode-switcher", area: "page")
+        .padding(.horizontal, Space.margin)
     }
 
     private var episodeDraftBody: some View {

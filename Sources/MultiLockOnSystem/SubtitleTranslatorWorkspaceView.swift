@@ -176,9 +176,9 @@ struct SubtitleTranslatorWorkspaceView: View {
                 }
             }
         }
-        .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.md)
         .gridProbe("relay-sources", area: "page")
+        .padding(.horizontal, Space.margin)
     }
 
     private func dropZoneCard(
@@ -382,9 +382,9 @@ struct SubtitleTranslatorWorkspaceView: View {
                 }
             }
         }
-        .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.md)
         .gridProbe("relay-options", area: "page")
+        .padding(.horizontal, Space.margin)
     }
 
     private func appleAvailabilityTone(_ state: AppleTranslationAvailabilityState) -> StatusTone {

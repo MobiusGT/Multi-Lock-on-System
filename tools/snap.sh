@@ -3,10 +3,12 @@
 # Usage: tools/snap.sh            all pages
 #        APP_SNAPSHOT_PAGES=capture-queue,settings tools/snap.sh
 #        tools/snap.sh -AppleShowScrollBars Always
-set -u
+set -eu
 app="$HOME/Applications/Multi Lock-on System.app/Contents/MacOS/MultiLockOnSystem"
-store="/tmp/MultiLockOnSystem-test.store"
-shots="/tmp/MultiLockOnSystem-shots"
+base="${MLS_SNAPSHOT_ROOT:-/tmp}"
+mkdir -p "$base"
+store="$base/MultiLockOnSystem-test.store"
+shots="$base/MultiLockOnSystem-shots"
 rm -rf "$HOME/Library/Saved Application State/com.mobiusgt.multi-lock-on-system.savedState"
 rm -f "$store" "$store-shm" "$store-wal"
 rm -rf "$shots"
