@@ -122,10 +122,10 @@ Each stage computes a deterministic SHA-256 fingerprint of its upstream artifact
 4. `uv sync --extra ...` runs *only* when `pyproject.toml`, `uv.lock`, or the user's selected engine extras changed (or `.venv` is missing).
 
 ### Apple Silicon Memory Handoff
-Local MLX/PyTorch stages (e.g., Stage 1.5 `mlx-whisper` followed by Stage 2 `mlx-vlm` or Stage 2.5 local LLM) run in stage-scoped worker subprocesses (or trigger explicit `mx.metal.clear_cache()` + `gc.collect()` + subprocess exit) before the next heavy local model loads, keeping unified memory headroom safe on 16–32 GB Macs.
+Local MLX/PyTorch stages (e.g., Stage 1.5 `mlx-whisper` followed by Stage 2 `mlx-vlm` or Stage 2.5 `mlx-lm`) run in stage-scoped worker subprocesses (or trigger explicit `mx.metal.clear_cache()` + `gc.collect()` + subprocess exit) before the next heavy local model loads, keeping unified memory headroom safe on 16–32 GB Macs.
 
 ## 7. Settings Tabs (`⌘,`)
-1. **Dependencies (`shippingbox`):** `uv`, `ffmpeg`/`ffprobe`, Python Worker `.venv` + modular extras (`base`, `audio`, `mlx-vlm`, `paddle`, `romanize`), Local Model Cache Manager (Download/Verify/Delete + disk sizes), `Locate…` overrides, `Install / Update All`, and collapsible streaming log.
+1. **Dependencies (`shippingbox`):** `uv`, `ffmpeg`/`ffprobe`, Python Worker `.venv` + modular extras (`base`, `audio`, `mlx-vlm`, `mlx-lm`, `paddle`, `romanize`), Local Model Cache Manager (Download/Verify/Delete + disk sizes), `Locate…` overrides, `Install / Update All`, and collapsible streaming log.
 2. **Engines & Pipeline (`cpu`):** Pipeline Preset selector + 5 stage cards (Stage 1, Stage 1.5, Stage 2, Stage 2.5 Romanizer/Translator, Stage 3.5 QA) with engine picker, model picker/custom ID, status badge (`Ready`, `Not Downloaded`, `API Key Missing`, `Loaded in RAM`), Keychain API key field, `Test Engine` button, and `Advanced Parameters` disclosure.
 3. **Appearance (`paintpalette`):** Accent color picker (`System` default + swatches via `ThemeStore`), keeping light/dark tied to macOS.
 

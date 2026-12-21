@@ -65,6 +65,7 @@ private struct FlaggedReviewWorkspace: View {
     @State private var showWaveform = false
     @State private var search = ""
     @State private var qcFixableCount = 0
+    @State private var pageWidth: CGFloat = LayoutMetric.windowDefaultWidth
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
 
     init(jobID: UUID?) {
@@ -79,6 +80,7 @@ private struct FlaggedReviewWorkspace: View {
     @State private var fullFrameCue: SubtitleCue?
     @FocusState private var isEditorFocused: Bool
 
+    private var isNarrow: Bool { pageWidth < LayoutMetric.compactPageWidth }
     private var filteredCues: [SubtitleCue] { index.visible }
     private var rewrapJobUID: UUID? { selectedCue?.jobUID ?? model.selectedJobUID ?? activeJobCues.first?.jobUID }
     private var selectedCue: SubtitleCue? { index.selected(model.selectedCueUID) }
@@ -190,7 +192,11 @@ private struct FlaggedReviewWorkspace: View {
             } else {
                 HStack(alignment: .top, spacing: 0) {
                     cueListPane
-                        .frame(minWidth: 260, idealWidth: 296, maxWidth: 332) // grid: ok split pane proportions
+                        .frame(
+                            minWidth: LayoutMetric.reviewListMinWidth,
+                            idealWidth: isNarrow ? LayoutMetric.reviewListMinWidth : 296,
+                            maxWidth: isNarrow ? LayoutMetric.reviewListMinWidth : 332
+                        )
                         .overlay(alignment: .trailing) { Divider() }
                     if let cue = selectedCue {
                         activeReviewDetailPane(for: cue)
@@ -200,7 +206,9 @@ private struct FlaggedReviewWorkspace: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // A zero minimum makes this frame report the width the window offers, not what its rows ask for.
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .gridArea("page")
         .kitMotion(.smooth, value: model.showFindReplaceBar)
         .kitMotion(.smooth, value: showWaveform)
@@ -511,7 +519,7 @@ private struct FlaggedReviewWorkspace: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 // Header: Cue index, timestamps, confidence, Verify & Next primary CTA
-                HStack(alignment: .center, spacing: Space.sm) {
+                AdaptiveRow(wraps: isNarrow) {
                     Text("#\(String(format: "%03d", cue.index))")
                         .font(.title3.weight(.semibold))
                         .monospacedDigit()
@@ -552,7 +560,7 @@ private struct FlaggedReviewWorkspace: View {
                         StatusBadge(title: "Verified", symbol: "checkmark.circle.fill", tone: .ready)
                     }
 
-                    Spacer(minLength: Space.sm)
+                    if !isNarrow { Spacer(minLength: Space.sm) }
 
                     Button {
                         model.toggleAudioClip(for: cue)
@@ -734,7 +742,7 @@ private struct FlaggedReviewWorkspace: View {
                         review
 
                         // Quick Cue Formatting & Triage Toggles
-                        HStack(spacing: Space.sm) {
+                        AdaptiveRow(wraps: isNarrow) {
                             quickToggleButton(
                                 title: "Italic",
                                 symbol: "italic",
@@ -774,7 +782,7 @@ private struct FlaggedReviewWorkspace: View {
                                 model.toggleCueTypeset(uid: cue.uid, undoManager: undoManager)
                             }
 
-                            Spacer(minLength: Space.sm)
+                            if !isNarrow { Spacer(minLength: Space.sm) }
 
                             Button {
                                 model.openSplit(cue)

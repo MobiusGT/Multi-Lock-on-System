@@ -108,6 +108,9 @@ struct DependenciesSettings: View {
                         if extra == .mastering {
                             Spacer(minLength: Space.xs)
                             masteringBadge
+                        } else if extra == .mlxLM {
+                            Spacer(minLength: Space.xs)
+                            textLLMControls
                         }
                     }
                 }
@@ -164,7 +167,7 @@ struct DependenciesSettings: View {
                 Text("Python Worker Environment")
                 InfoPopoverButton(
                     title: "Python Worker Extras",
-                    message: "Each optional extra powers specific local pipeline stages:\n\n• audio (mlx-whisper): Stage 1.5 Audio Speech-to-Text\n• audio-hf and audio-haas: Transformers and Haas transcription\n• diarization: WavLM speaker matching across chunks. Download WavLM Base Plus SV below.\n• mlx-vlm: Stage 2 & Stage 2.5 local Apple Silicon Vision/LLM engines\n• paddle (RapidOCR): Stage 2 fast local OCR\n• romanize: Stage 2.5 offline Japanese, Chinese, and Korean romanization\n• mastering (FontCollector + VideoTimestamps): Export font collection, ASS hygiene checks and frame-boundary timing snap"
+                    message: "Each optional extra powers specific local pipeline stages:\n\n• audio (mlx-whisper): Stage 1.5 Audio Speech-to-Text\n• audio-hf and audio-haas: Transformers and Haas transcription\n• diarization: WavLM speaker matching across chunks. Download WavLM Base Plus SV below.\n• mlx-vlm: Stage 2 local Apple Silicon Vision engines\n• mlx-lm: Stage 2.5 and Stage 3.5 Local LLM translation, polish and QA\n• paddle (RapidOCR): Stage 2 fast local OCR\n• romanize: Stage 2.5 offline Japanese, Chinese, and Korean romanization\n• mastering (FontCollector + VideoTimestamps): Export font collection, ASS hygiene checks and frame-boundary timing snap"
                 )
             }
         } footer: {
@@ -491,13 +494,33 @@ struct DependenciesSettings: View {
                 : check.detail.isEmpty ? "Install the Mastering Tools extra, then verify the worker" : check.detail)
     }
 
+    /// Same check Stage 2.5 readiness uses, plus a one-click install of this extra with the other checked ones.
+    @ViewBuilder
+    private var textLLMControls: some View {
+        let title = WorkerExtra.mlxLM.title
+        let check = model.engines.readinessContext(model.modelCache).textLLM()
+        StatusBadge(title: check.status.badgeTitle, symbol: check.status.symbol, tone: check.status.tone)
+            .help(check.status.isReady ? "\(title) is installed in the worker environment" : check.detail)
+        if !check.status.isReady {
+            Button("Install") {
+                model.workerSync.toggleExtra(.mlxLM, isEnabled: true, undoManager: undoManager)
+                Task { await model.workerSync.installOrUpdateSelectedExtras(dependencies: model.dependencies) }
+            }
+            .controlSize(.small)
+            .disabled(model.dependencies.isBusy || model.dependencies.probes[.uv]?.isInstalled != true)
+            .help("Install \(title) together with the other checked extras")
+            .accessibilityLabel("Install \(title)")
+        }
+    }
+
     private func workerExtraHelp(_ extra: WorkerExtra) -> String {
         switch extra {
         case .audioHF: "Install Transformers, PyTorch and Accelerate for Kotoba, Anime Whisper, Qwen3-ASR and MOSS"
         case .audioHaas: "Install haas-mlx for local Haas transcription with Python 3.12 or later"
         case .diarization: "Install PyTorch and Transformers, then download WavLM Base Plus SV in Local Model Cache"
         case .audio: "Install mlx-whisper for Stage 1.5 local Audio Speech-to-Text"
-        case .mlxVLM: "Install mlx-vlm for Stage 2 & Stage 2.5 local Apple Silicon Vision LLMs"
+        case .mlxVLM: "Install mlx-vlm for Stage 2 local Apple Silicon Vision LLMs"
+        case .mlxLM: "Install mlx-lm for local translation, polish and QA in Stage 2.5 and Stage 3.5"
         case .paddle: "Install RapidOCR with bundled weights for Stage 2 local PaddleOCR"
         case .mastering: "Install FontCollector and VideoTimestamps for Export font collection, ASS hygiene checks and frame-boundary timing snap"
         case .romanize: "Install deterministic local Japanese, Chinese, and Korean romanizers"
@@ -881,13 +904,27 @@ private struct LocalModelCacheRow: View {
                 Spacer(minLength: Space.sm)
 
                 if isDownloadingThis {
-                    let downloadProgress = model.modelCache.downloadProgress
-                    ProgressView(value: downloadProgress)
-                        .frame(width: Space.section * 2)
-                    Text("\(Int(downloadProgress * 100))%")
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    let progress = model.modelCache.downloadProgress
+                    VStack(alignment: .trailing, spacing: 2) {
+                        HStack(spacing: Space.sm) {
+                            // The value-less bar animates while the worker still reads file sizes.
+                            Group {
+                                if let fraction = progress.fraction {
+                                    ProgressView(value: fraction)
+                                } else {
+                                    ProgressView().progressViewStyle(.linear)
+                                }
+                            }
+                            .frame(width: Space.section * 2)
+                            .accessibilityLabel("Downloading \(status.spec.displayName)")
+                            if let percent = progress.percentText { Text(percent) }
+                        }
+                        Text(progress.bytesText ?? "Checking files…")
+                    }
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
                     Button("Stop", action: onStop)
                         .controlSize(.small)
                         .help("Stop downloading \(status.spec.displayName)")

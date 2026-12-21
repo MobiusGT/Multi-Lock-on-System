@@ -19,6 +19,7 @@
 //      "=name|" same center, "=name_" same bottom.
 //   8. The page area fits between the toolbar and the bottom of the window. Only an area
 //      marked "scrolls" (the content of a scroll view) may run past the bottom.
+//      The page area also stays inside the window's left and right edges.
 //   9. No probe in the page starts under the toolbar.
 //  10. Sub Compare shows at least 160 pt of its rows.
 // Rules 8 and 9 read "contentTop" (where the toolbar ends) from the file. Sheets and
@@ -101,6 +102,9 @@ for path in paths {
         }
         if page.scrolls != true, page.maxY > windowHeight + gapTolerance {
             problems.append("page ends at \(fmt(page.maxY)), \(fmt(page.maxY - windowHeight)) pt below the \(fmt(windowHeight)) pt window")
+        }
+        if let windowWidth = file.window?["width"], page.x < -gapTolerance || page.maxX > windowWidth + gapTolerance {
+            problems.append("page spans \(fmt(page.x)) to \(fmt(page.maxX)), wider than the \(fmt(windowWidth)) pt window")
         }
         if let contentTop = file.window?["contentTop"] {
             if page.y < contentTop - gapTolerance {

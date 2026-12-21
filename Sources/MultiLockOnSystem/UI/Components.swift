@@ -143,6 +143,66 @@ struct SectionCard<Content: View>: View {
     }
 }
 
+/// Lays views out left to right at their ideal width and starts a new line when the next one does not fit.
+nonisolated struct WrappingRow: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let lines = lines(for: subviews, width: proposal.width ?? .infinity)
+        return CGSize(
+            width: lines.map(\.width).max() ?? 0,
+            height: lines.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, lines.count - 1))
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for line in lines(for: subviews, width: bounds.width) {
+            var x = bounds.minX
+            for (index, size) in line.items {
+                subviews[index].place(at: CGPoint(x: x, y: y + line.height / 2), anchor: .leading, proposal: .init(size))
+                x += size.width + spacing
+            }
+            y += line.height + spacing
+        }
+    }
+
+    private struct Line {
+        var items: [(index: Int, size: CGSize)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func lines(for subviews: Subviews, width: CGFloat) -> [Line] {
+        var lines: [Line] = []
+        for index in subviews.indices {
+            var size = subviews[index].sizeThatFits(.unspecified)
+            if size.width > width { size = subviews[index].sizeThatFits(.init(width: width, height: nil)) }
+            // Layout rounds widths, so a line that fits exactly may measure a hair wider here.
+            if let last = lines.last, last.width + spacing + size.width <= width + 0.5 {
+                lines[lines.count - 1].width += spacing + size.width
+            } else {
+                lines.append(Line(width: size.width))
+            }
+            lines[lines.count - 1].items.append((index, size))
+            lines[lines.count - 1].height = max(lines[lines.count - 1].height, size.height)
+        }
+        return lines
+    }
+}
+
+/// A control row that wraps on narrow pages. Views keep their identity, so shortcuts and popovers exist once.
+/// Leave out any `Spacer` while `wraps` is true.
+struct AdaptiveRow<Content: View>: View {
+    let wraps: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let layout = wraps ? AnyLayout(WrappingRow(spacing: Space.sm)) : AnyLayout(HStackLayout(spacing: Space.sm))
+        layout { content }
+    }
+}
+
 /// Full-row clickable disclosure control so clicking anywhere on the chevron,
 /// label, or trailing empty row area toggles expansion cleanly.
 struct FullRowDisclosure<Content: View>: View {

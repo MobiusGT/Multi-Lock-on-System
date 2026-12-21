@@ -81,12 +81,12 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `StageCacheManager.swift`, `Stage2EscalationHelper.swift` | `StageCacheManager` (`Cache/<id>/`, legacy stage adoption, `clearJobCache` / `clearAllJobCaches`, `deleteJob`, 12-14b `saveStage15SpeakerCentroids`/`loadStage15SpeakerCentroids`), `StageCacheRecord`, `StageFingerprintSet`, cached cues, 12-13 `honorificsFingerprint` (Stage 2.5 keyed on honorifics policy + custom rules; defaults keep old caches); `Stage2EscalationHelper` tiers |
 | `Stage25EnrichmentEngine.swift`, `Stage35TranslationQAEngine.swift` | `CachedEnrichedSTTSegment` (12-9b `englishWithHonorifics`/`honorificSpans`), `AlignedSTTContext`, `STTTimestampAligner` (span-shifting join); `ReleaseNotesBuilder`, `TranslationRevisionEntry` |
 | `AppleSubtitleText.swift` | 12-10 `AppleSubtitleText` (compact batches, script validation, dictionary readings), `AppleTextError` (macOS 27 generation errors) |
-| `EngineReadiness.swift` | `SpeechInventory`, `EngineReadinessContext` (including `foundationCheck` and `mastering()`), `EngineRequirement`, `EngineCheck`, `EngineEndpoint` and live probe evidence for Settings and preflight |
+| `EngineReadiness.swift` | `SpeechInventory`, `EngineReadinessContext` (including `foundationCheck`, `textLLM()` and `mastering()`), `EngineRequirement`, `EngineCheck`, `EngineEndpoint` and live probe evidence for Settings and preflight |
 | `EngineRegistry.swift`, `GeminiModelCatalog.swift`, `ASRModelCapabilities.swift` | `PipelineStage`, `Stage1Engine`, `Stage15STTEngine`, hosted tiers; `GeminiModelCatalog`; `ASRModelCapabilities` |
 | `WorkerProtocol.swift` | `WorkerCommand` and every worker payload/response type; 11C-3b `WorkerSpeakerStitchingReport` (`WorkerStage15STTResult.speakerStitching`); 12-14b `speakerCentroids` (`speaker_centroids`) on Stage 1.5 + `characterSheetContext`/`speakerLabel` on Stage 3.5 QA; 12-4 `WorkerHonorificSpan`, Stage 2.5 `honorificsPolicy`/`customHonorifics`/`englishWithHonorifics`; 12-9a `WorkerCollectFontsPayload`/`WorkerFontCollectionResult`, `WorkerSnapFrameTimingPayload`/`WorkerFrameTimingResult`, `WorkerFrameRate`, `WorkerOutOfBoundsMode`, `WorkerHygieneASSPayload`/`WorkerASSHygieneResult` |
-| `WorkerProcessClient.swift`, `WorkerSyncPlan.swift` | `WorkerLaunchConfiguration.validated(for:)` credential binding, `WorkerProcessClient` (12-10b `Cache/<id>/stage2` input staging + cleanup); `WorkerManifest`, `WorkerExtra.mastering`, `WorkerSyncPlan`, `WorkerInstallation` |
+| `WorkerProcessClient.swift`, `WorkerSyncPlan.swift` | `WorkerLaunchConfiguration.validated(for:)` credential binding, `WorkerProcessClient` (12-10b `Cache/<id>/stage2` input staging + cleanup); `WorkerManifest`, `WorkerExtra` (one Settings > Dependencies row per case, including `.mlxLM` and `.mastering`), `WorkerSyncPlan`, `WorkerInstallation` |
 | `DependencyResolver.swift`, `DependencyCommandBuilder.swift` | `DependencyTool`, `DependencyResolver`, `ReadinessSummary`, install command plans |
-| `ModelCacheScanner.swift`, `MemoryBudgetPolicy.swift` | `ModelCacheScanner`, `LocalModelSpec`; `MemoryBudgetPolicy`, `ModelFitRating` |
+| `ModelCacheScanner.swift`, `ModelDownloadProgress.swift`, `MemoryBudgetPolicy.swift` | `ModelCacheScanner`, `LocalModelSpec`; `ModelDownloadProgress` (worker download events to a 0…1 fraction); `MemoryBudgetPolicy`, `ModelFitRating` |
 | `KeychainStore.swift`, `RemoteServerProfile.swift`, `BoundedHTTP.swift` | `SecretStoring`, `MacOSKeychainStore`; `RemoteServerProfile`/discovery; `RejectProviderRedirects` |
 | `BatchFolderScanner.swift`, `SmartDropRouter.swift`, `STTLanguageHintHelper.swift` | `BatchFolderScanner` (12-11 `.bdmvDisc` single-disc discovery, never emits `BDMV/STREAM/*.m2ts`); `SmartDropRouter` (12-11 `.bdmvDisc` routing); `STTLanguageHintHelper` |
 | `StyleSampleStorage.swift`, `SafeFiles.swift`, `SubtitleTime.swift`, `AppConstants.swift`, `DockIconPolicy.swift` | `ExportFileSafety` (canonical paths and device/inode checks), Style samples + 12-14b `CharacterThumbnailStorage` (confined `<base>/presets/<presetUID>/characters/<uuid>.png`); `SafeFiles`, `CropPathResolver`; time helpers; constants; `DockIconPolicy` |
@@ -157,10 +157,10 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `CaptureQueueView.swift`, `FrameScrubberService.swift`, `STTCompareView.swift` | `CaptureQueuePage`, `FrameScrubberController`; `STTComparePage` |
 | `EngineManager.swift`, `DependencyManager.swift`, `ModelCacheManager.swift`, `WorkerSyncService.swift`, `MediaProbeService.swift` | Engine config, dependency/model state, worker venv sync, ffprobe facade |
 | `MenuBarMonitorView.swift`, `AppIconController.swift`, `NotificationService.swift`, `AudioClipPlayerService.swift` | Menu bar monitor leaves, standby/active Dock icon, notifications, audio clips |
-| `SelfTest.swift`, `Snapshot.swift`, `SeedData.swift`, `Benchmark.swift` | `SelfTest` checks, `tools/snap.sh` snapshots, seeded mock data, `BenchmarkRunner` |
+| `SelfTest.swift`, `Snapshot.swift`, `SeedData.swift`, `Benchmark.swift` | `SelfTest` checks, `tools/snap.sh` snapshots (`APP_SNAPSHOT_PAGES`, `APP_SNAPSHOT_SIZE`), seeded mock data, `BenchmarkRunner` |
 | `SettingsView.swift`, `UI/EnginesSettings.swift`, `UI/DependenciesSettings.swift`, `UI/RemoteServersSettingsSection.swift`, `UI/AppearanceSettings.swift` | Settings tabs, stage cards, `AppleSpeechSettings`, model rows, remote servers, accent picker |
 | `UI/Grid.swift`, `UI/Layout.swift`, `UI/Motion.swift`, `UI/Radius.swift`, `UI/Surfaces.swift`, `UI/Theme.swift` | Tokens: `Space`, `GridProbes`, `LayoutMetric`, `Motion`, `Radius`, `Surface`, `Theme`/`Palette` |
-| `UI/Components.swift`, `UI/WindowBehavior.swift` | `StatusBadge`, `InlineBanner`, `SectionCard`, `AdaptiveOptionPicker`, `InfoPopoverButton`; window hooks |
+| `UI/Components.swift`, `UI/WindowBehavior.swift` | `StatusBadge`, `InlineBanner`, `SectionCard`, `AdaptiveOptionPicker`, `InfoPopoverButton`, `AdaptiveRow` and `WrappingRow` (control rows that wrap on narrow pages); window hooks |
 | `DesignKit/KitTokens.swift`, `KitMotion.swift`, `KitGlass.swift`, `KitConfidence.swift`, `KitGallery.swift` | `KitInk`, `KitMetric`, `KitMotion`, `KitGlassSurface` (behind `kitGlassPill`/`kitGlassPanel`), `KitGlassToggleStyle` (`.kitGlass`), `kitGlassContainer`/`kitGlassButton`/`kitGlassTransition`, `KitInk.mediaDim`/`opaqueChrome`, confidence colors, `KitGalleryView` |
 | `DesignKit/Components/PsychoFramePlayerController.swift`, `PsychoFramePlayerView.swift` | `PlaybackAudioOwnership`, `AudioTransport`, PsychoFrame wrapper (`openVideo(source:)`, `playbackMessage(for:)`, `setLiveASSScript`/`clearLiveASSScript`), `ASSMatrixMismatch`, waveform slicer; player view, `PlayerHDROutputControl` (mode badge), scrubber, safe-area guides, 12-18 persisted `TitleSafeGuideToggle`/`TitleSafeGuideOverlay` |
 | `DesignKit/Components/AudioWaveformStripView.swift`, `ReviewControls.swift` | `AudioWaveformStripView` (ghost bar; `.compact` default, 12-6b expanded Peak + RMS / spectrogram canvas, ruler, 4 pt drag threshold, 12-12 `onVisibleRangeChange` axis report), shared leaf `WaveformPlayhead`, `CueWaveformPanel`; `ReviewKeyMonitor` (J/K/Space/⇧Space/T/M/B/1–4), `CueReviewToolbar` (optional grid `probe`) |
@@ -230,6 +230,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | --- | --- |
 | `main.py`, `protocol.py` | `handle_request()` command dispatch (`_handle_mastering` for 12-4 commands), `health_payload()`; `parse_request_line()`, `emit_event()` |
 | `credentials.py`, `provider_http.py`, `safety.py` | `resolve_api_key()`, `validate_base_url()`; bounded HTTP `post()`; `bounded_json()`, `redact()`, atomic writes |
+| `model_download.py` | Settings model downloads: `DownloadReporter` (throttled byte and file progress as NDJSON), `progress_class()`, `download_model()` |
 | `rate_limit.py`, `telemetry.py`, `memory.py` | `classify_rate_limit_error()`, `BatchCheckpointStore`; `TokenUsageAccumulator`; MLX/PyTorch memory release |
 | `stage15_stt.py`, `stt_reconcile.py` | Stage 1.5 STT (`sanitize_initial_prompt()`, MOSS, Whisper, `_stitch_and_merge_chunks()`, 12-22 `vocalIsolationMode` wiring); dual-dialogue reconcile, S-038 overlap stitching (`remap_chunk_speakers_by_overlap()`, `merge_stitched_chunk_segments()`) |
 | `vocal_isolation.py`, `selective_reextract.py` | 12-22 zero-new-dependency local vocal isolation (`isolate_vocals_spectral` Mid-Side + 85 Hz–8 kHz Wiener, `detect_local_neural_separator` offline `demucs`/`audio-separator` with fallback & accelerator teardown) and confined `selective_reextract` handler (`re_ocr`, `rebuild_temporal_median`, `re_transcribe_slice`, `re_run_qa_slice`) |
@@ -249,6 +250,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | File | Owns / Key Symbols |
 | --- | --- |
 | `test_font_mastering.py`, `test_frame_timing.py`, `test_ass_hygiene.py`, `test_honorifics.py` | 12-4 mastering and honorifics handlers |
+| `test_model_download.py` | Download progress events with a mocked `snapshot_download` |
 | `test_raw_sign_ocr.py`, `test_subtitle_translator.py`, `test_vocal_isolation_and_reextract.py` | 12-20b-2 raw sign OCR; 12-20c relay translation; 12-22 vocal isolation and selective re-extraction |
 
 ## Repo Root
@@ -257,7 +259,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | --- | --- |
 | `Info.plist.in`, `.github/workflows/ci.yml`, `.github/workflows/release.yml` | Release version source; manual macOS 27 test, lint and bundle workflow; manual DMG release workflow |
 | `build.sh`, `tools/check-bundle.sh` | App target intent extraction, `mls-cli` staging, bundled `Licenses/` texts, required arm64 executables and nested and final signature verification |
-| `tools/selftest.sh`, `tools/snap.sh`, `tools/check-layout.swift` | Isolated fixture interpreter (`MLS_SELFTEST_PYTHON`), snapshot root (`MLS_SNAPSHOT_ROOT`) and layout checks, including toolbar overlap, page overflow and visible Sub Compare rows |
+| `tools/selftest.sh`, `tools/snap.sh`, `tools/check-layout.swift` | Isolated fixture interpreter (`MLS_SELFTEST_PYTHON`), snapshot root (`MLS_SNAPSHOT_ROOT`) and layout checks, including toolbar overlap, page overflow (height and width) and visible Sub Compare rows |
 | `tools/make_dmg.sh`, `tools/dmgbuild_settings.py` | arm64 DMG and `.sha256` packaging into `dist/`; installer window layout with `Licenses/` and `THIRD_PARTY_NOTICES.md` |
 | `THIRD_PARTY_NOTICES.md` | Upstream attributions: embedded engine and its static libraries, sample content, worker packages, external tools, downloaded models and architectural references |
 

@@ -711,7 +711,7 @@ public enum EngineRegistry: Sendable {
     public static func requiredExtras(for config: EngineConfiguration) -> Set<WorkerExtra> {
         let context = EngineReadinessContext()
         return Set(PipelineStage.allCases.flatMap { context.requirements(for: $0, config: config) }.compactMap {
-            if case .local(let extra, _, _) = $0 { return extra }
+            if case .local(let extra, _) = $0 { return extra }
             return nil
         })
     }

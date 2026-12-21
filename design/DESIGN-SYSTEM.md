@@ -23,6 +23,7 @@ Native macOS 27 Liquid Glass throughout (Apple Silicon `arm64`, macOS 27.0+). Vi
 
 ## Layout (`UI/Layout.swift`)
 - Standardize shell widths (`sidebarMin 200`, `sidebarIdeal 220`, `sidebarMax 240`, `inspectorMin 240`, `inspectorIdeal 280`, `inspectorMax 340`, `settingsWidth 520`, `windowMinWidth 880`, `windowMinHeight 560`).
+- Pages must fit the `880 pt` minimum window, which leaves about `640 pt` beside the sidebar. Below `compactPageWidth 880`, wrap dense control rows with `AdaptiveRow(wraps:)` instead of letting them widen the page.
 - Sheets use `sheetCompact 360`, `sheetRegular 480`, or `sheetWide 640`. Never hard-code control heights; use `.controlSize`.
 
 ## Motion (`UI/Motion.swift`)

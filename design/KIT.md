@@ -46,7 +46,7 @@ Inline token-level diff bar in **Flagged Review** comparing Engine A baseline te
 ### 4. `PsychoFramePlayerView`
 Embedded `PsychoFrame` video preview and transport chrome in **Sub Compare** (`⌘6`), Timing Fixer, AI Drafts, Karaoke, the Blu-ray playlist picker and the Pop-Out Monitor.
 - **Anatomy:** Chromeless Metal `PsychoFrameViewport` with a leaf-isolated timecode and scrubber, plus MLS-owned Liquid Glass pills: transport (keyframe and frame steps, Play/Pause, `A-B` loop ±250 ms, `0.5×`–`2.0×` speed, volume), HDR output, and QC (audio track, Title-Safe Guide, Collision Boxes, Onion-Skin, Eyedropper, Deinterlace, YCbCr Matrix, `Set Start`/`Set End` from playhead).
-- **Sizes:** Full width puts a `224 pt` video above the controls. `isCompact` puts a 16:9 video (`96–224 pt` tall) beside them. Sub Compare uses it when the window cannot show the full player, waveform and timeline while keeping `200 pt` for its rows.
+- **Sizes:** Full width puts a `224 pt` video above the controls. `isCompact` puts a 16:9 video (`96–224 pt` tall) beside them. Sub Compare uses it when the window cannot show the full player, waveform and timeline while keeping `200 pt` for its rows. On narrow pages the video shrinks so the controls keep `420 pt`, and the control rows wrap.
 - **States:** `ready` (live playback with the Master `.ass` overlay), `loading`, `noVideo` (inline `Attach Video…` stage), and `preview` (gallery and snapshots, no engine or media). A status note reports playback problems inline.
 
 ### 5. `AudioWaveformStripView`

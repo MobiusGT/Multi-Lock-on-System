@@ -63,7 +63,7 @@ struct EngineRegistryTests {
         #expect(offline24.stage2Model == "mlx-community/Qwen3.8-27B-4bit")
         #expect(offline24.translatorEngine == .localLLM)
         #expect(EngineRegistry.matchingPreset(for: offline24) == .localOffline)
-        #expect(EngineRegistry.requiredExtras(for: offline24) == [.audioHF, .mlxVLM, .romanize])
+        #expect(EngineRegistry.requiredExtras(for: offline24) == [.audioHF, .mlxVLM, .mlxLM, .romanize])
 
         let offline12 = EngineRegistry.configuration(for: .localOffline, visionBudgetGB: 12.0)
         #expect(offline12.stage2Model == "mlx-community/gemma-4-12b-it-4bit")
@@ -251,10 +251,42 @@ struct EngineRegistryTests {
         c.translatorEngine = .localLLM
         #expect(status() == .packageNotInstalled)
         context.worker.extras.insert(.mlxVLM)
-        context.worker.hasMLXLM = true
+        #expect(status() == .packageNotInstalled)
+        context.worker.extras.insert(.mlxLM)
         #expect(status() == .weightsNotDownloaded)
         context.verifiedModels.insert(c.translatorModel)
         #expect(status().isReady)
+    }
+
+    @Test("Every local package Stage 2.5 can require is an installable Dependencies entry with the same label",
+          arguments: TranslatorEngine.allCases, RomanizerEngine.allCases)
+    func stage25Dependencies(translator: TranslatorEngine, romanizer: RomanizerEngine) throws {
+        var c = EngineConfiguration()
+        c.translatorEngine = translator
+        c.romanizerEngine = romanizer
+        c.geminiDailyQuotaAction = .fallbackLocalOrLAN
+        var context = EngineReadinessContext()
+        context.keys = Set(APIKeyAccount.allCases)
+        context.foundationAvailability = .available
+        let extras = context.requirements(for: .stage25Enrichment, config: c).compactMap { requirement -> WorkerExtra? in
+            if case .local(let extra, _) = requirement { return extra }
+            return nil
+        }
+        #expect(extras.contains(.mlxLM) || translator != .localLLM)
+        #expect(!extras.contains(.mlxVLM))
+        for extra in extras {
+            // Settings > Dependencies lists `WorkerExtra.allCases` by `title` and installs by `rawValue`.
+            #expect(WorkerExtra.allCases.contains(extra))
+            let check = context.evaluate(.local(extra, model: nil))
+            #expect(check.status == .packageNotInstalled)
+            #expect(check.needsDependencies)
+            #expect(check.detail.contains(extra.title))
+        }
+        if translator == .localLLM && romanizer != .deterministic {
+            let check = EngineRegistry.readiness(for: .stage25Enrichment, config: c, context: context)
+            #expect(check.detail.contains("Local Text LLM (mlx-lm)"))
+            #expect(check.detail.contains("Settings > Dependencies"))
+        }
     }
 
     @Test("Escalation, MOSS and opt-in WavLM stitching guard otherwise-ready stages")

@@ -208,6 +208,16 @@ struct PsychoFramePlayerView: View {
                         hdrPill
                         qcAndAudioPill
                     }
+                    if isCompact && !controller.audioTracks.isEmpty {
+                        VStack(alignment: .leading, spacing: Space.sm) {
+                            transportPill
+                            HStack(spacing: Space.sm) {
+                                hdrPill
+                                pill { audioTrackPicker }
+                            }
+                            pill { qcControls }
+                        }
+                    }
                 }
                 .kitGlassContainer(spacing: Space.sm)
             }
@@ -442,135 +452,147 @@ struct PsychoFramePlayerView: View {
             .kitGlassPill()
     }
 
+    private func pill(@ViewBuilder _ content: () -> some View) -> some View {
+        HStack(spacing: Space.xs, content: content)
+            .padding(.horizontal, Space.md)
+            .padding(.vertical, Space.xs)
+            .kitGlassPill()
+    }
+
     private var qcAndAudioPill: some View {
-        HStack(spacing: Space.xs) {
-            if !controller.audioTracks.isEmpty {
-                AdaptiveOptionPicker(
-                    "Audio Track",
-                    options: controller.audioTracks.map(\.id),
-                    selection: Binding(
-                        // SwiftUI can read this after quitting has torn the player down and emptied the tracks.
-                        get: { controller.selectedAudioTrackID ?? controller.audioTracks.first?.id ?? -1 },
-                        set: { controller.selectAudioTrack(streamIndex: $0) }
-                    ),
-                    help: "Switch embedded audio stream and refresh the waveform strip"
-                ) { streamIndex in
-                    controller.audioTracks.first(where: { $0.id == streamIndex })?.displayLabel ?? "Track \(streamIndex + 1)"
-                }
-                .labelsHidden()
-                .frame(maxWidth: 224)
-            }
-
-            TitleSafeGuideToggle()
-                .controlSize(.small)
-                .disabled(isTransportDisabled)
-
-            Toggle(isOn: $showCollisionBoxOverlay) {
-                Label("Collision Boxes", systemImage: "square.on.square.intersection.dashed")
-                    .labelStyle(.iconOnly)
-            }
-            .toggleStyle(.button)
-            .controlSize(.small)
-            .disabled(isTransportDisabled)
-            .accessibilityLabel("Collision Boxes")
-            .help("Draw rendered libass subtitle bounding boxes and highlight overlapping collisions")
-
-            Toggle(isOn: $onionSkinEnabled) {
-                Label("Onion-Skin Verify", systemImage: "square.2.layers.3d")
-                    .labelStyle(.iconOnly)
-            }
-            .toggleStyle(.button)
-            .controlSize(.small)
-            .disabled(isTransportDisabled)
-            .accessibilityLabel("Onion-Skin Verify Overlay")
-            .help("Overlay a translucent reference frame or subtitle band (15%–85% opacity) to verify hardsub alignment and sign placement")
-
-            Toggle(isOn: $isColorPickingActive) {
-                Label("Video Eyedropper", systemImage: isColorPickingActive ? "eyedropper.full" : "eyedropper")
-                    .labelStyle(.iconOnly)
-            }
-            .toggleStyle(.button)
-            .controlSize(.small)
-            .disabled(isTransportDisabled)
-            .accessibilityLabel("BT.2390 Video Frame Eyedropper")
-            .help("Sample any pixel from the video frame as BT.2390 SDR-reference #RRGGBB and ASS &H00BBGGRR without interrupting playback")
-
-            // Compact Deinterlace QC pill (reads MediaProbeResult.fieldOrder, keeps decoderPolicy .automatic).
-            if controller.isSourceInterlaced || controller.deinterlaceMode == .automatic {
-                let deintOn = controller.deinterlaceMode == .automatic
-                Button {
-                    controller.setDeinterlaceEnabled(!deintOn)
-                } label: {
-                    Label(
-                        deintOn ? "Deint On" : "Deint",
-                        systemImage: deintOn ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal"
-                    )
-                    .font(.caption2.weight(deintOn ? .semibold : .regular))
-                }
-                .buttonStyle(.bordered)
-                .tint(deintOn ? Palette.accent : Surface.warning)
-                .controlSize(.small)
-                .disabled(isTransportDisabled)
-                .help(
-                    "Source field order: \(controller.sourceFieldOrderLabel ?? "Interlaced"). Toggle automatic GPU deinterlacing (.automatic / .off) while keeping hardware-automatic decode."
-                )
-            }
-
-            // Compact YCbCr Matrix mismatch flag + optional live BT.601 ColorOverride preview toggle.
-            if let mismatch = controller.colorMatrixMismatch {
-                Button {
-                    controller.toggleBT601MatrixPreview()
-                } label: {
-                    Label(
-                        controller.isBT601PreviewEnabled ? "BT.601 On" : "601",
-                        systemImage: "paintpalette.fill"
-                    )
-                    .font(.caption2.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-                .tint(controller.isBT601PreviewEnabled ? Palette.accent : Surface.warning)
-                .controlSize(.small)
-                .disabled(isTransportDisabled)
-                .help("\(mismatch.detailMessage)")
-            } else if controller.isBT601PreviewEnabled {
-                Button {
-                    controller.toggleBT601MatrixPreview()
-                } label: {
-                    Label("BT.601 On", systemImage: "paintpalette.fill")
-                        .font(.caption2.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-                .tint(Palette.accent)
-                .controlSize(.small)
-                .disabled(isTransportDisabled)
-                .help("Disable live BT.601 YCbCr matrix preview override")
-            }
-
-            if let onSetStartFromPlayhead {
-                Button("Set Start") {
-                    onSetStartFromPlayhead(controller.currentPlayheadMs())
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isTransportDisabled)
-                .help("Set the selected row's start timestamp to the current video playhead")
-            }
-
-            if let onSetEndFromPlayhead {
-                Button("Set End") {
-                    onSetEndFromPlayhead(controller.currentPlayheadMs())
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isTransportDisabled)
-                .help("Set the selected row's end timestamp to the current video playhead")
-            }
-
+        pill {
+            audioTrackPicker
+            qcControls
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, Space.md)
-        .padding(.vertical, Space.xs)
-        .kitGlassPill()
+    }
+
+    @ViewBuilder
+    private var audioTrackPicker: some View {
+        if !controller.audioTracks.isEmpty {
+            AdaptiveOptionPicker(
+                "Audio Track",
+                options: controller.audioTracks.map(\.id),
+                selection: Binding(
+                    // SwiftUI can read this after quitting has torn the player down and emptied the tracks.
+                    get: { controller.selectedAudioTrackID ?? controller.audioTracks.first?.id ?? -1 },
+                    set: { controller.selectAudioTrack(streamIndex: $0) }
+                ),
+                help: "Switch embedded audio stream and refresh the waveform strip"
+            ) { streamIndex in
+                controller.audioTracks.first(where: { $0.id == streamIndex })?.displayLabel ?? "Track \(streamIndex + 1)"
+            }
+            .labelsHidden()
+            .frame(maxWidth: 224)
+        }
+    }
+
+    @ViewBuilder
+    private var qcControls: some View {
+        TitleSafeGuideToggle()
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+
+        Toggle(isOn: $showCollisionBoxOverlay) {
+            Label("Collision Boxes", systemImage: "square.on.square.intersection.dashed")
+                .labelStyle(.iconOnly)
+        }
+        .toggleStyle(.button)
+        .controlSize(.small)
+        .disabled(isTransportDisabled)
+        .accessibilityLabel("Collision Boxes")
+        .help("Draw rendered libass subtitle bounding boxes and highlight overlapping collisions")
+
+        Toggle(isOn: $onionSkinEnabled) {
+            Label("Onion-Skin Verify", systemImage: "square.2.layers.3d")
+                .labelStyle(.iconOnly)
+        }
+        .toggleStyle(.button)
+        .controlSize(.small)
+        .disabled(isTransportDisabled)
+        .accessibilityLabel("Onion-Skin Verify Overlay")
+        .help("Overlay a translucent reference frame or subtitle band (15%–85% opacity) to verify hardsub alignment and sign placement")
+
+        Toggle(isOn: $isColorPickingActive) {
+            Label("Video Eyedropper", systemImage: isColorPickingActive ? "eyedropper.full" : "eyedropper")
+                .labelStyle(.iconOnly)
+        }
+        .toggleStyle(.button)
+        .controlSize(.small)
+        .disabled(isTransportDisabled)
+        .accessibilityLabel("BT.2390 Video Frame Eyedropper")
+        .help("Sample any pixel from the video frame as BT.2390 SDR-reference #RRGGBB and ASS &H00BBGGRR without interrupting playback")
+
+        // Compact Deinterlace QC pill (reads MediaProbeResult.fieldOrder, keeps decoderPolicy .automatic).
+        if controller.isSourceInterlaced || controller.deinterlaceMode == .automatic {
+            let deintOn = controller.deinterlaceMode == .automatic
+            Button {
+                controller.setDeinterlaceEnabled(!deintOn)
+            } label: {
+                Label(
+                    deintOn ? "Deint On" : "Deint",
+                    systemImage: deintOn ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal"
+                )
+                .font(.caption2.weight(deintOn ? .semibold : .regular))
+            }
+            .buttonStyle(.bordered)
+            .tint(deintOn ? Palette.accent : Surface.warning)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .help(
+                "Source field order: \(controller.sourceFieldOrderLabel ?? "Interlaced"). Toggle automatic GPU deinterlacing (.automatic / .off) while keeping hardware-automatic decode."
+            )
+        }
+
+        // Compact YCbCr Matrix mismatch flag + optional live BT.601 ColorOverride preview toggle.
+        if let mismatch = controller.colorMatrixMismatch {
+            Button {
+                controller.toggleBT601MatrixPreview()
+            } label: {
+                Label(
+                    controller.isBT601PreviewEnabled ? "BT.601 On" : "601",
+                    systemImage: "paintpalette.fill"
+                )
+                .font(.caption2.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .tint(controller.isBT601PreviewEnabled ? Palette.accent : Surface.warning)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .help("\(mismatch.detailMessage)")
+        } else if controller.isBT601PreviewEnabled {
+            Button {
+                controller.toggleBT601MatrixPreview()
+            } label: {
+                Label("BT.601 On", systemImage: "paintpalette.fill")
+                    .font(.caption2.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .tint(Palette.accent)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .help("Disable live BT.601 YCbCr matrix preview override")
+        }
+
+        if let onSetStartFromPlayhead {
+            Button("Set Start") {
+                onSetStartFromPlayhead(controller.currentPlayheadMs())
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .help("Set the selected row's start timestamp to the current video playhead")
+        }
+
+        if let onSetEndFromPlayhead {
+            Button("Set End") {
+                onSetEndFromPlayhead(controller.currentPlayheadMs())
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isTransportDisabled)
+            .help("Set the selected row's end timestamp to the current video playhead")
+        }
     }
 
     private static func fittedAspectRect(in size: CGSize, aspect: Double) -> CGRect {

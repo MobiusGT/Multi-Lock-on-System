@@ -7,6 +7,7 @@ public enum WorkerExtra: String, CaseIterable, Identifiable, Codable, Comparable
     case audioHaas = "audio-haas"
     case diarization
     case mlxVLM = "mlx-vlm"
+    case mlxLM = "mlx-lm"
     case paddle = "paddle"
     case romanize = "romanize"
     case mastering
@@ -20,6 +21,7 @@ public enum WorkerExtra: String, CaseIterable, Identifiable, Codable, Comparable
         case .audioHaas: "Haas ASR (haas-mlx)"
         case .diarization: "Speaker Stitching (diarization — WavLM / PyTorch)"
         case .mlxVLM: "Local Vision LLM (mlx-vlm)"
+        case .mlxLM: "Local Text LLM (mlx-lm)"
         case .paddle: "Local PaddleOCR (RapidOCR)"
         case .mastering: "Mastering Tools (FontCollector + VideoTimestamps)"
         case .romanize: "Local Romanizers (Romaji, Pinyin, Korean)"
@@ -35,6 +37,7 @@ public enum WorkerExtra: String, CaseIterable, Identifiable, Codable, Comparable
         case .audioHaas: ["haas_mlx"]
         case .diarization: ["torch", "transformers"]
         case .mlxVLM: ["mlx_vlm"]
+        case .mlxLM: ["mlx_lm"]
         case .paddle: ["rapidocr_onnxruntime", "onnxruntime"]
         case .mastering: ["font_collector", "video_timestamps"]
         case .romanize: ["cutlet", "fugashi", "unidic_lite", "pykakasi", "pypinyin", "korean_romanizer"]
@@ -171,7 +174,6 @@ public struct WorkerInstallation: Equatable, Sendable {
     public var extras: Set<WorkerExtra> = []
     public var hasRapidOCRWeights = false
     public var hasDictionary = false
-    public var hasMLXLM = false
     public var hasFasterWhisper = false
     public var hasWhisperCLI = false
     public var whisperFiles: Set<String> = []
@@ -206,7 +208,6 @@ public struct WorkerInstallation: Equatable, Sendable {
                 result.extras.insert(extra)
             }
         }
-        result.hasMLXLM = installed("mlx_lm")
         result.hasFasterWhisper = installed("faster_whisper") && installed("ctranslate2")
         let paths = [venv.appending(path: "bin").path, "/opt/homebrew/bin", NSHomeDirectory() + "/.local/bin"]
             + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)

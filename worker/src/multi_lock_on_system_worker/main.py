@@ -65,6 +65,7 @@ def detect_available_extras() -> list[str]:
     checks = {
         "audio": "mlx_whisper",
         "mlx-vlm": "mlx_vlm",
+        "mlx-lm": "mlx_lm",
         "paddle": "rapidocr_onnxruntime",
         "romanize": "cutlet",
         "mastering": "font_collector",
@@ -225,6 +226,9 @@ def _handle_test_engine(
     elif engine == "mlxVLM" and "mlx-vlm" not in extras:
         ready = False
         detail = "Install the Local Vision LLM (mlx-vlm) extra in Settings > Dependencies."
+    elif engine == "localLLM" and "mlx-lm" not in extras and not payload.get("baseURL"):
+        ready = False
+        detail = "Install the Local Text LLM (mlx-lm) extra in Settings > Dependencies."
     elif engine == "paddleOCR" and "paddle" not in extras:
         ready = False
         detail = "Install the Local PaddleOCR (RapidOCR) extra in Settings > Dependencies."

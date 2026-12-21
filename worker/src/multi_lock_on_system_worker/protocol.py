@@ -228,6 +228,8 @@ def emit_event(
     result_key: str | None = None,
     result: dict[str, Any] | None = None,
     generic_result: dict[str, Any] | None = None,
+    downloaded_bytes: int | None = None,
+    total_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
     try:
@@ -246,6 +248,10 @@ def emit_event(
         payload["current"] = int(current)
     if total is not None:
         payload["total"] = int(total)
+    if downloaded_bytes is not None:
+        payload["downloadedBytes"] = int(downloaded_bytes)
+    if total_bytes is not None:
+        payload["totalBytes"] = int(total_bytes)
     if message is not None:
         payload["message"] = redact(message)
     if error_code is not None:

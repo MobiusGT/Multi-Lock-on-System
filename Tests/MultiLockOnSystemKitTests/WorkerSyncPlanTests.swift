@@ -152,6 +152,35 @@ struct WorkerSyncPlanTests {
         #expect(check() == .packageNotInstalled)
     }
 
+    @Test("mlx-lm installs with the selected extras and needs its module on disk")
+    func textLLM() throws {
+        let plan = WorkerSyncPlan.compute(
+            bundled: baseBundled, installed: baseBundled, selectedExtras: [.mlxVLM, .mlxLM], venvExists: true
+        )
+        #expect(plan.needsUVSync)
+        #expect(plan.uvSyncArguments == ["sync", "--extra", "mlx-lm", "--extra", "mlx-vlm"])
+
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root.appending(path: ".venv/bin"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: root.appending(path: ".venv/bin/python"), withDestinationURL: URL(filePath: "/bin/sh"))
+        let site = root.appending(path: ".venv/lib/python3.12/site-packages")
+        var manifest = baseBundled
+        manifest.installedExtras = ["mlx-lm", "mlx-vlm"]
+        func check() -> EngineReadinessStatus {
+            var context = EngineReadinessContext()
+            context.worker = WorkerInstallation.inspect(runtime: root, manifest: manifest)
+            return context.textLLM().status
+        }
+        for name in ["mlx_vlm", "mlx_lm"] {
+            #expect(check() == .packageNotInstalled)
+            try fm.createDirectory(at: site.appending(path: name), withIntermediateDirectories: true)
+            try Data([1]).write(to: site.appending(path: name + "/__init__.py"))
+        }
+        #expect(check() == .ready(nil))
+    }
+
     @Test("A stale manifest or partial virtual environment cannot satisfy diarization or RapidOCR")
     func passiveInspection() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

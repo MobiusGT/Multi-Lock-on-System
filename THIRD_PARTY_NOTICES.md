@@ -59,7 +59,8 @@ PsychoFrame's [THIRD_PARTY_LICENSES.md](https://github.com/MobiusGT/Psycho-Frame
 | [pysubs2](https://github.com/tkarabela/pysubs2) | MIT | Core worker. Reading and writing subtitle files. |
 | [google-genai](https://github.com/googleapis/python-genai) | Apache-2.0 | Core worker. Opt-in Gemini requests when the user saves a Gemini API key. |
 | [mlx-whisper](https://github.com/ml-explore/mlx-examples) | MIT | `audio` extra. Local Apple Silicon speech-to-text for Stage 1.5. |
-| [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) | MIT | `mlx-vlm` extra. Local Apple Silicon vision and language models for Stage 2 and Stage 2.5. |
+| [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) | MIT | `mlx-vlm` extra. Local Apple Silicon vision models for Stage 2. |
+| [mlx-lm](https://github.com/ml-explore/mlx-lm) | MIT | `mlx-lm` extra. Local Apple Silicon language models for Stage 2.5 and Stage 3.5. |
 | [haas-mlx](https://github.com/matsuurajun/haas-mlx) | See the upstream repository | `audio-haas` extra. Runs the Haas-ja speech model. |
 | [Transformers](https://github.com/huggingface/transformers) and [Accelerate](https://github.com/huggingface/accelerate) | Apache-2.0 | `audio-hf` and `diarization` extras. Local speech and speaker models. |
 | [PyTorch](https://pytorch.org) | BSD-3-Clause | `audio-hf` and `diarization` extras. |

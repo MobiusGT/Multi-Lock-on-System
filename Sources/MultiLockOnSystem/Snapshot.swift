@@ -6,6 +6,7 @@ import SwiftUI
 /// Snapshot harness for automated visual and layout-grid verification.
 /// Writes <page>-light.png, <page>-dark.png, settings-<tab>-light.png, settings-<tab>-dark.png,
 /// and companion *-layout.json files, then quits cleanly.
+/// `APP_SNAPSHOT_SIZE=880x560` resizes the main window first, to check pages at the minimum size.
 enum Snapshot {
     // MenuBarExtra has a visible window too. Capture the Settings scene's actual host.
     private static weak var settingsWindow: NSWindow?
@@ -45,6 +46,11 @@ enum Snapshot {
 
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             try? await Task.sleep(for: .seconds(1.2))
+            if let size = env["APP_SNAPSHOT_SIZE"]?.split(separator: "x").compactMap({ Double($0) }), size.count == 2,
+               let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
+                window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: size[0], height: size[1])),
+                                display: true)
+            }
 
             for mode in ["light", "dark"] {
                 NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)

@@ -2,6 +2,7 @@
 # Snapshots of every page in light and dark, with seed data, on a fresh test store.
 # Usage: tools/snap.sh            all pages
 #        APP_SNAPSHOT_PAGES=capture-queue,settings tools/snap.sh
+#        APP_SNAPSHOT_SIZE=880x560 tools/snap.sh   main window size in points
 #        tools/snap.sh -AppleShowScrollBars Always
 set -eu
 app="$HOME/Applications/Multi Lock-on System.app/Contents/MacOS/MultiLockOnSystem"

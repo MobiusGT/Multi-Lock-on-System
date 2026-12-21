@@ -54,7 +54,7 @@ final class ModelCacheManager {
     private(set) var statuses: [LocalModelStatus] = []
     @ObservationIgnored private var scanRevision = 0
     private(set) var downloadingModelID: String? = nil
-    private(set) var downloadProgress: Double = 0.0
+    private(set) var downloadProgress = ModelDownloadProgress()
     private(set) var modelMessages: [String: String] = [:]
 
     @ObservationIgnored
@@ -396,7 +396,7 @@ final class ModelCacheManager {
 
         scanRevision &+= 1
         downloadingModelID = spec.id
-        downloadProgress = 0.1
+        downloadProgress = ModelDownloadProgress()
         modelMessages[spec.id] = nil
 
         let args = ModelCacheScanner.downloadCommandArguments(spec: spec, destinationDirectory: destination)
@@ -404,11 +404,23 @@ final class ModelCacheManager {
             summary: "Downloading \(spec.displayName)…",
             executable: uvPath,
             arguments: args,
-            workingDirectory: workerSync.runtimeDirectory
+            workingDirectory: workerSync.runtimeDirectory,
+            consumeLine: { [weak self] line in
+                guard let self else { return false }
+                var next = downloadProgress
+                guard next.consume(line) else { return false }
+                // A line can arrive just after its download ended.
+                if downloadingModelID == spec.id { downloadProgress = next }
+                return true
+            }
         )
 
         scanRevision &+= 1
-        downloadProgress = ok ? 1.0 : 0.0
+        if ok {
+            downloadProgress.finish()
+        } else {
+            downloadProgress = ModelDownloadProgress()
+        }
         await refreshAsync()
         downloadingModelID = nil
 

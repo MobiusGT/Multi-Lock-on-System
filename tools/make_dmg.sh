@@ -173,7 +173,8 @@ while IFS= read -r -d '' item; do
   codesign --verify --strict "$item"
 done < "$work_dir/contents"
 
-# Only the main app needs the library-validation exception for external libmpv.
+# Sign the app last, so its seal covers the embedded code signed above. PsychoFrame is linked in
+# statically and needs no library-validation exception, so entitlements.plist is empty.
 codesign "${sign_args[@]}" --entitlements "$repo/tools/entitlements.plist" "$staged_app"
 echo "Verifying code signature..."
 codesign --verify --strict --verbose=2 "$staged_app"

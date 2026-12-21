@@ -32,6 +32,7 @@ struct SubComparePage: View {
     @State private var qcFixableCount = 0
     @State private var showJPCCAlignment = false
     @State private var pageHeight = LayoutMetric.windowDefaultHeight
+    @State private var pageWidth: CGFloat = LayoutMetric.windowDefaultWidth
     @State private var deckHeight: CGFloat = 0
     @State private var mediaPosition = ScrollPosition(edge: .top)
 
@@ -182,8 +183,9 @@ struct SubComparePage: View {
                 comparisonRowsList
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
+        // Zero minimums make this frame report the space the window offers, not what its rows ask for.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { pageWidth = $0.width; pageHeight = $0.height }
         .gridArea("page")
         .navigationTitle(SidebarItem.subCompare.title)
         .navigationSubtitle(subtitleText)
@@ -208,6 +210,8 @@ struct SubComparePage: View {
         max(LayoutMetric.subCompareMediaMinHeight, pageHeight - deckHeight - LayoutMetric.subCompareRowsMinHeight)
     }
 
+    private var isNarrow: Bool { pageWidth < LayoutMetric.compactPageWidth }
+
     private var usesCompactPlayer: Bool {
         var stacked = LayoutMetric.subCompareStackedPlayerHeight
         if model.subCompareShowWaveformStrip && model.subCompareHasWaveformMedia {
@@ -222,7 +226,10 @@ struct SubComparePage: View {
         let smallest = LayoutMetric.compactVideoMinHeight
         let spare = max(0, mediaHeightLimit - LayoutMetric.subCompareCompactChromeHeight - smallest)
         let height = smallest + (spare / 2 / Space.xs).rounded(.down) * Space.xs
-        return min(height, LayoutMetric.compactVideoMaxHeight)
+        // The controls beside the video keep their width, so a narrow page gets a smaller video.
+        let videoWidth = pageWidth - 2 * Space.margin - 3 * Space.sm - LayoutMetric.compactPlayerControlsWidth
+        let widest = (videoWidth * 9 / 16 / Space.xs).rounded(.down) * Space.xs
+        return max(smallest, min(height, widest, LayoutMetric.compactVideoMaxHeight))
     }
 
     private var playerSectionPadding: CGFloat { usesCompactPlayer ? Space.sm : Space.md }
@@ -491,7 +498,7 @@ struct SubComparePage: View {
     private var setupAndControlsDeck: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             // Row 1: Loaded Track 1..4 Chips + Original-Language Reference Controls
-            HStack(spacing: Space.sm) {
+            AdaptiveRow(wraps: isNarrow) {
                 ForEach(0..<4, id: \.self) { slot in
                     if let track = model.subCompareTracks.first(where: { $0.slotIndex == slot }) {
                         loadedTrackChip(track)
@@ -513,125 +520,26 @@ struct SubComparePage: View {
                     )
                 }
 
-                Spacer(minLength: Space.sm)
+                if !isNarrow { Spacer(minLength: Space.sm) }
 
                 originalReferenceStrip
             }
 
             // Row 2: Alignment, Timing Mode, Recommended Timing Score, Layers, Player toggle
-            HStack(spacing: Space.sm) {
-                AdaptiveOptionPicker(
-                    "Alignment",
-                    options: SubCompareAlignmentMode.allCases,
-                    selection: Binding(
-                        get: { model.subCompareAlignmentMode },
-                        set: { model.setSubCompareAlignmentMode($0, undoManager: undoManager) }
-                    ),
-                    help: "Choose how tracks align: Auto hybrid time+dialogue, Strict Time, or Dialogue Only for commercial cuts"
-                ) { $0.title }
-                .labelsHidden()
-                .frame(width: 176)
-                .disabled(model.subCompareAlignmentTask != nil)
-
-                AdaptiveOptionPicker(
-                    "Timing",
-                    options: SubCompareMasterTimingMode.allCases,
-                    selection: Binding(
-                        get: { model.subCompareTimingMode },
-                        set: { model.setSubCompareTimingMode($0, pinnedSlot: nil, undoManager: undoManager) }
-                    ),
-                    help: "Choose how the Master Track gets its timestamps: Recommended Track, Best Timing Per Line, or Auto-Timing"
-                ) { $0.shortTitle }
-                .labelsHidden()
-                .frame(width: 136)
-
-                if let recommended = model.subCompareRecommendedScore {
-                    HStack(spacing: Space.xs) {
-                        StatusBadge(
-                            title: "Rec: T\(recommended.slotIndex + 1) \(recommended.totalScore)/100",
-                            symbol: "timer",
-                            tone: recommended.totalScore >= 80 ? .ready : (recommended.totalScore >= 60 ? .warning : .error)
-                        )
-                        .help("Highest timing quality track: \(recommended.label) (\(recommended.summary))")
-
-                        InfoPopoverButton(
-                            title: "Track Timing Quality Scores",
-                            message: timingScoresPopoverMessage
-                        )
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.sm) {
+                    alignmentControls
+                    Spacer(minLength: Space.sm)
+                    layerControls
                 }
-
-                if !consistencyIssues.isEmpty {
-                    Button {
-                        showConsistencyPopover.toggle()
-                    } label: {
-                        StatusBadge(
-                            title: "\(consistencyIssues.count) Consistency \(consistencyIssues.count == 1 ? "Warning" : "Warnings")",
-                            symbol: "exclamationmark.triangle.fill",
-                            tone: .warning
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help("Inspect mixed honorifics, kinship terms, and Show Glossary drift across Master Track lines")
-                    .popover(isPresented: $showConsistencyPopover, arrowEdge: .bottom) {
-                        consistencyWarningsPopover(issues: consistencyIssues)
-                    }
+                HStack(spacing: Space.sm) {
+                    alignmentControls
+                    Spacer(minLength: Space.sm)
+                    layerControls.labelStyle(.iconOnly)
                 }
-
-                if !model.subCompareTracksWithNonDialogueASS.isEmpty {
-                    let mergeTracks = model.subCompareTracksWithNonDialogueASS
-                    let slotOptions: [Int] = [-1] + mergeTracks.map(\.slotIndex)
-                    HStack(spacing: Space.xs) {
-                        AdaptiveOptionPicker(
-                            "Merge Signs/OP/ED",
-                            options: slotOptions,
-                            selection: Binding(
-                                get: {
-                                    if let active = model.subCompareMergeNonDialogueSlot,
-                                       mergeTracks.contains(where: { $0.slotIndex == active })
-                                    {
-                                        return active
-                                    }
-                                    return -1
-                                },
-                                set: { chosen in
-                                    model.subCompareMergeNonDialogueSlot = chosen >= 0 ? chosen : nil
-                                    model.persistCurrentSubCompareSession()
-                                }
-                            ),
-                            help: "Merge Sign, Typeset, OP, and ED styles/events from a loaded .ass track into Master .ass export"
-                        ) { slot in
-                            if slot < 0 {
-                                return "Signs/OP/ED: None"
-                            }
-                            let count = mergeTracks.first(where: { $0.slotIndex == slot })?.nonDialogueASS?.events.count ?? 0
-                            return "Merge T\(slot + 1) (\(count) events)"
-                        }
-                        .labelsHidden()
-                        .frame(width: 164)
-
-                        InfoPopoverButton(
-                            title: "Merge Non-Dialogue .ass Styles",
-                            message: "Appends deduplicated [V4+ Styles] and chronologically merges non-dialogue Sign, Typeset, OP, ED, Karaoke, and positioned overlay events from the selected .ass track (using its aligned timing offset) into your exported Master .ass without touching Master dialogue."
-                        )
-                    }
-                }
-
-                Spacer(minLength: Space.sm)
-
-                if model.subCompareOriginalCCSourceLabel != nil {
-                    layerTogglePill("Orig", isOn: Bindable(model).subCompareShowOriginalCC, help: "Show or hide the original dialogue")
-                }
-                if model.subCompareVideoURL != nil {
-                    Button {
-                        model.subCompareShowVideoPane.toggle()
-                    } label: {
-                        Label(model.subCompareShowVideoPane ? "Hide Video" : "Show Video", systemImage: "play.tv")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Show or hide the embedded PsychoFrame video player pane")
+                WrappingRow(spacing: Space.sm) {
+                    alignmentControls
+                    layerControls
                 }
             }
 
@@ -639,15 +547,17 @@ struct SubComparePage: View {
 
             // Row 3: Filter Pills + Consensus Auto-Fill + Next/Previous Conflict Stepping
             if !model.subCompareRows.isEmpty {
-                HStack(spacing: Space.sm) {
+                AdaptiveRow(wraps: isNarrow) {
                     HStack(spacing: Space.xs) {
                         ForEach(SubCompareFilterMode.allCases) { filter in
                             filterPill(filter)
                         }
                     }
 
-                    Divider()
-                        .frame(height: 16)
+                    if !isNarrow {
+                        Divider()
+                            .frame(height: 16)
+                    }
 
                     Button {
                         _ = model.autoFillSubCompareConsensusRows(undoManager: undoManager)
@@ -671,36 +581,38 @@ struct SubComparePage: View {
                         message: "Auto-Fill Consensus marks every row where all loaded tracks agree (ignoring minor whitespace or punctuation differences) as Reviewed using the highest-scoring track's punctuation, reversible in one ⌘Z undo.\n\nUse Previous Conflict (⌥⌘↑) and Next Conflict (⌥⌘↓) to jump strictly between disagreeing or missing lines while seeking the embedded video player."
                     )
 
-                    Spacer(minLength: Space.sm)
+                    if !isNarrow { Spacer(minLength: Space.sm) }
 
-                    Text("\(model.subCompareUnreviewedConflictCount) conflict\(model.subCompareUnreviewedConflictCount == 1 ? "" : "s")")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: Space.sm) {
+                        Text("\(model.subCompareUnreviewedConflictCount) conflict\(model.subCompareUnreviewedConflictCount == 1 ? "" : "s")")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        Button {
+                            _ = model.jumpToSubCompareConflict(direction: -1)
+                        } label: {
+                            Label("Prev", systemImage: "chevron.up")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                         .fixedSize(horizontal: true, vertical: false)
+                        .disabled(model.subCompareDiffCount == 0)
+                        .help("Jump to the previous disagreeing or missing line and seek embedded video (⌥⌘↑)")
 
-                    Button {
-                        _ = model.jumpToSubCompareConflict(direction: -1)
-                    } label: {
-                        Label("Prev", systemImage: "chevron.up")
-                            .font(.caption.weight(.medium))
+                        Button {
+                            _ = model.jumpToSubCompareConflict(direction: 1)
+                        } label: {
+                            Label("Next Conflict", systemImage: "chevron.down")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(model.subCompareDiffCount == 0)
+                        .help("Jump to the next disagreeing or missing line and seek embedded video (⌥⌘↓)")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .disabled(model.subCompareDiffCount == 0)
-                    .help("Jump to the previous disagreeing or missing line and seek embedded video (⌥⌘↑)")
-
-                    Button {
-                        _ = model.jumpToSubCompareConflict(direction: 1)
-                    } label: {
-                        Label("Next Conflict", systemImage: "chevron.down")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .disabled(model.subCompareDiffCount == 0)
-                    .help("Jump to the next disagreeing or missing line and seek embedded video (⌥⌘↓)")
                 }
                 HStack(spacing: Space.sm) {
                     Toggle(isOn: $ignorePunctuationAndCasingNoise) {
@@ -720,6 +632,124 @@ struct SubComparePage: View {
         .gridProbe("sub-compare-header", area: "page")
         .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.sm)
+    }
+
+    @ViewBuilder
+    private var alignmentControls: some View {
+        AdaptiveOptionPicker(
+            "Alignment",
+            options: SubCompareAlignmentMode.allCases,
+            selection: Binding(
+                get: { model.subCompareAlignmentMode },
+                set: { model.setSubCompareAlignmentMode($0, undoManager: undoManager) }
+            ),
+            help: "Choose how tracks align: Auto hybrid time+dialogue, Strict Time, or Dialogue Only for commercial cuts"
+        ) { $0.title }
+        .labelsHidden()
+        .frame(width: 176)
+        .disabled(model.subCompareAlignmentTask != nil)
+
+        AdaptiveOptionPicker(
+            "Timing",
+            options: SubCompareMasterTimingMode.allCases,
+            selection: Binding(
+                get: { model.subCompareTimingMode },
+                set: { model.setSubCompareTimingMode($0, pinnedSlot: nil, undoManager: undoManager) }
+            ),
+            help: "Choose how the Master Track gets its timestamps: Recommended Track, Best Timing Per Line, or Auto-Timing"
+        ) { $0.shortTitle }
+        .labelsHidden()
+        .frame(width: 136)
+
+        if let recommended = model.subCompareRecommendedScore {
+            HStack(spacing: Space.xs) {
+                StatusBadge(
+                    title: "Rec: T\(recommended.slotIndex + 1) \(recommended.totalScore)/100",
+                    symbol: "timer",
+                    tone: recommended.totalScore >= 80 ? .ready : (recommended.totalScore >= 60 ? .warning : .error)
+                )
+                .help("Highest timing quality track: \(recommended.label) (\(recommended.summary))")
+
+                InfoPopoverButton(
+                    title: "Track Timing Quality Scores",
+                    message: timingScoresPopoverMessage
+                )
+            }
+        }
+
+        if !consistencyIssues.isEmpty {
+            Button {
+                showConsistencyPopover.toggle()
+            } label: {
+                StatusBadge(
+                    title: "\(consistencyIssues.count) Consistency \(consistencyIssues.count == 1 ? "Warning" : "Warnings")",
+                    symbol: "exclamationmark.triangle.fill",
+                    tone: .warning
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Inspect mixed honorifics, kinship terms, and Show Glossary drift across Master Track lines")
+            .popover(isPresented: $showConsistencyPopover, arrowEdge: .bottom) {
+                consistencyWarningsPopover(issues: consistencyIssues)
+            }
+        }
+
+        if !model.subCompareTracksWithNonDialogueASS.isEmpty {
+            let mergeTracks = model.subCompareTracksWithNonDialogueASS
+            let slotOptions: [Int] = [-1] + mergeTracks.map(\.slotIndex)
+            HStack(spacing: Space.xs) {
+                AdaptiveOptionPicker(
+                    "Merge Signs/OP/ED",
+                    options: slotOptions,
+                    selection: Binding(
+                        get: {
+                            if let active = model.subCompareMergeNonDialogueSlot,
+                               mergeTracks.contains(where: { $0.slotIndex == active })
+                            {
+                                return active
+                            }
+                            return -1
+                        },
+                        set: { chosen in
+                            model.subCompareMergeNonDialogueSlot = chosen >= 0 ? chosen : nil
+                            model.persistCurrentSubCompareSession()
+                        }
+                    ),
+                    help: "Merge Sign, Typeset, OP, and ED styles/events from a loaded .ass track into Master .ass export"
+                ) { slot in
+                    if slot < 0 {
+                        return "Signs/OP/ED: None"
+                    }
+                    let count = mergeTracks.first(where: { $0.slotIndex == slot })?.nonDialogueASS?.events.count ?? 0
+                    return "Merge T\(slot + 1) (\(count) events)"
+                }
+                .labelsHidden()
+                .frame(width: 164)
+
+                InfoPopoverButton(
+                    title: "Merge Non-Dialogue .ass Styles",
+                    message: "Appends deduplicated [V4+ Styles] and chronologically merges non-dialogue Sign, Typeset, OP, ED, Karaoke, and positioned overlay events from the selected .ass track (using its aligned timing offset) into your exported Master .ass without touching Master dialogue."
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var layerControls: some View {
+        if model.subCompareOriginalCCSourceLabel != nil {
+            layerTogglePill("Orig", isOn: Bindable(model).subCompareShowOriginalCC, help: "Show or hide the original dialogue")
+        }
+        if model.subCompareVideoURL != nil {
+            Button {
+                model.subCompareShowVideoPane.toggle()
+            } label: {
+                Label(model.subCompareShowVideoPane ? "Hide Video" : "Show Video", systemImage: "play.tv")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Show or hide the embedded PsychoFrame video player pane")
+        }
     }
 
     private func loadedTrackChip(_ track: SubCompareTrack) -> some View {
@@ -866,7 +896,7 @@ struct SubComparePage: View {
                 // 12-13: JP CC may stay attached; the transcript then anchors Tier A pairing.
                 let hasJPCC = !model.subCompareOriginalCCCues.isEmpty && !model.subCompareOriginalCCIsTranscript
                 let canTranscribe = model.subCompareOriginalCCCues.isEmpty || hasJPCC
-                HStack(spacing: Space.sm) {
+                AdaptiveRow(wraps: isNarrow) {
                     if model.subCompareVideoURL != nil && canTranscribe {
                         EpisodeLanguageHintPicker(tag: model.subCompareAudioLanguageTag,
                                                   selection: Bindable(model).subCompareSTTLanguageOverride)
@@ -892,7 +922,7 @@ struct SubComparePage: View {
                 }
                 .controlSize(.small)
 
-                HStack(spacing: Space.sm) {
+                AdaptiveRow(wraps: isNarrow) {
                     let judging = model.subCompareJudgeTask != nil
                     let target = try? ConflictJudgeRunner.target(engines: model.engines.configuration, servers: model.engines.remoteServers)
                     Button(judging ? "Cancel AI Judge" : "AI Judge Conflicts", systemImage: judging ? "stop.fill" : "sparkles") {
@@ -1075,6 +1105,36 @@ struct SubComparePage: View {
 
     // MARK: - Collapsible Embedded Video Player Pane
 
+    @ViewBuilder
+    private var waveformToggles: some View {
+        Button {
+            model.subCompareShowWaveformStrip.toggle()
+        } label: {
+            Label(
+                model.subCompareShowWaveformStrip ? "Hide Waveform" : "Waveform",
+                systemImage: "waveform"
+            )
+            .font(.caption)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .help("Show or hide the interactive 8–10 s audio waveform timing strip")
+
+        Button {
+            model.magneticTimelinePreferences.showInSubCompare.toggle()
+        } label: {
+            Label(
+                model.magneticTimelinePreferences.showInSubCompare ? "Hide Timeline" : "Timeline",
+                systemImage: "rectangle.split.3x1"
+            )
+            .font(.caption)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .disabled(!model.subCompareShowWaveformStrip)
+        .help("Show or hide the Magnetic Timeline lane under the waveform")
+    }
+
     private var embeddedPlayerSection: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.md) {
@@ -1111,32 +1171,11 @@ struct SubComparePage: View {
 
                 if model.subCompareHasWaveformMedia {
                     HStack(spacing: Space.xs) {
-                        Button {
-                            model.subCompareShowWaveformStrip.toggle()
-                        } label: {
-                            Label(
-                                model.subCompareShowWaveformStrip ? "Hide Waveform" : "Waveform",
-                                systemImage: "waveform"
-                            )
-                            .font(.caption)
+                        if isNarrow {
+                            waveformToggles.labelStyle(.iconOnly)
+                        } else {
+                            waveformToggles
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .help("Show or hide the interactive 8–10 s audio waveform timing strip")
-
-                        Button {
-                            model.magneticTimelinePreferences.showInSubCompare.toggle()
-                        } label: {
-                            Label(
-                                model.magneticTimelinePreferences.showInSubCompare ? "Hide Timeline" : "Timeline",
-                                systemImage: "rectangle.split.3x1"
-                            )
-                            .font(.caption)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .disabled(!model.subCompareShowWaveformStrip)
-                        .help("Show or hide the Magnetic Timeline lane under the waveform")
 
                         InfoPopoverButton(
                             title: "Interactive Audio Waveform & Shot-Cut Snapping",
@@ -1190,6 +1229,7 @@ struct SubComparePage: View {
                             verdict: model.subCompareVerdicts[row.id],
                             showAIAssist: showAIAssist,
                             isSelected: model.subCompareSelectedRowID == row.id,
+                            isNarrow: isNarrow,
                             showOriginalCC: model.subCompareShowOriginalCC,
                             showRomaji: model.subCompareShowRomaji,
                             showAITranslation: model.subCompareShowAITranslation,
@@ -1869,6 +1909,7 @@ private struct SubCompareRowCard: View {
     let verdict: WorkerConflictVerdict?
     let showAIAssist: Bool
     let isSelected: Bool
+    let isNarrow: Bool
     let showOriginalCC: Bool
     let showRomaji: Bool
     let showAITranslation: Bool
@@ -1959,7 +2000,7 @@ private struct SubCompareRowCard: View {
     }
 
     private var rowHeaderBar: some View {
-        HStack(spacing: Space.sm) {
+        AdaptiveRow(wraps: isNarrow) {
             Text("#\(row.rowIndex)")
                 .font(.caption.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.secondary)
@@ -2019,7 +2060,7 @@ private struct SubCompareRowCard: View {
 
             sectionPlayButtons
 
-            Spacer(minLength: Space.sm)
+            if !isNarrow { Spacer(minLength: Space.sm) }
 
             Button {
                 model.toggleSubCompareRowReviewed(rowID: row.id)

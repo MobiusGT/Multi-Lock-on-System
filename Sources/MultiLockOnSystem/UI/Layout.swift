@@ -18,6 +18,12 @@ enum LayoutMetric {
     static let windowDefaultWidth: CGFloat = 1160
     static let windowDefaultHeight: CGFloat = 760
 
+    /// Pages narrower than this wrap their control rows. The smallest window leaves a page about 640 pt.
+    static let compactPageWidth: CGFloat = 880
+    /// Width the compact Sub Compare player keeps for the controls beside its video.
+    static let compactPlayerControlsWidth: CGFloat = 420
+    static let reviewListMinWidth: CGFloat = 260
+
     static let sheetCompact: CGFloat = 360
     static let sheetRegular: CGFloat = 480
     static let sheetWide: CGFloat = 640

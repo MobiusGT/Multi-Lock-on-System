@@ -56,19 +56,20 @@ UX:
 Status: done
 
 ### S-004 Sync bundled Python worker automatically and manage modular uv extras
-As the user, when I launch a newly built app or toggle optional engine extras (`audio`, `mlx-vlm`, `paddle`, `romanize`), the app automatically syncs updated Python source files into `~/Library/Application Support/Multi Lock-on System/worker/` and runs `uv sync` only when `pyproject.toml`, `uv.lock`, or selected extras change.
+As the user, when I launch a newly built app or toggle optional engine extras (`audio`, `mlx-vlm`, `mlx-lm`, `paddle`, `romanize`), the app automatically syncs updated Python source files into `~/Library/Application Support/Multi Lock-on System/worker/` and runs `uv sync` only when `pyproject.toml`, `uv.lock`, or selected extras change.
 Screens: settings-dependencies
 Depends: S-003
 Acceptance:
 - [unit] `WorkerSyncPlan` detects `.py`-only diffs (source copy without `uv sync`), `pyproject.toml`/`uv.lock` diffs (source copy + `uv sync`), and extra toggles (`--extra audio --extra mlx-vlm ...`).
-- [unit] Python worker `pyproject.toml` defines `base` (`google-genai`, `pysubs2`, `pillow`, `numpy`, `httpx`, `openai`) and optional extras `audio`, `mlx-vlm`, `paddle`, `romanize`, plus repository URL `https://github.com/MobiusGT/Multi-Lock-on-System`.
+- [unit] Python worker `pyproject.toml` defines `base` (`google-genai`, `pysubs2`, `pillow`, `numpy`, `httpx`, `openai`) and optional extras `audio`, `mlx-vlm`, `mlx-lm`, `paddle`, `romanize`, plus repository URL `https://github.com/MobiusGT/Multi-Lock-on-System`.
 - [self] Reset Environment asks confirmation before deleting `.venv`, then rebuilds cleanly via `uv sync`.
-- [snap] Dependencies tab displays checkboxes for the 4 optional extras, `Install / Update Selected Extras`, and destructive `Reset Environment` button cleanly aligned on the 4 pt grid.
+- [unit] Every local package that Stage 2.5 needs has its own Dependencies entry, and readiness messages name that entry.
+- [snap] Dependencies tab displays a checkbox for each optional extra, a one-click `Install` for Local Text LLM (mlx-lm), `Install / Update Selected Extras`, and destructive `Reset Environment` button cleanly aligned on the 4 pt grid.
 UX:
 - Flow: Dependencies tab -> toggle optional extras -> click `Install / Update Selected Extras` -> `uv sync` streams into log -> badge shows `.venv Ready` with installed extras; `Reset Environment` prompts confirmation dialog before wiping `.venv`.
 - Surface: Inline section inside `Settings > Dependencies`; `.confirmationDialog` for destructive `Reset Environment`.
 - States: unsynced (`Needs Sync`), syncing (`Syncing Python environment…` + `Stop`), ready (`Ready` + active extras summary), error (inline fix message + open log).
-- Words: "Python Worker Environment", "Audio STT (mlx-whisper)", "Local Vision LLM (mlx-vlm)", "Local PaddleOCR (RapidOCR)", "Local Romanizers (Romaji, Pinyin, Korean)", "Install / Update Selected Extras", "Reset Environment…", confirmation "Reset Python Environment?" / "Reset".
+- Words: "Python Worker Environment", "Audio STT (mlx-whisper)", "Local Vision LLM (mlx-vlm)", "Local Text LLM (mlx-lm)", "Local PaddleOCR (RapidOCR)", "Local Romanizers (Romaji, Pinyin, Korean)", "Install / Update Selected Extras", "Reset Environment…", confirmation "Reset Python Environment?" / "Reset".
 - Access: Checkboxes use native `.toggleStyle(.checkbox)` with clear labels; confirmation dialog binds Return to confirm and Escape to Cancel.
 Status: done
 
@@ -78,12 +79,13 @@ Screens: settings-dependencies
 Depends: S-004
 Acceptance:
 - [unit] Model cache scanner computes directory disk usage and presence state (`Not Downloaded`, `Verified`, `Incomplete`) under `~/Library/Application Support/Multi Lock-on System/models/`.
+- [unit] Download progress follows real bytes, stays within 0 to 100% and never moves backward.
 - [snap] Local Model Cache section lists each model with human-readable byte size, status badge, and `Download` / `Verify` / `Delete` actions.
 - [self] Deleting a cached model asks confirmation ("Delete <Model Name>?") and updates the disk-size badge to `Not Downloaded`.
 UX:
 - Flow: Dependencies tab -> Local Model Cache section -> click `Download` (streams progress) or `Verify` or `Delete…` (confirmation dialog).
 - Surface: Inline grouped section inside `Settings > Dependencies` + `.confirmationDialog` for deletion.
-- States: not downloaded (`Download`), downloading (progress bar + percentage + `Stop`), ready (disk size + `Verify` + `Delete`), verification failed (inline message + `Redownload`).
+- States: not downloaded (`Download`), downloading (indeterminate bar + `Checking files…` until the size is known, then progress bar + percentage + bytes + `Stop`), ready (disk size + `Verify` + `Delete`), verification failed (inline message + `Redownload`).
 - Words: "Local Model Cache", "Download", "Verify", "Delete", "Delete Model Cache?", "You can download it again later."
 - Access: Progress announces stage and percent; delete confirmation repeats action name.
 Status: done

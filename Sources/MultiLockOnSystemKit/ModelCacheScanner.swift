@@ -682,22 +682,17 @@ public enum ModelCacheScanner: Sendable {
         )
     }
 
-    /// Builds the Python snippet invoked via `uv run` to download a Hugging Face repo snapshot locally.
+    /// Runs the worker's `model_download` module via `uv run` to download a Hugging Face repo snapshot locally.
+    /// Run it from the worker runtime directory. The module loads from `src/`, so no installed extras are needed.
     public static func downloadCommandArguments(
         spec: LocalModelSpec,
         destinationDirectory: URL
     ) -> [String] {
         let code = """
         import sys
-        from huggingface_hub import snapshot_download
-        repo_id, local_dir = sys.argv[1], sys.argv[2]
-        print(f"Downloading {repo_id} into {local_dir}...", flush=True)
-        if sys.argv[3] == "hub":
-            from pathlib import Path
-            snapshot_download(repo_id=repo_id, cache_dir=str(Path(local_dir).parent))
-        else:
-            snapshot_download(repo_id=repo_id, local_dir=local_dir)
-        print("Download complete.", flush=True)
+        sys.path.insert(0, "src")
+        from multi_lock_on_system_worker.model_download import cli
+        sys.exit(cli())
         """
         return ["run", "--no-sync", "--with", "huggingface-hub", "python", "-c", code,
                 spec.repoID, destinationDirectory.path, spec.usesHubCache ? "hub" : "directory"]

@@ -183,12 +183,14 @@ final class DependencyManager {
         }
     }
 
+    /// `consumeLine` returns true for output it handled, such as progress events. Other lines go to the command log.
     func runExternalCommand(
         summary: String,
         executable: String,
         arguments: [String],
         workingDirectory: URL? = nil,
-        environmentOverrides: [String: String] = [:]
+        environmentOverrides: [String: String] = [:],
+        consumeLine: (@MainActor (String) -> Bool)? = nil
     ) async -> Bool {
         guard !isBusy else { return false }
         activeTaskLabel = summary
@@ -200,6 +202,7 @@ final class DependencyManager {
             environmentOverrides: environmentOverrides
         ) { [weak self] line in
             Task { @MainActor in
+                if consumeLine?(line) == true { return }
                 self?.appendLog(line)
             }
         }

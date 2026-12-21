@@ -80,7 +80,7 @@ public struct EngineEndpoint: Hashable, Sendable {
 
 enum EngineRequirement: Sendable {
     case native, speech(String), foundationModels
-    case local(WorkerExtra, model: String?, textLLM: Bool = false)
+    case local(WorkerExtra, model: String?)
     case whisperCLI(String), fasterWhisper(String)
     case cloud(APIKeyAccount)
     case server(EngineEndpoint, model: String, local: Bool)
@@ -125,13 +125,17 @@ public struct EngineReadinessContext: Sendable {
     private func primaryProvider(for stage: PipelineStage, config: EngineConfiguration) -> EngineRequirement? {
         let list = requirements(for: stage, config: config)
         return list.first { requirement in
-            if case .local(.romanize, _, _) = requirement { return false }
+            if case .local(.romanize, _) = requirement { return false }
             return true
         }
     }
 
     public func mastering() -> EngineCheck {
         evaluate(.local(.mastering, model: nil))
+    }
+
+    public func textLLM() -> EngineCheck {
+        evaluate(.local(.mlxLM, model: nil))
     }
 
     public func speakerStitching() -> EngineCheck {
@@ -156,10 +160,12 @@ public struct EngineReadinessContext: Sendable {
         case .foundationModels:
             return Self.foundationCheck(foundationAvailability)
         case .configure(let detail): return EngineCheck(.notConfigured, detail)
-        case .local(let extra, let model, let textLLM):
-            guard worker.extras.contains(extra) else { return missing(extra.title) }
-            if textLLM && !worker.hasMLXLM {
-                return EngineCheck(.packageNotInstalled, "mlx-lm package not installed. Select a verified LAN server to use Ollama.")
+        case .local(let extra, let model):
+            guard worker.extras.contains(extra) else {
+                if extra == .mlxLM {
+                    return EngineCheck(.packageNotInstalled, "\(extra.title) not installed. Install it in Settings > Dependencies, or select a verified LAN server to use Ollama.")
+                }
+                return missing(extra.title)
             }
             if extra == .paddle && !worker.hasRapidOCRWeights {
                 return EngineCheck(.weightsNotDownloaded, "RapidOCR weights missing. Reinstall the paddle extra.")
@@ -227,7 +233,7 @@ public struct EngineReadinessContext: Sendable {
         switch c.translatorEngine {
         case .appleFoundationModels: .foundationModels
         case .cloudLLM: .cloud(c.translatorKeyAccount)
-        case .localLLM: .local(.mlxVLM, model: c.translatorModel, textLLM: true)
+        case .localLLM: .local(.mlxLM, model: c.translatorModel)
         case .remoteLAN: remote(c.stage25RemoteServerID, model: c.translatorModel)
         case .deepl where !requiresLLM: .cloud(.deepl)
         case .disabled, .deepl: .configure("Choose Apple Foundation Models, a Cloud LLM, Local LLM or LAN server under STT Translator.")
@@ -321,7 +327,7 @@ public struct EngineReadinessContext: Sendable {
             case .appleFoundationModels: items.append(.foundationModels)
             case .geminiAPI: items.append(.cloud(.gemini))
             case .openAICustom: items.append(.cloud(.translationQA))
-            case .localLLM: items.append(.local(.mlxVLM, model: c.stage35Model, textLLM: true))
+            case .localLLM: items.append(.local(.mlxLM, model: c.stage35Model))
             case .remoteLAN: items.append(remote(c.stage35RemoteServerID, model: c.stage35Model))
             }
         }
@@ -342,7 +348,7 @@ public struct EngineReadinessContext: Sendable {
                 let model = profile.discoveredModels.first ?? defaults.first ?? ""
                 items.append(remote(profile.id, model: model, audio: stt))
             } else {
-                items.append(stt ? audio(defaultAudio) : .local(.mlxVLM, model: visionFallback, textLLM: stage != .stage2VisionOCR))
+                items.append(stt ? audio(defaultAudio) : .local(stage == .stage2VisionOCR ? .mlxVLM : .mlxLM, model: visionFallback))
             }
         }
         return items
