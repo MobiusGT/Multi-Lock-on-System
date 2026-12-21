@@ -82,7 +82,8 @@ private struct TheaterQCStage: View {
                             .foregroundStyle(Surface.warning)
                             .padding(.horizontal, Space.md)
                             .padding(.vertical, Space.sm)
-                            .kitGlassPill()
+                            .kitGlassPill(overMedia: true)
+                            .kitGlassTransition()
                     }
 
                     Spacer(minLength: 0)
@@ -92,19 +93,23 @@ private struct TheaterQCStage: View {
                             .font(.title3.weight(.semibold))
                             .padding(.horizontal, Space.lg)
                             .padding(.vertical, Space.sm)
-                            .kitGlassPill()
+                            .kitGlassPill(overMedia: true)
+                            .kitGlassTransition()
                             .transition(.opacity)
                             .accessibilityAddTraits(.updatesFrequently)
                     }
 
                     if session.draft != nil {
                         TheaterQCComposer(session: session, undoManager: undoManager)
+                            .kitGlassTransition()
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
 
                     TheaterQCTransportHUD(session: session, player: player, undoManager: undoManager)
                 }
                 .padding(Space.lg)
+                // One sampling region for every floating HUD, pill and toast over the video.
+                .kitGlassContainer(spacing: Space.sm)
                 .kitMotion(.snappy, value: session.transientPill)
                 .kitMotion(.smooth, value: session.draft != nil)
             }
@@ -216,7 +221,7 @@ private struct TheaterQCCanvas: View {
                                 ProgressView("Capturing reference frame…")
                                     .controlSize(.small)
                                     .padding(Space.md)
-                                    .kitGlassPill()
+                                    .kitGlassPill(overMedia: true)
                             } else {
                                 ContentUnavailableView(
                                     "No Reference Frame",
@@ -234,17 +239,18 @@ private struct TheaterQCCanvas: View {
                                     model.captureTheaterQCSideBySideReferenceFrame(compareAlternateTrack: false)
                                 }
                                 .controlSize(.mini)
-                                .buttonStyle(.bordered)
+                                .kitGlassButton()
                                 .help("Pin the current live playback frame as the comparison reference")
                                 if session.canFlip {
                                     Button("Alt Track") {
                                         model.captureTheaterQCSideBySideReferenceFrame(compareAlternateTrack: true)
                                     }
                                     .controlSize(.mini)
-                                    .buttonStyle(.bordered)
+                                    .kitGlassButton()
                                     .help("Capture the alternate subtitle track (eng / enm) at the current playhead for side-by-side comparison")
                                 }
                             }
+                            .kitGlassContainer(spacing: Space.xs)
                             .padding(Space.sm)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -271,14 +277,14 @@ private struct TheaterQCCanvas: View {
                     .controlSize(.small)
                     .padding(.horizontal, Space.md)
                     .padding(.vertical, Space.sm)
-                    .kitGlassPill()
+                    .kitGlassPill(overMedia: true)
                     .allowsHitTesting(false)
             } else if session.isPreparingSlots, !session.mediaMissing {
                 ProgressView("Preparing subtitles…")
                     .controlSize(.small)
                     .padding(.horizontal, Space.md)
                     .padding(.vertical, Space.sm)
-                    .kitGlassPill()
+                    .kitGlassPill(overMedia: true)
                     .allowsHitTesting(false)
             }
         }
@@ -457,7 +463,7 @@ private struct TheaterQCTopHUD: View {
         }
         .padding(.horizontal, Space.lg)
         .padding(.vertical, Space.sm)
-        .theaterPanel()
+        .kitGlassPanel(overMedia: true)
     }
 
     @ViewBuilder private var trackSwitcher: some View {
@@ -615,7 +621,7 @@ private struct TheaterQCTransportHUD: View {
             }
         }
         .padding(Space.md)
-        .theaterPanel()
+        .kitGlassPanel(overMedia: true)
     }
 }
 
@@ -800,7 +806,7 @@ private struct TheaterQCComposer: View {
             }
             .padding(Space.lg)
             .frame(maxWidth: LayoutMetric.sheetWide)
-            .theaterPanel()
+            .kitGlassPanel(overMedia: true)
             .task { noteFocused = true }
         }
     }
@@ -874,7 +880,7 @@ private struct TheaterQCNotesDrawer: View {
         }
         .padding(Space.md)
         .frame(maxHeight: .infinity, alignment: .top)
-        .theaterPanel()
+        .theaterDrawerSurface()
     }
 }
 
@@ -1048,26 +1054,12 @@ private struct TheaterFrameThumbnail: View {
 }
 
 private extension View {
-    func theaterPanel() -> some View {
-        modifier(TheaterGlassPanel())
-    }
-}
-
-/// Rounded Liquid Glass HUD panel over the dark canvas, opaque scrim under Reduce Transparency.
-private struct TheaterGlassPanel: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
+    /// The QC Notes drawer is a scrolling content list beside the video, so it stays on a crisp
+    /// opaque surface instead of glass.
+    func theaterDrawerSurface() -> some View {
         let shape = RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
-        content
-            .background {
-                if reduceTransparency {
-                    shape
-                        .fill(KitInk.scrim)
-                        .overlay { shape.strokeBorder(Surface.hairline, lineWidth: 1) }
-                }
-            }
-            .glassEffect(reduceTransparency ? .identity : .regular, in: shape)
+        return background(KitInk.opaqueChrome, in: shape)
+            .overlay { shape.strokeBorder(Surface.hairline, lineWidth: 1) }
     }
 }
 

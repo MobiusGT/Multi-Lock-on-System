@@ -175,10 +175,22 @@ struct HDRColorSwatchReadout: View {
     var onPrimaryAction: ((SampledSubtitleColor) -> Void)? = nil
     var onCopyASSHex: ((String) -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
+    /// True only where the readout floats over the embedded player's chrome; forms and sheets keep the card.
+    var floatsAsGlass: Bool = false
 
+    /// `floatsAsGlass` is fixed per instance, so this branch never swaps identity at runtime.
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        if floatsAsGlass {
+            readout.kitGlassPill()
+        } else {
+            let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+            readout
+                .background(Surface.card, in: shape)
+                .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
+        }
+    }
 
+    private var readout: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
             HStack(alignment: .center, spacing: Space.sm) {
                 if let sample {
@@ -294,8 +306,6 @@ struct HDRColorSwatchReadout: View {
         }
         .padding(.horizontal, Space.md)
         .padding(.vertical, Space.sm)
-        .background(Surface.card, in: shape)
-        .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
     }
 
     private func swatchTile(for sample: SampledSubtitleColor) -> some View {
@@ -395,7 +405,7 @@ struct VideoFrameColorPickerSheet: View {
                         .controlSize(.small)
                         .padding(.horizontal, Space.md)
                         .padding(.vertical, Space.sm)
-                        .kitGlassPill()
+                        .kitGlassPill(overMedia: true)
                         .allowsHitTesting(false)
                 }
             }

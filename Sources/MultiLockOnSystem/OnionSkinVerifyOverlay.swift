@@ -84,7 +84,7 @@ struct OnionSkinVerifyOverlay: View {
     }
 }
 
-/// Compact inline control strip shown below the video viewport only while Onion-Skin Verify is active.
+/// Compact floating glass pill shown below the video viewport only while Onion-Skin Verify is active.
 struct OnionSkinVerifyControlsBar: View {
     @Binding var mode: OnionSkinOverlayMode
     @Binding var opacity: Double
@@ -95,7 +95,6 @@ struct OnionSkinVerifyControlsBar: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
         HStack(spacing: Space.sm) {
             Label("Onion-Skin", systemImage: "square.2.layers.3d")
                 .font(.caption.weight(.semibold))
@@ -164,9 +163,6 @@ struct OnionSkinVerifyControlsBar: View {
         }
         .padding(.horizontal, Space.md)
         .padding(.vertical, Space.xs)
-        .background(Surface.card, in: shape)
-        .overlay {
-            shape.strokeBorder(Surface.hairline, lineWidth: 1)
-        }
+        .kitGlassPill()
     }
 }

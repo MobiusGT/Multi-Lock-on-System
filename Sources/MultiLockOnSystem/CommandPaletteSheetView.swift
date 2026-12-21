@@ -131,32 +131,38 @@ struct CommandPaletteSheetView: View {
                                                   includeUnavailable: includeUnavailable)
         let current = results.first { $0.id == selection } ?? results.first
         VStack(spacing: Space.md) {
+            // Spotlight-style floating search capsule and filter share one glass sampling region.
             HStack(spacing: Space.sm) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField("Type a command or search workspaces…", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.title3)
-                    .focused($searchFocused)
-                    .accessibilityLabel("Search commands and workspaces")
-                    .accessibilityHint(current.map { "\($0.item.title). \(detail($0.item))" } ?? "No matching commands")
-                    .help("Search commands by title, shortcut or keyword")
-                    .onSubmit { run(current) }
-                if !query.isEmpty {
-                    Button("Clear Search", systemImage: "xmark.circle.fill") {
-                        query = ""
-                        searchFocused = true
+                HStack(spacing: Space.sm) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField("Type a command or search workspaces…", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(.title3)
+                        .focused($searchFocused)
+                        .accessibilityLabel("Search commands and workspaces")
+                        .accessibilityHint(current.map { "\($0.item.title). \(detail($0.item))" } ?? "No matching commands")
+                        .help("Search commands by title, shortcut or keyword")
+                        .onSubmit { run(current) }
+                    if !query.isEmpty {
+                        Button("Clear Search", systemImage: "xmark.circle.fill") {
+                            query = ""
+                            searchFocused = true
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Clear the command search")
                     }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help("Clear the command search")
                 }
+                .padding(.horizontal, Space.md)
+                .padding(.vertical, Space.sm)
+                .kitGlassPill()
                 Toggle("Unavailable", isOn: $includeUnavailable)
-                    .toggleStyle(.button)
-                    .controlSize(.small)
+                    .toggleStyle(.kitGlass)
                     .accessibilityLabel("Show unavailable commands")
                     .help("Show unavailable commands and what they need")
                     .onChange(of: includeUnavailable) { searchFocused = true }
             }
+            .kitGlassContainer(spacing: Space.sm)
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {

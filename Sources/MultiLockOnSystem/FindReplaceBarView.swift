@@ -72,75 +72,82 @@ struct FindReplaceBarView: View {
         let queryKey = QueryKey(query: model.findQuery, replacement: model.replaceQuery, options: options)
 
         VStack(alignment: .leading, spacing: Space.sm) {
-            HStack(spacing: Space.sm) {
-                TextField(isSubCompare ? "Find in Master text…" : "Find in episode cues…", text: $model.findQuery)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 144, idealWidth: 184, maxWidth: 240)
-                    .accessibilityLabel(isSubCompare ? "Find text in Master subtitles" : "Find text in episode cues")
-                    .help(model.findUseRegex ? "ICU regular expression, searched in visible dialogue text" : "Text to find in visible dialogue")
+            // Option chips and action buttons share one glass sampling region; the preview list
+            // below is content and stays on crisp cards.
+            VStack(alignment: .leading, spacing: Space.sm) {
+                HStack(spacing: Space.sm) {
+                    TextField(isSubCompare ? "Find in Master text…" : "Find in episode cues…", text: $model.findQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(minWidth: 144, idealWidth: 184, maxWidth: 240)
+                        .accessibilityLabel(isSubCompare ? "Find text in Master subtitles" : "Find text in episode cues")
+                        .help(model.findUseRegex ? "ICU regular expression, searched in visible dialogue text" : "Text to find in visible dialogue")
 
-                TextField("Replace with…", text: $model.replaceQuery)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 144, idealWidth: 184, maxWidth: 240)
-                    .accessibilityLabel("Replacement text")
-                    .help(model.findUseRegex ? "Replacement template: $1, $2… insert capture groups, \\$ is a literal dollar sign" : "Replacement text, used literally")
+                    TextField("Replace with…", text: $model.replaceQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(minWidth: 144, idealWidth: 184, maxWidth: 240)
+                        .accessibilityLabel("Replacement text")
+                        .help(model.findUseRegex ? "Replacement template: $1, $2… insert capture groups, \\$ is a literal dollar sign" : "Replacement text, used literally")
 
-                optionTogglePill(title: "Aa", isOn: $model.findCaseSensitive, accessibilityLabel: "Case Sensitive", help: "Match exact letter casing")
-                optionTogglePill(title: "Word", isOn: $model.findWholeWord, accessibilityLabel: "Whole Word", help: "Match whole words only")
-                optionTogglePill(title: ".*", isOn: $model.findUseRegex, accessibilityLabel: "Regex", help: "Treat the query as a regular expression with $1 capture groups")
-                optionTogglePill(
-                    title: "{ }", isOn: $model.findPreserveASSTags, accessibilityLabel: "Preserve ASS Tags",
-                    help: "Never match or change {…} override tags or \\N and \\h escapes (recommended)"
-                )
+                    optionTogglePill(title: "Aa", isOn: $model.findCaseSensitive, accessibilityLabel: "Case Sensitive", help: "Match exact letter casing")
+                    optionTogglePill(title: "Word", isOn: $model.findWholeWord, accessibilityLabel: "Whole Word", help: "Match whole words only")
+                    optionTogglePill(title: ".*", isOn: $model.findUseRegex, accessibilityLabel: "Regex", help: "Treat the query as a regular expression with $1 capture groups")
+                    optionTogglePill(
+                        title: "{ }", isOn: $model.findPreserveASSTags, accessibilityLabel: "Preserve ASS Tags",
+                        help: "Never match or change {…} override tags or \\N and \\h escapes (recommended)"
+                    )
 
-                Spacer(minLength: Space.xs)
+                    Spacer(minLength: Space.xs)
 
-                InfoPopoverButton(
-                    title: "Find & Replace",
-                    message: "Nothing changes until you click Replace Selected, and every checked cue changes together as one ⌘Z undo step.\n\n• Preserve ASS Tags (on by default) searches only visible dialogue. {…} override tags such as {\\an8\\pos(100,200)\\i1} and \\N or \\h escapes are skipped, and each stretch of text between them is searched on its own.\n• Regex uses ICU syntax. $1 and $2 in the replacement insert capture groups.\n• All Completed Episodes in Season adds every completed Extraction Job that shares this Show Preset."
-                )
+                    InfoPopoverButton(
+                        title: "Find & Replace",
+                        message: "Nothing changes until you click Replace Selected, and every checked cue changes together as one ⌘Z undo step.\n\n• Preserve ASS Tags (on by default) searches only visible dialogue. {…} override tags such as {\\an8\\pos(100,200)\\i1} and \\N or \\h escapes are skipped, and each stretch of text between them is searched on its own.\n• Regex uses ICU syntax. $1 and $2 in the replacement insert capture groups.\n• All Completed Episodes in Season adds every completed Extraction Job that shares this Show Preset."
+                    )
 
-                Button {
-                    model.showFindReplaceBar = false
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Close Find and Replace")
-                .help("Hide Find & Replace bar (⌥⌘F)")
-            }
-
-            HStack(spacing: Space.sm) {
-                AdaptiveOptionPicker(
-                    "Scope",
-                    options: FindReplaceScope.allCases,
-                    selection: $model.findScope,
-                    help: "Search this \(isSubCompare ? "session" : "episode") only, or every completed episode that shares its Show Preset"
-                ) { $0.title(isSubCompare: isSubCompare) }
-                    .fixedSize()
-
-                statusLabel
-
-                Spacer(minLength: Space.xs)
-
-                if !preview.proposals.isEmpty {
-                    Button("Select All") { deselected.removeAll() }
-                        .controlSize(.small)
-                        .disabled(deselected.isEmpty)
-                        .help("Check every previewed cue")
-                    Button("Select None") { deselected = Set(preview.proposals.map(\.id)) }
-                        .controlSize(.small)
-                        .disabled(selectedProposals.isEmpty)
-                        .help("Uncheck every previewed cue")
+                    Button {
+                        model.showFindReplaceBar = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Close Find and Replace")
+                    .help("Hide Find & Replace bar (⌥⌘F)")
                 }
 
-                Button("Replace Selected") { replaceSelected() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(source == nil || selectedProposals.isEmpty)
-                    .help("Replace in \(selectedProposals.count) checked \(selectedProposals.count == 1 ? "cue" : "cues") as one ⌘Z undo step")
+                HStack(spacing: Space.sm) {
+                    AdaptiveOptionPicker(
+                        "Scope",
+                        options: FindReplaceScope.allCases,
+                        selection: $model.findScope,
+                        help: "Search this \(isSubCompare ? "session" : "episode") only, or every completed episode that shares its Show Preset"
+                    ) { $0.title(isSubCompare: isSubCompare) }
+                        .fixedSize()
+
+                    statusLabel
+
+                    Spacer(minLength: Space.xs)
+
+                    if !preview.proposals.isEmpty {
+                        Button("Select All") { deselected.removeAll() }
+                            .kitGlassButton()
+                            .controlSize(.small)
+                            .disabled(deselected.isEmpty)
+                            .help("Check every previewed cue")
+                        Button("Select None") { deselected = Set(preview.proposals.map(\.id)) }
+                            .kitGlassButton()
+                            .controlSize(.small)
+                            .disabled(selectedProposals.isEmpty)
+                            .help("Uncheck every previewed cue")
+                    }
+
+                    Button("Replace Selected") { replaceSelected() }
+                        .kitGlassButton(prominent: true)
+                        .controlSize(.small)
+                        .disabled(source == nil || selectedProposals.isEmpty)
+                        .help("Replace in \(selectedProposals.count) checked \(selectedProposals.count == 1 ? "cue" : "cues") as one ⌘Z undo step")
+                }
             }
+            .kitGlassContainer(spacing: Space.sm)
 
             if !model.findQuery.isEmpty, !preview.proposals.isEmpty {
                 ScrollView {
@@ -221,34 +228,17 @@ struct FindReplaceBarView: View {
         )
     }
 
+    /// Interactive glass option chip, accent-tinted while on.
     private func optionTogglePill(
         title: String,
         isOn: Binding<Bool>,
         accessibilityLabel: String,
         help: String
     ) -> some View {
-        Button {
-            isOn.wrappedValue.toggle()
-        } label: {
-            Text(title)
-                .font(.caption.weight(isOn.wrappedValue ? .semibold : .regular))
-                .foregroundStyle(isOn.wrappedValue ? Palette.accentText : .secondary)
-                .padding(.horizontal, Space.sm)
-                .padding(.vertical, Space.xs)
-                .background(
-                    isOn.wrappedValue ? Palette.accentSoft : Surface.card,
-                    in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                        .strokeBorder(isOn.wrappedValue ? Palette.accent : Surface.hairline, lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .kitMotion(.snappy, value: isOn.wrappedValue)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue(isOn.wrappedValue ? "On" : "Off")
-        .help(help)
+        Toggle(title, isOn: isOn)
+            .toggleStyle(.kitGlass)
+            .accessibilityLabel(accessibilityLabel)
+            .help(help)
     }
 
     // MARK: Engine

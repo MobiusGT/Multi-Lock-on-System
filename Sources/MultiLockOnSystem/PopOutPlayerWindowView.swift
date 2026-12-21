@@ -60,6 +60,7 @@ struct PopOutPlayerWindowView: View {
                     model.handlePopOutMonitorWindowClosed()
                     dismiss()
                 }
+                .kitGlassButton()
                 .controlSize(.small)
                 .help("Close the pop-out monitor window and release its decoder")
             }

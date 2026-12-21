@@ -96,7 +96,7 @@ struct PsychoFramePlayerView: View {
                             .controlSize(.small)
                             .padding(.horizontal, Space.md)
                             .padding(.vertical, Space.sm)
-                            .kitGlassPill()
+                            .kitGlassPill(overMedia: true)
                             .allowsHitTesting(false)
                     }
                 } else {
@@ -111,36 +111,44 @@ struct PsychoFramePlayerView: View {
                     .strokeBorder(Surface.hairline, lineWidth: 1)
             }
 
-            if onionSkinEnabled {
-                OnionSkinVerifyControlsBar(
-                    mode: $onionSkinMode,
-                    opacity: $onionSkinOpacity,
-                    hasReferenceFrame: (pinnedOnionSkinImage ?? externalOnionSkinImage) != nil,
-                    isCapturingFrame: isCapturingOnionSkinFrame,
-                    onPinCurrentFrame: { pinCurrentFrameForOnionSkin() },
-                    onClearReferenceFrame: { pinnedOnionSkinImage = nil },
-                    onDismiss: {
-                        onionSkinCaptureTask?.cancel()
-                        onionSkinEnabled = false
+            // Floating Onion-Skin and eyedropper glass pills share one sampling region. The
+            // clock-driven scrubber below stays outside every glass container.
+            if onionSkinEnabled || isColorPickingActive {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    if onionSkinEnabled {
+                        OnionSkinVerifyControlsBar(
+                            mode: $onionSkinMode,
+                            opacity: $onionSkinOpacity,
+                            hasReferenceFrame: (pinnedOnionSkinImage ?? externalOnionSkinImage) != nil,
+                            isCapturingFrame: isCapturingOnionSkinFrame,
+                            onPinCurrentFrame: { pinCurrentFrameForOnionSkin() },
+                            onClearReferenceFrame: { pinnedOnionSkinImage = nil },
+                            onDismiss: {
+                                onionSkinCaptureTask?.cancel()
+                                onionSkinEnabled = false
+                            }
+                        )
                     }
-                )
-            }
 
-            if isColorPickingActive {
-                HDRColorSwatchReadout(
-                    sample: lastSampledColor,
-                    sampleRadius: $eyedropperRadius,
-                    errorMessage: eyedropperError,
-                    promptText: "Click any pixel in the video frame to sample BT.2390 SDR-reference ASS color.",
-                    onCopyASSHex: { assHex in
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(assHex, forType: .string)
-                    },
-                    onDismiss: {
-                        isColorPickingActive = false
-                        eyedropperError = nil
+                    if isColorPickingActive {
+                        HDRColorSwatchReadout(
+                            sample: lastSampledColor,
+                            sampleRadius: $eyedropperRadius,
+                            errorMessage: eyedropperError,
+                            promptText: "Click any pixel in the video frame to sample BT.2390 SDR-reference ASS color.",
+                            onCopyASSHex: { assHex in
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(assHex, forType: .string)
+                            },
+                            onDismiss: {
+                                isColorPickingActive = false
+                                eyedropperError = nil
+                            },
+                            floatsAsGlass: true
+                        )
                     }
-                )
+                }
+                .kitGlassContainer(spacing: Space.sm)
             }
 
             if let note = controller.statusNote, !note.isEmpty {
@@ -174,27 +182,26 @@ struct PsychoFramePlayerView: View {
             )
 
             // Floating MLS-owned Liquid Glass transport & QC chrome.
-            GlassEffectContainer(spacing: Space.sm) {
-                ViewThatFits(in: .horizontal) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.sm) {
+                    transportPill
+                    qcAndAudioPill
+                    hdrPill
+                }
+                VStack(alignment: .leading, spacing: Space.sm) {
                     HStack(spacing: Space.sm) {
                         transportPill
-                        qcAndAudioPill
                         hdrPill
                     }
-                    VStack(alignment: .leading, spacing: Space.sm) {
-                        HStack(spacing: Space.sm) {
-                            transportPill
-                            hdrPill
-                        }
-                        qcAndAudioPill
-                    }
-                    VStack(alignment: .leading, spacing: Space.sm) {
-                        transportPill
-                        hdrPill
-                        qcAndAudioPill
-                    }
+                    qcAndAudioPill
+                }
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    transportPill
+                    hdrPill
+                    qcAndAudioPill
                 }
             }
+            .kitGlassContainer(spacing: Space.sm)
         }
         .padding(Space.md)
         .background(Surface.card, in: shape)

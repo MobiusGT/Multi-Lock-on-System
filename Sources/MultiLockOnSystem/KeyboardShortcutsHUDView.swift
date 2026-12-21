@@ -113,9 +113,9 @@ struct KeyboardShortcutsHUDView: View {
 
     // MARK: Search
 
+    /// Floating glass search capsule; the grouped shortcut rows below stay on crisp cards.
     private var searchField: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-        return HStack(spacing: Space.sm) {
+        HStack(spacing: Space.sm) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
@@ -133,8 +133,7 @@ struct KeyboardShortcutsHUDView: View {
         }
         .padding(.horizontal, Space.md)
         .padding(.vertical, Space.sm)
-        .background(Surface.card, in: shape)
-        .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
+        .kitGlassPill()
         .gridProbe("shortcuts-search", area: "shortcuts-hud")
     }
 
@@ -169,6 +168,9 @@ struct KeyboardShortcutsHUDView: View {
                         }
                     }
                 }
+                // Room for the glass edge highlight inside the scroll view's clip.
+                .padding(.vertical, Space.xs)
+                .kitGlassContainer(spacing: Space.xs)
             }
         }
         .gridProbe("shortcuts-filters", area: "shortcuts-hud")
@@ -304,7 +306,7 @@ private struct KeyCapBadge: View {
     }
 }
 
-/// Category filter chip with its result count, matching the review quick-filter chips.
+/// Category filter chip with its result count: interactive glass, accent-tinted while selected.
 private struct ShortcutCategoryChip: View {
     let title: String
     let count: Int
@@ -318,10 +320,9 @@ private struct ShortcutCategoryChip: View {
                 .foregroundStyle(isSelected ? Palette.accentText : .secondary)
                 .padding(.horizontal, Space.sm)
                 .padding(.vertical, Space.xs)
-                .background(isSelected ? Palette.accentSoft : Surface.card, in: Capsule())
-                .overlay { Capsule().strokeBorder(isSelected ? Palette.accent : Surface.hairline) }
         }
         .buttonStyle(.plain)
+        .kitGlassPill(interactive: true, tint: isSelected ? Palette.accentSoft : nil)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(isSelected ? "Show every category" : "Show only \(title) shortcuts")
         .kitMotion(.snappy, value: isSelected)
