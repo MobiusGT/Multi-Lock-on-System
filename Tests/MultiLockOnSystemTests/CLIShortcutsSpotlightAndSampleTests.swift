@@ -488,4 +488,73 @@ struct CLIShortcutsSpotlightAndSampleTests {
         #expect(verifyResult.value?.contains("Verified intent_check.mlosarchive") == true)
         #expect(verifyResult.value?.contains("1 cues") == true)
     }
+    @Test("A2-02 CLI and Shortcuts protect the entire output set before creating the first file")
+    func exportAliases() throws {
+        let root = try makeTempDirectory(prefix: "aliases")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appending(path: "a.enm.srt")
+        let bytes = Data("1\n00:00:01,000 --> 00:00:03,000\nHello, Haru-kun!\n\n".utf8)
+        try bytes.write(to: source)
+        let link = root.appending(path: "hard.srt"), sym = root.appending(path: "sym.srt")
+        try fm.linkItem(at: source, to: link)
+        try fm.createSymbolicLink(at: sym, withDestinationURL: source)
+        for url in [source, link, sym] {
+            let result = MLSCLICommandEngine.run(arguments: ["export", source.path, "--format", "srt", "--output", url.path])
+            #expect(result.exitCode == .error)
+            #expect(try Data(contentsOf: source) == bytes)
+        }
+        try fm.removeItem(at: link)
+        let primary = root.appending(path: "a.srt")
+        #expect(throws: SubtitleExportError.self) {
+            _ = try MLSCLICommandEngine.exportSubtitleFile(from: source, format: .srt, to: primary, honorificsENM: true)
+        }
+        #expect(!fm.fileExists(atPath: primary.path))
+        #expect(try Data(contentsOf: source) == bytes)
+    }
+
+    @Test("A2-38 sample creation is exclusive, including a late filename collision")
+    func sampleCollisions() throws {
+        let root = try makeTempDirectory(prefix: "samples")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bundle = try BundledSampleProjectEngine.writeSampleBundle(to: root)
+        let edited = URL(fileURLWithPath: bundle.assPath)
+        try Data("custom".utf8).write(to: edited)
+        func snapshot() throws -> [String: Data] {
+            try Dictionary(uniqueKeysWithValues: FileManager.default.contentsOfDirectory(atPath: root.path).map {
+                ($0, try Data(contentsOf: root.appending(path: $0)))
+            })
+        }
+        for round in 0...1 {
+            if round == 1 {
+                for path in [bundle.assPath, bundle.srtPath, bundle.presetJSONPath] { try FileManager.default.removeItem(atPath: path) }
+            }
+            let before = try snapshot()
+            #expect(throws: SubtitleExportError.self) { _ = try BundledSampleProjectEngine.writeSampleBundle(to: root) }
+            #expect(try snapshot() == before)
+        }
+    }
+
+    @Test("A2-41 in-memory and URL QC share custom CPS and byte limits")
+    func intentQC() throws {
+        let root = try makeTempDirectory(prefix: "qc")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "qc.srt")
+        let data = Data("1\n00:00:01,000 --> 00:00:02,000\n123456789012345\n\n".utf8)
+        try data.write(to: url)
+        for limit in [10.0, 22.0] {
+            let file = try RunSubtitleQCLintIntent.runLint(fileURL: url, data: Data(), filename: "qc.srt", maxCPS: limit)
+            let memory = try RunSubtitleQCLintIntent.runLint(fileURL: nil, data: data, filename: "qc.srt", maxCPS: limit)
+            #expect(file == memory)
+            #expect(memory.contains("Fast reading speed") == (limit == 10))
+        }
+        let huge = Data(count: 16 * 1024 * 1024 + 1)
+        try huge.write(to: url)
+        for input in [nil, url] {
+            #expect(throws: CocoaError.self) {
+                _ = try RunSubtitleQCLintIntent.runLint(fileURL: input, data: huge, filename: "qc.srt")
+            }
+        }
+    }
+
 }

@@ -1153,7 +1153,13 @@ extension AppModel {
         guard applied > 0 else { return 0 }
         if !touchedJobs.isEmpty {
             for jobUID in touchedJobs { updateFlaggedCount(for: jobUID) }
-            try? container.mainContext.save()
+            do { try saveEditedModels() }
+            catch {
+                container.mainContext.rollback()
+                if let rowsBefore { restoreSubCompareMasterRows(rowsBefore) }
+                extractionErrorMessage = error.localizedDescription
+                return 0
+            }
             syncMenuState()
         }
 
@@ -1184,7 +1190,12 @@ extension AppModel {
             updateFlaggedCount(for: jobUID)
         }
         if !jobs.isEmpty {
-            try? container.mainContext.save()
+            do { try saveEditedModels() }
+            catch {
+                container.mainContext.rollback()
+                extractionErrorMessage = error.localizedDescription
+                return
+            }
             syncMenuState()
         }
         if let rowsBefore, subCompareUndoEpoch == epoch, subCompareSessionID == sessionID {

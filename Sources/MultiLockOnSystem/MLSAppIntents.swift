@@ -56,8 +56,8 @@ struct RunSubtitleQCLintIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        let fileURL = subtitleFile.fileURL
-        let data = subtitleFile.data
+        let fileURL = subtitleFile.fileURL.flatMap { $0.isFileURL ? $0 : nil }
+        let data = fileURL == nil ? subtitleFile.data : Data()
         let filename = subtitleFile.filename
         let limitCPS = maxCPS
         let summary = try await BackgroundIO.run {
@@ -72,40 +72,7 @@ struct RunSubtitleQCLintIntent: AppIntent {
         filename: String,
         maxCPS: Double = 22.0
     ) throws -> String {
-        if let fileURL {
-            let result = MLSCLICommandEngine.run(arguments: [
-                "qc",
-                fileURL.path,
-                "--max-cps",
-                String(format: "%.1f", max(1.0, maxCPS)),
-            ])
-            guard result.exitCode == .success else {
-                throw NSError(
-                    domain: "com.mobiusgt.multi-lock-on-system.intents",
-                    code: Int(result.exitCode.rawValue),
-                    userInfo: [NSLocalizedDescriptionKey: result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)]
-                )
-            }
-            return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        let content = String(decoding: data, as: UTF8.self)
-        let ext = URL(fileURLWithPath: filename).pathExtension.lowercased()
-        let cues = SubtitleFileParser.parse(content: content, formatHint: ext)
-        let inputs = cues.map { cue in
-            SubtitleQCCueInput(
-                id: cue.id,
-                index: cue.index,
-                startMs: cue.startMs,
-                endMs: cue.endMs,
-                zone: cue.isTopZone ? .top : .bottom,
-                text: cue.rawText.isEmpty ? cue.text : cue.rawText,
-                styleName: cue.styleName
-            )
-        }
-        let styles = (ext == "ass" || ext == "ssa") ? SubtitleQCLinter.styleNames(inASS: content) : nil
-        let report = SubtitleQCLinter.lint(cues: inputs, availableStyleNames: styles)
-        return "QC Summary for \(filename): \(inputs.count) cues, \(report.errorCount) errors, \(report.warningCount) warnings"
+        try MLSCLICommandEngine.qcSummary(fileURL: fileURL, data: data, filename: filename, maxCPS: maxCPS)
     }
 }
 

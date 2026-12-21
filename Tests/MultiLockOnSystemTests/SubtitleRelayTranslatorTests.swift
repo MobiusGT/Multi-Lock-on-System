@@ -619,4 +619,23 @@ struct SubtitleRelayTranslatorTests {
         #expect(SidebarItem.allCases.count == 9)
         #expect(KeyboardShortcutsCatalog.allEntries.filter { $0.keyComboText == "⌘K" }.map(\.id) == ["view.command-palette"])
     }
+    @Test("A2-40 superseded and cancelled Relay file imports cannot publish")
+    @MainActor func suspendedImport() async throws {
+        let model = try Self.makeInMemoryModel()
+        let url = FileManager.default.temporaryDirectory.appending(path: "A.srt")
+        let a = RelaySourceCue(index: 1, startMs: 1, endMs: 500, rawText: "A")
+        let b = RelaySourceCue(index: 2, startMs: 1, endMs: 500, rawText: "B")
+        for transcript in [false, true] {
+            let gate = TestSuspension()
+            model.startRelayImport(url, transcript: transcript) { _ in await gate.suspend(); return [a] }
+            let first = try #require(model.relayImportTask)
+            await gate.started()
+            model.startRelayImport(url, transcript: transcript) { _ in [b] }
+            await model.relayImportTask?.value
+            await gate.resume()
+            await first.value
+            #expect((transcript ? model.relayTranscriptCues : model.relayPrimaryCues) == [b])
+        }
+    }
+
 }

@@ -19,99 +19,106 @@ extension AppModel {
         translatorNotes(for: projectID).filter { $0.cueID == cueID }
     }
 
-    /// Synchronously loads and caches notes from `Projects/<id>/translator_notes/notes.json` (used by tests & export).
-    @discardableResult
-    func loadTranslatorNotesSync(for projectID: UUID) -> [TranslatorNoteRecord] {
-        let store = translatorNotesStore(for: projectID)
-        let loaded = (try? store.load()) ?? []
-        translatorNotesByProject[projectID] = loaded
-        return loaded
+    func saveEditedModels() throws {
+        try beforeModelSave?()
+        try container.mainContext.save()
     }
 
-    /// Loads translator notes off `@MainActor` for `projectID` and updates the in-memory cache.
     func ensureTranslatorNotesLoaded(for projectID: UUID) {
         guard translatorNotesByProject[projectID] == nil, translatorNotesLoadTasks[projectID] == nil else { return }
         let store = translatorNotesStore(for: projectID)
+        let read = readNotes
         translatorNotesLoadTasks[projectID] = Task { [weak self] in
-            let loaded = await BackgroundIO.run { (try? store.load()) ?? [] }
-            guard let self, !Task.isCancelled else { return }
-            self.translatorNotesLoadTasks[projectID] = nil
-            if self.translatorNotesByProject[projectID] == nil {
-                self.translatorNotesByProject[projectID] = loaded
-                self.translatorNotesRevision &+= 1
+            defer { if !Task.isCancelled { self?.translatorNotesLoadTasks[projectID] = nil } }
+            do {
+                let loaded = try await read(store)
+                guard let self, !Task.isCancelled, translatorNotesByProject[projectID] == nil else { return }
+                translatorNotesByProject[projectID] = loaded
+                translatorNotesRevision &+= 1
+            } catch {
+                if !Task.isCancelled { self?.extractionErrorMessage = error.localizedDescription }
             }
         }
     }
 
-    /// Adds or updates one cue-attached translator note under `Projects/<id>/translator_notes/notes.json`
-    /// with atomic `⌘Z` undo/redo support. Never invalidates Stage 1–3.5 extraction caches.
-    func upsertTranslatorNote(
-        _ note: TranslatorNoteRecord,
-        projectID: UUID,
-        undoManager: UndoManager? = nil
-    ) {
-        let previous = translatorNotesByProject[projectID] ?? loadTranslatorNotesSync(for: projectID)
+    func upsertTranslatorNote(_ note: TranslatorNoteRecord, projectID: UUID, undoManager: UndoManager? = nil) async throws {
+        let previous = try await readNotes(translatorNotesStore(for: projectID))
         var next = previous.filter { $0.id != note.id }
         var stamped = note
         stamped.updatedAtMs = EpisodeCheckpoint.milliseconds(since1970: .now)
         next.append(stamped)
-        let ordered = TranslatorNotesStore.ordered(next)
-        commitTranslatorNotes(
-            ordered,
-            previous: previous,
-            projectID: projectID,
-            actionName: previous.contains(where: { $0.id == note.id }) ? "Edit Translator Note" : "Add Translator Note",
-            undoManager: undoManager
-        )
+        try await commitNoteEdit(TranslatorNotesStore.ordered(next), previous: previous, projectID: projectID,
+                                 name: next.count > previous.count ? "Add Translator Note" : "Edit Translator Note",
+                                 undoManager: undoManager)
     }
 
-    /// Deletes one cue-attached translator note under `Projects/<id>/translator_notes/notes.json`
-    /// with atomic `⌘Z` undo/redo support.
-    func deleteTranslatorNote(
-        id: UUID,
-        projectID: UUID,
-        undoManager: UndoManager? = nil
-    ) {
-        let previous = translatorNotesByProject[projectID] ?? loadTranslatorNotesSync(for: projectID)
+    func deleteTranslatorNote(id: UUID, projectID: UUID, undoManager: UndoManager? = nil) async throws {
+        let previous = try await readNotes(translatorNotesStore(for: projectID))
         let next = previous.filter { $0.id != id }
         guard next.count != previous.count else { return }
-        commitTranslatorNotes(
-            next,
-            previous: previous,
-            projectID: projectID,
-            actionName: "Delete Translator Note",
-            undoManager: undoManager
-        )
+        try await commitNoteEdit(next, previous: previous, projectID: projectID,
+                                 name: "Delete Translator Note", undoManager: undoManager)
     }
 
-    /// Persists a full translator-note list replacement synchronously to `Projects/<id>/translator_notes/notes.json`
-    /// and updates reactive revisions without touching Stage 1–3.5 caches.
-    func replaceTranslatorNotes(_ notes: [TranslatorNoteRecord], projectID: UUID) {
-        let ordered = TranslatorNotesStore.ordered(notes)
+    /// The synchronous model commit is the last step. Never suspend with dirty SwiftData records.
+    func replaceTranslatorNotes(_ notes: [TranslatorNoteRecord], previous: [TranslatorNoteRecord], projectID: UUID,
+                                commit: () throws -> Void) async throws {
+        guard notesBeingSaved.insert(projectID).inserted else { throw CocoaError(.fileWriteFileExists) }
+        defer { notesBeingSaved.remove(projectID) }
         let store = translatorNotesStore(for: projectID)
-        try? store.save(ordered)
-        translatorNotesByProject[projectID] = ordered
-        translatorNotesRevision &+= 1
-        invalidateExportContext()
+        let check = beforeNoteWrite
+        let changed = notes != previous
+        let existed = try await BackgroundIO.run {
+            try Task.checkCancellation()
+            guard try store.load() == previous else { throw CocoaError(.fileWriteFileExists) }
+            let existed = FileManager.default.fileExists(atPath: store.notesURL.path)
+            if changed {
+                try check?()
+                try store.save(notes)
+            }
+            return existed
+        }
+        do {
+            try Task.checkCancellation()
+            try commit()
+        } catch {
+            if changed {
+                try await BackgroundIO.run {
+                    if existed { try store.save(previous) }
+                    else { try FileManager.default.removeItem(at: store.notesURL) }
+                }
+            }
+            throw error
+        }
+        if changed {
+            translatorNotesLoadTasks.removeValue(forKey: projectID)?.cancel()
+            translatorNotesByProject[projectID] = notes
+            translatorNotesRevision &+= 1
+            invalidateExportContext()
+        }
     }
 
-    private func commitTranslatorNotes(
-        _ next: [TranslatorNoteRecord],
-        previous: [TranslatorNoteRecord],
-        projectID: UUID,
-        actionName: String,
-        undoManager: UndoManager?
-    ) {
-        replaceTranslatorNotes(next, projectID: projectID)
-        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
-            model.commitTranslatorNotes(
-                previous,
-                previous: next,
-                projectID: projectID,
-                actionName: actionName,
-                undoManager: undoManager
-            )
+    private func commitNoteEdit(_ next: [TranslatorNoteRecord], previous: [TranslatorNoteRecord], projectID: UUID,
+                                name: String, undoManager: UndoManager?) async throws {
+        try await replaceTranslatorNotes(next, previous: previous, projectID: projectID) {}
+        registerNoteUndo(name: name, manager: undoManager) { model, undo in
+            try await model.replaceTranslatorNotes(undo ? previous : next, previous: undo ? next : previous,
+                                                   projectID: projectID) {}
         }
-        undoManager?.setActionName(actionName)
+    }
+
+    /// UndoManager captures the reciprocal synchronously. Serialize disk-backed callbacks, even on rapid redo.
+    func registerNoteUndo(name: String, manager: UndoManager?, undo: Bool = true,
+                          operation: @escaping @MainActor (AppModel, Bool) async throws -> Void) {
+        manager?.registerUndo(withTarget: self) { [weak manager] model in
+            let prior = model.noteUndoTask
+            model.noteUndoTask = Task {
+                await prior?.value
+                do { try await operation(model, undo) }
+                catch { model.extractionErrorMessage = error.localizedDescription }
+            }
+            model.registerNoteUndo(name: name, manager: manager, undo: !undo, operation: operation)
+        }
+        manager?.setActionName(name)
     }
 }

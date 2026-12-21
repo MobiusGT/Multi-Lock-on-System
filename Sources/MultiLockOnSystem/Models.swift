@@ -220,6 +220,13 @@ final class AppModel {
     // MARK: - 12-21c-2 Translator Notes, Spreadsheet Round-Trip & Complete Project Archive
     var translatorNotesByProject: [UUID: [TranslatorNoteRecord]] = [:]
     var translatorNotesRevision: UInt64 = 0
+    @ObservationIgnored var notesBeingSaved: Set<UUID> = []
+    @ObservationIgnored var noteUndoTask: Task<Void, Never>?
+    @ObservationIgnored var beforeModelSave: (() throws -> Void)?
+    @ObservationIgnored var beforeNoteWrite: (@Sendable () throws -> Void)?
+    @ObservationIgnored var readNotes: @Sendable (TranslatorNotesStore) async throws -> [TranslatorNoteRecord] = { store in
+        try await BackgroundIO.run { try store.load() }
+    }
     @ObservationIgnored var translatorNotesLoadTasks: [UUID: Task<Void, Never>] = [:]
     var spreadsheetImportSession: SpreadsheetImportSession? = nil
     var projectArchiveExportSession: ProjectArchiveExportSession? = nil
@@ -654,6 +661,8 @@ final class AppModel {
     var relayAppleTranslationConfiguration: TranslationSession.Configuration? = nil
     var relayTargetApplyScope: CheckpointScope? = nil
     var relayPendingDiffApply: RelayPendingDiffApplySession? = nil
+    @ObservationIgnored var relayImportID = UUID()
+    @ObservationIgnored var relayImportTask: Task<Void, Never>?
     @ObservationIgnored var relayTask: Task<Void, Never>? = nil
     @ObservationIgnored var relayProcessBox = WorkerProcessBox()
     @ObservationIgnored var relayAvailabilityTask: Task<Void, Never>? = nil

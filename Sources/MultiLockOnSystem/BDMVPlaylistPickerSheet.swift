@@ -59,13 +59,11 @@ struct BDMVPlaylistPickerSheet: View {
     init(request: BDMVPickerRequest, undoManager: UndoManager?) {
         self.request = request
         self.undoManager = undoManager
-        let detected = BDMVLocationDetector.detect(request.sourceURL)
-        let root = detected?.discRootURL ?? request.sourceURL
-        self._outputDirectoryURL = State(initialValue: BDMVOutputSafetyGuard.defaultOutputDirectory(forSourceDiscRoot: root))
+        self._outputDirectoryURL = State(initialValue: request.sourceURL.deletingLastPathComponent())
     }
 
     private var discRootURL: URL {
-        catalog?.rootURL ?? BDMVLocationDetector.detect(request.sourceURL)?.discRootURL ?? request.sourceURL
+        catalog?.rootURL ?? request.sourceURL
     }
 
     private var discLabel: String {
@@ -140,7 +138,7 @@ struct BDMVPlaylistPickerSheet: View {
     }
 
     private var destinationFreeBytes: UInt64? {
-        BDMVOutputSafetyGuard.volumeAvailableBytes(for: outputDirectoryURL)
+        safety.freeBytes
     }
 
     private var estimatedBatchBytes: UInt64? {
@@ -162,14 +160,12 @@ struct BDMVPlaylistPickerSheet: View {
         return UInt64(max(Double(plan.estimatedOutputBytes), bytesPerSec * totalDuration))
     }
 
-    private var safetyReport: BDMVOutputSafetyReport {
-        BDMVOutputSafetyGuard.validateBatch(
-            destinationURLs: plannedTargets.map(\.destinationURL),
-            sourceBDMVRootURL: discRootURL,
-            totalRequiredBytes: estimatedBatchBytes,
-            availableFreeBytes: destinationFreeBytes
-        )
+    @State private var safety = BDMVSafetyCheck()
+    private var safetySelection: BDMVSafetyCheck.Selection {
+        .init(targets: plannedTargets, root: discRootURL, directory: outputDirectoryURL, bytes: estimatedBatchBytes)
     }
+
+    private var safetyReport: BDMVOutputSafetyReport { safety.report }
 
     private var resolvedPreset: ShowPreset? {
         if let uid = selectedPresetUID, let match = presets.first(where: { $0.uid == uid }) {
@@ -245,6 +241,9 @@ struct BDMVPlaylistPickerSheet: View {
         }
         .frame(width: 880, height: 680)
         .noInitialFocus()
+        .task(id: safetySelection) { [safetySelection] in
+            await safety.refresh(safetySelection)
+        }
         .task(id: request.id) {
             selectedPresetUID = model.selectedPresetUID ?? presets.first?.uid
             await loadCatalog()
@@ -974,6 +973,7 @@ struct BDMVPlaylistPickerSheet: View {
                     || catalogError != nil
                     || isRemuxing
                     || plannedTargets.isEmpty
+                    || safety.selection != safetySelection
                     || !safetyReport.isSafeToWrite
             )
             .help("Stream-copy selected playlist(s) to lossless .mkv with chapters and PGS tracks, then probe and add to Capture & Queue")
@@ -1005,7 +1005,10 @@ struct BDMVPlaylistPickerSheet: View {
                 selectedPlaylistIDs = grouped.defaultSelectedPlaylistIDs
                 focusedPlaylistID = selectedPlaylistIDs.sorted().first ?? loaded.mainPlaylist?.playlistID
             }
-            outputDirectoryURL = BDMVOutputSafetyGuard.defaultOutputDirectory(forSourceDiscRoot: loaded.rootURL)
+            let root = loaded.rootURL
+            let output = await BackgroundIO.run { BDMVOutputSafetyGuard.defaultOutputDirectory(forSourceDiscRoot: root) }
+            guard !Task.isCancelled else { return }
+            outputDirectoryURL = output
             isLoadingCatalog = false
         } catch is CancellationError {
             return
@@ -1081,6 +1084,7 @@ struct BDMVPlaylistPickerSheet: View {
         let chosenPreset = resolvedPreset
         let undo = undoManager
 
+        let selection = safetySelection
         model.bdmvRemuxTask = Task { @MainActor in
             var remaining = targets
             defer {
@@ -1088,6 +1092,11 @@ struct BDMVPlaylistPickerSheet: View {
                 model.bdmvRemuxTask = nil
             }
 
+            let (fresh, _) = await selection.inspect()
+            guard !Task.isCancelled, fresh.isSafeToWrite, selection == safetySelection else {
+                remuxErrorMessage = fresh.blockingIssues.first?.userMessage
+                return
+            }
             for (idx, target) in targets.enumerated() {
                 if Task.isCancelled {
                     remuxWasCancelled = true
@@ -1098,16 +1107,7 @@ struct BDMVPlaylistPickerSheet: View {
                 remuxActiveTitle = target.displayTitle
                 remuxProgressFraction = 0
 
-                // If an existing non-empty completed remux already exists at the exact path, reuse & queue it safely.
-                let existingSize: Int64? = await BackgroundIO.run {
-                    let fm = FileManager.default
-                    guard fm.fileExists(atPath: target.destinationURL.path),
-                          let attrs = try? fm.attributesOfItem(atPath: target.destinationURL.path),
-                          let size = (attrs[.size] as? NSNumber)?.int64Value,
-                          size > 0
-                    else { return nil }
-                    return size
-                }
+                let existingSize = await BackgroundIO.run { target.verifiedSize() }
                 if Task.isCancelled {
                     remuxWasCancelled = true
                     remuxFailedTargets = remaining

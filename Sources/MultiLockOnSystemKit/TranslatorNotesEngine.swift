@@ -198,7 +198,11 @@ public struct TranslatorNotesStore: Equatable, Sendable {
         guard SafeFiles.regular(notesURL, limit: Self.fileLimit, allowMissing: true) else {
             throw TranslatorNotesStoreError.unsafeNotesFile
         }
-        guard FileManager.default.fileExists(atPath: notesURL.path) else { return [] }
+        var info = stat()
+        if lstat(notesURL.path, &info) != 0 {
+            guard errno == ENOENT else { throw TranslatorNotesStoreError.unsafeNotesFile }
+            return []
+        }
         let data = try SafeFiles.read(notesURL, limit: Self.fileLimit)
         let decoded = try JSONDecoder().decode([TranslatorNoteRecord].self, from: data)
         return Self.ordered(decoded)
@@ -217,8 +221,11 @@ public struct TranslatorNotesStore: Equatable, Sendable {
         guard data.count <= Self.fileLimit else {
             throw TranslatorNotesStoreError.tooLarge
         }
-        try data.write(to: notesURL, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: notesURL.path)
+        let staged = directory.appending(path: ".\(UUID().uuidString).tmp")
+        try data.write(to: staged, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
+        guard rename(staged.path, notesURL.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
     @discardableResult

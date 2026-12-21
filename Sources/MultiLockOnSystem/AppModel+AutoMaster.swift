@@ -110,6 +110,7 @@ nonisolated struct AutoMasterJobSnapshot: Sendable {
     let title: String
     let presetID: UUID?
     let presetName: String
+    var inputPaths: [String] = []
     let sourcePath: String
     let mediaPath: String
     let videoWidth: Int
@@ -733,6 +734,7 @@ extension AppModel {
                 title: job.title,
                 presetID: preset?.uid,
                 presetName: preset?.name ?? job.presetName,
+                inputPaths: job.exportInputPaths,
                 sourcePath: job.sourcePath,
                 mediaPath: job.effectiveMediaPath,
                 videoWidth: max(1, job.videoWidth),
@@ -891,6 +893,7 @@ extension AppModel {
         let stem = SubtitleExporter.baseFilenameStem(forVideoPath: snapshot.sourcePath, fallbackTitle: snapshot.title)
         let planRequest = MasteringExportPlanRequest(
             directory: targetDir,
+            protectedInputURLs: snapshot.inputPaths.map { URL(fileURLWithPath: $0) },
             sourceVideoURL: sourceVideoURL,
             format: config.effectiveFormat,
             includeASS: config.includeASS,
@@ -1046,6 +1049,7 @@ extension AppModel {
             openingTemplatePath: snapshot.openingTemplatePath,
             endingTemplatePath: snapshot.endingTemplatePath
         )
+        context.additionalInputPaths = snapshot.inputPaths
         context.muxSource = input.planRequest.sourceVideoURL
         context.exportRecordStore = EpisodeExportRecordStore.forJob(snapshot.jobID, rootDirectory: rootDirectory)
         context.filenameTemplate = snapshot.filenameTemplate

@@ -241,47 +241,55 @@ extension AppModel {
 
     // MARK: - Video-Optional Source Loading (Never Auto-Translates)
 
-    func importRelayPrimaryFile(url: URL) {
+    func importRelayPrimaryFile(url: URL) { startRelayImport(url, transcript: false) }
+    func importRelayTranscriptFile(url: URL) { startRelayImport(url, transcript: true) }
+
+    func startRelayImport(_ url: URL, transcript: Bool,
+                          parse: @escaping @Sendable (URL) async throws -> [RelaySourceCue] = { url in
+                              try await BackgroundIO.run {
+                                  try SubtitleRelayTranslationEngine.parseStandaloneSubtitleFile(url: url)
+                              }
+                          }) {
+        cancelRelayImport()
+        let generation = relayImportID
         relayErrorMessage = nil
-        do {
-            let parsed = try SubtitleRelayTranslationEngine.parseStandaloneSubtitleFile(url: url)
-            guard !parsed.isEmpty else {
-                relayErrorMessage = "No subtitle cues found in \(url.lastPathComponent)."
-                return
+        relayImportTask = Task { [weak self] in
+            defer { if self?.relayImportID == generation { self?.relayImportTask = nil } }
+            do {
+                let parsed = try await parse(url)
+                guard let self, !Task.isCancelled, relayImportID == generation else { return }
+                guard !parsed.isEmpty else {
+                    relayErrorMessage = "No subtitle cues found in \(url.lastPathComponent)."
+                    return
+                }
+                if transcript {
+                    relayTranscriptCues = parsed
+                    relayTranscriptSourceLabel = url.lastPathComponent
+                    if aiDraftsWorkspaceMode == .translateForeignSubs { relayBackend = .mlsAIProvider }
+                } else {
+                    relayPrimaryCues = parsed
+                    relayPrimarySourceLabel = url.lastPathComponent
+                    relayTargetApplyScope = nil
+                }
+                relayDraftItems = []
+                relayOmittedIntervals = []
+                relayStatusMessage = "Loaded \(parsed.count) cues from \(url.lastPathComponent)."
+                refreshRelayAppleAvailability()
+            } catch {
+                guard !Task.isCancelled, self?.relayImportID == generation else { return }
+                self?.relayErrorMessage = error.localizedDescription
             }
-            relayPrimaryCues = parsed
-            relayPrimarySourceLabel = url.lastPathComponent
-            relayTargetApplyScope = nil
-            relayDraftItems = []
-            relayOmittedIntervals = []
-            let signCount = parsed.filter(\.isSignOrTypeset).count
-            relayStatusMessage = "Loaded \(parsed.count) cues (\(signCount) signs/typesets) from \(url.lastPathComponent). Click Translate Subtitles when ready."
-            refreshRelayAppleAvailability()
-        } catch {
-            relayErrorMessage = error.localizedDescription
         }
     }
 
-    func importRelayTranscriptFile(url: URL) {
-        relayErrorMessage = nil
-        do {
-            let parsed = try SubtitleRelayTranslationEngine.parseStandaloneSubtitleFile(url: url)
-            guard !parsed.isEmpty else {
-                relayErrorMessage = "No transcript or CC cues found in \(url.lastPathComponent)."
-                return
-            }
-            relayTranscriptCues = parsed
-            relayTranscriptSourceLabel = url.lastPathComponent
-            if aiDraftsWorkspaceMode == .translateForeignSubs {
-                relayBackend = .mlsAIProvider
-            }
-            relayStatusMessage = "Attached \(parsed.count) original transcript/CC cues from \(url.lastPathComponent) — Transcript-Grounded Relay (Mode 2b) enabled."
-        } catch {
-            relayErrorMessage = error.localizedDescription
-        }
+    func cancelRelayImport() {
+        relayImportID = UUID()
+        relayImportTask?.cancel()
+        relayImportTask = nil
     }
 
     func clearRelayTranscriptFile() {
+        cancelRelayImport()
         relayTranscriptCues = []
         relayTranscriptSourceLabel = ""
         relayOmittedIntervals = []
@@ -291,6 +299,7 @@ extension AppModel {
 
     /// Loads the active job's STT transcript or cues into Mode 1 (`Translate CC`) without requiring video.
     func loadRelayCCFromActiveJob() {
+        cancelRelayImport()
         relayErrorMessage = nil
         guard let job = activeExportJob() else {
             relayErrorMessage = "No active extraction job available. Import a standalone .ass, .srt, or .vtt file instead."
@@ -807,7 +816,12 @@ extension AppModel {
         guard !changes.isEmpty else { return 0 }
         reindexCues(for: jobUID)
         job.cueCount = fetchCues(for: jobUID).count
-        try? container.mainContext.save()
+        do { try saveEditedModels() }
+        catch {
+            container.mainContext.rollback()
+            extractionErrorMessage = error.localizedDescription
+            return 0
+        }
         invalidateExportContext()
         syncMenuState()
 
@@ -866,7 +880,12 @@ extension AppModel {
                 if let owner = model.fetchJob(uid: jobUID) {
                     owner.cueCount = model.fetchCues(for: jobUID).count
                 }
-                try? context.save()
+                do { try model.saveEditedModels() }
+                catch {
+                    context.rollback()
+                    model.extractionErrorMessage = error.localizedDescription
+                    return
+                }
                 model.invalidateExportContext()
                 model.syncMenuState()
                 registerJobRelayUndo(isUndo: !isUndo, um: um)

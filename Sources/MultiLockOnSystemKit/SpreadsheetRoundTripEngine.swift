@@ -25,7 +25,7 @@ public struct SpreadsheetExportOptions: Equatable, Sendable {
     /// Prepends a UTF-8 BOM (`0xEF 0xBB 0xBF`) to `.csv` output so Excel preserves Japanese & UTF-8 characters.
     public var includeUTF8BOM: Bool
     /// Prefixes cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` with a single quote (`'`) to neutralize
-    /// spreadsheet formula injection in untrusted viewers. Off by default so `- Speaker` lines round-trip verbatim.
+    /// spreadsheet formula injection in untrusted viewers. The versioned escape map preserves literal dialogue.
     public var neutralizeFormulas: Bool
     /// Worksheet tab name for `.xlsx` exports.
     public var worksheetName: String
@@ -34,7 +34,7 @@ public struct SpreadsheetExportOptions: Equatable, Sendable {
 
     public init(
         includeUTF8BOM: Bool = true,
-        neutralizeFormulas: Bool = false,
+        neutralizeFormulas: Bool = true,
         worksheetName: String = "Subtitles"
     ) {
         self.includeUTF8BOM = includeUTF8BOM
@@ -54,6 +54,7 @@ public struct SpreadsheetCueInput: Identifiable, Equatable, Sendable {
     public var isTypeset: Bool
     public var sourceText: String
     public var currentText: String
+    public var notes: [TranslatorNoteRecord]
     public var translatorNote: String
     public var locks: CueLockFlags
 
@@ -67,6 +68,7 @@ public struct SpreadsheetCueInput: Identifiable, Equatable, Sendable {
         isTypeset: Bool = false,
         sourceText: String = "",
         currentText: String,
+        notes: [TranslatorNoteRecord] = [],
         translatorNote: String = "",
         locks: CueLockFlags = []
     ) {
@@ -79,6 +81,7 @@ public struct SpreadsheetCueInput: Identifiable, Equatable, Sendable {
         self.isTypeset = isTypeset
         self.sourceText = sourceText
         self.currentText = currentText
+        self.notes = notes.filter { $0.visibility != .hiddenInternal }
         self.translatorNote = translatorNote
         self.locks = locks
     }
@@ -100,6 +103,9 @@ public struct SpreadsheetParsedRow: Equatable, Sendable {
     public var baselineHash: String
     public var translatedText: String
     public var translatorNote: String
+    public var noteID: UUID?
+    public var visibility: TranslatorNoteVisibility = .releaseNotesMarkdown
+    public var noteHash: String = ""
     public var locksRaw: String
     public var hasTranslatorNoteColumn: Bool
 
@@ -142,6 +148,8 @@ public struct SpreadsheetParsedRow: Equatable, Sendable {
 
 /// Translator-note delta discovered on a matched spreadsheet row.
 public struct SpreadsheetNoteChange: Equatable, Sendable {
+    public var noteID: UUID?
+    public var visibility: TranslatorNoteVisibility = .releaseNotesMarkdown
     public var currentNote: String
     public var importedNote: String
 
@@ -258,6 +266,8 @@ public struct SpreadsheetNoteUpdate: Equatable, Sendable {
     public var cueID: UUID
     public var startMs: Int
     public var endMs: Int
+    public var noteID: UUID?
+    public var visibility: TranslatorNoteVisibility = .releaseNotesMarkdown
     public var previousNote: String
     public var updatedNote: String
 
@@ -331,7 +341,7 @@ public enum SpreadsheetRoundTripEngine: Sendable {
         "baseline_hash",
         "translated_text",
         "translator_note",
-        "locks",
+        "locks", "note_id", "note_visibility", "note_baseline_hash", "mls_csv_v1",
     ]
 
     /// Deterministic SHA-256 hex digest of normalized cue text (canonical LF line endings).
@@ -377,22 +387,26 @@ public enum SpreadsheetRoundTripEngine: Sendable {
         for cue in ordered {
             let baseline = normalizeNewlines(cue.currentText)
             let hash = textHash(baseline)
-            let row: [String] = [
-                cue.id.uuidString,
-                "\(cue.index)",
-                formatTimestamp(cue.startMs),
-                formatTimestamp(cue.endMs),
-                maybeNeutralize(cue.speaker, enabled: options.neutralizeFormulas),
-                maybeNeutralize(cue.style, enabled: options.neutralizeFormulas),
-                cue.isTypeset ? "true" : "false",
-                maybeNeutralize(normalizeNewlines(cue.sourceText), enabled: options.neutralizeFormulas),
-                maybeNeutralize(baseline, enabled: options.neutralizeFormulas),
-                hash,
-                maybeNeutralize(baseline, enabled: options.neutralizeFormulas),
-                maybeNeutralize(normalizeNewlines(cue.translatorNote), enabled: options.neutralizeFormulas),
-                formatLocks(cue.locks),
-            ]
-            rows.append(row)
+            let notes: [TranslatorNoteRecord?] = cue.notes.isEmpty ? [nil] : cue.notes.map(Optional.some)
+            for note in notes {
+                let text = normalizeNewlines(note?.noteText ?? cue.translatorNote)
+                var row = [
+                    cue.id.uuidString, "\(cue.index)", formatTimestamp(cue.startMs), formatTimestamp(cue.endMs),
+                    normalizeNewlines(cue.speaker), normalizeNewlines(cue.style), cue.isTypeset ? "true" : "false", normalizeNewlines(cue.sourceText),
+                    baseline, hash, baseline, text, formatLocks(cue.locks), note?.id.uuidString ?? "",
+                    note?.visibility.rawValue ?? "", textHash(text),
+                ]
+                // Bind each escape to its original value and column. Never strip an editor's apostrophe.
+                var escaped: [String] = []
+                if options.neutralizeFormulas {
+                    for i in row.indices where needsEscape(row[i]) {
+                        escaped.append(columns[i] + "=" + textHash(row[i]))
+                        row[i] = "'" + row[i]
+                    }
+                }
+                row.append(escaped.joined(separator: "|"))
+                rows.append(row)
+            }
         }
         return rows
     }
@@ -420,7 +434,9 @@ public enum SpreadsheetRoundTripEngine: Sendable {
         cues: [SpreadsheetCueInput],
         options: SpreadsheetExportOptions = .default
     ) throws -> Data {
-        let table = buildTable(cues: cues, options: options)
+        var literal = options
+        literal.neutralizeFormulas = false
+        let table = buildTable(cues: cues, options: literal)
         return try encodeXLSXTable(table, worksheetName: options.worksheetName)
     }
 
@@ -483,7 +499,7 @@ public enum SpreadsheetRoundTripEngine: Sendable {
         case .xlsx:
             table = try parseXLSXTable(data: data, limits: limits)
         }
-        return try mapTableToRows(table)
+        return try mapTableToRows(table, csv: format == .csv)
     }
 
     // MARK: - Conflict Planning & CheckpointDiff Bridge
@@ -526,137 +542,42 @@ public enum SpreadsheetRoundTripEngine: Sendable {
             let baselineText = normalizeNewlines(row.baselineText)
             let importedText = normalizeNewlines(row.translatedText)
 
-            let currentNote = normalizeNewlines(liveCue.translatorNote)
+            let original = liveCue.notes.first { $0.id == row.noteID }
+            let currentNote = normalizeNewlines(original?.noteText ?? (row.noteID == nil
+                ? (liveCue.notes.first?.noteText ?? liveCue.translatorNote) : ""))
             let importedNote = normalizeNewlines(row.translatorNote)
-            let noteChange: SpreadsheetNoteChange? = (row.hasTranslatorNoteColumn && importedNote != currentNote)
-                ? SpreadsheetNoteChange(currentNote: currentNote, importedNote: importedNote)
-                : nil
-
-            let textDiffersFromCurrent = importedText != currentText
-            let textDiffersFromBaseline = importedText != baselineText
-
-            // Respect CueLockFlags.text strictly whenever text would change.
-            if textDiffersFromCurrent && textDiffersFromBaseline && !liveCue.locks.canMutateText {
-                lockedCount += 1
-                results.append(
-                    SpreadsheetImportRow(
-                        id: cueID.uuidString,
-                        cueID: cueID,
-                        cueIndex: liveCue.index,
-                        startMs: liveCue.startMs,
-                        endMs: liveCue.endMs,
-                        rowNumber: row.rowNumber,
-                        status: .lockedSkipped(locks: liveCue.locks, importedText: importedText)
-                    )
-                )
-                continue
+            let noteEdited = row.hasTranslatorNoteColumn && importedNote != currentNote && textHash(importedNote) != row.noteHash
+            let noteConflict = noteEdited && (textHash(currentNote) != row.noteHash ||
+                (row.noteID != nil && original?.visibility != row.visibility))
+            var change: SpreadsheetNoteChange?
+            if noteEdited {
+                change = SpreadsheetNoteChange(currentNote: currentNote, importedNote: importedNote)
+                change?.noteID = row.noteID ?? liveCue.notes.first?.id
+                change?.visibility = original?.visibility ?? row.visibility
             }
 
-            // Did the live cue stay identical to the baseline exported in the spreadsheet?
-            let baselineMatchesLive: Bool = {
-                if !row.baselineHash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let expected = row.baselineHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    return textHash(currentText) == expected
-                }
-                return currentText == baselineText
-            }()
-
-            if !textDiffersFromCurrent {
-                // Text matches current live episode. Check if only the translator note changed.
-                if let noteChange {
-                    cleanCount += 1
-                    results.append(
-                        SpreadsheetImportRow(
-                            id: cueID.uuidString,
-                            cueID: cueID,
-                            cueIndex: liveCue.index,
-                            startMs: liveCue.startMs,
-                            endMs: liveCue.endMs,
-                            rowNumber: row.rowNumber,
-                            status: .cleanUpdate(currentText: currentText, importedText: currentText, noteChange: noteChange)
-                        )
-                    )
-                } else {
-                    unchangedCount += 1
-                    results.append(
-                        SpreadsheetImportRow(
-                            id: cueID.uuidString,
-                            cueID: cueID,
-                            cueIndex: liveCue.index,
-                            startMs: liveCue.startMs,
-                            endMs: liveCue.endMs,
-                            rowNumber: row.rowNumber,
-                            status: .unchanged
-                        )
-                    )
-                }
-                continue
-            }
-
-            if !textDiffersFromBaseline {
-                // Translator did not edit this row's translated_text; do NOT overwrite a newer MLS edit.
-                if let noteChange {
-                    cleanCount += 1
-                    results.append(
-                        SpreadsheetImportRow(
-                            id: cueID.uuidString,
-                            cueID: cueID,
-                            cueIndex: liveCue.index,
-                            startMs: liveCue.startMs,
-                            endMs: liveCue.endMs,
-                            rowNumber: row.rowNumber,
-                            status: .cleanUpdate(currentText: currentText, importedText: currentText, noteChange: noteChange)
-                        )
-                    )
-                } else {
-                    unchangedCount += 1
-                    results.append(
-                        SpreadsheetImportRow(
-                            id: cueID.uuidString,
-                            cueID: cueID,
-                            cueIndex: liveCue.index,
-                            startMs: liveCue.startMs,
-                            endMs: liveCue.endMs,
-                            rowNumber: row.rowNumber,
-                            status: .unchanged
-                        )
-                    )
-                }
-                continue
-            }
-
-            if baselineMatchesLive {
-                cleanCount += 1
-                results.append(
-                    SpreadsheetImportRow(
-                        id: cueID.uuidString,
-                        cueID: cueID,
-                        cueIndex: liveCue.index,
-                        startMs: liveCue.startMs,
-                        endMs: liveCue.endMs,
-                        rowNumber: row.rowNumber,
-                        status: .cleanUpdate(currentText: currentText, importedText: importedText, noteChange: noteChange)
-                    )
-                )
-            } else {
+            let textEdited = importedText != currentText && importedText != baselineText
+            let textLocked = textEdited && !liveCue.locks.canMutateText
+            let textConflict = row.baselineHash.isEmpty ? currentText != baselineText : textHash(currentText) != row.baselineHash
+            let proposed = textEdited && !textLocked ? importedText : currentText
+            if textLocked { lockedCount += 1 }
+            let status: SpreadsheetImportRowStatus
+            if noteConflict || (proposed != currentText && textConflict) {
                 staleCount += 1
-                results.append(
-                    SpreadsheetImportRow(
-                        id: cueID.uuidString,
-                        cueID: cueID,
-                        cueIndex: liveCue.index,
-                        startMs: liveCue.startMs,
-                        endMs: liveCue.endMs,
-                        rowNumber: row.rowNumber,
-                        status: .staleConflict(
-                            currentText: currentText,
-                            baselineText: baselineText,
-                            importedText: importedText,
-                            noteChange: noteChange
-                        )
-                    )
-                )
+                status = .staleConflict(currentText: currentText, baselineText: baselineText, importedText: proposed, noteChange: change)
+            } else if proposed != currentText || change != nil {
+                cleanCount += 1
+                status = .cleanUpdate(currentText: currentText, importedText: proposed, noteChange: change)
+            } else if textLocked {
+                status = .lockedSkipped(locks: liveCue.locks, importedText: importedText)
+            } else {
+                unchangedCount += 1
+                status = .unchanged
             }
+            results.append(SpreadsheetImportRow(
+                id: "\(cueID)-\(row.rowNumber)", cueID: cueID, cueIndex: liveCue.index, startMs: liveCue.startMs,
+                endMs: liveCue.endMs, rowNumber: row.rowNumber, status: status
+            ))
         }
 
         return SpreadsheetImportPlan(
@@ -698,15 +619,11 @@ public enum SpreadsheetRoundTripEngine: Sendable {
                     }
                 }
                 if let noteChange {
-                    noteUpdates.append(
-                        SpreadsheetNoteUpdate(
-                            cueID: cueID,
-                            startMs: row.startMs,
-                            endMs: row.endMs,
-                            previousNote: noteChange.currentNote,
-                            updatedNote: noteChange.importedNote
-                        )
-                    )
+                    var update = SpreadsheetNoteUpdate(cueID: cueID, startMs: row.startMs, endMs: row.endMs,
+                                                      previousNote: noteChange.currentNote, updatedNote: noteChange.importedNote)
+                    update.noteID = noteChange.noteID
+                    update.visibility = noteChange.visibility
+                    noteUpdates.append(update)
                 }
 
             case .staleConflict(let currentText, _, let importedText, let noteChange):
@@ -720,15 +637,11 @@ public enum SpreadsheetRoundTripEngine: Sendable {
                         }
                     }
                     if let noteChange {
-                        noteUpdates.append(
-                            SpreadsheetNoteUpdate(
-                                cueID: cueID,
-                                startMs: row.startMs,
-                                endMs: row.endMs,
-                                previousNote: noteChange.currentNote,
-                                updatedNote: noteChange.importedNote
-                            )
-                        )
+                        var update = SpreadsheetNoteUpdate(cueID: cueID, startMs: row.startMs, endMs: row.endMs,
+                                                          previousNote: noteChange.currentNote, updatedNote: noteChange.importedNote)
+                        update.noteID = noteChange.noteID
+                        update.visibility = noteChange.visibility
+                        noteUpdates.append(update)
                     }
                 }
 
@@ -850,20 +763,6 @@ public enum SpreadsheetRoundTripEngine: Sendable {
     // MARK: - Pure-Swift OOXML (.xlsx) Codec
 
     private static func encodeXLSXTable(_ table: [[String]], worksheetName: String) throws -> Data {
-        var sharedStrings: [String] = []
-        var sharedIndexByString: [String: Int] = [:]
-
-        func intern(_ value: String) -> Int {
-            let cleaned = stripIllegalXMLChars(value)
-            if let existing = sharedIndexByString[cleaned] {
-                return existing
-            }
-            let idx = sharedStrings.count
-            sharedStrings.append(cleaned)
-            sharedIndexByString[cleaned] = idx
-            return idx
-        }
-
         var sheetXML = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -874,21 +773,12 @@ public enum SpreadsheetRoundTripEngine: Sendable {
             sheetXML += "<row r=\"\(rowNum)\">"
             for (colOffset, value) in row.enumerated() {
                 let ref = "\(columnLetters(for: colOffset))\(rowNum)"
-                let stringIndex = intern(value)
-                sheetXML += "<c r=\"\(ref)\" t=\"s\"><v>\(stringIndex)</v></c>"
+                let literal = escapeXML(stripIllegalXMLChars(value))
+                sheetXML += "<c r=\"\(ref)\" t=\"inlineStr\"><is><t xml:space=\"preserve\">\(literal)</t></is></c>"
             }
             sheetXML += "</row>"
         }
         sheetXML += "</sheetData></worksheet>"
-
-        var sstXML = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="\(sharedStrings.count)" uniqueCount="\(sharedStrings.count)">
-        """
-        for str in sharedStrings {
-            sstXML += "<si><t xml:space=\"preserve\">\(escapeXML(str))</t></si>"
-        }
-        sstXML += "</sst>"
 
         let safeSheetName = sanitizeWorksheetName(worksheetName)
 
@@ -899,7 +789,6 @@ public enum SpreadsheetRoundTripEngine: Sendable {
           <Default Extension="xml" ContentType="application/xml"/>
           <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
           <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-          <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
           <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
         </Types>
         """
@@ -924,7 +813,6 @@ public enum SpreadsheetRoundTripEngine: Sendable {
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
           <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-          <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
           <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
         </Relationships>
         """
@@ -946,7 +834,6 @@ public enum SpreadsheetRoundTripEngine: Sendable {
             SafeZipEntry(path: "xl/workbook.xml", data: Data(workbookXML.utf8)),
             SafeZipEntry(path: "xl/_rels/workbook.xml.rels", data: Data(workbookRelsXML.utf8)),
             SafeZipEntry(path: "xl/styles.xml", data: Data(stylesXML.utf8)),
-            SafeZipEntry(path: "xl/sharedStrings.xml", data: Data(sstXML.utf8)),
             SafeZipEntry(path: "xl/worksheets/sheet1.xml", data: Data(sheetXML.utf8)),
         ]
         return try SafeZipArchive.encode(entries: entries)
@@ -1015,7 +902,7 @@ public enum SpreadsheetRoundTripEngine: Sendable {
 
     // MARK: - Row Mapping
 
-    private static func mapTableToRows(_ table: [[String]]) throws -> [SpreadsheetParsedRow] {
+    private static func mapTableToRows(_ table: [[String]], csv: Bool) throws -> [SpreadsheetParsedRow] {
         guard let headerRow = table.first, !headerRow.isEmpty else {
             throw SpreadsheetRoundTripError.emptyFile
         }
@@ -1035,7 +922,14 @@ public enum SpreadsheetRoundTripEngine: Sendable {
 
         func cell(_ row: [String], _ key: String) -> String {
             guard let idx = colIndex[key], idx < row.count else { return "" }
-            return row[idx]
+            let value = row[idx]
+            if csv, value.first == "'", let version = colIndex["mls_csv_v1"], version < row.count {
+                let raw = String(value.dropFirst())
+                if needsEscape(raw), row[version].split(separator: "|").contains(Substring(key + "=" + textHash(raw))) {
+                    return raw
+                }
+            }
+            return value
         }
 
         let hasNoteColumn = colIndex["translator_note"] != nil
@@ -1079,6 +973,11 @@ public enum SpreadsheetRoundTripEngine: Sendable {
                     hasTranslatorNoteColumn: hasNoteColumn
                 )
             )
+            parsed[parsed.count - 1].noteID = UUID(uuidString: cell(row, "note_id"))
+            parsed[parsed.count - 1].noteHash = cell(row, "note_baseline_hash")
+            if let visibility = TranslatorNoteVisibility(rawValue: cell(row, "note_visibility")), visibility != .hiddenInternal {
+                parsed[parsed.count - 1].visibility = visibility
+            }
         }
 
         return parsed
@@ -1092,12 +991,10 @@ public enum SpreadsheetRoundTripEngine: Sendable {
             .replacingOccurrences(of: "\r", with: "\n")
     }
 
-    private static func maybeNeutralize(_ text: String, enabled: Bool) -> String {
-        guard enabled, let first = text.first else { return text }
-        if first == "=" || first == "+" || first == "-" || first == "@" || first == "\t" || first == "\r" {
-            return "'" + text
-        }
-        return text
+    private static func needsEscape(_ text: String) -> Bool {
+        if let first = text.utf8.first, [9, 10, 13].contains(first) { return true }
+        guard let first = text.drop(while: { $0.isWhitespace }).first else { return false }
+        return "=+-@".contains(first)
     }
 
     static func columnLetters(for zeroBasedIndex: Int) -> String {
@@ -1112,20 +1009,18 @@ public enum SpreadsheetRoundTripEngine: Sendable {
     }
 
     static func columnIndex(fromCellReference ref: String) -> Int? {
-        var result = 0
-        var foundLetter = false
-        for scalar in ref.unicodeScalars {
-            if scalar.value >= 65 && scalar.value <= 90 {
-                foundLetter = true
-                result = result * 26 + Int(scalar.value - 64)
-            } else if scalar.value >= 97 && scalar.value <= 122 {
-                foundLetter = true
-                result = result * 26 + Int(scalar.value - 96)
-            } else {
-                break
-            }
+        var column = 0
+        var digits = false
+        for byte in ref.utf8 {
+            if (48...57).contains(byte) { digits = true; continue }
+            let letter = byte & 0xDF
+            guard !digits, (65...90).contains(letter) else { return nil }
+            let (scaled, overflow) = column.multipliedReportingOverflow(by: 26)
+            let (next, carry) = scaled.addingReportingOverflow(Int(letter) - 64)
+            guard !overflow, !carry, next <= 16_384 else { return nil }
+            column = next
         }
-        return foundLetter ? (result - 1) : nil
+        return column > 0 && digits ? column - 1 : nil
     }
 
     private static func stripIllegalXMLChars(_ value: String) -> String {
@@ -1195,6 +1090,7 @@ private final class WorkbookRelsParserDelegate: NSObject, XMLParserDelegate {
 
 private final class SharedStringsParserDelegate: NSObject, XMLParserDelegate {
     var strings: [String] = []
+    private var bytes = 0
     private var inSI = false
     private var inT = false
     private var current = ""
@@ -1217,6 +1113,8 @@ private final class SharedStringsParserDelegate: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         if inSI && inT {
+            bytes += string.utf8.count
+            guard bytes <= 32 * 1024 * 1024 else { parser.abortParsing(); return }
             current += string
         }
     }
@@ -1231,6 +1129,7 @@ private final class SharedStringsParserDelegate: NSObject, XMLParserDelegate {
         if name == "t" {
             inT = false
         } else if name == "si" {
+            guard strings.count < 500_000 else { parser.abortParsing(); return }
             strings.append(current)
             inSI = false
             inT = false
@@ -1246,7 +1145,10 @@ private final class WorksheetParserDelegate: NSObject, XMLParserDelegate {
     private var inRow = false
     private var currentRowCells: [Int: String] = [:]
     private var nextColumnIndex = 0
-    private var maxColumnIndex = -1
+    private var selected: [Int] = []
+    private var rowCount = 0
+    private var cellCount = 0
+    private var bytes = 0
 
     private var inCell = false
     private var cellColumnIndex = 0
@@ -1273,17 +1175,19 @@ private final class WorksheetParserDelegate: NSObject, XMLParserDelegate {
             inRow = true
             currentRowCells = [:]
             nextColumnIndex = 0
-            maxColumnIndex = -1
+            rowCount += 1
+            guard rowCount <= 100_000, !Task.isCancelled else { parser.abortParsing(); return }
         case "c" where inRow:
             inCell = true
             cellType = attributeDict["t"] ?? ""
-            if let ref = attributeDict["r"], let col = SpreadsheetRoundTripEngine.columnIndex(fromCellReference: ref) {
-                cellColumnIndex = col
-            } else {
-                cellColumnIndex = nextColumnIndex
+            cellCount += 1
+            let column = attributeDict["r"].map { SpreadsheetRoundTripEngine.columnIndex(fromCellReference: $0) }
+            guard cellCount <= 1_000_000, let index = column ?? nextColumnIndex, index < 16_384 else {
+                parser.abortParsing()
+                return
             }
-            nextColumnIndex = cellColumnIndex + 1
-            if cellColumnIndex > maxColumnIndex { maxColumnIndex = cellColumnIndex }
+            cellColumnIndex = index
+            nextColumnIndex = index + 1
             cellBuffer = ""
             inValue = false
             inInlineString = false
@@ -1301,6 +1205,7 @@ private final class WorksheetParserDelegate: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         if inCell && (inValue || (inInlineString && inText)) {
+            guard cellBuffer.utf8.count + string.utf8.count <= 1_048_576 else { parser.abortParsing(); return }
             cellBuffer += string
         }
     }
@@ -1331,16 +1236,21 @@ private final class WorksheetParserDelegate: NSObject, XMLParserDelegate {
             } else {
                 resolved = cellBuffer
             }
+            bytes += resolved.utf8.count
+            guard bytes <= 32 * 1024 * 1024 else { parser.abortParsing(); return }
             currentRowCells[cellColumnIndex] = resolved
             inCell = false
             cellBuffer = ""
         case "row" where inRow:
-            if maxColumnIndex >= 0 {
-                var row = Array(repeating: "", count: maxColumnIndex + 1)
-                for (col, val) in currentRowCells where col >= 0 && col < row.count {
-                    row[col] = val
+            if rows.isEmpty {
+                var seen = Set<String>()
+                selected = currentRowCells.keys.sorted().filter { index in
+                    let key = (currentRowCells[index] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    return SpreadsheetRoundTripEngine.columns.contains(key) && seen.insert(key).inserted
                 }
-                rows.append(row)
+            }
+            if !currentRowCells.isEmpty {
+                rows.append(selected.map { currentRowCells[$0] ?? "" })
             }
             inRow = false
         default:

@@ -737,4 +737,52 @@ struct PGSBitmapEncoderTests {
             return false
         }
     }
+    @Test("A2-02 and A2-26 protect SUP input and refuse empty raster streams")
+    func protectedSUP() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Disc.sup")
+        let frame = PGSRasterInputFrame(startPts90k: 1, endPts90k: 9_000, canvasWidth: 1920, canvasHeight: 1080,
+                                        placementX: 2, placementY: 2, width: 1, height: 1, isEmpty: false,
+                                        straightRGBA8: Data([255, 255, 255, 255]), bytesPerRow: 4)
+        let bytes = try PGSStreamEncoder.encode(frames: [frame])
+        try bytes.write(to: url)
+        let plan = MasteringOperationsEngine.buildExportPlan(.init(
+            directory: root, protectedInputURLs: [url], sourceVideoURL: root.appending(path: "companion.mkv"),
+            format: .combined, includePGSSUP: true, stem: "Disc"
+        ))
+        #expect(plan.sourceMediaCollisions == [url])
+        #expect(throws: SubtitleExportError.self) {
+            try ExportFileSafety.validate(plan.targets.map(\.url), protecting: [url])
+        }
+        await #expect(throws: SubtitleExportError.self) {
+            _ = try await ASSRasterToPGSService.encodeASSToSUP(script: "", outputURL: url, protecting: [url])
+        }
+        let cue = ExportableSubtitleCue(index: 1, startMs: 1, endMs: 1000, text: "Visible")
+        let context = ExportContext(
+            id: UUID(), isComparison: false, sourcePath: url.path, mediaPath: root.appending(path: "movie.mkv").path,
+            trackPath: nil, revisions: [], chapters: [], hasOrderedChapters: false, durationMs: 2000,
+            honorificsPolicy: "keep", glossary: [], presetUID: nil, glossaryEntries: [], sceneBoundaries: [],
+            sceneCutsCacheDirectory: nil, opening: nil, ending: nil,
+            options: .init(exportSRT: true, exportASS: true, exportPGSSUP: true), table: .init(rows: [], cues: [cue])
+        )
+        await #expect(throws: SubtitleExportError.self) {
+            _ = try await context.exportMastered(to: root, format: .combined, injectTemplates: false,
+                                                includeKaraoke: false, mastering: .init(), purgeCache: nil)
+        }
+        let blank = PGSRasterInputFrame.empty(startPts90k: 0, canvasWidth: 1920, canvasHeight: 1080)
+        for sequence in [[], [blank, blank]] {
+            let stream = AsyncStream<PGSRasterInputFrame> { continuation in
+                for item in sequence { continuation.yield(item) }
+                continuation.finish()
+            }
+            await #expect(throws: PGSEncoderError.noVisibleSubtitles) {
+                _ = try await ASSRasterToPGSService.writeFrames(stream, to: url)
+            }
+            #expect(try Data(contentsOf: url) == bytes)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["Disc.sup"])
+        }
+    }
+
 }

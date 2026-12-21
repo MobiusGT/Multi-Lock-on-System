@@ -498,4 +498,22 @@ struct PreFlightCoverageAndBroadcastTests {
         #expect(!config.enabledCapabilities.contains(.hdrStillExport))
         #expect(!config.enabledCapabilities.contains(.videoScopes))
     }
+    @Test("A2-17 malformed clocks, incomplete records and oversized files fail safely")
+    func broadcastLimits() throws {
+        for fps in [Double.greatestFiniteMagnitude, .infinity, .nan, 0, -1, .leastNonzeroMagnitude] {
+            #expect(EIA608SCCParser.parseSMPTETimecode("99:59:59:01", nonDropFrameRate: fps) == nil)
+        }
+        for hours in ["\(Int.max)", "2562047788015215", "999999999999999999999"] {
+            let clock = "\(hours):59:59.999"
+            let parsed = ARIBCaptionParser.parse(data: Data("\(clock) --> \(clock)\nTest\n\n".utf8))
+            #expect(parsed.cues.isEmpty && !parsed.warnings.isEmpty)
+        }
+        let truncated = ARIBCaptionParser.parse(data: Data("ARIB".utf8) + Data(repeating: 255, count: 13))
+        #expect(truncated.cues.isEmpty && !truncated.warnings.isEmpty)
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".scc")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data(count: 16 * 1024 * 1024 + 1).write(to: file)
+        #expect(throws: CocoaError.self) { _ = try BroadcastCaptionParser.parseFile(at: file) }
+    }
+
 }

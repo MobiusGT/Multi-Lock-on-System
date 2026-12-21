@@ -212,6 +212,18 @@ extension ExportContext {
         }()
         let usesCustomBuilder = mastering.usesTrackBuilder && (exportsASS || exportsSRT || exportsVTT || exportsSUP)
 
+        request.additionalInputPaths += mastering.hygieneMergePaths
+        let inputs = request.protectedInputs
+        func preflight(tracks: [BuiltSubtitleTrack] = [], dual: [HonorificsExportTrack] = []) throws {
+            let plan = request.makeExportPlan(
+                directory: directory, format: format, includeASS: exportsASS, includeSRT: exportsSRT,
+                includeVTT: exportsVTT, includePGSSUP: exportsSUP,
+                includeReleaseNotes: request.options.exportReleaseNotes, includeMKVMux: format == .mkv,
+                dualHonorificTracks: dual, outputTracks: tracks
+            )
+            try ExportFileSafety.validate(plan.targets.map(\.url), protecting: inputs)
+        }
+
         let pgsASSOptions: SubtitleExportOptions = {
             var opts = request.options
             opts.videoWidth = mastering.pgsOptions.resolution.width
@@ -243,6 +255,7 @@ extension ExportContext {
                 group: request.options.staffCredits?.groupName ?? "",
                 stem: stem
             )
+            try preflight(tracks: builtTracks)
             var notesOnly = request
             notesOnly.options.exportASS = false
             notesOnly.options.exportSRT = false
@@ -270,7 +283,7 @@ extension ExportContext {
                     )
                     let url = directory.appending(path: name, directoryHint: .notDirectory)
                     let content = try track.renderSRT(options: request.options)
-                    try SubtitleExporter.writeUTF8(content, to: url, directoryPath: directory.path)
+                    try SubtitleExporter.writeUTF8(content, to: url, directoryPath: directory.path, protecting: inputs)
                     builtSidecars.append(BuiltTrackSidecar(track: track, url: url, fileExtension: "srt"))
                 }
                 if exportsASS {
@@ -284,7 +297,7 @@ extension ExportContext {
                     )
                     let url = directory.appending(path: name, directoryHint: .notDirectory)
                     let content = try track.renderASS(options: request.options)
-                    try SubtitleExporter.writeUTF8(content, to: url, directoryPath: directory.path)
+                    try SubtitleExporter.writeUTF8(content, to: url, directoryPath: directory.path, protecting: inputs)
                     builtSidecars.append(BuiltTrackSidecar(track: track, url: url, fileExtension: "ass"))
                 }
                 if exportsVTT {
@@ -298,7 +311,7 @@ extension ExportContext {
                     )
                     let url = directory.appending(path: name, directoryHint: .notDirectory)
                     let content = try track.renderVTT(options: request.options)
-                    try SubtitleExporter.writeUTF8(content, to: url, directoryPath: directory.path)
+                    try SubtitleExporter.writeUTF8(content, to: url, directoryPath: directory.path, protecting: inputs)
                     builtSidecars.append(BuiltTrackSidecar(track: track, url: url, fileExtension: "vtt"))
                 }
                 if exportsSUP {
@@ -317,6 +330,7 @@ extension ExportContext {
                     _ = try await ASSRasterToPGSService.encodeASSToSUP(
                         script: script,
                         outputURL: url,
+                        protecting: inputs,
                         options: trackPGSOptions,
                         fontSources: pgsFontSources,
                         trackLabel: isMultiTrack ? track.title : nil,
@@ -343,6 +357,7 @@ extension ExportContext {
                 group: request.options.staffCredits?.groupName ?? "",
                 stem: stem
             )
+            try preflight(dual: analysis.tracks)
             var single = request
             single.options.exportASS = false
             single.options.exportVTT = false
@@ -362,7 +377,7 @@ extension ExportContext {
                         context: filenameContext
                     )
                     let url = directory.appending(path: name, directoryHint: .notDirectory)
-                    try SubtitleExporter.writeUTF8(rendered.script, to: url, directoryPath: directory.path)
+                    try SubtitleExporter.writeUTF8(rendered.script, to: url, directoryPath: directory.path, protecting: inputs)
                     sidecars.append(.init(track: rendered.track, url: url, fileExtension: "ass"))
                 }
             }
@@ -376,7 +391,7 @@ extension ExportContext {
                         context: filenameContext
                     )
                     let url = directory.appending(path: name, directoryHint: .notDirectory)
-                    try SubtitleExporter.writeUTF8(rendered.script, to: url, directoryPath: directory.path)
+                    try SubtitleExporter.writeUTF8(rendered.script, to: url, directoryPath: directory.path, protecting: inputs)
                     sidecars.append(.init(track: rendered.track, url: url, fileExtension: "vtt"))
                 }
             }
@@ -393,6 +408,7 @@ extension ExportContext {
                     _ = try await ASSRasterToPGSService.encodeASSToSUP(
                         script: rendered.script,
                         outputURL: url,
+                        protecting: inputs,
                         options: mastering.pgsOptions,
                         fontSources: pgsFontSources,
                         trackLabel: rendered.track.title,
@@ -405,6 +421,7 @@ extension ExportContext {
                                                                      cleanup: request.options.cleanup).count
             outcome = ExportOutcome(result: result, sidecars: sidecars)
         } else if exportsSUP {
+            try preflight()
             var textRequest = request
             textRequest.options.exportPGSSUP = false
             let hasOtherFormats = !format.isStandalone && (
@@ -436,6 +453,7 @@ extension ExportContext {
             _ = try await ASSRasterToPGSService.encodeASSToSUP(
                 script: script,
                 outputURL: supURL,
+                protecting: inputs,
                 options: mastering.pgsOptions,
                 fontSources: pgsFontSources,
                 onProgress: onPGSProgress
@@ -444,6 +462,7 @@ extension ExportContext {
             result.exportedCueCount = prepared.count
             outcome = ExportOutcome(result: result)
         } else {
+            try preflight()
             outcome = ExportOutcome(result: try request.write(to: directory, format: format))
         }
 

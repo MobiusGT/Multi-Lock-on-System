@@ -118,6 +118,7 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     public var exportSRT: Bool
     public var exportASS: Bool
     public var exportVTT: Bool
+    public var protectedInputURLs: [URL] = []
     public var exportPGSSUP: Bool
     public var exportReleaseNotes: Bool
     public var videoWidth: Int
@@ -976,6 +977,14 @@ public enum SubtitleExporter: Sendable {
             return template.resolveURL(in: directory, context: ctx)
         }
 
+        let outputs = [
+            options.exportSRT ? targetURL(ext: "srt") : nil,
+            options.exportASS ? targetURL(ext: "ass") : nil,
+            options.exportVTT ? targetURL(ext: "vtt") : nil,
+            options.exportReleaseNotes ? targetURL(ext: "md", isReleaseNotes: true) : nil,
+        ].compactMap { $0 }
+        try ExportFileSafety.validate(outputs, protecting: options.protectedInputURLs)
+
         var srtURL: URL?
         var assURL: URL?
         var vttURL: URL?
@@ -984,21 +993,21 @@ public enum SubtitleExporter: Sendable {
         if options.exportSRT {
             let target = targetURL(ext: "srt")
             let content = SRTExporter.render(exportable, timingOffsetMs: options.assStyle.globalTimingOffsetMs)
-            try writeUTF8(content, to: target, directoryPath: directory.path)
+            try writeUTF8(content, to: target, directoryPath: directory.path, protecting: options.protectedInputURLs)
             srtURL = target
         }
 
         if options.exportASS {
             let target = targetURL(ext: "ass")
             let content = ASSExporter.render(exportable, options: options)
-            try writeUTF8(content, to: target, directoryPath: directory.path)
+            try writeUTF8(content, to: target, directoryPath: directory.path, protecting: options.protectedInputURLs)
             assURL = target
         }
 
         if options.exportVTT {
             let target = targetURL(ext: "vtt")
             let content = VTTExporter.render(exportable, timingOffsetMs: options.assStyle.globalTimingOffsetMs)
-            try writeUTF8(content, to: target, directoryPath: directory.path)
+            try writeUTF8(content, to: target, directoryPath: directory.path, protecting: options.protectedInputURLs)
             vttURL = target
         }
 
@@ -1018,7 +1027,7 @@ public enum SubtitleExporter: Sendable {
                 options.releaseNotesAppendix,
                 to: withTranslatorNotes
             )
-            try writeUTF8(content, to: target, directoryPath: directory.path)
+            try writeUTF8(content, to: target, directoryPath: directory.path, protecting: options.protectedInputURLs)
             notesURL = target
         }
 
@@ -1033,12 +1042,16 @@ public enum SubtitleExporter: Sendable {
     }
 
     /// Atomic UTF-8 write with the regular-file guard and writable-folder error mapping used by every export.
-    public static func writeUTF8(_ string: String, to url: URL, directoryPath: String) throws {
-        guard SafeFiles.regular(url, limit: Int.max, allowMissing: true) else {
-            throw SubtitleExportError.writeFailed(fileName: url.lastPathComponent, reason: "Choose a regular file or a new name.")
-        }
+    public static func writeUTF8(_ string: String, to url: URL, directoryPath: String, protecting inputs: [URL] = []) throws {
+        try ExportFileSafety.validate([url], protecting: inputs)
         do {
-            try string.write(to: url, atomically: true, encoding: .utf8)
+            let staged = url.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).tmp")
+            try Data(string.utf8).write(to: staged, options: .withoutOverwriting)
+            defer { try? FileManager.default.removeItem(at: staged) }
+            try ExportFileSafety.validate([url], protecting: inputs)
+            guard rename(staged.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let error as NSError {
             if error.domain == NSCocoaErrorDomain &&
                 (error.code == NSFileWriteNoPermissionError || error.code == NSFileWriteVolumeReadOnlyError)

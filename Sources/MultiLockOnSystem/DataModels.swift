@@ -173,6 +173,10 @@ final class ExtractionJob {
         set { inputSourceKindRaw = newValue.rawValue }
     }
 
+    var exportInputPaths: [String] {
+        [sourcePath, companionVideoPath, companionIFOPath, companionSubPath].filter { !$0.isEmpty }
+    }
+
     /// Resolves the actual audio/video media path to probe or extract audio from (sourcePath for video/MKV/VOB, companionVideoPath for PGS/VobSub).
     var effectiveMediaPath: String {
         switch inputSourceKind {

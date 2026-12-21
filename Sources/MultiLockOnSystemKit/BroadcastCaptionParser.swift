@@ -465,6 +465,8 @@ public enum EIA608SCCParser: Sendable {
         _ raw: String,
         nonDropFrameRate: Double = 29.97
     ) -> (milliseconds: Int, isDropFrame: Bool)? {
+        guard nonDropFrameRate.isFinite, (1...120).contains(nonDropFrameRate),
+              let nominal = Int(exactly: nonDropFrameRate.rounded()) else { return nil }
         let isDropFrame = raw.contains(";")
         let normalized = raw.replacingOccurrences(of: ";", with: ":")
         let parts = normalized.split(separator: ":", omittingEmptySubsequences: false)
@@ -476,7 +478,7 @@ public enum EIA608SCCParser: Sendable {
               hh >= 0, hh < 100,
               mm >= 0, mm < 60,
               ss >= 0, ss < 60,
-              ff >= 0, ff < 60
+              ff >= 0, ff < (isDropFrame ? 30 : nominal)
         else { return nil }
 
         if isDropFrame {
@@ -486,8 +488,8 @@ public enum EIA608SCCParser: Sendable {
             let ms = Int((Double(totalFrames) * 1001.0 / 30.0).rounded())
             return (ms, true)
         } else {
-            let fps = (nonDropFrameRate.isFinite && nonDropFrameRate > 0) ? nonDropFrameRate : 29.97
-            let nominalIntFPS = max(1, Int(fps.rounded()))
+            let fps = nonDropFrameRate
+            let nominalIntFPS = nominal
             let totalFrames = (hh * 3600 + mm * 60 + ss) * nominalIntFPS + ff
             let ms = Int((Double(totalFrames) * 1000.0 / fps).rounded())
             return (ms, false)
@@ -1109,10 +1111,10 @@ public enum ARIBCaptionParser: Sendable {
             mm = m
             secPart = String(parts[1])
         }
-        guard hh >= 0, mm >= 0, mm < 60, let sec = Double(secPart), sec.isFinite, sec >= 0, sec < 60.0 else {
+        guard (0...99).contains(hh), mm >= 0, mm < 60, let sec = Double(secPart), sec.isFinite, sec >= 0, sec < 60.0 else {
             return nil
         }
-        return Int(((Double(hh * 3600 + mm * 60) + sec) * 1000.0).rounded())
+        return Int(exactly: ((Double(hh * 3600 + mm * 60) + sec) * 1000.0).rounded())
     }
 
     private static func readUInt16BE(_ data: Data, at offset: Int) -> UInt16 {
@@ -1175,7 +1177,7 @@ public enum BroadcastCaptionParser: Sendable {
         at url: URL,
         nonDropFrameRate: Double = 29.97
     ) throws -> BroadcastCaptionParseResult {
-        let data = try Data(contentsOf: url)
+        let data = try SafeFiles.read(url, limit: 16 * 1024 * 1024)
         return parse(data: data, filename: url.lastPathComponent, nonDropFrameRate: nonDropFrameRate)
     }
 }

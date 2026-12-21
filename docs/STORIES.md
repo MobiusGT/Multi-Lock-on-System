@@ -821,6 +821,7 @@ Status: done
 
 > Locked architecture for the next release. Formal story IDs (`S-060+`) and `UX:` blocks are assigned when each wave opens. Upstream permissive references will be attributed in `THIRD_PARTY_NOTICES.md`.
 
+- **14b Swift audit fixes, checkpoint 1 complete.** Protect source files and sample bundles, reject empty PGS exports, align CLI and Shortcuts QC, bound spreadsheet and broadcast imports, preserve translator notes through persistence failures, verify remux provenance and move file validation off the main actor. Covers A2-02, A2-15 through A2-18, A2-20, A2-26, A2-35, A2-38, A2-40 and A2-41.
 - **Single Consolidated Audit Pass:** One opposite-provider audit of everything since `v1.1.0` runs before `v1.2.0` ships (work-log rows record `Deferred (pre-v1.2.0)` until then).
 - **`.zgmfx` Project Bundles:** Directory bundles scoped to one episode each, with persisted Karaoke state and per-show `ShowPreset.customHonorifics` (`strip` | `keep` | `replaceWith`). Auto-detected Sync offers **Same Episode** (full import) or **Season Carryover** (glossary and templates only). `vDSP` acoustic signatures match OP/ED themes across multi-cour seasons.
 - **1-Click Dependencies & Model Catalog Polish:** Expose the `diarization` optional extra and the `wavlm-base-plus-sv` download in `Settings > Dependencies`.

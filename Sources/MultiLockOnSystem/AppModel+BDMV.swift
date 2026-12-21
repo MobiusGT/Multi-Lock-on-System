@@ -1,3 +1,4 @@
+import Observation
 import Foundation
 import MultiLockOnSystemKit
 import PsychoFrame
@@ -17,7 +18,7 @@ struct BDMVPickerRequest: Identifiable, Equatable, Sendable {
 }
 
 /// One queued playlist (or contiguous chapter range) targeted for lossless `.mkv` remuxing.
-struct BDMVRemuxEpisodeTarget: Identifiable, Equatable, Sendable {
+nonisolated struct BDMVRemuxEpisodeTarget: Identifiable, Equatable, Sendable {
     let id: Int
     let playlistID: Int
     let fileName: String
@@ -26,6 +27,16 @@ struct BDMVRemuxEpisodeTarget: Identifiable, Equatable, Sendable {
     let destinationURL: URL
     let discLabel: String
     let bdmvRootURL: URL
+
+    func completionRecord() throws -> BDMVCompletionRecord {
+        try BDMVCompletionRecord(output: destinationURL, source: bdmvRootURL, playlist: playlistID,
+                                 angle: angle, chapters: chapterRange)
+    }
+
+    func verifiedSize() -> Int64? {
+        guard let record = try? completionRecord(), record.matches(destinationURL) else { return nil }
+        return record.size
+    }
 
     var displayTitle: String {
         var parts = [fileName]
@@ -194,7 +205,7 @@ extension AppModel {
                 userInfo: [NSLocalizedDescriptionKey: blocking.userMessage]
             )
         }
-        return try await PsychoFrameTools.exportBDMVPlaylistLosslessWithReport(
+        let report = try await PsychoFrameTools.exportBDMVPlaylistLosslessWithReport(
             from: target.bdmvRootURL,
             playlistID: target.playlistID,
             angle: target.angle,
@@ -202,6 +213,10 @@ extension AppModel {
             to: target.destinationURL,
             progress: onProgress
         )
+        let record = try target.completionRecord()
+        guard UInt64(record.size) == report.actualOutputBytes else { throw CocoaError(.fileWriteUnknown) }
+        try record.save(for: target.destinationURL)
+        return report
     }
 
     /// Probes and enqueues one lossless `.mkv` produced from a Blu-ray playlist into `Capture & Queue`,
@@ -212,6 +227,8 @@ extension AppModel {
         preset: ShowPreset? = nil,
         undoManager: UndoManager? = nil
     ) async -> UUID? {
+        let verified = await BackgroundIO.run { target.verifiedSize() != nil }
+        guard verified, !Task.isCancelled else { return nil }
         let stdPath = target.destinationURL.standardizedFileURL.path
         let existingJobs = fetchJobs()
         if let existing = existingJobs.first(where: {
@@ -233,6 +250,8 @@ extension AppModel {
         let fingerprint = await BackgroundIO.run {
             try? ZGMFXMediaFingerprint.make(fileURL: target.destinationURL, durationMs: durationMs)
         }
+        let stillVerified = await BackgroundIO.run { target.verifiedSize() != nil }
+        guard stillVerified, !Task.isCancelled else { return nil }
         guard let refreshedJob = fetchJob(uid: jobUID) else { return nil }
         let playlistLabel = MediaSourceDescriptor.formatPlaylistLabel(
             playlistID: target.playlistID,
@@ -336,5 +355,45 @@ extension AppModel {
                 ? "Separate DoVi EL omitted"
                 : "This disc carries a separate Dolby Vision enhancement-layer video PID; lossless single-video remux copies the base video stream and omits the separate EL track."
         }
+    }
+}
+
+@Observable
+final class BDMVSafetyCheck {
+    nonisolated struct Selection: Equatable, Sendable {
+        let targets: [BDMVRemuxEpisodeTarget]
+        let root: URL
+        let directory: URL
+        let bytes: UInt64?
+
+        @concurrent
+        func inspect() async -> (BDMVOutputSafetyReport, UInt64?) {
+            let free = BDMVOutputSafetyGuard.volumeAvailableBytes(for: directory)
+            var records: [URL: BDMVCompletionRecord] = [:]
+            for target in targets where !Task.isCancelled {
+                records[target.destinationURL] = try? target.completionRecord()
+            }
+            return (BDMVOutputSafetyGuard.validateBatch(
+                destinationURLs: targets.map(\.destinationURL), sourceBDMVRootURL: root, completed: records,
+                totalRequiredBytes: bytes, availableFreeBytes: free
+            ), free)
+        }
+    }
+
+    private var generation = UUID()
+    private(set) var selection: Selection?
+    private(set) var report = BDMVOutputSafetyReport()
+    private(set) var freeBytes: UInt64?
+
+    func refresh(_ key: Selection, inspect: @Sendable (Selection) async -> (BDMVOutputSafetyReport, UInt64?) = {
+        await $0.inspect()
+    }) async {
+        let id = UUID()
+        generation = id
+        selection = nil
+        let result = await inspect(key)
+        guard generation == id, !Task.isCancelled else { return }
+        (report, freeBytes) = result
+        selection = key
     }
 }

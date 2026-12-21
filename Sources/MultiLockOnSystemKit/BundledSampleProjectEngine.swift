@@ -500,10 +500,36 @@ public enum BundledSampleProjectEngine: Sendable {
         let presetData = try encoder.encode(sample.preset)
         let presetJSON = String(decoding: presetData, as: UTF8.self) + "\n"
 
-        try SubtitleExporter.writeUTF8(assContent, to: assURL, directoryPath: directory.path)
-        try SubtitleExporter.writeUTF8(srtContent, to: srtURL, directoryPath: directory.path)
-        try SubtitleExporter.writeUTF8(presetJSON, to: presetURL, directoryPath: directory.path)
-        try SubtitleExporter.writeUTF8(sample.cc0Notice + "\n", to: licenseURL, directoryPath: directory.path)
+        let files = [(assURL, assContent), (srtURL, srtContent), (presetURL, presetJSON), (licenseURL, sample.cc0Notice + "\n")]
+        let fm = FileManager.default
+        for (target, _) in files {
+            var info = stat()
+            guard lstat(target.path, &info) != 0, errno == ENOENT else {
+                throw SubtitleExportError.writeFailed(fileName: target.lastPathComponent, reason: "Choose an empty sample folder.")
+            }
+        }
+        let staging = directory.appending(path: ".mls-sample-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        let staged = try files.map { target, text in
+            let source = staging.appending(path: target.lastPathComponent)
+            try Data(text.utf8).write(to: source, options: .withoutOverwriting)
+            return (source, target)
+        }
+        var promoted: [(URL, URL)] = []
+        do {
+            for (source, target) in staged {
+                try Task.checkCancellation()
+                // link(2) fails exclusively if a concurrent creator has occupied this name.
+                try fm.linkItem(at: source, to: target)
+                promoted.append((source, target))
+            }
+        } catch {
+            for (source, target) in promoted where ExportFileSafety.sameFile(source, target) {
+                try? fm.removeItem(at: target)
+            }
+            throw error
+        }
 
         return BundledSampleExportResult(
             outputDirectory: directory.path,

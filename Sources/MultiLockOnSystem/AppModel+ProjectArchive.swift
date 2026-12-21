@@ -202,7 +202,8 @@ extension AppModel {
             }
             selectedJobUID = restoredJob.uid
             selectedCueUID = fetchCues(for: restoredJob.uid).first?.uid
-            _ = loadTranslatorNotesSync(for: restoredJob.uid)
+            translatorNotesByProject[restoredJob.uid] = nil
+            ensureTranslatorNotesLoaded(for: restoredJob.uid)
             refreshMediaStatus(for: restoredJob.uid)
         }
         invalidateExportContext()

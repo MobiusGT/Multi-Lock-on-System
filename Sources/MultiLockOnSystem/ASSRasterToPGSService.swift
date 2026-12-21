@@ -172,6 +172,7 @@ nonisolated enum ASSRasterToPGSService: Sendable {
     static func encodeASSToSUP(
         script: String,
         outputURL: URL,
+        protecting inputs: [URL] = [],
         options: PGSEncodeOptions = PGSEncodeOptions(),
         fontSources: [ASSFontSource] = [],
         allowSystemFontFallback: Bool = true,
@@ -180,6 +181,7 @@ nonisolated enum ASSRasterToPGSService: Sendable {
     ) async throws -> PGSEncodeResult {
         try Task.checkCancellation()
 
+        try ExportFileSafety.validate([outputURL], protecting: inputs)
         let fm = FileManager.default
         let directory = outputURL.deletingLastPathComponent()
         var isDir: ObjCBool = false
@@ -222,6 +224,23 @@ nonisolated enum ASSRasterToPGSService: Sendable {
             configuration: PsychoFramePlayerController.makeBatchInspectionConfiguration()
         )
 
+        let frames = PsychoFrameTools.rasterizeASSBitmaps(request).map {
+            try makeInputFrame(from: $0, isForced: options.isForced)
+        }
+        return try await writeFrames(frames, to: outputURL, protecting: inputs, frameRate: options.frameRate,
+                                     useFrameAccurate: useFrameAccurate, estimatedTotal: estimatedTotal,
+                                     trackLabel: trackLabel, onProgress: onProgress)
+    }
+
+    static func writeFrames<Frames: AsyncSequence>(
+        _ frames: Frames, to outputURL: URL, protecting inputs: [URL] = [],
+        frameRate: PGSFrameRate = .fps23_976, useFrameAccurate: Bool = false,
+        estimatedTotal: Int? = nil, trackLabel: String? = nil,
+        onProgress: (@Sendable (PGSRasterProgress) -> Void)? = nil
+    ) async throws -> PGSEncodeResult where Frames.Element == PGSRasterInputFrame {
+        let fm = FileManager.default
+        let directory = outputURL.deletingLastPathComponent()
+        try ExportFileSafety.validate([outputURL], protecting: inputs)
         let tempURL = directory.appending(
             path: ".\(outputURL.lastPathComponent).\(UUID().uuidString).sup.tmp",
             directoryHint: .notDirectory
@@ -245,7 +264,7 @@ nonisolated enum ASSRasterToPGSService: Sendable {
             }
         }
 
-        var encoder = PGSStreamEncoder(frameRate: options.frameRate)
+        var encoder = PGSStreamEncoder(frameRate: frameRate)
         var totalBytes = 0
         var processedSpans = 0
 
@@ -255,9 +274,8 @@ nonisolated enum ASSRasterToPGSService: Sendable {
             estimatedTotalSpans: estimatedTotal
         ))
 
-        for try await frame in PsychoFrameTools.rasterizeASSBitmaps(request) {
+        for try await inputFrame in frames {
             try Task.checkCancellation()
-            let inputFrame = try makeInputFrame(from: frame, isForced: options.isForced)
             let chunk = try encoder.append(inputFrame)
             if !chunk.isEmpty {
                 try fileHandle.write(contentsOf: chunk)
@@ -277,12 +295,16 @@ nonisolated enum ASSRasterToPGSService: Sendable {
             try fileHandle.write(contentsOf: trailing)
             totalBytes += trailing.count
         }
+        guard totalBytes > 0, try fileHandle.offset() == UInt64(totalBytes) else {
+            throw PGSEncoderError.noVisibleSubtitles
+        }
         try fileHandle.close()
         handleClosed = true
 
         try Task.checkCancellation()
         try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: tempURL.path)
 
+        try ExportFileSafety.validate([outputURL], protecting: inputs)
         if fm.fileExists(atPath: outputURL.path) {
             _ = try fm.replaceItemAt(outputURL, withItemAt: tempURL)
         } else {

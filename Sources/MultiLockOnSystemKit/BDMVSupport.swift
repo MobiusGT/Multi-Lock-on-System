@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -381,6 +382,52 @@ public enum BDMVLocationDetector: Sendable {
 
 // MARK: - BDMV Output Safety Guard
 
+/// Written only after a successful, complete remux. A path alone cannot identify the disc or the movie.
+public struct BDMVCompletionRecord: Codable, Equatable, Sendable {
+    let root: String
+    let playlist: Int
+    let playlistDigest: Data
+    let angle: Int
+    let chapters: ClosedRange<Int>?
+    let device: Int32
+    let inode: UInt64
+    let modifiedSeconds: Int
+    let modifiedNanos: Int
+    public let size: Int64
+
+    public init(output: URL, source: URL, playlist: Int, angle: Int, chapters: ClosedRange<Int>?) throws {
+        var info = stat()
+        guard lstat(output.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0,
+              let disc = BDMVLocationDetector.detect(source) else { throw CocoaError(.fileReadCorruptFile) }
+        let mpls = disc.bdmvURL.appending(path: String(format: "PLAYLIST/%05d.mpls", playlist))
+        playlistDigest = Data(SHA256.hash(data: try SafeFiles.read(mpls, limit: 16 * 1024 * 1024)))
+        root = BDMVOutputSafetyGuard.canonicalPath(for: disc.discRootURL)
+        self.playlist = playlist
+        self.angle = angle
+        self.chapters = chapters
+        device = info.st_dev
+        inode = info.st_ino
+        size = info.st_size
+        modifiedSeconds = info.st_mtimespec.tv_sec
+        modifiedNanos = info.st_mtimespec.tv_nsec
+    }
+
+    public static func url(for output: URL) -> URL { output.appendingPathExtension("mls-remux.json") }
+
+    public func save(for output: URL) throws {
+        try JSONEncoder().encode(self).write(to: Self.url(for: output), options: .withoutOverwriting)
+    }
+
+    public func matches(_ output: URL) -> Bool {
+        var info = stat()
+        guard lstat(output.path, &info) == 0, info.st_dev == device, info.st_ino == inode,
+              info.st_size == size, info.st_mtimespec.tv_sec == modifiedSeconds,
+              info.st_mtimespec.tv_nsec == modifiedNanos else { return false }
+        guard let data = try? SafeFiles.read(Self.url(for: output), limit: 64 * 1024) else { return false }
+        return (try? JSONDecoder().decode(Self.self, from: data)) == self
+    }
+}
+
 /// Typed safety violations preventing remux writes into a Blu-ray disc tree or broken destinations.
 public enum BDMVOutputSafetyIssue: Equatable, Hashable, Sendable {
     case nonLocalDestination
@@ -389,6 +436,7 @@ public enum BDMVOutputSafetyIssue: Equatable, Hashable, Sendable {
     case symlinkTargetAtDestination(String)
     case destinationDirectoryUnavailable(String)
     case duplicateOutputFilename(String)
+    case unresolvedCollision(String)
     case existingCompletedRemux(path: String, byteSize: Int64)
     case insufficientDiskSpace(requiredBytes: UInt64, availableBytes: UInt64)
 
@@ -415,10 +463,12 @@ public enum BDMVOutputSafetyIssue: Equatable, Hashable, Sendable {
             return "Output folder is unavailable or read-only: \(path)"
         case .duplicateOutputFilename(let name):
             return "Duplicate output filename “\(name)” in this remux batch."
+        case .unresolvedCollision(let name):
+            return "Couldn’t verify “\(name)” as this playlist’s completed remux. Choose a different output."
         case .existingCompletedRemux(let path, let size):
             let name = URL(fileURLWithPath: path).lastPathComponent
             let sizeStr = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
-            return "Existing remux found: “\(name)” (\(sizeStr)). It will be skipped unless renamed or removed."
+            return "Existing remux found: “\(name)” (\(sizeStr)). It will be reused."
         case .insufficientDiskSpace(let required, let available):
             let needStr = ByteCountFormatter.string(fromByteCount: Int64(min(required, UInt64(Int64.max))), countStyle: .file)
             let freeStr = ByteCountFormatter.string(fromByteCount: Int64(min(available, UInt64(Int64.max))), countStyle: .file)
@@ -485,6 +535,7 @@ public enum BDMVOutputSafetyGuard: Sendable {
         destinationURL: URL,
         sourceBDMVRootURL: URL,
         plannedDestinationURLs: [URL] = [],
+        completed: BDMVCompletionRecord? = nil,
         requiredBytes: UInt64? = nil,
         availableFreeBytes: UInt64? = nil
     ) -> BDMVOutputSafetyReport {
@@ -534,12 +585,14 @@ public enum BDMVOutputSafetyGuard: Sendable {
             }
         }
 
-        // Detect existing completed non-empty remuxes.
-        if lstat(destinationURL.path, &leafStat) == 0, (leafStat.st_mode & S_IFMT) == S_IFREG {
-            let size = Int64(leafStat.st_size)
-            if size > 0 {
-                issues.append(.existingCompletedRemux(path: destinationURL.path, byteSize: size))
+        if lstat(destinationURL.path, &leafStat) == 0 {
+            if let completed, completed.matches(destinationURL) {
+                issues.append(.existingCompletedRemux(path: destinationURL.path, byteSize: completed.size))
+            } else {
+                issues.append(.unresolvedCollision(destinationURL.lastPathComponent))
             }
+        } else if errno != ENOENT || lstat(BDMVCompletionRecord.url(for: destinationURL).path, &leafStat) == 0 {
+            issues.append(.unresolvedCollision(destinationURL.lastPathComponent))
         }
 
         // Check volume free space when estimated size is known.
@@ -561,6 +614,7 @@ public enum BDMVOutputSafetyGuard: Sendable {
     public static func validateBatch(
         destinationURLs: [URL],
         sourceBDMVRootURL: URL,
+        completed: [URL: BDMVCompletionRecord] = [:],
         totalRequiredBytes: UInt64? = nil,
         availableFreeBytes: UInt64? = nil
     ) -> BDMVOutputSafetyReport {
@@ -571,6 +625,7 @@ public enum BDMVOutputSafetyGuard: Sendable {
                 destinationURL: dest,
                 sourceBDMVRootURL: sourceBDMVRootURL,
                 plannedDestinationURLs: destinationURLs,
+                completed: completed[dest],
                 requiredBytes: nil,
                 availableFreeBytes: availableFreeBytes
             )

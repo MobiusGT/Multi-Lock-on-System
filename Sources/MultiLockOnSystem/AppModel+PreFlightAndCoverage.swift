@@ -201,10 +201,11 @@ extension AppModel {
     func importBroadcastCaptions(
         from url: URL,
         for scope: CoverageInspectorScope
-    ) -> BroadcastCaptionParseResult? {
+    ) async -> BroadcastCaptionParseResult? {
         soundEventErrorMessage = nil
         do {
-            let result = try BroadcastCaptionParser.parseFile(at: url)
+            let result = try await BackgroundIO.run { try BroadcastCaptionParser.parseFile(at: url) }
+            guard !Task.isCancelled else { return nil }
             broadcastCCCuesByScopeID[scope.storageKeyID] = result.cues
             broadcastCCSourceLabelByScopeID[scope.storageKeyID] = url.lastPathComponent
             if result.cues.isEmpty {

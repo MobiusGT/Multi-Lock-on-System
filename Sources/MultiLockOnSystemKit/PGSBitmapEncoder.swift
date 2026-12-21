@@ -4,6 +4,7 @@ import Foundation
 
 /// Typed errors thrown by the pure-Swift Blu-ray PGS (`.sup`) encoder.
 public enum PGSEncoderError: Error, LocalizedError, Equatable, Sendable {
+    case noVisibleSubtitles
     case canvasExceedsBluRayLimit(width: Int, height: Int)
     case invalidFrameGeometry(reason: String)
     case invalidPixelBuffer(expectedMinBytes: Int, actualBytes: Int)
@@ -13,6 +14,8 @@ public enum PGSEncoderError: Error, LocalizedError, Equatable, Sendable {
 
     public var errorDescription: String? {
         switch self {
+        case .noVisibleSubtitles:
+            "No visible subtitles were rendered."
         case .canvasExceedsBluRayLimit(let width, let height):
             "PGS canvas size \(width)×\(height) is outside Blu-ray bounds (1×1 through 3840×2160)."
         case .invalidFrameGeometry(let reason):
@@ -1111,6 +1114,8 @@ public struct PGSStreamEncoder: Sendable {
             canvasHeight: Int(frame.canvasHeight)
         )
 
+        guard quantized.palette.contains(where: { $0.alpha > 0 }) else { return out }
+
         var rlePayloads: [Data] = []
         rlePayloads.reserveCapacity(slicedObjects.count)
         for (idx, obj) in slicedObjects.enumerated() {
@@ -1141,6 +1146,7 @@ public struct PGSStreamEncoder: Sendable {
     /// Flushes any trailing clear-screen Display Set for the last visible frame's `endPts90k`.
     public mutating func finish() throws -> Data {
         var out = Data()
+        guard emittedVisibleFrameCount > 0, emittedDisplaySetCount > 0 else { throw PGSEncoderError.noVisibleSubtitles }
         if isScreenVisible, let endPts = activeEndPts90k {
             emitClearDisplaySet(
                 pts90k: endPts,

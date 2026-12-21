@@ -149,12 +149,12 @@ struct SpreadsheetRoundTripSheetView: View {
                 .help("Apply imported spreadsheet translations for every stale conflict")
             }
 
-            Text("These cues were edited inside Multi Lock-on System after the spreadsheet was exported. Choose whether to keep your current line or adopt the imported translation.")
+            Text("The text or translator note changed, or its original value is missing. Choose which version to keep.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             ForEach(rows) { row in
-                if case .staleConflict(let currentText, let baselineText, let importedText, _) = row.status,
+                if case .staleConflict(let currentText, let baselineText, let importedText, let change) = row.status,
                    let cueID = row.cueID
                 {
                     VStack(alignment: .leading, spacing: Space.sm) {
@@ -175,6 +175,10 @@ struct SpreadsheetRoundTripSheetView: View {
                         }
 
                         VStack(alignment: .leading, spacing: Space.xs) {
+                            if let change {
+                                conflictLine(label: "Local note", text: change.currentNote, tone: .primary)
+                                conflictLine(label: "Sheet note", text: change.importedNote, tone: Palette.accentText)
+                            }
                             conflictLine(label: "Baseline", text: baselineText, tone: .secondary)
                             conflictLine(label: "Current (MLS)", text: currentText, tone: .primary)
                             conflictLine(label: "Imported", text: importedText, tone: Palette.accentText)
@@ -270,7 +274,7 @@ struct SpreadsheetRoundTripSheetView: View {
                         .background(Surface.cardHover, in: shape)
                     }
 
-                    ForEach(plan.noteUpdates, id: \.cueID) { noteUpdate in
+                    ForEach(Array(plan.noteUpdates.enumerated()), id: \.offset) { _, noteUpdate in
                         HStack(spacing: Space.sm) {
                             StatusBadge(title: "TL Note", symbol: "note.text", tone: .info)
                             Text(noteUpdate.updatedNote.isEmpty ? "(Cleared note)" : noteUpdate.updatedNote)
@@ -300,11 +304,16 @@ struct SpreadsheetRoundTripSheetView: View {
 
             Button("Apply \(changeCount) \(changeCount == 1 ? "Change" : "Changes")") {
                 guard let plan = applyPlan, !plan.isEmpty else { return }
-                _ = model.applySpreadsheetImport(plan, scope: session.scope, undoManager: undoManager)
-                dismiss()
+                session.isLoading = true
+                Task {
+                    let count = await model.applySpreadsheetImport(plan, scope: session.scope, undoManager: undoManager)
+                    session.isLoading = false
+                    if count > 0 { dismiss() }
+                    else { session.errorMessage = model.extractionErrorMessage ?? "No changes were applied." }
+                }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(applyPlan == nil || applyPlan?.isEmpty == true)
+            .disabled(session.isLoading || applyPlan == nil || applyPlan?.isEmpty == true)
             .help("Commit all approved translations and translator notes in one atomic ⌘Z undo step")
             .accessibilityLabel("Apply spreadsheet changes")
         }

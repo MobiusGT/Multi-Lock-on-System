@@ -36,24 +36,17 @@ extension AppModel {
     }
 
     /// Collects current live cues, locks, and attached translator notes for CSV/XLSX export or conflict comparison.
-    func spreadsheetCueInputs(for scope: CheckpointScope) -> [SpreadsheetCueInput] {
-        flushPendingCueEdits()
+    func spreadsheetCueInputs(for scope: CheckpointScope) async throws -> [SpreadsheetCueInput] {
+        guard flushPendingCueEdits() else { throw CocoaError(.fileWriteUnknown) }
         let projectID: UUID
         switch scope {
         case .job(let id), .subCompareSession(let id):
             projectID = id
         }
         let notesByCue = Dictionary(
-            grouping: loadTranslatorNotesSync(for: projectID),
+            grouping: try await readNotes(translatorNotesStore(for: projectID)),
             by: \.cueID
         )
-        func combinedNote(for cueID: UUID) -> String {
-            (notesByCue[cueID] ?? [])
-                .map(\.noteText)
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n")
-        }
-
         switch scope {
         case .job(let jobUID):
             return fetchCues(for: jobUID).map { cue in
@@ -69,7 +62,7 @@ extension AppModel {
                     isTypeset: cue.isTypeset,
                     sourceText: source,
                     currentText: cue.editedText,
-                    translatorNote: combinedNote(for: cue.uid),
+                    notes: notesByCue[cue.uid] ?? [],
                     locks: cue.cueLocks
                 )
             }
@@ -86,7 +79,7 @@ extension AppModel {
                     isTypeset: false,
                     sourceText: row.originalCC,
                     currentText: row.masterText,
-                    translatorNote: combinedNote(for: row.id),
+                    notes: notesByCue[row.id] ?? [],
                     locks: row.cueLocks
                 )
             }
@@ -110,7 +103,7 @@ extension AppModel {
         to url: URL,
         options: SpreadsheetExportOptions = .default
     ) async throws {
-        let cues = spreadsheetCueInputs(for: scope)
+        let cues = try await spreadsheetCueInputs(for: scope)
         try await BackgroundIO.run {
             try SpreadsheetRoundTripEngine.export(cues: cues, format: format, to: url, options: options)
         }
@@ -121,7 +114,7 @@ extension AppModel {
         at url: URL,
         for scope: CheckpointScope
     ) async throws -> SpreadsheetImportPlan {
-        let currentCues = spreadsheetCueInputs(for: scope)
+        let currentCues = try await spreadsheetCueInputs(for: scope)
         return try await BackgroundIO.run {
             let parsed = try SpreadsheetRoundTripEngine.parseFile(at: url)
             return SpreadsheetRoundTripEngine.planImport(
@@ -151,233 +144,115 @@ extension AppModel {
 
     /// Commits approved spreadsheet text edits and translator-note changes in ONE single atomic `⌘Z` step
     /// with full redo support, strictly respecting `CueLockFlags`.
+    private struct SpreadsheetState {
+        var notes: [TranslatorNoteRecord]
+        var text: [UUID: (String, Bool)] = [:]
+        var rows: [SubCompareRow]?
+    }
+
     @discardableResult
-    func applySpreadsheetImport(
-        _ applyPlan: SpreadsheetApplyPlan,
-        scope: CheckpointScope,
-        undoManager: UndoManager?
-    ) -> Int {
-        flushPendingCueEdits()
-        lastBatchSkippedLockedCount = applyPlan.skippedLockedCount
-
-        let projectID: UUID
+    func applySpreadsheetImport(_ plan: SpreadsheetApplyPlan, scope: CheckpointScope, undoManager: UndoManager?) async -> Int {
+        guard flushPendingCueEdits() else { return 0 }
+        let id: UUID
         switch scope {
-        case .job(let id), .subCompareSession(let id):
-            projectID = id
+        case .job(let uid), .subCompareSession(let uid): id = uid
         }
-
-        let previousNotes = translatorNotesByProject[projectID] ?? loadTranslatorNotesSync(for: projectID)
-        let updatedNotes = Self.applyingSpreadsheetNoteUpdates(applyPlan.noteUpdates, to: previousNotes)
-        let notesChanged = updatedNotes != previousNotes
-
-        switch scope {
-        case .job(let jobUID):
-            return applyJobSpreadsheetImport(
-                textUpdates: applyPlan.textUpdatesByCueID,
-                previousNotes: previousNotes,
-                updatedNotes: updatedNotes,
-                notesChanged: notesChanged,
-                jobUID: jobUID,
-                undoManager: undoManager
-            )
-        case .subCompareSession(let sessionID):
-            return applySubCompareSpreadsheetImport(
-                textUpdates: applyPlan.textUpdatesByCueID,
-                previousNotes: previousNotes,
-                updatedNotes: updatedNotes,
-                notesChanged: notesChanged,
-                sessionID: sessionID,
-                undoManager: undoManager
-            )
-        }
-    }
-
-    private struct SpreadsheetCueTextState {
-        let cueID: UUID
-        let text: String
-        let userModifiedText: Bool
-    }
-
-    private func applyJobSpreadsheetImport(
-        textUpdates: [UUID: String],
-        previousNotes: [TranslatorNoteRecord],
-        updatedNotes: [TranslatorNoteRecord],
-        notesChanged: Bool,
-        jobUID: UUID,
-        undoManager: UndoManager?
-    ) -> Int {
-        let cues = Dictionary(fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
-        var beforeStates: [SpreadsheetCueTextState] = []
-        var afterStates: [SpreadsheetCueTextState] = []
-        var extraSkippedLocked = 0
-
-        for (cueID, newText) in textUpdates {
-            guard let cue = cues[cueID] else { continue }
-            guard cue.cueLocks.canMutateText else {
-                extraSkippedLocked += 1
-                continue
-            }
-            guard cue.editedText != newText else { continue }
-            beforeStates.append(SpreadsheetCueTextState(cueID: cueID, text: cue.editedText, userModifiedText: cue.userModifiedText))
-            afterStates.append(SpreadsheetCueTextState(cueID: cueID, text: newText, userModifiedText: true))
-        }
-
-        if extraSkippedLocked > 0 {
-            lastBatchSkippedLockedCount += extraSkippedLocked
-        }
-        guard !beforeStates.isEmpty || notesChanged else { return 0 }
-
-        commitJobSpreadsheetStates(
-            targetStates: afterStates,
-            inverseStates: beforeStates,
-            targetNotes: updatedNotes,
-            inverseNotes: previousNotes,
-            notesChanged: notesChanged,
-            jobUID: jobUID,
-            undoManager: undoManager
-        )
-        return afterStates.count + (notesChanged ? 1 : 0)
-    }
-
-    private func commitJobSpreadsheetStates(
-        targetStates: [SpreadsheetCueTextState],
-        inverseStates: [SpreadsheetCueTextState],
-        targetNotes: [TranslatorNoteRecord],
-        inverseNotes: [TranslatorNoteRecord],
-        notesChanged: Bool,
-        jobUID: UUID,
-        undoManager: UndoManager?
-    ) {
-        flushPendingCueEdits()
-        let cues = Dictionary(fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
-        for state in targetStates {
-            guard let cue = cues[state.cueID] else { continue }
-            cue.editedText = state.text
-            cue.userModifiedText = state.userModifiedText
-        }
-        if notesChanged {
-            replaceTranslatorNotes(targetNotes, projectID: jobUID)
-        }
-        try? container.mainContext.save()
-        invalidateExportContext()
-        syncMenuState()
-
-        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
-            model.commitJobSpreadsheetStates(
-                targetStates: inverseStates,
-                inverseStates: targetStates,
-                targetNotes: inverseNotes,
-                inverseNotes: targetNotes,
-                notesChanged: notesChanged,
-                jobUID: jobUID,
-                undoManager: undoManager
-            )
-        }
-        undoManager?.setActionName("Import Spreadsheet Translations")
-    }
-
-    private func applySubCompareSpreadsheetImport(
-        textUpdates: [UUID: String],
-        previousNotes: [TranslatorNoteRecord],
-        updatedNotes: [TranslatorNoteRecord],
-        notesChanged: Bool,
-        sessionID: UUID,
-        undoManager: UndoManager?
-    ) -> Int {
-        guard sessionID == subCompareSessionID else { return 0 }
-        let beforeRows = subCompareRows
-        var nextRows = beforeRows
-        var changedCount = 0
-        var extraSkippedLocked = 0
-
-        for idx in nextRows.indices {
-            let rowID = nextRows[idx].id
-            guard let newText = textUpdates[rowID] else { continue }
-            guard nextRows[idx].cueLocks.canMutateText else {
-                extraSkippedLocked += 1
-                continue
-            }
-            guard nextRows[idx].masterText != newText else { continue }
-            nextRows[idx].masterText = newText
-            nextRows[idx].userModifiedText = true
-            changedCount += 1
-        }
-        if extraSkippedLocked > 0 {
-            lastBatchSkippedLockedCount += extraSkippedLocked
-        }
-        guard changedCount > 0 || notesChanged else { return 0 }
-
         let epoch = subCompareUndoEpoch
-        commitSubCompareSpreadsheetRows(
-            targetRows: nextRows,
-            inverseRows: beforeRows,
-            rowsChanged: changedCount > 0,
-            targetNotes: updatedNotes,
-            inverseNotes: previousNotes,
-            notesChanged: notesChanged,
-            sessionID: sessionID,
-            epoch: epoch,
-            undoManager: undoManager
-        )
-        return changedCount + (notesChanged ? 1 : 0)
+        lastBatchSkippedLockedCount = plan.skippedLockedCount
+        do {
+            let notes = try await readNotes(translatorNotesStore(for: id))
+            var previous = SpreadsheetState(notes: notes)
+            var next = SpreadsheetState(notes: Self.applyingSpreadsheetNoteUpdates(plan.noteUpdates, to: notes))
+            var count = next.notes == previous.notes ? 0 : 1
+            switch scope {
+            case .job:
+                for cue in fetchCues(for: id) {
+                    guard let text = plan.textUpdatesByCueID[cue.uid], text != cue.editedText else { continue }
+                    guard cue.cueLocks.canMutateText else { lastBatchSkippedLockedCount += 1; continue }
+                    previous.text[cue.uid] = (cue.editedText, cue.userModifiedText)
+                    next.text[cue.uid] = (text, true)
+                    count += 1
+                }
+            case .subCompareSession:
+                guard subCompareSessionID == id, subCompareUndoEpoch == epoch else { return 0 }
+                var rows = subCompareRows
+                for i in rows.indices {
+                    guard let text = plan.textUpdatesByCueID[rows[i].id], text != rows[i].masterText else { continue }
+                    guard rows[i].cueLocks.canMutateText else { lastBatchSkippedLockedCount += 1; continue }
+                    rows[i].masterText = text
+                    rows[i].userModifiedText = true
+                    count += 1
+                }
+                previous.rows = subCompareRows
+                next.rows = rows
+            }
+            guard count > 0 else { return 0 }
+            try await commitSpreadsheet(next, from: previous, id: id, epoch: epoch)
+            registerNoteUndo(name: "Import Spreadsheet Translations", manager: undoManager) { [previous, next] model, undo in
+                try await model.commitSpreadsheet(undo ? previous : next, from: undo ? next : previous, id: id, epoch: epoch)
+            }
+            return count
+        } catch {
+            extractionErrorMessage = error.localizedDescription
+            return 0
+        }
     }
 
-    private func commitSubCompareSpreadsheetRows(
-        targetRows: [SubCompareRow],
-        inverseRows: [SubCompareRow],
-        rowsChanged: Bool,
-        targetNotes: [TranslatorNoteRecord],
-        inverseNotes: [TranslatorNoteRecord],
-        notesChanged: Bool,
-        sessionID: UUID,
-        epoch: UInt64,
-        undoManager: UndoManager?
-    ) {
-        if rowsChanged, subCompareUndoEpoch == epoch, subCompareSessionID == sessionID {
-            restoreSubCompareMasterRows(targetRows)
+    private func commitSpreadsheet(_ next: SpreadsheetState, from previous: SpreadsheetState,
+                                   id: UUID, epoch: UInt64) async throws {
+        func checkSession() throws {
+            if previous.rows != nil && (id != subCompareSessionID || epoch != subCompareUndoEpoch) {
+                throw CocoaError(.userCancelled)
+            }
         }
-        if notesChanged {
-            replaceTranslatorNotes(targetNotes, projectID: sessionID)
+        try checkSession()
+        try await replaceTranslatorNotes(next.notes, previous: previous.notes, projectID: id) {
+            try checkSession()
+            guard flushPendingCueEdits() else { throw CocoaError(.fileWriteUnknown) }
+            if let rows = next.rows {
+                guard subCompareRows == previous.rows else { throw CocoaError(.fileWriteFileExists) }
+                if rows != subCompareRows { restoreSubCompareMasterRows(rows) }
+            } else {
+                let cues = Dictionary(fetchCues(for: id).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+                for (uid, state) in previous.text {
+                    guard let cue = cues[uid], cue.editedText == state.0, cue.cueLocks.canMutateText else {
+                        throw CocoaError(.fileWriteFileExists)
+                    }
+                }
+                func apply(_ state: SpreadsheetState) {
+                    for (uid, value) in state.text {
+                        cues[uid]?.editedText = value.0
+                        cues[uid]?.userModifiedText = value.1
+                    }
+                }
+                apply(next)
+                do { try saveEditedModels() }
+                catch { apply(previous); throw error }
+                invalidateExportContext()
+                syncMenuState()
+            }
         }
-        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
-            model.commitSubCompareSpreadsheetRows(
-                targetRows: inverseRows,
-                inverseRows: targetRows,
-                rowsChanged: rowsChanged,
-                targetNotes: inverseNotes,
-                inverseNotes: targetNotes,
-                notesChanged: notesChanged,
-                sessionID: sessionID,
-                epoch: epoch,
-                undoManager: undoManager
-            )
-        }
-        undoManager?.setActionName("Import Spreadsheet Translations")
     }
 
     private static func applyingSpreadsheetNoteUpdates(
-        _ updates: [SpreadsheetNoteUpdate],
-        to existing: [TranslatorNoteRecord]
+        _ updates: [SpreadsheetNoteUpdate], to existing: [TranslatorNoteRecord]
     ) -> [TranslatorNoteRecord] {
-        guard !updates.isEmpty else { return existing }
         var next = existing
         for update in updates {
-            let trimmed = TranslatorNoteRecord.sanitizedNoteText(update.updatedNote)
-            if trimmed.isEmpty {
-                next.removeAll { $0.cueID == update.cueID }
-            } else if let idx = next.firstIndex(where: { $0.cueID == update.cueID }) {
-                next[idx].noteText = trimmed
-                next[idx].updatedAtMs = EpisodeCheckpoint.milliseconds(since1970: .now)
-            } else {
-                next.append(
-                    TranslatorNoteRecord(
-                        cueID: update.cueID,
-                        startMs: update.startMs,
-                        endMs: update.endMs,
-                        noteText: trimmed,
-                        visibility: .releaseNotesMarkdown
-                    )
-                )
+            let text = TranslatorNoteRecord.sanitizedNoteText(update.updatedNote)
+            if let i = next.firstIndex(where: {
+                $0.id == update.noteID && $0.cueID == update.cueID && $0.visibility != .hiddenInternal
+            }) {
+                if text.isEmpty { next.remove(at: i) }
+                else {
+                    next[i].noteText = text
+                    next[i].updatedAtMs = EpisodeCheckpoint.milliseconds(since1970: .now)
+                }
+            } else if !text.isEmpty {
+                let suggestedID = update.noteID ?? UUID()
+                let id = next.contains { $0.id == suggestedID } ? UUID() : suggestedID
+                next.append(TranslatorNoteRecord(id: id, cueID: update.cueID, startMs: update.startMs, endMs: update.endMs,
+                                                 noteText: text, visibility: update.visibility))
             }
         }
         return TranslatorNotesStore.ordered(next)

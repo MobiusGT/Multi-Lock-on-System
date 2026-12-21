@@ -276,6 +276,12 @@ nonisolated struct ExportContext: Sendable {
     /// 12-21c-2 cue-attached Translator Notes store under `Projects/<id>/translator_notes/notes.json`.
     var translatorNotesStore: TranslatorNotesStore?
 
+    var additionalInputPaths: [String] = []
+    var protectedInputs: [URL] {
+        let paths = additionalInputPaths + [sourcePath, mediaPath, trackPath ?? "", muxSource?.path ?? ""]
+        return Set(paths).filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) }
+    }
+
     /// Builds a deterministic Kit `MasteringExportPlan` for filename preview, collision checks, and writing.
     func makeExportPlan(
         directory: URL,
@@ -294,6 +300,7 @@ nonisolated struct ExportContext: Sendable {
         let resolvedStem = stem(for: format)
         let request = MasteringExportPlanRequest(
             directory: directory,
+            protectedInputURLs: protectedInputs,
             sourceVideoURL: muxSource,
             format: format,
             includeASS: includeASS,
@@ -532,8 +539,8 @@ nonisolated struct ExportContext: Sendable {
                 snapshot.options.releaseNotesAppendix = TheaterQCEngine.formatMarkdownSection(notes: notes)
             }
         }
-        if let tlStore = translatorNotesStore, let tlNotes = try? tlStore.load() {
-            snapshot.options.translatorNotes = tlNotes
+        if let tlStore = translatorNotesStore {
+            snapshot.options.translatorNotes = try tlStore.load()
         }
         if snapshot.directory == nil, let trackPath {
             let parent = URL(fileURLWithPath: trackPath).deletingLastPathComponent()
@@ -549,6 +556,7 @@ nonisolated struct ExportContext: Sendable {
         try Task.checkCancellation()
         var effectiveOptions = options
         let resolvedStem = stem(for: format)
+        effectiveOptions.protectedInputURLs = protectedInputs
         effectiveOptions.filenameTemplate = filenameTemplate
         effectiveOptions.filenameContext = ExportFilenameContext(
             show: options.presetName.isEmpty ? options.title : options.presetName,
@@ -720,8 +728,9 @@ extension AppModel {
             )
             context.theaterQCStore = theaterQCStore(for: .subCompareSession(subCompareSessionID))
             context.includeTheaterQCNotes = theaterQCIncludeInReleaseNotes
+            context.additionalInputPaths = subCompareTracks.compactMap(\.sourcePath)
             context.translatorNotesStore = translatorNotesStore(for: subCompareSessionID)
-            context.options.translatorNotes = loadTranslatorNotesSync(for: subCompareSessionID)
+            context.options.translatorNotes = translatorNotes(for: subCompareSessionID)
             context.exportRecordStore = EpisodeExportRecordStore.forSubCompareSession(
                 subCompareSessionID, rootDirectory: presetAssetsRootDirectory
             )
@@ -766,8 +775,9 @@ extension AppModel {
         )
         context.theaterQCStore = theaterQCStore(for: .job(job.uid))
         context.includeTheaterQCNotes = theaterQCIncludeInReleaseNotes
+        context.additionalInputPaths = job.exportInputPaths
         context.translatorNotesStore = translatorNotesStore(for: job.uid)
-        context.options.translatorNotes = loadTranslatorNotesSync(for: job.uid)
+        context.options.translatorNotes = translatorNotes(for: job.uid)
         context.exportRecordStore = EpisodeExportRecordStore.forJob(job.uid, rootDirectory: presetAssetsRootDirectory)
         context.filenameTemplate = preset?.resolvedExportFilenameTemplate
         context.sourceVideoInfo = job.probedMediaInfo

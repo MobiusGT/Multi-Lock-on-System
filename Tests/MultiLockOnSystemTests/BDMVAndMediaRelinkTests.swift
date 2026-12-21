@@ -184,11 +184,24 @@ struct BDMVAndMediaRelinkTests {
             return false
         }))
 
-        // 5. Existing completed non-empty remux is detected cleanly as non-blocking warning.
+        // 5. An existing file without a completion record blocks the batch.
         try Data("completed-mkv".utf8).write(to: goodA)
         let existingReport = BDMVOutputSafetyGuard.validate(destinationURL: goodA, sourceBDMVRootURL: tree.discRoot)
-        #expect(existingReport.isSafeToWrite)
-        #expect(existingReport.existingRemuxIssues.count == 1)
+        #expect(!existingReport.isSafeToWrite)
+        #expect(existingReport.existingRemuxIssues.isEmpty)
+        let record = try BDMVCompletionRecord(output: goodA, source: tree.discRoot, playlist: 1, angle: 1, chapters: 1...3)
+        try record.save(for: goodA)
+        let matching = BDMVOutputSafetyGuard.validate(destinationURL: goodA, sourceBDMVRootURL: tree.discRoot, completed: record)
+        #expect(matching.isSafeToWrite && matching.existingRemuxIssues.count == 1)
+        for (playlist, angle, range) in [(1, 2, 1...3), (2, 1, 1...3), (1, 1, 1...2)] {
+            let wrong = try BDMVCompletionRecord(output: goodA, source: tree.discRoot, playlist: playlist, angle: angle, chapters: range)
+            #expect(!wrong.matches(goodA))
+        }
+        try Data("cut".utf8).write(to: goodA)
+        let truncated = try BDMVCompletionRecord(output: goodA, source: tree.discRoot, playlist: 1, angle: 1, chapters: 1...3)
+        #expect(!record.matches(goodA))
+        #expect(!truncated.matches(goodA))
+        #expect(try Data(contentsOf: goodA) == Data("cut".utf8))
 
         // 6. Insufficient free space blocks remux cleanly.
         let lowSpaceReport = BDMVOutputSafetyGuard.validate(
@@ -596,5 +609,51 @@ struct BDMVAndMediaRelinkTests {
         data.append(segment(pts: endPTS, type: 0x16, payload: pcsClear))
         data.append(segment(pts: endPTS, type: 0x80, payload: []))
         return data
+    }
+    @Test("A2-40 suspended BDMV inspection cannot publish over a new selection")
+    @MainActor func staleInspection() async {
+        let check = BDMVSafetyCheck()
+        let url = fm.temporaryDirectory
+        let a = BDMVSafetyCheck.Selection(targets: [], root: url, directory: url, bytes: 1)
+        let b = BDMVSafetyCheck.Selection(targets: [], root: url, directory: url, bytes: 2)
+        for cancel in [false, true] {
+            let gate = TestSuspension()
+            let first = Task {
+                await check.refresh(a) { _ in
+                    await gate.suspend()
+                    return (.init(issues: [.nonLocalDestination]), 1)
+                }
+            }
+            await gate.started()
+            if cancel { first.cancel() }
+            await check.refresh(b) { _ in (.init(), 2) }
+            await gate.resume()
+            await first.value
+            #expect(check.selection == b && check.freeBytes == 2 && check.report.isSafeToWrite)
+        }
+    }
+
+}
+
+/// Deliberately ignores cancellation until released, like a noncooperative framework callback.
+actor TestSuspension {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func suspend() async {
+        await withCheckedContinuation {
+            continuation = $0
+            waiter?.resume()
+            waiter = nil
+        }
+    }
+
+    func started() async {
+        if continuation == nil { await withCheckedContinuation { waiter = $0 } }
+    }
+
+    func resume() {
+        continuation?.resume()
+        continuation = nil
     }
 }

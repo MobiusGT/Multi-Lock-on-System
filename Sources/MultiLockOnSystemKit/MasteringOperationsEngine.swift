@@ -410,6 +410,7 @@ public struct MasteringExportTarget: Equatable, Identifiable, Sendable {
 /// Pure-Swift inputs for computing an immutable, deterministic `MasteringExportPlan`.
 public struct MasteringExportPlanRequest: Equatable, Sendable {
     public var directory: URL
+    public var protectedInputURLs: [URL]
     public var sourceVideoURL: URL?
     public var format: SubtitleExportFormat
     public var includeASS: Bool
@@ -436,6 +437,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
 
     public init(
         directory: URL,
+        protectedInputURLs: [URL] = [],
         sourceVideoURL: URL? = nil,
         format: SubtitleExportFormat,
         includeASS: Bool = true,
@@ -459,6 +461,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
         policy: MasteringPolicy = .standard
     ) {
         self.directory = directory
+        self.protectedInputURLs = protectedInputURLs
         self.sourceVideoURL = sourceVideoURL
         self.format = format
         self.includeASS = includeASS
@@ -484,6 +487,7 @@ public struct MasteringExportPlanRequest: Equatable, Sendable {
 
     public static func == (lhs: MasteringExportPlanRequest, rhs: MasteringExportPlanRequest) -> Bool {
         lhs.directory == rhs.directory
+            && lhs.protectedInputURLs == rhs.protectedInputURLs
             && lhs.sourceVideoURL == rhs.sourceVideoURL
             && lhs.format == rhs.format
             && lhs.includeASS == rhs.includeASS
@@ -604,7 +608,8 @@ public enum MasteringOperationsEngine: Sendable {
             languageCode: String? = nil,
             trackTitle: String? = nil
         ) -> MasteringExportTarget {
-            let collidesSource = request.sourceVideoURL.map { isSamePath($0, url) } ?? false
+            let collidesSource = (request.protectedInputURLs + [request.sourceVideoURL].compactMap { $0 })
+                .contains { isSamePath($0, url) || ExportFileSafety.sameFile($0, url) }
             return MasteringExportTarget(
                 kind: kind,
                 languageCode: languageCode,
@@ -1036,7 +1041,7 @@ public enum MasteringOperationsEngine: Sendable {
         // ever clobber another episode's source video either.
         var sourcePathsByCanonical: [String: String] = [:]
         for input in inputs {
-            if let sourceURL = input.planRequest.sourceVideoURL {
+            for sourceURL in input.planRequest.protectedInputURLs + [input.planRequest.sourceVideoURL].compactMap({ $0 }) {
                 let key = canonicalPathKey(sourceURL)
                 sourcePathsByCanonical[key] = input.episodeTitle
             }

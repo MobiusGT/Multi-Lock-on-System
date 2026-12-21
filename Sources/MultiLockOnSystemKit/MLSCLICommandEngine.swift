@@ -177,14 +177,10 @@ public enum MLSCLICommandEngine: Sendable {
         }
 
         let url = URL(fileURLWithPath: filePath)
-        let parsed: (cues: [SubCompareCue], rawASSStyles: Set<String>?)
+        let qcInputs: [SubtitleQCCueInput]
+        let finalReport: SubtitleQCReport
         do {
-            let rawData = try SafeFiles.read(url, limit: 16 * 1024 * 1024)
-            let rawText = decodeText(rawData)
-            let ext = url.pathExtension.lowercased()
-            let isASS = ext == "ass" || ext == "ssa" || rawText.contains("[V4+ Styles]")
-            let cues = SubtitleFileParser.parse(content: rawText, formatHint: ext)
-            parsed = (cues, isASS ? SubtitleQCLinter.styleNames(inASS: rawText) : nil)
+            (qcInputs, finalReport) = try lint(url: url, data: nil, maxCPS: maxCPS, maxCPSSpecified: maxCPSSpecified)
         } catch {
             return MLSCLIExecutionResult(
                 exitCode: .error,
@@ -192,6 +188,50 @@ public enum MLSCLICommandEngine: Sendable {
             )
         }
 
+        if asJSON {
+            let payload = MLSCLIQCJSONReport(
+                file: url.path,
+                cueCount: qcInputs.count,
+                maxCPS: maxCPS,
+                errorCount: finalReport.errorCount,
+                warningCount: finalReport.warningCount,
+                isClean: finalReport.isClean,
+                findings: finalReport.issues.map {
+                    MLSCLIQCJSONReport.Finding(
+                        severity: $0.severity.rawValue,
+                        category: $0.category.rawValue,
+                        cueIndex: $0.cueIndex,
+                        timecode: $0.timecodeLabel,
+                        summary: $0.summary,
+                        measuredValue: $0.measuredValue
+                    )
+                }
+            )
+            return encodeJSONSuccess(payload)
+        }
+
+        let summary = formatQC(url, qcInputs, finalReport, maxCPS)
+        return MLSCLIExecutionResult(exitCode: .success, stdout: summary + "\n")
+    }
+
+    public static func qcSummary(fileURL: URL?, data: Data, filename: String, maxCPS: Double) throws -> String {
+        let url = fileURL ?? URL(fileURLWithPath: filename)
+        let (inputs, report) = try lint(url: url, data: fileURL == nil ? data : nil,
+                                        maxCPS: maxCPS, maxCPSSpecified: true)
+        return formatQC(url, inputs, report, maxCPS)
+    }
+
+    private static func lint(url: URL, data: Data?, maxCPS: Double, maxCPSSpecified: Bool) throws
+        -> ([SubtitleQCCueInput], SubtitleQCReport)
+    {
+        let limit = 16 * 1024 * 1024
+        let rawData = try data ?? SafeFiles.read(url, limit: limit)
+        guard rawData.count <= limit, maxCPS.isFinite, maxCPS > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        let rawText = decodeText(rawData)
+        let ext = url.pathExtension.lowercased()
+        let isASS = ext == "ass" || ext == "ssa" || rawText.contains("[V4+ Styles]")
+        let cues = SubtitleFileParser.parse(content: rawText, formatHint: ext)
+        let parsed: (cues: [SubCompareCue], rawASSStyles: Set<String>?) = (cues, isASS ? SubtitleQCLinter.styleNames(inASS: rawText) : nil)
         let qcInputs: [SubtitleQCCueInput] = parsed.cues.map { cue in
             SubtitleQCCueInput(
                 id: cue.id,
@@ -219,35 +259,18 @@ public enum MLSCLICommandEngine: Sendable {
         )
         let finalReport = SubtitleQCReport(issues: adjustedIssues)
 
-        if asJSON {
-            let payload = MLSCLIQCJSONReport(
-                file: url.path,
-                cueCount: qcInputs.count,
-                maxCPS: maxCPS,
-                errorCount: finalReport.errorCount,
-                warningCount: finalReport.warningCount,
-                isClean: finalReport.isClean,
-                findings: finalReport.issues.map {
-                    MLSCLIQCJSONReport.Finding(
-                        severity: $0.severity.rawValue,
-                        category: $0.category.rawValue,
-                        cueIndex: $0.cueIndex,
-                        timecode: $0.timecodeLabel,
-                        summary: $0.summary,
-                        measuredValue: $0.measuredValue
-                    )
-                }
-            )
-            return encodeJSONSuccess(payload)
-        }
+        return (qcInputs, finalReport)
+    }
 
+    private static func formatQC(_ url: URL, _ qcInputs: [SubtitleQCCueInput], _ finalReport: SubtitleQCReport,
+                                 _ maxCPS: Double) -> String {
         var lines: [String] = [
             "QC Summary for \(url.lastPathComponent): \(qcInputs.count) cues, \(finalReport.errorCount) errors, \(finalReport.warningCount) warnings (max CPS: \(String(format: "%.1f", maxCPS)))",
         ]
         for issue in finalReport.issues {
             lines.append("  [\(issue.severity.rawValue.uppercased())] #\(issue.cueIndex) (\(issue.timecodeLabel)) \(issue.summary) [\(issue.measuredValue)]")
         }
-        return MLSCLIExecutionResult(exitCode: .success, stdout: lines.joined(separator: "\n") + "\n")
+        return lines.joined(separator: "\n")
     }
 
     private static func runExport(arguments: [String]) -> MLSCLIExecutionResult {
@@ -370,6 +393,7 @@ public enum MLSCLICommandEngine: Sendable {
 
         do {
             let writtenPaths = try writeExportOutputs(
+                protecting: [sourceURL],
                 cues: exportableCues,
                 format: format,
                 outputURL: outputURL,
@@ -562,6 +586,7 @@ public enum MLSCLICommandEngine: Sendable {
             title: title
         )
         return try writeExportOutputs(
+            protecting: [sourceURL],
             cues: cues,
             format: format,
             outputURL: outputURL,
@@ -571,6 +596,7 @@ public enum MLSCLICommandEngine: Sendable {
     }
 
     private static func writeExportOutputs(
+        protecting inputs: [URL],
         cues: [ExportableSubtitleCue],
         format: SubtitleExportFormat,
         outputURL: URL,
@@ -608,19 +634,20 @@ public enum MLSCLICommandEngine: Sendable {
                     enmURL = parentDir.appending(path: "\(baseName).enm.\(ext)", directoryHint: .notDirectory)
                 }
 
+                try ExportFileSafety.validate(enmURL == outputURL ? [enmURL] : [outputURL, enmURL], protecting: inputs)
                 var paths: [String] = []
                 if enmURL != outputURL {
-                    try SubtitleExporter.writeUTF8(render(engTrack.cues), to: outputURL, directoryPath: parentDir.path)
+                    try SubtitleExporter.writeUTF8(render(engTrack.cues), to: outputURL, directoryPath: parentDir.path, protecting: inputs)
                     paths.append(outputURL.path)
                 }
-                try SubtitleExporter.writeUTF8(render(enmTrack.cues), to: enmURL, directoryPath: parentDir.path)
+                try SubtitleExporter.writeUTF8(render(enmTrack.cues), to: enmURL, directoryPath: parentDir.path, protecting: inputs)
                 paths.append(enmURL.path)
                 return paths
             }
         }
 
         let rendered = render(cues)
-        try SubtitleExporter.writeUTF8(rendered, to: outputURL, directoryPath: parentDir.path)
+        try SubtitleExporter.writeUTF8(rendered, to: outputURL, directoryPath: parentDir.path, protecting: inputs)
         return [outputURL.path]
     }
 
@@ -653,7 +680,7 @@ public enum MLSCLICommandEngine: Sendable {
         var filtered = baseIssues.filter { $0.category != .readingSpeed }
         let errorCPS = max(maxCPS + 6.0, SubtitleQCLinter.errorCPSThreshold)
 
-        for cue in cues where !cue.isNoise {
+        for cue in cues where !cue.isNoise && !cue.isTypeset {
             let durationMs = cue.endMs - cue.startMs
             let visibleLines = SubtitleQCLinter.extractVisibleLines(from: cue.text)
             let visibleCharCount = visibleLines.reduce(0) { $0 + $1.count }

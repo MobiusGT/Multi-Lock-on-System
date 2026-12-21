@@ -229,8 +229,12 @@ struct TranslatorNotesPanelView: View {
                 .accessibilityLabel("Edit translator note")
 
                 Button(role: .destructive) {
-                    if editingNoteID == note.id { resetDraft() }
-                    model.deleteTranslatorNote(id: note.id, projectID: projectID, undoManager: undoManager)
+                    Task {
+                        do {
+                            try await model.deleteTranslatorNote(id: note.id, projectID: projectID, undoManager: undoManager)
+                            if editingNoteID == note.id { resetDraft() }
+                        } catch { model.extractionErrorMessage = error.localizedDescription }
+                    }
                 } label: {
                     Image(systemName: "trash")
                         .font(.caption)
@@ -271,8 +275,12 @@ struct TranslatorNotesPanelView: View {
             category: draftCategory,
             visibility: draftVisibility
         )
-        model.upsertTranslatorNote(record, projectID: projectID, undoManager: undoManager)
-        resetDraft()
+        Task {
+            do {
+                try await model.upsertTranslatorNote(record, projectID: projectID, undoManager: undoManager)
+                resetDraft()
+            } catch { model.extractionErrorMessage = error.localizedDescription }
+        }
     }
 
     private func resetDraft() {

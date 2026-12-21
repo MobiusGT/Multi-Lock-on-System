@@ -46,3 +46,28 @@ public enum CropPathResolver {
         return url
     }
 }
+
+/// Recheck live identity at promotion, including aliases through parent directories and hard links.
+public enum ExportFileSafety {
+    public static func sameFile(_ lhs: URL, _ rhs: URL) -> Bool {
+        if lhs.resolvingSymlinksInPath().standardizedFileURL.path ==
+            rhs.resolvingSymlinksInPath().standardizedFileURL.path { return true }
+        var a = stat(), b = stat()
+        return stat(lhs.path, &a) == 0 && stat(rhs.path, &b) == 0 &&
+            a.st_dev == b.st_dev && a.st_ino == b.st_ino
+    }
+
+    public static func validate(_ outputs: [URL], protecting inputs: [URL]) throws {
+        for (index, output) in outputs.enumerated() {
+            try Task.checkCancellation()
+            guard !inputs.contains(where: { sameFile($0, output) }),
+                  !outputs.prefix(index).contains(where: { sameFile($0, output) }),
+                  SafeFiles.regular(output, limit: Int.max, allowMissing: true) else {
+                throw SubtitleExportError.writeFailed(
+                    fileName: output.lastPathComponent,
+                    reason: "Choose a separate output file for each export and keep the source files intact."
+                )
+            }
+        }
+    }
+}

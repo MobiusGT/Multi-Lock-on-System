@@ -328,12 +328,12 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         try await model.exportSpreadsheet(for: .job(job.uid), format: .csv, to: csvURL)
         try await model.exportSpreadsheet(for: .job(job.uid), format: .xlsx, to: xlsxURL)
 
-        // Verify .xlsx contains valid sharedStrings.xml and worksheet XML via SafeZipArchive
+        // Verify .xlsx contains literal inline strings via SafeZipArchive
         let xlsxEntries = try SafeZipArchive.read(from: xlsxURL)
         let xlsxMap = SafeZipArchive.entryMap(from: xlsxEntries)
         #expect(xlsxMap["[Content_Types].xml"] != nil)
         #expect(xlsxMap["xl/workbook.xml"] != nil)
-        #expect(xlsxMap["xl/sharedStrings.xml"] != nil)
+        #expect(String(decoding: xlsxMap["xl/worksheets/sheet1.xml"] ?? Data(), as: UTF8.self).contains("inlineStr"))
         #expect(xlsxMap["xl/worksheets/sheet1.xml"] != nil)
 
         // Parse exported CSV & XLSX cleanly and verify UTF-8 Japanese + exact baseline hashes
@@ -380,7 +380,7 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
             [
                 cueClean.uid.uuidString, "1", "00:00:01.000", "00:00:03.000", "", "Default", "false",
                 "こんにちは世界。", "Hello world.", SpreadsheetRoundTripEngine.textHash("Hello world."),
-                "Greetings, \"world\"!\nSecond line.", "Note from translator", "",
+                "Greetings, \"world\"!\nSecond line.", "Note from translator", "", "", "", SpreadsheetRoundTripEngine.textHash(""),
             ],
             [
                 cueStale.uid.uuidString, "2", "00:00:04.000", "00:00:06.000", "", "Default", "false",
@@ -428,7 +428,7 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         let undoManager = UndoManager()
         undoManager.groupsByEvent = false
         undoManager.beginUndoGrouping()
-        let appliedCount = model.applySpreadsheetImport(applyPlan, scope: .job(job.uid), undoManager: undoManager)
+        let appliedCount = await model.applySpreadsheetImport(applyPlan, scope: .job(job.uid), undoManager: undoManager)
         undoManager.endUndoGrouping()
         #expect(appliedCount == 3) // 2 cue text updates + 1 note batch change
         #expect(model.lastBatchSkippedLockedCount == 1)
@@ -437,22 +437,24 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         #expect(cueClean.editedText == "Greetings, \"world\"!\nSecond line.")
         #expect(cueStale.editedText == "Hold on here (spreadsheet).")
         #expect(cueLocked.editedText == "Locked sign.") // strictly preserved!
-        #expect(model.loadTranslatorNotesSync(for: job.uid).first?.noteText == "Note from translator")
+        #expect(model.translatorNotes(for: job.uid).first?.noteText == "Note from translator")
 
         // Single ⌘Z undo reverts ALL text AND translator note changes atomically!
         #expect(undoManager.canUndo)
         undoManager.undo()
+        await model.noteUndoTask?.value
         #expect(cueClean.editedText == "Hello world.")
         #expect(cueStale.editedText == "Wait right here in MLS!")
         #expect(cueLocked.editedText == "Locked sign.")
-        #expect(model.loadTranslatorNotesSync(for: job.uid).isEmpty)
+        #expect(model.translatorNotes(for: job.uid).isEmpty)
 
         // Single ⇧⌘Z redo reapplies ALL text AND translator note changes atomically!
         #expect(undoManager.canRedo)
         undoManager.redo()
+        await model.noteUndoTask?.value
         #expect(cueClean.editedText == "Greetings, \"world\"!\nSecond line.")
         #expect(cueStale.editedText == "Hold on here (spreadsheet).")
-        #expect(model.loadTranslatorNotesSync(for: job.uid).first?.noteText == "Note from translator")
+        #expect(model.translatorNotes(for: job.uid).first?.noteText == "Note from translator")
 
         // Formula-injection neutralization option check
         let formulaCue = SpreadsheetCueInput(id: UUID(), index: 1, startMs: 0, endMs: 1_000, currentText: "=SUM(A1:A2)")
@@ -1046,7 +1048,7 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
             category: "Cultural",
             visibility: .assTopStyle
         )
-        sourceModel.upsertTranslatorNote(tlNote, projectID: job.uid)
+        try await sourceModel.upsertTranslatorNote(tlNote, projectID: job.uid)
 
         // 4. Put disposable files in `Cache/<id>/` to prove Cache is strictly EXCLUDED from the archive
         let cacheDir = try sourceModel.projectStorage.cacheDirectory(for: job.uid, create: true)
@@ -1152,4 +1154,125 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         #expect(untouchedModel.fetchCues().isEmpty)
         #expect(untouchedModel.fetchPresets().isEmpty)
     }
+    @Test("A2-15 literal CSV and XLSX text", arguments: ["=1+1", "+1", "- Speaker", "@sum", "\tvalue", "\rvalue", "  =2", "'=mine", "''", "  -1"])
+    func formulaSafety(_ text: String) throws {
+        let cue = SpreadsheetCueInput(id: UUID(), index: 1, startMs: 1, endMs: 1000, speaker: text,
+                                      style: text, sourceText: text, currentText: text, translatorNote: text)
+        let table = SpreadsheetRoundTripEngine.buildTable(cues: [cue])
+        for cell in table[1] {
+            let trimmed = cell.trimmingCharacters(in: .whitespacesAndNewlines)
+            #expect(!["=", "+", "-", "@"].contains(String(trimmed.prefix(1))))
+            #expect(!cell.hasPrefix("\t") && !cell.hasPrefix("\r"))
+        }
+        for format in [SpreadsheetFormat.csv, .xlsx] {
+            let data = try format == .csv ? SpreadsheetRoundTripEngine.exportCSV(cues: [cue]) :
+                SpreadsheetRoundTripEngine.exportXLSX(cues: [cue])
+            let rows = try SpreadsheetRoundTripEngine.parse(data: data, format: format)
+            #expect(rows.first?.baselineHash == SpreadsheetRoundTripEngine.textHash(text))
+            #expect(rows.first?.speaker == text.replacingOccurrences(of: "\r", with: "\n"))
+            let plan = SpreadsheetRoundTripEngine.planImport(parsedRows: rows, currentCues: [cue], format: format)
+            #expect(plan.unchangedCount == 1)
+        }
+    }
+
+    @Test("A2-16 worksheet references and aggregate sparse rows are bounded")
+    func malformedSheets() throws {
+        for body in ["<row><c r=\"ZZZZZZ1\"/></row>", "<row><c r=\"\(String(repeating: "Z", count: 128))1\"/></row>",
+                     String(repeating: "<row><c r=\"XFD1\"/></row>", count: 100_001)] {
+            let xml = "<worksheet><sheetData>\(body)</sheetData></worksheet>"
+            let data = try SafeZipArchive.encode(entries: [.init(path: "xl/worksheets/sheet1.xml", data: Data(xml.utf8))])
+            #expect(throws: SpreadsheetRoundTripError.self) {
+                _ = try SpreadsheetRoundTripEngine.parse(data: data, format: .xlsx)
+            }
+        }
+    }
+
+    @Test("A2-18 notes have independent baselines and private notes stay local")
+    func noteMerge() throws {
+        let id = UUID()
+        var cue = SpreadsheetCueInput(id: id, index: 1, startMs: 1, endMs: 1000, currentText: "line")
+        let blank = try SpreadsheetRoundTripEngine.parse(data: SpreadsheetRoundTripEngine.exportCSV(cues: [cue]), format: .csv)
+        let a = TranslatorNoteRecord(cueID: id, startMs: 1, endMs: 1000, noteText: "A", visibility: .assTopStyle)
+        let b = TranslatorNoteRecord(cueID: id, startMs: 1, endMs: 1000, noteText: "B")
+        let hidden = TranslatorNoteRecord(cueID: id, startMs: 1, endMs: 1000, noteText: "private", visibility: .hiddenInternal)
+        cue = .init(id: id, index: 1, startMs: 1, endMs: 1000, currentText: "line", notes: [a, b, hidden])
+        func plan(_ rows: [SpreadsheetParsedRow]) -> SpreadsheetImportPlan {
+            SpreadsheetRoundTripEngine.planImport(parsedRows: rows, currentCues: [cue], format: .csv)
+        }
+        #expect(plan(blank).unchangedCount == 1)
+        var legacy = blank
+        legacy[0].noteHash = ""
+        #expect(plan(legacy).staleConflictCount == 1)
+        let data = SpreadsheetRoundTripEngine.exportCSV(cues: [cue])
+        #expect(!String(decoding: data, as: UTF8.self).contains("private"))
+        var rows = try SpreadsheetRoundTripEngine.parse(data: data, format: .csv)
+        #expect(rows.map(\.noteID) == [a.id, b.id])
+        #expect(rows.first?.visibility == .assTopStyle)
+        rows[0].translatorNote = "external"
+        cue.notes[0].noteText = "local"
+        cue.currentText = "newer line"
+        #expect(plan(rows).staleConflictCount == 1)
+        #expect(plan(rows).unchangedCount == 1)
+    }
+
+    @Test("A2-20 failed commits leave no notes, text changes or undo", arguments: ["read", "write", "model"])
+    @MainActor func failedPersistence(_ failure: String) async throws {
+        let root = try Self.makeTempDir("failed-commit")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try Self.makeIsolatedModel(rootDirectory: root)
+        let job = ExtractionJob(title: "test", sourcePath: "/tmp/mock.mkv", status: .completed)
+        let cue = SubtitleCue(jobUID: job.uid, index: 1, startMs: 1, endMs: 1000, engineAText: "A", engineBText: "", editedText: "A")
+        model.container.mainContext.insert(job)
+        model.container.mainContext.insert(cue)
+        try model.container.mainContext.save()
+        let undo = UndoManager()
+        let store = model.translatorNotesStore(for: job.uid)
+        if failure == "read" { model.readNotes = { _ in throw CocoaError(.fileReadNoPermission) } }
+        if failure == "write" { model.beforeNoteWrite = { throw CocoaError(.fileWriteNoPermission) } }
+        if failure == "model" { model.beforeModelSave = { throw CocoaError(.fileWriteUnknown) } }
+        let plan = SpreadsheetApplyPlan(diff: CheckpointDiffEngine.diff(baseline: [], current: []),
+            textUpdatesByCueID: [cue.uid: "B"], noteUpdates: [.init(cueID: cue.uid, startMs: 1, endMs: 1000,
+                                                                  previousNote: "", updatedNote: "note")], skippedLockedCount: 0)
+        let count = await model.applySpreadsheetImport(plan, scope: .job(job.uid), undoManager: undo)
+        #expect(count == 0 && !undo.canUndo && cue.editedText == "A")
+        #expect(model.extractionErrorMessage != nil && model.translatorNotesRevision == 0)
+        #expect(try store.load().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: store.notesURL.path))
+    }
+
+    @Test("A2-20 and A2-40 obsolete note reads and session undo are inert")
+    @MainActor func noteSession() async throws {
+        let root = try Self.makeTempDir("notes-session")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try Self.makeIsolatedModel(rootDirectory: root)
+        let id = model.subCompareSessionID
+        let gate = TestSuspension()
+        let read = model.readNotes
+        model.readNotes = { _ in await gate.suspend(); return [] }
+        model.ensureTranslatorNotesLoaded(for: id)
+        let load = model.translatorNotesLoadTasks[id]
+        await gate.started()
+        model.readNotes = read
+        let row = SubCompareRow(rowIndex: 1, cells: [:], status: .identical, masterText: "A", masterEndMs: 1000)
+        model.subCompareRows = [row]
+        let plan = SpreadsheetApplyPlan(diff: CheckpointDiffEngine.diff(baseline: [], current: []),
+            textUpdatesByCueID: [row.id: "B"], noteUpdates: [.init(cueID: row.id, startMs: 0, endMs: 1000,
+                                                                previousNote: "", updatedNote: "note")], skippedLockedCount: 0)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        let count = await model.applySpreadsheetImport(plan, scope: .subCompareSession(id), undoManager: undo)
+        undo.endUndoGrouping()
+        await gate.resume()
+        await load?.value
+        #expect(count == 2 && model.translatorNotes(for: id).count == 1)
+        model.subCompareSessionID = UUID()
+        model.subCompareUndoEpoch &+= 1
+        model.subCompareRows = []
+        undo.undo()
+        await model.noteUndoTask?.value
+        #expect(model.subCompareRows.isEmpty)
+        #expect(try model.translatorNotesStore(for: id).load().first?.noteText == "note")
+    }
+
 }

@@ -527,7 +527,7 @@ struct SubtitleCoverageInspectorSheetView: View {
             .data,
         ]
         if panel.runModal() == .OK, let url = panel.url {
-            _ = model.importBroadcastCaptions(from: url, for: scope)
+            Task { await model.importBroadcastCaptions(from: url, for: scope) }
         }
     }
 
