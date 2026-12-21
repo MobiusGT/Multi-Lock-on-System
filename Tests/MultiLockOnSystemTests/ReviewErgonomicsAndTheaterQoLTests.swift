@@ -635,4 +635,34 @@ struct ReviewErgonomicsAndTheaterQoLTests {
         verify(!locks.isEmpty) { model.deleteCue(uid: id, undoManager: $0) }
     }
 
+    @Test("S15-01 Run Cleanup and Stage 2 reapply respect every cue lock combination", arguments: Array(0...7))
+    @MainActor func cleanupLockMatrix(_ mask: Int) throws {
+        let model = try Self.makeInMemoryModel()
+        let job = ExtractionJob(title: "Cleanup", sourcePath: "", status: .completed)
+        model.container.mainContext.insert(job)
+        // Overlap resolution moves both boundaries of the second cue from [50, 300] to [100, 850].
+        let previous = SubtitleCue(jobUID: job.uid, index: 1, startMs: 0, endMs: 1_500,
+                                   engineAText: "Before", engineBText: "Before", editedText: "Before")
+        let cue = SubtitleCue(jobUID: job.uid, index: 2, startMs: 50, endMs: 300,
+                              engineAText: "Engine text", engineBText: "Engine text", editedText: "Reviewed line")
+        let locks = CueLockFlags(intRawValue: mask)
+        cue.cueLocks = locks
+        model.container.mainContext.insert(previous)
+        model.container.mainContext.insert(cue)
+        try model.container.mainContext.save()
+
+        model.runStage3Cleanup(for: job.uid, checkUnknownTerms: false)
+        #expect(cue.editedText == (locks.isTextLocked ? "Reviewed line" : "Engine text"))
+        #expect(cue.startMs == (locks.canMutateStart ? 100 : 50))
+        #expect(cue.endMs == (locks.canMutateEnd ? 850 : 300))
+        #expect(model.lastBatchSkippedLockedCount == (locks.isEmpty ? 0 : 1))
+        #expect(cue.cueLocks == locks)
+
+        // Fresh OCR always refreshes the engine evidence, never a locked reviewed line.
+        model.applyStage2Outputs([CachedStage2Cue(id: cue.uid.uuidString, text: "Fresh scan")], to: job)
+        #expect(cue.engineBText == "Fresh scan")
+        #expect(cue.editedText == (locks.isTextLocked ? "Reviewed line" : "Fresh scan"))
+        #expect(cue.startMs < cue.endMs)
+    }
+
 }

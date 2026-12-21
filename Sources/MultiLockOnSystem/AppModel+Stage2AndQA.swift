@@ -363,7 +363,8 @@ extension AppModel {
         for output in outputs where seen.insert(output.id).inserted {
             guard let cue = byID[output.id] else { continue }
             cue.engineBText = output.text
-            cue.editedText = output.text
+            // A text lock keeps the reviewed line. The fresh OCR stays available as engine evidence.
+            if cue.cueLocks.canMutateText { cue.editedText = output.text }
             cue.isItalic = output.italic
             cue.isDualSpeaker = output.isDualSpeaker
             cue.secondaryText = output.secondaryText ?? ""
@@ -423,11 +424,20 @@ extension AppModel {
             }
             : nil
 
+        var skippedLocked = 0
         for (idx, cue) in cues.enumerated() {
             cue.index = idx + 1
+            let locks = cue.cueLocks
+            var blocked = false
             if let window = polishedByID[cue.uid] {
-                cue.startMs = window.startMs
-                cue.endMs = window.endMs
+                // Check the final pair so a locked boundary never leaves an inverted cue.
+                let start = locks.canMutateStart ? window.startMs : cue.startMs
+                let end = locks.canMutateEnd ? window.endMs : cue.endMs
+                blocked = window.startMs != start || window.endMs != end
+                if start < end, start != cue.startMs || end != cue.endMs {
+                    cue.startMs = start
+                    cue.endMs = end
+                }
             }
 
             let classification = SubtitleCleanupEngine.classifyCue(
@@ -448,10 +458,16 @@ extension AppModel {
                 glossary: glossary,
                 isKnownWord: wordValidator
             )
-            cue.editedText = classification.cleanedText
+            if locks.canMutateText {
+                cue.editedText = classification.cleanedText
+            } else if cue.editedText != classification.cleanedText {
+                blocked = true
+            }
+            if blocked { skippedLocked += 1 }
             cue.flagReasonsRaw = classification.reasons.map(\.rawValue).joined(separator: "|")
             cue.isVerified = classification.isVerified
         }
+        lastBatchSkippedLockedCount = skippedLocked
 
         job.cueCount = cues.count
         job.flaggedCount = cues.filter(\.isFlagged).count
