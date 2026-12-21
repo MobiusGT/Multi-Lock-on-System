@@ -2927,8 +2927,11 @@ struct ExportSheetView: View {
                 exportTask = nil
             }
             do {
+                let request = try await BackgroundIO.run { [request] in
+                    try request.masteringSnapshot(table: request.table, injectTemplates: inject)
+                }
                 let outcome = try await request.exportMastered(
-                    to: destination, format: selectedFormat, injectTemplates: inject,
+                    to: destination, format: selectedFormat, injectTemplates: false,
                     includeKaraoke: karaoke, mastering: mastering, purgeCache: cache,
                     onPGSProgress: { progress in
                         Task { @MainActor in
@@ -3034,19 +3037,13 @@ struct ExportSheetView: View {
                     }
                     do {
                         if shouldVerifyMaster {
-                            let renderChecks: [ExpectedASSRenderCheck] = await BackgroundIO.run {
+                            let inventory = try await VerifiedMasterEngine.probeMKVWithPsychoFrame(source, ffprobePath: ffprobe)
+                            let renderChecks = try await BackgroundIO.run {
                                 let timestamps = VerifiedMasterEngine.representativeSampleTimestampsMs(
                                     from: request.table.cues,
                                     globalTimingOffsetMs: request.options.assStyle.globalTimingOffsetMs
                                 )
-                                return outcome.assURLs.compactMap { url -> ExpectedASSRenderCheck? in
-                                    guard let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else { return nil }
-                                    return ExpectedASSRenderCheck(
-                                        label: url.lastPathComponent,
-                                        script: text,
-                                        sampleTimestampsMs: timestamps
-                                    )
-                                }
+                                return try ExpectedASSRenderCheck.required(outcome.assURLs, timestamps: timestamps)
                             }
                             let maxCueEndMs = request.table.cues
                                 .filter { !$0.isNoise }
@@ -3055,6 +3052,7 @@ struct ExportSheetView: View {
                             let expectation = MasterVerificationExpectation(
                                 outputFilename: output.lastPathComponent,
                                 sourceVideoInfo: request.sourceVideoInfo,
+                                sourceSubtitleTracks: inventory.subtitleTracks,
                                 expectedSubtitleTracks: subtitleInputs.map(ExpectedMKVSubtitleTrack.init),
                                 expectedFontAttachmentFilenames: attachments.map { URL(fileURLWithPath: $0).lastPathComponent },
                                 expectedChapters: chaptersForMux ?? [],

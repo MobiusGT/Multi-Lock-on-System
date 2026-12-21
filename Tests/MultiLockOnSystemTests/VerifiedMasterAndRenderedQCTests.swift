@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import MultiLockOnSystemKit
 import PsychoFrame
+import SwiftData
 import Testing
 @testable import MultiLockOnSystem
 
@@ -12,29 +13,6 @@ import Testing
 struct VerifiedMasterAndRenderedQCTests {
 
     // MARK: - Helpers
-
-    /// Isolates `REEL_HOME` to a fresh per-test empty temp directory so PsychoFrame never touches user state.
-    private static func withIsolatedReelHome<T>(
-        _ label: String,
-        body: (URL) async throws -> T
-    ) async throws -> T {
-        let root = FileManager.default.temporaryDirectory
-            .appending(path: "mls-12-15b-2-\(label)-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let reelHome = root.appending(path: "reel_home", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: reelHome, withIntermediateDirectories: true)
-
-        let priorReelHome = ProcessInfo.processInfo.environment["REEL_HOME"]
-        setenv("REEL_HOME", reelHome.path, 1)
-        defer {
-            if let priorReelHome {
-                setenv("REEL_HOME", priorReelHome, 1)
-            } else {
-                unsetenv("REEL_HOME")
-            }
-            try? FileManager.default.removeItem(at: root)
-        }
-        return try await body(root)
-    }
 
     private static func makeTempDir(_ label: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
@@ -239,6 +217,163 @@ struct VerifiedMasterAndRenderedQCTests {
         #expect(outdatedAfterStyleEdit.nextAction == .exportMaster)
     }
 
+    @MainActor
+    private static func queue(_ root: URL) throws -> (AppModel, ExtractionJob, SubtitleCue, ShowPreset, SeasonAutoMasterSession) {
+        let container = try ModelContainer(for: ExtractionJob.self, SubtitleCue.self, ShowPreset.self,
+                                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let model = AppModel(container: container, audioOutputEnabled: false, assetsRootOverride: root)
+        let preset = ShowPreset(name: "A")
+        let job = ExtractionJob(title: "Episode 01", sourcePath: root.appending(path: "A.mkv").path,
+                                status: .completed, presetUID: preset.uid, presetName: preset.name, cueCount: 1, durationSeconds: 12)
+        try Data("source-a".utf8).write(to: URL(fileURLWithPath: job.sourcePath))
+        let cue = SubtitleCue(jobUID: job.uid, index: 1, startMs: 200, endMs: 1400,
+                              engineAText: "First", engineBText: "First", editedText: "First")
+        container.mainContext.insert(preset)
+        container.mainContext.insert(job)
+        container.mainContext.insert(cue)
+        try container.mainContext.save()
+        let session = SeasonAutoMasterSession(presetFilterID: preset.uid)
+        session.config.policy = .draft
+        session.config.includeDualHonorifics = false
+        session.config.pauseOnLowPowerMode = false
+        model.seasonAutoMasterSession = session
+        return (model, job, cue, preset, session)
+    }
+
+    @MainActor
+    @Test func filteredQueueProtectsOtherSourcesAndRevalidatesRetries() async throws {
+        let root = try Self.makeTempDir("protected")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (model, job, cue, _, session) = try Self.queue(root)
+        let other = ShowPreset(name: "B")
+        let target = root.appending(path: "A.muxed.mkv")
+        let sentinel = Data("protected-source".utf8)
+        try sentinel.write(to: target)
+        let second = ExtractionJob(title: "B", sourcePath: target.path, presetUID: other.uid, presetName: other.name)
+        model.container.mainContext.insert(other)
+        model.container.mainContext.insert(second)
+        try model.container.mainContext.save()
+        model.refreshSeasonAutoMasterDryRun()
+        await session.dryRunTask?.value
+        let filtered = try #require(session.dryRunPlan)
+        #expect(filtered.episodes.count == 1)
+        #expect(filtered.hasBlockingCollisions)
+        #expect(filtered.episodes.first?.action.isWillMaster == false)
+
+        let original = root.appending(path: "B.mkv").path
+        second.sourcePath = original
+        try model.container.mainContext.save()
+        model.refreshSeasonAutoMasterDryRun()
+        await session.dryRunTask?.value
+        let live = try #require(session.dryRunPlan?.episodes.first)
+        try #require(live.action.isWillMaster)
+        #expect(live.exportPlan.mkvTarget?.url.path == target.path)
+        let ass = try #require(live.exportPlan.assTargets.first?.url)
+        func assertBlocked(retry: Bool) async throws {
+            model.startSeasonAutoMaster(retryOnlyJobIDs: retry ? [job.uid] : nil)
+            await session.queueTask?.value
+            let outcome = try #require(session.runSummary?.results.first?.outcome)
+            #expect(outcome.detailText.contains("Dry Run"))
+            #expect(!FileManager.default.fileExists(atPath: ass.path))
+            #expect(try Data(contentsOf: target) == sentinel)
+        }
+        second.sourcePath = target.path
+        try model.container.mainContext.save()
+        try await assertBlocked(retry: false)
+        try await assertBlocked(retry: true)
+        second.sourcePath = original
+        cue.editedText = "Changed after approval"
+        try model.container.mainContext.save()
+        try await assertBlocked(retry: true)
+        cue.editedText = "First"
+        try model.container.mainContext.save()
+        session.config.customDestinationDirectory = root.appending(path: "Changed")
+        try await assertBlocked(retry: true)
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "Changed").path))
+        await model.teardownAllPlaybackControllers()
+    }
+
+    @MainActor
+    @Test func identicalMasteringInputsAcrossExportAutoMasterAndProgress() async throws {
+        let root = try Self.makeTempDir("matching")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (model, job, cue, preset, session) = try Self.queue(root)
+        session.config.includeMKVMux = false
+        let template = root.appending(path: "OP.ass")
+        func writeTemplate(_ text: String) throws {
+            let script = Self.makeASS(events: [(0, "0:00:00.00", "0:00:01.00", "Default", text)])
+            try Data(script.utf8).write(to: template)
+        }
+        try writeTemplate("Opening one")
+        preset.openingTemplateASSPath = template.path
+        job.probedChapters = [.init(id: 1, title: "Opening", startMs: 1500, endMs: 4000, kind: .opening)]
+        cue.isTypeset = true
+        let cache = StageCacheManager.computeFingerprints(inputs: model.stageCacheInputs(for: job))
+        func snapshot() throws -> ExportContext {
+            try model.makeExportContext(jobUID: job.uid).masteringSnapshot(table: ExportCueTable([cue]), injectTemplates: true)
+        }
+        func state() throws -> (String, String) {
+            let context = try snapshot()
+            return (context.computeMasteringFingerprint().fingerprint.hex,
+                    ASSExporter.render(context.table.cues, options: context.options))
+        }
+        var previous = try state()
+        func changes(_ mutation: () throws -> Void) throws {
+            try mutation()
+            let next = try state()
+            #expect(next.0 != previous.0)
+            #expect(next.1 != previous.1)
+            #expect(StageCacheManager.computeFingerprints(inputs: model.stageCacheInputs(for: job)) == cache)
+            previous = next
+        }
+        try changes { cue.textColorHex = "#AA33CC" }
+        try changes { cue.typesetBounds = NormalizedRect(x: 0.2, y: 0.35, width: 0.4, height: 0.25) }
+        try changes { cue.stage2Confidence = 0.1 }
+        #expect(previous.1.contains("[CHECK]"))
+        try changes { cue.userApprovedText = true }
+        #expect(!previous.1.contains("[CHECK]"))
+        try changes { cue.hasLowTimingConfidence = true }
+        try changes { cue.userApprovedTiming = true }
+        try changes { cue.isTypeset = false }
+        cue.secondaryText = "Second"
+        previous = try state()
+        try changes { cue.isDualSpeaker = true }
+        let note = TranslatorNoteRecord(cueID: cue.uid, startMs: 200, endMs: 1400,
+                                        noteText: "Translator detail", visibility: .assTopStyle)
+        try changes { try model.translatorNotesStore(for: job.uid).save([note]) }
+        try changes { try writeTemplate("Opening two") }
+        #expect(previous.1.contains("TLNote") && previous.1.contains("Opening two"))
+        let manual = try snapshot()
+        let selection = MasteringOutputTracksInput(selectedTracks: [.englishFullDialogue, .romaji])
+        let alternate = manual.computeMasteringFingerprint(outputTracks: selection)
+        #expect(alternate.fingerprint.hex != previous.0)
+        #expect(alternate.summary.outputTracks == selection)
+        #expect(try manual.seasonMasteringFingerprint(table: manual.table, summary: alternate.summary) == alternate.fingerprint.hex)
+        #expect(try manual.seasonMasteringFingerprint(table: manual.table, summary: nil) == previous.0)
+        try model.container.mainContext.save()
+        model.refreshSeasonAutoMasterDryRun()
+        await session.dryRunTask?.value
+        let episode = try #require(session.dryRunPlan?.episodes.first)
+        #expect(episode.masteringFingerprint == previous.0)
+        model.startSeasonAutoMaster()
+        await session.queueTask?.value
+        let outcome = try #require(session.runSummary?.results.first?.outcome)
+        try #require(outcome == .exportedUnverified, "\(outcome.detailText)")
+        let ass = try #require(episode.exportPlan.assTargets.first?.url)
+        #expect(try String(contentsOf: ass, encoding: .utf8) == previous.1)
+        let store = try #require(manual.exportRecordStore)
+        #expect(try store.latest()?.masteringFingerprint == previous.0)
+        model.refreshSeasonProgress()
+        await model.seasonProgressTask?.value
+        #expect(model.seasonProgressSummary?.rows.first?.exportReadiness == .exported)
+        try writeTemplate("Opening three")
+        model.refreshSeasonProgress()
+        await model.seasonProgressTask?.value
+        #expect(model.seasonProgressSummary?.rows.first?.exportReadiness == .outdated)
+        #expect(StageCacheManager.computeFingerprints(inputs: model.stageCacheInputs(for: job)) == cache)
+        await model.teardownAllPlaybackControllers()
+    }
+
     // MARK: - 2. Staged Pre-Promotion MKV Verification, AudioQC & Persistence Hardening
 
     @Test(
@@ -246,7 +381,7 @@ struct VerifiedMasterAndRenderedQCTests {
         .enabled(if: DependencyResolver.resolve(tool: .ffmpeg).executablePath != nil && DependencyResolver.resolve(tool: .ffprobe).executablePath != nil)
     )
     func stagedMKVVerificationPromotionFailureAndCancellationSafety() async throws {
-        try await Self.withIsolatedReelHome("staged-mkv") { root in
+        try await withIsolatedReelHome("staged-mkv") { root in
             let ffmpeg = try #require(DependencyResolver.resolve(tool: .ffmpeg).executablePath)
             let ffprobe = try #require(DependencyResolver.resolve(tool: .ffprobe).executablePath)
             let mkvmerge = DependencyResolver.resolve(tool: .mkvmerge).executablePath
@@ -353,6 +488,42 @@ struct VerifiedMasterAndRenderedQCTests {
             let sentinelBytes = Data("PRIOR-VERIFIED-MASTER-SENTINEL-DO-NOT-CORRUPT".utf8)
             try sentinelBytes.write(to: finalMKV, options: .atomic)
 
+            // A matching existing track cannot stand in for an absent appended track.
+            let existing = SubtitleTrackInfo(streamIndex: 2, subtitleIndex: 0, codecName: "ass",
+                                             languageCode: "eng", title: subtitleInputs[0].title, isDefault: true)
+            var missing = passingExpectation
+            missing.sourceSubtitleTracks = [existing]
+            missing.runAudioQC = false
+            let missingTrack = missing
+            for missingScript in [false, true] {
+                do {
+                    _ = try await MKVMuxer.muxAndVerify(
+                        sourceVideoURL: sourceMKV, subtitleTracks: subtitleInputs, options: muxOptions,
+                        mkvmergePath: mkvmerge, ffmpegPath: ffmpeg, ffprobePath: ffprobe
+                    ) { staged, _ in
+                        if missingScript {
+                            _ = try ExpectedASSRenderCheck.required([engURL, root.appending(path: "unreadable.ass")], timestamps: [900])
+                        } else {
+                            _ = try await VerifiedMasterEngine.verifyStagedMKVWithPsychoFrame(
+                                at: staged, expectation: missingTrack, ffprobePath: ffprobe
+                            )
+                        }
+                    }
+                    Issue.record("Incomplete verification promoted a master")
+                } catch let error as VerifiedMasterError {
+                    #expect(!missingScript)
+                    #expect(error.report?.checks.first { $0.kind == .subtitleTracks }?.outcome == .failed)
+                } catch {
+                    #expect(missingScript && error is CocoaError)
+                }
+                #expect(try Data(contentsOf: finalMKV) == sentinelBytes)
+            }
+            let incomplete = VerifiedMasterEngine.evaluate(
+                expectation: passingExpectation, probed: MasterProbeEvidence(),
+                renderResults: [.init(label: engURL.lastPathComponent, sampledFrameCount: 1, passed: true)]
+            )
+            #expect(incomplete.checks.first { $0.kind == .renderedSubtitles }?.outcome == .failed)
+
             var failingExpectation = passingExpectation
             failingExpectation.maxCueEndMs = 45_000 // Exceeds 2 s duration -> fails cue_timing_bounds!
             failingExpectation.runAudioQC = false
@@ -410,6 +581,38 @@ struct VerifiedMasterAndRenderedQCTests {
             let filesAfterCancel = try FileManager.default.contentsOfDirectory(atPath: destDir.path)
             #expect(filesAfterCancel.filter { $0.contains(".partial") }.isEmpty)
         }
+    }
+
+    @MainActor
+    @Test func postPromotionCancellationAndFailedHistory() async throws {
+        let root = try Self.makeTempDir("promotion")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (model, job, cue, _, _) = try Self.queue(root)
+        let context = try model.makeExportContext(jobUID: job.uid).masteringSnapshot(table: ExportCueTable([cue]), injectTemplates: false)
+        let pack = context.computeMasteringFingerprint()
+        let master = root.appending(path: "verified.mkv")
+        let committed = Task {
+            try Data("promoted".utf8).write(to: master)
+            withUnsafeCurrentTask { $0?.cancel() }
+            try context.recordAutoMasterHistory(format: .mkv, paths: [master.path], fonts: [], policy: .standard,
+                                                status: .verified, report: nil, inputs: pack)
+        }
+        try await committed.value
+        #expect(committed.isCancelled)
+        #expect(try context.exportRecordStore?.latest()?.verificationStatus == .verified)
+        var blocked = context
+        blocked.exportRecordStore = EpisodeExportRecordStore(directory: master)
+        for status in [ExportVerificationStatus.verificationFailed("No frames"), .verified] {
+            do {
+                try blocked.recordAutoMasterHistory(format: .mkv, paths: [master.path], fonts: [], policy: .standard,
+                                                    status: status, report: nil, inputs: pack)
+                Issue.record("Dropped history failure")
+            } catch {
+                #expect(error.localizedDescription.contains(status.isVerified ? "promoted" : "No frames"))
+                #expect(error.localizedDescription.contains("export history"))
+            }
+        }
+        await model.teardownAllPlaybackControllers()
     }
 
     @Test("EpisodeExportRecordStore surfaces save errors, decodes legacy 12-15b-1 records, detects missingOutput & verificationFailed, and protects Verified MKV baseline against subsequent sidecar exports")
@@ -501,6 +704,17 @@ struct VerifiedMasterAndRenderedQCTests {
             masteringFingerprint: fpV1
         )
 
+        for status in [ExportVerificationStatus.unverifiedExported, .verificationFailed("bad render")] {
+            let overwrite = EpisodeExportRecord(
+                exportedAtMs: 1_700_000_005_000, format: .mkv, destinationPaths: [mkvURL.path],
+                subtitleRevision: 100, verificationStatus: status, masteringFingerprint: fpV1
+            )
+            let effective = EpisodeExportRecordStore.resolveEffectiveRecord(
+                from: [verifiedMKV, laterSidecarSameFP, overwrite], currentMasteringFingerprint: fpV1
+            )
+            #expect(effective?.verificationStatus == status)
+        }
+
         // Subsequent sidecar-only export with matching fingerprint must NOT downgrade Verified MKV baseline!
         let resolvedSameFP = EpisodeExportRecordStore.resolveEffectiveRecord(
             from: [laterSidecarSameFP, verifiedMKV],
@@ -580,7 +794,7 @@ struct VerifiedMasterAndRenderedQCTests {
 
     @Test("Headless inspectASS catches distinct-event collisions without false-positiving on multi-line single events, enforces .ambiguous & complex-shaping guards, and detects clipped ink")
     func renderedSubtitleQCCollisionsGuardsAndClipping() async throws {
-        try await Self.withIsolatedReelHome("rendered-qc") { _ in
+        try await withIsolatedReelHome("rendered-qc") { _ in
             // (a) Single multi-line wrapped event -> ZERO collisions
             let singleMultiLineASS = Self.makeASS(events: [
                 (0, "0:00:01.00", "0:00:04.00", "Default", "First line of dialogue\\NSecond line of the same event"),
@@ -702,7 +916,7 @@ struct VerifiedMasterAndRenderedQCTests {
                  && FileManager.default.fileExists(atPath: "/System/Library/Fonts/Supplemental/Georgia.ttf"))
     )
     func threeStateFontPortabilitySimulator() async throws {
-        try await Self.withIsolatedReelHome("font-portability") { _ in
+        try await withIsolatedReelHome("font-portability") { _ in
             let arialURL = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")
             let arialData = try Data(contentsOf: arialURL)
             let attachedSources: [ASSFontSource] = [.data(name: "Arial.ttf", data: arialData)]
@@ -770,7 +984,7 @@ struct VerifiedMasterAndRenderedQCTests {
 
     @Test("Headless compareASSVisuals & diffASSVisuals distinguish identical vs. changed eng/enm & shifted subtitle variants and produce RGBA highlight images")
     func subtitleVisualVariantComparison() async throws {
-        try await Self.withIsolatedReelHome("visual-diff") { _ in
+        try await withIsolatedReelHome("visual-diff") { _ in
             let baselineASS = Self.makeASS(
                 playResX: 1280,
                 playResY: 720,

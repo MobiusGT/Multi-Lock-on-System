@@ -9,6 +9,7 @@ nonisolated struct SeasonProgressCueDigest: Sendable {
     var flaggedCount = 0
     var approvedTextCount = 0
     var approvedTimingCount = 0
+    var table = ExportCueTable([])
     var subtitleRevision: Int?
     var qcInputs: [SubtitleQCCueInput] = []
     var honorifics: [HonorificsExportCue] = []
@@ -29,6 +30,7 @@ private actor SeasonProgressCueReader {
             try Task.checkCancellation()
             var digest = SeasonProgressCueDigest(
                 cueCount: records.count,
+                table: table,
                 subtitleRevision: records.isEmpty ? nil : table.subtitleRevision,
                 qcInputs: table.inputs,
                 honorifics: table.honorifics
@@ -55,16 +57,9 @@ nonisolated struct SeasonProgressJobSnapshot: Sendable {
     let endingTemplatePath: String?
     let sourcePath: String
     let mediaPath: String
-    let durationMs: Int
+    let context: ExportContext
     let createdAt: Date
     let globalTimingOffsetMs: Int
-    let assStyleOptions: ASSStyleOptions
-    let assStyleProfile: ShowPresetASSStyleProfile?
-    let speakerStyleOverrides: [String: CharacterDialogueStyleOverride]
-    let staffCredits: ShowStaffCredits?
-    let chapters: [MediaChapter]
-    let honorificsPolicy: HonorificsPolicy
-    let customHonorifics: [CustomHonorificRule]
     let honorificsEngine: HonorificsExportEngine
 }
 
@@ -168,16 +163,9 @@ extension AppModel {
                 endingTemplatePath: preset?.endingTemplateASSPath,
                 sourcePath: job.sourcePath,
                 mediaPath: job.effectiveMediaPath,
-                durationMs: max(0, Int((job.durationSeconds * 1_000).rounded())),
+                context: jobExportContext(job, preset: preset),
                 createdAt: job.createdAt,
                 globalTimingOffsetMs: preset?.assStyleOptions.globalTimingOffsetMs ?? 0,
-                assStyleOptions: preset?.assStyleOptions ?? .default,
-                assStyleProfile: preset?.assStyleProfile,
-                speakerStyleOverrides: preset?.characterSheet.speakerDialogueStyleOverrides ?? [:],
-                staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits },
-                chapters: chapters,
-                honorificsPolicy: preset?.honorificsPolicy ?? .flagMismatches,
-                customHonorifics: preset?.customHonorifics ?? [],
                 honorificsEngine: HonorificsExportEngine(
                     policy: preset?.honorificsPolicy ?? .flagMismatches,
                     customHonorifics: preset?.customHonorifics ?? [],
@@ -257,34 +245,9 @@ extension AppModel {
                     currentSubtitleRevision: currentRevision
                 ) ?? records.first
                 let summary = referenceRecord?.masteringInputsSummary
-                let sourceFP: String? = {
-                    let path = snapshot.mediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return nil }
-                    return (try? ZGMFXMediaFingerprint.make(
-                        fileURL: URL(fileURLWithPath: path), durationMs: snapshot.durationMs
-                    ))?.partialHash
-                }()
-                let chapterInputs = summary?.exportedChapters ?? snapshot.chapters.map(MasteringChapterInput.init)
-                let fontInputs = (summary?.fontAttachmentPaths ?? []).map(MasteringFontAttachmentInput.from(filePath:))
-                let defaultLang = summary?.defaultTrackLanguage
-                    ?? ((summary?.dualHonorificsEnabled == true && snapshot.honorificsPolicy == .keep) ? "enm" : "eng")
-                let fpInput = MasteringFingerprintInput(
-                    subtitleRevision: currentRevision,
-                    assStyleOptions: snapshot.assStyleOptions,
-                    assStyleProfile: snapshot.assStyleProfile,
-                    staffCredits: snapshot.staffCredits,
-                    chapters: chapterInputs,
-                    fontAttachments: fontInputs,
-                    honorifics: MasteringHonorificsInput(
-                        dualTracksEnabled: summary?.dualHonorificsEnabled ?? false,
-                        policy: snapshot.honorificsPolicy,
-                        defaultTrackLanguage: defaultLang,
-                        customHonorifics: snapshot.customHonorifics
-                    ),
-                    sourceMediaFingerprint: sourceFP,
-                    speakerStyleOverrides: snapshot.speakerStyleOverrides
-                )
-                input.currentMasteringFingerprint = MasteringOperationsEngine.computeMasteringFingerprint(fpInput).hex
+                if let table = digests[input.jobID]?.table {
+                    input.currentMasteringFingerprint = try snapshot.context.seasonMasteringFingerprint(table: table, summary: summary)
+                }
             }
 
             if let effective = EpisodeExportRecordStore.resolveEffectiveRecord(
@@ -351,5 +314,25 @@ extension AppModel {
         case .ready:
             break
         }
+    }
+}
+
+extension ExportContext {
+    nonisolated func seasonMasteringFingerprint(table: ExportCueTable, summary: MasteringExportInputsSummary?) throws -> String {
+        var context = try masteringSnapshot(
+            table: table, injectTemplates: summary?.injectTemplates ?? true
+        )
+        context.options.cleanup = summary?.cleanup?.options ?? .init()
+        var tracks = summary?.outputTracks
+        if let selected = tracks?.selectedTracks {
+            tracks?.overrides = context.trackCueOverrides.filter { selected.contains($0.trackKind) }
+        }
+        return context.computeMasteringFingerprint(
+            dualHonorifics: summary?.dualHonorificsEnabled ?? false,
+            defaultTrackLanguage: summary?.defaultTrackLanguage,
+            fontAttachmentPaths: summary?.fontAttachmentPaths ?? [],
+            outputTracks: tracks,
+            exportedChapters: summary?.exportedChapters
+        ).fingerprint.hex
     }
 }

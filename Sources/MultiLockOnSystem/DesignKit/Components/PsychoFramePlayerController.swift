@@ -229,12 +229,58 @@ enum PsychoFrameWaveformSlicer {
     }
 }
 
+@MainActor
+protocol AudioTransport: AnyObject {
+    func relinquishAudio() -> Task<Void, Never>?
+}
+
+/// Reserve synchronously, then wait for the previous decoder to become silent before starting.
+/// A second switch while a pause is in flight must also wait for the first pause.
+@MainActor
+final class PlaybackAudioOwnership {
+    private(set) weak var owner: (any AudioTransport)?
+    private var handoff: Task<Void, Never>?
+
+    @discardableResult
+    func claim(_ next: any AudioTransport) -> Task<Void, Never>? {
+        guard owner !== next else { return handoff }
+        if let pause = owner?.relinquishAudio() {
+            let prior = handoff
+            handoff = Task {
+                await prior?.value
+                await pause.value
+            }
+        }
+        owner = next
+        return handoff
+    }
+}
+
 /// Manages a single embedded `PsychoFrame` playback session for Multi Lock-on System with
 /// explicit MLS capability opt-in, `.off` embedded subtitle policy, dual-slot live `.ass` A/B swap,
 /// in-memory font loading, leaf-isolated `PlaybackClock`, and deterministic `async teardown()`.
 @MainActor
 @Observable
-final class PsychoFramePlayerController {
+final class PsychoFramePlayerController: AudioTransport {
+    @ObservationIgnored weak var audioOwnership: PlaybackAudioOwnership?
+
+    func relinquishAudio() -> Task<Void, Never>? {
+        if isPreviewMode {
+            previewIsPlaying = false
+            abLoopEnabled = false
+            return nil
+        }
+        let previous = transportTask
+        previous?.cancel()
+        engine.cancelActiveRange()
+        abLoopEnabled = false
+        // An in-flight engine.play() is not cancellable once it enters the audio engine.
+        return Task { [engine] in
+            await previous?.value
+            await engine.pause()
+        }
+    }
+
     static let speedOptions: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
     static func makeConfiguration(audioOutputEnabled: Bool, hdrOutputEnabled: Bool) -> PsychoFrameConfiguration {
@@ -682,9 +728,15 @@ final class PsychoFramePlayerController {
     /// Deterministically releases FFmpeg, `libass`, and `CVPixelBufferPool` resources.
     func teardown(keepVideoReference: Bool = false) async {
         loadGeneration &+= 1
+        let transport = transportTask
+        let loading = loadTask
         cancelInFlightTasks()
         engine.cancelActiveRange()
+        await transport?.value
+        await loading?.value
         await engine.teardown()
+        previewIsPlaying = false
+        isPreviewMode = false
         isFileLoaded = false
         isLoadingMedia = false
         abLoopEnabled = false
@@ -723,12 +775,15 @@ final class PsychoFramePlayerController {
     // MARK: - Transport, Scrubbing, Frame Step, Keyframe Jump & Bounded Pre-Roll
 
     func play() {
+        guard isPreviewMode || isFileLoaded else { return }
+        let handoff = audioOwnership?.claim(self)
         if isPreviewMode {
             previewIsPlaying = true
             return
         }
-        guard isFileLoaded else { return }
         runTransport { [engine] in
+            await handoff?.value
+            try Task.checkCancellation()
             await engine.play()
         }
     }
@@ -790,7 +845,7 @@ final class PsychoFramePlayerController {
         }
         guard isFileLoaded else { return }
         transportTask?.cancel()
-        transportTask = nil
+        // Keep the handle so a later audio handoff can drain an in-flight start.
         engine.seekCoalesced(
             to: CMTime(seconds: clamped, preferredTimescale: 1_000_000),
             exact: exact
@@ -804,6 +859,8 @@ final class PsychoFramePlayerController {
         preRollMs: Int = 1_500,
         loop: Bool = false
     ) {
+        guard isPreviewMode || isFileLoaded else { return }
+        let handoff = audioOwnership?.claim(self)
         let safeStart = max(0, startMs)
         let safeEnd = max(safeStart + 100, endMs)
         let clampedPreRoll = min(max(0, preRollMs), safeStart)
@@ -815,11 +872,12 @@ final class PsychoFramePlayerController {
             abLoopEndMs = loop ? safeEnd : nil
             return
         }
-        guard isFileLoaded else { return }
         abLoopEnabled = loop
         abLoopStartMs = loop ? safeStart : nil
         abLoopEndMs = loop ? safeEnd : nil
         runTransport { [engine] in
+            await handoff?.value
+            try Task.checkCancellation()
             engine.cancelActiveRange()
             try await engine.playRange(
                 PlaybackRange(startMs: Double(safeStart), endMs: Double(safeEnd)),
@@ -1196,9 +1254,11 @@ final class PsychoFramePlayerController {
     }
 
     private func runTransport(_ action: @escaping @MainActor () async throws -> Void) {
-        transportTask?.cancel()
+        let previous = transportTask
+        previous?.cancel()
         transportTask = Task { [weak self] in
-            guard let self else { return }
+            await previous?.value
+            guard let self, !Task.isCancelled else { return }
             do {
                 try await action()
             } catch is CancellationError {

@@ -269,6 +269,87 @@ struct CLIShortcutsSpotlightAndSampleTests {
         #expect(!badReport.verified)
     }
 
+    private actor SuspendedClient: SpotlightIndexClient {
+        private var writes: [CheckedContinuation<Void, Never>] = []
+        private var deletes: [CheckedContinuation<Void, Never>] = []
+        private var failures = 0
+        private(set) var documents: [SpotlightIndexDocument] = []
+        var indexing: Bool { !writes.isEmpty }
+        var deleting: Bool { !deletes.isEmpty }
+
+        func index(documents: [SpotlightIndexDocument]) async throws {
+            await withCheckedContinuation { writes.append($0) }
+            self.documents = documents
+        }
+
+        func delete(domainIdentifiers: [String]) async throws {
+            guard !documents.isEmpty else { return }
+            if failures > 0 {
+                failures -= 1
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            await withCheckedContinuation { deletes.append($0) }
+            documents.removeAll()
+        }
+
+        func releaseIndex(failures: Int) {
+            self.failures = failures
+            writes.removeLast().resume()
+        }
+
+        func releaseDelete() { deletes.removeLast().resume() }
+    }
+
+    @Test @MainActor
+    func spotlightSaveFailureLeavesOptInDisabled() async throws {
+        let root = try makeTempDirectory(prefix: "spotlight-save")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fake = MockSpotlightIndexClient()
+        let model = try makeTestModel(assetsRoot: root, spotlightClient: fake)
+        let job = model.openBundledCC0SampleProject()
+        model.beforeModelSave = { throw CocoaError(.fileWriteNoPermission) }
+        model.setSpotlightIndexingEnabled(true, for: job.uid)
+        await model.waitForSpotlightTasks()
+        #expect(!job.isSpotlightIndexingEnabled && fake.snapshot.indexedBatches.isEmpty)
+        #expect(model.extractionErrorMessage?.contains("Spotlight preference") == true)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func disableDuringIndexThenRetryDeletion(deleteJob: Bool) async throws {
+        let root = try makeTempDirectory(prefix: "spotlight-race")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fake = SuspendedClient()
+        let model = try makeTestModel(assetsRoot: root, spotlightClient: fake)
+        let id = model.openBundledCC0SampleProject().uid
+        model.setSpotlightIndexingEnabled(true, for: id)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !(await fake.indexing), ContinuousClock.now < deadline { await Task.yield() }
+        try #require(await fake.indexing)
+        model.setSpotlightIndexingEnabled(false, for: id)
+        if deleteJob { model.deleteJob(uid: id) }
+        let last = model.spotlightGenerations[id]
+        #expect(await !fake.deleting)
+        await fake.releaseIndex(failures: deleteJob ? 2 : 1)
+        if deleteJob {
+            await model.waitForSpotlightTasks()
+            #expect(model.pendingSpotlightDeletions.contains(id))
+            #expect(model.extractionErrorMessage?.contains("Spotlight") == true)
+            model.retryPendingSpotlightDeletions()
+        }
+        while !(await fake.deleting), ContinuousClock.now < deadline { await Task.yield() }
+        try #require(await fake.deleting)
+        if !deleteJob { #expect(model.spotlightGenerations[id] == last) }
+        #expect(model.spotlightTasks[id] != nil)
+        #expect(model.pendingSpotlightDeletions.contains(id))
+        await fake.releaseDelete()
+        await model.waitForSpotlightTasks()
+        await model.waitForCacheWrites()
+        #expect(await fake.documents.isEmpty)
+        #expect(model.spotlightTasks[id] == nil)
+        #expect(model.pendingSpotlightDeletions.isEmpty)
+    }
+
     // MARK: - 3. CoreSpotlight Opt-In, Deep Links & Deletion Cleanup
 
     @Test("SpotlightIndexEngine enforces opt-in, strips ASS tags, and parses deep links")

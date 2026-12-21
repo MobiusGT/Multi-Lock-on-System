@@ -22,7 +22,7 @@ nonisolated struct CoreSpotlightIndexClient: SpotlightIndexClient {
     }
 
     func delete(domainIdentifiers: [String]) async throws {
-        guard !domainIdentifiers.isEmpty, CSSearchableIndex.isIndexingAvailable() else { return }
+        guard !domainIdentifiers.isEmpty else { return }
         try await CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: domainIdentifiers)
     }
 
@@ -51,7 +51,7 @@ nonisolated struct NoOpSpotlightIndexClient: SpotlightIndexClient {
     func delete(domainIdentifiers: [String]) async throws {}
 }
 
-/// Actor serializing per-project Spotlight index syncs and guaranteed domain removals off `@MainActor`.
+/// Client work stays off the main actor. AppModel orders requests per domain before dispatch.
 actor CoreSpotlightIndexService {
     private let client: any SpotlightIndexClient
 
@@ -65,9 +65,11 @@ actor CoreSpotlightIndexService {
     func syncProject(_ input: SpotlightProjectInput) async throws {
         let domain = SpotlightIndexEngine.domainIdentifier(for: input.projectID)
         try await client.delete(domainIdentifiers: [domain])
+        try Task.checkCancellation()
         guard input.isSpotlightIndexingEnabled else { return }
         let documents = SpotlightIndexEngine.buildDocuments(for: input)
         guard !documents.isEmpty else { return }
+        try Task.checkCancellation()
         try await client.index(documents: documents)
     }
 

@@ -110,31 +110,11 @@ nonisolated struct AutoMasterJobSnapshot: Sendable {
     let title: String
     let presetID: UUID?
     let presetName: String
-    var inputPaths: [String] = []
-    let sourcePath: String
-    let mediaPath: String
-    let videoWidth: Int
-    let videoHeight: Int
-    let durationMs: Int
-    let hasOrderedChapters: Bool
-    let chapters: [MultiLockOnSystemKit.MediaChapter]
-    let sourceVideoInfo: ProbedMediaInfo
+    let context: ExportContext
     let phase: EpisodeJobPhase
     let cacheInputs: StageCacheInputs
     let explicitlyStale: Set<PipelineStage>
     let runsStage2: Bool
-    let assStyleOptions: ASSStyleOptions
-    let assStyleProfile: ShowPresetASSStyleProfile?
-    let speakerStyleOverrides: [String: CharacterDialogueStyleOverride]
-    let staffCredits: ShowStaffCredits?
-    let filenameTemplate: ExportFilenameTemplate?
-    let honorificsPolicy: HonorificsPolicy
-    let customHonorifics: [CustomHonorificRule]
-    let glossaryEntries: [ShowGlossaryEntry]
-    let openingTemplatePath: String?
-    let endingTemplatePath: String?
-    let revisions: [TranslationRevisionEntry]
-    let includeTheaterQCNotes: Bool
 }
 
 /// Observable state of the Season Auto-Master sheet & sequential off-main queue.
@@ -222,6 +202,7 @@ extension AppModel {
         session.dryRunTask?.cancel()
         session.dryRunGeneration &+= 1
         let generation = session.dryRunGeneration
+        session.dryRunPlan = nil
         session.isBuildingDryRun = true
         session.errorMessage = nil
 
@@ -341,8 +322,8 @@ extension AppModel {
                     break
                 }
 
-                // Already marked skip during Dry Run (unless explicitly retrying a failed episode).
-                if retryOnlyJobIDs == nil, !dryRunEpisode.action.isWillMaster {
+                // A retry only narrows the approved batch. It cannot authorize a blocked plan.
+                if !dryRunEpisode.action.isWillMaster {
                     resultsByJob[dryRunEpisode.jobID] = SeasonAutoMasterEpisodeResult(
                         jobID: dryRunEpisode.jobID,
                         episodeTitle: dryRunEpisode.episodeTitle,
@@ -370,7 +351,7 @@ extension AppModel {
                 session.progressDetail = "Revalidating \(dryRunEpisode.episodeTitle)…"
 
                 // 2. Post-Dry-Run Revalidation right before mastering this episode.
-                guard let liveSnapshot = self.autoMasterJobSnapshots(presetFilterID: nil)
+                guard let liveSnapshot = self.autoMasterJobSnapshots(presetFilterID: session.presetFilterID)
                     .first(where: { $0.jobID == dryRunEpisode.jobID })
                 else {
                     resultsByJob[dryRunEpisode.jobID] = SeasonAutoMasterEpisodeResult(
@@ -398,7 +379,7 @@ extension AppModel {
                         continue
                     }
 
-                    let liveInput = try await Self.buildSingleAutoMasterInputOffMain(
+                    let (liveInput, context) = try await Self.buildSingleAutoMasterInputOffMain(
                         snapshot: liveSnapshot,
                         digest: liveDigest,
                         config: config,
@@ -406,10 +387,13 @@ extension AppModel {
                     )
                     try Task.checkCancellation()
 
-                    // If mastering inputs drifted since Dry Run (and this isn't an explicit retry), skip cleanly!
-                    if retryOnlyJobIDs == nil,
-                       !dryRunEpisode.masteringFingerprint.isEmpty,
-                       liveInput.masteringFingerprint != dryRunEpisode.masteringFingerprint
+                    let destinationsChanged = await BackgroundIO.run {
+                        let plan = MasteringOperationsEngine.buildExportPlan(liveInput.planRequest)
+                        return plan.hasBlockingCollisions || plan.resolvedDestinations != dryRunEpisode.approvedDestinations
+                    }
+                    if dryRunEpisode.masteringFingerprint.isEmpty ||
+                        liveInput.masteringFingerprint != dryRunEpisode.masteringFingerprint ||
+                        destinationsChanged
                     {
                         resultsByJob[dryRunEpisode.jobID] = SeasonAutoMasterEpisodeResult(
                             jobID: dryRunEpisode.jobID,
@@ -442,6 +426,13 @@ extension AppModel {
                         snapshot: liveSnapshot,
                         digest: liveDigest,
                         input: liveInput,
+                        context: context,
+                        approvedDestinations: dryRunEpisode.approvedDestinations,
+                        currentSources: { [weak self] in
+                            guard let self else { throw CancellationError() }
+                            return try self.container.mainContext.fetch(FetchDescriptor<ExtractionJob>())
+                                .flatMap(\.exportInputPaths)
+                        },
                         config: config,
                         rootDirectory: root,
                         mkvmergePath: mkvmergePath,
@@ -722,6 +713,8 @@ extension AppModel {
         let jobs = orderedQueueJobs().sorted {
             $0.title.localizedStandardCompare($1.title) == .orderedAscending
         }
+        // The filter controls which episodes run, never which sources are protected.
+        let protectedPaths = Array(Set(jobs.flatMap(\.exportInputPaths)))
         return jobs.compactMap { job -> AutoMasterJobSnapshot? in
             let preset = job.presetUID.flatMap { uid in presets.first { $0.uid == uid } }
                 ?? presets.first { $0.name == job.presetName } ?? presets.first
@@ -729,36 +722,18 @@ extension AppModel {
                 return nil
             }
             let plan = bitmapPipelinePlan(for: job)
+            var context = jobExportContext(job, preset: preset)
+            context.additionalInputPaths = protectedPaths
             return AutoMasterJobSnapshot(
                 jobID: job.uid,
                 title: job.title,
                 presetID: preset?.uid,
                 presetName: preset?.name ?? job.presetName,
-                inputPaths: job.exportInputPaths,
-                sourcePath: job.sourcePath,
-                mediaPath: job.effectiveMediaPath,
-                videoWidth: max(1, job.videoWidth),
-                videoHeight: max(1, job.videoHeight),
-                durationMs: max(0, Int((job.durationSeconds * 1_000).rounded())),
-                hasOrderedChapters: job.hasOrderedChapters,
-                chapters: job.probedChapters,
-                sourceVideoInfo: job.probedMediaInfo,
+                context: context,
                 phase: EpisodeJobPhase(job.status),
                 cacheInputs: stageCacheInputs(for: job),
                 explicitlyStale: job.staleStages,
-                runsStage2: plan.runsStage2VLM,
-                assStyleOptions: preset?.assStyleOptions ?? .default,
-                assStyleProfile: preset?.assStyleProfile,
-                speakerStyleOverrides: preset?.characterSheet.speakerDialogueStyleOverrides ?? [:],
-                staffCredits: preset.flatMap { $0.staffCredits.isEmpty ? nil : $0.staffCredits },
-                filenameTemplate: preset?.resolvedExportFilenameTemplate,
-                honorificsPolicy: preset?.honorificsPolicy ?? .flagMismatches,
-                customHonorifics: preset?.customHonorifics ?? [],
-                glossaryEntries: preset?.glossaryEntries ?? [],
-                openingTemplatePath: preset?.openingTemplateASSPath,
-                endingTemplatePath: preset?.endingTemplateASSPath,
-                revisions: job.translationRevisions,
-                includeTheaterQCNotes: theaterQCIncludeInReleaseNotes
+                runsStage2: plan.runsStage2VLM
             )
         }
     }
@@ -780,7 +755,7 @@ extension AppModel {
                 unapprovedTextCount: 0,
                 unapprovedTimingCount: 0
             )
-            let input = try await buildSingleAutoMasterInputOffMain(
+            let (input, _) = try await buildSingleAutoMasterInputOffMain(
                 snapshot: snapshot,
                 digest: digest,
                 config: config,
@@ -798,8 +773,13 @@ extension AppModel {
         digest: AutoMasterCueDigest,
         config: SeasonAutoMasterConfig,
         rootDirectory: URL
-    ) async throws -> AutoMasterEpisodeInput {
+    ) async throws -> (AutoMasterEpisodeInput, ExportContext) {
         try Task.checkCancellation()
+        var context = try snapshot.context.masteringSnapshot(table: digest.table, injectTemplates: config.includeASS)
+        context.options.exportASS = config.includeASS
+        context.options.exportSRT = config.includeSRT
+        context.options.exportVTT = config.includeVTT
+        context.options.exportReleaseNotes = config.includeReleaseNotes
         let fm = FileManager.default
         let cache = StageCacheManager(rootDirectory: rootDirectory)
         let stageStates = cache.evaluateStates(
@@ -855,20 +835,20 @@ extension AppModel {
 
         let qcReport = SubtitleQCLinter.lint(
             cues: digest.table.inputs,
-            assStyle: snapshot.assStyleOptions
+            assStyle: context.options.assStyle
         )
 
         let honorificsEngine = HonorificsExportEngine(
-            policy: snapshot.honorificsPolicy,
-            customHonorifics: snapshot.customHonorifics,
-            glossary: snapshot.glossaryEntries
+            policy: context.policy,
+            customHonorifics: context.customHonorifics,
+            glossary: context.glossaryEntries
         )
-        let honorificAnalysis = (config.includeDualHonorifics && digest.table.exportable > 0)
-            ? (try? honorificsEngine.analyze(digest.table.honorifics))
+        let honorificAnalysis = (config.includeDualHonorifics && (config.includeASS || config.includeVTT) && digest.table.exportable > 0)
+            ? (try honorificsEngine.analyze(digest.table.honorifics))
             : nil
         let dualTracks = (honorificAnalysis?.hasHonorificVariants == true) ? (honorificAnalysis?.tracks ?? []) : []
 
-        let trimmedMedia = snapshot.mediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedMedia = context.mediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let sourceVideoURL = trimmedMedia.isEmpty ? nil : URL(fileURLWithPath: trimmedMedia)
         let sourceReadable: Bool = {
             guard let sourceVideoURL else { return false }
@@ -884,16 +864,17 @@ extension AppModel {
 
         let targetDir: URL = {
             if let custom = config.customDestinationDirectory { return custom }
-            if !snapshot.sourcePath.isEmpty {
-                return URL(fileURLWithPath: snapshot.sourcePath).deletingLastPathComponent()
+            if !context.sourcePath.isEmpty {
+                return URL(fileURLWithPath: context.sourcePath).deletingLastPathComponent()
             }
             return fm.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
         }()
 
-        let stem = SubtitleExporter.baseFilenameStem(forVideoPath: snapshot.sourcePath, fallbackTitle: snapshot.title)
+        let stem = SubtitleExporter.baseFilenameStem(forVideoPath: context.sourcePath, fallbackTitle: snapshot.title)
+        context.muxSource = sourceVideoURL
         let planRequest = MasteringExportPlanRequest(
             directory: targetDir,
-            protectedInputURLs: snapshot.inputPaths.map { URL(fileURLWithPath: $0) },
+            protectedInputURLs: context.protectedInputs,
             sourceVideoURL: sourceVideoURL,
             format: config.effectiveFormat,
             includeASS: config.includeASS,
@@ -906,38 +887,19 @@ extension AppModel {
             showName: snapshot.presetName,
             episodeTitle: snapshot.title,
             episodeNumber: ExportFilenameContext.inferEpisodeNumber(from: snapshot.title, fallbackStem: stem),
-            staffCredits: snapshot.staffCredits,
-            filenameTemplate: snapshot.filenameTemplate,
+            staffCredits: context.options.staffCredits,
+            filenameTemplate: context.filenameTemplate,
             fontAttachmentPaths: [],
-            assStyleProfile: snapshot.assStyleProfile,
-            speakerStyleOverrides: snapshot.speakerStyleOverrides,
-            defaultASSFontName: snapshot.assStyleOptions.assFontName,
+            assStyleProfile: context.options.assStyleProfile,
+            speakerStyleOverrides: context.options.speakerStyleOverrides ?? [:],
+            defaultASSFontName: context.options.assStyle.assFontName,
             policy: config.policy
         )
 
-        let sourceFP: String? = {
-            guard sourceReadable, let sourceVideoURL else { return nil }
-            return (try? ZGMFXMediaFingerprint.make(fileURL: sourceVideoURL, durationMs: snapshot.durationMs))?.partialHash
-        }()
-        let defaultTrackLang = dualTracks.first(where: \.isDefault)?.languageCode
-            ?? ((dualTracks.count >= 2 && snapshot.honorificsPolicy == .keep) ? "enm" : "eng")
-        let fpInput = MasteringFingerprintInput(
-            subtitleRevision: digest.table.subtitleRevision,
-            assStyleOptions: snapshot.assStyleOptions,
-            assStyleProfile: snapshot.assStyleProfile,
-            staffCredits: snapshot.staffCredits,
-            chapters: snapshot.chapters.map(MasteringChapterInput.init),
-            fontAttachments: [],
-            honorifics: MasteringHonorificsInput(
-                dualTracksEnabled: dualTracks.count >= 2,
-                policy: snapshot.honorificsPolicy,
-                defaultTrackLanguage: defaultTrackLang,
-                customHonorifics: snapshot.customHonorifics
-            ),
-            sourceMediaFingerprint: sourceFP,
-            speakerStyleOverrides: snapshot.speakerStyleOverrides
-        )
-        let fingerprint = MasteringOperationsEngine.computeMasteringFingerprint(fpInput).hex
+        let fingerprint = context.computeMasteringFingerprint(
+            dualHonorifics: dualTracks.count >= 2,
+            defaultTrackLanguage: dualTracks.first(where: \.isDefault)?.languageCode
+        ).fingerprint.hex
 
         let effectiveBaseline = EpisodeExportRecordStore.resolveEffectiveRecord(
             from: exportRecords,
@@ -961,7 +923,7 @@ extension AppModel {
             hasSourceVideo: sourceVideoURL != nil
         )
 
-        return AutoMasterEpisodeInput(
+        let input = AutoMasterEpisodeInput(
             jobID: snapshot.jobID,
             episodeTitle: snapshot.title,
             presetName: snapshot.presetName,
@@ -981,6 +943,7 @@ extension AppModel {
             masteringFingerprint: fingerprint,
             alreadyVerifiedMatchingFingerprint: alreadyVerified
         )
+        return (input, context)
     }
 
     @concurrent
@@ -988,6 +951,9 @@ extension AppModel {
         snapshot: AutoMasterJobSnapshot,
         digest: AutoMasterCueDigest,
         input: AutoMasterEpisodeInput,
+        context frozen: ExportContext,
+        approvedDestinations: [String],
+        currentSources: @escaping @MainActor @Sendable () throws -> [String],
         config: SeasonAutoMasterConfig,
         rootDirectory: URL,
         mkvmergePath: String?,
@@ -997,73 +963,39 @@ extension AppModel {
         try Task.checkCancellation()
         let plan = MasteringOperationsEngine.buildExportPlan(input.planRequest)
         let destination = input.planRequest.directory
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-
-        var exportOptions = SubtitleExportOptions(
-            videoWidth: snapshot.videoWidth,
-            videoHeight: snapshot.videoHeight,
-            title: snapshot.title,
-            presetName: snapshot.presetName,
-            sourceLanguage: snapshot.cacheInputs.preset.sourceLanguage,
-            assStyle: snapshot.assStyleOptions,
-            assStyleProfile: snapshot.assStyleProfile,
-            speakerStyleOverrides: snapshot.speakerStyleOverrides.isEmpty ? nil : snapshot.speakerStyleOverrides,
-            staffCredits: snapshot.staffCredits,
-            filenameTemplate: snapshot.filenameTemplate
-        )
-        exportOptions.exportASS = config.includeASS
-        exportOptions.exportSRT = config.includeSRT
-        exportOptions.exportVTT = config.includeVTT
-        exportOptions.exportReleaseNotes = config.includeReleaseNotes
-
-        let theaterStore = TheaterQCNoteStore.forJob(snapshot.jobID, rootDirectory: rootDirectory)
-        if config.includeReleaseNotes && snapshot.includeTheaterQCNotes,
-           let notes = try? theaterStore.load(), !notes.isEmpty
-        {
-            exportOptions.releaseNotesAppendix = TheaterQCEngine.formatMarkdownSection(notes: notes)
+        @Sendable func validateDestinations() async throws -> [String] {
+            let sources = try await currentSources()
+            guard !plan.hasBlockingCollisions, plan.resolvedDestinations == approvedDestinations else {
+                throw SubtitleExportError.writeFailed(fileName: snapshot.title, reason: "Destinations changed. Run Dry Run again.")
+            }
+            try ExportFileSafety.validate(plan.targets.map(\.url), protecting: sources.map { URL(fileURLWithPath: $0) })
+            return sources
         }
-
-        var context = ExportContext(
-            id: snapshot.jobID,
-            isComparison: false,
-            sourcePath: snapshot.sourcePath,
-            mediaPath: snapshot.mediaPath,
-            trackPath: nil,
-            revisions: snapshot.revisions,
-            chapters: snapshot.chapters,
-            hasOrderedChapters: snapshot.hasOrderedChapters,
-            durationMs: snapshot.durationMs,
-            honorificsPolicy: snapshot.honorificsPolicy.rawValue,
-            glossary: [],
-            presetUID: snapshot.presetID,
-            glossaryEntries: snapshot.glossaryEntries,
-            sceneBoundaries: [],
-            sceneCutsCacheDirectory: nil,
-            opening: snapshot.openingTemplatePath,
-            ending: snapshot.endingTemplatePath,
-            options: exportOptions,
-            table: digest.table
+        var context = frozen
+        context.additionalInputPaths = try await validateDestinations()
+        context.approvedDestinations = approvedDestinations
+        let dual = input.planRequest.dualHonorificTracks
+        let fpPack = context.computeMasteringFingerprint(
+            dualHonorifics: dual.count >= 2, defaultTrackLanguage: dual.first(where: \.isDefault)?.languageCode
         )
-        context.templates = ChapterHelper.matchedTemplates(
-            chapters: snapshot.chapters,
-            openingTemplatePath: snapshot.openingTemplatePath,
-            endingTemplatePath: snapshot.endingTemplatePath
-        )
-        context.additionalInputPaths = snapshot.inputPaths
-        context.muxSource = input.planRequest.sourceVideoURL
-        context.exportRecordStore = EpisodeExportRecordStore.forJob(snapshot.jobID, rootDirectory: rootDirectory)
-        context.filenameTemplate = snapshot.filenameTemplate
-        context.sourceVideoInfo = snapshot.sourceVideoInfo
-        context.customHonorifics = snapshot.customHonorifics
+        guard fpPack.fingerprint.hex == input.masteringFingerprint else {
+            throw SubtitleExportError.writeFailed(fileName: snapshot.title, reason: "Inputs changed. Run Dry Run again.")
+        }
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let theaterStore = TheaterQCNoteStore.forJob(snapshot.jobID, rootDirectory: rootDirectory)
+        if config.includeReleaseNotes && context.includeTheaterQCNotes,
+           let notes = try? theaterStore.load(), !notes.isEmpty {
+            context.options.releaseNotesAppendix = TheaterQCEngine.formatMarkdownSection(notes: notes)
+        }
 
         // Deterministic local mastering only — strictly zero AI / zero worker inference!
         let mastering = ExportMasteringRequest(
             launch: nil,
             dualHonorifics: config.includeDualHonorifics,
             honorificsEngine: HonorificsExportEngine(
-                policy: snapshot.honorificsPolicy,
-                customHonorifics: snapshot.customHonorifics,
-                glossary: snapshot.glossaryEntries
+                policy: context.policy,
+                customHonorifics: context.customHonorifics,
+                glossary: context.glossaryEntries
             ),
             snapFrames: false,
             collectFonts: false,
@@ -1075,7 +1007,7 @@ extension AppModel {
         let outcome = try await context.exportMastered(
             to: destination,
             format: config.effectiveFormat,
-            injectTemplates: config.includeASS && !context.templates.isEmpty,
+            injectTemplates: false,
             includeKaraoke: false,
             mastering: mastering,
             purgeCache: nil
@@ -1083,16 +1015,8 @@ extension AppModel {
         try Task.checkCancellation()
 
         var writtenPaths = outcome.allWrittenURLs.map(\.path)
-        let muxTracks = outcome.assSidecars
+        let muxTracks = outcome.assSidecars.isEmpty ? outcome.vttSidecars : outcome.assSidecars
         let singleSub = outcome.result.assURL ?? outcome.result.srtURL ?? outcome.result.vttURL
-        let defaultLang = muxTracks.first(where: { $0.track.isDefault })?.track.languageCode ?? "eng"
-        let fpPack = context.computeMasteringFingerprint(
-            dualHonorifics: !muxTracks.isEmpty,
-            defaultTrackLanguage: defaultLang,
-            chapters: nil,
-            fontAttachmentPaths: []
-        )
-
         // Optional lightweight 3-state font portability classification on the first written ASS script.
         var portabilityState: FontPortabilityState?
         if let firstASS = outcome.assURLs.first,
@@ -1100,8 +1024,8 @@ extension AppModel {
         {
             if let report = try? await FontPortabilitySimulator.simulateWithPsychoFrame(
                 script: scriptText,
-                canvasWidth: snapshot.videoWidth,
-                canvasHeight: snapshot.videoHeight,
+                canvasWidth: context.options.videoWidth,
+                canvasHeight: context.options.videoHeight,
                 fontSources: [],
                 attachedFontNames: [],
                 times: .midpoints
@@ -1112,11 +1036,9 @@ extension AppModel {
         try Task.checkCancellation()
 
         if config.includeMKVMux, let source = context.muxSource, singleSub != nil || !muxTracks.isEmpty {
-            let outputURL = plan.mkvTarget?.url ?? MKVMuxer.defaultOutputURL(
-                forSourceVideo: source,
-                inDirectory: destination,
-                stem: context.stem(for: .mkv)
-            )
+            guard let outputURL = plan.mkvTarget?.url else {
+                throw SubtitleExportError.writeFailed(fileName: snapshot.title, reason: "Missing MKV destination. Run Dry Run again.")
+            }
             let subtitleInputs: [MKVSubtitleTrackInput] = if muxTracks.isEmpty, let singleSub {
                 [MKVSubtitleTrackInput(url: singleSub, title: "English (Multi Lock-on)", languageCode: "eng", isDefault: true, isForced: false)]
             } else {
@@ -1136,26 +1058,25 @@ extension AppModel {
             if config.verifyStagedMKV {
                 let timestamps = VerifiedMasterEngine.representativeSampleTimestampsMs(
                     from: digest.table.cues,
-                    globalTimingOffsetMs: snapshot.assStyleOptions.globalTimingOffsetMs
+                    globalTimingOffsetMs: context.options.assStyle.globalTimingOffsetMs
                 )
-                let renderChecks: [ExpectedASSRenderCheck] = outcome.assURLs.compactMap { url in
-                    guard let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else { return nil }
-                    return ExpectedASSRenderCheck(label: url.lastPathComponent, script: text, sampleTimestampsMs: timestamps)
-                }
+                let inventory = try await VerifiedMasterEngine.probeMKVWithPsychoFrame(source, ffprobePath: ffprobePath)
+                let renderChecks = try ExpectedASSRenderCheck.required(outcome.assURLs, timestamps: timestamps)
                 let maxCueEndMs = digest.table.cues
                     .filter { !$0.isNoise }
-                    .map { max(0, $0.endMs + snapshot.assStyleOptions.globalTimingOffsetMs) }
+                    .map { max(0, $0.endMs + context.options.assStyle.globalTimingOffsetMs) }
                     .max() ?? 0
                 let expectation = MasterVerificationExpectation(
                     outputFilename: outputURL.lastPathComponent,
-                    sourceVideoInfo: snapshot.sourceVideoInfo,
+                    sourceVideoInfo: context.sourceVideoInfo,
+                    sourceSubtitleTracks: inventory.subtitleTracks,
                     expectedSubtitleTracks: subtitleInputs.map(ExpectedMKVSubtitleTrack.init),
                     expectedFontAttachmentFilenames: [],
                     expectedChapters: [],
                     maxCueEndMs: maxCueEndMs,
                     assRenderChecks: renderChecks,
-                    canvasWidth: snapshot.videoWidth,
-                    canvasHeight: snapshot.videoHeight,
+                    canvasWidth: context.options.videoWidth,
+                    canvasHeight: context.options.videoHeight,
                     fontAttachmentPaths: [],
                     runAudioQC: config.includeAudioQC
                 )
@@ -1168,7 +1089,8 @@ extension AppModel {
                         mkvmergePath: mkvmergePath,
                         ffmpegPath: ffmpegPath,
                         ffprobePath: ffprobePath,
-                        sourceHasOrderedChapters: snapshot.hasOrderedChapters
+                        sourceHasOrderedChapters: context.hasOrderedChapters,
+                        validatePromotion: { _ = try await validateDestinations() }
                     ) { stagedURL, _ in
                         try await VerifiedMasterEngine.verifyStagedMKVWithPsychoFrame(
                             at: stagedURL,
@@ -1176,18 +1098,11 @@ extension AppModel {
                             ffprobePath: ffprobePath
                         )
                     }
-                    try Task.checkCancellation()
+                    // Promotion commits the export. Complete its history even if Stop just arrived.
                     writtenPaths.append(muxed.outputURL.path)
-                    _ = try context.recordExportHistory(
-                        format: .mkv,
-                        destinationPaths: writtenPaths,
-                        fontDependencies: plan.fontDependencies,
-                        masteringPolicy: config.policy,
-                        verificationStatus: .verified,
-                        masteringFingerprint: fpPack.fingerprint.hex,
-                        sourceFingerprintOverride: fpPack.sourceFingerprint,
-                        verificationReport: report,
-                        masteringInputsSummary: fpPack.summary
+                    try context.recordAutoMasterHistory(
+                        format: .mkv, paths: writtenPaths, fonts: plan.fontDependencies,
+                        policy: config.policy, status: .verified, report: report, inputs: fpPack
                     )
                     return SeasonAutoMasterEpisodeResult(
                         jobID: snapshot.jobID,
@@ -1201,16 +1116,9 @@ extension AppModel {
                     )
                 } catch let err as VerifiedMasterError {
                     if let report = err.report {
-                        _ = try? context.recordExportHistory(
-                            format: .mkv,
-                            destinationPaths: writtenPaths,
-                            fontDependencies: plan.fontDependencies,
-                            masteringPolicy: config.policy,
-                            verificationStatus: .verificationFailed(report.summary),
-                            masteringFingerprint: fpPack.fingerprint.hex,
-                            sourceFingerprintOverride: fpPack.sourceFingerprint,
-                            verificationReport: report,
-                            masteringInputsSummary: fpPack.summary
+                        try context.recordAutoMasterHistory(
+                            format: .mkv, paths: writtenPaths, fonts: plan.fontDependencies,
+                            policy: config.policy, status: .verificationFailed(report.summary), report: report, inputs: fpPack
                         )
                         return SeasonAutoMasterEpisodeResult(
                             jobID: snapshot.jobID,
@@ -1226,31 +1134,25 @@ extension AppModel {
                     throw err
                 }
             } else {
-                let muxed = try await MKVMuxer.mux(
+                let (muxed, _) = try await MKVMuxer.muxAndVerify(
                     sourceVideoURL: source,
                     subtitleTracks: subtitleInputs,
                     options: muxOptions,
                     mkvmergePath: mkvmergePath,
                     ffmpegPath: ffmpegPath,
                     ffprobePath: ffprobePath,
-                    sourceHasOrderedChapters: snapshot.hasOrderedChapters
-                )
-                try Task.checkCancellation()
+                    sourceHasOrderedChapters: context.hasOrderedChapters,
+                    validatePromotion: { _ = try await validateDestinations() }
+                ) { _, _ in () }
                 writtenPaths.append(muxed.outputURL.path)
             }
         }
 
         // Unverified MKV or sidecar-only export.
         let recordedFormat: SubtitleExportFormat = config.includeMKVMux ? .mkv : .combined
-        _ = try context.recordExportHistory(
-            format: recordedFormat,
-            destinationPaths: writtenPaths,
-            fontDependencies: plan.fontDependencies,
-            masteringPolicy: config.policy,
-            verificationStatus: .unverifiedExported,
-            masteringFingerprint: fpPack.fingerprint.hex,
-            sourceFingerprintOverride: fpPack.sourceFingerprint,
-            masteringInputsSummary: fpPack.summary
+        try context.recordAutoMasterHistory(
+            format: recordedFormat, paths: writtenPaths, fonts: plan.fontDependencies,
+            policy: config.policy, status: .unverifiedExported, report: nil, inputs: fpPack
         )
         return SeasonAutoMasterEpisodeResult(
             jobID: snapshot.jobID,
@@ -1262,5 +1164,29 @@ extension AppModel {
             verificationReport: nil,
             fontPortabilityState: portabilityState
         )
+    }
+}
+
+extension ExportContext {
+    /// This synchronous commit must run even when the promoting task was just cancelled.
+    nonisolated func recordAutoMasterHistory(
+        format: SubtitleExportFormat, paths: [String], fonts: [String], policy: MasteringPolicy,
+        status: ExportVerificationStatus, report: MasterVerificationReport?,
+        inputs: (fingerprint: MasteringFingerprint, sourceFingerprint: String?, summary: MasteringExportInputsSummary)
+    ) throws {
+        do {
+            guard try recordExportHistory(
+                format: format, destinationPaths: paths, fontDependencies: fonts, masteringPolicy: policy,
+                verificationStatus: status, masteringFingerprint: inputs.fingerprint.hex,
+                sourceFingerprintOverride: inputs.sourceFingerprint, verificationReport: report,
+                masteringInputsSummary: inputs.summary
+            ) != nil else { throw CocoaError(.fileNoSuchFile) }
+        } catch {
+            let outcome = status.failureReason.map { "Verification failed. \($0)" }
+                ?? (format == .mkv ? "The MKV was promoted." : "The sidecars were exported.")
+            throw SubtitleExportError.writeFailed(
+                fileName: "Export history", reason: "\(outcome) Could not save export history. \(error.localizedDescription)"
+            )
+        }
     }
 }

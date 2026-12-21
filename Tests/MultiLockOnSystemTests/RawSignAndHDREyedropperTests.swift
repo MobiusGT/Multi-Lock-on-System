@@ -14,28 +14,6 @@ struct RawSignAndHDREyedropperTests {
 
     // MARK: - REEL_HOME Isolation & In-Memory Store Helpers
 
-    private static func withIsolatedReelHome<T>(
-        _ label: String,
-        body: (URL) async throws -> T
-    ) async throws -> T {
-        let root = FileManager.default.temporaryDirectory
-            .appending(path: "mls-12-20b-2-\(label)-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let reelHome = root.appending(path: "reel_home", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: reelHome, withIntermediateDirectories: true)
-
-        let priorReelHome = ProcessInfo.processInfo.environment["REEL_HOME"]
-        setenv("REEL_HOME", reelHome.path, 1)
-        defer {
-            if let priorReelHome {
-                setenv("REEL_HOME", priorReelHome, 1)
-            } else {
-                unsetenv("REEL_HOME")
-            }
-            try? FileManager.default.removeItem(at: root)
-        }
-        return try await body(root)
-    }
-
     @MainActor
     private static func makeInMemoryModel() throws -> AppModel {
         let schema = Schema([ExtractionJob.self, SubtitleCue.self, ShowPreset.self])
@@ -270,7 +248,7 @@ struct RawSignAndHDREyedropperTests {
 
     @Test("REEL_HOME-isolated headless PsychoFrameTools.sampleFrameColor over synthetic HDR SoftwareVideoFrame")
     func headlessPsychoFrameToolsSampleFrameColorOnSyntheticSoftwareVideoFrame() async throws {
-        try await Self.withIsolatedReelHome("hdr-sampler") { _ in
+        try await withIsolatedReelHome("hdr-sampler") { _ in
             // 4x4 packed 8-bit BT.2020 PQ frame filled with pure primary red (255, 0, 0)
             // -> wide gamut outside sRGB + high luminance -> triggers BT.2390 SDR ref, isOutOfGamut, isClipped.
             let width = 4

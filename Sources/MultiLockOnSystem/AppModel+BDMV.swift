@@ -130,6 +130,7 @@ extension AppModel {
     /// Ensures only one embedded player makes sound at a time.
     func pauseOtherPlaybackControllers(except active: PsychoFramePlayerController) {
         audioClipPlayer.stop()
+        voiceClipAudition.stop()
         _ = subCompareSection.stop(audioPlaying: false, videoPlaying: false)
         for player in playbackControllers where player !== active && player.isPlaying {
             player.pause()

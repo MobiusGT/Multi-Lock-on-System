@@ -63,6 +63,26 @@ public struct MasteringExportInputsSummary: Codable, Equatable, Hashable, Sendab
     public var defaultTrackLanguage: String
     public var fontAttachmentPaths: [String]
     public var exportedChapters: [MasteringChapterInput]?
+    public var outputTracks: MasteringOutputTracksInput?
+    public var injectTemplates: Bool?
+    public struct Cleanup: Codable, Hashable, Sendable {
+        public let stripSDH, normalizeTypography, collapseSpaces, removeEmptyOrZeroDuration, mergeDuplicates: Bool
+
+        public init(_ options: SubtitleCleanupOptions) {
+            stripSDH = options.stripSDH
+            normalizeTypography = options.normalizeTypography
+            collapseSpaces = options.collapseSpaces
+            removeEmptyOrZeroDuration = options.removeEmptyOrZeroDuration
+            mergeDuplicates = options.mergeDuplicates
+        }
+
+        public var options: SubtitleCleanupOptions {
+            SubtitleCleanupOptions(stripSDH: stripSDH, normalizeTypography: normalizeTypography,
+                                   collapseSpaces: collapseSpaces, removeEmptyOrZeroDuration: removeEmptyOrZeroDuration,
+                                   mergeDuplicates: mergeDuplicates)
+        }
+    }
+    public var cleanup: Cleanup?
 
     public init(
         dualHonorificsEnabled: Bool = false,
@@ -412,8 +432,10 @@ public struct EpisodeExportRecordStore: Equatable, Sendable {
         if latest.includesMKVOutput || latest.verificationStatus.isVerified || latest.verificationStatus.failureReason != nil {
             return latest
         }
-        // `latest` is a sidecar-only unverified export: keep the latest Verified MKV baseline if still current.
-        if let verifiedMKV = ordered.first(where: { $0.includesMKVOutput && $0.verificationStatus.isVerified }) {
+        // Only the most recent master attempt can protect a baseline. Never look through
+        // an unverified overwrite or a failed staged verification to an older verified file.
+        if let verifiedMKV = ordered.first(where: { $0.includesMKVOutput || $0.verificationStatus.failureReason != nil }) {
+            guard verifiedMKV.verificationStatus.isVerified else { return verifiedMKV }
             let matchesCurrent: Bool
             if currentMasteringFingerprint != nil || currentSubtitleRevision != nil {
                 matchesCurrent = verifiedMKV.matchesCurrentState(

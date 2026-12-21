@@ -221,6 +221,9 @@ extension ExportContext {
                 includeReleaseNotes: request.options.exportReleaseNotes, includeMKVMux: format == .mkv,
                 dualHonorificTracks: dual, outputTracks: tracks
             )
+            if let approved = request.approvedDestinations, plan.resolvedDestinations != approved {
+                throw SubtitleExportError.writeFailed(fileName: request.options.title, reason: "Destinations changed. Run Dry Run again.")
+            }
             try ExportFileSafety.validate(plan.targets.map(\.url), protecting: inputs)
         }
 

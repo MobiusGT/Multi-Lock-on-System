@@ -327,6 +327,7 @@ public enum MKVMuxer: Sendable {
         existingAttachmentStreamCount: Int? = nil,
         ffprobePath: String? = nil,
         sourceHasOrderedChapters: Bool = false,
+        validatePromotion: @Sendable () async throws -> Void = {},
         verifyStaged: @Sendable (URL, MKVMuxEngine) async throws -> VerificationOutput
     ) async throws -> (mux: MKVMuxResult, verification: VerificationOutput) {
         try Task.checkCancellation()
@@ -480,6 +481,7 @@ public enum MKVMuxer: Sendable {
             try Task.checkCancellation()
             // Run pre-promotion verification against the staged temp file BEFORE touching options.outputURL.
             let verification = try await verifyStaged(partialURL, chosenEngine)
+            try await validatePromotion()
             try Task.checkCancellation()
             if try checkDestination(cleanedOptions.outputURL, source: sourceVideoURL) {
                 _ = try fm.replaceItemAt(cleanedOptions.outputURL, withItemAt: partialURL)

@@ -6,7 +6,15 @@ import Observation
 /// Plays exact `[startMs, endMs]` audio clips from cached `stage15/audio.wav` (with on-demand
 /// `ffmpeg` fallback when `audio.wav` is not yet extracted) without moving editor text focus.
 @Observable
-final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate {
+final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate, AudioTransport {
+    @ObservationIgnored weak var audioOwnership: PlaybackAudioOwnership?
+    @ObservationIgnored var audioOutputEnabled = true
+
+    func relinquishAudio() -> Task<Void, Never>? {
+        stop()
+        return nil
+    }
+
     var playingCueUID: UUID? = nil
     var isPlaying: Bool = false
     var lastError: String? = nil
@@ -38,6 +46,7 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate {
         }
 
         stop()
+        audioOwnership?.claim(self)
         lastError = nil
 
         let safeStart = max(0, startMs)
@@ -93,16 +102,15 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate {
             let newPlayer = try AVAudioPlayer(data: data)
             newPlayer.delegate = self
             newPlayer.prepareToPlay()
-            if newPlayer.play() {
-                player = newPlayer
-                playingCueUID = cueUID
-                isPlaying = true
-            } else {
-                // Headless macOS test sessions without an audio output device may return false from play();
-                // track playing state briefly so UI toggle state remains testable.
-                player = newPlayer
-                playingCueUID = cueUID
-                isPlaying = true
+            player = newPlayer
+            playingCueUID = cueUID
+            isPlaying = true
+            guard audioOutputEnabled else { return }
+            let handoff = audioOwnership?.claim(self)
+            extractionTask = Task { [weak self] in
+                await handoff?.value
+                guard !Task.isCancelled, self?.player === newPlayer else { return }
+                _ = newPlayer.play()
             }
         } catch {
             lastError = error.localizedDescription

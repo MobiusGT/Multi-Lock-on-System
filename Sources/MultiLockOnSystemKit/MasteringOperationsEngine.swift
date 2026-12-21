@@ -89,6 +89,7 @@ public struct MasteringFingerprintInput: Equatable, Sendable {
     public var honorifics: MasteringHonorificsInput
     public var sourceMediaFingerprint: String?
     public var extraTemplateIdentities: [String]
+    public var renderedTrackIdentities: [String] = []
     /// 12-20b-1 active per-character dialogue style overrides (empty dictionary omitted from hash for zero churn).
     public var speakerStyleOverrides: [String: CharacterDialogueStyleOverride]
     /// 12-20b-1 selected Signs & Songs / multi-track output configuration (`nil` or default single-track omitted for zero churn).
@@ -140,6 +141,12 @@ public struct MasteringFingerprint: Equatable, Hashable, Codable, Sendable {
 
     /// Compact 12-character hex prefix for UI badges and release reports.
     public var shortPrefix: String { String(hex.prefix(12)) }
+
+    /// Hash effective output, including cue positioning, colors and only the confidence
+    /// comments the ASS exporter actually emits. Extraction cache keys never use this.
+    public static func contentIdentity(_ content: String) -> String {
+        SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
 
     public static func compute(_ input: MasteringFingerprintInput) -> MasteringFingerprint {
         let locale = Locale(identifier: "en_US_POSIX")
@@ -224,6 +231,10 @@ public struct MasteringFingerprint: Equatable, Hashable, Codable, Sendable {
             "sourceMedia=\(input.sourceMediaFingerprint ?? "")",
             "templates=\(templatesPart)",
         ]
+
+        if !input.renderedTrackIdentities.isEmpty {
+            payloadLines.append("rendered=\(input.renderedTrackIdentities.joined(separator: ","))")
+        }
 
         // 12-20b-1: Appended only when active so existing pre-12-20b-1 Verified Masters without
         // speaker styles or custom track builder selections stay byte-identical.
@@ -521,6 +532,15 @@ public struct MasteringExportPlan: Equatable, Sendable {
     public var overwritingPaths: [URL]
     public var duplicateFilenameCollisions: [String]
     public var sourceMediaCollisions: [URL]
+
+    /// Capture the resolved paths at approval time. A parent symlink can change later.
+    public var resolvedDestinations: [String] {
+        targets.map { target in
+            let url = target.url
+            return url.deletingLastPathComponent().resolvingSymlinksInPath()
+                .appendingPathComponent(url.lastPathComponent).standardizedFileURL.path
+        }
+    }
 
     public var hasBlockingCollisions: Bool {
         !duplicateFilenameCollisions.isEmpty || !sourceMediaCollisions.isEmpty
@@ -1092,7 +1112,8 @@ public enum MasteringOperationsEngine: Sendable {
             guard let plan = exportPlans[input.jobID] else { continue }
             for target in plan.targets {
                 let key = canonicalPathKey(target.url)
-                if let ownerTitle = sourcePathsByCanonical[key] {
+                if target.collidesWithSourceMedia || sourcePathsByCanonical[key] != nil {
+                    let ownerTitle = sourcePathsByCanonical[key] ?? input.episodeTitle
                     let collisionID = "src:\(input.jobID.uuidString):\(key)"
                     collisions.append(
                         SeasonDryRunCollision(
@@ -1103,7 +1124,7 @@ public enum MasteringOperationsEngine: Sendable {
                             involvedEpisodeTitles: Array(Set([input.episodeTitle, ownerTitle])).sorted()
                         )
                     )
-                    let reason = "Target “\(target.filename)” collides with source video for \(ownerTitle)."
+                    let reason = "Target “\(target.filename)” collides with source video or another queued input."
                     if collisionReasonsByJob[input.jobID]?.contains(reason) != true {
                         collisionReasonsByJob[input.jobID, default: []].append(reason)
                     }
@@ -1345,6 +1366,7 @@ public struct SeasonDryRunEpisodePlan: Equatable, Identifiable, Sendable {
     public var action: SeasonDryRunAction
     public var policyEvaluation: MasteringReadinessEvaluation
     public var exportPlan: MasteringExportPlan
+    public let approvedDestinations: [String]
     public var targetDirectory: URL
     public var resolvedFilenames: [String]
     public var estimatedOutputBytes: Int64
@@ -1368,6 +1390,7 @@ public struct SeasonDryRunEpisodePlan: Equatable, Identifiable, Sendable {
         self.action = action
         self.policyEvaluation = policyEvaluation
         self.exportPlan = exportPlan
+        self.approvedDestinations = exportPlan.resolvedDestinations
         self.targetDirectory = targetDirectory
         self.resolvedFilenames = resolvedFilenames
         self.estimatedOutputBytes = max(0, estimatedOutputBytes)

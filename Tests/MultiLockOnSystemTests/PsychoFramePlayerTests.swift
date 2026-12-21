@@ -2,12 +2,78 @@ import AVFoundation
 import Foundation
 import MultiLockOnSystemKit
 import PsychoFrame
+import SwiftData
 import Testing
 @testable import MultiLockOnSystem
 
 @Suite("PsychoFrame viewer")
 @MainActor
 struct PsychoFramePlayerTests {
+    private final class TransportSpy: AudioTransport {
+        var active = false
+        var stopped = 0
+        func relinquishAudio() -> Task<Void, Never>? {
+            Task {
+                await Task.yield()
+                self.active = false
+                self.stopped += 1
+            }
+        }
+    }
+
+    @Test func popOutTransitionsAndExclusiveAudio() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "playback-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let container = try ModelContainer(for: ExtractionJob.self, SubtitleCue.self, ShowPreset.self,
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let model = AppModel(container: container, audioOutputEnabled: false, assetsRootOverride: root)
+        let job = ExtractionJob(title: "Episode", sourcePath: root.appending(path: "offline.mkv").path)
+        container.mainContext.insert(job)
+        try container.mainContext.save()
+        let inline = model.subComparePlayer
+        let video = model.popOutPlayer
+        inline.setPreviewState(videoTitle: "inline.mkv")
+        video.setPreviewState(videoTitle: "pop-out.mkv")
+        model.popOutMonitorMode = .videoPlayer(title: job.title, activeCueText: nil)
+        inline.play()
+        video.playRange(startMs: 10, endMs: 500)
+        #expect(video.isPlaying && !inline.isPlaying)
+        model.voiceClipAudition.audioOwnership?.claim(model.voiceClipAudition)
+        model.voiceClipAudition.isPlaying = true
+        #expect(!video.isPlaying)
+        inline.playRange(startMs: 100, endMs: 700)
+        #expect(!model.voiceClipAudition.isPlaying && inline.isPlaying)
+        video.play()
+        #expect(!inline.isPlaying && video.isPlaying)
+
+        let first = TransportSpy()
+        let second = TransportSpy()
+        await model.audioOwnership.claim(first)?.value
+        first.active = true
+        await model.audioOwnership.claim(second)?.value
+        second.active = true
+        #expect(!first.active && first.stopped == 1 && !video.isPlaying)
+        model.preparePopOutTheaterQC(scope: .job(job.uid))
+        await model.popOutTeardownTask?.value
+        #expect(model.popOutMonitorMode == .theaterQC)
+        #expect(model.theaterQC != nil)
+        #expect(!video.isFileLoaded && video.loadedVideoURL == nil)
+        model.theaterQCPlayer.setPreviewState(videoTitle: "theater.mkv")
+        model.theaterQCPlayer.play()
+        await model.audioOwnership.claim(model.theaterQCPlayer)?.value
+        #expect(second.stopped == 1 && !second.active)
+        model.handlePopOutMonitorWindowClosed()
+        await model.popOutTeardownTask?.value
+        #expect(model.popOutMonitorMode == nil && model.theaterQC == nil)
+        #expect(!model.theaterQCPlayer.isFileLoaded && !model.theaterQCPlayer.isPlaying)
+        model.preparePopOutVideoPlayer(title: "Superseded", source: .file(URL(fileURLWithPath: job.sourcePath)))
+        model.preparePopOutTheaterQC(scope: .job(job.uid))
+        model.handlePopOutMonitorWindowClosed()
+        await model.popOutTeardownTask?.value
+        #expect(model.popOutMonitorMode == nil && !video.isLoadingMedia)
+        await model.teardownAllPlaybackControllers()
+    }
+
     @Test func versionCapabilitiesAndViewerPreferences() async throws {
         #expect(PsychoFrame.version == "0.4.2")
         let suite = "MLS-Viewer-\(UUID().uuidString)"

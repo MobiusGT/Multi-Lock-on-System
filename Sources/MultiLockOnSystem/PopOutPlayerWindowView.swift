@@ -57,7 +57,6 @@ struct PopOutPlayerWindowView: View {
                 Spacer(minLength: Space.sm)
 
                 Button("Return to Main Window", systemImage: "arrow.down.right.and.arrow.up.left") {
-                    model.handlePopOutMonitorWindowClosed()
                     dismiss()
                 }
                 .kitGlassButton()

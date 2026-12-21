@@ -14,7 +14,15 @@ import SwiftData
 /// and tears down cleanly on sheet dismiss or app termination.
 @MainActor
 @Observable
-final class VoiceClipAuditionService: NSObject, AVAudioPlayerDelegate {
+final class VoiceClipAuditionService: NSObject, AVAudioPlayerDelegate, AudioTransport {
+    @ObservationIgnored weak var audioOwnership: PlaybackAudioOwnership?
+    @ObservationIgnored var audioOutputEnabled = true
+
+    func relinquishAudio() -> Task<Void, Never>? {
+        stop()
+        return nil
+    }
+
     var activeClipKey: String? = nil
     var isLoading: Bool = false
     var isPlaying: Bool = false
@@ -52,6 +60,7 @@ final class VoiceClipAuditionService: NSObject, AVAudioPlayerDelegate {
         activeClipKey = clipKey
         isLoading = true
         let token = generation
+        let handoff = audioOwnership?.claim(self)
 
         extractionTask = Task { [weak self] in
             do {
@@ -62,6 +71,8 @@ final class VoiceClipAuditionService: NSObject, AVAudioPlayerDelegate {
                     peaksStartSeconds: peaksStartSeconds
                 )
                 guard let self, !Task.isCancelled, self.generation == token else { return }
+                await handoff?.value
+                guard !Task.isCancelled, self.generation == token else { return }
                 self.playWAVData(wavData, clipKey: clipKey, token: token)
             } catch is CancellationError {
                 return
@@ -79,7 +90,7 @@ final class VoiceClipAuditionService: NSObject, AVAudioPlayerDelegate {
             let newPlayer = try AVAudioPlayer(data: data)
             newPlayer.delegate = self
             newPlayer.prepareToPlay()
-            _ = newPlayer.play()
+            if audioOutputEnabled { _ = newPlayer.play() }
             player = newPlayer
             activeClipKey = clipKey
             isLoading = false

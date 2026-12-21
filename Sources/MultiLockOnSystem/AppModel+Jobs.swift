@@ -160,9 +160,19 @@ extension AppModel {
     ) {
         guard let job = fetchJob(uid: jobUID) else { return }
         let previous = job.isSpotlightIndexingEnabled
-        guard previous != enabled else { return }
+        guard previous != enabled else {
+            if !enabled, pendingSpotlightDeletions.contains(jobUID) { removeSpotlightIndex(for: jobUID) }
+            return
+        }
         job.isSpotlightIndexingEnabled = enabled
-        try? container.mainContext.save()
+        do {
+            try saveEditedModels()
+        } catch {
+            job.isSpotlightIndexingEnabled = previous
+            extractionErrorMessage = "Could not save the Spotlight preference. \(error.localizedDescription)"
+            if !enabled { removeSpotlightIndex(for: jobUID) }
+            return
+        }
         syncSpotlightIndex(for: jobUID)
 
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
@@ -196,40 +206,84 @@ extension AppModel {
     }
 
     func syncSpotlightIndex(for jobUID: UUID) {
-        spotlightTasks[jobUID]?.cancel()
-        let service = spotlightIndexService
-        if let input = spotlightProjectInput(for: jobUID) {
-            spotlightTasks[jobUID] = Task { [weak self] in
-                try? await service.syncProject(input)
-                await MainActor.run {
-                    if self?.spotlightTasks[jobUID]?.isCancelled == false {
-                        self?.spotlightTasks[jobUID] = nil
-                    }
-                }
-            }
-        } else {
+        guard let input = spotlightProjectInput(for: jobUID), input.isSpotlightIndexingEnabled else {
             removeSpotlightIndex(for: jobUID)
+            return
+        }
+        scheduleSpotlight(jobUID, input: input)
+    }
+
+    func removeSpotlightIndex(for id: UUID) {
+        pendingSpotlightDeletions.insert(id)
+        // Store outside the project so deleting the job cannot erase a retry.
+        if let directory = spotlightRetryDirectory {
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try Data().write(to: directory.appending(path: id.uuidString), options: .atomic)
+            } catch {
+                extractionErrorMessage = "Could not save the pending Spotlight removal. \(error.localizedDescription)"
+            }
+        }
+        scheduleSpotlight(id, input: nil)
+    }
+
+    func retryPendingSpotlightDeletions() {
+        if let directory = spotlightRetryDirectory, FileManager.default.fileExists(atPath: directory.path) {
+            do {
+                let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+                pendingSpotlightDeletions.formUnion(files.compactMap(UUID.init(uuidString:)))
+            } catch {
+                extractionErrorMessage = "Could not read pending Spotlight removals. \(error.localizedDescription)"
+            }
+        }
+        for id in pendingSpotlightDeletions where spotlightTasks[id] == nil {
+            syncSpotlightIndex(for: id)
         }
     }
 
-    func removeSpotlightIndex(for projectID: UUID) {
-        spotlightTasks[projectID]?.cancel()
+    private func scheduleSpotlight(_ id: UUID, input: SpotlightProjectInput?) {
+        let previous = spotlightTasks[id]
+        previous?.cancel()
+        let token = UUID()
+        spotlightGenerations[id] = token
         let service = spotlightIndexService
-        spotlightTasks[projectID] = Task { [weak self] in
-            try? await service.removeProject(projectID: projectID)
-            await MainActor.run {
-                if self?.spotlightTasks[projectID]?.isCancelled == false {
-                    self?.spotlightTasks[projectID] = nil
+        spotlightTasks[id] = Task { [weak self] in
+            // Cancellation cannot recall an index request already handed to CoreSpotlight.
+            await previous?.value
+            guard self?.spotlightGenerations[id] == token else { return }
+            defer {
+                if self?.spotlightGenerations[id] == token {
+                    self?.spotlightTasks[id] = nil
+                    self?.spotlightGenerations[id] = nil
                 }
+            }
+            do {
+                if let input {
+                    try await service.syncProject(input)
+                } else {
+                    do { try await service.removeProject(projectID: id) }
+                    catch {
+                        try Task.checkCancellation()
+                        try await service.removeProject(projectID: id)
+                    }
+                }
+                guard let self, self.spotlightGenerations[id] == token,
+                      self.pendingSpotlightDeletions.contains(id) else { return }
+                if let marker = self.spotlightRetryDirectory?.appending(path: id.uuidString),
+                   FileManager.default.fileExists(atPath: marker.path) {
+                    try FileManager.default.removeItem(at: marker)
+                }
+                self.pendingSpotlightDeletions.remove(id)
+            } catch {
+                guard let self, self.spotlightGenerations[id] == token else { return }
+                let operation = input == nil ? "remove the project from" : "update"
+                self.extractionErrorMessage = "Could not \(operation) Spotlight. \(error.localizedDescription)"
             }
         }
     }
 
     func waitForSpotlightTasks() async {
-        let active = Array(spotlightTasks.values)
-        for task in active {
-            await task.value
-        }
+        while let task = spotlightTasks.values.first { await task.value }
     }
 
     @discardableResult

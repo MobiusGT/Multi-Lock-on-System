@@ -271,6 +271,17 @@ public struct ExpectedASSRenderCheck: Equatable, Hashable, Sendable {
     public var script: String
     public var sampleTimestampsMs: [Int]
 
+    public static func required(_ urls: [URL], timestamps: [Int]) throws -> [Self] {
+        try urls.map { url in
+            try Task.checkCancellation()
+            let script = try String(contentsOf: url, encoding: .utf8)
+            guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw VerifiedMasterError.probeUnavailable("Empty ASS script \(url.lastPathComponent).")
+            }
+            return Self(label: url.lastPathComponent, script: script, sampleTimestampsMs: timestamps)
+        }
+    }
+
     public init(label: String, script: String, sampleTimestampsMs: [Int] = []) {
         self.label = label
         self.script = script
@@ -282,6 +293,7 @@ public struct ExpectedASSRenderCheck: Equatable, Hashable, Sendable {
 public struct MasterVerificationExpectation: Equatable, Sendable {
     public var outputFilename: String
     public var sourceVideoInfo: ProbedMediaInfo?
+    public var sourceSubtitleTracks: [SubtitleTrackInfo]
     public var expectedSubtitleTracks: [ExpectedMKVSubtitleTrack]
     public var expectedFontAttachmentFilenames: [String]
     public var expectedChapters: [ChapterDraft]
@@ -300,6 +312,7 @@ public struct MasterVerificationExpectation: Equatable, Sendable {
     public init(
         outputFilename: String,
         sourceVideoInfo: ProbedMediaInfo? = nil,
+        sourceSubtitleTracks: [SubtitleTrackInfo]? = nil,
         expectedSubtitleTracks: [ExpectedMKVSubtitleTrack] = [],
         expectedFontAttachmentFilenames: [String] = [],
         expectedChapters: [ChapterDraft] = [],
@@ -316,6 +329,7 @@ public struct MasterVerificationExpectation: Equatable, Sendable {
     ) {
         self.outputFilename = outputFilename
         self.sourceVideoInfo = sourceVideoInfo
+        self.sourceSubtitleTracks = sourceSubtitleTracks ?? sourceVideoInfo?.subtitleTracks ?? []
         self.expectedSubtitleTracks = expectedSubtitleTracks
         self.expectedFontAttachmentFilenames = expectedFontAttachmentFilenames
         self.expectedChapters = expectedChapters
@@ -675,7 +689,17 @@ public enum VerifiedMasterEngine: Sendable {
             )
         }
 
-        var available = probed.subtitleTracks
+        // Both muxers map original subtitle streams first. Metadata can be identical
+        // across releases, so only the appended suffix can satisfy the new tracks.
+        let originalCount = expectation.sourceSubtitleTracks.count
+        let expectedCount = originalCount + expectation.expectedSubtitleTracks.count
+        guard probed.subtitleTracks.count == expectedCount else {
+            return MasterVerificationCheckResult(
+                kind: .subtitleTracks, outcome: .failed,
+                summary: "Expected \(originalCount) original and \(expectation.expectedSubtitleTracks.count) appended subtitle tracks. Found \(probed.subtitleTracks.count) total."
+            )
+        }
+        var available = Array(probed.subtitleTracks.dropFirst(originalCount))
         var failures: [String] = []
         var matchedDetails: [String] = []
 
@@ -870,14 +894,14 @@ public enum VerifiedMasterEngine: Sendable {
                 summary: "No ASS scripts included for frame rendering."
             )
         }
-        guard !renderResults.isEmpty else {
+        guard renderResults.map(\.label).sorted() == expectation.assRenderChecks.map(\.label).sorted() else {
             return MasterVerificationCheckResult(
                 kind: .renderedSubtitles,
                 outcome: .failed,
-                summary: "ASS frame rasterization did not produce any results."
+                summary: "Missing or unexpected ASS frame rasterization results."
             )
         }
-        let failed = renderResults.filter { !$0.passed }
+        let failed = renderResults.filter { !$0.passed || $0.sampledFrameCount == 0 }
         if failed.isEmpty {
             let totalFrames = renderResults.reduce(0) { $0 + $1.sampledFrameCount }
             return MasterVerificationCheckResult(

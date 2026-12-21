@@ -155,6 +155,7 @@ final class AppModel {
     }
     var showingPipelineIssue = false
     let frameScrubber = FrameScrubberController()
+    let audioOwnership = PlaybackAudioOwnership()
     let audioClipPlayer = AudioClipPlayerService()
     /// 12-14b PsychoFrame `extractPCM` representative speaker-clip audition service.
     let voiceClipAudition = VoiceClipAuditionService()
@@ -184,6 +185,7 @@ final class AppModel {
     var popOutMonitorMode: PopOutMonitorMode? = nil
     var isPopOutMonitorOpen: Bool = false
     var showReviewContextRail: Bool = false
+    @ObservationIgnored private var popOutGeneration = UUID()
     @ObservationIgnored var popOutTeardownTask: Task<Void, Never>?
 
     // MARK: - 12-15a Theater QC State (`AppModel+TheaterQC.swift`, `TheaterQCView.swift`)
@@ -239,6 +241,9 @@ final class AppModel {
 
     // MARK: - 12-16b CoreSpotlight Opt-In Indexing (`CoreSpotlightIndexService.swift`, `AppModel+Jobs.swift`)
     let spotlightIndexService: CoreSpotlightIndexService
+    @ObservationIgnored var spotlightGenerations: [UUID: UUID] = [:]
+    @ObservationIgnored var pendingSpotlightDeletions: Set<UUID> = []
+    let spotlightRetryDirectory: URL?
     @ObservationIgnored var spotlightTasks: [UUID: Task<Void, Never>] = [:]
 
     var hdrOutputEnabled: Bool {
@@ -272,16 +277,10 @@ final class AppModel {
         subtitleScript: String? = nil,
         fontDirectories: [URL] = []
     ) {
-        pauseOtherPlaybackControllers(except: popOutPlayer)
-        popOutMonitorMode = .videoPlayer(title: title, activeCueText: activeCueText)
-        let pendingTeardown = popOutTeardownTask
-        let player = popOutPlayer
-        Task { [weak self] in
-            await pendingTeardown?.value
-            guard !Task.isCancelled, let self, case .videoPlayer = self.popOutMonitorMode else { return }
-            if let subtitleScript {
-                player.setLiveASSScript(subtitleScript, slot: .primary)
-            }
+        transitionPopOut(to: .videoPlayer(title: title, activeCueText: activeCueText)) { model in
+            let player = model.popOutPlayer
+            model.pauseOtherPlaybackControllers(except: player)
+            if let subtitleScript { player.setLiveASSScript(subtitleScript, slot: .primary) }
             if player.loadedSource != source || !player.isFileLoaded {
                 player.openVideo(source: source, initialSeekMs: initialSeekMs, projectFontDirectories: fontDirectories)
             } else if let initialSeekMs {
@@ -290,14 +289,33 @@ final class AppModel {
         }
     }
 
-    /// Moves an active Theater QC session into the dedicated multi-monitor Pop-Out Monitor window.
     func preparePopOutTheaterQC(scope requested: TheaterQCScope? = nil) {
-        if theaterQC == nil {
-            openTheaterQC(scope: requested)
+        guard theaterQC != nil || (requested ?? defaultTheaterQCScope).flatMap(theaterQCMediaURL(for:)) != nil else { return }
+        transitionPopOut(to: .theaterQC) { model in
+            model.pauseOtherPlaybackControllers(except: model.theaterQCPlayer)
+            if model.theaterQC == nil { model.openTheaterQC(scope: requested) }
         }
-        guard theaterQC != nil else { return }
-        pauseOtherPlaybackControllers(except: theaterQCPlayer)
-        popOutMonitorMode = .theaterQC
+    }
+
+    /// Teardown always runs, even if a later request supersedes the pending open.
+    private func transitionPopOut(to mode: PopOutMonitorMode?, open: @escaping (AppModel) -> Void) {
+        if mode == .theaterQC, popOutMonitorMode == .theaterQC { return }
+        let token = UUID()
+        popOutGeneration = token
+        let prior = popOutTeardownTask
+        let departing = popOutMonitorMode
+        let video = popOutPlayer
+        if departing == .theaterQC && mode != .theaterQC { closeTheaterQC() }
+        let theaterTeardown = theaterQCTeardownTask
+        popOutMonitorMode = nil
+        popOutTeardownTask = Task { [weak self] in
+            await prior?.value
+            if case .videoPlayer = departing { await video.teardown() }
+            await theaterTeardown?.value
+            guard let self, self.popOutGeneration == token else { return }
+            self.popOutMonitorMode = mode
+            open(self)
+        }
     }
 
     /// Keeps the popped-out video monitor synced when stepping cues in Flagged Review, STT Compare, or Sub Compare.
@@ -311,22 +329,13 @@ final class AppModel {
 
     /// Tears down `popOutPlayer` cleanly when the pop-out window closes (or returns Theater QC cleanly).
     func handlePopOutMonitorWindowClosed() {
-        let previousMode = popOutMonitorMode
-        popOutMonitorMode = nil
         isPopOutMonitorOpen = false
-        if case .theaterQC = previousMode {
-            closeTheaterQC()
-        } else {
-            let player = popOutPlayer
-            let prior = popOutTeardownTask
-            popOutTeardownTask = Task {
-                await prior?.value
-                await player.teardown()
-            }
-        }
+        transitionPopOut(to: nil) { _ in }
     }
 
     func teardownAllPlaybackControllers() async {
+        handlePopOutMonitorWindowClosed()
+        await popOutTeardownTask?.value
         // The audio-only section player, voice-clip audition service, and GameController handlers are stopped here too.
         theaterGameController.stop()
         audioClipPlayer.stop()
@@ -1068,6 +1077,8 @@ final class AppModel {
                 ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support", directoryHint: .isDirectory)
             cacheBase = appSupport.appending(path: "Multi Lock-on System", directoryHint: .isDirectory)
         }
+        spotlightRetryDirectory = isEphemeralTestStore && assetsRootOverride == nil
+            ? nil : cacheBase.appending(path: "PendingSpotlightDeletes", directoryHint: .isDirectory)
         let sharedPacketCache = Self.makePacketIndexCache(in: ProjectStorageLayout(baseURL: cacheBase))
         self.packetIndexCache = sharedPacketCache
 
@@ -1091,6 +1102,12 @@ final class AppModel {
         bdmvPreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
         eyedropperPlayer = viewer.makePlayer(audioOutputEnabled: false, packetIndexCache: sharedPacketCache)
         popOutPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
+
+        for player in playbackControllers { player.audioOwnership = audioOwnership }
+        audioClipPlayer.audioOwnership = audioOwnership
+        voiceClipAudition.audioOwnership = audioOwnership
+        audioClipPlayer.audioOutputEnabled = audioOutputEnabled
+        voiceClipAudition.audioOutputEnabled = audioOutputEnabled
 
         // Include saves by importers and other windows that share our main context.
         observers.append(NotificationCenter.default.addObserver(
@@ -1149,6 +1166,7 @@ final class AppModel {
             self?.persistCurrentSubCompareSession()
         }
         syncMenuState()
+        retryPendingSpotlightDeletions()
     }
 
     isolated deinit {

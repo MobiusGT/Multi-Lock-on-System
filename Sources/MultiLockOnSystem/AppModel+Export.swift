@@ -276,6 +276,7 @@ nonisolated struct ExportContext: Sendable {
     /// 12-21c-2 cue-attached Translator Notes store under `Projects/<id>/translator_notes/notes.json`.
     var translatorNotesStore: TranslatorNotesStore?
 
+    var approvedDestinations: [String]?
     var additionalInputPaths: [String] = []
     var protectedInputs: [URL] {
         let paths = additionalInputPaths + [sourcePath, mediaPath, trackPath ?? "", muxSource?.path ?? ""]
@@ -326,6 +327,43 @@ nonisolated struct ExportContext: Sendable {
         return MasteringOperationsEngine.buildExportPlan(request)
     }
 
+    /// Freeze notes and matched templates once, off the UI executor. Rendering and
+    /// verification history must see the same content even if a file changes later.
+    func masteringSnapshot(table: ExportCueTable, injectTemplates: Bool) throws -> ExportContext {
+        var result = self
+        result.table = table
+        if let translatorNotesStore { result.options.translatorNotes = try translatorNotesStore.load() }
+        result.templates = ChapterHelper.matchedTemplates(
+            chapters: chapters, openingTemplatePath: opening, endingTemplatePath: ending
+        )
+        result.injectedTemplates = injectTemplates
+        result.options.extraASSBundles = injectTemplates ? result.templates.compactMap {
+            ChapterHelper.loadTemplateBundle(fromPath: $0.templatePath, offsetMs: $0.chapter.startMs)
+        } : []
+        return result
+    }
+
+    var injectedTemplates: Bool?
+
+    private func renderedTrackIdentities(_ selection: MasteringOutputTracksInput) -> [String] {
+        let prepared = SubtitleExporter.preparedCues(table.cues, cleanup: options.cleanup)
+        var identities = [MasteringFingerprint.contentIdentity(ASSExporter.render(prepared, options: options))]
+        guard !selection.isDefaultSingleTrack else { return identities }
+        let engine = HonorificsExportEngine(policy: policy, customHonorifics: customHonorifics, glossary: glossaryEntries)
+        do {
+            let tracks = try SubtitleTrackBuilderEngine.buildTracks(
+                selection.selectedTracks, from: table.trackBuilderInputs, overrides: selection.overrides,
+                honorificsEngine: engine, honorificsPolicy: policy
+            )
+            for track in tracks where !track.cues.isEmpty {
+                identities.append(MasteringFingerprint.contentIdentity(try track.renderASS(options: options)))
+            }
+        } catch {
+            identities.append("unrenderable")
+        }
+        return identities
+    }
+
     /// Computes the deterministic `MasteringFingerprint` covering every output-affecting mastering input.
     func computeMasteringFingerprint(
         dualHonorifics: Bool = false,
@@ -333,7 +371,8 @@ nonisolated struct ExportContext: Sendable {
         chapters chapterDrafts: [ChapterDraft]? = nil,
         fontAttachmentPaths: [String] = [],
         sourceFingerprintOverride: String? = nil,
-        outputTracks: MasteringOutputTracksInput? = nil
+        outputTracks: MasteringOutputTracksInput? = nil,
+        exportedChapters: [MasteringChapterInput]? = nil
     ) -> (fingerprint: MasteringFingerprint, sourceFingerprint: String?, summary: MasteringExportInputsSummary) {
         let resolvedSourceFP: String? = {
             if let override = sourceFingerprintOverride, !override.isEmpty { return override }
@@ -349,13 +388,15 @@ nonisolated struct ExportContext: Sendable {
             return (dualHonorifics && policy == .keep) ? "enm" : "eng"
         }()
 
-        let chapterInputs: [MasteringChapterInput] = if let chapterDrafts {
-            chapterDrafts.map(MasteringChapterInput.init)
-        } else {
-            chapters.map(MasteringChapterInput.init)
-        }
+        let savedChapters = exportedChapters ?? chapterDrafts?.map(MasteringChapterInput.init)
+        let chapterInputs = savedChapters ?? chapters.map(MasteringChapterInput.init)
+        var selection = outputTracks ?? MasteringOutputTracksInput(
+            selectedTracks: dualHonorifics ? [.englishFullDialogue, .englishHonorifics] : [.englishFullDialogue]
+        )
+        let selectedKinds = selection.selectedTracks
+        selection.overrides.removeAll { !selectedKinds.contains($0.trackKind) }
         let fontInputs = fontAttachmentPaths.map(MasteringFontAttachmentInput.from(filePath:))
-        let input = MasteringFingerprintInput(
+        var input = MasteringFingerprintInput(
             subtitleRevision: table.subtitleRevision,
             assStyleOptions: options.assStyle,
             assStyleProfile: options.assStyleProfile,
@@ -370,16 +411,32 @@ nonisolated struct ExportContext: Sendable {
             ),
             sourceMediaFingerprint: resolvedSourceFP,
             speakerStyleOverrides: options.speakerStyleOverrides ?? [:],
-            outputTracks: outputTracks,
+            outputTracks: selection,
             visibleTranslatorNotes: options.translatorNotes
         )
+        var renderContext = self
+        if injectedTemplates == nil {
+            renderContext.options.extraASSBundles += templates.compactMap {
+                ChapterHelper.loadTemplateBundle(fromPath: $0.templatePath, offsetMs: $0.chapter.startMs)
+            }
+        }
+        input.renderedTrackIdentities = renderContext.renderedTrackIdentities(selection)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        input.extraTemplateIdentities = renderContext.options.extraASSBundles.compactMap { bundle in
+            guard let data = try? encoder.encode(bundle) else { return nil }
+            return MasteringFingerprint.contentIdentity(String(decoding: data, as: UTF8.self))
+        }
         let fp = MasteringOperationsEngine.computeMasteringFingerprint(input)
-        let summary = MasteringExportInputsSummary(
+        var summary = MasteringExportInputsSummary(
             dualHonorificsEnabled: dualHonorifics,
             defaultTrackLanguage: resolvedDefaultLang,
             fontAttachmentPaths: fontAttachmentPaths,
-            exportedChapters: chapterDrafts != nil ? chapterInputs : nil
+            exportedChapters: savedChapters
         )
+        summary.outputTracks = selection
+        summary.injectTemplates = injectedTemplates ?? !templates.isEmpty
+        summary.cleanup = .init(options.cleanup)
         return (fp, resolvedSourceFP, summary)
     }
 
@@ -741,7 +798,11 @@ extension AppModel {
         }
         let target = if let jobUID { fetchJob(uid: jobUID) } else { activeExportJob() }
         guard let job = target else { throw SubtitleExportError.noExportableCues }
-        let preset = resolvedPreset(for: job)
+        return jobExportContext(job, preset: resolvedPreset(for: job))
+    }
+
+    func jobExportContext(_ job: ExtractionJob, preset: ShowPreset?) -> ExportContext {
+        let sceneCutsCacheDir = presetAssetsRootDirectory.appending(path: "cache/scene_cuts", directoryHint: .isDirectory)
         let glossaryTerms = (preset?.glossaryEntries ?? []).map {
             WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
         }
@@ -764,7 +825,7 @@ extension AppModel {
             opening: preset?.openingTemplateASSPath, ending: preset?.endingTemplateASSPath,
             options: SubtitleExportOptions(
                 videoWidth: job.videoWidth, videoHeight: job.videoHeight, title: job.title,
-                presetName: job.presetName, sourceLanguage: preset?.sourceLanguage ?? "jpn",
+                presetName: preset?.name ?? job.presetName, sourceLanguage: preset?.sourceLanguage ?? "jpn",
                 assStyle: preset?.assStyleOptions ?? .default,
                 assStyleProfile: preset?.assStyleProfile,
                 speakerStyleOverrides: speakerStyles.isEmpty ? nil : speakerStyles,
