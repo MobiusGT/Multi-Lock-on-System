@@ -108,82 +108,139 @@ public struct WorkerLaunchConfiguration: Equatable, Sendable {
         return copy
     }
 
-    /// Rebuild the bindings against the actual payload before crossing the
-    /// process boundary. A reused launch can never retarget a stored secret.
-    fileprivate func validated(for request: WorkerRequest) throws -> Self {
+    /// Match the provider actually used by each Python adapter, including model-dependent routes.
+    private enum Adapter {
+        case speech, vision, enrichment, qa, language, judge, tieBreaker
+
+        func provider(engine: String, model: String, base: String?) -> WorkerEndpointRole.Provider? {
+            let model = model.lowercased()
+            if engine == "remoteLAN" { return .remoteLAN }
+            switch (self, engine) {
+            case (.speech, "cloudSTT"), (.enrichment, "cloudLLM"), (.tieBreaker, "cloudLLM"):
+                return model.hasPrefix("gemini") || model.isEmpty ? .gemini : .openai
+            case (.enrichment, "deepl"): return .deepl
+            case (.vision, "openAICustomVision"):
+                if let base {
+                    return URL(string: base)?.host()?.lowercased() == "api.anthropic.com" ? .anthropic : .openai
+                }
+                return model.contains("claude") ? .anthropic : .openai
+            case (.language, "cloudLLM") where model.hasPrefix("gemini") || model.isEmpty:
+                return .gemini
+            case (.language, "cloudLLM"), (.language, "openAICustom"):
+                return model.contains("claude") ? .anthropic : .openai
+            case (.judge, "openAICustom"), (.qa, "openAICustom"): return .openai
+            case (.language, "anthropic"), (.judge, "anthropic"): return .anthropic
+            case (.vision, "geminiAPI"), (.language, "geminiAPI"), (.qa, "geminiAPI"), (.judge, "geminiAPI"):
+                return .gemini
+            default: return nil
+            }
+        }
+    }
+
+    package func validated(for request: WorkerRequest) throws -> Self {
+        let invalid = WorkerProtocolError.processLaunchFailed("Worker command and payload do not match.")
+        guard request.hasSinglePayload else { throw invalid }
         let env = environmentOverrides
         var result = self
         result.clearEndpointCredentials()
-        let role: WorkerEndpointRole = request.command == .stage2OCR
-            && env["MLOS_REQUEST_ROLE"] == WorkerEndpointRole.escalation.rawValue ? .escalation : .primary
-        result.environmentOverrides["MLOS_REQUEST_ROLE"] = role.rawValue
 
-        func bind(_ role: WorkerEndpointRole, _ base: String?) throws {
+        func bind(_ role: WorkerEndpointRole, _ adapter: Adapter, _ engine: String,
+                  _ model: String, _ base: String?) throws {
             let target = try base.map { try RemoteServerDiscovery.validatedBaseURL($0) }
             let prefix = role.prefix
             guard let name = env[prefix + "PROVIDER"] else { return }
-            guard let provider = WorkerEndpointRole.Provider(rawValue: name) else {
-                throw WorkerProtocolError.processLaunchFailed("Unknown worker credential provider.")
+            guard let provider = adapter.provider(engine: engine, model: model, base: target),
+                  name == provider.rawValue else {
+                throw WorkerProtocolError.processLaunchFailed("Credential provider does not match this engine.")
             }
             let binding = try role.environment(provider: provider, baseURL: target, key: env[prefix + "API_KEY"])
             guard binding[prefix + "BASE_URL"] == env[prefix + "BASE_URL"] else {
                 throw WorkerProtocolError.processLaunchFailed("Credential endpoint does not match this request.")
             }
+            if role == .primary || role == .escalation {
+                if let selected = env["MLOS_REQUEST_ROLE"], selected != role.rawValue {
+                    throw WorkerProtocolError.processLaunchFailed("Credential role does not match this command.")
+                }
+                result.environmentOverrides["MLOS_REQUEST_ROLE"] = role.rawValue
+            }
             try result.setEndpointEnvironment(binding, for: role)
         }
-        if request.command == .alignKaraoke {
-            // S-057 karaoke is zero-AI: credentials stay cleared even if other payloads ride along.
-            guard request.alignKaraoke != nil else {
-                throw WorkerProtocolError.processLaunchFailed("Missing karaoke alignment request.")
+        func fallback(_ adapter: Adapter, _ action: String?, _ engine: String?, _ model: String?, _ base: String?) throws {
+            let trigger = adapter == .vision ? "fallback_local_or_lan" : "fallback"
+            if action == trigger, let engine {
+                try bind(.fallback, adapter, engine, model ?? "", base)
             }
-        } else if request.command == .judgeConflicts {
-            guard let payload = request.judgeConflicts else {
-                throw WorkerProtocolError.processLaunchFailed("Missing conflict judge request.")
+        }
+
+        switch request.command {
+        case .testEngine:
+            guard let p = request.testEngine else { throw invalid }
+            if let base = p.baseURL { _ = try RemoteServerDiscovery.validatedBaseURL(base) }
+        case .stage1: guard request.stage1 != nil else { throw invalid }
+        case .inspectDVD: guard request.inspectDVD != nil else { throw invalid }
+        case .decodeBitmapSubtitles: guard request.decodeBitmapSubtitles != nil else { throw invalid }
+        case .alignKaraoke: guard request.alignKaraoke != nil else { throw invalid }
+        case .collectFonts: guard request.collectFonts != nil else { throw invalid }
+        case .snapFrameTiming: guard request.snapFrameTiming != nil else { throw invalid }
+        case .hygieneASS: guard request.hygieneASS != nil else { throw invalid }
+        case .judgeConflicts:
+            guard let p = request.judgeConflicts else { throw invalid }
+            try bind(.primary, .judge, p.engine, p.model, p.baseURL)
+        case .stage15STT:
+            guard let p = request.stage15STT, ["verbatim", "smart"].contains(p.geminiTranscribeMode.lowercased()) else {
+                throw invalid
             }
-            let provider: WorkerEndpointRole.Provider? = switch payload.engine {
-            case "geminiAPI": .gemini
-            case "openAICustom": .openai
-            case "anthropic": .anthropic
-            case "remoteLAN": .remoteLAN
-            default: nil
+            try bind(.primary, .speech, p.engine, p.model, p.baseURL)
+            try fallback(.speech, p.dailyQuotaAction, p.fallbackEngine, p.fallbackModel, p.fallbackBaseURL)
+            if p.enableMossSecondPass == true && p.engine != "disabled" {
+                if p.mossExecutionMode == "remote_lan", let base = p.mossBaseURL {
+                    try bind(.moss, .speech, "remoteLAN", "", base)
+                }
+                if p.mossReconciliationMode == "auto_llm_tie_breaker", let engine = p.tieBreakerEngine {
+                    try bind(.tieBreaker, .tieBreaker, engine, p.tieBreakerModel ?? "", p.tieBreakerBaseURL)
+                }
             }
-            if let name = env[WorkerEndpointRole.primary.prefix + "PROVIDER"], name != provider?.rawValue {
-                throw WorkerProtocolError.processLaunchFailed("Credential provider does not match the conflict judge.")
+        case .stage2OCR:
+            guard let p = request.stage2OCR else { throw invalid }
+            let role: WorkerEndpointRole = env["MLOS_REQUEST_ROLE"] == "ESCALATION" ? .escalation : .primary
+            try bind(role, .vision, p.engine, p.model, p.baseURL)
+            try fallback(.vision, p.dailyQuotaAction, p.fallbackEngine, p.fallbackModel, p.fallbackBaseURL)
+        case .stage25Enrich:
+            guard let p = request.stage25Enrich else { throw invalid }
+            let engine = p.translatorEngine == "disabled" && p.romanizerEngine == "llm" ? "cloudLLM" : p.translatorEngine
+            try bind(.primary, .enrichment, engine, p.translatorModel, p.baseURL)
+            try fallback(.enrichment, p.dailyQuotaAction, p.fallbackEngine, p.fallbackModel, p.fallbackBaseURL)
+        case .stage35QA:
+            guard let p = request.stage35QA else { throw invalid }
+            try bind(.primary, .qa, p.engine, p.model, p.baseURL)
+            try fallback(.qa, p.dailyQuotaAction, p.fallbackEngine, p.fallbackModel, p.fallbackBaseURL)
+        case .polishLine:
+            guard let p = request.polishLine else { throw invalid }
+            try bind(.primary, .language, p.engine, p.model, p.baseURL)
+        case .generateAIDraft:
+            guard let p = request.generateAIDraft else { throw invalid }
+            try bind(.primary, .language, p.engine, p.model, p.baseURL)
+        case .extractGlossary:
+            guard let p = request.extractGlossary else { throw invalid }
+            try bind(.primary, .language, p.engine, p.model, p.baseURL)
+        case .generateChapters:
+            guard let p = request.generateChapters else { throw invalid }
+            try bind(.primary, .language, p.engine, p.model, p.baseURL)
+        case .rawSignOCR:
+            guard let p = request.rawSignOCR else { throw invalid }
+            try bind(.primary, .vision, p.engine, p.model, p.baseURL)
+        case .translateSubtitles:
+            guard let p = request.translateSubtitles else { throw invalid }
+            try bind(.primary, .language, p.engine, p.model, p.baseURL)
+        case .selectiveReextract:
+            guard let p = request.selectiveReextract else { throw invalid }
+            let adapter: Adapter = switch p.operation {
+            case "re_ocr", "rebuild_temporal_median": .vision
+            case "re_transcribe_slice": .speech
+            case "re_run_qa_slice": .qa
+            default: throw invalid
             }
-            try bind(.primary, payload.baseURL)
-        } else if let payload = request.stage15STT {
-            guard ["verbatim", "smart"].contains(payload.geminiTranscribeMode.lowercased()) else {
-                throw WorkerProtocolError.processLaunchFailed("Invalid Gemini transcription mode.")
-            }
-            try bind(role, payload.baseURL)
-            if payload.fallbackEngine != nil { try bind(.fallback, payload.fallbackBaseURL) }
-            if payload.mossBaseURL != nil { try bind(.moss, payload.mossBaseURL) }
-            if payload.tieBreakerEngine != nil { try bind(.tieBreaker, payload.tieBreakerBaseURL) }
-        } else if let payload = request.stage2OCR {
-            try bind(role, payload.baseURL)
-            if payload.fallbackEngine != nil { try bind(.fallback, payload.fallbackBaseURL) }
-        } else if let payload = request.stage25Enrich {
-            try bind(role, payload.baseURL)
-            if payload.fallbackEngine != nil { try bind(.fallback, payload.fallbackBaseURL) }
-        } else if let payload = request.stage35QA {
-            try bind(role, payload.baseURL)
-            if payload.fallbackEngine != nil { try bind(.fallback, payload.fallbackBaseURL) }
-        } else if let payload = request.polishLine {
-            try bind(.primary, payload.baseURL)
-        } else if let payload = request.generateAIDraft {
-            try bind(.primary, payload.baseURL)
-        } else if let payload = request.extractGlossary {
-            try bind(.primary, payload.baseURL)
-        } else if let payload = request.generateChapters {
-            try bind(.primary, payload.baseURL)
-        } else if let payload = request.rawSignOCR {
-            try bind(.primary, payload.baseURL)
-        } else if let payload = request.translateSubtitles {
-            try bind(.primary, payload.baseURL)
-        } else if let payload = request.selectiveReextract {
-            try bind(.primary, payload.baseURL)
-        } else if let base = request.testEngine?.baseURL {
-            _ = try RemoteServerDiscovery.validatedBaseURL(base)
+            if p.runOCR { try bind(.primary, adapter, p.engine, p.model, p.baseURL) }
         }
         return result
     }
@@ -333,11 +390,12 @@ public enum WorkerProcessClient: Sendable {
                 DispatchQueue.global(qos: .userInitiated).async {
                     continuation.resume(with: Result {
                         guard !processBox.isCancelled else { throw CancellationError() }
-                        let (preparedRequest, stagedInputs) = try prepareStagedInputs(for: request)
-                        defer { cleanupStagedInputs(stagedInputs) }
-                        let requestData = try WorkerProtocol.encodeNDJSONLine(preparedRequest)
-                        return try runBlocking(requestData: requestData, request: preparedRequest, launch: launch, id: id,
-                                               processBox: processBox, deadline: deadline, onEvent: onEvent)
+                        return try withStagedInputs(for: request) { preparedRequest in
+                            guard !processBox.isCancelled else { throw CancellationError() }
+                            let requestData = try WorkerProtocol.encodeNDJSONLine(preparedRequest)
+                            return try runBlocking(requestData: requestData, request: preparedRequest, launch: launch, id: id,
+                                                   processBox: processBox, deadline: deadline, onEvent: onEvent)
+                        }
                     })
                 }
             }
@@ -346,6 +404,12 @@ public enum WorkerProcessClient: Sendable {
         } onCancel: {
             processBox.terminateTreeAndClear()
         }
+    }
+
+    package static func withStagedInputs<R>(for request: WorkerRequest, body: (WorkerRequest) throws -> R) throws -> R {
+        let (prepared, directory) = try prepareStagedInputs(for: request)
+        defer { cleanupStagedInputs(directory) }
+        return try body(prepared)
     }
 
     private static func prepareStagedInputs(for request: WorkerRequest) throws -> (WorkerRequest, URL?) {
@@ -361,7 +425,7 @@ public enum WorkerProcessClient: Sendable {
         return (request, nil)
     }
 
-    /// Stages validated Stage 1 crops inside `Cache/<jobID>/reextract/.../staged_inputs/crops/` (or `shootout/`)
+    /// Stages validated Stage 1 crops inside `Cache/<jobID>/reextract/.../staged_inputs/<request>/crops/` (or `shootout/`)
     /// via `clonefile(CLONE_NOFOLLOW)` so `selective_reextract` stays strictly confined to `outputDir`.
     private static func prepareSelectiveReextractInputs(for request: WorkerRequest) throws -> (WorkerRequest, URL?) {
         guard request.command == .selectiveReextract,
@@ -423,8 +487,7 @@ public enum WorkerProcessClient: Sendable {
             return (request, nil)
         }
 
-        let stagingDir = outputURL.appending(component: stage2StagedInputsFolder, directoryHint: .isDirectory)
-        try resetStagingDirectory(stagingDir)
+        let stagingDir = try makeStagingDirectory(in: outputURL)
         do {
             let stagedCropsDir = stagingDir.appending(component: "crops", directoryHint: .isDirectory)
             try ProjectStorageLayout.checkDirectory(stagedCropsDir, create: true)
@@ -449,7 +512,7 @@ public enum WorkerProcessClient: Sendable {
         return (updated, stagingDir)
     }
 
-    /// Stages validated raw sign crops inside `Cache/<jobID>/raw_sign_ocr/staged_inputs/crops/` via
+    /// Stages validated raw sign crops inside `Cache/<jobID>/raw_sign_ocr/staged_inputs/<request>/crops/` via
     /// `clonefile(CLONE_NOFOLLOW)` so the worker stays strictly confined to `outputDir`.
     private static func prepareRawSignInputs(for request: WorkerRequest) throws -> (WorkerRequest, URL?) {
         guard request.command == .rawSignOCR,
@@ -501,8 +564,7 @@ public enum WorkerProcessClient: Sendable {
             return (request, nil)
         }
 
-        let stagingDir = outputURL.appending(component: stage2StagedInputsFolder, directoryHint: .isDirectory)
-        try resetStagingDirectory(stagingDir)
+        let stagingDir = try makeStagingDirectory(in: outputURL)
         do {
             let stagedCropsDir = stagingDir.appending(component: "crops", directoryHint: .isDirectory)
             try ProjectStorageLayout.checkDirectory(stagedCropsDir, create: true)
@@ -620,8 +682,7 @@ public enum WorkerProcessClient: Sendable {
             return (request, nil)
         }
 
-        let stagingDir = outputURL.appending(component: stage2StagedInputsFolder, directoryHint: .isDirectory)
-        try resetStagingDirectory(stagingDir)
+        let stagingDir = try makeStagingDirectory(in: outputURL)
         do {
             if !cropPlans.isEmpty {
                 let stagedCropsDir = stagingDir.appending(component: "crops", directoryHint: .isDirectory)
@@ -669,17 +730,14 @@ public enum WorkerProcessClient: Sendable {
         return path.hasPrefix(prefix)
     }
 
-    private static func resetStagingDirectory(_ directory: URL) throws {
-        var info = stat()
-        if lstat(directory.path, &info) == 0 {
-            guard (info.st_mode & S_IFMT) == S_IFDIR else {
-                throw CocoaError(.fileWriteNoPermission)
-            }
-            try FileManager.default.removeItem(at: directory)
-        } else if errno != ENOENT {
+    private static func makeStagingDirectory(in output: URL) throws -> URL {
+        let root = output.appending(component: stage2StagedInputsFolder, directoryHint: .isDirectory)
+        try ProjectStorageLayout.checkDirectory(root, create: true)
+        let directory = root.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        guard mkdir(directory.path, 0o700) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        try ProjectStorageLayout.checkDirectory(directory, create: true)
+        return directory
     }
 
     private static func stageRegularFile(from source: URL, to destination: URL, limit: Int) throws {

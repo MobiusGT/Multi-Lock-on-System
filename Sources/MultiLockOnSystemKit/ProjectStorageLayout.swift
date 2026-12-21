@@ -176,7 +176,7 @@ public struct ProjectStorageLayout: Sendable, Equatable {
     /// Check the whole chain, including dangling links. macOS exposes its temporary
     /// directory through /var or /tmp. Expand only those system-owned aliases.
     @discardableResult
-    static func checkDirectory(_ url: URL, create: Bool = false) throws -> Bool {
+    package static func checkDirectory(_ url: URL, create: Bool = false) throws -> Bool {
         var path = url.path
         guard url.isFileURL, path.hasPrefix("/"), !path.contains("\0"),
               !path.split(separator: "/").contains("..") else { throw CocoaError(.fileReadInvalidFileName) }

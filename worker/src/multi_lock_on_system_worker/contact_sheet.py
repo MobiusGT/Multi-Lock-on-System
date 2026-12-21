@@ -3,42 +3,29 @@
 from __future__ import annotations
 
 import hashlib
-import stat
-import os
-import tempfile
-from dataclasses import dataclass, field
+from io import BytesIO
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Sequence
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .safety import prompt_field
+from .safety import atomic_output, confined_bytes, prompt_field
 
 Image.MAX_IMAGE_PIXELS = 40_000_000
 
 
-def safe_image_path(p: Path, allowed_roots: Sequence[Path] | None, *, limit: int = 25 * 1024**2) -> Path | None:
+def safe_image_bytes(p: Path, allowed_roots: Sequence[Path] | None, *, limit: int = 25 * 1024**2) -> bytes | None:
     try:
-        if not p.is_absolute() or ".." in p.parts or p.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+        if p.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
             return None
-        info = p.lstat()
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= min(limit, 32 * 1024**2):
-            return None
-        resolved = p.resolve(strict=True)
-        if allowed_roots is not None and not any(
-            not root.is_symlink() and resolved.is_relative_to(root.resolve(strict=True)) for root in allowed_roots if root.exists()
-        ):
-            return None
-        with resolved.open("rb") as file:
-            header = file.read(8)
-        if header != b"\x89PNG\r\n\x1a\n" and not header.startswith(b"\xff\xd8\xff"):
-            return None
-        with Image.open(resolved, formats=("PNG", "JPEG")) as image:
+        data = confined_bytes(p, allowed_roots, min(limit, 32 * 1024**2))
+        with Image.open(BytesIO(data), formats=("PNG", "JPEG")) as image:
             if max(image.size) > 4096 or image.width * image.height > Image.MAX_IMAGE_PIXELS:
                 return None
             image.verify()
-        return resolved
-    except Exception:
+        return data
+    except (OSError, ValueError, OverflowError, SyntaxError, Image.DecompressionBombError):
         return None
 
 
@@ -48,18 +35,15 @@ def _canvas(width: int, height: int) -> Image.Image:
     return Image.new("RGB", (width, height), color=BG_CANVAS)
 
 
-def _save_sheet(canvas: Image.Image, path: Path) -> None:
-    if path.parent.is_symlink() or path.is_symlink():
-        raise ValueError("Unsafe sheet output.")
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
-        tmp = Path(file.name)
-    try:
-        canvas.save(tmp, format="PNG", compress_level=6)
-        if tmp.stat().st_size > 32 * 1024**2:
-            raise ValueError("Contact sheet exceeds 32 MiB.")
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+def _save_sheet(canvas: Image.Image, path: Path) -> bytes:
+    buffer = BytesIO()
+    canvas.save(buffer, format="PNG", compress_level=6)
+    if buffer.tell() > 32 * 1024**2:
+        raise ValueError("Contact sheet exceeds 32 MiB.")
+    data = buffer.getvalue()
+    with atomic_output(path) as file:
+        file.write(data)
+    return data
 
 
 MIN_SHEET_CONTENT_WIDTH = 640
@@ -99,6 +83,7 @@ class CueSpec:
     is_missing_line_probe: bool = False
     is_typeset_sweep_probe: bool = False
     is_bitmap_subtitle: bool = False
+    crop_data: bytes | None = field(default=None, repr=False)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> CueSpec:
@@ -124,6 +109,7 @@ class StyleSampleSpec:
     label: str
     zone: str
     image_path: str
+    image_data: bytes | None = field(default=None, repr=False)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> StyleSampleSpec:
@@ -213,6 +199,8 @@ class ContactSheetArtifact:
     style_samples: list[StyleSampleSpec] = field(default_factory=list)
     style_reference_sheet_path: str | None = None
     columns: int = 1
+    sheet_data: bytes = field(default=b"", repr=False)
+    style_data: bytes | None = field(default=None, repr=False)
 
 
 def format_timestamp_ms(ms: int) -> str:
@@ -271,13 +259,13 @@ def trim_uniform_dark_padding(
     return rgb.crop((left, top, right, bottom))
 
 
-def compute_crop_dedup_signature(crop_path: str, allowed_roots: Sequence[Path] | None = None) -> str | None:
+def compute_crop_dedup_signature(crop_path: str, allowed_roots: Sequence[Path] | None = None, data: bytes | None = None) -> str | None:
     """Hash the actual trimmed pixels so a small glyph change cannot collide with a perceptual hash."""
     try:
-        path = safe_image_path(Path(crop_path), allowed_roots)
+        path = data or safe_image_bytes(Path(crop_path), allowed_roots)
         if path is None:
             return None
-        with Image.open(path, formats=("PNG", "JPEG")) as image:
+        with Image.open(BytesIO(path), formats=("PNG", "JPEG")) as image:
             trimmed = trim_uniform_dark_padding(image)
             low, high = trimmed.convert("L").getextrema()
             if high - low < 12:
@@ -304,7 +292,7 @@ def deduplicate_cues_by_crop(
 
     for cue in cues:
         # Missing-line probes and typeset probes carry distinct spatial context; deduplicate standard/bitmap cues.
-        sig = None if cue.is_missing_line_probe or cue.is_typeset_sweep_probe else compute_crop_dedup_signature(cue.crop_path, allowed_roots)
+        sig = None if cue.is_missing_line_probe or cue.is_typeset_sweep_probe else compute_crop_dedup_signature(cue.crop_path, allowed_roots, cue.crop_data)
         if sig is not None and sig in sig_to_canonical_id:
             canon_id = sig_to_canonical_id[sig]
             duplicates.setdefault(canon_id, []).append(cue)
@@ -393,9 +381,9 @@ def split_into_batches(
 
 def _load_crop_image(cue: CueSpec, *, trim_dark_padding: bool = True, allowed_roots=None) -> Image.Image:
     try:
-        path = safe_image_path(Path(cue.crop_path), allowed_roots)
+        path = cue.crop_data or safe_image_bytes(Path(cue.crop_path), allowed_roots)
         if path:
-            with Image.open(path, formats=("PNG", "JPEG")) as img:
+            with Image.open(BytesIO(path), formats=("PNG", "JPEG")) as img:
                 return trim_uniform_dark_padding(img) if trim_dark_padding else img.convert("RGB")
     except Exception:
         pass
@@ -412,14 +400,15 @@ def build_style_samples_strip(
     style_samples: Sequence[StyleSampleSpec],
     output_path: Path,
     allowed_roots: Sequence[Path] | None = None,
+    snapshots: list[bytes] | None = None,
 ) -> str | None:
     """Builds a compact vertical labeled PNG of Target Style Samples for single-image VLM endpoints."""
     loaded: list[tuple[StyleSampleSpec, Image.Image]] = []
     for sample in style_samples[:2]:
         try:
-            path = safe_image_path(Path(sample.image_path), allowed_roots)
+            path = sample.image_data or safe_image_bytes(Path(sample.image_path), allowed_roots)
             if path:
-                with Image.open(path, formats=("PNG", "JPEG")) as img:
+                with Image.open(BytesIO(path), formats=("PNG", "JPEG")) as img:
                     loaded.append((sample, trim_uniform_dark_padding(img)))
         except Exception:
             continue
@@ -470,8 +459,9 @@ def build_style_samples_strip(
         draw.rectangle([crop_x - 1, y - 1, crop_x + im.width, y + im.height], outline=BORDER_CROP, width=1)
         y += im.height + CROP_PADDING_Y
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    _save_sheet(canvas, output_path)
+    data = _save_sheet(canvas, output_path)
+    if snapshots is not None:
+        snapshots.append(data)
     return str(output_path)
 
 
@@ -515,6 +505,7 @@ def build_contact_sheet(
     output_dir: Path,
     *,
     style_reference_sheet_path: str | None = None,
+    style_data: bytes | None = None,
     trim_dark_padding: bool = True,
     allow_two_column: bool = True,
     allowed_roots: Sequence[Path] | None = None,
@@ -524,6 +515,19 @@ def build_contact_sheet(
     if not batch.cues:
         raise ValueError("Cannot build a contact sheet from an empty Stage2Batch.")
 
+    # Pin the inputs of this batch only. Local OCR and remote adapters share these snapshots.
+    pinned = []
+    total_bytes = 0
+    for cue in batch.cues:
+        data = cue.crop_data or safe_image_bytes(Path(cue.crop_path), allowed_roots)
+        total_bytes += len(data) if data else 0
+        if total_bytes > 256 * 1024**2:
+            raise ValueError("Crop batch exceeds 256 MiB.")
+        pinned.append(replace(cue, crop_data=data, crop_path=""))
+    batch = replace(batch, cues=pinned, style_samples=[
+        replace(sample, image_data=sample.image_data or safe_image_bytes(Path(sample.image_path), allowed_roots))
+        for sample in batch.style_samples[:2]
+    ])
     raw_images = []
     # Reserve room for headers and separators before retaining each tile.
     max_height = max(1, (16384 - 2 * OUTER_PADDING) // len(batch.cues) - HEADER_HEIGHT - 2 * CROP_PADDING_Y - SEPARATOR_HEIGHT)
@@ -612,13 +616,13 @@ def build_contact_sheet(
             y += row_heights[r]
 
         sheets_dir = output_dir / "sheets"
-        sheets_dir.mkdir(parents=True, exist_ok=True)
         sheet_path = sheets_dir / f"sheet_{batch.batch_index + 1:03d}.png"
-        _save_sheet(canvas, sheet_path)
+        sheet_data = _save_sheet(canvas, sheet_path)
 
         return ContactSheetArtifact(
             batch_index=batch.batch_index,
             sheet_path=str(sheet_path),
+            sheet_data=sheet_data, style_data=style_data,
             width=sheet_width,
             height=total_height,
             entries=entries,
@@ -702,13 +706,13 @@ def build_contact_sheet(
         y += im.height + CROP_PADDING_Y
 
     sheets_dir = output_dir / "sheets"
-    sheets_dir.mkdir(parents=True, exist_ok=True)
     sheet_path = sheets_dir / f"sheet_{batch.batch_index + 1:03d}.png"
-    _save_sheet(canvas, sheet_path)
+    sheet_data = _save_sheet(canvas, sheet_path)
 
     return ContactSheetArtifact(
         batch_index=batch.batch_index,
         sheet_path=str(sheet_path),
+        sheet_data=sheet_data, style_data=style_data,
         width=sheet_width,
         height=total_height,
         entries=entries,

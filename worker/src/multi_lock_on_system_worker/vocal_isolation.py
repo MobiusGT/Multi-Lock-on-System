@@ -15,9 +15,10 @@ Supports three modes:
 from __future__ import annotations
 
 import math
+import re
+from concurrent.futures import CancelledError
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,7 @@ from typing import Any, Callable, Sequence
 import numpy as np
 
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
-from multi_lock_on_system_worker.safety import output_directory, redact
+from multi_lock_on_system_worker.safety import atomic_output, confined_file, local_subprocess_environment, output_directory, redact
 
 VOCAL_ISOLATION_MODES = frozenset({"off", "spectral_vocal_focus", "neural_if_installed"})
 MAX_WAV_BYTES = 2 * 1024**3
@@ -76,29 +77,13 @@ def validate_wav_input_path(
     """Validates a regular, non-symlink WAV path confined to `allowed_roots` when supplied."""
     if not wav_path.is_absolute() or ".." in wav_path.parts:
         raise VocalIsolationError("Unsafe WAV path: must be absolute with no parent traversal.")
-    if wav_path.is_symlink():
-        raise VocalIsolationError("Refusing symlinked WAV input.")
     try:
-        info = wav_path.lstat()
-    except OSError as exc:
-        raise VocalIsolationError(f"Audio WAV file not accessible: {exc}") from exc
-    if not stat.S_ISREG(info.st_mode) or info.st_size <= 0 or info.st_size > MAX_WAV_BYTES:
-        raise VocalIsolationError("Expected a regular non-empty WAV file up to 2 GiB.")
-    resolved = wav_path.resolve(strict=True)
-    if allowed_roots is not None:
-        confined = False
-        for root in allowed_roots:
-            if not root.exists() or root.is_symlink():
-                continue
-            try:
-                if resolved.is_relative_to(root.resolve(strict=True)):
-                    confined = True
-                    break
-            except OSError:
-                continue
-        if not confined:
-            raise VocalIsolationError("Audio WAV path escapes allowed cache root.")
-    return resolved
+        with confined_file(wav_path, allowed_roots, MAX_WAV_BYTES) as file:
+            if not os.fstat(file.fileno()).st_size:
+                raise VocalIsolationError("Empty audio WAV.")
+    except (OSError, ValueError, OverflowError) as exc:
+        raise VocalIsolationError("Unsafe WAV input.") from exc
+    return wav_path
 
 
 def detect_local_neural_separator() -> tuple[str, str] | None:
@@ -121,23 +106,12 @@ def detect_local_neural_separator() -> tuple[str, str] | None:
     return None
 
 
-def _read_pcm_wav_float32(wav_path: Path) -> tuple[np.ndarray, int]:
-    """Reads an uncompressed PCM WAV into float32 array of shape `(n_frames, n_channels)` in `[-1, 1]`."""
-    try:
-        with wave.open(str(wav_path), "rb") as wf:
-            n_channels = wf.getnchannels()
-            sampwidth = wf.getsampwidth()
-            sample_rate = wf.getframerate()
-            n_frames = wf.getnframes()
-            if n_channels <= 0 or sample_rate <= 0:
-                raise VocalIsolationError("WAV file has invalid audio stream parameters.")
-            raw = wf.readframes(n_frames)
-    except wave.Error as exc:
-        raise VocalIsolationError(f"Unsupported or corrupt WAV file: {exc}") from exc
+BLOCK_FRAMES = 32768
+OVERLAP = 2048
+MAX_DURATION_SECONDS = 8 * 3600
 
-    if n_frames == 0 or not raw:
-        return np.zeros((0, n_channels), dtype=np.float32), sample_rate
 
+def _decode_pcm(raw: bytes, sampwidth: int, n_channels: int) -> np.ndarray:
     if sampwidth == 1:
         samples = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
     elif sampwidth == 2:
@@ -156,43 +130,7 @@ def _read_pcm_wav_float32(wav_path: Path) -> tuple[np.ndarray, int]:
     else:
         raise VocalIsolationError(f"Unsupported WAV sample width: {sampwidth} bytes.")
 
-    total_samples = (samples.size // n_channels) * n_channels
-    samples = samples[:total_samples].reshape(-1, n_channels)
-    return samples, sample_rate
-
-
-def _write_mono_wav_atomic(samples: np.ndarray, sample_rate: int, output_path: Path) -> Path:
-    if output_path.is_symlink() or output_path.parent.is_symlink():
-        raise VocalIsolationError("Refusing symlinked vocal isolation output path.")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    clipped = np.clip(samples, -1.0, 1.0)
-    pcm16 = np.round(clipped * 32767.0).astype("<i2")
-
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=output_path.parent, suffix=".wav.tmp", delete=False) as tmp:
-            tmp_path = Path(tmp.name)
-        with wave.open(str(tmp_path), "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(int(sample_rate))
-            wf.writeframes(pcm16.tobytes())
-        os.replace(tmp_path, output_path)
-        return output_path
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-
-
-def _resample_linear(signal: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
-    if src_rate == dst_rate or signal.size == 0:
-        return signal.astype(np.float32, copy=False)
-    dst_len = max(1, int(round(signal.size * (dst_rate / float(src_rate)))))
-    if dst_len == 1:
-        return signal[:1].astype(np.float32, copy=False)
-    x_old = np.linspace(0.0, 1.0, num=signal.size, endpoint=True, dtype=np.float64)
-    x_new = np.linspace(0.0, 1.0, num=dst_len, endpoint=True, dtype=np.float64)
-    return np.interp(x_new, x_old, signal.astype(np.float64)).astype(np.float32)
+    return samples.reshape(-1, n_channels)
 
 
 def _stft(signal: np.ndarray, n_fft: int, hop: int) -> tuple[np.ndarray, int]:
@@ -245,34 +183,15 @@ def _speech_band_mask(freqs: np.ndarray) -> np.ndarray:
     return mask
 
 
-def isolate_vocals_spectral(
-    input_wav_path: Path,
-    output_wav_path: Path,
-    *,
-    allowed_roots: Sequence[Path] | None = None,
-    target_sample_rate: int = TARGET_SAMPLE_RATE,
-) -> Path:
-    """Runs deterministic zero-extra-dependency local vocal isolation.
-
-    - Stereo inputs use Mid-Side STFT vocal focusing (suppressing panned/wide BGM while
-      preserving center-panned dialogue) plus speech-band (85 Hz - 8 kHz) filtering.
-    - Mono inputs apply speech-band shaping and conservative stationary-noise Wiener masking.
-    """
-    validated_in = validate_wav_input_path(input_wav_path, allowed_roots=allowed_roots)
-    samples, sample_rate = _read_pcm_wav_float32(validated_in)
-
-    out_rate = int(target_sample_rate) if target_sample_rate > 0 else sample_rate
-    if samples.shape[0] == 0:
-        return _write_mono_wav_atomic(np.zeros(0, dtype=np.float32), out_rate, output_wav_path)
-
+def _focus_block(samples: np.ndarray, out_rate: int) -> np.ndarray:
     n_channels = samples.shape[1]
     n_fft = 1024
     hop = 256
     eps = 1e-8
 
     if n_channels >= 2:
-        left = _resample_linear(samples[:, 0], sample_rate, out_rate)
-        right = _resample_linear(samples[:, 1], sample_rate, out_rate)
+        left = samples[:, 0]
+        right = samples[:, 1]
         mid = 0.5 * (left + right)
         side = 0.5 * (left - right)
 
@@ -301,7 +220,7 @@ def isolate_vocals_spectral(
         isolated_spec = mid_spec * ms_gain * band * wiener
         isolated = _istft(isolated_spec, n_fft, hop, orig_len)
     else:
-        mono = _resample_linear(samples[:, 0], sample_rate, out_rate)
+        mono = samples[:, 0]
         spec, orig_len = _stft(mono, n_fft, hop)
         psd = np.abs(spec) ** 2
         freqs = np.fft.rfftfreq(n_fft, d=1.0 / float(out_rate))
@@ -318,7 +237,86 @@ def isolate_vocals_spectral(
     if peak > 0.99 and math.isfinite(peak):
         isolated = isolated * (0.98 / peak)
 
-    return _write_mono_wav_atomic(isolated, out_rate, output_wav_path)
+    return isolated
+
+
+def _wav_budget(wf, out_rate: int) -> int:
+    rate, frames = wf.getframerate(), wf.getnframes()
+    channels, width = wf.getnchannels(), wf.getsampwidth()
+    if not (8000 <= rate <= 192000 and 8000 <= out_rate <= 48000 and 1 <= channels <= 8 and 1 <= width <= 4):
+        raise VocalIsolationError("Unsupported WAV format or sample rate.")
+    total = round(frames * out_rate / rate)
+    if (frames > MAX_DURATION_SECONDS * rate or frames * channels * width > MAX_WAV_BYTES
+            or total * 2 > MAX_WAV_BYTES):
+        raise VocalIsolationError("WAV exceeds the audio frame budget.")
+    return total
+
+
+def _resampled_block(wf, start: int, end: int, out_rate: int) -> np.ndarray:
+    # Use absolute sample positions, so a nonintegral rate ratio never drifts at a seam.
+    positions = np.arange(start, end, dtype=np.float64) * wf.getframerate() / out_rate
+    first = int(positions[0])
+    count = min(wf.getnframes(), int(positions[-1]) + 2) - first
+    wf.setpos(first)
+    raw = wf.readframes(count)
+    if len(raw) != count * wf.getnchannels() * wf.getsampwidth():
+        raise VocalIsolationError("Truncated WAV data.")
+    data = _decode_pcm(raw, wf.getsampwidth(), wf.getnchannels())
+    if wf.getframerate() == out_rate:
+        return data[:end - start]
+    x = np.arange(first, first + count)
+    return np.column_stack([np.interp(positions, x, column) for column in data.T]).astype(np.float32)
+
+
+def _stream_wav(source: Path, destination: Path, roots, rate: int, *, spectral: bool,
+                cancelled: Callable[[], bool] | None = None) -> Path:
+    if source == destination or (destination.exists() and source.samefile(destination)):
+        raise VocalIsolationError("Refusing to replace source audio.")
+    try:
+        with confined_file(source, roots, MAX_WAV_BYTES) as file, wave.open(file, "rb") as wf:
+            total = _wav_budget(wf, rate)
+            with atomic_output(destination) as output, wave.open(output, "wb") as writer:
+                writer.setparams((1, 2, rate, total, "NONE", "not compressed"))
+                tail = None
+                fade = np.linspace(0, 1, OVERLAP, dtype=np.float32)
+                start = 0
+                # The analysis window has a 256-sample hop. Keep blocks phase aligned
+                # and blend the carried synthesis tail before emitting each new block.
+                while start < total:
+                    if cancelled and cancelled():
+                        raise CancelledError()
+                    end = min(start + BLOCK_FRAMES, total)
+                    block = _resampled_block(wf, start, end, rate)
+                    signal = _focus_block(block, rate) if spectral else block.mean(axis=1)
+                    if tail is not None:
+                        signal[:OVERLAP] = tail * (1 - fade) + signal[:OVERLAP] * fade
+                    emit = end - start if end == total else BLOCK_FRAMES - OVERLAP
+                    tail = signal[emit:].copy()
+                    writer.writeframesraw(np.rint(np.clip(signal[:emit], -1, 1) * 32767).astype("<i2").tobytes())
+                    start += emit
+    except (OSError, ValueError, OverflowError, EOFError, wave.Error) as exc:
+        raise VocalIsolationError("Unsafe or corrupt audio.") from exc
+    return destination
+
+
+def isolate_vocals_spectral(
+    input_wav_path: Path, output_wav_path: Path, *,
+    allowed_roots: Sequence[Path] | None = None, target_sample_rate: int = TARGET_SAMPLE_RATE,
+    cancelled: Callable[[], bool] | None = None,
+) -> Path:
+    return _stream_wav(input_wav_path, output_wav_path, allowed_roots, target_sample_rate,
+                       spectral=True, cancelled=cancelled)
+
+
+def _positive_vocal(path: Path, tool: str) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    stem = path.stem.lower()
+    if tool == "demucs":
+        return stem == "vocals"
+    if re.search(r"(^|[^a-z])(no|non|minus|instrumental|accompaniment|other|drums|bass)([^a-z]|$)", stem):
+        return False
+    return bool(re.fullmatch(r"vocals|.+[_ -](?:vocals|\(vocals\))(?:[_ -].+)?", stem))
 
 
 def _run_neural_separator_cli(
@@ -330,7 +328,7 @@ def _run_neural_separator_cli(
     timeout_seconds: int = 600,
 ) -> Path:
     """Invokes a locally installed `audio-separator` or `demucs` binary strictly offline."""
-    env = os.environ.copy()
+    env = local_subprocess_environment()
     env["HF_HUB_OFFLINE"] = "1"
     env["TRANSFORMERS_OFFLINE"] = "1"
 
@@ -358,30 +356,21 @@ def _run_neural_separator_cli(
             ]
 
         proc = subprocess.run(
-            cmd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            check=False,
+            cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=timeout_seconds, check=False,
         )
         if proc.returncode != 0:
-            detail = redact(proc.stderr or proc.stdout or f"exit {proc.returncode}")
-            raise VocalIsolationError(f"{tool_name} failed: {detail}")
+            raise VocalIsolationError(f"{tool_name} exited with status {proc.returncode}.")
 
-        candidates = sorted(
-            p for p in work_path.rglob("*.wav")
-            if p.is_file() and not p.is_symlink() and "vocal" in p.name.lower()
-        )
-        if not candidates:
-            candidates = sorted(p for p in work_path.rglob("*.wav") if p.is_file() and not p.is_symlink())
-        if not candidates:
-            raise VocalIsolationError(f"{tool_name} finished without producing a vocal WAV stem.")
-
-        samples, rate = _read_pcm_wav_float32(candidates[0])
-        mono = np.mean(samples, axis=1) if samples.ndim == 2 and samples.shape[1] > 1 else samples.reshape(-1)
-        resampled = _resample_linear(mono, rate, TARGET_SAMPLE_RATE)
-        return _write_mono_wav_atomic(resampled, TARGET_SAMPLE_RATE, output_wav)
+        selected = None
+        for candidate in work_path.rglob("*.wav"):
+            if _positive_vocal(candidate, tool_name):
+                if selected is not None:
+                    raise VocalIsolationError("Ambiguous vocal WAV stems.")
+                selected = candidate
+        if selected is None:
+            raise VocalIsolationError("No positive vocal WAV stem.")
+        return _stream_wav(selected, output_wav, [work_path], TARGET_SAMPLE_RATE, spectral=False)
 
 
 def isolate_vocals(
@@ -393,6 +382,7 @@ def isolate_vocals(
     detect_fn: Callable[[], tuple[str, str] | None] | None = None,
     neural_runner: Callable[[str, str, Path, Path], Path] | None = None,
     on_memory: Callable[[MemoryReleaseReport], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> VocalIsolationResult:
     """Applies opt-in vocal isolation into `output_dir`, preserving raw source media untouched."""
     normalized_mode = normalize_vocal_isolation_mode(mode)
@@ -409,63 +399,33 @@ def isolate_vocals(
     confined_out_dir = output_directory(str(output_dir), "vocal_isolated")
     stem = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in validated_in.stem)[:48] or "audio"
 
+    warning = None
+    released = False
     if normalized_mode == "neural_if_installed":
-        detector = detect_local_neural_separator if detect_fn is None else detect_fn
-        detected = detector()
-        if detected is not None:
+        detected = (detect_fn or detect_local_neural_separator)()
+        if detected is None:
+            warning = "Local neural vocal separator is not installed; fell back to Spectral Vocal Focus."
+        else:
             tool_name, executable = detected
             neural_out = confined_out_dir / f"{stem}_vocal_{tool_name.replace('-', '_')}.wav"
-            runner = _run_neural_separator_cli if neural_runner is None else neural_runner
-            memory_released = False
             try:
-                written = runner(tool_name, executable, validated_in, neural_out)
-                return VocalIsolationResult(
-                    mode=normalized_mode,
-                    applied=True,
-                    backend=tool_name,
-                    output_wav_path=written,
-                    memory_released=True,
-                )
+                if cancelled and cancelled():
+                    raise CancelledError()
+                with confined_file(validated_in, allowed_roots, MAX_WAV_BYTES) as source, wave.open(source, "rb") as wf:
+                    _wav_budget(wf, TARGET_SAMPLE_RATE)
+                written = (neural_runner or _run_neural_separator_cli)(tool_name, executable, validated_in, neural_out)
+            except CancelledError:
+                raise
             except Exception as exc:
-                warning = (
-                    f"Local neural separator ({tool_name}) could not run offline ({redact(exc)}); "
-                    "fell back to Spectral Vocal Focus."
-                )
-                spectral_out = confined_out_dir / f"{stem}_vocal_spectral.wav"
-                written = isolate_vocals_spectral(validated_in, spectral_out, allowed_roots=allowed_roots)
-                return VocalIsolationResult(
-                    mode=normalized_mode,
-                    applied=True,
-                    backend="spectral_vocal_focus",
-                    output_wav_path=written,
-                    warning=warning,
-                    memory_released=memory_released,
-                )
+                warning = f"Local neural separator ({tool_name}) failed ({redact(exc)}); fell back to Spectral Vocal Focus."
             finally:
                 report = release_accelerator_memory(f"vocal_isolation_{tool_name}")
-                memory_released = report.released_any
-                if on_memory is not None:
+                released = report.released_any
+                if on_memory:
                     on_memory(report)
-        else:
-            warning = (
-                "Local neural vocal separator (demucs / audio-separator) is not installed; "
-                "fell back to Spectral Vocal Focus."
-            )
-            spectral_out = confined_out_dir / f"{stem}_vocal_spectral.wav"
-            written = isolate_vocals_spectral(validated_in, spectral_out, allowed_roots=allowed_roots)
-            return VocalIsolationResult(
-                mode=normalized_mode,
-                applied=True,
-                backend="spectral_vocal_focus",
-                output_wav_path=written,
-                warning=warning,
-            )
+            if warning is None:
+                return VocalIsolationResult(normalized_mode, True, tool_name, written, memory_released=released)
 
     spectral_out = confined_out_dir / f"{stem}_vocal_spectral.wav"
-    written = isolate_vocals_spectral(validated_in, spectral_out, allowed_roots=allowed_roots)
-    return VocalIsolationResult(
-        mode="spectral_vocal_focus",
-        applied=True,
-        backend="spectral_vocal_focus",
-        output_wav_path=written,
-    )
+    written = isolate_vocals_spectral(validated_in, spectral_out, allowed_roots=allowed_roots, cancelled=cancelled)
+    return VocalIsolationResult(normalized_mode, True, "spectral_vocal_focus", written, warning, released)

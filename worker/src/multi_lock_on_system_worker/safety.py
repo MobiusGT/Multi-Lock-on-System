@@ -1,6 +1,9 @@
 """Small shared limits for worker input, provider output and checkpoints."""
 
+from contextlib import contextmanager
 import hashlib
+import secrets
+import sys
 import json
 import math
 import os
@@ -23,11 +26,26 @@ def _number(token: str) -> int | float:
     return value
 
 
+def _validate_strings(value: Any) -> None:
+    # json.loads combines valid surrogate pairs, but retains isolated halves.
+    if isinstance(value, str):
+        value.encode("utf-8")
+    elif isinstance(value, list):
+        for child in value:
+            _validate_strings(child)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            key.encode("utf-8")
+            _validate_strings(child)
+
+
 def bounded_json(raw: str | bytes) -> Any:
     if len(raw) > MAX_BODY or isinstance(raw, str) and len(raw.encode()) > MAX_BODY:
         raise ValueError("JSON exceeds 8 MiB.")
     try:
-        return json.loads(raw, parse_int=_number, parse_float=_number, parse_constant=_number)
+        value = json.loads(raw, parse_int=_number, parse_float=_number, parse_constant=_number)
+        _validate_strings(value)
+        return value
     except RecursionError as exc:
         raise ValueError("JSON nesting too deep.") from exc
 
@@ -58,36 +76,115 @@ def redact(value: Any) -> str:
     return text[:1024]
 
 
+_LOCAL_ENV = frozenset({
+    "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "USER", "LOGNAME", "LANG", "LANGUAGE", "TZ",
+    "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME",
+    "VIRTUAL_ENV", "XDG_CACHE_HOME", "HF_HOME", "TORCH_HOME", "HF_HUB_CACHE", "HF_HUB_OFFLINE",
+    "TRANSFORMERS_OFFLINE", "PYTHONIOENCODING", "PYTHONUNBUFFERED", "OMP_NUM_THREADS",
+})
+
+
+def local_subprocess_environment() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k in _LOCAL_ENV}
+
+
+def _absolute(path: Path) -> Path:
+    if not path.is_absolute() or ".." in path.parts or "\0" in str(path):
+        raise ValueError("Expected a confined absolute path.")
+    # macOS system aliases only. Never resolve a user-controlled component.
+    if sys.platform == "darwin" and path.parts[1:2] in (("var",), ("tmp",)):
+        return Path("/private").joinpath(*path.parts[1:])
+    return path
+
+
+@contextmanager
+def directory_fd(path: Path, *, create: bool = False):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parts = _absolute(path).parts[1:]
+    fd = os.open("/", flags)
+    try:
+        for name in parts:
+            if create:
+                try:
+                    os.mkdir(name, mode=0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def output_directory(value: Any, label: str) -> Path:
-    path = Path(value) if value else Path(tempfile.mkdtemp(prefix=f"mlos-{label}-"))
-    if path.is_symlink() or ".." in path.parts:
-        raise ValueError("Unsafe worker output directory.")
-    path.mkdir(parents=True, exist_ok=True)
-    return path.resolve(strict=True)
+    path = _absolute(Path(value) if value else Path(tempfile.mkdtemp(prefix=f"mlos-{label}-")))
+    try:
+        with directory_fd(path, create=True):
+            return path
+    except OSError as exc:
+        raise ValueError("Unsafe worker output directory.") from exc
+
+
+@contextmanager
+def confined_file(path: Path, roots, limit: int):
+    path = _absolute(path)
+    if roots is not None and not any(path.is_relative_to(_absolute(root)) for root in roots):
+        raise ValueError("Input escapes the allowed root.")
+    with directory_fd(path.parent) as parent:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("Expected a regular file.")
+            if info.st_size > limit:
+                raise OverflowError("File exceeds its size limit.")
+            yield file
+
+
+def confined_bytes(path: Path, roots, limit: int) -> bytes:
+    with confined_file(path, roots, limit) as file:
+        data = file.read(limit + 1)
+        if len(data) > limit:
+            raise OverflowError("File grew beyond its size limit.")
+        return data
+
+
+@contextmanager
+def atomic_output(path: Path):
+    """Create and promote through the same open directory, even if an ancestor is replaced."""
+    with directory_fd(path.parent, create=True) as parent:
+        name = ".mls-" + secrets.token_hex(16)
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        try:
+            with os.fdopen(fd, "wb") as file:
+                yield file
+            try:
+                info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError("Unsafe output file.")
+            except FileNotFoundError:
+                pass
+            os.replace(name, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+        finally:
+            try:
+                os.unlink(name, dir_fd=parent)
+            except FileNotFoundError:
+                pass
 
 
 def read_json(path: Path) -> Any:
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BODY:
-        raise ValueError("Invalid JSON file.")
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
-        return bounded_json(file.read(MAX_BODY + 1))
+    try:
+        return bounded_json(confined_bytes(path, None, MAX_BODY))
+    except OverflowError as exc:
+        raise ValueError("Invalid JSON file.") from exc
 
 
 def atomic_write_json(path: Path, data: Any) -> None:
-    if path.is_symlink() or path.parent.is_symlink():
-        raise ValueError("Refusing symlinked checkpoint.")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as file:
-            tmp = Path(file.name)
-            json.dump(data, file, ensure_ascii=False, allow_nan=False, sort_keys=True)
-            file.write("\n")
-        os.replace(tmp, path)
-    finally:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
+    with atomic_output(path) as file:
+        for chunk in json.JSONEncoder(ensure_ascii=False, allow_nan=False, sort_keys=True).iterencode(data):
+            file.write(chunk.encode())
+        file.write(b"\n")
 
 
 def fingerprint_for(payload: dict[str, Any]) -> str:

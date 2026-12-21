@@ -31,7 +31,7 @@ from multi_lock_on_system_worker.pgs_bitmap import (
     decode_pgs_subtitles,
 )
 from multi_lock_on_system_worker.line_polish import LinePolishError, run_polish_line
-from multi_lock_on_system_worker.safety import redact
+from multi_lock_on_system_worker.safety import MAX_BODY, redact
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, parse_request_line
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
@@ -337,7 +337,7 @@ def _handle_stage15_stt(
 
     try:
         result = run_stage15_stt(
-            payload,
+            payload, cancelled=_CANCEL_EVENT.is_set,
             on_progress=_on_progress,
             on_memory=_on_memory,
             on_rate_limited=_on_rate_limited,
@@ -1044,15 +1044,27 @@ def run_stdio_loop(
     out_stream: TextIO | None = None,
 ) -> int:
     """Reads NDJSON requests line by line from stdin and writes NDJSON events to stdout."""
-    reader = sys.stdin if in_stream is None else in_stream
+    reader = sys.stdin.buffer if in_stream is None else in_stream
     writer = sys.stdout if out_stream is None else out_stream
 
-    for raw_line in reader:
+    while True:
         if _CANCEL_EVENT.is_set():
             return 143
-        if not raw_line.strip():
-            continue
+        raw_line = reader.readline(MAX_BODY + 1)
+        if not raw_line:
+            break
         try:
+            if len(raw_line) > MAX_BODY:
+                while raw_line and not raw_line.endswith(b"\n" if isinstance(raw_line, bytes) else "\n"):
+                    if _CANCEL_EVENT.is_set():
+                        return 143
+                    raw_line = reader.readline(64 * 1024)
+                raise ProtocolError("request_too_large", "NDJSON record exceeds 8 MiB.")
+            if isinstance(raw_line, bytes):
+                try:
+                    raw_line = raw_line.decode("utf-8")
+                except UnicodeError as exc:
+                    raise ProtocolError("invalid_json", "Invalid UTF-8.") from exc
             request = parse_request_line(raw_line)
         except ProtocolError as exc:
             emit_event(

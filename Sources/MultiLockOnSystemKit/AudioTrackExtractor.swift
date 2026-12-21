@@ -118,6 +118,7 @@ public enum AudioTrackExtractor: Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: ffmpegPath)
         process.arguments = args
+        process.environment = localEnvironment(ProcessInfo.processInfo.environment)
         let errPipe = Pipe()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
@@ -144,5 +145,10 @@ public enum AudioTrackExtractor: Sendable {
         }
 
         return outputWavURL
+    }
+
+    package static func localEnvironment(_ environment: [String: String]) -> [String: String] {
+        let allowed = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ"]
+        return environment.filter { allowed.contains($0.key) }
     }
 }

@@ -14,8 +14,7 @@ Stage 1-3.5 caches:
 
 from __future__ import annotations
 
-import os
-import stat
+from io import BytesIO
 import tempfile
 import time
 import wave
@@ -25,17 +24,17 @@ from typing import Any, Callable, Sequence
 import numpy as np
 from PIL import Image
 
-from multi_lock_on_system_worker.contact_sheet import safe_image_path
+from multi_lock_on_system_worker.contact_sheet import safe_image_bytes
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
-from multi_lock_on_system_worker.safety import output_directory
+from multi_lock_on_system_worker.safety import atomic_output, confined_file, output_directory
 from multi_lock_on_system_worker.stage15_stt import Stage15ProviderError, run_stage15_stt
 from multi_lock_on_system_worker.stage2_ocr import Stage2Provider, Stage2ProviderError, run_stage2_ocr
 from multi_lock_on_system_worker.stage35_qa import Stage35ProviderError, run_stage35_qa
 from multi_lock_on_system_worker.vocal_isolation import (
     VOCAL_ISOLATION_MODES,
     VocalIsolationError,
-    validate_wav_input_path,
+    MAX_WAV_BYTES,
 )
 
 SELECTIVE_REEXTRACT_OPERATIONS = frozenset(
@@ -90,17 +89,17 @@ def _allowed_audio_roots(output_dir: Path, job_id: str) -> list[Path]:
     return roots
 
 
-def _validate_explicit_crop_path(raw_path: str, allowed_roots: Sequence[Path]) -> Path:
-    raw = str(raw_path or "").strip()
-    if not raw or ".." in Path(raw).parts:
-        raise SelectiveReextractError("invalid_path", "Crop path must be an absolute confined image path.")
-    candidate = Path(raw)
-    if candidate.is_symlink():
-        raise SelectiveReextractError("invalid_path", "Refusing symlinked crop image.")
-    validated = safe_image_path(candidate, allowed_roots)
-    if validated is None:
-        raise SelectiveReextractError("invalid_path", f"Crop image is invalid or outside confined root: {candidate.name}")
-    return validated
+def _validate_explicit_crop_path(raw_path: str, allowed_roots: Sequence[Path]) -> bytes:
+    data = safe_image_bytes(Path(raw_path.strip()), allowed_roots)
+    if not data:
+        raise SelectiveReextractError("invalid_path", "Crop image is invalid or outside confined root.")
+    return data
+
+
+def _retain(snapshots: dict[str, bytes], key: str, data: bytes) -> None:
+    if key in snapshots or sum(map(len, snapshots.values())) + len(data) > 256 * 1024**2:
+        raise SelectiveReextractError("invalid_frames", "Duplicate crop or batch over 256 MiB.")
+    snapshots[key] = data
 
 
 def compute_temporal_median_png(
@@ -108,6 +107,8 @@ def compute_temporal_median_png(
     output_path: Path,
     *,
     allowed_roots: Sequence[Path],
+    snapshots: dict[str, bytes] | None = None,
+    cue_id: str = "",
 ) -> Path:
     """Computes a per-pixel RGB temporal-median PNG composite across 2-9 validated frame crops."""
     if not frame_paths:
@@ -120,12 +121,12 @@ def compute_temporal_median_png(
     if output_path.is_symlink() or output_path.parent.is_symlink():
         raise SelectiveReextractError("invalid_path", "Refusing symlinked temporal median output.")
 
-    validated_paths = [_validate_explicit_crop_path(str(p), allowed_roots) for p in frame_paths]
     arrays: list[np.ndarray] = []
     target_size: tuple[int, int] | None = None
 
-    for path in validated_paths:
-        with Image.open(path, formats=("PNG", "JPEG")) as img:
+    for path in frame_paths:
+        data = _validate_explicit_crop_path(str(path), allowed_roots)
+        with Image.open(BytesIO(data), formats=("PNG", "JPEG")) as img:
             rgb = img.convert("RGB")
             if target_size is None:
                 target_size = rgb.size
@@ -139,17 +140,16 @@ def compute_temporal_median_png(
         stack = np.stack(arrays, axis=0)
         median_arr = np.median(stack, axis=0).astype(np.uint8)
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
+    buffer = BytesIO()
+    Image.fromarray(median_arr).save(buffer, format="PNG", compress_level=6)
+    if snapshots is not None:
+        _retain(snapshots, cue_id, buffer.getvalue())
     try:
-        with tempfile.NamedTemporaryFile(dir=output_path.parent, suffix=".png.tmp", delete=False) as tmp:
-            tmp_path = Path(tmp.name)
-        Image.fromarray(median_arr, mode="RGB").save(tmp_path, format="PNG", compress_level=6)
-        os.replace(tmp_path, output_path)
-        return output_path
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
+        with atomic_output(output_path) as out:
+            out.write(buffer.getvalue())
+    except (OSError, ValueError) as exc:
+        raise SelectiveReextractError("invalid_path", "Unsafe temporal median output.") from exc
+    return output_path
 
 
 def slice_wav_range(
@@ -161,14 +161,13 @@ def slice_wav_range(
     allowed_roots: Sequence[Path],
 ) -> tuple[Path, int, int]:
     """Sample-accurately slices `[start_ms, end_ms]` from a validated WAV file into `output_wav`."""
-    validated_in = validate_wav_input_path(source_wav, allowed_roots=allowed_roots)
     if output_wav.is_symlink() or output_wav.parent.is_symlink():
         raise SelectiveReextractError("invalid_path", "Refusing symlinked audio slice output.")
 
     clamped_start = max(0, int(start_ms))
     clamped_end = max(clamped_start + 100, int(end_ms))
 
-    with wave.open(str(validated_in), "rb") as wf:
+    with confined_file(source_wav, allowed_roots, MAX_WAV_BYTES) as source, wave.open(source, "rb") as wf:
         rate = wf.getframerate()
         total_frames = wf.getnframes()
         n_channels = wf.getnchannels()
@@ -180,26 +179,21 @@ def slice_wav_range(
         if start_frame >= total_frames:
             raise SelectiveReextractError("invalid_time_range", "Audio slice start exceeds track duration.")
         wf.setpos(start_frame)
-        pcm = wf.readframes(end_frame - start_frame)
-
-    actual_start_ms = int(round((start_frame * 1000.0) / rate))
-    actual_end_ms = int(round((end_frame * 1000.0) / rate))
-
-    output_wav.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=output_wav.parent, suffix=".wav.tmp", delete=False) as tmp:
-            tmp_path = Path(tmp.name)
-        with wave.open(str(tmp_path), "wb") as out_wf:
+        if not (8000 <= rate <= 192000 and 1 <= n_channels <= 8 and 1 <= sampwidth <= 4):
+            raise VocalIsolationError("Invalid audio format.")
+        with atomic_output(output_wav) as file, wave.open(file, "wb") as out_wf:
             out_wf.setnchannels(n_channels)
             out_wf.setsampwidth(sampwidth)
             out_wf.setframerate(rate)
-            out_wf.writeframes(pcm)
-        os.replace(tmp_path, output_wav)
-        return output_wav, actual_start_ms, actual_end_ms
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
+            remaining = end_frame - start_frame
+            while remaining:
+                count = min(remaining, 32768)
+                pcm = wf.readframes(count)
+                if len(pcm) != count * n_channels * sampwidth:
+                    raise VocalIsolationError("Truncated audio slice.")
+                out_wf.writeframesraw(pcm)
+                remaining -= count
+    return output_wav, round(start_frame * 1000 / rate), round(end_frame * 1000 / rate)
 
 
 def run_selective_reextract(
@@ -231,6 +225,7 @@ def run_selective_reextract(
     crop_roots = _allowed_crop_roots(output_dir, job_id)
     audio_roots = _allowed_audio_roots(output_dir, job_id)
 
+    snapshots: dict[str, bytes] = {}
     memory_released = False
 
     def _forward_memory(report: MemoryReleaseReport) -> None:
@@ -253,16 +248,9 @@ def run_selective_reextract(
                     raise SelectiveReextractError("invalid_cue", "Each cue entry must be a JSON object.")
                 crop_path = str(raw.get("cropPath") or "").strip()
                 if crop_path:
-                    resolved = _validate_explicit_crop_path(crop_path, crop_roots)
-                    cue_copy = dict(raw)
-                    cue_copy["cropPath"] = str(resolved)
-                    validated_cues.append(cue_copy)
-                else:
-                    validated_cues.append(dict(raw))
+                    _retain(snapshots, str(raw.get("id")), _validate_explicit_crop_path(crop_path, crop_roots))
+                validated_cues.append(dict(raw))
 
-            ocr_out = output_dir / "ocr_run"
-            ocr_out.mkdir(parents=True, exist_ok=True)
-            # Copy validated crops into ocr_out/inputs so stage2_ocr's own confinement check always passes
             stage2_payload: dict[str, Any] = {
                 "jobID": job_id,
                 "engine": str(payload.get("engine") or "geminiAPI"),
@@ -283,7 +271,7 @@ def run_selective_reextract(
             try:
                 stage2_res = run_stage2_ocr(
                     stage2_payload,
-                    provider_override=stage2_provider_override,
+                    provider_override=stage2_provider_override, crop_snapshots=snapshots,
                     on_progress=on_progress,
                     on_memory=_forward_memory,
                     on_rate_limited=on_rate_limited,
@@ -313,10 +301,10 @@ def run_selective_reextract(
                 raise SelectiveReextractError("selection_too_large", f"At most {MAX_SELECTIVE_CUES} median targets supported.")
 
             medians_dir = output_dir / "medians"
-            medians_dir.mkdir(parents=True, exist_ok=True)
             rebuilt_crops: list[dict[str, Any]] = []
             ocr_cues_input: list[dict[str, Any]] = []
 
+            run_ocr = bool(payload.get("runOCR", True)) and str(payload.get("engine") or "").strip().lower() not in ("", "none", "disabled")
             for idx, target in enumerate(targets):
                 if not isinstance(target, dict):
                     raise SelectiveReextractError("invalid_target", "Each median target must be a JSON object.")
@@ -328,7 +316,9 @@ def run_selective_reextract(
                     raise SelectiveReextractError("invalid_frames", f"Median target {cue_id} missing framePaths.")
                 frame_paths = [Path(str(fp)) for fp in raw_frames]
                 out_png = medians_dir / f"median_{idx:03d}_{_safe_filename_stem(cue_id, 'cue')}.png"
-                written = compute_temporal_median_png(frame_paths, out_png, allowed_roots=crop_roots)
+                written = compute_temporal_median_png(
+                    frame_paths, out_png, allowed_roots=crop_roots, snapshots=snapshots if run_ocr else None, cue_id=cue_id
+                )
                 rebuilt_crops.append(
                     {
                         "cueID": cue_id,
@@ -355,7 +345,6 @@ def run_selective_reextract(
                         f"Rebuilt temporal median {idx + 1} / {len(targets)}…",
                     )
 
-            run_ocr = bool(payload.get("runOCR", True)) and str(payload.get("engine") or "").strip().lower() not in ("", "none", "disabled")
             ocr_results: list[dict[str, Any]] = []
             usage = None
             provider_name = str(payload.get("engine") or "none")
@@ -382,7 +371,7 @@ def run_selective_reextract(
                 try:
                     stage2_res = run_stage2_ocr(
                         stage2_payload,
-                        provider_override=stage2_provider_override,
+                        provider_override=stage2_provider_override, crop_snapshots=snapshots,
                         on_progress=(
                             (lambda frac, cur, tot, msg: on_progress(0.45 + frac * 0.55, cur, tot, msg))
                             if on_progress is not None
@@ -426,42 +415,45 @@ def run_selective_reextract(
             if vocal_mode not in VOCAL_ISOLATION_MODES:
                 raise SelectiveReextractError("invalid_vocal_mode", f"Unsupported vocalIsolationMode {vocal_mode!r}.")
 
-            slice_wav = output_dir / f"slice_{start_ms}_{end_ms}.wav"
-            try:
-                written_slice, actual_start_ms, actual_end_ms = slice_wav_range(
-                    Path(raw_audio),
-                    slice_wav,
-                    start_ms=start_ms,
-                    end_ms=end_ms,
-                    allowed_roots=audio_roots,
-                )
-            except VocalIsolationError as exc:
-                raise SelectiveReextractError("invalid_path", str(exc)) from exc
+            # Path-only STT adapters receive the output of the descriptor-based slice in a
+            # fresh private directory, never a caller-selected or reusable slice pathname.
+            with tempfile.TemporaryDirectory(prefix="mlos-stt-slice-") as scratch:
+                slice_wav = Path(scratch) / f"slice_{start_ms}_{end_ms}.wav"
+                try:
+                    written_slice, actual_start_ms, actual_end_ms = slice_wav_range(
+                        Path(raw_audio),
+                        slice_wav,
+                        start_ms=start_ms,
+                        end_ms=end_ms,
+                        allowed_roots=audio_roots,
+                    )
+                except (VocalIsolationError, OSError, ValueError, OverflowError, wave.Error) as exc:
+                    raise SelectiveReextractError("invalid_path", str(exc)) from exc
 
-            stt_out = output_dir / "stt_slice"
-            stt_payload: dict[str, Any] = {
-                "jobID": job_id,
-                "audioWavPath": str(written_slice),
-                "sourceLanguage": str(payload.get("sourceLanguage") or "jpn"),
-                "engine": str(payload.get("engine") or "mlxWhisper"),
-                "model": str(payload.get("model") or ""),
-                "asrFamily": payload.get("asrFamily"),
-                "baseURL": payload.get("baseURL"),
-                "glossary": list(payload.get("glossary") or []),
-                "outputDir": str(stt_out),
-                "vocalIsolationMode": vocal_mode,
-                "mockChunkResponses": payload.get("mockChunkResponses"),
-            }
-            try:
-                stt_res = run_stage15_stt(
-                    stt_payload,
-                    on_progress=on_progress,
-                    on_memory=_forward_memory,
-                    on_rate_limited=on_rate_limited,
-                    provider_call=stt_provider_call,
-                )
-            except Stage15ProviderError as exc:
-                raise SelectiveReextractError("re_transcribe_failed", str(exc)) from exc
+                stt_out = output_dir / "stt_slice"
+                stt_payload: dict[str, Any] = {
+                    "jobID": job_id,
+                    "audioWavPath": str(written_slice),
+                    "sourceLanguage": str(payload.get("sourceLanguage") or "jpn"),
+                    "engine": str(payload.get("engine") or "mlxWhisper"),
+                    "model": str(payload.get("model") or ""),
+                    "asrFamily": payload.get("asrFamily"),
+                    "baseURL": payload.get("baseURL"),
+                    "glossary": list(payload.get("glossary") or []),
+                    "outputDir": str(stt_out),
+                    "vocalIsolationMode": vocal_mode,
+                    "mockChunkResponses": payload.get("mockChunkResponses"),
+                }
+                try:
+                    stt_res = run_stage15_stt(
+                        stt_payload,
+                        on_progress=on_progress,
+                        on_memory=_forward_memory,
+                        on_rate_limited=on_rate_limited,
+                        provider_call=stt_provider_call,
+                    )
+                except Stage15ProviderError as exc:
+                    raise SelectiveReextractError("re_transcribe_failed", str(exc)) from exc
 
             shifted_segments: list[dict[str, Any]] = []
             for seg in stt_res.get("segments") or []:

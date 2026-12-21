@@ -394,3 +394,141 @@ def test_protocol_and_main_dispatch_selective_reextract(tmp_path: Path) -> None:
     )
     with pytest.raises(ProtocolError):
         parse_request_line(bad_line)
+
+
+def test_selective_paths_and_immutable_provider_input(tmp_path):
+    from multi_lock_on_system_worker.stage2_ocr import MockSequenceProvider
+
+    out, outside = tmp_path / "out", tmp_path / "outside"
+    out.mkdir()
+    outside.mkdir()
+    alias = out / "link"
+    alias.symlink_to(outside)
+    crop = out / "input.png"
+    Image.new("RGB", (64, 32), "red").save(crop)
+    before = crop.read_bytes()
+    payload = {"operation": "re_ocr", "outputDir": str(out), "cues": [{"id": "c", "cropPath": str(crop)}]}
+    with pytest.raises(SelectiveReextractError):
+        run_selective_reextract(dict(payload, outputDir=str(alias / "new")))
+    with pytest.raises(SelectiveReextractError):
+        compute_temporal_median_png([crop], alias / "sub/output.png", allowed_roots=[out])
+    assert not list(outside.iterdir())
+    (out / "medians").symlink_to(outside)
+    with pytest.raises(SelectiveReextractError):
+        run_selective_reextract(dict(payload, operation="rebuild_temporal_median", runOCR=False,
+                                     medianTargets=[{"cueID": "c", "framePaths": [str(crop)]}]))
+    assert not list(outside.iterdir())
+
+    class Provider(MockSequenceProvider):
+        def transcribe_sheet(self, artifact, prompt, config):
+            assert artifact.entries[0].cue.crop_data == before
+            assert artifact.sheet_data == Path(artifact.sheet_path).read_bytes()
+            return super().transcribe_sheet(artifact, prompt, config)
+
+    def replace(*args):
+        Image.new("RGB", (64, 32), "blue").save(crop)
+
+    provider = Provider(['{"cues":[{"id":"#001","text":"ok","confidence":0.98}]}'])
+    run_selective_reextract(payload, on_progress=replace, stage2_provider_override=provider)
+    assert crop.read_bytes() != before
+    with crop.open("wb") as file:
+        file.truncate(25 * 1024**2 + 1)
+    with pytest.raises(SelectiveReextractError):
+        run_selective_reextract(payload, stage2_provider_override=provider)
+
+
+@pytest.mark.parametrize("tool,stems,positive", [
+    ("demucs", ["no_vocals", "vocals"], True),
+    ("demucs", ["no_vocals", "other", "bass", "drums", "instrumental", "accompaniment"], False),
+    ("audio-separator", ["song_(Vocals)_model", "song_(No_Vocals)_model"], True),
+    ("audio-separator", ["a_(Vocals)_model", "b_(Vocals)_model"], False),
+])
+def test_audio_children_and_unambiguous_vocals(tmp_path, monkeypatch, tool, stems, positive):
+    import os
+    import subprocess
+    from multi_lock_on_system_worker import stage15_stt
+    from multi_lock_on_system_worker.credentials import resolve_api_key
+
+    for role in ("PRIMARY", "MOSS", "TIE_BREAKER", "FALLBACK", "ESCALATION"):
+        for suffix, value in (("API_KEY", "secret-" + role), ("PROVIDER", "openai"), ("BASE_URL", "https://api.openai.com/v1")):
+            monkeypatch.setenv(f"MLOS_{role}_{suffix}", value)
+    for name in ("OPENAI_API_KEY", "HF_TOKEN", "PASSWORD", "AWS_SECRET_ACCESS_KEY", "MLOS_REQUEST_ROLE", "LC_SECRET"):
+        monkeypatch.setenv(name, "secret-canary")
+    monkeypatch.setenv("LANG", "C")
+    samples = np.zeros(40000, dtype=np.float32)
+    source = _write_stereo_wav(tmp_path / "test.wav", samples, samples)
+    calls = []
+
+    def fake(cmd, **kwargs):
+        calls.append(cmd[0])
+        env = kwargs["env"]
+        assert env["LANG"] == "C" and env["PATH"]
+        assert not any(k.startswith("MLOS_") or "secret-" in v for k, v in env.items())
+        assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL and not kwargs.get("capture_output")
+        if cmd[0] == "ffmpeg":
+            raise InterruptedError()
+        assert env["HF_HUB_OFFLINE"] == "1"
+        dest = Path(cmd[cmd.index("-o" if tool == "demucs" else "--output_dir") + 1])
+        for stem in stems:
+            x = samples + (0.45 if stem in ("vocals", "song_(Vocals)_model") else -0.45)
+            _write_stereo_wav(dest / (stem + ".wav"), x, x)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    reports = []
+    result = isolate_vocals(source, tmp_path / "out", mode="neural_if_installed", detect_fn=lambda: (tool, tool),
+                            on_memory=reports.append)
+    assert len(reports) == 1
+    audio, _ = _read_mono_wav(result.output_wav_path)
+    if positive:
+        assert result.backend == tool and np.allclose(audio, 0.45, atol=0.001)
+    else:
+        assert result.backend == "spectral_vocal_focus" and result.warning and not np.any(audio)
+    monkeypatch.setattr(stage15_stt, "OPENAI_MAX_BYTES", 150000)
+    monkeypatch.setattr(stage15_stt, "_quiet_boundary", lambda wf, target, lookback: target)
+    with pytest.raises(InterruptedError):
+        stage15_stt._openai_chunks(source, tmp_path / "parts", "whisper")
+    assert calls == [tool, "ffmpeg"]
+    assert resolve_api_key("openai", None, "PRIMARY") == "secret-PRIMARY"
+
+
+def test_bounded_spectral_blocks_seams_rates_and_cancellation(tmp_path, monkeypatch):
+    from concurrent.futures import CancelledError
+    from multi_lock_on_system_worker import vocal_isolation as vi
+
+    rate = 44100
+    t = np.arange(rate * 45) / rate
+    x = 0.4 * np.sin(2 * np.pi * 437 * t)
+    src = _write_stereo_wav(tmp_path / "episode.wav", x, x, rate)
+    sizes, reads = [], []
+    focus, read = vi._focus_block, wave.Wave_read.readframes
+
+    def tracked(data, rate):
+        sizes.append(len(data))
+        return focus(data, rate)
+
+    def tracked_read(self, frames):
+        reads.append(frames)
+        return read(self, frames)
+
+    monkeypatch.setattr(vi, "_focus_block", tracked)
+    with monkeypatch.context() as m:
+        m.setattr(wave.Wave_read, "readframes", tracked_read)
+        path = isolate_vocals_spectral(src, tmp_path / "out.wav")
+    assert len(sizes) > 20 and max(sizes) <= vi.BLOCK_FRAMES
+    assert max(reads) <= math.ceil(vi.BLOCK_FRAMES * rate / 16000) + 2
+    audio, sr = _read_mono_wav(path)
+    assert len(audio) == 45 * sr
+    for seam in range(vi.BLOCK_FRAMES - vi.OVERLAP, len(audio) - 256, vi.BLOCK_FRAMES - vi.OVERLAP):
+        assert abs(audio[seam] - audio[seam - 1]) < 0.09
+        assert np.std(audio[seam - 128:seam + 128]) > 0.01
+    with pytest.raises(CancelledError):
+        isolate_vocals_spectral(src, tmp_path / "cancel.wav", cancelled=lambda: True)
+    assert not (tmp_path / "cancel.wav").exists()
+    for invalid in (1, 999999):
+        bad = _write_stereo_wav(tmp_path / "bad.wav", x[:100], x[:100], invalid)
+        with pytest.raises(VocalIsolationError):
+            isolate_vocals_spectral(bad, tmp_path / "bad-output.wav")
+    monkeypatch.setattr(vi, "MAX_DURATION_SECONDS", 1)
+    with pytest.raises(VocalIsolationError):
+        isolate_vocals_spectral(src, tmp_path / "over-budget.wav")

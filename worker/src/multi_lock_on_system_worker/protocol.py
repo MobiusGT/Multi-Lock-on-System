@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .safety import bounded_json, redact
+from .safety import MAX_BODY, bounded_json, redact
 
 import json
 import math
@@ -48,6 +48,11 @@ class ProtocolError(ValueError):
 
 def parse_request_line(raw_line: str) -> dict[str, Any]:
     """Parses and validates a single NDJSON request line from Swift."""
+    try:
+        if len(raw_line) > MAX_BODY or len(raw_line.encode()) > MAX_BODY:
+            raise ProtocolError("request_too_large", "NDJSON record exceeds 8 MiB.")
+    except UnicodeError as exc:
+        raise ProtocolError("invalid_json", "Invalid UTF-8.") from exc
     stripped = raw_line.strip()
     if not stripped:
         raise ProtocolError("empty_request", "Received empty NDJSON request line.")
@@ -225,6 +230,10 @@ def emit_event(
     generic_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
+    try:
+        request_id.encode("utf-8")
+    except (AttributeError, UnicodeError):
+        request_id = "unknown"
     payload: dict[str, Any] = {
         "protocolVersion": PROTOCOL_VERSION,
         "requestID": request_id,
@@ -291,6 +300,7 @@ def emit_event(
         payload["genericResult"] = generic_result
 
     out = sys.stdout if stream is None else stream
-    out.write(json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":")) + "\n")
+    encoded = json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
+    out.write(encoded.encode("utf-8", "replace").decode("utf-8") + "\n")
     out.flush()
     return payload

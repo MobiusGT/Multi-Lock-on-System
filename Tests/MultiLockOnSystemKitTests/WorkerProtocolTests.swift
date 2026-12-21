@@ -5,6 +5,102 @@ import Testing
 
 @Suite("S-016 WorkerProtocol & Python Subprocess Bridge")
 struct WorkerProtocolTests {
+    private static let local: [WorkerRequest] = [
+        .testEngine(.init(stage: "stage2", engine: "geminiAPI", model: "gemini")),
+        .stage1(.init(jobID: "j", videoPath: "v", engine: "paddleOCR", outputDir: "out")),
+        .inspectDVD(.init(sourceKind: "dvd", sourcePath: "v")),
+        .decodeBitmapSubtitles(.init(jobID: "j", sourceKind: "dvd", sourcePath: "v", outputDir: "out")),
+        .alignKaraoke(.init(lyrics: [])), .collectFonts(.init(assPaths: ["a.ass"])),
+        .snapFrameTiming(.init(cues: [])), .hygieneASS(.init(scriptText: "x"))
+    ]
+    private static let primary: [WorkerRequest] = [
+        .polishLine(.init(engine: "geminiAPI", model: "gemini", currentMasterText: "line")),
+        .generateAIDraft(.init(engine: "geminiAPI", model: "gemini", cues: [])),
+        .extractGlossary(.init(engine: "geminiAPI", model: "gemini")),
+        .generateChapters(.init(engine: "geminiAPI", model: "gemini")),
+        .rawSignOCR(.init(jobID: "j", engine: "geminiAPI", model: "gemini", outputDir: "out", crops: [])),
+        .translateSubtitles(.init(engine: "geminiAPI", model: "gemini", cues: [])),
+        .selectiveReextract(.init(jobID: "j", operation: "re_ocr", outputDir: "out"))
+    ]
+    private static let remote: [WorkerRequest] = primary + [
+        .stage15STT(.init(jobID: "j", audioWavPath: "a", sourceLanguage: "jpn", engine: "cloudSTT", model: "gemini", outputDir: "out")),
+        .stage2OCR(.init(jobID: "j", engine: "geminiAPI", model: "gemini", cues: [], outputDir: "out")),
+        .stage25Enrich(.init(jobID: "j", sourceLanguage: "jpn", romanizerEngine: "llm", translatorEngine: "cloudLLM",
+                             translatorModel: "gemini", segments: [], outputDir: "out")),
+        .stage35QA(.init(jobID: "j", sourceLanguage: "jpn", engine: "geminiAPI", model: "gemini", cues: [], outputDir: "out")),
+        .judgeConflicts(.init(engine: "geminiAPI", model: "gemini", baseURL: nil, rows: [], glossary: [], maxRateLimitWaitSeconds: 5))
+    ]
+
+    private func armed(_ token: String) throws -> WorkerLaunchConfiguration {
+        var launch = testLaunchConfiguration()
+        for role in WorkerEndpointRole.allCases {
+            try launch.setEndpointEnvironment(role.environment(provider: .gemini, key: "\(token)-\(role.rawValue)"), for: role)
+        }
+        return launch.scoped(to: .primary, including: Set(WorkerEndpointRole.allCases))
+    }
+
+    @Test("A1-02 Local commands cannot inherit any endpoint payload", arguments: local.indices, remote.indices)
+    func credentialMatrix(_ localIndex: Int, _ remoteIndex: Int) throws {
+        let clean = Self.local[localIndex]
+        let foreign = Self.remote[remoteIndex]
+        let token = "canary-\(localIndex)-\(remoteIndex)"
+        let launch = try armed(token)
+        let env = try launch.validated(for: clean).environmentOverrides
+        #expect(!env.contains { $0.key.hasPrefix("MLOS_") || $0.value.contains(token) })
+        func fields(_ request: WorkerRequest) throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        }
+        let mixed = try fields(clean).merging(fields(foreign)) { original, _ in original }
+        let request = try JSONDecoder().decode(WorkerRequest.self, from: JSONSerialization.data(withJSONObject: mixed))
+        #expect(throws: (any Error).self) { try launch.validated(for: request) }
+        var missing = foreign
+        missing.command = clean.command
+        #expect(throws: (any Error).self) { try launch.validated(for: missing) }
+    }
+
+    @Test("A1-02 Primary bindings require the matching provider and exact endpoint", arguments: remote.indices)
+    func primaryEndpoints(_ index: Int) throws {
+        let request = Self.remote[index]
+        var launch = try armed("test")
+        let env = try launch.validated(for: request).environmentOverrides
+        #expect(env.filter { $0.key.hasPrefix("MLOS_") } == [
+            "MLOS_REQUEST_ROLE": "PRIMARY", "MLOS_PRIMARY_PROVIDER": "gemini",
+            "MLOS_PRIMARY_BASE_URL": "https://generativelanguage.googleapis.com", "MLOS_PRIMARY_API_KEY": "test-PRIMARY"
+        ])
+        launch.environmentOverrides["MLOS_PRIMARY_BASE_URL"] = "https://generativelanguage.googleapis.com/other"
+        #expect(throws: (any Error).self) { try launch.validated(for: request) }
+        try launch.setEndpointEnvironment(WorkerEndpointRole.primary.environment(provider: .openai, key: "wrong"), for: .primary)
+        #expect(throws: (any Error).self) { try launch.validated(for: request) }
+    }
+
+    @Test("A1-02 and A2-04 Scoped auxiliary roles and credential-free local audio")
+    func auxiliaryEndpoints() throws {
+        var launch = try armed("aux")
+        let off = WorkerRequest.selectiveReextract(.init(jobID: "j", operation: "rebuild_temporal_median", outputDir: "out", runOCR: false))
+        #expect(try !launch.validated(for: off).environmentOverrides.keys.contains { $0.hasPrefix("MLOS_") })
+        let escalation = launch.scoped(to: .escalation)
+        let stage2 = WorkerRequest.stage2OCR(.init(jobID: "j", engine: "geminiAPI", model: "gemini", cues: [], outputDir: "out"))
+        #expect(try escalation.validated(for: stage2).environmentOverrides["MLOS_ESCALATION_API_KEY"] == "aux-ESCALATION")
+        let lan = "http://192.168.1.2:8080/v1", loopback = "http://127.0.0.1:9999"
+        try launch.setEndpointEnvironment(WorkerEndpointRole.moss.environment(provider: .remoteLAN, baseURL: loopback, key: "m"), for: .moss)
+        try launch.setEndpointEnvironment(WorkerEndpointRole.fallback.environment(provider: .remoteLAN, baseURL: lan, key: "f"), for: .fallback)
+        var withFallback = stage2
+        withFallback.stage2OCR?.dailyQuotaAction = "fallback_local_or_lan"
+        withFallback.stage2OCR?.fallbackEngine = "remoteLAN"
+        withFallback.stage2OCR?.fallbackBaseURL = lan
+        #expect(try launch.validated(for: withFallback).environmentOverrides["MLOS_FALLBACK_API_KEY"] == "f")
+        withFallback.stage2OCR?.fallbackBaseURL = loopback
+        #expect(throws: (any Error).self) { try launch.validated(for: withFallback) }
+        let speech = WorkerRequest.stage15STT(.init(jobID: "j", audioWavPath: "a", sourceLanguage: "jpn", engine: "cloudSTT",
+            model: "gemini", outputDir: "out", dailyQuotaAction: "fallback", fallbackEngine: "remoteLAN", fallbackBaseURL: lan,
+            enableMossSecondPass: true, mossExecutionMode: "remote_lan", mossBaseURL: loopback,
+            mossReconciliationMode: "auto_llm_tie_breaker", tieBreakerEngine: "cloudLLM", tieBreakerModel: "gemini"))
+        let env = try launch.validated(for: speech).environmentOverrides
+        #expect(env["MLOS_MOSS_API_KEY"] == "m" && env["MLOS_FALLBACK_API_KEY"] == "f")
+        #expect(env["MLOS_TIE_BREAKER_API_KEY"] == "aux-TIE_BREAKER" && env["MLOS_ESCALATION_API_KEY"] == nil)
+        #expect(AudioTrackExtractor.localEnvironment(env.merging(["PATH": "/bin", "HF_TOKEN": "secret"]) { _, b in b }) == ["PATH": "/bin"])
+    }
+
     private func repoWorkerDirectory() -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // MultiLockOnSystemKitTests

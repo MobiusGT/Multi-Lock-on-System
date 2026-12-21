@@ -177,3 +177,28 @@ def test_stdio_subprocess_exits_cleanly_on_sigterm() -> None:
     elapsed = time.monotonic() - t0
     assert elapsed < 1.0
     assert proc.poll() is not None
+
+
+def test_bounded_loop_recovers_from_oversized_lines_and_surrogates() -> None:
+    from multi_lock_on_system_worker.safety import MAX_BODY
+    from multi_lock_on_system_worker.protocol import emit_event
+
+    class BoundedInput(io.BytesIO):
+        def readline(self, size=-1):
+            assert 0 < size <= MAX_BODY + 1
+            return super().readline(size)
+
+    final = {"protocolVersion": 1, "command": "test_engine", "requestID": "good",
+             "testEngine": {"stage": "stage2", "engine": "paddleOCR", "model": "local"}}
+    records = [b" " * (MAX_BODY + 100000), b'{"x":"' + b"a" * MAX_BODY + b'"}',
+               json.dumps(dict(final, requestID="\ud800")).encode(), b"\xff", json.dumps(final).encode()]
+    out = io.StringIO()
+    assert run_stdio_loop(BoundedInput(b"\n".join(records) + b"\n"), out) == 0
+    events = [json.loads(line) for line in out.getvalue().encode("utf-8").splitlines()]
+    assert [event["errorCode"] for event in events[:4]] == ["request_too_large"] * 2 + ["invalid_json"] * 2
+    assert all(e["requestID"] == "unknown" and e["kind"] == "error" for e in events[:4])
+    assert events[-1]["requestID"] == "good" and events[-1]["kind"] == "result"
+    with pytest.raises(ProtocolError):
+        parse_request_line(json.dumps(dict(final, nested=["\udfff"])))
+    emit_event(request_id="\ud800", command="test_engine", kind="error", message="\udc00", stream=out)
+    assert json.loads(out.getvalue().encode().splitlines()[-1])["requestID"] == "unknown"

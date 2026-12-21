@@ -2188,6 +2188,17 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var translateSubtitles: WorkerTranslateSubtitlesPayload?
     public var selectiveReextract: WorkerSelectiveReextractPayload?
 
+    /// The wire format is a tagged union. Never infer a command from a second, unrelated payload.
+    var hasSinglePayload: Bool {
+        [
+            testEngine != nil, stage1 != nil, stage15STT != nil, stage2OCR != nil,
+            stage25Enrich != nil, stage35QA != nil, inspectDVD != nil, decodeBitmapSubtitles != nil,
+            polishLine != nil, judgeConflicts != nil, generateAIDraft != nil, extractGlossary != nil,
+            generateChapters != nil, alignKaraoke != nil, collectFonts != nil, snapFrameTiming != nil,
+            hygieneASS != nil, rawSignOCR != nil, translateSubtitles != nil, selectiveReextract != nil
+        ].count(where: { $0 }) == 1
+    }
+
     public init(
         protocolVersion: Int = WorkerRequest.currentProtocolVersion,
         requestID: String = UUID().uuidString,

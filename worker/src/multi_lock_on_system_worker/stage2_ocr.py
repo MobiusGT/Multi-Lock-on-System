@@ -21,7 +21,7 @@ from multi_lock_on_system_worker.contact_sheet import (
     GlossaryEntrySpec,
     STTSnippetSpec,
     StyleSampleSpec,
-    safe_image_path,
+    safe_image_bytes,
     build_contact_sheet,
     build_style_samples_strip,
     deduplicate_cues_by_crop,
@@ -299,12 +299,11 @@ def build_gemini_request_spec(
     # 1. STATIC PREFIX FIRST (identical across all sheets in the episode -> Gemini implicit prefix cache hit!)
     contents: list[Any] = []
     for sample in artifact.style_samples:
-        sample_path = Path(sample.image_path)
-        if sample_path.is_file():
+        if sample.image_data:
             contents.append(f"Target Style Sample ({sample.label}, {sample.zone}):")
             contents.append(
                 types.Part.from_bytes(
-                    data=sample_path.read_bytes(),
+                    data=sample.image_data,
                     mime_type="image/png",
                     media_resolution=part_resolution,
                 )
@@ -312,7 +311,7 @@ def build_gemini_request_spec(
     contents.append(static_prefix)
 
     # 2. VARIABLE SUFFIX LAST (per-sheet contact sheet image + variable cue IDs / neighbor cues / aligned STT)
-    sheet_bytes = Path(artifact.sheet_path).read_bytes()
+    sheet_bytes = artifact.sheet_data
     contents.append("Numbered Subtitle Contact Sheet:")
     contents.append(
         types.Part.from_bytes(
@@ -421,8 +420,7 @@ class OpenAICustomVisionProvider:
             if prompt.startswith(static_prefix)
             else prompt
         )
-        sample_paths = [Path(s.image_path) for s in artifact.style_samples if Path(s.image_path).is_file()]
-        sheet_path = Path(artifact.sheet_path)
+        samples = [s.image_data for s in artifact.style_samples if s.image_data]
         detail = "low" if config.media_resolution.upper() == "MEDIUM" else "high"
 
         if is_anthropic:
@@ -430,12 +428,12 @@ class OpenAICustomVisionProvider:
             endpoint = (base_url or "https://api.anthropic.com").removesuffix("/v1") + "/v1/messages"
             blocks: list[dict[str, Any]] = []
             # Static prefix first (style samples + glossary) with cache_control hint
-            for p in sample_paths:
-                b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+            for data in samples:
+                b64 = base64.b64encode(data).decode("ascii")
                 blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}})
             blocks.append({"type": "text", "text": static_prefix, "cache_control": {"type": "ephemeral"}})
             # Variable sheet + variable prompt last
-            sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
+            sheet_b64 = base64.b64encode(artifact.sheet_data).decode("ascii")
             blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": sheet_b64}})
             blocks.append({"type": "text", "text": variable_prompt})
             resp = post(
@@ -464,11 +462,11 @@ class OpenAICustomVisionProvider:
         from openai import OpenAI
 
         user_content: list[dict[str, Any]] = []
-        for p in sample_paths:
-            b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+        for data in samples:
+            b64 = base64.b64encode(data).decode("ascii")
             user_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}", "detail": detail}})
         user_content.append({"type": "text", "text": static_prefix})
-        sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
+        sheet_b64 = base64.b64encode(artifact.sheet_data).decode("ascii")
         user_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{sheet_b64}", "detail": detail}})
         user_content.append({"type": "text", "text": variable_prompt})
 
@@ -512,9 +510,11 @@ class MLXVLMProvider:
         processor = None
         try:
             model, processor = mlx_vlm.load(config.model)
-            image_list = [artifact.sheet_path]
-            if artifact.style_reference_sheet_path and Path(artifact.style_reference_sheet_path).is_file():
-                image_list.insert(0, artifact.style_reference_sheet_path)
+            from io import BytesIO
+            from PIL import Image
+            image_list = [Image.open(BytesIO(artifact.sheet_data)).convert("RGB")]
+            if artifact.style_data:
+                image_list.insert(0, Image.open(BytesIO(artifact.style_data)).convert("RGB"))
 
             full_prompt = f"{STAGE2_SYSTEM_INSTRUCTION}\n\n{prompt}"
             formatted = apply_chat_template(
@@ -557,9 +557,9 @@ class OllamaLlamaCppProvider:
 
         base_url = validate_base_url(config.base_url or "http://127.0.0.1:11434")
         images_b64: list[str] = []
-        if artifact.style_reference_sheet_path and Path(artifact.style_reference_sheet_path).is_file():
-            images_b64.append(base64.b64encode(Path(artifact.style_reference_sheet_path).read_bytes()).decode("ascii"))
-        images_b64.append(base64.b64encode(Path(artifact.sheet_path).read_bytes()).decode("ascii"))
+        if artifact.style_data:
+            images_b64.append(base64.b64encode(artifact.style_data).decode("ascii"))
+        images_b64.append(base64.b64encode(artifact.sheet_data).decode("ascii"))
 
         if base_url.endswith("/v1"):
             content: list[dict[str, Any]] = [
@@ -629,12 +629,12 @@ class PaddleOCRStage2Provider:
         results: list[dict[str, Any]] = []
         try:
             for entry in artifact.entries:
-                crop_path = Path(entry.cue.crop_path)
-                if not crop_path.is_file():
+                crop = entry.cue.crop_data
+                if not crop:
                     text = entry.cue.stage1_text
                     conf = 0.75 if text else 0.0
                 else:
-                    raw_out, _ = ocr(str(crop_path))
+                    raw_out, _ = ocr(crop)
                     if raw_out:
                         lines = [str(row[1]).strip() for row in raw_out if len(row) >= 3 and str(row[1]).strip()]
                         scores = [float(row[2]) for row in raw_out if len(row) >= 3]
@@ -721,9 +721,9 @@ class RemoteLANVisionProvider:
             headers["Authorization"] = f"Bearer {token}"
 
         images_b64: list[str] = []
-        if artifact.style_reference_sheet_path and Path(artifact.style_reference_sheet_path).is_file():
-            images_b64.append(base64.b64encode(Path(artifact.style_reference_sheet_path).read_bytes()).decode("ascii"))
-        images_b64.append(base64.b64encode(Path(artifact.sheet_path).read_bytes()).decode("ascii"))
+        if artifact.style_data:
+            images_b64.append(base64.b64encode(artifact.style_data).decode("ascii"))
+        images_b64.append(base64.b64encode(artifact.sheet_data).decode("ascii"))
 
         if config.engine == "openAICustomVision" or base_url.endswith("/v1"):
             content: list[dict[str, Any]] = [
@@ -809,6 +809,7 @@ def run_stage2_ocr(
     payload: dict[str, Any],
     *,
     registry: Stage2ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
+    crop_snapshots: dict[str, bytes] | None = None,
     provider_override: Stage2Provider | None = None,
     fallback_provider_override: Stage2Provider | None = None,
     on_progress: Callable[[float, int, int, str], None] | None = None,
@@ -854,16 +855,20 @@ def run_stage2_ocr(
         if not cue.id or cue.id in ids:
             continue
         ids.add(cue.id)
-        path = safe_image_path(Path(cue.crop_path), crop_roots)
-        cues.append(replace(cue, crop_path=str(path) if path else ""))
+        if crop_snapshots is not None:
+            data = crop_snapshots.get(cue.id)
+            cues.append(replace(cue, crop_data=data, crop_path=""))
+        else:
+            data = safe_image_bytes(Path(cue.crop_path), crop_roots)
+            cues.append(replace(cue, crop_path=cue.crop_path if data else ""))
     if is_bitmap_input:
         cues = [replace(c, is_bitmap_subtitle=True) for c in cues]
     style_samples = []
     for raw in (payload.get("styleSamples") or [])[:2]:
         sample = StyleSampleSpec.from_dict(raw)
-        path = safe_image_path(Path(sample.image_path), sample_roots, limit=20 * 1024**2)
-        if path and path.suffix.lower() == ".png":
-            style_samples.append(replace(sample, image_path=str(path)))
+        data = safe_image_bytes(Path(sample.image_path), sample_roots, limit=20 * 1024**2)
+        if data and Path(sample.image_path).suffix.lower() == ".png":
+            style_samples.append(replace(sample, image_data=data))
     glossary = [GlossaryEntrySpec.from_dict(g) for g in (payload.get("glossary") or [])]
     stt_segments = [STTSnippetSpec.from_dict(s) for s in (payload.get("sttSegments") or [])]
 
@@ -948,10 +953,11 @@ def run_stage2_ocr(
         style_samples=style_samples,
     )
 
+    snapshots: list[bytes] = []
     style_strip_path = build_style_samples_strip(
         style_samples,
         output_dir / "sheets" / "style_samples.png",
-        allowed_roots=sample_roots,
+        allowed_roots=sample_roots, snapshots=snapshots,
     )
 
     total_batches = len(batches)
@@ -1001,7 +1007,7 @@ def run_stage2_ocr(
             artifact = build_contact_sheet(
                 batch,
                 output_dir,
-                style_reference_sheet_path=style_strip_path,
+                style_reference_sheet_path=style_strip_path, style_data=snapshots[0] if snapshots else None,
                 allowed_roots=crop_roots,
             )
             sheet_paths.append(artifact.sheet_path)
@@ -1144,7 +1150,7 @@ def run_stage2_ocr(
                     esc_artifact = build_contact_sheet(
                         esc_batch,
                         output_dir / "escalated",
-                        style_reference_sheet_path=style_strip_path,
+                        style_reference_sheet_path=style_strip_path, style_data=snapshots[0] if snapshots else None,
                         allowed_roots=crop_roots,
                     )
                     esc_labels = [entry.sheet_label for entry in esc_artifact.entries]

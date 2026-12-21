@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .safety import bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for, read_json, redact
+from .safety import local_subprocess_environment, bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for, read_json, redact
 
 import hashlib
 import json
@@ -770,7 +770,7 @@ def _openai_chunks(path: Path, directory: Path, model: str) -> list[AudioChunkSp
             "-map", "0:a:0", "-c:a", "copy", "-f", "segment", "-segment_times",
             ",".join(f"{cut / rate:.6f}" for cut in cuts), "-reset_timestamps", "1",
             str(directory / "part_%04d.wav"),
-        ], check=True, capture_output=True, timeout=600)
+        ], check=True, env=local_subprocess_environment(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
         paths = [directory / f"part_{idx:04d}.wav" for idx in range(len(cuts) + 1)]
     specs = []
     frames = 0
@@ -1291,7 +1291,7 @@ def _call_whisper_cpp(wav_path: str, *, model: str, source_language: str, output
     ]
     if prompt := sanitize_initial_prompt(initial_prompt, model):
         cmd.extend(["--prompt", prompt[:900]])
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=1800)
+    proc = subprocess.run(cmd, env=local_subprocess_environment(), capture_output=True, text=True, check=False, timeout=1800)
     if proc.returncode != 0:
         raise Stage15ProviderError(f"whisper.cpp failed ({proc.returncode}): {proc.stderr.strip()}")
     json_path = Path(f"{out_prefix}.json")
@@ -1628,6 +1628,7 @@ def run_stage15_stt(
     provider_call: Callable[[AudioChunkSpec, str, str], Any] | None = None,
     moss_provider_call: Callable[[AudioChunkSpec, str], Any] | None = None,
     tie_breaker_call: Callable[[str], str] | None = None,
+    cancelled: Callable[[], bool] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
     """Executes Stage 1.5 Audio Speech-to-Text across all supported engines with canonical output,
@@ -1637,7 +1638,7 @@ def run_stage15_stt(
         return _run_stage15_stt(
             payload, Path(scratch), on_progress=on_progress, on_memory=on_memory, on_rate_limited=on_rate_limited,
             provider_call=provider_call, moss_provider_call=moss_provider_call, tie_breaker_call=tie_breaker_call,
-            sleep_fn=sleep_fn,
+            sleep_fn=sleep_fn, cancelled=cancelled,
         )
 
 
@@ -1645,7 +1646,7 @@ def _run_stage15_stt(
     payload: dict[str, Any], scratch: Path, *,
     on_progress: Callable | None, on_memory: Callable | None, on_rate_limited: Callable | None,
     provider_call: Callable | None, moss_provider_call: Callable | None, tie_breaker_call: Callable | None,
-    sleep_fn: Callable | None,
+    sleep_fn: Callable | None, cancelled: Callable[[], bool] | None,
 ) -> dict[str, Any]:
     engine = str(payload.get("engine") or "mlxWhisper")
     source_language = str(payload.get("sourceLanguage") or "jpn")
@@ -1736,7 +1737,7 @@ def _run_stage15_stt(
             iso_result = isolate_vocals(
                 wav_file,
                 output_dir / "vocal_isolated",
-                mode=vocal_isolation_mode,
+                mode=vocal_isolation_mode, cancelled=cancelled,
                 on_memory=on_memory,
             )
         except VocalIsolationError as exc:

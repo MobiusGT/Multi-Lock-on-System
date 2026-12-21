@@ -11,7 +11,7 @@ import base64
 import json
 import math
 import os
-import stat
+from io import BytesIO
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
@@ -21,7 +21,7 @@ from PIL import Image
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.provider_http import client_args, gemini_client, post
-from multi_lock_on_system_worker.safety import bounded_json, output_directory, prompt_field, strip_json_fences
+from multi_lock_on_system_worker.safety import confined_bytes, bounded_json, output_directory, prompt_field, strip_json_fences
 from multi_lock_on_system_worker.stage2_ocr import normalize_gemini_thinking_level
 from multi_lock_on_system_worker.telemetry import (
     TokenUsageAccumulator,
@@ -157,7 +157,7 @@ class RawSignProvider(Protocol):
 
     def recognize_and_translate(
         self,
-        crops: Sequence[tuple[RawSignCropSpec, Path]],
+        crops: Sequence[tuple[RawSignCropSpec, bytes]],
         prompt: str,
         config: RawSignProviderConfig,
     ) -> str: ...
@@ -216,84 +216,38 @@ def _allowed_crop_roots(output_dir: Path, job_id: str) -> list[Path]:
             if crops_dir.is_symlink():
                 raise RawSignOCRError("Unsafe symlinked crops directory.", code="unsafe_crop_path")
             if crops_dir.is_dir():
-                roots.append(crops_dir.resolve(strict=True))
+                roots.append(crops_dir)
     return roots
 
 
 def validate_confined_crop_path(
     raw_path: str,
     allowed_roots: Sequence[Path],
-) -> tuple[Path | None, str | None]:
-    """Enforces strict symlink/traversal/root confinement, returning `(resolved_path, skipped_reason)`.
-
-    Raises `RawSignOCRError(code="unsafe_crop_path")` for path-escape, relative path, `..` traversal,
-    null-byte, non-regular file, or symlink attempts. Returns `(None, reason)` for missing/empty/corrupt
-    files that are safely inside the allowed directory.
-    """
-    cleaned = raw_path.strip()
-    if not cleaned:
+) -> tuple[bytes | None, str | None]:
+    """Validate and retain the exact bytes that the provider will receive."""
+    if not raw_path.strip():
         return None, "missing_crop"
-    if "\x00" in cleaned:
-        raise RawSignOCRError("Null byte in crop path.", code="unsafe_crop_path")
-
-    candidate = Path(cleaned)
-    if not candidate.is_absolute() or ".." in candidate.parts:
-        raise RawSignOCRError("Crop path must be absolute without parent traversal.", code="unsafe_crop_path")
-
-    resolved_roots: list[Path] = []
-    for root in allowed_roots:
-        if root.is_symlink():
-            raise RawSignOCRError("Allowed crop root cannot be a symlink.", code="unsafe_crop_path")
-        if root.exists():
-            resolved_roots.append(root.resolve(strict=True))
-    if not resolved_roots:
-        raise RawSignOCRError("No valid confined crop root available.", code="unsafe_crop_path")
-
-    # Reject symlinks anywhere along the path from the candidate upward until we reach an allowed root.
-    cursor = candidate
-    while True:
-        if cursor.is_symlink():
-            raise RawSignOCRError("Symlinked crop path or ancestor rejected.", code="unsafe_crop_path")
-        if cursor in resolved_roots or cursor.parent == cursor:
-            break
-        cursor = cursor.parent
-
-    resolved_candidate = candidate.resolve(strict=False)
-    if not any(resolved_candidate.is_relative_to(root) for root in resolved_roots):
-        raise RawSignOCRError("Crop path escapes allowed Cache/staged_inputs directory.", code="unsafe_crop_path")
-
+    candidate = Path(raw_path.strip())
     try:
-        info = candidate.lstat()
+        data = confined_bytes(candidate, allowed_roots, MAX_CROP_BYTES)
     except FileNotFoundError:
         return None, "missing_crop"
-    except OSError as exc:
-        raise RawSignOCRError(f"Unable to inspect crop path: {exc}", code="unsafe_crop_path") from exc
-
-    if stat.S_ISLNK(info.st_mode):
-        raise RawSignOCRError("Symlinked crop file rejected.", code="unsafe_crop_path")
-    if not stat.S_ISREG(info.st_mode):
-        raise RawSignOCRError("Crop path must refer to a regular file.", code="unsafe_crop_path")
-    if info.st_size == 0:
-        return None, "empty_crop"
-    if info.st_size > MAX_CROP_BYTES:
+    except OverflowError:
         return None, "oversized_crop"
+    except (OSError, ValueError) as exc:
+        raise RawSignOCRError("Unsafe crop path.", code="unsafe_crop_path") from exc
+    if not data:
+        return None, "empty_crop"
     if candidate.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
         return None, "unreadable_crop"
-
     try:
-        with resolved_candidate.open("rb") as fh:
-            header = fh.read(8)
-        if header != b"\x89PNG\r\n\x1a\n" and not header.startswith(b"\xff\xd8\xff"):
-            return None, "unreadable_crop"
-        with Image.open(resolved_candidate, formats=("PNG", "JPEG")) as img:
-            w, h = img.size
-            if w <= 0 or h <= 0 or max(w, h) > MAX_CROP_DIMENSION or w * h > Image.MAX_IMAGE_PIXELS:
+        with Image.open(BytesIO(data), formats=("PNG", "JPEG")) as img:
+            if max(img.size) > MAX_CROP_DIMENSION or img.width * img.height > Image.MAX_IMAGE_PIXELS:
                 return None, "unreadable_crop"
             img.verify()
     except Exception:
         return None, "unreadable_crop"
-
-    return resolved_candidate, None
+    return data, None
 
 
 def _normalize_sign_kind(raw: Any) -> str:
@@ -436,8 +390,8 @@ def _build_raw_sign_prompt(
 # MARK: - Provider Implementations (Zero New Dependencies)
 
 
-def _image_mime_type(path: Path) -> str:
-    return "image/jpeg" if path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+def _image_mime_type(data: bytes) -> str:
+    return "image/jpeg" if data.startswith(b"\xff\xd8\xff") else "image/png"
 
 
 class GeminiRawSignProvider:
@@ -449,7 +403,7 @@ class GeminiRawSignProvider:
 
     def recognize_and_translate(
         self,
-        crops: Sequence[tuple[RawSignCropSpec, Path]],
+        crops: Sequence[tuple[RawSignCropSpec, bytes]],
         prompt: str,
         config: RawSignProviderConfig,
     ) -> str:
@@ -478,7 +432,7 @@ class GeminiRawSignProvider:
             contents.append(f"Sign crop {spec.sign_id}:")
             contents.append(
                 types.Part.from_bytes(
-                    data=path.read_bytes(),
+                    data=path,
                     mime_type=_image_mime_type(path),
                     media_resolution=part_res,
                 )
@@ -517,7 +471,7 @@ class OpenAICustomRawSignProvider:
 
     def recognize_and_translate(
         self,
-        crops: Sequence[tuple[RawSignCropSpec, Path]],
+        crops: Sequence[tuple[RawSignCropSpec, bytes]],
         prompt: str,
         config: RawSignProviderConfig,
     ) -> str:
@@ -540,7 +494,7 @@ class OpenAICustomRawSignProvider:
             endpoint = (base_url or "https://api.anthropic.com").removesuffix("/v1") + "/v1/messages"
             blocks: list[dict[str, Any]] = []
             for spec, path in crops:
-                b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+                b64 = base64.b64encode(path).decode("ascii")
                 blocks.append({"type": "text", "text": f"Sign crop {spec.sign_id}:"})
                 blocks.append(
                     {"type": "image", "source": {"type": "base64", "media_type": _image_mime_type(path), "data": b64}}
@@ -573,7 +527,7 @@ class OpenAICustomRawSignProvider:
         detail = "low" if config.media_resolution.upper() == "MEDIUM" else "high"
         user_content: list[dict[str, Any]] = []
         for spec, path in crops:
-            b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+            b64 = base64.b64encode(path).decode("ascii")
             mime = _image_mime_type(path)
             user_content.append({"type": "text", "text": f"Sign crop {spec.sign_id}:"})
             user_content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}", "detail": detail}})
@@ -608,7 +562,7 @@ class MLXVLMRawSignProvider:
 
     def recognize_and_translate(
         self,
-        crops: Sequence[tuple[RawSignCropSpec, Path]],
+        crops: Sequence[tuple[RawSignCropSpec, bytes]],
         prompt: str,
         config: RawSignProviderConfig,
     ) -> str:
@@ -624,19 +578,19 @@ class MLXVLMRawSignProvider:
         processor = None
         try:
             model, processor = mlx_vlm.load(config.model)
-            image_paths = [str(path) for _, path in crops]
+            images = [Image.open(BytesIO(data)).convert("RGB") for _, data in crops]
             full_prompt = f"{RAW_SIGN_SYSTEM_INSTRUCTION}\n\n{prompt}"
             formatted = apply_chat_template(
                 processor,
                 model.config,
                 full_prompt,
-                num_images=len(image_paths),
+                num_images=len(images),
             )
             output = mlx_vlm.generate(
                 model,
                 processor,
                 formatted,
-                image=image_paths,
+                image=images,
                 temp=float(config.temperature),
                 max_tokens=4096,
             )
@@ -659,12 +613,12 @@ class OllamaLlamaCppRawSignProvider:
 
     def recognize_and_translate(
         self,
-        crops: Sequence[tuple[RawSignCropSpec, Path]],
+        crops: Sequence[tuple[RawSignCropSpec, bytes]],
         prompt: str,
         config: RawSignProviderConfig,
     ) -> str:
         base_url = validate_base_url(config.base_url or "http://127.0.0.1:11434")
-        images_b64 = [base64.b64encode(path.read_bytes()).decode("ascii") for _, path in crops]
+        images_b64 = [base64.b64encode(path).decode("ascii") for _, path in crops]
 
         if base_url.endswith("/v1"):
             content: list[dict[str, Any]] = []
@@ -719,7 +673,7 @@ class RemoteLANRawSignProvider:
 
     def recognize_and_translate(
         self,
-        crops: Sequence[tuple[RawSignCropSpec, Path]],
+        crops: Sequence[tuple[RawSignCropSpec, bytes]],
         prompt: str,
         config: RawSignProviderConfig,
     ) -> str:
@@ -731,7 +685,7 @@ class RemoteLANRawSignProvider:
         if token:
             headers["Authorization"] = f"Bearer {token}"
 
-        images_b64 = [base64.b64encode(path.read_bytes()).decode("ascii") for _, path in crops]
+        images_b64 = [base64.b64encode(path).decode("ascii") for _, path in crops]
         if config.engine == "openAICustomVision" or base_url.endswith("/v1"):
             content: list[dict[str, Any]] = []
             for (spec, path), b64 in zip(crops, images_b64):
@@ -787,7 +741,7 @@ class PaddleOCRRawSignProvider:
 
     def recognize_and_translate(
         self,
-        crops: Sequence[tuple[RawSignCropSpec, Path]],
+        crops: Sequence[tuple[RawSignCropSpec, bytes]],
         prompt: str,
         config: RawSignProviderConfig,
     ) -> str:
@@ -802,7 +756,7 @@ class PaddleOCRRawSignProvider:
         out: list[dict[str, Any]] = []
         try:
             for spec, path in crops:
-                raw_out, _ = ocr(str(path))
+                raw_out, _ = ocr(path)
                 if raw_out:
                     lines = [str(row[1]).strip() for row in raw_out if len(row) >= 3 and str(row[1]).strip()]
                     scores = [float(row[2]) for row in raw_out if len(row) >= 3]
@@ -840,7 +794,7 @@ class MockRawSignProvider:
 
     def recognize_and_translate(
         self,
-        crops: Sequence[tuple[RawSignCropSpec, Path]],
+        crops: Sequence[tuple[RawSignCropSpec, bytes]],
         prompt: str,
         config: RawSignProviderConfig,
     ) -> str:
@@ -972,12 +926,13 @@ def run_raw_sign_ocr(
     )
 
     usage = TokenUsageAccumulator()
-    valid_crops: list[tuple[RawSignCropSpec, Path]] = []
+    valid_crops: list[tuple[RawSignCropSpec, bytes]] = []
     skipped_records: dict[str, dict[str, Any]] = {}
 
+    total_bytes = 0
     for spec in specs:
-        resolved_path, skip_reason = validate_confined_crop_path(spec.crop_path, allowed_roots)
-        if resolved_path is None:
+        crop_data, skip_reason = validate_confined_crop_path(spec.crop_path, allowed_roots)
+        if crop_data is None:
             skipped_records[spec.sign_id] = {
                 "sign_id": spec.sign_id,
                 "source_japanese": "",
@@ -990,7 +945,10 @@ def run_raw_sign_ocr(
                 "skipped_reason": skip_reason or "unreadable_crop",
             }
         else:
-            valid_crops.append((spec, resolved_path))
+            total_bytes += len(crop_data)
+            if total_bytes > 256 * 1024**2:
+                raise RawSignOCRError("Crop batch exceeds 256 MiB.", code="invalid_payload")
+            valid_crops.append((spec, crop_data))
 
     mock_responses = payload.get("mockResponses")
     if provider_override is not None:

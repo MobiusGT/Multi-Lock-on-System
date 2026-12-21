@@ -346,3 +346,46 @@ def test_rejects_duplicate_sign_ids_and_inverted_timestamps(tmp_path: Path) -> N
             }
         )
     assert exc_time.value.code == "invalid_payload"
+
+
+def test_raw_sign_descriptor_snapshot_and_ancestor_confinement(tmp_path, monkeypatch):
+    from multi_lock_on_system_worker import safety
+    from multi_lock_on_system_worker.raw_sign_ocr import MAX_CROP_BYTES
+
+    out = tmp_path / "out"
+    crop = _write_png(out / "frame.png")
+    original = crop.read_bytes()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (tmp_path / "alias").symlink_to(outside)
+    payload = {"outputDir": str(out), "crops": [{"signId": "s", "cropPath": str(crop),
+               "bboxNormalized": {"x": 0, "y": 0, "width": 1, "height": 1}}]}
+    with pytest.raises(RawSignOCRError):
+        run_raw_sign_ocr(dict(payload, outputDir=str(tmp_path / "alias/new/raw")))
+    assert not list(outside.iterdir())
+    replacement = _write_png(outside / "other.png", color=(20, 30, 40))
+    real_fstat = safety.os.fstat
+    inode = crop.stat().st_ino
+
+    def swap(fd):
+        info = real_fstat(fd)
+        if info.st_ino == inode and replacement.exists():
+            replacement.replace(crop)
+        return info
+
+    monkeypatch.setattr(safety.os, "fstat", swap)
+    observed = []
+
+    class Provider(MockRawSignProvider):
+        def recognize_and_translate(self, crops, prompt, config):
+            observed.append(crops[0][1])
+            return '{"signs":[{"sign_id":"s","source_japanese":"字"}]}'
+
+    provider = Provider([])
+    run_raw_sign_ocr(payload, provider_override=provider)
+    assert observed == [original] and crop.read_bytes() != original
+    with crop.open("wb") as file:
+        file.truncate(MAX_CROP_BYTES + 1)
+    result = run_raw_sign_ocr(payload, provider_override=provider)
+    assert observed == [original]
+    assert result["signs"][0]["skipped_reason"] == "oversized_crop"

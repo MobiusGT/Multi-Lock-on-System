@@ -154,7 +154,7 @@ extension AppModel {
         let scopeID = rawSignScopeUUID(for: scope)
         let outputDir = try rawSignOutputDirectory(for: scopeID)
         let cropsDir = outputDir.appending(path: "crops", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: cropsDir, withIntermediateDirectories: true)
+        try ProjectStorageLayout.checkDirectory(cropsDir, create: true)
 
         let safeStart = max(0, startMs)
         let safeEnd = max(safeStart + 500, endMs)
@@ -538,7 +538,7 @@ extension AppModel {
         let dir = try projectStorage
             .cacheDirectory(for: scopeID, create: true)
             .appending(path: "raw_sign_ocr", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try ProjectStorageLayout.checkDirectory(dir, create: true)
         return dir
     }
 

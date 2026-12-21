@@ -6,6 +6,46 @@ import Testing
 
 @Suite("S-018 Stage 2 Vision OCR Pipeline & StageCache Persistence")
 struct Stage2PipelineTests {
+    @Test("A2-09 Cancellation and partial staging failure remove only the owning subtree")
+    func overlappingStaging() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        let job = root.appending(path: "Cache/\(id)")
+        let crop = job.appending(path: "stage1/crops/cue.png")
+        try makePatternedPNG(at: crop, width: 120, height: 32)
+        let output = job.appending(path: "stage2")
+        let staging = output.appending(path: "staged_inputs")
+        let request = WorkerRequest.stage2OCR(.init(jobID: id.uuidString, engine: "geminiAPI", model: "gemini",
+            cues: [.init(id: "cue", index: 1, startMs: 0, endMs: 1, zone: "top", cropPath: crop.path, stage1Text: "")],
+            outputDir: output.path))
+        let bytes = try Data(contentsOf: crop)
+        try WorkerProcessClient.withStagedInputs(for: request) { first in
+            let path = try #require(first.stage2OCR?.cues.first?.cropPath)
+            #expect(path != crop.path)
+            #expect(throws: CancellationError.self) {
+                try WorkerProcessClient.withStagedInputs(for: request) { second in
+                    let other = try #require(second.stage2OCR?.cues.first?.cropPath)
+                    #expect(path != other)
+                    #expect(try Data(contentsOf: URL(fileURLWithPath: other)) == bytes)
+                    throw CancellationError()
+                }
+            }
+            // Adding the preset UUID prefix exceeds NAME_MAX only after the first crop was cloned.
+            let sample = StyleSampleStorage.samplesDirectory(rootDirectory: root, presetUID: UUID())
+                .appending(path: String(repeating: "x", count: 235) + ".png")
+            try makePatternedPNG(at: sample, width: 120, height: 32)
+            var third = request
+            third.stage2OCR?.styleSamples = [.init(label: "s", zone: "top", imagePath: sample.path)]
+            #expect(throws: (any Error).self) {
+                try WorkerProcessClient.withStagedInputs(for: third) { _ in Issue.record("Expected preparation failure") }
+            }
+            #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == bytes)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: staging.path).count == 1)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty)
+    }
+
     private func repoWorkerDirectory() -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -140,7 +180,7 @@ struct Stage2PipelineTests {
         #expect(states[.stage2VisionOCR] == .cached)
         let reloaded = try #require(cache.loadStage2OCR(jobUID: jobUID))
         #expect(reloaded == s2.cues)
-        #expect(!FileManager.default.fileExists(atPath: stage2Dir.appending(path: "staged_inputs").path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: stage2Dir.appending(path: "staged_inputs").path).isEmpty)
     }
 
     private func makePatternedPNG(at url: URL, width: Int, height: Int) throws {
@@ -216,7 +256,7 @@ struct Stage2PipelineTests {
         #expect(recropResult.usage?.deduplicatedCues == 1)
         #expect(recropResult.cues.count == 2)
         #expect(FileManager.default.fileExists(atPath: recropDir.appending(path: "sheets/style_samples.png").path))
-        #expect(!FileManager.default.fileExists(atPath: recropDir.appending(path: "staged_inputs").path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: recropDir.appending(path: "staged_inputs").path).isEmpty)
 
         // 2. Outside path under Projects/<id>/qc_frames is never staged or read by the Stage 2 worker.
         let projectFrame = try layout.project(jobUID).directory(for: .frames, create: true)
