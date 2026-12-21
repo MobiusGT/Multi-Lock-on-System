@@ -248,7 +248,7 @@ struct ProjectArchiveRestoreSheetView: View {
                     } else if let preview = session.preview {
                         previewSummaryCard(preview)
 
-                        if preview.matchingProjectExists || preview.matchingPresetExists {
+                        if preview.matchingProjectExists || preview.matchingPresetExists || preview.matchingSessionExists {
                             conflictPolicyCard(preview)
                         }
 
@@ -295,10 +295,9 @@ struct ProjectArchiveRestoreSheetView: View {
                 }
                 Spacer()
                 Button("Cancel") {
-                    dismiss()
+                    if session.isRestoring { session.task?.cancel() } else { dismiss() }
                 }
                 .keyboardShortcut(.escape, modifiers: [])
-                .disabled(session.isRestoring)
                 .help("Cancel archive restore")
 
                 Button("Restore Project") {
@@ -352,9 +351,21 @@ struct ProjectArchiveRestoreSheetView: View {
     private func conflictPolicyCard(_ preview: ProjectArchivePreview) -> some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
         return VStack(alignment: .leading, spacing: Space.sm) {
-            Label("Existing Project Detected", systemImage: "exclamationmark.triangle.fill")
+            Label("Existing Data Detected", systemImage: "exclamationmark.triangle.fill")
                 .font(.headline)
                 .foregroundStyle(Surface.warning)
+            if preview.matchingPresetExists {
+                let count = preview.otherProjectsUsingPreset
+                let usage = count == 1 ? "one other project" : "\(count) other projects"
+                Text(count > 0
+                    ? "Replace Existing Project also replaces the Show Preset and its assets shared with \(usage)."
+                    : "Replace Existing Project also replaces the matching Show Preset and its assets.")
+                    .font(.callout)
+            }
+            if preview.matchingSessionExists {
+                Text("Replace Existing Project will also replace the matching Sub Compare session.")
+                    .font(.callout)
+            }
             AdaptiveOptionPicker(
                 "Restore Policy",
                 options: RestoreConflictPolicy.allCases,
@@ -384,7 +395,7 @@ struct ProjectArchiveRestoreSheetView: View {
         session.errorMessage = nil
         let url = session.archiveURL
         let policy = session.policy
-        Task {
+        session.task = Task {
             do {
                 let job = try await model.restoreProjectArchive(from: url, policy: policy)
                 model.projectArchiveNotice = ProjectArchiveNotice(
@@ -392,6 +403,8 @@ struct ProjectArchiveRestoreSheetView: View {
                     message: "Restored \(job?.title ?? url.lastPathComponent) with full integrity verification.",
                     isError: false
                 )
+                dismiss()
+            } catch is CancellationError {
                 dismiss()
             } catch {
                 session.isRestoring = false

@@ -114,6 +114,14 @@ extension AppModel {
 
     func deleteJob(uid: UUID) {
         guard let job = fetchJob(uid: uid) else { return }
+        let layout = projectStorage
+        let lock: ProjectLockGuard
+        do {
+            lock = try layout.project(uid).acquireLock()
+        } catch {
+            extractionErrorMessage = error.localizedDescription
+            return
+        }
         if frameScrubber.currentJobUID == uid {
             frameScrubber.cancelAll()
         }
@@ -126,9 +134,10 @@ extension AppModel {
             extractionErrorMessage = error.localizedDescription
             return
         }
-        enqueueCacheWrite { [weak self] cache in
+        enqueueCacheWrite { [weak self] _ in
+            defer { lock.release() }
             do {
-                try cache.deleteJob(jobUID: uid)
+                try layout.deleteProject(uid, holding: lock)
             } catch {
                 let message = "Could not remove job files. \(error.localizedDescription)"
                 Task { @MainActor in self?.extractionErrorMessage = message }

@@ -546,7 +546,7 @@ public struct TheaterQCNoteStore: Equatable, Sendable {
 
     /// Writes the rounded millisecond explicitly: ISO 8601 formatting truncates, so `.123` stored as
     /// `.12299…` would otherwise reload as `.122`.
-    private static func encodeDate(_ date: Date, to encoder: any Encoder) throws {
+    static func encodeDate(_ date: Date, to encoder: any Encoder) throws {
         let total = Int64((date.timeIntervalSince1970 * 1_000).rounded())
         var (seconds, millis) = total.quotientAndRemainder(dividingBy: 1_000)
         if millis < 0 {
@@ -560,7 +560,7 @@ public struct TheaterQCNoteStore: Equatable, Sendable {
     }
 
     /// Reads millisecond ISO 8601 dates, and whole-second ones written by hand.
-    private static func decodeDate(from decoder: any Decoder) throws -> Date {
+    static func decodeDate(from decoder: any Decoder) throws -> Date {
         let container = try decoder.singleValueContainer()
         let raw = try container.decode(String.self)
         if let date = try? dateStyle.parse(raw) { return date }

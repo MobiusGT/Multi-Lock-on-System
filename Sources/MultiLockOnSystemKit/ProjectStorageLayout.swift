@@ -18,6 +18,9 @@ public struct ProjectStorageLayout: Sendable, Equatable {
     var legacyJobs: URL { baseURL.appending(component: "jobs", directoryHint: .isDirectory) }
     var sessions: URL { baseURL.appending(component: "sub_compare_sessions", directoryHint: .isDirectory) }
 
+    package func karaokeStateURL(_ id: UUID) -> URL { baseURL.appending(path: "karaoke_states/\(id).json") }
+    package func signaturesURL(_ id: UUID) -> URL { baseURL.appending(path: "theme_signatures/\(id).json") }
+
     public enum Folder: String, CaseIterable, Sendable {
         case checkpoints
         case theaterQC = "theater_qc"
@@ -44,14 +47,14 @@ public struct ProjectStorageLayout: Sendable, Equatable {
         public var theaterQC: TheaterQCNoteStore { TheaterQCNoteStore(project: self) }
         public var exportHistory: EpisodeExportRecordStore { EpisodeExportRecordStore(project: self) }
         public var translatorNotes: TranslatorNotesStore { TranslatorNotesStore(project: self) }
-        public var lockFileURL: URL { directory.appending(component: ProjectLockGuard.lockFilename, directoryHint: .notDirectory) }
+        public var lockFileURL: URL { ProjectLockGuard.lockURL(for: directory) }
 
-        /// Acquires an advisory non-blocking `flock` on `Projects/<id>/.mls.lock`.
+        /// Acquires an advisory non-blocking `flock` on `Projects/.locks/<id>.lock`.
         public func acquireLock(owner: ProjectLockOwner = .gui) throws -> ProjectLockGuard {
             try ProjectLockGuard.acquire(projectID: id, layout: layout, owner: owner)
         }
 
-        /// Executes `body` while holding an exclusive advisory lock on `Projects/<id>/.mls.lock`.
+        /// Executes `body` while holding an exclusive advisory lock on `Projects/.locks/<id>.lock`.
         public func withLock<T>(owner: ProjectLockOwner = .gui, _ body: () throws -> T) throws -> T {
             try ProjectLockGuard.withProjectLock(projectID: id, layout: layout, owner: owner, body)
         }
@@ -215,6 +218,24 @@ public struct ProjectStorageLayout: Sendable, Equatable {
         sessions.appending(component: "\(id.uuidString)_\(folder.rawValue)", directoryHint: .isDirectory)
     }
 
+    func projectOccupied(_ id: UUID) throws -> Bool {
+        let paths = [project(id).directory, legacyJob(id)]
+            + [Folder.checkpoints, .theaterQC, .frames].map { legacySession(id, $0) }
+        return try paths.contains { try Self.checkDirectory($0) }
+    }
+
+    func legacyProjectArtifacts(for id: UUID) throws -> [URL] {
+        var paths: [URL] = []
+        let job = legacyJob(id)
+        if try Self.checkDirectory(job) {
+            paths += (Folder.allCases.map(\.rawValue) + Self.legacyNotes).map { job.appending(component: $0) }
+        }
+        if try Self.checkDirectory(sessions) {
+            paths += [Folder.checkpoints, .theaterQC, .frames].map { legacySession(id, $0) }
+        }
+        return try paths.filter { try Self.entry($0) != nil }
+    }
+
     private static let legacyNotes = [TheaterQCNoteStore.notesFilename, "theater_qc.json"]
 
     /// Lazy, restartable migration. No completion marker can get ahead of the actual files.
@@ -223,7 +244,12 @@ public struct ProjectStorageLayout: Sendable, Equatable {
             let destination = project(id)
             try Self.checkDirectory(destination.directory)
             let job = legacyJob(id)
-            if try Self.checkDirectory(job) {
+            let hasJob = try Self.checkDirectory(job)
+            let legacyFolders = [Folder.checkpoints, .theaterQC, .frames].map { legacySession(id, $0) }
+            guard try hasJob || legacyFolders.contains(where: { try Self.checkDirectory($0) }) else { return }
+            let lock = try destination.acquireLock()
+            defer { lock.release() }
+            if hasJob {
                 for folder in Folder.allCases {
                     try migrate(job.appending(component: folder.rawValue), to: destination.path(folder), project: destination)
                 }
@@ -296,6 +322,8 @@ public struct ProjectStorageLayout: Sendable, Equatable {
         if try Self.checkDirectory(old) {
             try Self.migrationLock.withLock { _ in
                 guard try Self.checkDirectory(old) else { return }
+                let lock = try project(id).acquireLock()
+                defer { lock.release() }
                 for name in Self.legacyArtifacts {
                     let source = old.appending(component: name)
                     guard let original = try Self.entry(source) else { continue }
@@ -318,6 +346,8 @@ public struct ProjectStorageLayout: Sendable, Equatable {
             if try Self.checkDirectory(cache) { try Self.files.removeItem(at: cache) }
             let job = legacyJob(id)
             guard try Self.checkDirectory(job) else { return }
+            let lock = try project(id).acquireLock()
+            defer { lock.release() }
             for name in Self.legacyArtifacts {
                 let child = job.appending(component: name)
                 guard try Self.entry(child) != nil else { continue }
@@ -329,6 +359,15 @@ public struct ProjectStorageLayout: Sendable, Equatable {
 
     /// Explicit deletion only. Validate all roots before removing any of them.
     public func deleteProject(_ id: UUID) throws {
+        let lock = try project(id).acquireLock()
+        defer { lock.release() }
+        try deleteProject(id, holding: lock)
+    }
+
+    package func deleteProject(_ id: UUID, holding lock: ProjectLockGuard) throws {
+        guard lock.isLocked, lock.lockFileURL == project(id).lockFileURL else {
+            throw ProjectLockError.unsafeLockPath(lock.lockFileURL.path)
+        }
         try Self.migrationLock.withLock { _ in
             let roots = [project(id).directory, try cacheDirectory(for: id, create: false), legacyJob(id)]
                 + [Folder.checkpoints, .theaterQC, .frames].map { legacySession(id, $0) }

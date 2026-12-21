@@ -1,0 +1,312 @@
+import Darwin
+import Foundation
+
+extension ProjectArchiveEngine {
+    /// Reserve manifest.json up front. The snapshot is the first charged payload.
+    struct ArchiveBudget {
+        let limits: SafeZipLimits
+        var count = 1
+        var bytes = 0
+
+        mutating func reserve(_ path: String, bytes size: Int, fileLimit: Int = .max) throws {
+            let maximum = min(limits.maxEntryCount, Int(UInt16.max) - 1)
+            guard count < maximum else { throw SafeZipError.tooManyEntries(count: count + 1, limit: maximum) }
+            let single = min(limits.maxSingleEntryBytes, fileLimit)
+            guard size <= single else { throw SafeZipError.entryTooLarge(path: path, limit: single) }
+            guard size <= limits.maxTotalUncompressedBytes - bytes else {
+                throw SafeZipError.archiveTooLarge(limit: limits.maxTotalUncompressedBytes)
+            }
+            count += 1
+            bytes += size
+        }
+    }
+
+    struct SourceIdentity {
+        let device: dev_t
+        let inode: ino_t
+
+        init?(_ path: String) {
+            var info = stat()
+            guard !path.isEmpty, stat(path, &info) == 0 else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+        }
+
+        func matches(_ url: URL) -> Bool {
+            var info = stat()
+            return stat(url.path, &info) == 0 && info.st_dev == device && info.st_ino == inode
+        }
+    }
+
+    static func sourceIdentities(_ snapshot: ProjectArchiveStateSnapshot) -> [SourceIdentity] {
+        let job = snapshot.job, session = snapshot.subCompareSession
+        var paths = [job?.sourcePath, job?.companionVideoPath, job?.companionIFOPath, job?.companionSubPath,
+                     job?.mediaSourceDescriptor?.primaryPath, session?.attachedVideoPath, session?.mediaSourceDescriptor?.primaryPath]
+        paths += session?.tracks.map(\.sourcePath) ?? []
+        return paths.compactMap { $0.flatMap(SourceIdentity.init) }
+    }
+
+    static func requireUnique(_ ids: [UUID]) throws {
+        guard Set(ids).count == ids.count else { throw ProjectArchiveError.corruptSnapshot("Duplicate cue or record ID.") }
+    }
+
+    static func validateOwnership(_ snapshot: ProjectArchiveStateSnapshot, projectID: UUID) throws {
+        if let job = snapshot.job {
+            guard job.uid == projectID, job.presetUID == snapshot.showPreset?.uid,
+                  snapshot.cues.allSatisfy({ $0.jobUID == job.uid }) else {
+                throw ProjectArchiveError.corruptSnapshot("Inconsistent job, cue or Show Preset ownership.")
+            }
+        } else {
+            guard snapshot.subCompareSession?.id == projectID, snapshot.cues.isEmpty,
+                  snapshot.showPreset == nil, snapshot.karaokeState == nil else {
+                throw ProjectArchiveError.corruptSnapshot("Invalid Sub Compare project owner.")
+            }
+        }
+        guard snapshot.showPreset != nil || snapshot.themeSignatures.isEmpty else {
+            throw ProjectArchiveError.corruptSnapshot("Theme signatures require a Show Preset.")
+        }
+        try requireUnique(snapshot.cues.map(\.uid))
+        if let session = snapshot.subCompareSession {
+            try requireUnique(session.rows.map(\.id))
+            try requireUnique(session.tracks.map(\.id))
+            try requireUnique(session.originalCCCues.map(\.id))
+            for track in session.tracks { try requireUnique(track.cues.map(\.id)) }
+        }
+    }
+
+    static func presetPaths(_ preset: ArchivedShowPreset) throws -> Set<String> {
+        var paths = Set<String>()
+        for character in preset.characterSheet?.characters ?? [] {
+            guard let name = character.faceThumbnailFilename else { continue }
+            guard CharacterSheetEntry.validatedThumbnailFilename(name) == name else {
+                throw ProjectArchiveError.unsafeArchivePath(name)
+            }
+            paths.insert(presetCharactersPrefix + name)
+        }
+        for sample in preset.styleSamples {
+            let name = sample.filename
+            guard !name.hasPrefix("."), !name.contains(".."), !name.contains("/"),
+                  !name.contains("\\"), !name.contains("\0"), name.lowercased().hasSuffix(".png") else {
+                throw ProjectArchiveError.unsafeArchivePath(name)
+            }
+            paths.insert(presetSamplesPrefix + name)
+        }
+        guard Set(paths.map { $0.lowercased() }).count == paths.count else {
+            throw ProjectArchiveError.corruptSnapshot("Colliding preset asset filenames.")
+        }
+        return paths
+    }
+
+    static func validateAsset(_ path: String, data: Data) throws {
+        let valid = path.hasPrefix(presetCharactersPrefix)
+            ? CharacterThumbnailStorage.validPNG(data) : StyleSampleStorage.validPNG(data)
+        guard data.count <= maxPresetAssetBytes, valid else { throw ProjectArchiveError.corruptSnapshot(path) }
+    }
+
+    /// A single lazy mapping includes IDs found only in an older checkpoint or deleted cue's notes.
+    struct CueMap {
+        let remapping: Bool
+        private var mapped: [UUID: UUID] = [:]
+
+        init(remapping: Bool) { self.remapping = remapping }
+
+        mutating func id(_ old: UUID) -> UUID {
+            guard remapping else { return old }
+            if let known = mapped[old] { return known }
+            let fresh = UUID()
+            mapped[old] = fresh
+            return fresh
+        }
+
+        mutating func update(_ snapshot: inout ProjectArchiveStateSnapshot, project: UUID, preset: UUID?, session: UUID?) {
+            if var job = snapshot.job {
+                if job.uid != project && !job.title.hasSuffix(" (Restored)") { job.title += " (Restored)" }
+                job.uid = project
+                job.presetUID = preset
+                job.trackCueInclusionOverrides = job.trackCueInclusionOverrides.map { item in
+                    .init(cueID: id(item.cueID), trackKind: item.trackKind, included: item.included)
+                }
+                for i in job.translationRevisions.indices {
+                    job.translationRevisions[i].cueID = id(job.translationRevisions[i].cueID)
+                }
+                snapshot.job = job
+            }
+            for i in snapshot.cues.indices {
+                snapshot.cues[i].jobUID = project
+                snapshot.cues[i].uid = id(snapshot.cues[i].uid)
+            }
+            if let preset, snapshot.showPreset?.uid != preset {
+                snapshot.showPreset?.uid = preset
+                snapshot.showPreset?.name += " (Restored)"
+                snapshot.job?.presetName = snapshot.showPreset?.name ?? ""
+            }
+            if let session { snapshot.subCompareSession?.id = session }
+        }
+
+        mutating func updateSession(_ session: inout SubCompareSession, originalJob: UUID?, project: UUID) {
+            for i in session.tracks.indices {
+                if let originalJob, session.tracks[i].sourceJobUID == originalJob {
+                    session.tracks[i].sourceJobUID = project
+                }
+                for j in session.tracks[i].cues.indices {
+                    session.tracks[i].cues[j].id = id(session.tracks[i].cues[j].id)
+                }
+            }
+            for i in session.originalCCCues.indices { session.originalCCCues[i].id = id(session.originalCCCues[i].id) }
+            if let selected = session.selectedRowID { session.selectedRowID = id(selected) }
+            var verdicts: [UUID: WorkerConflictVerdict] = [:]
+            for (old, verdict) in session.conflictVerdicts {
+                let row = id(old)
+                verdicts[row] = .init(rowID: row, recommendedTrack: verdict.recommendedTrack, confidence: verdict.confidence,
+                                      mistranslationTracks: verdict.mistranslationTracks, rationale: verdict.rationale)
+            }
+            for i in session.rows.indices {
+                session.rows[i].id = id(session.rows[i].id)
+                session.rows[i].sourceCueIdentities = session.rows[i].sourceCueIdentities.map {
+                    .init(trackID: $0.trackID, cueID: id($0.cueID))
+                }
+            }
+            session.conflictVerdicts = verdicts
+        }
+
+        mutating func history(_ cues: inout [CheckpointCueSnapshot]) throws {
+            try requireUnique(cues.map(\.id))
+            for i in cues.indices { cues[i].id = id(cues[i].id) }
+        }
+    }
+
+    /// Only these exact store layouts are portable. Migration conflicts keep their original leaf name.
+    enum Artifact {
+        case checkpoint(UUID), history(UUID), conflict(UUID), theater, progress, notes, frame
+
+        init?(_ path: String) {
+            let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard let name = parts.last else { return nil }
+            if parts.count == 3, parts[0] == "migration_conflicts", UUID(uuidString: parts[1]) != nil {
+                if let id = EpisodeCheckpointStore.checkpointID(fromFilename: name) { self = .conflict(id) }
+                else if [TheaterQCNoteStore.notesFilename, "theater_qc.json"].contains(name) { self = .theater }
+                else if name == TheaterQCNoteStore.viewingProgressFilename { self = .progress }
+                else if name == TranslatorNotesStore.filename { self = .notes }
+                else if TheaterQCNoteStore.isSafeFrameFilename(name) { self = .frame }
+                else { return nil }
+                return
+            }
+            guard parts.count == 2 else { return nil }
+            switch parts[0] {
+            case "checkpoints":
+                guard let id = EpisodeCheckpointStore.checkpointID(fromFilename: name) else { return nil }
+                self = .checkpoint(id)
+            case "export_history":
+                guard let id = EpisodeExportRecordStore.recordID(fromFilename: name) else { return nil }
+                self = .history(id)
+            case "qc_frames" where TheaterQCNoteStore.isSafeFrameFilename(name): self = .frame
+            case "theater_qc" where name == TheaterQCNoteStore.notesFilename: self = .theater
+            case "theater_qc" where name == TheaterQCNoteStore.viewingProgressFilename: self = .progress
+            case "translator_notes" where name == TranslatorNotesStore.filename: self = .notes
+            default: return nil
+            }
+        }
+
+        var limit: Int {
+            switch self {
+            case .checkpoint, .conflict: EpisodeCheckpointStore.fileLimit
+            case .history: EpisodeExportRecordStore.fileLimit
+            case .theater: TheaterQCNoteStore.notesFileLimit
+            case .frame: TheaterQCNoteStore.frameFileLimit
+            case .notes: TranslatorNotesStore.fileLimit
+            case .progress: TheaterQCNoteStore.viewingProgressFileLimit
+            }
+        }
+
+        func process(_ data: Data, ids: inout CueMap) throws -> Data {
+            let invalid = ProjectArchiveError.corruptSnapshot("Invalid project artifact or record ID.")
+            guard data.count <= limit else { throw invalid }
+            let decoder = JSONDecoder()
+            switch self {
+            case .conflict(let uid):
+                let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                let kind: Artifact = fields?["cues"] != nil ? .checkpoint(uid) : .history(uid)
+                return try kind.process(data, ids: &ids)
+            case .checkpoint(let uid):
+                var value = try decoder.decode(EpisodeCheckpoint.self, from: data)
+                guard value.id == uid else { throw invalid }
+                try ids.history(&value.cues)
+                if ids.remapping { return try EpisodeCheckpointStore.encode(value) }
+            case .history(let uid):
+                var value = try decoder.decode(EpisodeExportRecord.self, from: data)
+                guard value.id == uid else { throw invalid }
+                try ids.history(&value.cuesSnapshot)
+                if ids.remapping {
+                    value.masteringFingerprint = nil
+                    value.sourceFingerprint = nil
+                    value.verificationReport = nil
+                    value.verificationStatus = .unverifiedExported
+                    return try EpisodeExportRecordStore.encode(value)
+                }
+            case .theater:
+                decoder.dateDecodingStrategy = .custom(TheaterQCNoteStore.decodeDate)
+                var notes = try decoder.decode([TheaterQCNote].self, from: data)
+                try requireUnique(notes.map(\.id))
+                if ids.remapping {
+                    for i in notes.indices {
+                        if let old = notes[i].cueID { notes[i].cueID = ids.id(old) }
+                    }
+                    let encoder = JSONEncoder()
+                    encoder.dateEncodingStrategy = .custom(TheaterQCNoteStore.encodeDate)
+                    return try encoder.encode(notes)
+                }
+            case .notes:
+                var notes = try decoder.decode([TranslatorNoteRecord].self, from: data)
+                try requireUnique(notes.map(\.id))
+                if ids.remapping {
+                    for i in notes.indices {
+                        notes[i].id = UUID()
+                        notes[i].cueID = ids.id(notes[i].cueID)
+                    }
+                    return try encodeJSON(notes)
+                }
+            case .progress:
+                _ = try decoder.decode(TheaterQCViewingProgress.self, from: data)
+            case .frame:
+                guard data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else { throw invalid }
+            }
+            return data
+        }
+    }
+
+    static func collectProjectFiles(
+        _ directory: URL, sources: [SourceIdentity], budget: inout ArchiveBudget, entries: inout [SafeZipEntry]
+    ) throws {
+        guard try ProjectStorageLayout.checkDirectory(directory) else { return }
+        var ids = CueMap(remapping: false)
+        let fm = FileManager.default
+        var folders = ProjectStorageLayout.Folder.allCases.map(\.rawValue)
+        let conflicts = directory.appending(component: "migration_conflicts")
+        if try ProjectStorageLayout.checkDirectory(conflicts) {
+            for name in try fm.contentsOfDirectory(atPath: conflicts.path) where UUID(uuidString: name) != nil {
+                folders.append("migration_conflicts/" + name)
+            }
+        }
+        for folder in folders {
+            let root = directory.appending(path: folder)
+            guard try ProjectStorageLayout.checkDirectory(root) else { continue }
+            for name in try fm.contentsOfDirectory(atPath: root.path).sorted() {
+                try Task.checkCancellation()
+                let relative = folder + "/" + name
+                guard let artifact = Artifact(relative) else { continue }
+                let file = root.appending(component: name)
+                if sources.contains(where: { $0.matches(file) }) { continue }
+                var info = stat()
+                guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
+                    throw ProjectArchiveError.unsafeArchivePath(relative)
+                }
+                let path = projectsDirPrefix + relative
+                try budget.reserve(path, bytes: Int(info.st_size), fileLimit: artifact.limit)
+                let data = try SafeFiles.read(file, limit: Int(info.st_size))
+                _ = try artifact.process(data, ids: &ids)
+                let method: SafeZipCompressionMethod = name.hasSuffix(".png") ? .stored : .deflated
+                entries.append(SafeZipEntry(path: path, data: data, compressionMethod: method))
+            }
+        }
+    }
+}

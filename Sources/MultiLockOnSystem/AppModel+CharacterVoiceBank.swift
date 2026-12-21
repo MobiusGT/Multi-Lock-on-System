@@ -456,9 +456,11 @@ extension AppModel {
         }
         let synthesized = EpisodeSpeakerCentroid.synthesizedFromSegments(cueSpans)
 
-        let stored = !job.speakerCentroids.isEmpty
-            ? job.speakerCentroids
-            : (stageCache.loadStage15SpeakerCentroids(jobUID: jobUID) ?? [])
+        var stored = job.speakerCentroids
+        if stored.isEmpty, !job.staleStages.contains(.stage15AudioSTT) {
+            let identity = StageCacheManager.computeFingerprints(inputs: stageCacheInputs(for: job)).stage15
+            stored = stageCache.loadStage15SpeakerCentroids(jobUID: jobUID, fingerprint: identity) ?? []
+        }
 
         guard !stored.isEmpty else { return synthesized }
 

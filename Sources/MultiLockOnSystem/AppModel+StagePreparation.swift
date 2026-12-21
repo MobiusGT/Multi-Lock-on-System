@@ -34,7 +34,9 @@ nonisolated struct StagePreparation: Sendable {
             if reuse {
                 result.stt = cache.loadStage15STT(jobUID: jobUID)
                 if !Task.isCancelled {
-                    result.speakerCentroids = cache.loadStage15SpeakerCentroids(jobUID: jobUID)
+                    result.speakerCentroids = cache.loadStage15SpeakerCentroids(
+                        jobUID: jobUID, fingerprint: StageCacheManager.computeFingerprints(inputs: inputs).stage15
+                    )
                 }
             }
         case .stage2VisionOCR:

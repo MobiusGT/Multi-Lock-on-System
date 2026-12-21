@@ -82,15 +82,21 @@ extension AppModel {
     func makeProjectArchiveSnapshot(
         for job: ExtractionJob,
         includeActiveSubCompare: Bool = false
-    ) -> ProjectArchiveStateSnapshot {
-        flushPendingCueEdits()
-        let cues = fetchCues(for: job.uid).map(ArchivedSubtitleCue.init(record:))
-        let preset = job.presetUID.flatMap { uid in fetchPresets().first { $0.uid == uid } }
+    ) throws -> ProjectArchiveStateSnapshot {
+        try flushArchiveEdits()
+        let uid = job.uid
+        let descriptor = FetchDescriptor<SubtitleCue>(
+            predicate: #Predicate { $0.jobUID == uid }, sortBy: [SortDescriptor(\.index)]
+        )
+        let cues = try container.mainContext.fetch(descriptor).map(ArchivedSubtitleCue.init(record:))
+        let preset = try job.presetUID.flatMap { uid in
+            try container.mainContext.fetch(FetchDescriptor<ShowPreset>(predicate: #Predicate { $0.uid == uid })).first
+        }
         let archivedPreset = preset.map(ArchivedShowPreset.init(record:))
         let liveKaraoke = karaokeJobUID == job.uid ? currentKaraokeState() : zgmfxStore.loadKaraokeState(jobUID: job.uid)
         let signatures = preset.map { zgmfxStore.loadSignatures(presetUID: $0.uid) } ?? []
         let subCompare: SubCompareSession? = (includeActiveSubCompare && !subCompareRows.isEmpty)
-            ? currentSubCompareSessionSnapshot()
+            ? makeCurrentSubCompareSessionSnapshot()
             : nil
 
         return ProjectArchiveStateSnapshot(
@@ -110,7 +116,7 @@ extension AppModel {
         to destinationURL: URL,
         includeActiveSubCompare: Bool = false
     ) async throws -> ProjectArchiveManifest {
-        let snapshot = makeProjectArchiveSnapshot(for: job, includeActiveSubCompare: includeActiveSubCompare)
+        let snapshot = try makeProjectArchiveSnapshot(for: job, includeActiveSubCompare: includeActiveSubCompare)
         let projectID = job.uid
         let title = job.title
         let layout = projectStorage
@@ -133,106 +139,67 @@ extension AppModel {
 
     // MARK: - Inspect & Restore
 
-    /// Inspects and SHA-256 verifies a `.mlosarchive` off `@MainActor` without modifying any store or disk path.
-    func inspectProjectArchive(at url: URL) async throws -> ProjectArchivePreview {
-        let existingJobs = Set(fetchJobs().map(\.uid))
-        let existingPresets = Set(fetchPresets().map(\.uid))
-        return try await BackgroundIO.run {
-            try ProjectArchiveEngine.inspect(
-                archiveURL: url,
-                existingProjectIDs: existingJobs,
-                existingPresetIDs: existingPresets
-            )
+    private func flushArchiveEdits() throws {
+        guard flushPendingCueEdits() else {
+            throw ProjectArchiveError.ioFailed(extractionErrorMessage ?? "Could not save pending cue edits.")
         }
     }
 
-    /// Verifies SHA-256 digests, stages `Projects/<id>/` atomically off `@MainActor`, then restores
-    /// SwiftData models (`ShowPreset`, `ExtractionJob`, live `SubtitleCue`s with locks/edits), karaoke state,
-    /// theme signatures, and optional `SubCompareSession`. Works with offline source media (triggers `MediaRelinkBanner`).
+    private var activeArchiveSessions: Set<UUID> {
+        subCompareRows.isEmpty && subCompareTracks.isEmpty ? [] : [subCompareSessionID]
+    }
+
+    func inspectProjectArchive(at url: URL) async throws -> ProjectArchivePreview {
+        let jobs = try container.mainContext.fetch(FetchDescriptor<ExtractionJob>())
+        let existingJobs = Set(jobs.map(\.uid))
+        let existingPresets = Set(try container.mainContext.fetch(FetchDescriptor<ShowPreset>()).map(\.uid))
+        let sessions = activeArchiveSessions
+        let layout = projectStorage
+        var preview = try await BackgroundIO.run {
+            try ProjectArchiveEngine.inspect(
+                archiveURL: url, existingProjectIDs: existingJobs, existingPresetIDs: existingPresets,
+                existingSessionIDs: sessions, storageLayout: layout
+            )
+        }
+        if let preset = preview.manifest.showPresetID {
+            preview.otherProjectsUsingPreset = jobs.count { $0.uid != preview.manifest.projectID && $0.presetUID == preset }
+        }
+        return preview
+    }
+
     @discardableResult
     func restoreProjectArchive(
         from archiveURL: URL,
         policy: RestoreConflictPolicy = .createAsNewCopy
     ) async throws -> ExtractionJob? {
-        flushPendingCueEdits()
-        let existingJobs = Set(fetchJobs().map(\.uid))
-        let existingPresets = Set(fetchPresets().map(\.uid))
-        let layout = projectStorage
-        let assetsRoot = presetAssetsRootDirectory
-
-        let extracted = try await BackgroundIO.run {
-            try ProjectArchiveEngine.restoreFiles(
-                from: archiveURL,
-                to: layout,
-                presetAssetsRoot: assetsRoot,
-                policy: policy,
-                existingProjectIDs: existingJobs,
-                existingPresetIDs: existingPresets
-            )
-        }
-
+        try flushArchiveEdits()
         let context = container.mainContext
+        let jobs = Set(try context.fetch(FetchDescriptor<ExtractionJob>()).map(\.uid))
+        let presets = Set(try context.fetch(FetchDescriptor<ShowPreset>()).map(\.uid))
+        var cues = FetchDescriptor<SubtitleCue>()
+        cues.propertiesToFetch = [\.uid]
+        let cueIDs = Set(try context.fetch(cues).map(\.uid))
+        let sessions = activeArchiveSessions
+        let queue = sessionFiles
+        await BackgroundIO.run { queue.sync {} }
+        let extracted = try await ProjectArchiveEngine.restoreAndCommit(
+            from: archiveURL, to: projectStorage, policy: policy, existingProjectIDs: jobs,
+            existingPresetIDs: presets, existingSessionIDs: sessions, existingCueIDs: cueIDs
+        ) { [self] result in
+            try commitArchiveModels(result.remappedSnapshot, policy: policy)
+        }
+
         let snapshot = extracted.remappedSnapshot
-
-        // 1. Restore ShowPreset (create or replace cleanly).
-        if let archivedPreset = snapshot.showPreset {
-            let existingPreset = fetchPresets().first { $0.uid == archivedPreset.uid }
-            if let existingPreset, policy == .replaceExisting {
-                archivedPreset.apply(to: existingPreset)
-            } else if existingPreset == nil {
-                let createdPreset = ShowPreset(archived: archivedPreset)
-                context.insert(createdPreset)
-            }
-            if !snapshot.themeSignatures.isEmpty {
-                let store = zgmfxStore
-                let presetUID = archivedPreset.uid
-                let sigs = snapshot.themeSignatures
-                try await BackgroundIO.run {
-                    _ = try store.mergeSignatures(sigs, presetUID: presetUID)
-                }
-            }
+        if let session = snapshot.subCompareSession {
+            if session.id == subCompareSessionID { applySubCompareSession(session) }
+            let store = subCompareSessionStore
+            subCompareSavedSessions = await BackgroundIO.run { store.listSummaries() }
         }
-
-        // 2. Restore ExtractionJob & live SubtitleCues (preserving unsnapshotted edits & CueLockFlags).
-        var restoredJob: ExtractionJob?
-        if let archivedJob = snapshot.job {
-            if policy == .replaceExisting, let priorJob = fetchJob(uid: archivedJob.uid) {
-                let priorCues = fetchCues(for: priorJob.uid)
-                priorCues.forEach(context.delete)
-                archivedJob.apply(to: priorJob)
-                restoredJob = priorJob
-            } else {
-                let createdJob = ExtractionJob(archived: archivedJob)
-                context.insert(createdJob)
-                restoredJob = createdJob
-            }
-
-            for archivedCue in snapshot.cues {
-                context.insert(SubtitleCue(archived: archivedCue))
-            }
-
-            if let karaoke = snapshot.karaokeState {
-                let store = zgmfxStore
-                let jobUID = archivedJob.uid
-                try await BackgroundIO.run {
-                    try store.saveKaraokeState(karaoke, jobUID: jobUID)
-                }
-            }
-        }
-
-        // 3. Restore SubCompareSession if bundled.
-        if let restoredSC = snapshot.subCompareSession {
-            let sessionStore = SubCompareSessionStore(rootDirectory: assetsRoot)
-            try await BackgroundIO.run {
-                try sessionStore.save(restoredSC, markAsLastActive: false)
-            }
-            subCompareSavedSessions = sessionStore.listSummaries()
-        }
-
-        try context.save()
-
-        // 4. Refresh UI selection, translator notes cache, and offline media status (surfaces MediaRelinkBanner if moved).
+        let restoredJob = snapshot.job.flatMap { fetchJob(uid: $0.uid) }
         if let restoredJob {
+            if karaokeJobUID == restoredJob.uid {
+                applyKaraokeState(snapshot.karaokeState ?? .init(rawLyrics: "", songStartMs: 0, songEndMs: 0))
+            }
             selectedJobUID = restoredJob.uid
             selectedCueUID = fetchCues(for: restoredJob.uid).first?.uid
             _ = loadTranslatorNotesSync(for: restoredJob.uid)
@@ -241,6 +208,61 @@ extension AppModel {
         invalidateExportContext()
         syncMenuState()
         return restoredJob
+    }
+
+    /// One non-autosaving context owns all mutations. An error cannot roll back unrelated UI edits.
+    func commitArchiveModels(_ snapshot: ProjectArchiveStateSnapshot, policy: RestoreConflictPolicy) throws {
+        try Task.checkCancellation()
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let conflict = ProjectArchiveError.ioFailed("A restore destination changed. Inspect the archive again.")
+        do {
+            if let preset = snapshot.showPreset {
+                let uid = preset.uid
+                let descriptor = FetchDescriptor<ShowPreset>(predicate: #Predicate { $0.uid == uid })
+                let matches = try context.fetch(descriptor)
+                guard matches.count <= 1 else { throw conflict }
+                if let existing = matches.first {
+                    guard policy == .replaceExisting else { throw conflict }
+                    preset.apply(to: existing)
+                } else {
+                    context.insert(ShowPreset(archived: preset))
+                }
+            }
+            if let job = snapshot.job {
+                let uid = job.uid
+                let descriptor = FetchDescriptor<ExtractionJob>(predicate: #Predicate { $0.uid == uid })
+                let matches = try context.fetch(descriptor)
+                guard matches.count <= 1 else { throw conflict }
+                if let existing = matches.first {
+                    guard policy == .replaceExisting else { throw conflict }
+                    job.apply(to: existing)
+                } else {
+                    context.insert(ExtractionJob(archived: job))
+                }
+                var descriptorCues = FetchDescriptor<SubtitleCue>()
+                descriptorCues.propertiesToFetch = [\.uid, \.jobUID]
+                let ids = Set(snapshot.cues.map(\.uid))
+                guard ids.count == snapshot.cues.count else { throw conflict }
+                for cue in try context.fetch(descriptorCues) {
+                    if cue.jobUID == uid {
+                        guard policy == .replaceExisting else { throw conflict }
+                        context.delete(cue)
+                    } else if ids.contains(cue.uid) {
+                        throw conflict
+                    }
+                }
+                for cue in snapshot.cues {
+                    try Task.checkCancellation()
+                    context.insert(SubtitleCue(archived: cue))
+                }
+            }
+            try Task.checkCancellation()
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
     }
 
     // MARK: - Sheet Presenters
@@ -301,29 +323,6 @@ extension AppModel {
         }
     }
 
-    private func currentSubCompareSessionSnapshot() -> SubCompareSession {
-        SubCompareSession(
-            id: subCompareSessionID,
-            title: subCompareSessionTitle,
-            tracks: subCompareTracks,
-            anchorSlotIndex: subCompareAnchorSlot,
-            alignmentMode: subCompareAlignmentMode,
-            timingMode: subCompareTimingMode,
-            pinnedTimingSlot: subComparePinnedTimingSlot,
-            rows: subCompareRows,
-            selectedRowID: subCompareSelectedRowID,
-            attachedVideoPath: subCompareVideoURL?.path,
-            videoWidth: subCompareVideoWidth,
-            videoHeight: subCompareVideoHeight,
-            originalCCSourceLabel: subCompareOriginalCCSourceLabel,
-            originalCCCues: subCompareOriginalCCCues,
-            sceneCutMs: subCompareSceneCutMs,
-            trackScores: subCompareTrackScores,
-            recommendedTimingSlot: subCompareRecommendedSlot,
-            mergeNonDialogueSlot: subCompareMergeNonDialogueSlot,
-            mediaSourceDescriptor: subCompareMediaSourceDescriptor
-        )
-    }
 }
 
 // MARK: - SwiftData Model Conversions

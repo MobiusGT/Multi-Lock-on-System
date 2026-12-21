@@ -59,6 +59,50 @@ struct CLIShortcutsSpotlightAndSampleTests {
         }
     }
 
+    @Test("A2-36 Stable locks survive directory replacement and block deletion and migration")
+    func stableLockAndCacheAliases() throws {
+        let root = try makeTempDirectory(prefix: "stable-lock")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let layout = ProjectStorageLayout(baseURL: root)
+        let id = UUID()
+        let project = layout.project(id)
+        try FileManager.default.createDirectory(at: project.directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: layout.cacheRoot, withIntermediateDirectories: true)
+        let alias = root.appending(path: "cache")
+        if FileManager.default.fileExists(atPath: alias.path) {
+            #expect(throws: ProjectLockError.self) {
+                try ProjectLockGuard.acquire(projectDirectory: alias.appending(component: id.uuidString))
+            }
+        }
+        let lock = try project.acquireLock(owner: .cli)
+        try FileManager.default.moveItem(at: project.directory, to: root.appending(component: "old"))
+        try FileManager.default.createDirectory(at: project.directory, withIntermediateDirectories: false)
+        let old = root.appending(path: "jobs/\(id)/checkpoints")
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        #expect(throws: ProjectLockError.self) { try layout.migrateLegacyData(for: id) }
+        #expect(throws: ProjectLockError.self) { try layout.deleteProject(id) }
+        #expect(throws: ProjectLockError.self) { try ProjectLockGuard.acquire(projectDirectory: project.directory) }
+        #expect(FileManager.default.fileExists(atPath: old.path))
+        lock.release()
+        lock.release()
+        #expect(!lock.isLocked)
+        func openLockDescriptors() -> Int {
+            var expected = stat()
+            guard stat(lock.lockFileURL.path, &expected) == 0 else { return -1 }
+            return (0..<getdtablesize()).count { fd in
+                var info = stat()
+                return fstat(fd, &info) == 0 && info.st_dev == expected.st_dev && info.st_ino == expected.st_ino
+            }
+        }
+        for _ in 0..<30 {
+            let again = try project.acquireLock()
+            again.release()
+            again.release()
+        }
+        #expect(openLockDescriptors() == 0)
+        try layout.deleteProject(id)
+    }
+
     // MARK: - 1. ProjectLockGuard
 
     @Test("ProjectLockGuard enforces non-blocking GUI/CLI exclusivity and rejects Cache/")
@@ -72,7 +116,7 @@ struct CLIShortcutsSpotlightAndSampleTests {
         // 1. Acquire succeeds on unlocked Projects/<id>/
         let guiLock = try ProjectLockGuard.acquire(projectID: projectID, layout: layout, owner: .gui)
         #expect(guiLock.isLocked)
-        #expect(guiLock.lockFileURL.path.contains("/Projects/\(projectID.uuidString)/.mls.lock"))
+        #expect(guiLock.lockFileURL.path.contains("/Projects/.locks/\(projectID.uuidString).lock"))
         let metadata = ProjectLockGuard.inspectMetadata(at: guiLock.lockFileURL)
         #expect(metadata?.owner == .gui)
         #expect(metadata?.pid == getpid())
@@ -327,6 +371,11 @@ struct CLIShortcutsSpotlightAndSampleTests {
         await model.waitForSpotlightTasks()
         let deletedBeforeRemove = mockClient.snapshot.deletedDomains.count
 
+        let held = try model.projectStorage.project(job.uid).acquireLock(owner: .cli)
+        model.deleteJob(uid: job.uid)
+        #expect(model.fetchJob(uid: job.uid) != nil)
+        #expect(model.extractionErrorMessage?.contains("locked") == true)
+        held.release()
         model.deleteJob(uid: job.uid)
         await model.waitForSpotlightTasks()
         #expect(mockClient.snapshot.deletedDomains.count == deletedBeforeRemove + 1)

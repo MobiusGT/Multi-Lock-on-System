@@ -56,10 +56,13 @@ public enum StyleSampleError: Error, LocalizedError, Sendable {
 public enum StyleSampleStorage: Sendable {
     public static let maxRecommendedSamples: Int = 2
 
+    static func presetDirectory(rootDirectory: URL, presetUID: UUID) -> URL {
+        rootDirectory.appending(path: "presets", directoryHint: .isDirectory)
+            .appending(component: presetUID.uuidString, directoryHint: .isDirectory)
+    }
+
     public static func samplesDirectory(rootDirectory: URL, presetUID: UUID) -> URL {
-        rootDirectory
-            .appending(path: "presets", directoryHint: .isDirectory)
-            .appending(path: presetUID.uuidString, directoryHint: .isDirectory)
+        StyleSampleStorage.presetDirectory(rootDirectory: rootDirectory, presetUID: presetUID)
             .appending(path: "samples", directoryHint: .isDirectory)
     }
 
@@ -79,7 +82,7 @@ public enum StyleSampleStorage: Sendable {
 
     private static let byteLimit = 20 * 1024 * 1024
 
-    private static func validPNG(_ data: Data) -> Bool {
+    static func validPNG(_ data: Data) -> Bool {
         guard data.count <= byteLimit,
               let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
         return validPNG(source)
@@ -267,9 +270,7 @@ public enum CharacterThumbnailStorage: Sendable {
     private static let byteLimit: Int = 8 * 1024 * 1024
 
     public static func charactersDirectory(rootDirectory: URL, presetUID: UUID) -> URL {
-        rootDirectory
-            .appending(path: "presets", directoryHint: .isDirectory)
-            .appending(path: presetUID.uuidString, directoryHint: .isDirectory)
+        StyleSampleStorage.presetDirectory(rootDirectory: rootDirectory, presetUID: presetUID)
             .appending(path: "characters", directoryHint: .isDirectory)
     }
 
@@ -389,7 +390,7 @@ public enum CharacterThumbnailStorage: Sendable {
         try? FileManager.default.removeItem(at: url)
     }
 
-    private static func validPNG(_ data: Data) -> Bool {
+    static func validPNG(_ data: Data) -> Bool {
         guard data.count <= byteLimit,
               let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
         return validPNG(source)

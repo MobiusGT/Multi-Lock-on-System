@@ -423,11 +423,9 @@ enum Stage15Runner {
             try cacheManager.saveStage15STT(
                 cachedSegments,
                 fingerprint: request.stage15Fingerprint,
-                jobUID: request.jobUID
+                jobUID: request.jobUID,
+                speakerCentroids: centroids
             )
-            if !centroids.isEmpty {
-                try? cacheManager.saveStage15SpeakerCentroids(centroids, jobUID: request.jobUID)
-            }
             let stitchingNote = s15.speakerStitching.map { " · \($0.summaryText)" } ?? ""
             onProgress(
                 Stage15ProgressUpdate(

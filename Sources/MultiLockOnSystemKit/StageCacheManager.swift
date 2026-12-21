@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// Live cache readiness state for one pipeline stage of an extraction job.
@@ -324,6 +325,7 @@ public struct StageCacheRecord: Equatable, Codable, Sendable {
     public var stage: PipelineStage
     public var fingerprint: String
     public var completedAt: Date
+    public var runID: UUID?
     public var itemCount: Int
     public var relativeArtifactPath: String
     public var tokenUsage: StageTokenUsage?
@@ -400,11 +402,11 @@ public struct StageCacheManager: Sendable {
         (try? storage.stageDirectory(for: jobUID, create: false)) ?? Self.unavailable
     }
 
-    private func artifact(_ path: String, for id: UUID, create: Bool = false, directory: Bool = false) throws -> URL {
+    private func artifact(_ path: String, for id: UUID, create: Bool = false, directory: Bool = false, limit: Int = .max) throws -> URL {
         let root = try storage.stageDirectory(for: id, create: create)
         let url = root.appending(path: path, directoryHint: directory ? .isDirectory : .notDirectory)
         try ProjectStorageLayout.checkDirectory(directory ? url : url.deletingLastPathComponent())
-        if !directory && !SafeFiles.regular(url, limit: Int.max, allowMissing: true) {
+        if !directory && !SafeFiles.regular(url, limit: limit, allowMissing: true) {
             throw CocoaError(.fileReadNoPermission)
         }
         return url
@@ -725,22 +727,22 @@ public struct StageCacheManager: Sendable {
     public func saveStage15STT(
         _ segments: [CachedSTTSegment],
         fingerprint: String,
-        jobUID: UUID
+        jobUID: UUID,
+        speakerCentroids: [EpisodeSpeakerCentroid] = []
     ) throws {
         let url = try artifact("stage15/stt.json", for: jobUID, create: true)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try makeEncoder().encode(segments)
-        try data.write(to: url, options: .atomic)
-
-        var manifest = loadManifest(for: jobUID)
-        manifest.setRecord(
-            StageCacheRecord(
-                stage: .stage15AudioSTT,
-                fingerprint: fingerprint,
-                itemCount: segments.count,
-                relativeArtifactPath: Self.relativeArtifactPath(for: .stage15AudioSTT)
-            )
+        try ProjectStorageLayout.checkDirectory(url.deletingLastPathComponent(), create: true)
+        var record = StageCacheRecord(
+            stage: .stage15AudioSTT, fingerprint: fingerprint, itemCount: segments.count,
+            relativeArtifactPath: Self.relativeArtifactPath(for: .stage15AudioSTT)
         )
+        // Two reruns with identical settings may finish in the same second.
+        record.runID = UUID()
+        let data = try makeEncoder().encode(segments)
+        try writeCentroids(speakerCentroids, jobUID: jobUID, record: record)
+        try data.write(to: url, options: .atomic)
+        var manifest = loadManifest(for: jobUID)
+        manifest.setRecord(record)
         try saveManifest(manifest)
     }
 
@@ -750,26 +752,55 @@ public struct StageCacheManager: Sendable {
         return try? makeDecoder().decode([CachedSTTSegment].self, from: data)
     }
 
+    package static let centroidByteLimit = 8 * 1024 * 1024
+    private static let centroidPath = "stage15/speaker_centroids.json"
+
+    private struct CentroidArtifact: Codable {
+        let jobUID: UUID
+        let runID: UUID?
+        let fingerprint: String?
+        let speakers: [EpisodeSpeakerCentroid]
+    }
+
     public func stage15SpeakerCentroidsURL(for jobUID: UUID) -> URL {
-        (try? artifact("stage15/speaker_centroids.json", for: jobUID)) ?? Self.unavailable
+        (try? artifact(Self.centroidPath, for: jobUID, limit: Self.centroidByteLimit)) ?? Self.unavailable
     }
 
-    /// Persists optional Stage 1.5 speaker centroids & representative audition clips alongside `stt.json`.
-    public func saveStage15SpeakerCentroids(
-        _ centroids: [EpisodeSpeakerCentroid],
-        jobUID: UUID
-    ) throws {
-        let url = try artifact("stage15/speaker_centroids.json", for: jobUID, create: true)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try makeEncoder().encode(centroids)
-        try data.write(to: url, options: .atomic)
+    public func saveStage15SpeakerCentroids(_ centroids: [EpisodeSpeakerCentroid], jobUID: UUID) throws {
+        try writeCentroids(centroids, jobUID: jobUID, record: loadManifest(for: jobUID).record(for: .stage15AudioSTT))
     }
 
-    /// Loads Stage 1.5 speaker centroids when present; returns `nil` cleanly for pre-12-14b caches.
-    public func loadStage15SpeakerCentroids(jobUID: UUID) -> [EpisodeSpeakerCentroid]? {
+    private func writeCentroids(_ centroids: [EpisodeSpeakerCentroid], jobUID: UUID, record: StageCacheRecord?) throws {
+        let directory = try artifact("stage15", for: jobUID, create: true, directory: true)
+        try ProjectStorageLayout.checkDirectory(directory, create: true)
+        let url = directory.appending(component: "speaker_centroids.json")
+        if centroids.isEmpty {
+            if unlink(url.path) != 0 && errno != ENOENT { throw CocoaError(.fileWriteNoPermission) }
+            return
+        }
+        let data = try makeEncoder().encode(CentroidArtifact(
+            jobUID: jobUID, runID: record?.runID, fingerprint: record?.fingerprint, speakers: centroids
+        ))
+        guard data.count <= Self.centroidByteLimit else { throw CocoaError(.fileWriteOutOfSpace) }
+        let temp = directory.appending(component: ".\(UUID().uuidString).tmp")
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close(); _ = unlink(temp.path) }
+        try handle.write(contentsOf: data)
+        try handle.close()
+        guard rename(temp.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    public func loadStage15SpeakerCentroids(jobUID: UUID, fingerprint: String? = nil) -> [EpisodeSpeakerCentroid]? {
         let url = stage15SpeakerCentroidsURL(for: jobUID)
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? makeDecoder().decode([EpisodeSpeakerCentroid].self, from: data)
+        let record = loadManifest(for: jobUID).record(for: .stage15AudioSTT)
+        guard fingerprint == nil || (record?.fingerprint == fingerprint && record?.runID != nil),
+              let data = try? SafeFiles.read(url, limit: Self.centroidByteLimit),
+              let value = try? makeDecoder().decode(CentroidArtifact.self, from: data),
+              value.jobUID == jobUID, value.fingerprint == record?.fingerprint, value.runID == record?.runID
+        else { return nil }
+        return value.speakers
     }
 
     public func saveStage2OCR(

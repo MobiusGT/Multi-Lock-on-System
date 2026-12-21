@@ -43,6 +43,7 @@ public struct ProjectArchiveManifest: Codable, Equatable, Sendable {
     public var exportRecordCount: Int
     public var translatorNoteCount: Int
     public var hasSubCompareSession: Bool
+    public var subCompareSessionID: UUID?
     public var excludedCategories: [String]
     public var files: [ArchiveFileDigest]
 
@@ -553,6 +554,8 @@ public struct ProjectArchivePreview: Equatable, Sendable {
     public var integrityStatus: ProjectArchiveIntegrityStatus
     public var matchingProjectExists: Bool
     public var matchingPresetExists: Bool
+    public var matchingSessionExists = false
+    public var otherProjectsUsingPreset = 0
     public var projectFilesCount: Int
     public var presetAssetFilesCount: Int
     public var totalPayloadBytes: Int
@@ -645,14 +648,7 @@ public enum ProjectArchiveEngine: Sendable {
     static let presetCharactersPrefix = "preset_assets/characters/"
     static let presetSamplesPrefix = "preset_assets/samples/"
 
-    /// Forbidden extensions (source media & downloaded ML weights are strictly excluded by default).
-    private static let excludedExtensions: Set<String> = [
-        "mkv", "mp4", "m4v", "mov", "m2ts", "ts", "avi", "vob", "webm", "mpg", "mpeg",
-        "wav", "flac", "aac", "mka", "mp3", "opus", "ac3", "dts",
-        "gguf", "safetensors", "onnx", "pt", "pth", "bin", "mlmodel", "mlmodelc",
-    ]
-
-    private static let maxPresetAssetBytes = 8 * 1024 * 1024
+    static let maxPresetAssetBytes = 8 * 1024 * 1024
 
     // MARK: - Export
 
@@ -677,52 +673,37 @@ public enum ProjectArchiveEngine: Sendable {
             throw ProjectArchiveError.invalidDestination
         }
 
-        var payloadEntries: [SafeZipEntry] = []
-
-        // 1. Live SwiftData & workspace state snapshot.
+        try validateOwnership(stateSnapshot, projectID: projectID)
+        var budget = ArchiveBudget(limits: limits)
         let snapshotData = try encodeJSON(stateSnapshot)
-        payloadEntries.append(SafeZipEntry(path: Self.stateSnapshotPath, data: snapshotData, compressionMethod: .deflated))
+        try budget.reserve(stateSnapshotPath, bytes: snapshotData.count)
+        var payloadEntries = [SafeZipEntry(path: stateSnapshotPath, data: snapshotData, compressionMethod: .deflated)]
 
-        // 2. Complete recursive capture of `Projects/<projectID>/`.
         let project = storageLayout.project(projectID)
-        try? storageLayout.migrateLegacyData(for: projectID)
-        let projectDir = project.directory
-        if try ProjectStorageLayout.checkDirectory(projectDir) {
-            let collected = try collectRegularFilesRecursively(
-                in: projectDir,
-                archivePrefix: Self.projectsDirPrefix,
-                maxSingleBytes: limits.maxSingleEntryBytes
-            )
-            payloadEntries.append(contentsOf: collected)
-        }
+        try storageLayout.migrateLegacyData(for: projectID)
+        let sources = sourceIdentities(stateSnapshot)
+        guard !sources.contains(where: { $0.matches(destinationURL) }) else { throw ProjectArchiveError.invalidDestination }
+        try collectProjectFiles(project.directory, sources: sources, budget: &budget, entries: &payloadEntries)
 
-        // 3. Small confined Show Preset assets (character thumbnails & style sample PNGs), if present.
         if let preset = stateSnapshot.showPreset, let assetsRoot = presetAssetsRoot {
-            if let sheet = preset.characterSheet {
-                for character in sheet.characters {
-                    guard let filename = character.faceThumbnailFilename,
-                          let valid = CharacterSheetEntry.validatedThumbnailFilename(filename),
-                          let data = CharacterThumbnailStorage.readPNGData(
-                            filename: valid, rootDirectory: assetsRoot, presetUID: preset.uid
-                          ),
-                          data.count <= maxPresetAssetBytes
-                    else { continue }
-                    let path = Self.presetCharactersPrefix + valid
-                    if !payloadEntries.contains(where: { $0.path == path }) {
-                        payloadEntries.append(SafeZipEntry(path: path, data: data, compressionMethod: .stored))
-                    }
+            let directory = StyleSampleStorage.presetDirectory(rootDirectory: assetsRoot, presetUID: preset.uid)
+            for path in try presetPaths(preset).sorted() {
+                let relative = String(path.dropFirst("preset_assets/".count))
+                let file = directory.appending(path: relative)
+                try ProjectStorageLayout.checkDirectory(file.deletingLastPathComponent())
+                var info = stat()
+                guard lstat(file.path, &info) == 0 else {
+                    if errno == ENOENT { continue }
+                    throw CocoaError(.fileReadNoPermission)
                 }
-            }
-            for sample in preset.styleSamples {
-                guard let data = StyleSampleStorage.readPNGData(
-                    filename: sample.filename, rootDirectory: assetsRoot, presetUID: preset.uid
-                ),
-                data.count <= maxPresetAssetBytes
-                else { continue }
-                let path = Self.presetSamplesPrefix + sample.filename
-                if !payloadEntries.contains(where: { $0.path == path }) {
-                    payloadEntries.append(SafeZipEntry(path: path, data: data, compressionMethod: .stored))
+                if sources.contains(where: { $0.matches(file) }) { continue }
+                guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
+                    throw ProjectArchiveError.unsafeArchivePath(path)
                 }
+                try budget.reserve(path, bytes: Int(info.st_size), fileLimit: maxPresetAssetBytes)
+                let data = try SafeFiles.read(file, limit: Int(info.st_size))
+                try validateAsset(path, data: data)
+                payloadEntries.append(SafeZipEntry(path: path, data: data, compressionMethod: .stored))
             }
         }
 
@@ -744,7 +725,7 @@ public enum ProjectArchiveEngine: Sendable {
             )
         }
 
-        let manifest = ProjectArchiveManifest(
+        var manifest = ProjectArchiveManifest(
             appVersion: appVersion,
             projectID: projectID,
             projectTitle: projectTitle,
@@ -762,11 +743,12 @@ public enum ProjectArchiveEngine: Sendable {
             files: digests
         )
 
+        manifest.subCompareSessionID = stateSnapshot.subCompareSession?.id
         let manifestData = try encodeJSON(manifest)
         var allEntries = payloadEntries
         allEntries.append(SafeZipEntry(path: Self.manifestPath, data: manifestData, compressionMethod: .deflated))
 
-        try SafeZipArchive.write(entries: allEntries, to: destinationURL, permissions: 0o600)
+        try SafeZipArchive.write(entries: allEntries, to: destinationURL, permissions: 0o600, limits: limits)
         return manifest
     }
 
@@ -779,6 +761,9 @@ public enum ProjectArchiveEngine: Sendable {
         archiveURL: URL,
         existingProjectIDs: Set<UUID> = [],
         existingPresetIDs: Set<UUID> = [],
+        existingSessionIDs: Set<UUID> = [],
+        storageLayout: ProjectStorageLayout? = nil,
+        presetAssetsRoot: URL? = nil,
         limits: SafeZipLimits = .default
     ) throws -> ProjectArchivePreview {
         let verified = try readAndVerifyArchive(at: archiveURL, limits: limits, throwOnIntegrityFailure: true)
@@ -788,10 +773,11 @@ public enum ProjectArchiveEngine: Sendable {
         }
         let totalPayloadBytes = verified.entries.reduce(0) { $0 + $1.data.count }
 
-        let matchingProject = existingProjectIDs.contains(verified.manifest.projectID)
-        let matchingPreset = verified.manifest.showPresetID.map { existingPresetIDs.contains($0) } ?? false
-
-        return ProjectArchivePreview(
+        let occupied = Occupancy(layout: storageLayout, assetsRoot: presetAssetsRoot ?? storageLayout?.baseURL,
+                                 jobs: existingProjectIDs, presets: existingPresetIDs, sessions: existingSessionIDs)
+        let matchingProject = try occupied.project(verified.manifest.projectID)
+        let matchingPreset = try verified.manifest.showPresetID.map(occupied.preset) ?? false
+        var preview = ProjectArchivePreview(
             archiveURL: archiveURL,
             manifest: verified.manifest,
             stateSnapshot: verified.snapshot,
@@ -802,13 +788,11 @@ public enum ProjectArchiveEngine: Sendable {
             presetAssetFilesCount: presetAssetFilesCount,
             totalPayloadBytes: totalPayloadBytes
         )
+        preview.matchingSessionExists = try verified.snapshot.subCompareSession.map { try occupied.project($0.id) } ?? false
+        return preview
     }
 
-    // MARK: - Atomic Restore Staging
-
-    /// Re-verifies every SHA-256 digest in `archiveURL`, stages `Projects/<targetProjectID>/` into a temporary
-    /// directory on the destination volume, and atomically moves/replaces it only after all validations pass.
-    /// Returns the remapped `ProjectArchiveStateSnapshot` ready for SwiftData insertion.
+    /// Synchronous file-only clients use the same staged installation as the SwiftData application.
     public static func restoreFiles(
         from archiveURL: URL,
         to storageLayout: ProjectStorageLayout,
@@ -816,174 +800,68 @@ public enum ProjectArchiveEngine: Sendable {
         policy: RestoreConflictPolicy = .createAsNewCopy,
         existingProjectIDs: Set<UUID> = [],
         existingPresetIDs: Set<UUID> = [],
+        existingSessionIDs: Set<UUID> = [],
         limits: SafeZipLimits = .default
     ) throws -> ProjectArchiveExtractedResult {
-        let verified = try readAndVerifyArchive(at: archiveURL, limits: limits, throwOnIntegrityFailure: true)
-        let map = SafeZipArchive.entryMap(from: verified.entries)
-
-        let originalProjectID = verified.manifest.projectID
-        let shouldMintNewProjectID = (policy == .createAsNewCopy) && existingProjectIDs.contains(originalProjectID)
-        let targetProjectID: UUID = shouldMintNewProjectID ? UUID() : originalProjectID
-
-        let originalPresetID = verified.stateSnapshot.showPreset?.uid
-        let targetPresetID: UUID? = {
-            guard let originalPresetID else { return nil }
-            if policy == .createAsNewCopy, existingPresetIDs.contains(originalPresetID) {
-                return UUID()
-            }
-            return originalPresetID
-        }()
-
-        // Remap snapshot IDs cleanly when restoring as a new copy.
-        var remapped = verified.stateSnapshot
-        if var job = remapped.job {
-            job.uid = targetProjectID
-            if let targetPresetID { job.presetUID = targetPresetID }
-            if shouldMintNewProjectID, !job.title.hasSuffix(" (Restored)") {
-                job.title += " (Restored)"
-            }
-            remapped.job = job
-        }
-        remapped.cues = remapped.cues.map { cue in
-            var copy = cue
-            copy.jobUID = targetProjectID
-            if shouldMintNewProjectID {
-                copy.uid = UUID()
-            }
-            return copy
-        }
-        if var preset = remapped.showPreset, let targetPresetID {
-            preset.uid = targetPresetID
-            if policy == .createAsNewCopy, existingPresetIDs.contains(originalPresetID ?? targetPresetID) {
-                preset.name += " (Restored)"
-            }
-            remapped.showPreset = preset
-        }
-        if var sc = remapped.subCompareSession {
-            if remapped.job == nil {
-                sc.id = targetProjectID
-            } else if shouldMintNewProjectID {
-                sc.id = UUID()
-            }
-            remapped.subCompareSession = sc
-        }
-
-        // Stage `projects_dir/...` files into a temp directory before touching `Projects/<targetProjectID>/`.
-        let fm = FileManager.default
-        let projectFiles = verified.entries.filter { $0.path.hasPrefix(Self.projectsDirPrefix) }
-        var restoredProjectFileCount = 0
-
-        if !projectFiles.isEmpty {
-            try ProjectStorageLayout.checkDirectory(storageLayout.projectsRoot, create: true)
-            let destinationDir = storageLayout.project(targetProjectID).directory
-
-            let stagingParent = try fm.url(
-                for: .itemReplacementDirectory,
-                in: .userDomainMask,
-                appropriateFor: storageLayout.projectsRoot,
-                create: true
-            )
-            defer { try? fm.removeItem(at: stagingParent) }
-
-            let stagedProjectDir = stagingParent.appending(component: targetProjectID.uuidString, directoryHint: .isDirectory)
-            try fm.createDirectory(at: stagedProjectDir, withIntermediateDirectories: false)
-
-            for entry in projectFiles {
-                try Task.checkCancellation()
-                let relative = String(entry.path.dropFirst(Self.projectsDirPrefix.count))
-                guard !relative.isEmpty else { continue }
-                _ = try SafeZipArchive.validateEntryPath(relative, allowDirectoryTrailingSlash: false, limits: limits)
-
-                let components = relative.split(separator: "/").map(String.init)
-                var parentDir = stagedProjectDir
-                for folder in components.dropLast() {
-                    parentDir = parentDir.appending(component: folder, directoryHint: .isDirectory)
-                }
-                try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
-                let fileURL = parentDir.appending(component: components.last!, directoryHint: .notDirectory)
-
-                // If restoring as a new copy with new cue UUIDs, remap cueID references in translator_notes/notes.json.
-                let payloadToWrite: Data
-                if shouldMintNewProjectID,
-                   relative == "\(TranslatorNotesStore.folderName)/\(TranslatorNotesStore.filename)",
-                   let decodedNotes = try? JSONDecoder().decode([TranslatorNoteRecord].self, from: entry.data)
-                {
-                    let cueIDMap = Dictionary(
-                        zip(verified.stateSnapshot.cues.map(\.uid), remapped.cues.map(\.uid)),
-                        uniquingKeysWith: { first, _ in first }
-                    )
-                    let remappedNotes = decodedNotes.map { note -> TranslatorNoteRecord in
-                        var copy = note
-                        copy.id = UUID()
-                        if let mappedCue = cueIDMap[note.cueID] {
-                            copy.cueID = mappedCue
-                        }
-                        return copy
-                    }
-                    payloadToWrite = (try? encodeJSON(remappedNotes)) ?? entry.data
-                } else {
-                    payloadToWrite = entry.data
-                }
-
-                try payloadToWrite.write(to: fileURL, options: .withoutOverwriting)
-                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-                restoredProjectFileCount += 1
-            }
-
+        let occupied = Occupancy(layout: storageLayout, assetsRoot: presetAssetsRoot ?? storageLayout.baseURL,
+                                 jobs: existingProjectIDs, presets: existingPresetIDs, sessions: existingSessionIDs)
+        var installation = try stage(archiveURL, layout: storageLayout, occupied: occupied, policy: policy, limits: limits)
+        do {
+            try installation.publish()
             try Task.checkCancellation()
-            if fm.fileExists(atPath: destinationDir.path) {
-                guard try ProjectStorageLayout.checkDirectory(destinationDir) else {
-                    throw ProjectArchiveError.unsafeArchivePath(destinationDir.lastPathComponent)
-                }
-                _ = try fm.replaceItemAt(destinationDir, withItemAt: stagedProjectDir)
-            } else {
-                try fm.moveItem(at: stagedProjectDir, to: destinationDir)
-            }
+            installation.finish()
+            return installation.result
+        } catch {
+            try installation.rollback()
+            throw error
         }
+    }
 
-        // Restore confined Show Preset assets (character thumbnails & style sample PNGs).
-        var restoredPresetAssetCount = 0
-        if let targetPresetID, let assetsRoot = presetAssetsRoot {
-            for (path, data) in map {
-                if path.hasPrefix(Self.presetCharactersPrefix) {
-                    let filename = String(path.dropFirst(Self.presetCharactersPrefix.count))
-                    if (try? CharacterThumbnailStorage.writePNGData(
-                        data, filename: filename, rootDirectory: assetsRoot, presetUID: targetPresetID
-                    )) != nil {
-                        restoredPresetAssetCount += 1
-                    }
-                } else if path.hasPrefix(Self.presetSamplesPrefix) {
-                    let filename = String(path.dropFirst(Self.presetSamplesPrefix.count))
-                    if (try? StyleSampleStorage.writePNGData(
-                        data, filename: filename, rootDirectory: assetsRoot, presetUID: targetPresetID
-                    )) != nil {
-                        restoredPresetAssetCount += 1
-                    }
-                }
-            }
+    /// Keep locks and reversible same-volume renames alive through the final isolated model save.
+    @concurrent
+    package static func restoreAndCommit(
+        from archiveURL: URL, to layout: ProjectStorageLayout, policy: RestoreConflictPolicy,
+        existingProjectIDs: Set<UUID>, existingPresetIDs: Set<UUID>, existingSessionIDs: Set<UUID>,
+        existingCueIDs: Set<UUID>,
+        commit: @MainActor @Sendable (ProjectArchiveExtractedResult) throws -> Void
+    ) async throws -> ProjectArchiveExtractedResult {
+        let occupied = Occupancy(layout: layout, assetsRoot: layout.baseURL, jobs: existingProjectIDs,
+                                 presets: existingPresetIDs, sessions: existingSessionIDs, cues: existingCueIDs)
+        var installation = try stage(archiveURL, layout: layout, occupied: occupied, policy: policy, limits: .default)
+        do {
+            try installation.publish()
+            try Task.checkCancellation()
+            try await commit(installation.result)
+            // The save is the commit point. Cancellation after it must not undo just the files.
+            installation.finish()
+            return installation.result
+        } catch {
+            try installation.rollback()
+            throw error
         }
-
-        return ProjectArchiveExtractedResult(
-            targetProjectID: targetProjectID,
-            targetPresetID: targetPresetID,
-            remappedSnapshot: remapped,
-            restoredProjectFileCount: restoredProjectFileCount,
-            restoredPresetAssetCount: restoredPresetAssetCount
-        )
     }
 
     // MARK: - Internal Verification & Collection
 
-    private struct VerifiedArchivePayload {
+    struct VerifiedArchivePayload {
         let manifest: ProjectArchiveManifest
         let snapshot: ProjectArchiveStateSnapshot
         let entries: [SafeZipEntry]
         let integrityStatus: ProjectArchiveIntegrityStatus
-
-        var stateSnapshot: ProjectArchiveStateSnapshot { snapshot }
     }
 
-    private static func readAndVerifyArchive(
+    /// Check cardinality before materializing an attacker-controlled array of digest records.
+    private struct DigestCount: Decodable {
+        private enum Key: CodingKey { case files }
+        let count: Int?
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Key.self)
+            count = try container.nestedUnkeyedContainer(forKey: .files).count
+        }
+    }
+
+    static func readAndVerifyArchive(
         at url: URL,
         limits: SafeZipLimits,
         throwOnIntegrityFailure: Bool
@@ -996,7 +874,14 @@ public enum ProjectArchiveEngine: Sendable {
         }
         let manifest: ProjectArchiveManifest
         do {
-            manifest = try JSONDecoder().decode(ProjectArchiveManifest.self, from: manifestData)
+            let decoder = JSONDecoder()
+            let digests = try decoder.decode(DigestCount.self, from: manifestData)
+            guard digests.count == entries.count - 1 else {
+                throw ProjectArchiveError.corruptSnapshot("Manifest and archive entry counts differ.")
+            }
+            manifest = try decoder.decode(ProjectArchiveManifest.self, from: manifestData)
+        } catch let error as ProjectArchiveError {
+            throw error
         } catch {
             throw ProjectArchiveError.corruptSnapshot("manifest.json: \(error.localizedDescription)")
         }
@@ -1008,11 +893,14 @@ public enum ProjectArchiveEngine: Sendable {
         var manifestedPaths = Set<String>()
 
         for digest in manifest.files {
+            try Task.checkCancellation()
+            guard digest.relativePath != manifestPath, manifestedPaths.insert(digest.relativePath).inserted else {
+                throw ProjectArchiveError.corruptSnapshot("Invalid or duplicate manifest entry.")
+            }
             if (try? SafeZipArchive.validateEntryPath(digest.relativePath, limits: limits)) == nil {
                 failures.append("Unsafe path in manifest: \(digest.relativePath)")
                 continue
             }
-            manifestedPaths.insert(digest.relativePath)
             guard let data = map[digest.relativePath] else {
                 failures.append("Missing file: \(digest.relativePath)")
                 continue
@@ -1048,6 +936,30 @@ public enum ProjectArchiveEngine: Sendable {
             throw ProjectArchiveError.corruptSnapshot(error.localizedDescription)
         }
 
+        try validateOwnership(snapshot, projectID: manifest.projectID)
+        guard manifest.showPresetID == snapshot.showPreset?.uid,
+              manifest.cueCount == snapshot.cues.count,
+              manifest.hasSubCompareSession == (snapshot.subCompareSession != nil),
+              manifest.subCompareSessionID == nil || manifest.subCompareSessionID == snapshot.subCompareSession?.id
+        else { throw ProjectArchiveError.corruptSnapshot("Manifest ownership does not match the snapshot.") }
+        let assets = try snapshot.showPreset.map(presetPaths) ?? []
+        var canonical = Set<String>()
+        var ids = CueMap(remapping: false)
+        for entry in entries where entry.path != manifestPath && entry.path != stateSnapshotPath {
+            try Task.checkCancellation()
+            guard canonical.insert(entry.path.lowercased()).inserted else {
+                throw ProjectArchiveError.unsafeArchivePath(entry.path)
+            }
+            if entry.path.hasPrefix(projectsDirPrefix) {
+                let relative = String(entry.path.dropFirst(projectsDirPrefix.count))
+                guard let artifact = Artifact(relative) else { throw ProjectArchiveError.unsafeArchivePath(relative) }
+                _ = try artifact.process(entry.data, ids: &ids)
+            } else if assets.contains(entry.path) {
+                try validateAsset(entry.path, data: entry.data)
+            } else {
+                throw ProjectArchiveError.unsafeArchivePath(entry.path)
+            }
+        }
         let status: ProjectArchiveIntegrityStatus = failures.isEmpty
             ? .verified(fileCount: manifest.files.count)
             : .failed(reasons: failures)
@@ -1058,51 +970,6 @@ public enum ProjectArchiveEngine: Sendable {
             entries: entries,
             integrityStatus: status
         )
-    }
-
-    private static func collectRegularFilesRecursively(
-        in directory: URL,
-        archivePrefix: String,
-        maxSingleBytes: Int
-    ) throws -> [SafeZipEntry] {
-        var collected: [SafeZipEntry] = []
-        let fm = FileManager.default
-
-        func walk(_ currentDir: URL, relativeBase: String) throws {
-            let names = try fm.contentsOfDirectory(atPath: currentDir.path).sorted()
-            for name in names {
-                try Task.checkCancellation()
-                if name.hasPrefix(".") || name == "Cache" || name == "cache" { continue }
-                guard !name.contains("/"), !name.contains("\\"), name != "..", name != "." else { continue }
-
-                let child = currentDir.appending(component: name)
-                var info = stat()
-                guard lstat(child.path, &info) == 0 else { continue }
-                let kind = info.st_mode & S_IFMT
-
-                // Strictly reject symlinks and special nodes.
-                if kind == S_IFLNK {
-                    throw ProjectArchiveError.unsafeArchivePath(relativeBase + name)
-                }
-                if kind == S_IFDIR {
-                    try walk(child, relativeBase: relativeBase + name + "/")
-                } else if kind == S_IFREG {
-                    guard info.st_nlink == 1 else {
-                        throw ProjectArchiveError.unsafeArchivePath(relativeBase + name)
-                    }
-                    let ext = child.pathExtension.lowercased()
-                    if excludedExtensions.contains(ext) { continue }
-                    guard info.st_size <= maxSingleBytes else { continue }
-                    let data = try SafeFiles.read(child, limit: maxSingleBytes)
-                    let archivePath = archivePrefix + relativeBase + name
-                    let method: SafeZipCompressionMethod = (ext == "png" || ext == "jpg" || ext == "jpeg") ? .stored : .deflated
-                    collected.append(SafeZipEntry(path: archivePath, data: data, compressionMethod: method))
-                }
-            }
-        }
-
-        try walk(directory, relativeBase: "")
-        return collected
     }
 
     private static func detectUnsnapshottedEdits(
@@ -1148,7 +1015,7 @@ public enum ProjectArchiveEngine: Sendable {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
+    static func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(value)

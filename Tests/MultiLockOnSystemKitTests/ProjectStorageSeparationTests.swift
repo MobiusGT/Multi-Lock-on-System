@@ -12,6 +12,26 @@ struct ProjectStorageSeparationTests {
     private var sessions: SubCompareSessionStore { .init(rootDirectory: root) }
     private let fm = FileManager.default
 
+    @Test("A2-39 Speaker centroids are private, bounded and scoped to one completed run")
+    func privateSpeakerCentroids() throws {
+        defer { try? fm.removeItem(at: root) }
+        let speakers = [EpisodeSpeakerCentroid(speakerID: "A", embedding: [0, 1])]
+        try cache.saveStage15STT([], fingerprint: "one", jobUID: id, speakerCentroids: speakers)
+        let file = cache.stage15SpeakerCentroidsURL(for: id)
+        let saved = try Data(contentsOf: file)
+        #expect(try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+        #expect(cache.loadStage15SpeakerCentroids(jobUID: id, fingerprint: "one") == speakers)
+        #expect(cache.loadStage15SpeakerCentroids(jobUID: id, fingerprint: "other") == nil)
+        var padded = saved
+        padded.append(Data(repeating: 32, count: StageCacheManager.centroidByteLimit))
+        try padded.write(to: file)
+        #expect(cache.loadStage15SpeakerCentroids(jobUID: id) == nil)
+        try cache.saveStage15STT([], fingerprint: "one", jobUID: id)
+        #expect(!fm.fileExists(atPath: file.path))
+        try saved.write(to: file)
+        #expect(cache.loadStage15SpeakerCentroids(jobUID: id, fingerprint: "one") == nil)
+    }
+
     private func write(_ bytes: String, to url: URL) throws {
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(bytes.utf8).write(to: url)

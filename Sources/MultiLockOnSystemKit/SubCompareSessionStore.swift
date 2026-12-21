@@ -179,6 +179,15 @@ public struct SubCompareSessionStore: Sendable {
         sessionsDirectory.appendingPathComponent("\(id.uuidString).json", isDirectory: false)
     }
 
+    func contains(_ id: UUID) throws -> Bool {
+        try ProjectStorageLayout.checkDirectory(sessionsDirectory)
+        let url = sessionURL(for: id)
+        guard SafeFiles.regular(url, limit: Int.max, allowMissing: true) else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
     private var lastActiveFileURL: URL {
         sessionsDirectory.appendingPathComponent("last_active_session.json", isDirectory: false)
     }
@@ -257,7 +266,9 @@ public struct SubCompareSessionStore: Sendable {
         try ProjectStorageLayout.checkDirectory(sessionsDirectory)
         let target = sessionURL(for: id)
         guard SafeFiles.regular(target, limit: Int.max, allowMissing: true) else { throw CocoaError(.fileWriteNoPermission) }
-        try storage.deleteProject(id)
+        let lock = try storage.project(id).acquireLock()
+        defer { lock.release() }
+        try storage.deleteProject(id, holding: lock)
         if FileManager.default.fileExists(atPath: target.path) {
             try FileManager.default.removeItem(at: target)
         }

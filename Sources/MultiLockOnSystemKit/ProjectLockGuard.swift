@@ -10,7 +10,7 @@ public enum ProjectLockOwner: String, Codable, Equatable, Sendable {
     case cli
 }
 
-/// Metadata written inside `Projects/<id>/.mls.lock` while the advisory `flock` is held.
+/// Metadata written inside `Projects/.locks/<id>.lock` while the advisory `flock` is held.
 public struct ProjectLockMetadata: Codable, Equatable, Sendable {
     public var pid: Int32
     public var owner: ProjectLockOwner
@@ -31,7 +31,7 @@ public struct ProjectLockMetadata: Codable, Equatable, Sendable {
     }
 }
 
-/// Errors thrown when acquiring or validating a `Projects/<id>/.mls.lock` advisory file lock.
+/// Errors thrown when acquiring or validating a `Projects/.locks/<id>.lock` advisory file lock.
 public enum ProjectLockError: Error, Equatable, LocalizedError, Sendable {
     case cacheDirectoryNotAllowed(String)
     case unsafeLockPath(String)
@@ -41,7 +41,7 @@ public enum ProjectLockError: Error, Equatable, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .cacheDirectoryNotAllowed(let path):
-            "Project locks must live under Projects/<id>/, never Cache/: \(path)"
+            "Project locks must live under Projects/.locks/, never Cache/: \(path)"
         case .unsafeLockPath(let path):
             "Refusing to acquire project lock at unsafe path: \(path)"
         case .lockedByAnotherProcess(let ownerDescription):
@@ -53,10 +53,36 @@ public enum ProjectLockError: Error, Equatable, LocalizedError, Sendable {
 }
 
 /// Pure-Swift `Sendable` advisory file lock using non-blocking POSIX `flock(fd, LOCK_EX | LOCK_NB)`
-/// on `Projects/<id>/.mls.lock`. Automatically releases and closes the file descriptor on `release()`
+/// on `Projects/.locks/<id>.lock`. Automatically releases and closes the file descriptor on `release()`
 /// or `deinit`.
 public final class ProjectLockGuard: Sendable {
-    public static let lockFilename = ".mls.lock"
+    static func lockURL(for directory: URL) -> URL {
+        let name = directory.lastPathComponent
+        let key = UUID(uuidString: name)?.uuidString ?? name
+        return directory.deletingLastPathComponent().appending(component: ".locks", directoryHint: .isDirectory)
+            .appending(component: "\(key).lock", directoryHint: .notDirectory)
+    }
+
+    /// Resolve aliases by directory identity. A separate lower-case folder on a
+    /// case-sensitive volume is distinct from the disposable Cache directory.
+    private static func isCachePath(_ directory: URL) -> Bool {
+        var cursor = directory
+        while cursor.path != "/" {
+            let parent = cursor.deletingLastPathComponent()
+            if cursor.lastPathComponent == "Cache" { return true }
+            var current = stat(), cache = stat()
+            if stat(cursor.path, &current) == 0,
+               stat(parent.appending(component: "Cache").path, &cache) == 0,
+               current.st_dev == cache.st_dev && current.st_ino == cache.st_ino { return true }
+            if cursor.lastPathComponent.lowercased() == "cache",
+               (try? parent.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) == false {
+                return true
+            }
+            guard parent.path != cursor.path else { break }
+            cursor = parent
+        }
+        return false
+    }
 
     public let lockFileURL: URL
     public let metadata: ProjectLockMetadata
@@ -90,18 +116,17 @@ public final class ProjectLockGuard: Sendable {
         _ = close(fd)
     }
 
-    /// Acquires a non-blocking exclusive lock on `Projects/<projectID>/.mls.lock`.
+    /// Acquires a non-blocking exclusive lock on `Projects/.locks/<projectID>.lock`.
     public static func acquire(
         projectID: UUID,
         layout: ProjectStorageLayout,
         owner: ProjectLockOwner = .gui
     ) throws -> ProjectLockGuard {
-        try layout.migrateLegacyData(for: projectID)
         let projectDirectory = layout.project(projectID).directory
         return try acquire(projectDirectory: projectDirectory, owner: owner)
     }
 
-    /// Acquires a non-blocking exclusive lock on `<projectDirectory>/.mls.lock`.
+    /// Acquires a non-blocking exclusive lock on `<parent>/.locks/<project>.lock`.
     /// Rejects `Cache/` paths and symlinked/traversal paths.
     public static func acquire(
         projectDirectory: URL,
@@ -110,24 +135,26 @@ public final class ProjectLockGuard: Sendable {
         guard projectDirectory.isFileURL else {
             throw ProjectLockError.unsafeLockPath(projectDirectory.path)
         }
-        let components = projectDirectory.standardizedFileURL.pathComponents
-        if components.contains("Cache") {
+        guard !projectDirectory.pathComponents.contains(".."), !projectDirectory.lastPathComponent.isEmpty,
+              projectDirectory.path != "/" else { throw ProjectLockError.unsafeLockPath(projectDirectory.path) }
+        if isCachePath(projectDirectory) {
             throw ProjectLockError.cacheDirectoryNotAllowed(projectDirectory.path)
         }
 
+        let lockURL = lockURL(for: projectDirectory)
         do {
-            try ProjectStorageLayout.checkDirectory(projectDirectory, create: true)
+            try ProjectStorageLayout.checkDirectory(projectDirectory)
+            try ProjectStorageLayout.checkDirectory(lockURL.deletingLastPathComponent(), create: true)
         } catch {
             throw ProjectLockError.unsafeLockPath(projectDirectory.path)
         }
 
-        let lockURL = projectDirectory.appending(component: lockFilename, directoryHint: .notDirectory)
         let openPath = normalizedPOSIXPath(for: lockURL)
         guard !openPath.contains("\0") else {
             throw ProjectLockError.unsafeLockPath(lockURL.path)
         }
 
-        let fd = open(openPath, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        let fd = open(openPath, O_CREAT | O_RDWR | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC, S_IRUSR | S_IWUSR)
         if fd < 0 {
             let err = errno
             if err == ELOOP {
@@ -158,7 +185,7 @@ public final class ProjectLockGuard: Sendable {
         return ProjectLockGuard(fileDescriptor: fd, lockFileURL: lockURL, metadata: metadata)
     }
 
-    /// Acquires `Projects/<projectID>/.mls.lock`, executes `body`, and guarantees release on exit.
+    /// Acquires `Projects/.locks/<projectID>.lock`, executes `body`, and guarantees release on exit.
     public static func withProjectLock<T>(
         projectID: UUID,
         layout: ProjectStorageLayout,
@@ -170,7 +197,7 @@ public final class ProjectLockGuard: Sendable {
         return try body()
     }
 
-    /// Acquires `<projectDirectory>/.mls.lock`, executes `body`, and guarantees release on exit.
+    /// Acquires `<parent>/.locks/<project>.lock`, executes `body`, and guarantees release on exit.
     public static func withProjectLock<T>(
         projectDirectory: URL,
         owner: ProjectLockOwner = .gui,
@@ -193,7 +220,7 @@ public final class ProjectLockGuard: Sendable {
         return try await body()
     }
 
-    /// Reads the lock metadata currently stored in `<projectDirectory>/.mls.lock`, if readable.
+    /// Reads the lock metadata currently stored in `<parent>/.locks/<project>.lock`, if readable.
     public static func inspectMetadata(at lockFileURL: URL) -> ProjectLockMetadata? {
         guard let data = try? SafeFiles.read(lockFileURL, limit: 8_192) else { return nil }
         return try? JSONDecoder().decode(ProjectLockMetadata.self, from: data)

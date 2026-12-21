@@ -21,9 +21,11 @@ nonisolated struct ZGMFXLocalStore: Sendable {
     private var karaokeDirectory: URL { rootDirectory.appending(path: "karaoke_states", directoryHint: .isDirectory) }
     private var lastActiveKaraokeURL: URL { karaokeDirectory.appending(path: "last_active_job.json") }
 
-    func karaokeStateURL(jobUID: UUID) -> URL { karaokeDirectory.appending(path: "\(jobUID.uuidString).json") }
+    func karaokeStateURL(jobUID: UUID) -> URL {
+        ProjectStorageLayout(baseURL: rootDirectory).karaokeStateURL(jobUID)
+    }
     func signaturesURL(presetUID: UUID) -> URL {
-        rootDirectory.appending(path: "theme_signatures/\(presetUID.uuidString).json")
+        ProjectStorageLayout(baseURL: rootDirectory).signaturesURL(presetUID)
     }
     func templatesDirectory(presetUID: UUID) -> URL {
         rootDirectory.appending(path: "zgmfx_templates/\(presetUID.uuidString)", directoryHint: .isDirectory)

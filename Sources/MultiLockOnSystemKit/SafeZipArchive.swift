@@ -26,7 +26,7 @@ public struct SafeZipEntry: Equatable, Sendable {
     }
 }
 
-/// Security and resource bounds enforced on every ZIP read.
+/// Security and resource bounds enforced on ZIP reads and writes.
 public struct SafeZipLimits: Equatable, Sendable {
     public var maxEntryCount: Int
     public var maxSingleEntryBytes: Int
@@ -83,7 +83,7 @@ public enum SafeZipError: Error, Equatable, LocalizedError, Sendable {
         case .duplicateEntry(let path): "Rejected duplicate archive entry “\(path)”."
         case .tooManyEntries(let count, let limit): "Archive contains \(count) entries, exceeding the safety limit of \(limit)."
         case .entryTooLarge(let path, let limit): "Archive entry “\(path)” exceeds the single-file limit of \(limit) bytes."
-        case .archiveTooLarge(let limit): "Archive uncompressed payload exceeds the safety limit of \(limit) bytes."
+        case .archiveTooLarge(let limit): "Archive exceeds the safety limit of \(limit) bytes."
         case .unsupportedCompression(let path, let method): "Entry “\(path)” uses unsupported ZIP compression method \(method)."
         case .unsupportedEncryption(let path): "Encrypted ZIP entry “\(path)” is not supported."
         case .crcMismatch(let path): "CRC-32 integrity check failed for archive entry “\(path)”."
@@ -168,22 +168,36 @@ public enum SafeZipArchive: Sendable {
     // MARK: - Write
 
     /// Encodes `entries` into deterministic ZIP archive bytes sorted by path.
-    public static func encode(entries: [SafeZipEntry]) throws -> Data {
+    public static func encode(entries: [SafeZipEntry], limits: SafeZipLimits = .default) throws -> Data {
+        let countLimit = min(limits.maxEntryCount, Int(UInt16.max) - 1)
+        guard entries.count <= countLimit else {
+            throw SafeZipError.tooManyEntries(count: entries.count, limit: countLimit)
+        }
+        var remaining = limits.maxTotalUncompressedBytes
+        let byteLimit = min(limits.maxCompressedArchiveBytes, Int(UInt32.max) - 1)
+        // Reserve the end record, then both headers and both UTF-8 filenames per entry.
+        var encodedSize = 22
+        guard encodedSize <= byteLimit else { throw SafeZipError.archiveTooLarge(limit: byteLimit) }
         var seen = Set<String>()
         var validated: [SafeZipEntry] = []
         validated.reserveCapacity(entries.count)
         for entry in entries {
-            let path = try validateEntryPath(entry.path, allowDirectoryTrailingSlash: false)
+            let path = try validateEntryPath(entry.path, allowDirectoryTrailingSlash: false, limits: limits)
+            guard entry.data.count <= min(limits.maxSingleEntryBytes, Int(UInt32.max) - 1) else {
+                throw SafeZipError.entryTooLarge(path: path, limit: limits.maxSingleEntryBytes)
+            }
+            guard entry.data.count <= remaining else {
+                throw SafeZipError.archiveTooLarge(limit: limits.maxTotalUncompressedBytes)
+            }
+            remaining -= entry.data.count
+            encodedSize += 30 + 46 + 2 * path.utf8.count
+            guard encodedSize <= byteLimit else { throw SafeZipError.archiveTooLarge(limit: byteLimit) }
             guard seen.insert(path).inserted else {
                 throw SafeZipError.duplicateEntry(path)
             }
             validated.append(SafeZipEntry(path: path, data: entry.data, compressionMethod: entry.compressionMethod))
         }
         validated.sort { $0.path < $1.path }
-
-        guard validated.count <= Int(UInt16.max) else {
-            throw SafeZipError.tooManyEntries(count: validated.count, limit: Int(UInt16.max))
-        }
 
         struct CentralRecord {
             let pathData: Data
@@ -204,10 +218,6 @@ public enum SafeZipArchive: Sendable {
             guard pathData.count <= Int(UInt16.max) else {
                 throw SafeZipError.invalidArchive("entry filename too long: \(entry.path)")
             }
-            guard entry.data.count <= Int(UInt32.max) else {
-                throw SafeZipError.entryTooLarge(path: entry.path, limit: Int(UInt32.max))
-            }
-
             let crc = computeCRC32(entry.data)
             let method: SafeZipCompressionMethod
             let payload: Data
@@ -225,9 +235,10 @@ public enum SafeZipArchive: Sendable {
                 }
             }
 
-            guard payload.count <= Int(UInt32.max), archive.count <= Int(UInt32.max) else {
-                throw SafeZipError.archiveTooLarge(limit: Int(UInt32.max))
+            guard payload.count <= byteLimit - encodedSize else {
+                throw SafeZipError.archiveTooLarge(limit: byteLimit)
             }
+            encodedSize += payload.count
 
             let localOffset = UInt32(archive.count)
             archive.appendLE(localFileHeaderSignature)
@@ -301,11 +312,11 @@ public enum SafeZipArchive: Sendable {
     }
 
     /// Encodes `entries` and writes the ZIP atomically to `url`.
-    public static func write(entries: [SafeZipEntry], to url: URL, permissions: Int? = nil) throws {
+    public static func write(entries: [SafeZipEntry], to url: URL, permissions: Int? = nil, limits: SafeZipLimits = .default) throws {
         guard url.isFileURL, SafeFiles.regular(url, limit: Int.max, allowMissing: true) else {
             throw SafeZipError.ioFailed("Destination '\(url.lastPathComponent)' is not a regular file path.")
         }
-        let data = try encode(entries: entries)
+        let data = try encode(entries: entries, limits: limits)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)

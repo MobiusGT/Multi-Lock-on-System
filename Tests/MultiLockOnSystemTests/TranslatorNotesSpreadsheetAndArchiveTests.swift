@@ -1,6 +1,6 @@
 import Foundation
 @testable import MultiLockOnSystem
-import MultiLockOnSystemKit
+@testable import MultiLockOnSystemKit
 import SwiftData
 import Testing
 
@@ -464,6 +464,470 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
             as: UTF8.self
         )
         #expect(neutralizedCSV.contains("'=SUM(A1:A2)"))
+    }
+
+    private struct Backup {
+        let root: URL
+        let job = UUID(), preset = UUID(), session = UUID(), live = UUID(), historical = UUID()
+        var layout: ProjectStorageLayout { .init(baseURL: root.appending(path: "source")) }
+        var target: ProjectStorageLayout { .init(baseURL: root.appending(path: "target")) }
+        var file: URL { root.appending(path: "test.mlosarchive") }
+        var png: Data {
+            Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+        }
+
+        func snapshot() -> ProjectArchiveStateSnapshot {
+            let revision = TranslationRevisionEntry(cueID: historical, timestampMs: 12, originalText: "a",
+                                                    revisedText: "b", audioContext: "c", rationale: "d")
+            let record = ArchivedExtractionJob(uid: job, title: "Restored", sourcePath: "/offline/input.sup",
+                presetUID: preset, cueCount: 1, translationRevisions: [revision],
+                trackCueInclusionOverrides: [.init(cueID: live, trackKind: .englishSignsOnly, included: true)])
+            let style = StyleSampleReference(filename: "sample.png", label: "Line", zone: .bottom,
+                                             timestampSeconds: 1, pixelWidth: 1, pixelHeight: 1)
+            let face = CharacterSheetEntry(canonicalName: "A", faceThumbnailFilename: "face.png")
+            let show = ArchivedShowPreset(uid: preset, name: "Preset", styleSamples: [style],
+                                          characterSheet: ShowCharacterSheet(characters: [face]))
+            let track = SubCompareTrack(slotIndex: 0, label: "A", sourceJobUID: job,
+                                         cues: [.init(id: live, index: 1, startMs: 0, endMs: 1234, text: "new")])
+            let signature = AcousticThemeSignature(label: "OP", sampleRate: 16000, frameLength: 10, hopLength: 5,
+                bandCount: 1, frameCount: 1, durationMs: 10, scale: 1, quantizedFrames: Data([1]))
+            return ProjectArchiveStateSnapshot(
+                job: record, cues: [.init(uid: live, jobUID: job, index: 1, startMs: 0, endMs: 1234, editedText: "new")],
+                showPreset: show, karaokeState: .init(rawLyrics: "new", songStartMs: 0, songEndMs: 1000),
+                themeSignatures: [signature], subCompareSession: .init(id: session, title: "Bundled", tracks: [track])
+            )
+        }
+
+        func write(_ state: ProjectArchiveStateSnapshot? = nil, limits: SafeZipLimits = .default) throws {
+            try ProjectArchiveEngine.createArchive(projectID: job, projectTitle: "Job", episodeTitle: "Ep", appVersion: "1.2.0",
+                stateSnapshot: state ?? snapshot(), storageLayout: layout, presetAssetsRoot: layout.baseURL, to: file, limits: limits)
+        }
+
+        func assets() throws {
+            _ = try StyleSampleStorage.writePNGData(png, filename: "sample.png", rootDirectory: layout.baseURL, presetUID: preset)
+            _ = try CharacterThumbnailStorage.writePNGData(png, filename: "face.png", rootDirectory: layout.baseURL, presetUID: preset)
+        }
+
+        func sentinel(_ url: URL, value: String = "keep") throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(value.utf8).write(to: url)
+        }
+
+        func mutate(_ edit: (inout ProjectArchiveManifest, inout [SafeZipEntry]) throws -> Void) throws {
+            var entries = try SafeZipArchive.read(from: file)
+            let index = try #require(entries.firstIndex { $0.path == "manifest.json" })
+            var manifest = try JSONDecoder().decode(ProjectArchiveManifest.self, from: entries.remove(at: index).data)
+            try edit(&manifest, &entries)
+            entries.append(.init(path: "manifest.json", data: try JSONEncoder().encode(manifest)))
+            try SafeZipArchive.write(entries: entries, to: file)
+        }
+
+        func addPayload(_ path: String, data: Data) throws {
+            try mutate { manifest, entries in
+                entries.append(.init(path: path, data: data))
+                manifest.files.append(.init(relativePath: path, byteCount: data.count, sha256Hex: ProjectArchiveEngine.sha256Hex(data)))
+            }
+        }
+    }
+
+    @Test("A1-03 ZIP writer and reader enforce identical ceilings, including metadata and ZIP64 sentinels")
+    func symmetricZipLimits() throws {
+        let b = Backup(root: try Self.makeTempDir("limits"))
+        defer { try? FileManager.default.removeItem(at: b.root) }
+        let entries = ["a", "b"].map { SafeZipEntry(path: $0, data: Data([0, 1, 2]), compressionMethod: .stored) }
+        let size = try SafeZipArchive.encode(entries: entries).count
+        let exact = SafeZipLimits(maxEntryCount: 2, maxSingleEntryBytes: 3, maxTotalUncompressedBytes: 6, maxCompressedArchiveBytes: size)
+        let data = try SafeZipArchive.encode(entries: entries, limits: exact)
+        #expect(try SafeZipArchive.decode(data: data, limits: exact).count == 2)
+        for limit in [SafeZipLimits(maxEntryCount: 1), .init(maxSingleEntryBytes: 2),
+                      .init(maxTotalUncompressedBytes: 5), .init(maxCompressedArchiveBytes: size - 1)] {
+            #expect(throws: SafeZipError.self) { try SafeZipArchive.write(entries: entries, to: b.file, limits: limit) }
+            #expect(throws: SafeZipError.self) { try SafeZipArchive.decode(data: data, limits: limit) }
+            #expect(!FileManager.default.fileExists(atPath: b.file.path))
+        }
+        let sentinel = Int(UInt16.max)
+        #expect(throws: SafeZipError.tooManyEntries(count: sentinel, limit: sentinel - 1)) {
+            try SafeZipArchive.encode(entries: Array(repeating: entries[0], count: sentinel), limits: .init(maxEntryCount: sentinel))
+        }
+        try b.write(limits: .init(maxEntryCount: 2))
+        let initial = try Data(contentsOf: b.file)
+        try b.layout.project(b.job).translatorNotes.save([])
+        #expect(throws: SafeZipError.tooManyEntries(count: 3, limit: 2)) { try b.write(limits: .init(maxEntryCount: 2)) }
+        let frame = try b.layout.project(b.job).directory(for: .frames, create: true).appending(component: "grab.png")
+        try Data(repeating: 0, count: 100_001).write(to: frame)
+        #expect(throws: SafeZipError.entryTooLarge(path: "projects_dir/qc_frames/grab.png", limit: 100_000)) {
+            try b.write(limits: .init(maxSingleEntryBytes: 100_000))
+        }
+        #expect(try Data(contentsOf: b.file) == initial)
+    }
+
+    @Test("A1-01 Disk-only jobs and legacy folders participate in preview and exclusive promotion", arguments: [
+        "Projects", "jobs", "sub_compare_sessions"
+    ])
+    func diskOnlyCollision(_ kind: String) throws {
+        let b = Backup(root: try Self.makeTempDir("disk"))
+        defer { try? FileManager.default.removeItem(at: b.root) }
+        try b.write()
+        let suffix = kind == "sub_compare_sessions" ? "_checkpoints" : ""
+        let file = b.target.baseURL.appending(path: "\(kind)/\(b.job)\(suffix)/sentinel")
+        try b.sentinel(file)
+        #expect(try ProjectArchiveEngine.inspect(archiveURL: b.file, storageLayout: b.target).matchingProjectExists)
+        let restored = try ProjectArchiveEngine.restoreFiles(from: b.file, to: b.target)
+        #expect(restored.targetProjectID != b.job)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "keep")
+        let held = try b.target.project(b.job).acquireLock(owner: .cli)
+        defer { held.release() }
+        #expect(throws: ProjectLockError.self) {
+            try ProjectArchiveEngine.restoreFiles(from: b.file, to: b.target, policy: .replaceExisting)
+        }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "keep")
+    }
+
+    @Test("A1-01 A late occupant cannot be replaced between staging and publication")
+    func lateCollision() throws {
+        let b = Backup(root: try Self.makeTempDir("race"))
+        defer { try? FileManager.default.removeItem(at: b.root) }
+        try b.write()
+        let occupied = ProjectArchiveEngine.Occupancy(layout: b.target, assetsRoot: b.target.baseURL, jobs: [], presets: [], sessions: [])
+        var staged = try ProjectArchiveEngine.stage(b.file, layout: b.target, occupied: occupied, policy: .createAsNewCopy, limits: .default)
+        let file = b.target.project(b.job).directory.appending(component: "sentinel")
+        try b.sentinel(file)
+        #expect(throws: (any Error).self) { try staged.publish() }
+        try staged.rollback()
+        #expect(try String(contentsOf: file, encoding: .utf8) == "keep")
+    }
+
+    @Test("A2-01 Disk-only preset assets and an independent Sub Compare session survive a new copy")
+    @MainActor
+    func independentDestinations() async throws {
+        let b = Backup(root: try Self.makeTempDir("namespaces"))
+        defer { try? FileManager.default.removeItem(at: b.root) }
+        try b.assets()
+        try b.write()
+        let model = try Self.makeIsolatedModel(rootDirectory: b.target.baseURL)
+        let session = SubCompareSession(id: b.session, title: "Independent")
+        try model.subCompareSessionStore.save(session)
+        let directory = b.target.baseURL.appending(path: "presets/\(b.preset)")
+        let sample = directory.appending(path: "samples/sample.png"), face = directory.appending(path: "characters/face.png")
+        try b.sentinel(sample)
+        try b.sentinel(face)
+        let preview = try await model.inspectProjectArchive(at: b.file)
+        #expect(!preview.matchingProjectExists && preview.matchingPresetExists && preview.matchingSessionExists)
+        let restored = try #require(try await model.restoreProjectArchive(from: b.file))
+        #expect(restored.uid == b.job && restored.presetUID != b.preset)
+        let newPreset = try #require(restored.presetUID)
+        #expect(try String(contentsOf: sample, encoding: .utf8) == "keep")
+        #expect(try String(contentsOf: face, encoding: .utf8) == "keep")
+        #expect(StyleSampleStorage.readPNGData(filename: "sample.png", rootDirectory: b.target.baseURL, presetUID: newPreset) == b.png)
+        #expect(CharacterThumbnailStorage.readPNGData(filename: "face.png", rootDirectory: b.target.baseURL, presetUID: newPreset) == b.png)
+        #expect(try model.subCompareSessionStore.load(id: b.session).title == "Independent")
+        #expect(model.subCompareSavedSessions.contains { $0.id != b.session && $0.title == "Bundled" })
+        let other = ExtractionJob(title: "Other", sourcePath: "offline", presetUID: b.preset)
+        model.container.mainContext.insert(other)
+        try model.container.mainContext.save()
+        #expect(try await model.inspectProjectArchive(at: b.file).otherProjectsUsingPreset == 1)
+    }
+
+    @Test("A2-01 A model-only preset and session-only project reserve their own destinations")
+    @MainActor
+    func modelAndSessionOwners() async throws {
+        let b = Backup(root: try Self.makeTempDir("owners"))
+        defer { try? FileManager.default.removeItem(at: b.root) }
+        try b.write()
+        let model = try Self.makeIsolatedModel(rootDirectory: b.target.baseURL)
+        let stored = ShowPreset(uid: b.preset, name: "Local")
+        model.container.mainContext.insert(stored)
+        try model.container.mainContext.save()
+        let preview = try await model.inspectProjectArchive(at: b.file)
+        #expect(preview.matchingPresetExists && !preview.matchingProjectExists && !preview.matchingSessionExists)
+        let restored = try #require(try await model.restoreProjectArchive(from: b.file))
+        #expect(restored.uid == b.job && restored.presetUID != b.preset)
+        #expect(stored.name == "Local")
+        #expect(try model.subCompareSessionStore.load(id: b.session).title == "Bundled")
+
+        let session = SubCompareSession(id: b.session, title: "Standalone")
+        try ProjectArchiveEngine.createArchive(projectID: b.session, projectTitle: "Standalone", episodeTitle: "Ep",
+            appVersion: "1.2.0", stateSnapshot: .init(subCompareSession: session), storageLayout: b.layout, to: b.file)
+        let standalone = try await model.inspectProjectArchive(at: b.file)
+        #expect(standalone.matchingProjectExists && standalone.matchingSessionExists)
+        let copy = try ProjectArchiveEngine.restoreFiles(from: b.file, to: b.target)
+        #expect(copy.targetProjectID != b.session && copy.remappedSnapshot.subCompareSession?.id == copy.targetProjectID)
+        #expect(try model.subCompareSessionStore.load(id: b.session).title == "Bundled")
+        #expect(try model.subCompareSessionStore.load(id: copy.targetProjectID).title == "Standalone")
+    }
+
+    @Test("A2-06 Only project store artifacts are portable, even with matching extensions and valid digests")
+    func artifactAllowlist() throws {
+        let b = Backup(root: try Self.makeTempDir("exclude"))
+        defer { try? FileManager.default.removeItem(at: b.root) }
+        let dir = b.layout.project(b.job).directory
+        for name in ["credentials.json", "checkpoints/credentials.json", "qc_frames/frame.sup",
+                     "model.mlmodelc/checkpoints/\(UUID()).json", "theater_qc/keys.json", "export_history/key.json"] {
+            try b.sentinel(dir.appending(path: name))
+        }
+        var snapshot = b.snapshot()
+        let source = dir.appending(path: "qc_frames/looks_safe.png")
+        try b.sentinel(source, value: "source")
+        snapshot.job?.sourcePath = source.path
+        try b.png.write(to: dir.appending(path: "qc_frames/grab.png"))
+        try b.write(snapshot)
+        let paths = try SafeZipArchive.read(from: b.file).map(\.path)
+        #expect(paths.sorted() == ["manifest.json", "projects_dir/qc_frames/grab.png", "snapshot/project_state.json"])
+        try b.addPayload("projects_dir/credentials.json", data: Data("{}".utf8))
+        #expect(throws: ProjectArchiveError.self) { try ProjectArchiveEngine.inspect(archiveURL: b.file) }
+        #expect(throws: ProjectArchiveError.self) { try ProjectArchiveEngine.restoreFiles(from: b.file, to: b.target) }
+        #expect(!FileManager.default.fileExists(atPath: b.target.projectsRoot.path))
+    }
+
+    @Test("A2-07 A copy maps live, historical and deleted cue references once and invalidates old fingerprints")
+    func historicalCueLinks() throws {
+        let b = Backup(root: try Self.makeTempDir("history"))
+        defer { try? FileManager.default.removeItem(at: b.root) }
+        let source = b.layout.project(b.job)
+        let history = [b.live, b.historical].enumerated().map {
+            CheckpointCueSnapshot(id: $0.element, index: $0.offset + 1, startMs: 0, endMs: 100, text: "word")
+        }
+        let checkpoint = EpisodeCheckpoint(name: "Before", sourceKind: .extractionJob, episodeTitle: "Ep", cues: history)
+        try source.checkpoints.save(checkpoint)
+        try source.theaterQC.save([.init(timestampMs: 5, cueID: b.historical, note: "old")])
+        try source.translatorNotes.save([.init(cueID: b.historical, startMs: 2, endMs: 12, noteText: "note")])
+        try source.exportHistory.save(.init(format: .ass, destinationPaths: [], sourceFingerprint: "old", subtitleRevision: 3,
+                                            cuesSnapshot: history, verificationStatus: .verified, masteringFingerprint: "old"))
+        var state = b.snapshot()
+        var session = try #require(state.subCompareSession)
+        let track = try #require(session.tracks.first)
+        let other = SubCompareTrack(slotIndex: 1, label: "B",
+                                    cues: [.init(id: b.historical, index: 1, startMs: 0, endMs: 1234, text: "old")])
+        session.tracks.append(other)
+        var row = SubCompareRow(rowIndex: 0, cells: [
+            0: .init(trackID: track.id, slotIndex: 0, cueIndices: [1], startMs: 0, endMs: 1234, text: "new"),
+            1: .init(trackID: other.id, slotIndex: 1, cueIndices: [1], startMs: 0, endMs: 1234, text: "old"),
+        ], status: .majorDiff, originalCC: "reference")
+        row.sourceCueIdentities = [.init(trackID: track.id, cueID: b.live), .init(trackID: other.id, cueID: b.historical)]
+        session.rows = [row]
+        session.selectedRowID = row.id
+        session.conflictVerdicts = [row.id: .init(rowID: row.id, recommendedTrack: 1, confidence: .high,
+                                                mistranslationTracks: [], rationale: "Better match")]
+        state.subCompareSession = session
+        try b.write(state)
+        let result = try ProjectArchiveEngine.restoreFiles(from: b.file, to: b.target, existingProjectIDs: [b.job])
+        let snapshot = result.remappedSnapshot
+        let project = b.target.project(result.targetProjectID)
+        let ids = try project.checkpoints.load(id: checkpoint.id).cues.map(\.id)
+        let record = try #require(try project.exportHistory.latest())
+        #expect(ids.count == 2 && Set(ids).isDisjoint(with: [b.live, b.historical]))
+        #expect(snapshot.cues.first?.uid == ids.first && snapshot.job?.trackCueInclusionOverrides.first?.cueID == ids.first)
+        #expect(snapshot.job?.translationRevisions.first?.cueID == ids.last)
+        #expect(try project.theaterQC.load().first?.cueID == ids.last)
+        #expect(try project.translatorNotes.load().first?.cueID == ids.last)
+        #expect(record.cuesSnapshot.map(\.id) == ids && record.masteringFingerprint == nil && record.sourceFingerprint == nil)
+        #expect(snapshot.subCompareSession?.tracks.first?.sourceJobUID == result.targetProjectID)
+        #expect(snapshot.subCompareSession?.tracks.first?.cues.first?.id == ids.first)
+        let comparison = try #require(snapshot.subCompareSession)
+        let remappedRow = try #require(comparison.rows.first)
+        #expect(remappedRow.id != row.id && comparison.selectedRowID == remappedRow.id)
+        #expect(remappedRow.sourceCueIdentities.map(\.cueID) == ids)
+        #expect(comparison.conflictVerdicts[remappedRow.id]?.rowID == remappedRow.id)
+        try b.addPayload("projects_dir/checkpoints/\(UUID()).json", data: Data("broken".utf8))
+        #expect(throws: (any Error).self) { try ProjectArchiveEngine.restoreFiles(from: b.file, to: b.target, existingProjectIDs: [b.job]) }
+    }
+
+    @Test("A2-08 Reject duplicate digests, cue IDs and mismatched owners before staging",
+          arguments: ["duplicate", "extra", "job", "cue", "preset", "session", "cueOwner"])
+    func rejectInconsistentArchives(_ kind: String) throws {
+        let b = Backup(root: try Self.makeTempDir("inconsistent"))
+        defer { try? FileManager.default.removeItem(at: b.root) }
+        try b.layout.project(b.job).translatorNotes.save([])
+        try b.write()
+        try b.mutate { manifest, entries in
+            let i = try #require(entries.firstIndex { $0.path == "snapshot/project_state.json" })
+            var snapshot = try JSONDecoder().decode(ProjectArchiveStateSnapshot.self, from: entries[i].data)
+            switch kind {
+            case "duplicate": manifest.files[1] = manifest.files[0]; return
+            case "extra": manifest.files.append(manifest.files[0]); return
+            case "job": snapshot.job?.uid = UUID()
+            case "cue": snapshot.cues.append(snapshot.cues[0]); manifest.cueCount += 1
+            case "preset": snapshot.job?.presetUID = UUID()
+            case "session": snapshot.subCompareSession?.id = UUID()
+            default: snapshot.cues[0].jobUID = UUID()
+            }
+            let data = try JSONEncoder().encode(snapshot)
+            entries[i].data = data
+            let h = try #require(manifest.files.firstIndex { $0.relativePath == entries[i].path })
+            manifest.files[h] = .init(relativePath: entries[i].path, byteCount: data.count, sha256Hex: ProjectArchiveEngine.sha256Hex(data))
+        }
+        #expect(throws: ProjectArchiveError.self) { try ProjectArchiveEngine.restoreFiles(from: b.file, to: b.target) }
+        #expect(!FileManager.default.fileExists(atPath: b.target.baseURL.path))
+    }
+
+    @Test("A2-05 Rollback restores every file after a late store error, cancellation or isolated model failure",
+          arguments: ["session", "cancel", "model", "asset"])
+    @MainActor
+    func transactionalRollback(_ failure: String) async throws {
+        let b = Backup(root: try Self.makeTempDir("rollback"))
+        defer { try? FileManager.default.removeItem(at: b.root) }
+        try b.assets()
+        try b.write()
+        let model = try Self.makeIsolatedModel(rootDirectory: b.target.baseURL)
+        let existing = ExtractionJob(uid: b.job, title: "Before", sourcePath: "offline", presetUID: b.preset)
+        let unrelated = ExtractionJob(title: "Independent", sourcePath: "other")
+        let preset = ShowPreset(uid: b.preset, name: "Old preset")
+        let context = model.container.mainContext
+        context.insert(existing)
+        context.insert(unrelated)
+        context.insert(preset)
+        if failure == "model" {
+            // An archived cue belongs to another local job. This fails after pending model mutations.
+            var conflicting = b.snapshot().cues[0]
+            conflicting.jobUID = unrelated.uid
+            context.insert(SubtitleCue(archived: conflicting))
+        }
+        try context.save()
+        unrelated.title = "Unsaved"
+        let file = b.target.project(b.job).directory.appending(path: "prior")
+        let legacy = b.target.baseURL.appending(path: "jobs/\(b.job)/checkpoints/prior")
+        let sample = b.target.baseURL.appending(path: "presets/\(b.preset)/samples/sample.png")
+        let karaoke = model.zgmfxStore.karaokeStateURL(jobUID: b.job)
+        let signatures = model.zgmfxStore.signaturesURL(presetUID: b.preset)
+        let session = model.subCompareSessionStore.sessionURL(for: b.session)
+        var protected = [file, legacy, sample, karaoke, signatures]
+        if failure == "session" {
+            try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        } else {
+            protected.append(session)
+        }
+        for path in protected { try b.sentinel(path) }
+        if failure == "asset" {
+            try b.mutate { manifest, entries in
+                let path = "preset_assets/samples/sample.png"
+                let index = try #require(entries.firstIndex { $0.path == path })
+                let digest = try #require(manifest.files.firstIndex { $0.relativePath == path })
+                let data = Data("bad image".utf8)
+                entries[index].data = data
+                manifest.files[digest] = .init(relativePath: path, byteCount: data.count, sha256Hex: ProjectArchiveEngine.sha256Hex(data))
+            }
+        }
+        if failure == "cancel" {
+            let task = Task {
+                try await ProjectArchiveEngine.restoreAndCommit(
+                    from: b.file, to: b.target, policy: .replaceExisting,
+                    existingProjectIDs: [b.job], existingPresetIDs: [b.preset], existingSessionIDs: [], existingCueIDs: []
+                ) { _ in
+                    #expect(!FileManager.default.fileExists(atPath: file.path))
+                    #expect(try Data(contentsOf: sample) == b.png)
+                    #expect(try model.subCompareSessionStore.load(id: b.session).title == "Bundled")
+                    #expect(model.zgmfxStore.loadKaraokeState(jobUID: b.job)?.rawLyrics == "new")
+                    #expect(model.zgmfxStore.loadSignatures(presetUID: b.preset).first?.label == "OP")
+                    #expect(throws: ProjectLockError.self) { try b.target.project(b.job).acquireLock(owner: .cli) }
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    try Task.checkCancellation()
+                }
+            }
+            await #expect(throws: CancellationError.self) { try await task.value }
+        } else {
+            await #expect(throws: (any Error).self) {
+                _ = try await model.restoreProjectArchive(from: b.file, policy: .replaceExisting)
+            }
+        }
+        for path in protected { #expect(try String(contentsOf: path, encoding: .utf8) == "keep") }
+        let check = ModelContext(model.container)
+        #expect(try check.fetch(FetchDescriptor<ExtractionJob>()).first { $0.uid == b.job }?.title == "Before")
+        #expect(try check.fetch(FetchDescriptor<ShowPreset>()).first?.name == "Old preset")
+        #expect(unrelated.title == "Unsaved")
+        #expect(try !FileManager.default.contentsOfDirectory(atPath: b.target.baseURL.path).contains { $0.hasPrefix(".restore-") })
+    }
+
+    @Test("A2-05 A snapshot-only replacement clears stale project artifacts and publishes model changes")
+    @MainActor
+    func snapshotOnlyReplacement() async throws {
+        let b = Backup(root: try Self.makeTempDir("empty"))
+        defer { try? FileManager.default.removeItem(at: b.root) }
+        try b.write()
+        let model = try Self.makeIsolatedModel(rootDirectory: b.target.baseURL)
+        let existing = ExtractionJob(uid: b.job, title: "Before", sourcePath: "old")
+        model.container.mainContext.insert(existing)
+        try model.container.mainContext.save()
+        model.karaokeJobUID = b.job
+        model.subCompareSessionID = b.session
+        model.subCompareSessionTitle = "Previous"
+        let destination = b.target.project(b.job).directory
+        try b.sentinel(destination.appending(path: "translator_notes/notes.json"))
+        let restored = try #require(try await model.restoreProjectArchive(from: b.file, policy: .replaceExisting))
+        #expect(restored.title == "Restored")
+        #expect(model.karaokeLyricsText == "new" && model.subCompareSessionTitle == "Bundled")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+        #expect(model.fetchCues(for: b.job).map(\.uid) == [b.live])
+        #expect(model.zgmfxStore.loadKaraokeState(jobUID: b.job)?.rawLyrics == "new")
+    }
+
+    @Test("A2-05 Export and restore refuse a failed pending edit flush")
+    @MainActor
+    func pendingEditsBlockArchiveIO() async throws {
+        let b = Backup(root: try Self.makeTempDir("pending"))
+        defer { try? FileManager.default.removeItem(at: b.root) }
+        try b.write()
+        let schema = Schema([ExtractionJob.self, SubtitleCue.self, ShowPreset.self])
+        // A read-only configuration needs an existing store, including its schema.
+        let store = b.root.appending(path: "pending.store")
+        try autoreleasepool {
+            let writable = ModelConfiguration(schema: schema, url: store)
+            let seed = try ModelContainer(for: schema, configurations: [writable])
+            seed.mainContext.insert(ExtractionJob(title: "Seed", sourcePath: "/offline"))
+            try seed.mainContext.save()
+        }
+        let config = ModelConfiguration(schema: schema, url: store, allowsSave: false)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let model = AppModel(container: container, audioOutputEnabled: false, assetsRootOverride: b.target.baseURL)
+        let job = ExtractionJob(uid: b.job, title: "Unsaved", sourcePath: "/offline")
+        container.mainContext.insert(job)
+        model.pendingCueEdit = PendingCueEdit(uid: b.live, jobUID: b.job, secondary: false, rationale: nil,
+                                             managerID: nil, revisionID: nil)
+        let output = b.root.appending(path: "unsaved.mlosarchive")
+        await #expect(throws: ProjectArchiveError.self) { try await model.exportProjectArchive(for: job, to: output) }
+        await #expect(throws: ProjectArchiveError.self) { _ = try await model.restoreProjectArchive(from: b.file) }
+        #expect(model.pendingCueEdit != nil)
+        #expect(!FileManager.default.fileExists(atPath: output.path))
+        #expect(!FileManager.default.fileExists(atPath: b.target.projectsRoot.path))
+        container.mainContext.rollback()
+
+        // Without pending edits, the same read-only store fails at the final isolated save.
+        model.pendingCueEdit = nil
+        let prior = b.target.project(b.job).directory.appending(component: "sentinel")
+        try b.sentinel(prior)
+        await #expect(throws: (any Error).self) {
+            _ = try await model.restoreProjectArchive(from: b.file, policy: .replaceExisting)
+        }
+        #expect(try String(contentsOf: prior, encoding: .utf8) == "keep")
+        #expect(model.fetchJob(uid: b.job) == nil && model.fetchPresets().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: model.subCompareSessionStore.sessionURL(for: b.session).path))
+        #expect(!FileManager.default.fileExists(atPath: model.zgmfxStore.karaokeStateURL(jobUID: b.job).path))
+        #expect(!FileManager.default.fileExists(atPath: model.zgmfxStore.signaturesURL(presetUID: b.preset).path))
+    }
+
+    @Test("A2-39 Completed empty Stage 1.5 clears stored embeddings and rejects a prior cache identity")
+    @MainActor
+    func clearObsoleteSpeakerModel() throws {
+        let root = try Self.makeTempDir("stale-centroids")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try Self.makeIsolatedModel(rootDirectory: root)
+        let job = ExtractionJob(title: "Episode", sourcePath: "/offline")
+        job.speakerCentroids = [.init(speakerID: "A", embedding: [1, 0])]
+        model.container.mainContext.insert(job)
+        try model.container.mainContext.save()
+        let cache = StageCacheManager(rootDirectory: root)
+        try cache.saveStage15STT([], fingerprint: "prior", jobUID: job.uid, speakerCentroids: job.speakerCentroids)
+        var outcome = Stage15RunOutcome(segments: [], audioWavURL: nil, chunksProcessed: 0, totalBatches: 1,
+            memoryReleased: true, pausedRateLimited: false, retryAfterSeconds: nil, quotaScope: nil,
+            usedCache: false, wasCancelled: true)
+        model.finishStage15Extraction(jobUID: job.uid, outcome: outcome, error: nil)
+        #expect(!job.speakerCentroids.isEmpty)
+        outcome = Stage15RunOutcome(segments: [], audioWavURL: nil, chunksProcessed: 1, totalBatches: 1,
+            memoryReleased: true, pausedRateLimited: false, retryAfterSeconds: nil, quotaScope: nil,
+            usedCache: false, wasCancelled: false)
+        model.finishStage15Extraction(jobUID: job.uid, outcome: outcome, error: nil)
+        #expect(job.speakerCentroids.isEmpty)
+        #expect(try ModelContext(model.container).fetch(FetchDescriptor<ExtractionJob>()).first?.speakerCentroids == [])
+        #expect(model.episodeSpeakerCentroids(for: job.uid).isEmpty)
     }
 
     // MARK: - 4. Complete Project Archive & Fresh Temporary-Store Restore (Critical Gate)

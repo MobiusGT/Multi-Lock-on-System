@@ -86,7 +86,7 @@ public enum MLSCLICommandEngine: Sendable {
       export <subtitle-file> --format <ass|srt|vtt> --output <path> [--honorifics-enm] [--project-dir <Projects/id>] [--json]
           Export a subtitle file via SubtitleExporter / HonorificsExportEngine.
           Preserves enm sidecar metadata when --honorifics-enm is enabled and acquires
-          Projects/<id>/.mls.lock when --project-dir is supplied.
+          Projects/.locks/<id>.lock when --project-dir is supplied.
 
       verify-archive <file.mlosarchive> [--json]
           Verify SHA-256 manifest digests and Zip-Slip/Zip-Bomb safety of a .mlosarchive backup.
