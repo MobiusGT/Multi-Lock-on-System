@@ -7,6 +7,21 @@ import SwiftUI
 /// Writes <page>-light.png, <page>-dark.png, settings-<tab>-light.png, settings-<tab>-dark.png,
 /// and companion *-layout.json files, then quits cleanly.
 enum Snapshot {
+    // MenuBarExtra has a visible window too. Capture the Settings scene's actual host.
+    private static weak var settingsWindow: NSWindow?
+
+    struct SettingsWindowProbe: NSViewRepresentable {
+        final class Probe: NSView {
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                if let window { Snapshot.settingsWindow = window }
+            }
+        }
+
+        func makeNSView(context: Context) -> Probe { Probe() }
+        func updateNSView(_ view: Probe, context: Context) {}
+    }
+
     static func runIfRequested(model: AppModel, openSettings: OpenSettingsAction) {
         let env = ProcessInfo.processInfo.environment
         guard let dir = env["APP_SNAPSHOT"], !dir.isEmpty else { return }
@@ -174,7 +189,6 @@ enum Snapshot {
             }
 
             if only == nil || only?.contains("settings") == true {
-                let main = NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
                 openSettings()
                 try? await Task.sleep(for: .seconds(1.0))
                 for mode in ["light", "dark"] {
@@ -183,7 +197,10 @@ enum Snapshot {
                         model.settingsScrollTarget = nil
                         model.settingsTab = tab
                         try? await Task.sleep(for: .seconds(0.8))
-                        let settings = NSApp.windows.first { $0.isVisible && $0 !== main && !$0.isSheet }
+                        guard let settings = settingsWindow, settings.isVisible else {
+                            print("SNAPSHOT missing Settings window for \(tab.rawValue)")
+                            continue
+                        }
                         capture(to: "\(dir)/settings-\(tab.rawValue)-\(mode).png", window: settings)
                         if tab == .dependencies {
                             model.settingsScrollTarget = "dependencies-bottom"
@@ -226,7 +243,10 @@ enum Snapshot {
         window.makeKeyAndOrderFront(nil)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
         let size = window.contentView?.bounds.size ?? .zero
-        GridProbes.shared.write(to: path.replacingOccurrences(of: ".png", with: "-layout.json"), window: size)
+        GridProbes.shared.write(
+            to: path.replacingOccurrences(of: ".png", with: "-layout.json"),
+            window: size, onlyArea: window === settingsWindow ? "settings" : nil
+        )
         try? FileManager.default.removeItem(atPath: path)
 
         for _ in 1...3 {

@@ -36,6 +36,7 @@ struct Probe: Decodable {
 }
 
 struct LayoutFile: Decodable {
+    var window: [String: Double]?
     var probes: [Probe]
 }
 
@@ -70,6 +71,17 @@ for path in paths {
                            uniquingKeysWith: { first, _ in first })
     let probes = file.probes.filter { $0.kind == "probe" && !($0.edge ?? "").hasPrefix("=") }
     let shared = Dictionary(grouping: file.probes.filter { ($0.edge ?? "").hasPrefix("=") }) { $0.edge! }
+    let name = (path as NSString).lastPathComponent
+    if name.hasPrefix("settings-") {
+        if let form = probes.first(where: { $0.area == "settings" && $0.name == "settings-form" }),
+           let width = file.window?["width"], let height = file.window?["height"] {
+            if form.width <= 0 || form.height <= 0 || form.width > width + tolerance || form.height > height + tolerance {
+                problems.append("Settings form does not fit the captured window")
+            }
+        } else {
+            problems.append("missing Settings window or form probe")
+        }
+    }
 
     for (edge, group) in shared.sorted(by: { $0.key < $1.key }) where group.count > 1 {
         func differ(_ what: String, _ value: (Probe) -> Double) {
@@ -142,7 +154,6 @@ for path in paths {
         }
     }
 
-    let name = (path as NSString).lastPathComponent
     if problems.isEmpty {
         print("PASS \(name): \(probes.count) probes in \(areas.count) areas, \(shared.values.joined().count) lined up across areas")
     } else {

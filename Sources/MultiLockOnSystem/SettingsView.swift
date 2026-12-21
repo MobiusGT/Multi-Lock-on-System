@@ -14,6 +14,10 @@ struct SettingsView: View {
                     .tag(tab)
             }
         }
+        .gridArea("settings", inset: 0)
+        .background {
+            if GridProbes.enabled { Snapshot.SettingsWindowProbe() }
+        }
         .noInitialFocus()
         .task {
             await model.engines.refreshReadiness(for: PipelineStage.allCases, modelCache: model.modelCache)
@@ -36,6 +40,7 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .fitsContent()
             .frame(width: LayoutMetric.settingsWidth)
+            .gridProbe("settings-form", area: "settings")
             .onChange(of: model.settingsScrollTarget) { _, target in
                 if let target {
                     proxy.scrollTo(target, anchor: .bottom)

@@ -67,11 +67,12 @@ final class GridProbes {
     }
 
     /// Writes the probes next to a snapshot, for tools/check-layout.swift.
-    func write(to path: String, window: CGSize) {
+    func write(to path: String, window: CGSize, onlyArea: String? = nil) {
         struct File: Codable { var window: [String: Double]; var probes: [Probe] }
         let file = File(
             window: ["width": window.width, "height": window.height],
-            probes: probes.values.sorted { ($0.area, $0.y, $0.x) < ($1.area, $1.y, $1.x) }
+            probes: probes.values.filter { onlyArea == nil || $0.area == onlyArea }
+                .sorted { ($0.area, $0.y, $0.x) < ($1.area, $1.y, $1.x) }
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
