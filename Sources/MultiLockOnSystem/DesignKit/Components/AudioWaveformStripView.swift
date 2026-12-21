@@ -41,6 +41,8 @@ struct AudioWaveformStripView: View {
     var playbackController: PsychoFramePlayerController? = nil
     var suggestedRangeMs: ClosedRange<Int>? = nil
     var onPreviewWindow: ((ClosedRange<Int>, Bool) -> Void)? = nil
+    /// Puts the preview buttons on the mode picker's line in Compact mode, saving a row of height.
+    var inlinesPreviewButtons = false
     var displayMode: AudioWaveformDisplayMode = .compact
     var detail: WaveformDetailContext? = nil
     /// 12-12: reports the exact visible `[startMs, endMs]` axis (compact window or zoomed viewport) and,
@@ -106,17 +108,20 @@ struct AudioWaveformStripView: View {
 
         VStack(alignment: .leading, spacing: Space.xs) {
             if let detail {
-                WaveformHeaderBar(
-                    context: detail,
-                    spanMs: currentViewport(detail).spanMs,
-                    lane: lane,
-                    canRecenter: isExpanded && WaveformZoom.needsRecenter(
-                        currentViewport(detail), cueStartMs: activeStartMs, cueEndMs: activeEndMs
-                    ),
-                    onZoomStep: { zoomStep(in: $0, detail: detail) },
-                    onZoomSpan: { zoom(toSpanMs: $0, detail: detail) },
-                    onRecenter: { recenter(detail: detail) }
-                )
+                HStack(spacing: Space.sm) {
+                    WaveformHeaderBar(
+                        context: detail,
+                        spanMs: currentViewport(detail).spanMs,
+                        lane: lane,
+                        canRecenter: isExpanded && WaveformZoom.needsRecenter(
+                            currentViewport(detail), cueStartMs: activeStartMs, cueEndMs: activeEndMs
+                        ),
+                        onZoomStep: { zoomStep(in: $0, detail: detail) },
+                        onZoomSpan: { zoom(toSpanMs: $0, detail: detail) },
+                        onRecenter: { recenter(detail: detail) }
+                    )
+                    if showsInlinePreview { previewButtons }
+                }
             }
 
             if isExpanded, let detail {
@@ -125,17 +130,7 @@ struct AudioWaveformStripView: View {
                 compactStrip
             }
 
-            if let onPreviewWindow {
-                HStack(spacing: Space.sm) {
-                    previewButton("Original", range: activeStartMs...max(activeStartMs, activeEndMs),
-                                  suggested: false, action: onPreviewWindow)
-                    if let suggestedRangeMs {
-                        previewButton("Suggested", range: suggestedRangeMs, suggested: true, action: onPreviewWindow)
-                            .tint(Surface.success)
-                    }
-                }
-                .controlSize(.small)
-            }
+            if !showsInlinePreview { previewButtons }
         }
         .onChange(of: dragging) { _, active in if !active { resetDrag() } }
         .onChange(of: activeStartMs) { resetDrag() }
@@ -253,6 +248,25 @@ struct AudioWaveformStripView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Audio waveform timing strip")
         .accessibilityValue(accessibilitySummary)
+    }
+
+    private var showsInlinePreview: Bool {
+        inlinesPreviewButtons && detail != nil && !isExpanded
+    }
+
+    @ViewBuilder
+    private var previewButtons: some View {
+        if let onPreviewWindow {
+            HStack(spacing: Space.sm) {
+                previewButton("Original", range: activeStartMs...max(activeStartMs, activeEndMs),
+                              suggested: false, action: onPreviewWindow)
+                if let suggestedRangeMs {
+                    previewButton("Suggested", range: suggestedRangeMs, suggested: true, action: onPreviewWindow)
+                        .tint(Surface.success)
+                }
+            }
+            .controlSize(.small)
+        }
     }
 
     private func previewButton(

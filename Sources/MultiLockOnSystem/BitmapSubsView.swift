@@ -68,7 +68,7 @@ struct BitmapSubsPage: View {
                     }
                     .padding(Space.margin)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .gridArea("page")
+                    .gridArea("page", scrolls: true)
                 }
                 .task(id: "\(job.uid.uuidString)-\(job.selectedSubtitleTrackIndex)") {
                     guard !Store.isOverridden,

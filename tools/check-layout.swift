@@ -17,6 +17,13 @@
 //   7. Probes whose edge starts with "=" line up across areas, and rules 2 to 6 skip them:
 //      "=name" same left and right, "=name<" same left, "=name>" same right,
 //      "=name|" same center, "=name_" same bottom.
+//   8. The page area fits between the toolbar and the bottom of the window. Only an area
+//      marked "scrolls" (the content of a scroll view) may run past the bottom.
+//   9. No probe in the page starts under the toolbar.
+//  10. Sub Compare shows at least 160 pt of its rows.
+// Rules 8 and 9 read "contentTop" (where the toolbar ends) from the file. Sheets and
+// Settings have none, so 8 and 9 skip them. A main window file without it still fails
+// rule 8 when the page is taller than the window.
 // Prints PASS or FAIL per file and exits with 1 on any failure.
 
 import Foundation
@@ -31,6 +38,7 @@ struct Probe: Decodable {
     var y: Double
     var width: Double
     var height: Double
+    var scrolls: Bool?
     var maxX: Double { x + width }
     var maxY: Double { y + height }
 }
@@ -43,6 +51,7 @@ struct LayoutFile: Decodable {
 let tolerance = 0.26
 let gapTolerance = 0.51
 let pixelTolerance = 0.05
+let minimumVisibleRows = 160.0
 
 func onGrid(_ value: Double, step: Double, within: Double = tolerance) -> Bool {
     let rest = value.truncatingRemainder(dividingBy: step)
@@ -80,6 +89,36 @@ for path in paths {
             }
         } else {
             problems.append("missing Settings window or form probe")
+        }
+    }
+
+    let isSheet = name.hasPrefix("batch-folder-import-")
+    if let page = areas["page"], !name.hasPrefix("settings-"), !isSheet {
+        guard let windowHeight = file.window?["height"] else {
+            print("FAIL \(name)\n  - missing window height")
+            failedFiles += 1
+            continue
+        }
+        if page.scrolls != true, page.maxY > windowHeight + gapTolerance {
+            problems.append("page ends at \(fmt(page.maxY)), \(fmt(page.maxY - windowHeight)) pt below the \(fmt(windowHeight)) pt window")
+        }
+        if let contentTop = file.window?["contentTop"] {
+            if page.y < contentTop - gapTolerance {
+                problems.append("page starts at \(fmt(page.y)), under the toolbar that ends at \(fmt(contentTop))")
+            }
+            for probe in probes where probe.area == "page" && probe.height > 0 && probe.y < contentTop - gapTolerance {
+                problems.append("\(probe.name) starts at \(fmt(probe.y)), under the toolbar that ends at \(fmt(contentTop))")
+            }
+        }
+        if name.hasPrefix("sub-compare-") {
+            if let rows = probes.first(where: { $0.name == "sub-compare-rows" }) {
+                let visible = min(rows.maxY, page.maxY, windowHeight) - max(rows.y, page.y)
+                if visible < min(minimumVisibleRows, rows.height) - tolerance {
+                    problems.append("sub-compare-rows shows \(fmt(max(0, visible))) pt, less than \(fmt(minimumVisibleRows)) pt")
+                }
+            } else {
+                problems.append("missing sub-compare-rows probe")
+            }
         }
     }
 

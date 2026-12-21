@@ -25,6 +25,19 @@ enum LayoutMetric {
     static let previewWellHeight: CGFloat = 152
     static let previewSidebarWidth: CGFloat = 128
     static let videoCanvasMaxHeight: CGFloat = 312
+    /// Sub Compare keeps this much height for its rows, enough for one full row of track candidates.
+    static let subCompareRowsMinHeight: CGFloat = 200
+    /// Least height of the player and timeline region, which scrolls when it cannot show everything.
+    static let subCompareMediaMinHeight: CGFloat = 96
+    /// Video heights for the compact player, where the video sits beside its controls.
+    static let compactVideoMinHeight: CGFloat = 96
+    static let compactVideoMaxHeight: CGFloat = 224
+    /// Everything in the compact Sub Compare media region except the video itself.
+    static let subCompareCompactChromeHeight: CGFloat = 248
+    /// Sub Compare media region heights with the full-width player.
+    static let subCompareStackedPlayerHeight: CGFloat = 404
+    static let subCompareWaveformHeight: CGFloat = 120
+    static let subCompareTimelineHeight: CGFloat = 88
     static let styleSampleThumbWidth: CGFloat = 200
     static let styleSampleThumbHeight: CGFloat = 44
     static let styleSamplePopoverWidth: CGFloat = 420

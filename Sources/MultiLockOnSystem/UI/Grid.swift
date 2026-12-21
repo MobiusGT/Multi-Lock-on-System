@@ -17,9 +17,10 @@ enum Space {
 
 extension View {
     /// Marks an area (a page, a card, a sheet). Probes inside it must sit on
-    /// the 4 pt grid and at least `inset` from its edges.
-    func gridArea(_ name: String, inset: CGFloat = Space.margin) -> some View {
-        modifier(GridProbeModifier(kind: .area, name: name, area: name, edge: nil, inset: inset))
+    /// the 4 pt grid and at least `inset` from its edges. Pass `scrolls: true` when the area is the
+    /// content of a scroll view, so it may run past the bottom of the window.
+    func gridArea(_ name: String, inset: CGFloat = Space.margin, scrolls: Bool = false) -> some View {
+        modifier(GridProbeModifier(kind: .area, name: name, area: name, edge: nil, inset: inset, scrolls: scrolls))
     }
 
     /// Marks a view inside `area`. Views with the same `edge` must share one
@@ -48,6 +49,7 @@ final class GridProbes {
         var y: Double
         var width: Double
         var height: Double
+        var scrolls: Bool
     }
 
     private(set) var probes: [String: Probe] = [:]
@@ -66,11 +68,14 @@ final class GridProbes {
         owners[key] = nil
     }
 
-    /// Writes the probes next to a snapshot, for tools/check-layout.swift.
-    func write(to path: String, window: CGSize, onlyArea: String? = nil) {
+    /// Writes the probes next to a snapshot, for tools/check-layout.swift. `contentTop` is where the
+    /// toolbar ends. Leave it nil for sheets, which have none.
+    func write(to path: String, window: CGSize, contentTop: CGFloat? = nil, onlyArea: String? = nil) {
         struct File: Codable { var window: [String: Double]; var probes: [Probe] }
+        var metrics: [String: Double] = ["width": window.width, "height": window.height]
+        if let contentTop { metrics["contentTop"] = contentTop }
         let file = File(
-            window: ["width": window.width, "height": window.height],
+            window: metrics,
             probes: probes.values.filter { onlyArea == nil || $0.area == onlyArea }
                 .sorted { ($0.area, $0.y, $0.x) < ($1.area, $1.y, $1.x) }
         )
@@ -86,6 +91,7 @@ private struct GridProbeModifier: ViewModifier {
     let area: String
     let edge: String?
     let inset: CGFloat
+    var scrolls = false
     @State private var owner = UUID()
 
     func body(content: Content) -> some View {
@@ -102,7 +108,8 @@ private struct GridProbeModifier: ViewModifier {
                             x: frame.minX,
                             y: frame.minY,
                             width: frame.width,
-                            height: frame.height
+                            height: frame.height,
+                            scrolls: scrolls
                         ),
                         owner: owner
                     )

@@ -193,8 +193,8 @@ enum Stage1BitmapRunner {
             }
 
             guard let crop = CropPathResolver.resolve(cropsDir: cropsDir, filename: item.cropFilename) else { continue }
-            let ocr = autoreleasepool {
-                recognizeBitmapPNG(at: crop)
+            let ocr = try autoreleasepool {
+                try recognizeBitmapPNG(at: crop)
             }
             let zone: ZoneKind = item.zone == "top" ? .top : .bottom
             stage1Cues.append(
@@ -294,26 +294,18 @@ enum Stage1BitmapRunner {
     }
 
     /// Runs `VNRecognizeTextRequest` (accurate, English/Latin) on a rendered bitmap PNG.
-    nonisolated static func recognizeBitmapPNG(at url: URL) -> (text: String, confidence: Double) {
+    nonisolated static func recognizeBitmapPNG(at url: URL) throws -> (text: String, confidence: Double) {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else {
             return ("", 0.0)
         }
 
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.recognitionLanguages = ["en-US"]
-
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        do {
-            try handler.perform([request])
-        } catch {
-            return ("", 0.0)
-        }
-
-        let observations = (request.results ?? []).sorted { lhs, rhs in
+        let observations = try Stage1Runner.textObservations(in: cgImage) { request in
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = true
+            request.recognitionLanguages = ["en-US"]
+        }.sorted { lhs, rhs in
             if abs(lhs.boundingBox.midY - rhs.boundingBox.midY) > 0.08 {
                 return lhs.boundingBox.midY > rhs.boundingBox.midY
             }

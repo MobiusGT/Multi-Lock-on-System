@@ -1,6 +1,6 @@
 # Multi Lock-on System — Design System
 
-Native macOS 26 Liquid Glass throughout (Apple Silicon `arm64`, macOS 26.0+). Views use tokens from `Sources/MultiLockOnSystem/UI/` and never raw colors, radii, spacing numbers, or durations.
+Native macOS 27 Liquid Glass throughout (Apple Silicon `arm64`, macOS 27.0+). Views use tokens from `Sources/MultiLockOnSystem/UI/` and never raw colors, radii, spacing numbers, or durations.
 
 ## Accent & Theme (`UI/Theme.swift`)
 - `ThemeStore.defaultID` stays `"system"`, following the accent chosen in macOS System Settings. Users can pick an app accent in `Settings > Appearance`.

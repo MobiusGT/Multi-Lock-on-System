@@ -17,6 +17,8 @@ struct PsychoFramePlayerView: View {
     var onColorSampled: ((SampledSubtitleColor) -> Void)? = nil
     /// Optional fixed viewport height (default `224` inline; pass `nil` for flexible pop-out monitors).
     var viewportHeight: CGFloat? = 224
+    /// Puts a 16:9 video `viewportHeight` tall beside the controls instead of above them.
+    var isCompact = false
     /// Optional external reference frame for Onion-Skin Verify (e.g., Theater QC grab or checkpoint frame).
     var externalOnionSkinImage: CGImage? = nil
 
@@ -36,7 +38,12 @@ struct PsychoFramePlayerView: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
 
-        VStack(alignment: .leading, spacing: Space.sm) {
+        // One `AnyLayout` keeps the Metal viewport's identity when the window crosses the compact size.
+        let arrangement = isCompact
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: Space.md))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.sm))
+
+        arrangement {
             ZStack {
                 Surface.videoCanvas
 
@@ -103,7 +110,7 @@ struct PsychoFramePlayerView: View {
                     noVideoOverlay
                 }
             }
-            .frame(maxWidth: .infinity)
+            .frame(minWidth: compactVideoWidth, maxWidth: compactVideoWidth ?? .infinity)
             .frame(minHeight: viewportHeight ?? 240, maxHeight: viewportHeight ?? .infinity)
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
             .overlay {
@@ -111,99 +118,101 @@ struct PsychoFramePlayerView: View {
                     .strokeBorder(Surface.hairline, lineWidth: 1)
             }
 
-            // Floating Onion-Skin and eyedropper glass pills share one sampling region. The
-            // clock-driven scrubber below stays outside every glass container.
-            if onionSkinEnabled || isColorPickingActive {
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    if onionSkinEnabled {
-                        OnionSkinVerifyControlsBar(
-                            mode: $onionSkinMode,
-                            opacity: $onionSkinOpacity,
-                            hasReferenceFrame: (pinnedOnionSkinImage ?? externalOnionSkinImage) != nil,
-                            isCapturingFrame: isCapturingOnionSkinFrame,
-                            onPinCurrentFrame: { pinCurrentFrameForOnionSkin() },
-                            onClearReferenceFrame: { pinnedOnionSkinImage = nil },
-                            onDismiss: {
-                                onionSkinCaptureTask?.cancel()
-                                onionSkinEnabled = false
-                            }
-                        )
-                    }
+            VStack(alignment: .leading, spacing: Space.sm) {
+                // Floating Onion-Skin and eyedropper glass pills share one sampling region. The
+                // clock-driven scrubber below stays outside every glass container.
+                if onionSkinEnabled || isColorPickingActive {
+                    VStack(alignment: .leading, spacing: Space.sm) {
+                        if onionSkinEnabled {
+                            OnionSkinVerifyControlsBar(
+                                mode: $onionSkinMode,
+                                opacity: $onionSkinOpacity,
+                                hasReferenceFrame: (pinnedOnionSkinImage ?? externalOnionSkinImage) != nil,
+                                isCapturingFrame: isCapturingOnionSkinFrame,
+                                onPinCurrentFrame: { pinCurrentFrameForOnionSkin() },
+                                onClearReferenceFrame: { pinnedOnionSkinImage = nil },
+                                onDismiss: {
+                                    onionSkinCaptureTask?.cancel()
+                                    onionSkinEnabled = false
+                                }
+                            )
+                        }
 
-                    if isColorPickingActive {
-                        HDRColorSwatchReadout(
-                            sample: lastSampledColor,
-                            sampleRadius: $eyedropperRadius,
-                            errorMessage: eyedropperError,
-                            promptText: "Click any pixel in the video frame to sample BT.2390 SDR-reference ASS color.",
-                            onCopyASSHex: { assHex in
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(assHex, forType: .string)
-                            },
-                            onDismiss: {
-                                isColorPickingActive = false
-                                eyedropperError = nil
-                            },
-                            floatsAsGlass: true
-                        )
+                        if isColorPickingActive {
+                            HDRColorSwatchReadout(
+                                sample: lastSampledColor,
+                                sampleRadius: $eyedropperRadius,
+                                errorMessage: eyedropperError,
+                                promptText: "Click any pixel in the video frame to sample BT.2390 SDR-reference ASS color.",
+                                onCopyASSHex: { assHex in
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(assHex, forType: .string)
+                                },
+                                onDismiss: {
+                                    isColorPickingActive = false
+                                    eyedropperError = nil
+                                },
+                                floatsAsGlass: true
+                            )
+                        }
+                    }
+                    .kitGlassContainer(spacing: Space.sm)
+                }
+
+                if let note = controller.statusNote, !note.isEmpty {
+                    HStack(spacing: Space.xs) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Surface.warning)
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(note)
+                    }
+                }
+
+                // Leaf-isolated scrubber + timecode readout (60 Hz ticks stay strictly inside this leaf).
+                PsychoFrameTimelineScrubber(
+                    clock: controller.clock,
+                    durationSeconds: controller.durationSeconds,
+                    packetIndex: controller.isPreviewMode ? nil : controller.effectivePacketIndex,
+                    isPreviewMode: controller.isPreviewMode,
+                    previewCurrentMs: controller.isPreviewMode ? controller.currentPlayheadMs() : 0,
+                    isEnabled: controller.loadedVideoURL != nil && !controller.isLoadingMedia,
+                    onScrub: { seconds in
+                        controller.seekCoalesced(toSeconds: seconds, exact: false)
+                    },
+                    onCommit: { seconds in
+                        controller.seekCoalesced(toSeconds: seconds, exact: true)
+                    }
+                )
+
+                // Floating MLS-owned Liquid Glass transport & QC chrome.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.sm) {
+                        transportPill
+                        qcAndAudioPill
+                        hdrPill
+                    }
+                    VStack(alignment: .leading, spacing: Space.sm) {
+                        HStack(spacing: Space.sm) {
+                            transportPill
+                            hdrPill
+                        }
+                        qcAndAudioPill
+                    }
+                    VStack(alignment: .leading, spacing: Space.sm) {
+                        transportPill
+                        hdrPill
+                        qcAndAudioPill
                     }
                 }
                 .kitGlassContainer(spacing: Space.sm)
             }
-
-            if let note = controller.statusNote, !note.isEmpty {
-                HStack(spacing: Space.xs) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(Surface.warning)
-                    Text(note)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(note)
-                }
-            }
-
-            // Leaf-isolated scrubber + timecode readout (60 Hz ticks stay strictly inside this leaf).
-            PsychoFrameTimelineScrubber(
-                clock: controller.clock,
-                durationSeconds: controller.durationSeconds,
-                packetIndex: controller.isPreviewMode ? nil : controller.effectivePacketIndex,
-                isPreviewMode: controller.isPreviewMode,
-                previewCurrentMs: controller.isPreviewMode ? controller.currentPlayheadMs() : 0,
-                isEnabled: controller.loadedVideoURL != nil && !controller.isLoadingMedia,
-                onScrub: { seconds in
-                    controller.seekCoalesced(toSeconds: seconds, exact: false)
-                },
-                onCommit: { seconds in
-                    controller.seekCoalesced(toSeconds: seconds, exact: true)
-                }
-            )
-
-            // Floating MLS-owned Liquid Glass transport & QC chrome.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.sm) {
-                    transportPill
-                    qcAndAudioPill
-                    hdrPill
-                }
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    HStack(spacing: Space.sm) {
-                        transportPill
-                        hdrPill
-                    }
-                    qcAndAudioPill
-                }
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    transportPill
-                    hdrPill
-                    qcAndAudioPill
-                }
-            }
-            .kitGlassContainer(spacing: Space.sm)
         }
-        .padding(Space.md)
+        .padding(isCompact ? Space.sm : Space.md)
         .background(Surface.card, in: shape)
         .overlay {
             shape.strokeBorder(Surface.hairline, lineWidth: 1)
@@ -213,6 +222,12 @@ struct PsychoFramePlayerView: View {
             onionSkinCaptureTask?.cancel()
             onionSkinCaptureTask = nil
         }
+    }
+
+    /// The 16:9 width for a compact `viewportHeight`, rounded down to the 4 pt grid.
+    private var compactVideoWidth: CGFloat? {
+        guard isCompact, let viewportHeight else { return nil }
+        return (viewportHeight * 16 / 9 / Space.xs).rounded(.down) * Space.xs
     }
 
     private func pinCurrentFrameForOnionSkin() {
@@ -285,12 +300,14 @@ struct PsychoFramePlayerView: View {
                 .font(.title)
                 .foregroundStyle(KitInk.scrimText.opacity(0.65))
                 .accessibilityHidden(true)
-            Text("Attach a Video to Preview Lines In-App")
-                .font(.callout.weight(.medium))
-                .foregroundStyle(KitInk.scrimText.opacity(0.92))
-            Text("PsychoFrame Metal viewport ready — click any row to seek, step frames, or preview live ASS.")
-                .font(.caption)
-                .foregroundStyle(KitInk.scrimText.opacity(0.68))
+            if !isCompact {
+                Text("Attach a Video to Preview Lines In-App")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(KitInk.scrimText.opacity(0.92))
+                Text("PsychoFrame Metal viewport ready — click any row to seek, step frames, or preview live ASS.")
+                    .font(.caption)
+                    .foregroundStyle(KitInk.scrimText.opacity(0.68))
+            }
 
             if let onAttachVideo {
                 Button("Attach Video…", systemImage: "plus.circle") {
@@ -302,7 +319,7 @@ struct PsychoFramePlayerView: View {
                 .help("Attach an MKV, MP4, TS, VOB, or M2TS video to the embedded PsychoFrame player")
             }
         }
-        .padding(Space.lg)
+        .padding(isCompact ? Space.xs : Space.lg)
     }
 
     // MARK: - Floating Liquid Glass Chrome
@@ -432,7 +449,8 @@ struct PsychoFramePlayerView: View {
                     "Audio Track",
                     options: controller.audioTracks.map(\.id),
                     selection: Binding(
-                        get: { controller.selectedAudioTrackID ?? controller.audioTracks[0].id },
+                        // SwiftUI can read this after quitting has torn the player down and emptied the tracks.
+                        get: { controller.selectedAudioTrackID ?? controller.audioTracks.first?.id ?? -1 },
                         set: { controller.selectAudioTrack(streamIndex: $0) }
                     ),
                     help: "Switch embedded audio stream and refresh the waveform strip"

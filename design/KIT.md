@@ -1,6 +1,6 @@
 # Multi Lock-on System — DesignKit Spec
 
-Custom SwiftUI parts under `Sources/MultiLockOnSystem/DesignKit/` are **strictly limited to the 5 specialized controls macOS 26 lacks natively**. Every sidebar, toolbar, menu, list, form, picker, and Settings tab stays 100% native AppKit/SwiftUI using `design/DESIGN-SYSTEM.md`.
+Custom SwiftUI parts under `Sources/MultiLockOnSystem/DesignKit/` are **strictly limited to the 5 specialized controls macOS 27 lacks natively**. Every sidebar, toolbar, menu, list, form, picker, and Settings tab stays 100% native AppKit/SwiftUI using `design/DESIGN-SYSTEM.md`.
 
 ## Feel
 **Calm, precise, studio-grade.** Visual weight belongs to the video frame, cropped subtitle image, and text under review—never decorative chrome.
@@ -43,13 +43,14 @@ Inline token-level diff bar in **Flagged Review** comparing Engine A baseline te
   3. **Toggleable STT Layers (0–3 sub-rows):** Original Transcript, Romanization, and English STT Translation (`sparkles` marked when model-generated) with `Copy to Editor` and `Insert Below` buttons.
 - **States:** `rest`, `selected` (accent border following `@Environment(\.appearsActive)`), `verified` (subtle green check badge), `flagged` (reason badges), `playingAudio` (active playhead scrub bar), `disabled`.
 
-### 4. `MPVPlayerView`
-Embedded-only `libmpv` video preview canvas and transport strip in **Sub Compare** (`⌘6`).
-- **Anatomy:** 16:9 `CAOpenGLLayer` (`vo=libmpv`, `hwdec=videotoolbox`) canvas dynamically backed by IINA's bundled `libmpv.2.dylib` or updatable Homebrew `mpv` (never spawns an external player window), paired with a native transport bar (`Play`/`Pause`, `A-B Loop` ±250 ms, `0.75×`/`1.0×`/`1.25×` speed, audio track picker, monospaced timecode, `Set Start`/`Set End` from playhead, and engine status badge).
-- **States:** `ready` (IINA or Homebrew `libmpv` live playback + hot-reloaded Master `.ass` overlay), `noVideo` (inline `Attach Video…` stage), `missingLibrary` (friendly inline setup card with `Install mpv via Homebrew`, `Download IINA…`, and `Dependencies…` — never crashes or surfaces raw `dlopen` errors).
+### 4. `PsychoFramePlayerView`
+Embedded `PsychoFrame` video preview and transport chrome in **Sub Compare** (`⌘6`), Timing Fixer, AI Drafts, Karaoke, the Blu-ray playlist picker and the Pop-Out Monitor.
+- **Anatomy:** Chromeless Metal `PsychoFrameViewport` with a leaf-isolated timecode and scrubber, plus MLS-owned Liquid Glass pills: transport (keyframe and frame steps, Play/Pause, `A-B` loop ±250 ms, `0.5×`–`2.0×` speed, volume), HDR output, and QC (audio track, Title-Safe Guide, Collision Boxes, Onion-Skin, Eyedropper, Deinterlace, YCbCr Matrix, `Set Start`/`Set End` from playhead).
+- **Sizes:** Full width puts a `224 pt` video above the controls. `isCompact` puts a 16:9 video (`96–224 pt` tall) beside them. Sub Compare uses it when the window cannot show the full player, waveform and timeline while keeping `200 pt` for its rows.
+- **States:** `ready` (live playback with the Master `.ass` overlay), `loading`, `noVideo` (inline `Attach Video…` stage), and `preview` (gallery and snapshots, no engine or media). A status note reports playback problems inline.
 
 ### 5. `AudioWaveformStripView`
-Compact (~64 pt) interactive mini audio waveform timing strip below `MPVPlayerView` in **Sub Compare** (`⌘6`).
-- **Anatomy:** SwiftUI `Canvas` rendering an 8–10 s centered amplitude envelope (`AudioWaveformExtractor` zero-subprocess cached WAV reader or 8 kHz FFmpeg pipe slice with 24-window LRU cache), dimmed neighbor cue spans, translucent active cue selection (`Palette.accentSoft`) with draggable Start/End rail handles & grip tabs, dashed FFmpeg shot-cut markers (`KitInk.exclusionMask`), and live `libmpv` playhead hairline (`Surface.warning`).
-- **Interactions & States:** Click background to seek `libmpv`; drag Start/End handles with live `KitInk.scrim` timestamp pill and `±120 ms` magnetic shot-cut snapping (hold `Option` to bypass), committing an atomic `⌘Z`-undoable manual timing override on release while clamping against immediate neighbors (`min 150 ms`); `loading`, `empty`, `dragging`, and `disabled` states.
+Compact (~64 pt) interactive mini audio waveform timing strip below `PsychoFramePlayerView` in **Sub Compare** (`⌘6`).
+- **Anatomy:** SwiftUI `Canvas` rendering an 8–10 s centered amplitude envelope (`AudioWaveformExtractor` zero-subprocess cached WAV reader or 8 kHz FFmpeg pipe slice with 24-window LRU cache), dimmed neighbor cue spans, translucent active cue selection (`Palette.accentSoft`) with draggable Start/End rail handles & grip tabs, dashed FFmpeg shot-cut markers (`KitInk.exclusionMask`), and live `PsychoFrame` playhead hairline (`Surface.warning`).
+- **Interactions & States:** Click background to seek the embedded player; drag Start/End handles with live `KitInk.scrim` timestamp pill and `±120 ms` magnetic shot-cut snapping (hold `Option` to bypass), committing an atomic `⌘Z`-undoable manual timing override on release while clamping against immediate neighbors (`min 150 ms`); `loading`, `empty`, `dragging`, and `disabled` states.
 - **Gallery:** `DesignKit/KitGallery.swift` renders all 5 parts across all states in light and dark mode when launched with `APP_KIT_GALLERY=1`.

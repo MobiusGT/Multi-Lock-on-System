@@ -31,6 +31,9 @@ struct SubComparePage: View {
     @State private var showPDFExport = false
     @State private var qcFixableCount = 0
     @State private var showJPCCAlignment = false
+    @State private var pageHeight = LayoutMetric.windowDefaultHeight
+    @State private var deckHeight: CGFloat = 0
+    @State private var mediaPosition = ScrollPosition(edge: .top)
 
     private struct DiffRequest: Equatable {
         let revision: UInt64
@@ -147,6 +150,93 @@ struct SubComparePage: View {
 
     private var subCompareRootContent: some View {
         VStack(alignment: .leading, spacing: 0) {
+            topDeck
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { deckHeight = $0 }
+
+            let memoryHit = selectedRow.flatMap { model.seasonMemoryLookup(for: $0, in: model.subCompareRows) }
+            if showsVideoPane || showsContextRail || memoryHit != nil {
+                // Hugs its content up to the cap and scrolls past it, so the rows always keep their height.
+                ScrollView { mediaRegion(memoryHit: memoryHit) }
+                    .scrollPosition($mediaPosition)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: mediaHeightLimit)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background {
+                        // Probes the visible part, not the content that scrolls behind the rows.
+                        Color.clear
+                            .gridProbe("sub-compare-media", area: "page")
+                            .padding(.horizontal, Space.margin)
+                            .padding(.vertical, playerSectionPadding)
+                    }
+                    // The Context Rail and memory card sit last. Bring them into view when they appear.
+                    .onChange(of: showsContextRail || memoryHit != nil) { _, isShown in
+                        mediaPosition.scrollTo(edge: isShown ? .bottom : .top)
+                    }
+            }
+
+            if model.subCompareTracks.isEmpty && model.subCompareRows.isEmpty {
+                emptyWorkspaceState
+            } else if visibleRows.isEmpty {
+                filteredEmptyState
+            } else {
+                comparisonRowsList
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
+        .gridArea("page")
+        .navigationTitle(SidebarItem.subCompare.title)
+        .navigationSubtitle(subtitleText)
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
+                    .strokeBorder(Palette.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    .background(Palette.accentSoft.opacity(0.45))
+                    .padding(Space.sm)
+                    .allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { items, _ in
+            model.handleSmartDrop(urls: items, from: .subCompare, undoManager: undoManager)
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
+        }
+    }
+
+    /// Height left for the player, timeline, Context Rail and memory card once the rows have theirs.
+    private var mediaHeightLimit: CGFloat {
+        max(LayoutMetric.subCompareMediaMinHeight, pageHeight - deckHeight - LayoutMetric.subCompareRowsMinHeight)
+    }
+
+    private var usesCompactPlayer: Bool {
+        var stacked = LayoutMetric.subCompareStackedPlayerHeight
+        if model.subCompareShowWaveformStrip && model.subCompareHasWaveformMedia {
+            stacked += LayoutMetric.subCompareWaveformHeight
+            if model.magneticTimelinePreferences.showInSubCompare { stacked += LayoutMetric.subCompareTimelineHeight }
+        }
+        return mediaHeightLimit < stacked
+    }
+
+    /// In a compact player the video takes half of the spare height and the rows take the rest.
+    private var compactVideoHeight: CGFloat {
+        let smallest = LayoutMetric.compactVideoMinHeight
+        let spare = max(0, mediaHeightLimit - LayoutMetric.subCompareCompactChromeHeight - smallest)
+        let height = smallest + (spare / 2 / Space.xs).rounded(.down) * Space.xs
+        return min(height, LayoutMetric.compactVideoMaxHeight)
+    }
+
+    private var playerSectionPadding: CGFloat { usesCompactPlayer ? Space.sm : Space.md }
+
+    private var showsVideoPane: Bool {
+        model.subCompareVideoURL != nil && model.subCompareShowVideoPane
+    }
+
+    private var showsContextRail: Bool {
+        model.showReviewContextRail && !model.subCompareRows.isEmpty
+    }
+
+    private var topDeck: some View {
+        VStack(alignment: .leading, spacing: 0) {
             setupAndControlsDeck
                 .overlay(alignment: .bottom) { Divider() }
 
@@ -192,17 +282,21 @@ struct SubComparePage: View {
                 }
                 .overlay(alignment: .bottom) { Divider() }
             }
+        }
+    }
 
-            if model.subCompareVideoURL != nil && model.subCompareShowVideoPane {
+    private func mediaRegion(
+        memoryHit: (presetUID: UUID, query: TranslationMemoryQuery, result: TranslationMemoryLookupResult)?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if showsVideoPane {
                 embeddedPlayerSection
                     .overlay(alignment: .bottom) { Divider() }
             }
 
             contextRailSection
 
-            if let row = selectedRow,
-               let memoryHit = model.seasonMemoryLookup(for: row, in: model.subCompareRows)
-            {
+            if let row = selectedRow, let memoryHit {
                 SeasonMemorySuggestionCard(
                     lookup: memoryHit.result,
                     currentText: row.masterText,
@@ -226,32 +320,6 @@ struct SubComparePage: View {
                 .padding(.vertical, Space.sm)
                 .overlay(alignment: .bottom) { Divider() }
             }
-
-            if model.subCompareTracks.isEmpty && model.subCompareRows.isEmpty {
-                emptyWorkspaceState
-            } else if visibleRows.isEmpty {
-                filteredEmptyState
-            } else {
-                comparisonRowsList
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .gridArea("page")
-        .navigationTitle(SidebarItem.subCompare.title)
-        .navigationSubtitle(subtitleText)
-        .overlay {
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
-                    .strokeBorder(Palette.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                    .background(Palette.accentSoft.opacity(0.45))
-                    .padding(Space.sm)
-                    .allowsHitTesting(false)
-            }
-        }
-        .dropDestination(for: URL.self) { items, _ in
-            model.handleSmartDrop(urls: items, from: .subCompare, undoManager: undoManager)
-        } isTargeted: { targeted in
-            isDropTargeted = targeted
         }
     }
 
@@ -392,7 +460,7 @@ struct SubComparePage: View {
 
     @ViewBuilder
     private var contextRailSection: some View {
-        if model.showReviewContextRail && !model.subCompareRows.isEmpty {
+        if showsContextRail {
             let railItems = ReviewContextRailCue.neighborhood(
                 around: selectedRow?.id,
                 in: model.subCompareRows.map {
@@ -651,7 +719,7 @@ struct SubComparePage: View {
         }
         .gridProbe("sub-compare-header", area: "page")
         .padding(.horizontal, Space.margin)
-        .padding(.vertical, Space.md)
+        .padding(.vertical, Space.sm)
     }
 
     private func loadedTrackChip(_ track: SubCompareTrack) -> some View {
@@ -1090,7 +1158,9 @@ struct SubComparePage: View {
                 },
                 onAttachVideo: {
                     pickVideoFile()
-                }
+                },
+                viewportHeight: usesCompactPlayer ? compactVideoHeight : LayoutMetric.compactVideoMaxHeight,
+                isCompact: usesCompactPlayer
             )
 
             if model.subCompareShowWaveformStrip,
@@ -1101,9 +1171,8 @@ struct SubComparePage: View {
                     .id(model.subCompareSessionID)
             }
         }
-        .gridProbe("sub-compare-player", area: "page")
         .padding(.horizontal, Space.margin)
-        .padding(.vertical, Space.md)
+        .padding(.vertical, playerSectionPadding)
     }
 
     // MARK: - Comparison Rows List
@@ -1441,6 +1510,7 @@ private struct WaveformStripHost: View {
                 let original = row.masterStartMs...max(row.masterStartMs, row.masterEndMs)
                 preview(original, suggested ? suggestions[row.id] : nil)
             },
+            inlinesPreviewButtons: true,
             displayMode: model.subCompareWaveformPreferences.displayMode,
             detail: detailContext,
             onVisibleRangeChange: { viewport, window in

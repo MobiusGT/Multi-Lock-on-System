@@ -245,7 +245,10 @@ enum Snapshot {
         let size = window.contentView?.bounds.size ?? .zero
         GridProbes.shared.write(
             to: path.replacingOccurrences(of: ".png", with: "-layout.json"),
-            window: size, onlyArea: window === settingsWindow ? "settings" : nil
+            window: size,
+            contentTop: window.isSheet || window === settingsWindow
+                ? nil : size.height - window.contentLayoutRect.maxY,
+            onlyArea: window === settingsWindow ? "settings" : nil
         )
         try? FileManager.default.removeItem(atPath: path)
 

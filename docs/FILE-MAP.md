@@ -153,6 +153,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `AppleSpeechAnalyzerRunner.swift` | 12-10 `AppleSpeechAnalyzerRunner` (passive inventory, explicit asset installation, timed WAV transcription) |
 | `AppleFoundationModelsRunner.swift` | 12-10 `AppleTextGenerating`, `OnDeviceGenerator`, `AppleFoundationModelsRunner` (enrichment, advisory QA, polish, glossary, drafts, chapters), `AppleTranslation`, `AppleRevision`, `AppleTerm`, `AppleChapter` |
 | `Stage1Runner.swift`, `Stage15Runner.swift`, `Stage2Runner.swift`, `Stage25Runner.swift`, `Stage35Runner.swift`, `StreamingProcessRunner.swift` | Off-main stage runners (`*RunRequest`/`*RunOutcome`/`*ProgressUpdate`, `Stage15RunOutcome.speakerStitching`), Vision OCR, process streaming |
+| `VisionTextRecovery.swift` | `VisionTextRecovery` bounded Vision retry (cache reset, then CPU on a fresh request) and `Stage1VisionFailure`, which stops Stage 1 instead of saving blank text |
 | `CaptureQueueView.swift`, `FrameScrubberService.swift`, `STTCompareView.swift` | `CaptureQueuePage`, `FrameScrubberController`; `STTComparePage` |
 | `EngineManager.swift`, `DependencyManager.swift`, `ModelCacheManager.swift`, `WorkerSyncService.swift`, `MediaProbeService.swift` | Engine config, dependency/model state, worker venv sync, ffprobe facade |
 | `MenuBarMonitorView.swift`, `AppIconController.swift`, `NotificationService.swift`, `AudioClipPlayerService.swift` | Menu bar monitor leaves, standby/active Dock icon, notifications, audio clips |
@@ -205,6 +206,7 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | `Tests/MultiLockOnSystemTests/ExportReleaseNotesDefaultTests.swift` | 12-18 Release Notes default ON when logged Theater QC notes exist (`ExportContext.defaultIncludesReleaseNotes`, `prepare` note count) |
 | `Tests/MultiLockOnSystemTests/PsychoFramePlayerTests.swift` | `PsychoFrame v0.4.2` capabilities (`.bdmvCatalog` + `.assBatchInspection` enabled, deferred flags off), `PacketIndexCache` confinement under `Cache/packet_index/`, live HDR, Blu-ray error descriptions |
 | `Tests/MultiLockOnSystemTests/ReelHomeIsolationTests.swift` | Shared cancellation-safe `REEL_HOME` permit, restoration and cross-suite contention tests |
+| `Tests/MultiLockOnSystemTests/Stage1VisionFallbackTests.swift` | Injected Vision requests: cold-cache CPU recovery, explicit double failure and cancellation without a retry |
 | `Tests/MultiLockOnSystemTests/Stage1WatchdogTests.swift` | Injected clock coverage for cold starts, bounded silence and immediate Stop |
 | `Tests/MultiLockOnSystemTests/VerifiedMasterAndRenderedQCTests.swift` | 12-15b-2 `REEL_HOME`-isolated tests: `MasteringFingerprint` invalidation matrix (zero Stage 1–3.5 churn, UI prefs excluded), staged `MKVMuxer.muxAndVerify` pre-promotion safety/failure/cancel/AudioQC, `EpisodeExportRecordStore` error surfacing & sidecar-vs-MKV Verified baseline protection, headless `inspectASS` Rendered QC & 3-State Font Portability (`allowSystemFontFallback: false` vs `true`), `compareASSVisuals`/`diffASSVisuals`, Season Auto-Master Dry Run/policies/collisions/revalidation/thermal pacing, Markdown + deterministic JSON Release Reports |
 | `Tests/MultiLockOnSystemTests/BDMVAndMediaRelinkTests.swift` | 14b completion records, selection changes and `TestSuspension` for delayed callbacks. 12-11 `BDMVLocationDetector`, `BatchFolderScanner` `BDMV/STREAM/*.m2ts` guard, `SmartDropRouter` BDMV routing, `BDMVOutputSafetyGuard`, `BDMVPlaylistGrouping`, `MediaSourceDescriptor` round-trip, `MediaRelinkEngine`, `NativeBitmapSubtitleAdapter` + live `.sup` extraction |
@@ -254,9 +256,9 @@ Symbol and file lookup for agents. Read this before broad repo greps, then open 
 | File | Owns / Key Symbols |
 | --- | --- |
 | `Info.plist.in`, `.github/workflows/ci.yml`, `.github/workflows/release.yml` | Release version source; manual macOS 27 test, lint and bundle workflow; manual DMG release workflow |
-| `build.sh`, `tools/check-bundle.sh` | App target intent extraction, `mls-cli` staging, required arm64 executables and nested and final signature verification |
-| `tools/selftest.sh`, `tools/snap.sh`, `tools/check-layout.swift` | Isolated fixture interpreter (`MLS_SELFTEST_PYTHON`), snapshot root (`MLS_SNAPSHOT_ROOT`) and layout checks |
-| `tools/make_dmg.sh`, `tools/dmgbuild_settings.py` | arm64 DMG and `.sha256` packaging into `dist/`; installer window layout |
+| `build.sh`, `tools/check-bundle.sh` | App target intent extraction, `mls-cli` staging, bundled `Licenses/` texts, required arm64 executables and nested and final signature verification |
+| `tools/selftest.sh`, `tools/snap.sh`, `tools/check-layout.swift` | Isolated fixture interpreter (`MLS_SELFTEST_PYTHON`), snapshot root (`MLS_SNAPSHOT_ROOT`) and layout checks, including toolbar overlap, page overflow and visible Sub Compare rows |
+| `tools/make_dmg.sh`, `tools/dmgbuild_settings.py` | arm64 DMG and `.sha256` packaging into `dist/`; installer window layout with `Licenses/` and `THIRD_PARTY_NOTICES.md` |
 | `THIRD_PARTY_NOTICES.md` | Upstream attributions: embedded engine and its static libraries, sample content, worker packages, external tools, downloaded models and architectural references |
 
 ## Reference — `docs/reference/`

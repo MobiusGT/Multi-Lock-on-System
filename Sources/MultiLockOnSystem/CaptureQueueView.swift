@@ -456,7 +456,7 @@ struct CaptureQueuePage: View {
                     }
                     .padding(Space.margin)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .gridArea("page")
+                    .gridArea("page", scrolls: true)
                 }
             }
         }

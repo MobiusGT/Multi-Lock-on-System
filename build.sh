@@ -192,6 +192,16 @@ manifest = {
 PY
 fi
 
+# Bundle the license texts. PsychoFrame's come from its checksummed SwiftPM artifact, so every
+# machine and CI copies the same files. check-bundle.sh verifies the full list.
+licenses="$resources/Licenses"
+deps_licenses="$scratch/artifacts/psycho-frame/PsychoFrameDeps/PsychoFrameDeps.xcframework/Licenses"
+[[ -d "$deps_licenses" ]] || { echo "error: missing PsychoFrame license texts at $deps_licenses" >&2; exit 1; }
+mkdir -p "$licenses/PsychoFrame"
+cp -X "$here/LICENSE" "$here/THIRD_PARTY_NOTICES.md" "$licenses/"
+cp -X "$deps_licenses"/* "$licenses/PsychoFrame/"
+chmod -R u+w,go-w,a+rX "$licenses"
+
 xattr -cr "$app"
 sign_args=(--force --sign "$identity")
 if (( release_signing )); then

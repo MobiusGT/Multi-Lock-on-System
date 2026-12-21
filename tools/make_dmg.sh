@@ -125,6 +125,14 @@ if [[ -d "$repo/worker" && ! -f "$app_src/Contents/Resources/worker/worker-manif
   exit 1
 fi
 
+# dmgbuild_settings.py copies Licenses/ and THIRD_PARTY_NOTICES.md from the app onto the disk image.
+for text in LICENSE THIRD_PARTY_NOTICES.md PsychoFrame; do
+  if [[ ! -s "$app_src/Contents/Resources/Licenses/$text" ]]; then
+    echo "error: missing or empty $app_src/Contents/Resources/Licenses/$text" >&2
+    exit 1
+  fi
+done
+
 work_dir=$(mktemp -d)
 trap 'rm -rf "$work_dir"' EXIT
 
