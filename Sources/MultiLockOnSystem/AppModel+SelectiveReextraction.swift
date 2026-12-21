@@ -135,10 +135,6 @@ extension AppModel {
             WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
         }
         let storage = ProjectStorageLayout(baseURL: presetAssetsRootDirectory)
-        let reextractRoot = try storage.reextractCacheDirectory(for: jobUID, create: true)
-        let runDir = reextractRoot.appending(component: UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: runDir, withIntermediateDirectories: true)
-
         let cropsDir = stageCache.stage1CropsDirectory(for: jobUID)
         let mediaSource = theaterQCMediaSource(for: .job(jobUID))
         let ffmpegPath = dependencies.probes[.ffmpeg]?.executablePath
@@ -281,7 +277,8 @@ extension AppModel {
         let resolvedRange = target.resolvedTimeRangeMs(in: snapshotRecords, paddingMs: 400)
         let characterSheetContext = preset.characterSheet.flatMap { CharacterSheetPromptFormatter.translationQAContext(for: $0) }
         let finalLaunch = launch!
-        let processBox = selectiveReextractProcessBox
+        let processBox = WorkerProcessBox()
+        selectiveReextractProcessBox = processBox
         let engineLabel = "\(finalEngineSlug) · \(finalModel)"
         let mediaResolution = engines.configuration.stage2MediaResolution.rawValue
         let thinkingLevel = operation == .reRunQASlice
@@ -291,7 +288,8 @@ extension AppModel {
             ? engines.configuration.stage35Temperature
             : engines.configuration.stage2Temperature
 
-        let detached = Task.detached(priority: .userInitiated) { () async throws -> SelectiveReextractionRunResult in
+        let reextractRoot = try storage.reextractCacheDirectory(for: jobUID, create: true)
+        return try await Self.withSelectiveRun(root: reextractRoot, worker: processBox) { runDir, ffmpeg in
             try Task.checkCancellation()
             var workerPayload = WorkerSelectiveReextractPayload(
                 jobID: jobUID.uuidString,
@@ -417,25 +415,9 @@ extension AppModel {
                 guard let range = resolvedRange else {
                     throw SelectiveReextractionServiceError.emptySelection
                 }
-                var wavPath = audioWavURL.path
-                if !AudioTrackExtractor.isValidWaveFile(at: audioWavURL) {
-                    guard !effectiveAudioPath.isEmpty,
-                          FileManager.default.fileExists(atPath: effectiveAudioPath),
-                          let ffmpegPath else {
-                        throw SelectiveReextractionServiceError.missingAudioMedia
-                    }
-                    onProgress(0.10, "Extracting audio WAV for slice transcription…")
-                    let extracted = try AudioTrackExtractor.extractWav(
-                        ffmpegPath: ffmpegPath,
-                        videoPath: effectiveAudioPath,
-                        audioTrackIndex: selectedAudioTrackIndex,
-                        outputWavURL: audioWavURL
-                    )
-                    wavPath = extracted.path
-                }
-                workerPayload.audioWavPath = wavPath
-                workerPayload.startMs = range.startMs
-                workerPayload.endMs = range.endMs
+                try Self.prepareSelectiveSlice(&workerPayload, range: range, cachedWAV: audioWavURL,
+                                               media: effectiveAudioPath, track: selectedAudioTrackIndex,
+                                               ffmpegPath: ffmpegPath, directory: runDir, processes: ffmpeg)
 
             case .reRunQASlice:
                 onProgress(0.15, "Preparing \(cueInputs.count) cues for targeted Stage 3.5 QA…")
@@ -454,6 +436,7 @@ extension AppModel {
                 }
             }
 
+            try Task.checkCancellation()
             let execution = try await WorkerProcessClient.execute(
                 request: .selectiveReextract(workerPayload),
                 launch: finalLaunch.scoped(to: .primary),
@@ -534,6 +517,7 @@ extension AppModel {
                 candidates: candidates
             )
 
+            try Task.checkCancellation()
             onProgress(1.0, "\(operation.shortTitle) complete (\(plan.changedItems.count) proposed changes).")
             return SelectiveReextractionRunResult(
                 plan: plan,
@@ -548,11 +532,76 @@ extension AppModel {
             )
         }
 
+    }
+
+    nonisolated static func prepareSelectiveSlice(
+        _ payload: inout WorkerSelectiveReextractPayload, range: (startMs: Int, endMs: Int),
+        cachedWAV: URL, media: String, track: Int, ffmpegPath: String?, directory: URL, processes: ActiveProcessBox
+    ) throws {
+        let audio = try selectiveAudio(cachedWAV: cachedWAV, media: media, track: track,
+                                       ffmpegPath: ffmpegPath, directory: directory, processes: processes)
+        payload.audioWavPath = audio.path
+        payload.startMs = range.startMs
+        payload.endMs = range.endMs
+    }
+
+    nonisolated static func selectiveAudio(
+        cachedWAV: URL, media: String, track: Int, ffmpegPath: String?, directory: URL, processes: ActiveProcessBox
+    ) throws -> URL {
+        try Task.checkCancellation()
+        let privateWAV = directory.appending(path: "audio.wav")
+        if AudioTrackExtractor.matchesSource(cachedWAV, videoPath: media, track: track) {
+            // Pin the checked bytes while Stage 1.5 remains free to switch tracks.
+            try FileManager.default.copyItem(at: cachedWAV, to: privateWAV)
+            if AudioTrackExtractor.matchesSource(cachedWAV, videoPath: media, track: track),
+               AudioTrackExtractor.isValidWaveFile(at: privateWAV) { return privateWAV }
+            try FileManager.default.removeItem(at: privateWAV)
+        }
+        guard !media.isEmpty, let ffmpegPath else { throw SelectiveReextractionServiceError.missingAudioMedia }
+        let extracted = try AudioTrackExtractor.extractWav(
+            ffmpegPath: ffmpegPath, videoPath: media, audioTrackIndex: track, outputWavURL: privateWAV,
+            onProcessStarted: { process in
+                processes.register(process)
+                if Task.isCancelled { ActiveProcessBox.terminateSafely(process) }
+            },
+            onProcessFinished: { processes.clearIfMatching($0) }
+        )
+        try Task.checkCancellation()
+        return extracted
+    }
+
+    nonisolated static func withSelectiveRun<Result: Sendable>(
+        root: URL, worker: WorkerProcessBox,
+        work: @escaping @Sendable (URL, ActiveProcessBox) async throws -> Result
+    ) async throws -> Result {
+        let ffmpeg = ActiveProcessBox()
+        let runDir = root.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let detached = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            try FileManager.default.createDirectory(at: runDir, withIntermediateDirectories: false)
+            do {
+                let result = try await work(runDir, ffmpeg)
+                try Task.checkCancellation()
+                try? FileManager.default.removeItem(at: runDir.appending(path: "audio.wav"))
+                return result
+            } catch {
+                // Both synchronous FFmpeg and WorkerProcessClient have reaped their children here.
+                try? FileManager.default.removeItem(at: runDir)
+                try Task.checkCancellation()
+                throw error
+            }
+        }
         return try await withTaskCancellationHandler {
-            try await detached.value
+            let result = try await detached.value
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: runDir)
+                throw CancellationError()
+            }
+            return result
         } onCancel: {
             detached.cancel()
-            processBox.terminateTreeAndClear()
+            ffmpeg.terminateAndClear()
+            worker.terminateTreeAndClear()
         }
     }
 
@@ -572,6 +621,7 @@ extension AppModel {
             return nil
         }
         lastBatchSkippedLockedCount = outcome.skippedLockedCount
+        lastBatchSkippedStaleCount = outcome.skippedStaleCount
         guard !outcome.appliedCueIDs.isEmpty else {
             return outcome
         }
@@ -607,7 +657,7 @@ extension AppModel {
 
         guard !revertSnapshots.isEmpty else { return outcome }
         do {
-            try container.mainContext.save()
+            try saveEditedModels()
         } catch {
             for snap in revertSnapshots {
                 if let cue = fetchCue(uid: snap.uid) {
@@ -642,7 +692,12 @@ extension AppModel {
                     cue.userModifiedText = snap.userModifiedText
                     cue.stage2Confidence = snap.stage2Confidence
                 }
-                try? model.container.mainContext.save()
+                do { try model.saveEditedModels() }
+                catch {
+                    model.container.mainContext.rollback()
+                    model.extractionErrorMessage = error.localizedDescription
+                    return
+                }
                 model.invalidateExportContext()
                 model.syncMenuState()
                 if !redoStates.isEmpty {

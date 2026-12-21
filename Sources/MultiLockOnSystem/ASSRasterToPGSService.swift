@@ -295,7 +295,7 @@ nonisolated enum ASSRasterToPGSService: Sendable {
             try fileHandle.write(contentsOf: trailing)
             totalBytes += trailing.count
         }
-        guard totalBytes > 0, try fileHandle.offset() == UInt64(totalBytes) else {
+        guard totalBytes > 0, try fileHandle.seekToEnd() == UInt64(totalBytes) else {
             throw PGSEncoderError.noVisibleSubtitles
         }
         try fileHandle.close()

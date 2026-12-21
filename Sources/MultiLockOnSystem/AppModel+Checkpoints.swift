@@ -624,27 +624,40 @@ extension AppModel {
     // MARK: Extraction Job
 
     @discardableResult
-    private func applyJobCheckpointRestore(
+    func applyJobCheckpointRestore(
         _ plan: CheckpointRestorePlan,
         jobUID: UUID,
         typography: CheckpointTypographyRestore?,
         actionName: String,
         undoManager: UndoManager?
     ) -> Int {
-        flushPendingCueEdits()
+        lastBatchSkippedLockedCount = 0
+        guard flushPendingCueEdits() else { return 0 }
         guard fetchJob(uid: jobUID) != nil else { return 0 }
         let context = container.mainContext
         let cues = Dictionary(fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         var applied = CheckpointRestorePlan()
-        var removedRecords: [SmartRewrapRemovedCue] = []
+        var removedRecords: [CueEditState] = []
         for update in plan.updates {
             guard let cue = cues[update.id], CheckpointCueSnapshot(record: cue).hasSameState(as: update.expected) else { continue }
+            guard cue.cueLocks.permits(
+                text: update.restoresText,
+                start: update.restoresTiming && update.expected.startMs != update.restored.startMs,
+                end: update.restoresTiming && update.expected.endMs != update.restored.endMs
+            ) else {
+                lastBatchSkippedLockedCount += 1
+                continue
+            }
             cue.applyCheckpoint(update.restored, text: update.restoresText, timing: update.restoresTiming)
             applied.updates.append(update)
         }
         for expected in plan.removals {
             guard let cue = cues[expected.id], CheckpointCueSnapshot(record: cue).hasSameState(as: expected) else { continue }
-            removedRecords.append(SmartRewrapRemovedCue(cue))
+            guard cue.cueLocks.permits(structural: true) else {
+                lastBatchSkippedLockedCount += 1
+                continue
+            }
+            removedRecords.append(CueEditState(cue))
             applied.removals.append(expected)
             context.delete(cue)
         }
@@ -654,7 +667,7 @@ extension AppModel {
         }
         let typographyApplied = typography.map { applyCheckpointTypography($0.restored, presetUID: $0.presetUID) } ?? false
         guard !applied.isEmpty || typographyApplied else { return 0 }
-        finishJobCheckpointChange(jobUID)
+        guard finishJobCheckpointChange(jobUID) else { return 0 }
 
         let appliedTypography = typographyApplied ? typography : nil
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
@@ -669,13 +682,13 @@ extension AppModel {
 
     private func revertJobCheckpointRestore(
         _ applied: CheckpointRestorePlan,
-        removedRecords: [SmartRewrapRemovedCue],
+        removedRecords: [CueEditState],
         jobUID: UUID,
         typography: CheckpointTypographyRestore?,
         actionName: String,
         undoManager: UndoManager?
     ) {
-        flushPendingCueEdits()
+        guard flushPendingCueEdits() else { return }
         let context = container.mainContext
         let cues = Dictionary(fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         for update in applied.updates {
@@ -688,7 +701,7 @@ extension AppModel {
             context.insert(record.makeCue())
         }
         if let typography { applyCheckpointTypography(typography.previous, presetUID: typography.presetUID) }
-        finishJobCheckpointChange(jobUID)
+        guard finishJobCheckpointChange(jobUID) else { return }
 
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             model.applyJobCheckpointRestore(
@@ -698,24 +711,31 @@ extension AppModel {
         undoManager?.setActionName(actionName)
     }
 
-    private func finishJobCheckpointChange(_ jobUID: UUID) {
+    private func finishJobCheckpointChange(_ jobUID: UUID) -> Bool {
         reindexCues(for: jobUID)
-        try? container.mainContext.save()
+        do { try saveEditedModels() }
+        catch {
+            container.mainContext.rollback()
+            extractionErrorMessage = error.localizedDescription
+            return false
+        }
         if let selected = selectedCueUID, fetchCue(uid: selected) == nil { selectedCueUID = nil }
         invalidateExportContext()
         syncMenuState()
+        return true
     }
 
     // MARK: Sub Compare Session
 
     @discardableResult
-    private func applySubCompareCheckpointRestore(
+    func applySubCompareCheckpointRestore(
         _ plan: CheckpointRestorePlan,
         sessionID: UUID,
         typography: CheckpointTypographyRestore?,
         actionName: String,
         undoManager: UndoManager?
     ) -> Int {
+        lastBatchSkippedLockedCount = 0
         guard sessionID == subCompareSessionID else { return 0 }
         let before = subCompareRows
         var rows = before
@@ -724,6 +744,14 @@ extension AppModel {
         for update in plan.updates {
             guard let position = positions[update.id],
                   CheckpointCueSnapshot(row: rows[position]).hasSameState(as: update.expected) else { continue }
+            guard rows[position].cueLocks.permits(
+                text: update.restoresText,
+                start: update.restoresTiming && update.expected.startMs != update.restored.startMs,
+                end: update.restoresTiming && update.expected.endMs != update.restored.endMs
+            ) else {
+                lastBatchSkippedLockedCount += 1
+                continue
+            }
             rows[position].applyCheckpoint(update.restored, text: update.restoresText, timing: update.restoresTiming)
             applied.updates.append(update)
         }
@@ -731,6 +759,10 @@ extension AppModel {
         for expected in plan.removals {
             guard let position = positions[expected.id],
                   CheckpointCueSnapshot(row: rows[position]).hasSameState(as: expected) else { continue }
+            guard rows[position].cueLocks.permits(structural: true) else {
+                lastBatchSkippedLockedCount += 1
+                continue
+            }
             removedIDs.insert(expected.id)
             applied.removals.append(expected)
         }
@@ -763,7 +795,7 @@ extension AppModel {
     }
 
     /// Whole-row snapshots like the other Sub Compare edits, guarded by the session undo epoch.
-    /// Typography lives on the Show Preset, so it reverts even after the session changes.
+    /// Keep typography and cue changes together, including when a session is replaced.
     private func registerSubCompareCheckpointUndo(
         restoring rows: [SubCompareRow],
         redoRows: [SubCompareRow],
@@ -776,7 +808,8 @@ extension AppModel {
         undoManager: UndoManager?
     ) {
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
-            if rowsChanged, model.subCompareUndoEpoch == epoch, model.subCompareSessionID == sessionID {
+            guard model.subCompareUndoEpoch == epoch, model.subCompareSessionID == sessionID else { return }
+            if rowsChanged {
                 model.restoreSubCompareMasterRows(rows)
             }
             if let typography {

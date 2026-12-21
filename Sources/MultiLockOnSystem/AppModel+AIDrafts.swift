@@ -97,6 +97,7 @@ extension AppModel {
         aiDraftsTask = nil
         aiDraftsProcessBox.terminateTreeAndClear()
         aiDraftsIsGenerating = false
+        cancelRelayImport()
         cancelRelayTranslation()
     }
 
@@ -224,6 +225,7 @@ extension AppModel {
                 return
             }
             aiDraftsImportedCues = mapped
+            aiDraftsImportedSourceURL = url
             aiDraftsImportedSourceLabel = url.lastPathComponent
             aiDraftsSourceKind = .importedFile
             aiDraftsStatusMessage = "Loaded \(mapped.count) source cues from \(url.lastPathComponent). Click Generate AI Draft when ready."
@@ -540,40 +542,20 @@ extension AppModel {
         let jobUID = targetJob.uid
         let existingCues = fetchCues(for: jobUID)
         let byUID = Dictionary(existingCues.map { ($0.uid.uuidString, $0) }, uniquingKeysWith: { first, _ in first })
-        let previousIsAIDraft = targetJob.isAIDraft
-
-        struct DraftCommitBackup {
-            let uid: UUID
-            let wasInserted: Bool
-            let editedText: String
-            let sttOriginal: String
-            let sttRomanized: String
-            let sttEnglish: String
-            let userModifiedText: Bool
-            let userApprovedText: Bool
-            let userApprovedTiming: Bool
-        }
-
-        var backups: [DraftCommitBackup] = []
+        let previous = CueBatchState(targetJob, cues: existingCues, selection: selectedCueUID, draft: true)
+        lastBatchSkippedLockedCount = 0
+        var changed = 0
         var nextIndex = (existingCues.map(\.index).max() ?? 0) + 1
 
         for row in aiDraftsRows {
             let english = row.englishText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !english.isEmpty else { continue }
             if let existing = byUID[row.id] {
-                backups.append(
-                    DraftCommitBackup(
-                        uid: existing.uid,
-                        wasInserted: false,
-                        editedText: existing.editedText,
-                        sttOriginal: existing.sttOriginal,
-                        sttRomanized: existing.sttRomanized,
-                        sttEnglish: existing.sttEnglish,
-                        userModifiedText: existing.userModifiedText,
-                        userApprovedText: existing.userApprovedText,
-                        userApprovedTiming: existing.userApprovedTiming
-                    )
-                )
+                guard existing.cueLocks.permits(text: true) else {
+                    lastBatchSkippedLockedCount += 1
+                    continue
+                }
+                let before = CueEditState(existing)
                 existing.editedText = english
                 if existing.sttOriginal.isEmpty { existing.sttOriginal = row.sourceText }
                 existing.sttRomanized = row.romajiText
@@ -581,6 +563,7 @@ extension AppModel {
                 existing.userModifiedText = row.userModifiedText
                 existing.userApprovedText = row.userApprovedText
                 existing.userApprovedTiming = row.userApprovedTiming
+                if CueEditState(existing) != before { changed += 1 }
             } else {
                 let cue = SubtitleCue(
                     jobUID: jobUID,
@@ -600,64 +583,22 @@ extension AppModel {
                 cue.userApprovedText = row.userApprovedText
                 cue.userApprovedTiming = row.userApprovedTiming
                 container.mainContext.insert(cue)
-                backups.append(
-                    DraftCommitBackup(
-                        uid: cue.uid,
-                        wasInserted: true,
-                        editedText: "",
-                        sttOriginal: "",
-                        sttRomanized: "",
-                        sttEnglish: "",
-                        userModifiedText: false,
-                        userApprovedText: false,
-                        userApprovedTiming: false
-                    )
-                )
+                changed += 1
                 nextIndex += 1
             }
         }
 
-        targetJob.isAIDraft = true
-        targetJob.cueCount = fetchCues(for: jobUID).count
-        do {
-            try container.mainContext.save()
-        } catch {
-            aiDraftsErrorMessage = error.localizedDescription
+        guard changed > 0 else {
+            if createdNewJob { container.mainContext.delete(targetJob); selectedJobUID = nil }
             return 0
         }
-        invalidateExportContext()
-        syncMenuState()
-        aiDraftsStatusMessage = "Committed \(backups.count) AI Draft cues to “\(targetJob.title)” (⌘Z to undo)."
-
-        undoManager?.registerUndo(withTarget: self) { model in
-            for snap in backups {
-                guard let cue = model.fetchCue(uid: snap.uid) else { continue }
-                if snap.wasInserted {
-                    model.container.mainContext.delete(cue)
-                } else {
-                    cue.editedText = snap.editedText
-                    cue.sttOriginal = snap.sttOriginal
-                    cue.sttRomanized = snap.sttRomanized
-                    cue.sttEnglish = snap.sttEnglish
-                    cue.userModifiedText = snap.userModifiedText
-                    cue.userApprovedText = snap.userApprovedText
-                    cue.userApprovedTiming = snap.userApprovedTiming
-                }
-            }
-            if let owner = model.fetchJob(uid: jobUID) {
-                if createdNewJob {
-                    model.container.mainContext.delete(owner)
-                } else {
-                    owner.isAIDraft = previousIsAIDraft
-                    owner.cueCount = model.fetchCues(for: jobUID).count
-                }
-            }
-            try? model.container.mainContext.save()
-            model.invalidateExportContext()
-            model.syncMenuState()
+        targetJob.isAIDraft = true
+        guard finishCueBatch(previous, name: "Commit AI Draft Cues", manager: undoManager, created: createdNewJob) else {
+            aiDraftsErrorMessage = extractionErrorMessage
+            return 0
         }
-        undoManager?.setActionName("Commit AI Draft Cues")
-        return backups.count
+        aiDraftsStatusMessage = "Committed \(changed) AI Draft cues to “\(targetJob.title)” (⌘Z to undo)."
+        return changed
     }
 
     func exportAIDraftASS() {
@@ -681,13 +622,16 @@ extension AppModel {
 
         guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
 
-        let options = Self.makeAIDraftExportOptions(
+        var options = Self.makeAIDraftExportOptions(
             videoWidth: job?.videoWidth ?? subCompareVideoWidth,
             videoHeight: job?.videoHeight ?? subCompareVideoHeight,
             title: job?.title ?? "AI Draft",
             preset: preset
         )
 
+        let sourcePaths = (job?.exportInputPaths ?? []) + subCompareTracks.compactMap(\.sourcePath)
+        options.protectedInputURLs = sourcePaths.map { URL(fileURLWithPath: $0) } +
+            [aiDraftsImportedSourceURL, aiDraftsVideoURL, subCompareVideoURL].compactMap { $0 }
         do {
             let directory = destinationURL.deletingLastPathComponent()
             let chosenStem = destinationURL.deletingPathExtension().lastPathComponent

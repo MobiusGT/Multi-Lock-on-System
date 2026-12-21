@@ -42,6 +42,7 @@ extension AppModel {
     // MARK: - Full Source Pre-Flight
 
     func cancelSourcePreFlight() {
+        preFlightID = UUID()
         preFlightTask?.cancel()
         preFlightTask = nil
         isRunningPreFlight = false
@@ -113,26 +114,40 @@ extension AppModel {
             generateContactSheet: generateContactSheet
         )
 
+        startPreFlightWork(jobUID: jobUID) { progress in
+            try await SourcePreFlightService.run(request, onProgress: progress)
+        }
+    }
+
+    func startPreFlightWork(jobUID: UUID, run: @escaping @Sendable (
+        @escaping @Sendable (Double, String) -> Void
+    ) async throws -> SourcePreFlightReport) {
+        preFlightTask?.cancel()
+        let id = UUID()
+        preFlightID = id
+        isRunningPreFlight = true
         preFlightTask = Task { @MainActor [weak self] in
             guard let model = self else { return }
             do {
-                let report = try await SourcePreFlightService.run(request) { [weak model] fraction, status in
+                let report = try await run { [weak model] fraction, status in
                     Task { @MainActor in
-                        guard let model else { return }
+                        guard let model, model.preFlightID == id, model.isRunningPreFlight else { return }
                         model.preFlightProgressFraction = fraction
                         model.preFlightProgressText = status
                     }
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, model.preFlightID == id else { return }
                 model.preFlightReportByJobUID[jobUID] = report
                 model.isRunningPreFlight = false
                 model.preFlightProgressFraction = 1.0
                 model.preFlightProgressText = "Pre-Flight complete"
                 model.preFlightTask = nil
             } catch is CancellationError {
+                guard model.preFlightID == id else { return }
                 model.isRunningPreFlight = false
                 model.preFlightTask = nil
             } catch {
+                guard model.preFlightID == id else { return }
                 model.isRunningPreFlight = false
                 model.preFlightErrorMessage = error.localizedDescription
                 model.preFlightTask = nil
@@ -447,6 +462,7 @@ extension AppModel {
     // MARK: - On-Device Apple SoundAnalysis Scan & Strictly Opt-In SDH Cue Insertion (⌘Z)
 
     func cancelSoundEventScan() {
+        soundEventID = UUID()
         soundEventTask?.cancel()
         soundEventTask = nil
         isScanningSoundEvents = false
@@ -469,20 +485,30 @@ extension AppModel {
         isScanningSoundEvents = true
         soundEventScanProgress = 0.02
 
+        startSoundScanWork(keyID: keyID) { progress in
+            try await SoundAnalysisSDHService.scanSDHEvents(
+                source: mediaSource, audioTrackIndex: audioOrdinal, existingCues: existingWindows, onProgress: progress
+            )
+        }
+    }
+
+    func startSoundScanWork(keyID: UUID, run: @escaping @Sendable (
+        @escaping @Sendable (Double) -> Void
+    ) async throws -> [SoundEventCue]) {
+        soundEventTask?.cancel()
+        let id = UUID()
+        soundEventID = id
+        isScanningSoundEvents = true
         soundEventTask = Task { @MainActor [weak self] in
             guard let model = self else { return }
             do {
-                let events = try await SoundAnalysisSDHService.scanSDHEvents(
-                    source: mediaSource,
-                    audioTrackIndex: audioOrdinal,
-                    existingCues: existingWindows,
-                    options: .default
-                ) { [weak model] fraction in
+                let events = try await run { [weak model] fraction in
                     Task { @MainActor in
-                        model?.soundEventScanProgress = fraction
+                        guard let model, model.soundEventID == id, model.isScanningSoundEvents else { return }
+                        model.soundEventScanProgress = fraction
                     }
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, model.soundEventID == id else { return }
                 model.soundEventsByScopeID[keyID] = events
                 model.isScanningSoundEvents = false
                 model.soundEventScanProgress = 1.0
@@ -491,9 +517,11 @@ extension AppModel {
                     : "Detected \(events.count) on-device sound \(events.count == 1 ? "event" : "events"). Review and click Apply Selected SDH Cues (⌘Z) to insert."
                 model.soundEventTask = nil
             } catch is CancellationError {
+                guard model.soundEventID == id else { return }
                 model.isScanningSoundEvents = false
                 model.soundEventTask = nil
             } catch {
+                guard model.soundEventID == id else { return }
                 model.isScanningSoundEvents = false
                 model.soundEventErrorMessage = error.localizedDescription
                 model.soundEventTask = nil

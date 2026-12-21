@@ -13,7 +13,8 @@ struct ReviewErgonomicsAndTheaterQoLTests {
         let schema = Schema([ExtractionJob.self, SubtitleCue.self, ShowPreset.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: schema, configurations: [config])
-        return AppModel(container: container, audioOutputEnabled: false)
+        let root = FileManager.default.temporaryDirectory.appending(path: "MLS-Tests-\(UUID().uuidString)")
+        return AppModel(container: container, audioOutputEnabled: false, assetsRootOverride: root)
     }
 
     // MARK: - 1. Intelligent Cue Splitting (Latin, Japanese, ASS Tag Preservation, Scene-Cut Snapping, Lock Blocking)
@@ -310,7 +311,7 @@ struct ReviewErgonomicsAndTheaterQoLTests {
 
     @Test("Theater QC QoL handles Replay -5 s clamping, Loop Current Cue bounds, Quick-Mark Note Without Pausing, and GameController mapping")
     @MainActor
-    func theaterQCQoLAndGamepadMapping() throws {
+    func theaterQCQoLAndGamepadMapping() async throws {
         // Replay -5 s clamping at 0 ms and upper duration bound
         #expect(TheaterQCEngine.replayTargetMs(from: 2_200, deltaMs: -5_000, durationMs: 60_000) == 0)
         #expect(TheaterQCEngine.replayTargetMs(from: 12_500, deltaMs: -5_000, durationMs: 60_000) == 7_500)
@@ -383,8 +384,9 @@ struct ReviewErgonomicsAndTheaterQoLTests {
         #expect(cue.isBookmarked == true)
 
         // Persisted under Projects/<id>/theater_qc/theater_qc_notes.json
+        await model.waitForCacheWrites()
         let persisted = try store.load()
-        #expect(persisted.count == 1)
+        try #require(persisted.count == 1)
         #expect(persisted[0].id == marked.id)
         #expect(store.notesURL.path.contains("/Projects/\(job.uid.uuidString)/theater_qc/"))
 
@@ -437,4 +439,200 @@ struct ReviewErgonomicsAndTheaterQoLTests {
         let cmdK = KeyboardShortcutsCatalog.allEntries.filter { $0.keyCaps == ["⌘", "K"] }
         #expect(cmdK.map(\.id) == ["view.command-palette"])
     }
+    @Test("A2-19 and A2-30 split compares live state and replays stable cue identities")
+    @MainActor func splitHistory() throws {
+        let model = try Self.makeInMemoryModel()
+        let job = ExtractionJob(title: "Split", sourcePath: "")
+        let text = "Wait for me by the station! I will bring the umbrella right away."
+        let cue = SubtitleCue(jobUID: job.uid, index: 1, startMs: 1000, endMs: 5000, engineAText: "A",
+                              engineBText: "B", editedText: text, sttOriginal: "original")
+        cue.userApprovedTiming = true
+        cue.userApprovedText = true
+        cue.stage2Confidence = 0.32
+        model.container.mainContext.insert(job)
+        model.container.mainContext.insert(cue)
+        try model.container.mainContext.save()
+        let preview = IntelligentCueSplitEngine.preview(cue: .init(id: cue.uid, startMs: 1000, endMs: 5000, text: text))
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        cue.editedText = "local"
+        #expect(model.applyIntelligentCueSplit(preview, forJob: job.uid, undoManager: undo) == nil)
+        #expect(cue.editedText == "local" && !undo.canUndo && model.lastBatchSkippedStaleCount == 1)
+        cue.editedText = text
+        cue.endMs = 5100
+        #expect(model.applyIntelligentCueSplit(preview, forJob: job.uid) == nil)
+        cue.endMs = 5000
+        try model.container.mainContext.save()
+        let original = CueEditState(cue)
+        undo.beginUndoGrouping()
+        let inserted = try #require(model.applyIntelligentCueSplit(preview, forJob: job.uid, undoManager: undo))
+        undo.endUndoGrouping()
+        let after = model.fetchCues(for: job.uid).map(CueEditState.init)
+        #expect(after.count == 2 && after.last?.record.uid == inserted)
+        undo.undo()
+        #expect(model.fetchCues(for: job.uid).map(CueEditState.init) == [original] && !undo.canUndo)
+        undo.redo()
+        #expect(model.fetchCues(for: job.uid).map(CueEditState.init) == after)
+        undo.undo()
+        #expect(model.fetchCues(for: job.uid).map(CueEditState.init) == [original])
+    }
+
+    @Test("A2-21 and A2-30 Sub Compare final locks and exact reciprocal batches", arguments: Array(0...7))
+    @MainActor func subCompareLockMatrix(_ mask: Int) throws {
+        let model = try Self.makeInMemoryModel()
+        let locks = CueLockFlags(intRawValue: mask)
+        let first = SubCompareTrackCell(trackID: UUID(), slotIndex: 0, cueIndices: [1], startMs: 250, endMs: 1800, text: "Pick")
+        let second = SubCompareTrackCell(trackID: UUID(), slotIndex: 1, cueIndices: [1], startMs: 250, endMs: 1800, text: "Pick!")
+        var row = SubCompareRow(rowIndex: 1, cells: [0: first, 1: second], status: .majorDiff,
+                                masterText: "Original line", masterStartMs: 100, masterEndMs: 1400, originalCC: "source")
+        row.cueLocks = locks
+        var next = SubCompareRow(rowIndex: 2, cells: [:], status: .identical, masterText: "Next",
+                                 masterStartMs: 2400, masterEndMs: 3400)
+        next.timingSource = .autoTimed
+        let original = [row, next]
+        model.subCompareVerdicts[row.id] = .init(rowID: row.id, recommendedTrack: 1, confidence: .high,
+                                                   mistranslationTracks: [], rationale: "test")
+        func verify(_ blocked: Bool, configurationChange: Bool = false, operation: (UndoManager) -> Void) {
+            model.subCompareRows = original
+            model.subCompareTimingMode = .recommendedTrack
+            model.subComparePinnedTimingSlot = nil
+            let undo = UndoManager()
+            // Leave blocked operations ungrouped so an empty test group cannot create an undo step.
+            let expectsUndo = !blocked || configurationChange
+            if expectsUndo {
+                undo.groupsByEvent = false
+                undo.beginUndoGrouping()
+            }
+            operation(undo)
+            if expectsUndo { undo.endUndoGrouping() }
+            let after = model.subCompareRows
+            #expect(model.lastBatchSkippedLockedCount == (blocked ? 1 : 0))
+            if blocked {
+                #expect(after == original)
+                if !configurationChange { #expect(!undo.canUndo); return }
+            } else { #expect(after != original) }
+            #expect(undo.canUndo)
+            undo.undo()
+            #expect(model.subCompareRows == original && !undo.canUndo)
+            undo.redo()
+            #expect(model.subCompareRows == after)
+            undo.undo()
+            #expect(model.subCompareRows == original)
+        }
+        verify(false) { model.toggleSubCompareMasterItalic(rowID: row.id, undoManager: $0) }
+        verify(false) { model.toggleSubCompareMasterTopZone(rowID: row.id, undoManager: $0) }
+        verify(locks.isTextLocked) {
+            model.applySubComparePolishSuggestion(rowID: row.id, suggestion: .init(text: "Polished"), undoManager: $0)
+        }
+        model.subCompareTracks = [.init(slotIndex: 0, label: "A", cues: []), .init(slotIndex: 1, label: "B", cues: [])]
+        verify(locks.isTextLocked) { _ = model.autoFillSubCompareConsensusRows(undoManager: $0) }
+        model.subCompareTracks = []
+        verify(locks.isTextLocked) { model.applyHighConfidenceSubComparePicks(undoManager: $0) }
+        verify(locks.isTextLocked) { model.selectTrackForSubCompareRow(rowID: row.id, slot: 1, undoManager: $0) }
+        for mode in SubCompareMasterTimingMode.allCases {
+            verify(locks.isTimingLocked, configurationChange: true) {
+                model.setSubCompareTimingMode(mode, pinnedSlot: 0, undoManager: $0)
+            }
+        }
+        verify(locks.isTimingLocked) {
+            model.applySubCompareRowTimingOverride(rowID: row.id, source: .manual, customStartMs: 1350, undoManager: $0)
+        }
+        verify(locks.isTimingLocked) {
+            model.applySubCompareMagneticTimingEdits([.init(id: row.id, startMs: 1350, endMs: 1400)], mode: .trimStart, undoManager: $0)
+        }
+        verify(locks.isTimingLocked) {
+            model.nudgeSubCompareRowTiming(rowID: row.id, deltaStartMs: 1250, deltaEndMs: 0, undoManager: $0)
+        }
+        verify(!locks.isEmpty) { model.splitSubCompareRow(rowID: row.id, undoManager: $0) }
+        verify(!locks.isEmpty) { model.mergeSubCompareRowWithNext(rowID: row.id, undoManager: $0) }
+        verify(!locks.isEmpty) { model.deleteSubCompareRow(rowID: row.id, undoManager: $0) }
+        let split = IntelligentCueSplitEngine.preview(cue: .init(id: row.id, startMs: 100, endMs: 1400, text: row.masterText))
+        try #require(split.canApply)
+        verify(!locks.isEmpty) { _ = model.applyIntelligentSubCompareRowSplit(split, undoManager: $0) }
+        let expected = CheckpointCueSnapshot(row: row)
+        var revised = expected
+        revised.text = "Restored"
+        revised.startMs += 50
+        revised.endMs += 50
+        let update = CheckpointCueUpdate(expected: expected, restored: revised, restoresText: true, restoresTiming: true)
+        for plan in [CheckpointRestorePlan(updates: [update]), CheckpointRestorePlan(removals: [expected])] {
+            verify(!locks.isEmpty) {
+                _ = model.applySubCompareCheckpointRestore(plan, sessionID: model.subCompareSessionID, typography: nil,
+                                                          actionName: "Restore", undoManager: $0)
+            }
+        }
+
+        // The first auto-timed cue would be shortened to resolve an overlap.
+        var overlap = row
+        overlap.cells = [:]
+        var neighbor = next
+        neighbor.masterStartMs = 1000
+        var skipped = Set<UUID>()
+        let result = TimingRecommendationEngine.applyTimingMode(.autoTiming, rows: [overlap, neighbor], tracks: [],
+            recommendedSlot: 0, minDisplayMs: 500, onLocked: { skipped.insert($0) })
+        #expect(result[0].masterEndMs == (locks.canMutateEnd ? 1000 : 1400))
+        #expect(skipped.count == (locks.canMutateEnd ? 0 : 1))
+    }
+
+    @Test("A2-21 job edits respect every cue lock combination", arguments: Array(0...7))
+    @MainActor func jobLockMatrix(_ mask: Int) throws {
+        let model = try Self.makeInMemoryModel()
+        let job = ExtractionJob(title: "Lock", sourcePath: "", status: .completed)
+        model.container.mainContext.insert(job)
+        let cue = SubtitleCue(jobUID: job.uid, index: 1, startMs: 0, endMs: 2000,
+                              engineAText: "A", engineBText: "B", editedText: "Two words")
+        let second = SubtitleCue(jobUID: job.uid, index: 2, startMs: 2500, endMs: 3500,
+                                 engineAText: "Other", engineBText: "", editedText: "Other")
+        let locks = CueLockFlags(intRawValue: mask)
+        cue.cueLocks = locks
+        model.container.mainContext.insert(cue)
+        model.container.mainContext.insert(second)
+        try model.container.mainContext.save()
+        model.selectedJobUID = job.uid
+        let id = cue.uid
+        func snapshot() -> [CueEditState] { model.fetchCues(for: job.uid).map(CueEditState.init) }
+        let original = snapshot()
+        func verify(_ blocked: Bool, operation: (UndoManager) -> Void) {
+            let undo = UndoManager()
+            // Leave blocked operations ungrouped so an empty test group cannot create an undo step.
+            let expectsUndo = !blocked
+            if expectsUndo {
+                undo.groupsByEvent = false
+                undo.beginUndoGrouping()
+            }
+            operation(undo)
+            if expectsUndo { undo.endUndoGrouping() }
+            let after = snapshot()
+            #expect(model.lastBatchSkippedLockedCount == (blocked ? 1 : 0))
+            if blocked { #expect(after == original && !undo.canUndo); return }
+            #expect(after != original && undo.canUndo)
+            undo.undo()
+            #expect(snapshot() == original && !undo.canUndo)
+            undo.redo()
+            #expect(snapshot() == after)
+            undo.undo()
+            #expect(snapshot() == original)
+        }
+        model.aiDraftsRows = [.init(id: id.uuidString, index: 1, startMs: 0, endMs: 2000, sourceText: "A",
+                                    englishText: "Draft", romajiText: "test")]
+        verify(locks.isTextLocked) { _ = model.commitAIDraftToActiveJob(undoManager: $0) }
+        let split = IntelligentCueSplitEngine.preview(cue: .init(id: id, startMs: 0, endMs: 2000, text: cue.editedText))
+        try #require(split.canApply)
+        verify(!locks.isEmpty) { _ = model.applyIntelligentCueSplit(split, forJob: job.uid, undoManager: $0) }
+        let expected = CheckpointCueSnapshot(record: cue)
+        var revised = expected
+        revised.text = "Checkpoint"
+        revised.startMs = 200
+        revised.endMs = 1800
+        let update = CheckpointCueUpdate(expected: expected, restored: revised, restoresText: true, restoresTiming: true)
+        for plan in [CheckpointRestorePlan(updates: [update]), CheckpointRestorePlan(removals: [expected])] {
+            verify(!locks.isEmpty) {
+                _ = model.applyJobCheckpointRestore(plan, jobUID: job.uid, typography: nil, actionName: "Restore", undoManager: $0)
+            }
+        }
+        verify(!locks.isEmpty) { _ = model.splitCue(uid: id, undoManager: $0) }
+        verify(!locks.isEmpty) { model.mergeCueWithNext(uid: id, undoManager: $0) }
+        verify(!locks.isEmpty) { model.deleteCue(uid: id, undoManager: $0) }
+    }
+
 }

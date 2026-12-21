@@ -45,6 +45,7 @@ struct SelectiveReextractionSheetView: View {
     @State private var runResult: SelectiveReextractionRunResult?
     @State private var editableItems: [SelectiveReextractionDiffItem] = []
     @State private var showSliceDetails = false
+    @State private var runID: UUID?
     @State private var runTask: Task<Void, Never>?
 
     private var selectedApplyCount: Int {
@@ -477,7 +478,9 @@ struct SelectiveReextractionSheetView: View {
                     actionName: "Selective Re-Extraction (\(operation.shortTitle))",
                     undoManager: undoManager
                 )
-                if outcome != nil {
+                if let outcome, outcome.skippedStaleCount > 0 {
+                    errorMessage = "Skipped \(outcome.skippedStaleCount) cues edited after preview. Run Preview again."
+                } else if outcome != nil {
                     dismiss()
                 }
             }
@@ -494,6 +497,7 @@ struct SelectiveReextractionSheetView: View {
     }
 
     private func cancelRun() {
+        runID = nil
         runTask?.cancel()
         runTask = nil
         model.selectiveReextractProcessBox.terminateTreeAndClear()
@@ -527,7 +531,16 @@ struct SelectiveReextractionSheetView: View {
         let curQAModel = qaModel
         let curVocal = vocalIsolationMode
 
+        let id = UUID()
+        runID = id
         runTask = Task {
+            defer {
+                if runID == id {
+                    runID = nil
+                    runTask = nil
+                    isRunning = false
+                }
+            }
             do {
                 let result = try await model.runSelectiveReextraction(
                     jobUID: request.jobUID,
@@ -542,19 +555,17 @@ struct SelectiveReextractionSheetView: View {
                     vocalIsolationMode: curVocal
                 ) { frac, msg in
                     DispatchQueue.main.async {
+                        guard runID == id else { return }
                         progressFraction = frac
                         progressMessage = msg
                     }
                 }
-                guard !Task.isCancelled else { return }
+                guard runID == id, !Task.isCancelled else { return }
                 runResult = result
                 editableItems = result.plan.diffItems
-                isRunning = false
-            } catch is CancellationError {
-                isRunning = false
             } catch {
+                guard runID == id, !Task.isCancelled, !(error is CancellationError) else { return }
                 errorMessage = error.localizedDescription
-                isRunning = false
             }
         }
     }

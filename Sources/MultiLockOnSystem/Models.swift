@@ -219,6 +219,7 @@ final class AppModel {
 
     // MARK: - 12-21c-2 Translator Notes, Spreadsheet Round-Trip & Complete Project Archive
     var translatorNotesByProject: [UUID: [TranslatorNoteRecord]] = [:]
+    var lastBatchSkippedStaleCount = 0
     var translatorNotesRevision: UInt64 = 0
     @ObservationIgnored var notesBeingSaved: Set<UUID> = []
     @ObservationIgnored var noteUndoTask: Task<Void, Never>?
@@ -234,7 +235,7 @@ final class AppModel {
     var projectArchiveNotice: ProjectArchiveNotice? = nil
 
     // MARK: - 12-22 Selective Re-Extraction & Engine Shootout (`AppModel+SelectiveReextraction.swift`)
-    let selectiveReextractProcessBox = WorkerProcessBox()
+    @ObservationIgnored var selectiveReextractProcessBox = WorkerProcessBox()
 
     // MARK: - 12-16b CoreSpotlight Opt-In Indexing (`CoreSpotlightIndexService.swift`, `AppModel+Jobs.swift`)
     let spotlightIndexService: CoreSpotlightIndexService
@@ -415,7 +416,14 @@ final class AppModel {
     @ObservationIgnored var subCompareEnrichProcessBox = WorkerProcessBox()
 
     // MARK: - Sub Compare State (S-035 / S-036)
-    var subCompareSessionID: UUID = UUID()
+    var subCompareSessionID: UUID = UUID() {
+        didSet {
+            if oldValue != subCompareSessionID,
+               relayRun?.scope == .subCompareSession(oldValue) || relayDraftRun?.scope == .subCompareSession(oldValue) {
+                invalidateRelaySource()
+            }
+        }
+    }
     var subCompareSessionTitle: String = "Untitled Comparison" { didSet { exportRevision &+= 1 } }
     @ObservationIgnored var compareSourceInfo: [CompareSourceKey: CompareSourceInfo] = [:]
     @ObservationIgnored var compareSourceRevision: UInt64 = 0
@@ -615,9 +623,12 @@ final class AppModel {
     @ObservationIgnored var smartDropTask: Task<Void, Never>? = nil
 
     // MARK: - AI Drafts State (S-053) & Video-Optional Subtitle / Relay Translator (12-20c)
-    var aiDraftsWorkspaceMode: AIDraftsWorkspaceMode = .episodeDraft
+    var aiDraftsWorkspaceMode: AIDraftsWorkspaceMode = .episodeDraft {
+        didSet { if oldValue != aiDraftsWorkspaceMode { invalidateRelaySource() } }
+    }
     var aiDraftsSourceKind: AIDraftSourceKind = .activeJobSTT
     var aiDraftsImportedCues: [WorkerAIDraftCueInput] = []
+    var aiDraftsImportedSourceURL: URL?
     var aiDraftsImportedSourceLabel: String = ""
     var aiDraftsRows: [AIDraftCueRow] = []
     var aiDraftsSelectedRowID: String? = nil
@@ -635,16 +646,36 @@ final class AppModel {
     @ObservationIgnored var aiDraftsProcessBox = WorkerProcessBox()
 
     // 12-20c Video-Optional Subtitle File & Relay Translator state (hosted inside AI Drafts ⌘8)
-    var relaySourceLanguageCode: String = "jpn"
-    var relayTargetLanguage: RelayTargetLanguage = .english
-    var relayBackend: SubtitleTranslationBackend = .mlsAIProvider
-    var relayTimingAnchor: RelayTimingAnchorMode = .keepForeignSubTiming
+    var relaySourceLanguageCode: String = "jpn" {
+        didSet { if oldValue != relaySourceLanguageCode { invalidateRelaySource() } }
+    }
+    var relayTargetLanguage: RelayTargetLanguage = .english {
+        didSet { if oldValue != relayTargetLanguage { invalidateRelaySource() } }
+    }
+    var relayBackend: SubtitleTranslationBackend = .mlsAIProvider {
+        didSet { if oldValue != relayBackend { invalidateRelaySource() } }
+    }
+    var relayTimingAnchor: RelayTimingAnchorMode = .keepForeignSubTiming {
+        didSet { if oldValue != relayTimingAnchor { invalidateRelaySource() } }
+    }
     var relayIncludeSignsAndTypesets: Bool = false
     var relayDualHonorificsEnabled: Bool = false
     var relayUseShowPresetContext: Bool = true
-    var relayPrimaryCues: [RelaySourceCue] = []
+    var relayPrimaryInputURLs: [URL] = []
+    var relayPrimaryCues: [RelaySourceCue] = [] {
+        didSet {
+            relayPrimaryInputURLs = []
+            invalidateRelaySource()
+        }
+    }
     var relayPrimarySourceLabel: String = ""
-    var relayTranscriptCues: [RelaySourceCue] = []
+    var relayTranscriptInputURLs: [URL] = []
+    var relayTranscriptCues: [RelaySourceCue] = [] {
+        didSet {
+            relayTranscriptInputURLs = []
+            invalidateRelaySource()
+        }
+    }
     var relayTranscriptSourceLabel: String = ""
     var relayDraftItems: [RelayCueDraftItem] = []
     var relayOmittedIntervals: [RelayOmittedTranscriptInterval] = []
@@ -659,14 +690,17 @@ final class AppModel {
     var relayErrorMessage: String? = nil
     var relayAppleAvailability: AppleTranslationAvailabilityState = .unknown
     var relayAppleTranslationConfiguration: TranslationSession.Configuration? = nil
-    var relayTargetApplyScope: CheckpointScope? = nil
+    var relayTargetApplyScope: CheckpointScope? = nil {
+        didSet { if oldValue != relayTargetApplyScope { invalidateRelaySource() } }
+    }
     var relayPendingDiffApply: RelayPendingDiffApplySession? = nil
     @ObservationIgnored var relayImportID = UUID()
     @ObservationIgnored var relayImportTask: Task<Void, Never>?
     @ObservationIgnored var relayTask: Task<Void, Never>? = nil
     @ObservationIgnored var relayProcessBox = WorkerProcessBox()
     @ObservationIgnored var relayAvailabilityTask: Task<Void, Never>? = nil
-    @ObservationIgnored var relayAppleRunToken: UInt64 = 0
+    var relayRun: RelayRun?
+    @ObservationIgnored var relayDraftRun: RelayRun?
     @ObservationIgnored var relayUndoEpoch: UInt64 = 0
 
     // MARK: - Karaoke State (S-057)
@@ -756,6 +790,7 @@ final class AppModel {
     var selectedJobUID: UUID? {
         didSet {
             if oldValue != selectedJobUID {
+                if relayTargetApplyScope == nil, relayRun != nil || relayDraftRun != nil { invalidateRelaySource() }
                 flushPendingCueEdits()
                 invalidateExportContext()
             }
@@ -955,6 +990,8 @@ final class AppModel {
 
     /// 12-20b-2 Opt-in Raw Japanese Sign OCR & Translation process handle (`AppModel+RawSigns.swift`).
     @ObservationIgnored
+    @ObservationIgnored var rawCaptureTask: Task<Void, Error>?
+    @ObservationIgnored var rawCaptureID = UUID()
     var rawSignProcessBox = WorkerProcessBox()
 
     // MARK: - 12-21a Source Pre-Flight, Broadcast Captions, SoundAnalysis SDH & Coverage Inspector
@@ -963,6 +1000,7 @@ final class AppModel {
     var preFlightProgressFraction: Double = 0
     var preFlightProgressText: String = ""
     var preFlightErrorMessage: String? = nil
+    @ObservationIgnored var preFlightID = UUID()
     @ObservationIgnored var preFlightTask: Task<Void, Never>? = nil
 
     var broadcastCCCuesByScopeID: [UUID: [BroadcastCaptionCue]] = [:]
@@ -972,6 +1010,7 @@ final class AppModel {
     var soundEventScanProgress: Double = 0
     var soundEventStatusMessage: String? = nil
     var soundEventErrorMessage: String? = nil
+    @ObservationIgnored var soundEventID = UUID()
     @ObservationIgnored var soundEventTask: Task<Void, Never>? = nil
 
     @ObservationIgnored var inspectionRequest: CacheInspectionRequest?
@@ -1113,6 +1152,8 @@ final class AppModel {
     }
 
     isolated deinit {
+        rawCaptureTask?.cancel()
+        relayImportTask?.cancel()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         cueSaveTask?.cancel()
         inspectionTask?.cancel()

@@ -7,6 +7,13 @@ import UniformTypeIdentifiers
 
 // MARK: - 12-20c Checkpoint Diff Preview Session
 
+nonisolated struct RelayRun: Sendable {
+    let id = UUID()
+    let request: RelayTranslationRequest
+    let scope: CheckpointScope?
+    let epoch: UInt64
+}
+
 /// Modal diff preview presented before committing translated cues into an active Extraction Job
 /// or `Sub Compare` session as one single atomic `⌘Z` undo step.
 struct RelayPendingDiffApplySession: Identifiable, Sendable {
@@ -186,7 +193,7 @@ extension AppModel {
             case .subCompareSession(let id) where id == subCompareSessionID && !subCompareRows.isEmpty:
                 return explicit
             default:
-                break
+                return nil
             }
         }
         if let job = activeExportJob() {
@@ -215,9 +222,59 @@ extension AppModel {
         relayAvailabilityTask?.cancel()
         relayAvailabilityTask = nil
         relayProcessBox.terminateTreeAndClear()
-        relayAppleRunToken &+= 1
+        relayRun = nil
         relayAppleTranslationConfiguration = nil
         relayIsTranslating = false
+    }
+
+    func invalidateRelaySource() {
+        cancelRelayImport()
+        cancelRelayTranslation()
+        relayUndoEpoch &+= 1
+        relayDraftRun = nil
+        relayPendingDiffApply = nil
+        relayDraftItems = []
+        relayOmittedIntervals = []
+        relaySelectedCueID = nil
+        relayErrorMessage = nil
+        relayStatusMessage = nil
+        relayProgressText = ""
+        relayProgressFraction = 0
+        relayCompletedCues = 0
+        relayTotalCues = 0
+    }
+
+    func beginRelayRun() -> RelayRun {
+        let run = RelayRun(request: buildCurrentRelayRequest(), scope: resolvedRelayApplyScope, epoch: subCompareUndoEpoch)
+        relayRun = run
+        relayPendingDiffApply = nil
+        relayIsTranslating = true
+        return run
+    }
+
+    private func matchesDestination(_ run: RelayRun) -> Bool {
+        guard run.scope == resolvedRelayApplyScope else { return false }
+        if case .subCompareSession = run.scope { return run.epoch == subCompareUndoEpoch }
+        return true
+    }
+
+    func relayProgress(_ run: RelayRun, completed: Int, total: Int) {
+        guard relayRun?.id == run.id, relayIsTranslating, matchesDestination(run) else { return }
+        relayCompletedCues = completed
+        relayTotalCues = total
+        relayProgressFraction = total > 0 ? Double(completed) / Double(total) : 1.0
+        relayProgressText = "Translated \(completed) / \(total) cues…"
+    }
+
+    func endRelayRun(_ run: RelayRun, error: (any Error)? = nil) {
+        guard relayRun?.id == run.id else { return }
+        relayTask = nil
+        relayRun = nil
+        relayIsTranslating = false
+        guard matchesDestination(run), let error else { return }
+        relayProgressText = ""
+        if error is CancellationError { relayStatusMessage = "Subtitle translation cancelled." }
+        else { relayErrorMessage = error.localizedDescription }
     }
 
     func refreshRelayAppleAvailability() {
@@ -250,7 +307,7 @@ extension AppModel {
                                   try SubtitleRelayTranslationEngine.parseStandaloneSubtitleFile(url: url)
                               }
                           }) {
-        cancelRelayImport()
+        invalidateRelaySource()
         let generation = relayImportID
         relayErrorMessage = nil
         relayImportTask = Task { [weak self] in
@@ -262,12 +319,15 @@ extension AppModel {
                     relayErrorMessage = "No subtitle cues found in \(url.lastPathComponent)."
                     return
                 }
+                relayImportTask = nil
                 if transcript {
                     relayTranscriptCues = parsed
+                    relayTranscriptInputURLs = [url]
                     relayTranscriptSourceLabel = url.lastPathComponent
                     if aiDraftsWorkspaceMode == .translateForeignSubs { relayBackend = .mlsAIProvider }
                 } else {
                     relayPrimaryCues = parsed
+                    relayPrimaryInputURLs = [url]
                     relayPrimarySourceLabel = url.lastPathComponent
                     relayTargetApplyScope = nil
                 }
@@ -332,6 +392,7 @@ extension AppModel {
             return
         }
         relayPrimaryCues = mapped
+        relayPrimaryInputURLs = job.exportInputPaths.map { URL(fileURLWithPath: $0) }
         relayPrimarySourceLabel = "\(job.title) (Active Job)"
         relayTargetApplyScope = .job(job.uid)
         relayDraftItems = []
@@ -397,9 +458,13 @@ extension AppModel {
             transcriptLabel = transcriptCues.isEmpty ? "" : "\(subCompareSessionTitle) (Original CC)"
         }
 
+        let inputs = subCompareTracks.compactMap(\.sourcePath).map { URL(fileURLWithPath: $0) } +
+            [subCompareVideoURL].compactMap { $0 }
         relayPrimaryCues = foreignCues
+        relayPrimaryInputURLs = inputs
         relayPrimarySourceLabel = foreignLabel
         relayTranscriptCues = transcriptCues
+        relayTranscriptInputURLs = inputs
         relayTranscriptSourceLabel = transcriptLabel
         relayTargetApplyScope = !subCompareRows.isEmpty ? .subCompareSession(subCompareSessionID) : nil
         relayDraftItems = []
@@ -470,8 +535,7 @@ extension AppModel {
         relayStatusMessage = nil
 
         if backend == .appleOnDeviceTranslation {
-            relayAppleRunToken &+= 1
-            relayIsTranslating = true
+            _ = beginRelayRun()
             relayCompletedCues = 0
             relayTotalCues = relayPrimaryCues.count
             relayProgressFraction = 0.02
@@ -501,7 +565,8 @@ extension AppModel {
             return
         }
 
-        let request = buildCurrentRelayRequest()
+        let run = beginRelayRun()
+        let request = run.request
         let procBox = WorkerProcessBox()
         relayProcessBox = procBox
         relayIsTranslating = true
@@ -520,78 +585,41 @@ extension AppModel {
 
         relayTask?.cancel()
         relayTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.relayProcessBox === procBox {
-                    self.relayTask = nil
-                    self.relayIsTranslating = false
-                }
-            }
-
+            guard let self, relayRun?.id == run.id else { return }
+            defer { endRelayRun(run) }
             do {
                 let result = try await SubtitleRelayTranslationEngine.translate(
                     request: request,
                     provider: provider
                 ) { [weak self] completed, total in
                     Task { @MainActor [weak self] in
-                        guard let self, self.relayProcessBox === procBox, self.relayIsTranslating else { return }
-                        self.relayCompletedCues = completed
-                        self.relayTotalCues = total
-                        self.relayProgressFraction = total > 0 ? Double(completed) / Double(total) : 1.0
-                        self.relayProgressText = "Translated \(completed) / \(total) cues…"
+                        self?.relayProgress(run, completed: completed, total: total)
                     }
                 }
-                guard !Task.isCancelled, self.relayProcessBox === procBox else { return }
-                self.finishRelayTranslation(with: result)
-            } catch is CancellationError {
-                guard self.relayProcessBox === procBox else { return }
-                self.relayProgressText = ""
-                self.relayStatusMessage = "Subtitle translation cancelled."
-            } catch {
-                guard self.relayProcessBox === procBox else { return }
-                self.relayProgressText = ""
-                self.relayErrorMessage = error.localizedDescription
-            }
+                try Task.checkCancellation()
+                finishRelayTranslation(with: result, run: run)
+            } catch { endRelayRun(run, error: error) }
         }
     }
 
     /// Invoked by SwiftUI's `.translationTask(model.relayAppleTranslationConfiguration)` modifier.
-    func executeAppleRelayTranslation(session: sending TranslationSession) async {
-        let token = relayAppleRunToken
-        guard relayIsTranslating else { return }
-        let request = buildCurrentRelayRequest()
-        defer {
-            if relayAppleRunToken == token {
-                relayIsTranslating = false
-            }
-        }
+    func executeAppleRelayTranslation(session: sending TranslationSession, run: RelayRun?) async {
+        guard let run, relayRun?.id == run.id, run.request.backend == .appleOnDeviceTranslation else { return }
+        defer { endRelayRun(run) }
         do {
             let result = try await AppleSubtitleTranslationService.translate(
-                request: request,
-                using: session
+                request: run.request, using: session
             ) { [weak self] completed, total in
-                Task { @MainActor [weak self] in
-                    guard let self, self.relayAppleRunToken == token, self.relayIsTranslating else { return }
-                    self.relayCompletedCues = completed
-                    self.relayTotalCues = total
-                    self.relayProgressFraction = total > 0 ? Double(completed) / Double(total) : 1.0
-                    self.relayProgressText = "Translated \(completed) / \(total) cues…"
-                }
+                Task { @MainActor [weak self] in self?.relayProgress(run, completed: completed, total: total) }
             }
-            guard !Task.isCancelled, relayAppleRunToken == token else { return }
-            finishRelayTranslation(with: result)
-        } catch is CancellationError {
-            guard relayAppleRunToken == token else { return }
-            relayProgressText = ""
-            relayStatusMessage = "Apple On-Device Translation cancelled."
-        } catch {
-            guard relayAppleRunToken == token else { return }
-            relayProgressText = ""
-            relayErrorMessage = error.localizedDescription
-        }
+            try Task.checkCancellation()
+            finishRelayTranslation(with: result, run: run)
+        } catch { endRelayRun(run, error: error) }
     }
 
-    private func finishRelayTranslation(with result: RelayTranslationRunResult) {
+    func finishRelayTranslation(with result: RelayTranslationRunResult, run: RelayRun) {
+        guard relayRun?.id == run.id, matchesDestination(run), result.targetLanguage == run.request.targetLanguage else { return }
+        relayDraftRun = run
         relayUndoEpoch &+= 1
         relayDraftItems = result.items
         relayOmittedIntervals = result.omittedTranscriptIntervals
@@ -643,6 +671,7 @@ extension AppModel {
 
     func openRelayCheckpointDiffPreview() {
         guard !relayDraftItems.isEmpty else { return }
+        if let run = relayDraftRun, !matchesDestination(run) { return }
         guard let scope = resolvedRelayApplyScope else {
             relayErrorMessage = "No active Extraction Job or Sub Compare session is open. Use Export… for standalone subtitle files."
             return
@@ -672,6 +701,8 @@ extension AppModel {
         selectedDiffIDs: Set<String>,
         undoManager: UndoManager?
     ) -> Int {
+        guard relayPendingDiffApply?.id == session.id, session.scope == resolvedRelayApplyScope,
+              session.draftItems == relayDraftItems, relayDraftRun.map(matchesDestination) ?? true else { return 0 }
         let selectedCueIDs: Set<UUID> = Set(
             session.diff.changes.compactMap { entry -> UUID? in
                 guard selectedDiffIDs.contains(entry.id) else { return nil }
@@ -707,29 +738,13 @@ extension AppModel {
         items: [RelayCueDraftItem],
         undoManager: UndoManager?
     ) -> Int {
-        flushPendingCueEdits()
+        guard flushPendingCueEdits() else { return 0 }
         guard let job = fetchJob(uid: jobUID) else { return 0 }
         let existingCues = fetchCues(for: jobUID)
         let byUID = Dictionary(existingCues.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
 
-        struct JobRelayUndoEntry: Sendable {
-            let cueUID: UUID
-            let wasInserted: Bool
-            let beforeText: String
-            let afterText: String
-            let beforeStartMs: Int
-            let afterStartMs: Int
-            let beforeEndMs: Int
-            let afterEndMs: Int
-            let beforeModifiedText: Bool
-            let beforeModifiedTiming: Bool
-            let isItalic: Bool
-            let zoneRaw: String
-            let isTypeset: Bool
-            let speakerLabel: String
-        }
-
-        var changes: [JobRelayUndoEntry] = []
+        let previous = CueBatchState(job, cues: existingCues, selection: selectedCueUID)
+        var changed = 0
         var skippedLocked = 0
         var nextIndex = (existingCues.map(\.index).max() ?? 0) + 1
 
@@ -753,22 +768,7 @@ extension AppModel {
                 let textChanged = existing.editedText != nextText
                 let timingChanged = existing.startMs != nextStart || existing.endMs != nextEnd
                 guard textChanged || timingChanged else { continue }
-                changes.append(JobRelayUndoEntry(
-                    cueUID: existing.uid,
-                    wasInserted: false,
-                    beforeText: existing.editedText,
-                    afterText: nextText,
-                    beforeStartMs: existing.startMs,
-                    afterStartMs: nextStart,
-                    beforeEndMs: existing.endMs,
-                    afterEndMs: nextEnd,
-                    beforeModifiedText: existing.userModifiedText,
-                    beforeModifiedTiming: existing.userModifiedTiming,
-                    isItalic: existing.isItalic,
-                    zoneRaw: existing.zoneRaw,
-                    isTypeset: existing.isTypeset,
-                    speakerLabel: existing.sttSpeakerLabel
-                ))
+                changed += 1
                 existing.editedText = nextText
                 existing.startMs = nextStart
                 existing.endMs = nextEnd
@@ -792,109 +792,17 @@ extension AppModel {
                 created.sttSpeakerLabel = item.actorName ?? ""
                 created.userModifiedText = true
                 container.mainContext.insert(created)
-                changes.append(JobRelayUndoEntry(
-                    cueUID: created.uid,
-                    wasInserted: true,
-                    beforeText: "",
-                    afterText: translated,
-                    beforeStartMs: item.startMs,
-                    afterStartMs: item.startMs,
-                    beforeEndMs: max(item.startMs, item.endMs),
-                    afterEndMs: max(item.startMs, item.endMs),
-                    beforeModifiedText: false,
-                    beforeModifiedTiming: false,
-                    isItalic: item.isItalic,
-                    zoneRaw: zoneRaw,
-                    isTypeset: item.isSignOrTypeset,
-                    speakerLabel: item.actorName ?? ""
-                ))
+                changed += 1
                 nextIndex += 1
             }
         }
 
         lastBatchSkippedLockedCount = skippedLocked
-        guard !changes.isEmpty else { return 0 }
+        guard changed > 0 else { return 0 }
         reindexCues(for: jobUID)
-        job.cueCount = fetchCues(for: jobUID).count
-        do { try saveEditedModels() }
-        catch {
-            container.mainContext.rollback()
-            extractionErrorMessage = error.localizedDescription
-            return 0
-        }
-        invalidateExportContext()
-        syncMenuState()
-
-        let actionName = "Apply Translated Subtitles (\(changes.count) \(changes.count == 1 ? "Cue" : "Cues"))"
-
-        func registerJobRelayUndo(isUndo: Bool, um: UndoManager?) {
-            um?.registerUndo(withTarget: self) { [weak um] model in
-                model.flushPendingCueEdits()
-                let context = model.container.mainContext
-                let liveCues = Dictionary(model.fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
-                if isUndo {
-                    for entry in changes {
-                        if entry.wasInserted {
-                            if let cue = liveCues[entry.cueUID] { context.delete(cue) }
-                        } else if let cue = liveCues[entry.cueUID] {
-                            cue.editedText = entry.beforeText
-                            cue.startMs = entry.beforeStartMs
-                            cue.endMs = entry.beforeEndMs
-                            cue.userModifiedText = entry.beforeModifiedText
-                            cue.userModifiedTiming = entry.beforeModifiedTiming
-                        }
-                    }
-                } else {
-                    for entry in changes {
-                        if entry.wasInserted {
-                            if liveCues[entry.cueUID] == nil {
-                                let restored = SubtitleCue(
-                                    uid: entry.cueUID,
-                                    jobUID: jobUID,
-                                    index: 0,
-                                    startMs: entry.afterStartMs,
-                                    endMs: entry.afterEndMs,
-                                    zoneRaw: entry.zoneRaw,
-                                    engineAText: "",
-                                    engineBText: entry.afterText,
-                                    editedText: entry.afterText,
-                                    isItalic: entry.isItalic
-                                )
-                                restored.isTypeset = entry.isTypeset
-                                restored.sttSpeakerLabel = entry.speakerLabel
-                                restored.userModifiedText = true
-                                context.insert(restored)
-                            }
-                        } else if let cue = liveCues[entry.cueUID] {
-                            cue.editedText = entry.afterText
-                            cue.startMs = entry.afterStartMs
-                            cue.endMs = entry.afterEndMs
-                            cue.userModifiedText = true
-                            if entry.beforeStartMs != entry.afterStartMs || entry.beforeEndMs != entry.afterEndMs {
-                                cue.userModifiedTiming = true
-                            }
-                        }
-                    }
-                }
-                model.reindexCues(for: jobUID)
-                if let owner = model.fetchJob(uid: jobUID) {
-                    owner.cueCount = model.fetchCues(for: jobUID).count
-                }
-                do { try model.saveEditedModels() }
-                catch {
-                    context.rollback()
-                    model.extractionErrorMessage = error.localizedDescription
-                    return
-                }
-                model.invalidateExportContext()
-                model.syncMenuState()
-                registerJobRelayUndo(isUndo: !isUndo, um: um)
-            }
-            um?.setActionName(actionName)
-        }
-
-        registerJobRelayUndo(isUndo: true, um: undoManager)
-        return changes.count
+        let name = "Apply Translated Subtitles (\(changed) \(changed == 1 ? "Cue" : "Cues"))"
+        guard finishCueBatch(previous, name: name, manager: undoManager) else { return 0 }
+        return changed
     }
 
     /// Applies translated cues to the open `Sub Compare` session in ONE atomic `⌘Z` undo step (with `⇧⌘Z` redo).
@@ -968,20 +876,8 @@ extension AppModel {
         }
         for idx in rows.indices { rows[idx].rowIndex = idx + 1 }
         restoreSubCompareMasterRows(rows)
-        let after = subCompareRows
-        let epoch = subCompareUndoEpoch
         let actionName = "Apply Translated Subtitles (\(appliedCount) \(appliedCount == 1 ? "Cue" : "Cues"))"
-
-        func registerSubCompareRelayUndo(restoring targetRows: [SubCompareRow], redoRows: [SubCompareRow], um: UndoManager?) {
-            um?.registerUndo(withTarget: self) { [weak um] model in
-                guard model.subCompareUndoEpoch == epoch, model.subCompareSessionID == sessionID else { return }
-                model.restoreSubCompareMasterRows(targetRows)
-                registerSubCompareRelayUndo(restoring: redoRows, redoRows: targetRows, um: um)
-            }
-            um?.setActionName(actionName)
-        }
-
-        registerSubCompareRelayUndo(restoring: before, redoRows: after, um: undoManager)
+        registerMasterChange(before, name: actionName, manager: undoManager)
         return appliedCount
     }
 
@@ -1015,7 +911,7 @@ extension AppModel {
             chosenStem = String(chosenStem.dropLast(langSuffix.count))
         }
 
-        let options = SubtitleExportOptions(
+        var options = SubtitleExportOptions(
             exportSRT: format == .srt,
             exportASS: format == .ass,
             exportVTT: format == .vtt,
@@ -1031,6 +927,7 @@ extension AppModel {
             isAIDraft: false
         )
 
+        options.protectedInputURLs = relayPrimaryInputURLs + relayTranscriptInputURLs
         do {
             let result = try SubtitleRelayTranslationEngine.exportStandalone(
                 items: relayDraftItems,

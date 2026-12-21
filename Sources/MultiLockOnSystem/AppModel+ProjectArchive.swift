@@ -506,43 +506,45 @@ extension ArchivedSubtitleCue {
 
 extension SubtitleCue {
     convenience init(archived cue: ArchivedSubtitleCue) {
-        self.init(
-            uid: cue.uid,
-            jobUID: cue.jobUID,
-            index: cue.index,
-            startMs: cue.startMs,
-            endMs: cue.endMs,
-            zoneRaw: cue.zoneRaw,
-            engineAText: cue.engineAText,
-            engineBText: cue.engineBText,
-            editedText: cue.editedText,
-            isItalic: cue.isItalic,
-            isDualSpeaker: cue.isDualSpeaker,
-            secondaryText: cue.secondaryText,
-            isNoise: cue.isNoise,
-            isMissingLineProbe: cue.isMissingLineProbe,
-            isVerified: cue.isVerified,
-            sttOriginal: cue.sttOriginal,
-            sttRomanized: cue.sttRomanized,
-            sttEnglish: cue.sttEnglish,
-            qaNote: cue.qaNote,
-            cropFilename: cue.cropFilename,
-            effectiveCropRect: cue.effectiveCropRect,
-            wasAutoExpanded: cue.wasAutoExpanded,
-            isTextClipped: cue.isTextClipped
-        )
+        self.init(uid: cue.uid, jobUID: cue.jobUID, index: cue.index, startMs: cue.startMs, endMs: cue.endMs,
+                  engineAText: cue.engineAText, engineBText: cue.engineBText, editedText: cue.editedText)
+        restoreFields(from: cue)
+    }
+
+    func restoreFields(from cue: ArchivedSubtitleCue) {
+        index = cue.index
+        startMs = cue.startMs
+        endMs = cue.endMs
+        zoneRaw = cue.zoneRaw
+        engineAText = cue.engineAText
+        engineBText = cue.engineBText
+        editedText = cue.editedText
+        isItalic = cue.isItalic
+        isDualSpeaker = cue.isDualSpeaker
+        secondaryText = cue.secondaryText
+        isNoise = cue.isNoise
         noiseReason = cue.noiseReason
+        isMissingLineProbe = cue.isMissingLineProbe
+        isVerified = cue.isVerified
         flagReasonsRaw = cue.flagReasonsRaw
+        sttOriginal = cue.sttOriginal
+        sttRomanized = cue.sttRomanized
+        sttEnglish = cue.sttEnglish
         sttSpeakerLabel = cue.sttSpeakerLabel
         sttPrimaryDialogueText = cue.sttPrimaryDialogueText
         sttMossDialogueText = cue.sttMossDialogueText
         sttReconciliationSource = cue.sttReconciliationSource
         sttReconciliationNote = cue.sttReconciliationNote
         sttHonorificsJSON = cue.sttHonorificsJSON
+        qaNote = cue.qaNote
         qaFlagReason = cue.qaFlagReason
         qaSuggestion = cue.qaSuggestion
         qaSuggestionIsAI = cue.qaSuggestionIsAI
+        cropFilename = cue.cropFilename
+        effectiveCropRect = cue.effectiveCropRect
+        wasAutoExpanded = cue.wasAutoExpanded
         clippedEdgesRaw = cue.clippedEdgesRaw
+        isTextClipped = cue.isTextClipped
         isTypeset = cue.isTypeset
         isForced = cue.isForced
         typesetCategory = cue.typesetCategory

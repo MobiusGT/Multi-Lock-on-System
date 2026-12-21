@@ -1,6 +1,7 @@
 import Foundation
 import MultiLockOnSystemKit
 import PsychoFrame
+import SwiftData
 import Testing
 @testable import MultiLockOnSystem
 
@@ -610,6 +611,69 @@ struct BDMVAndMediaRelinkTests {
         data.append(segment(pts: endPTS, type: 0x80, payload: []))
         return data
     }
+
+    /// A 100 ms 16 kHz mono PCM Matroska file, generated without invoking a media tool.
+    private func silentMatroska() -> Data {
+        func element(_ id: [UInt8], _ body: Data) -> Data {
+            // Two-byte EBML size for these small, fixed fixture elements.
+            Data(id + [0x40 | UInt8(body.count >> 8), UInt8(truncatingIfNeeded: body.count)]) + body
+        }
+        func float(_ value: Float) -> Data { withUnsafeBytes(of: value.bitPattern.bigEndian) { Data($0) } }
+        let header = element([0x1A, 0x45, 0xDF, 0xA3], element([0x42, 0x82], Data("matroska".utf8)))
+        var info = element([0x2A, 0xD7, 0xB1], Data([0x0F, 0x42, 0x40]))
+        info += element([0x44, 0x89], float(100))
+        info += element([0x4D, 0x80], Data("MLS".utf8))
+        info += element([0x57, 0x41], Data("MLS".utf8))
+        var audio = element([0xB5], float(16_000))
+        audio += element([0x9F], Data([1]))
+        audio += element([0x62, 0x64], Data([16]))
+        var track = element([0xD7], Data([1]))
+        track += element([0x73, 0xC5], Data([1]))
+        track += element([0x83], Data([2]))
+        track += element([0x86], Data("A_PCM/INT/LIT".utf8))
+        track += element([0xE1], audio)
+        let block = element([0xA3], Data([0x81, 0, 0, 0x80]) + Data(count: 3200))
+        var segment = element([0x15, 0x49, 0xA9, 0x66], info)
+        segment += element([0x16, 0x54, 0xAE, 0x6B], element([0xAE], track))
+        segment += element([0x1F, 0x43, 0xB6, 0x75], element([0xE7], Data([0])) + block)
+        return header + element([0x18, 0x53, 0x80, 0x67], segment)
+    }
+
+    @Test("A2-35 only completed media with matching disc selection can acquire queue provenance")
+    @MainActor func queueProvenance() async throws {
+        let tree = try makeMockBDMVTree()
+        defer { try? fm.removeItem(at: tree.container) }
+        let schema = Schema([ExtractionJob.self, SubtitleCue.self, ShowPreset.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let model = AppModel(container: container, audioOutputEnabled: false, assetsRootOverride: tree.container)
+        let output = tree.container.appending(path: "Test.mkv")
+        let target = BDMVRemuxEpisodeTarget(id: 1, playlistID: 1, fileName: "Test.mkv", angle: 1,
+            chapterRange: 1...2, destinationURL: output, discLabel: "Test disc", bdmvRootURL: tree.discRoot)
+        let playable = silentMatroska()
+        try playable.write(to: output)
+        let probe = try await PsychoFrameTools.probe(.file(output))
+        #expect(probe.audioTracks.count == 1)
+        let unrelated = await model.enqueueRemuxedBDMVTarget(target)
+        #expect(unrelated == nil && model.fetchJobs().isEmpty)
+        #expect(try Data(contentsOf: output) == playable)
+        try target.completionRecord().save(for: output)
+        try playable.prefix(8).write(to: output)
+        let truncated = await model.enqueueRemuxedBDMVTarget(target)
+        #expect(truncated == nil && model.fetchJobs().isEmpty)
+        #expect(try Data(contentsOf: output) == playable.prefix(8))
+        try fm.removeItem(at: BDMVCompletionRecord.url(for: output))
+        try playable.write(to: output)
+        try target.completionRecord().save(for: output)
+        let queued = await model.enqueueRemuxedBDMVTarget(target)
+        let id = try #require(queued)
+        let provenance = try #require(model.fetchJob(uid: id)?.mediaSourceDescriptor?.provenance)
+        #expect(provenance.originalBDMVRootPath == tree.discRoot.standardizedFileURL.path)
+        #expect(provenance.originalPlaylistID == 1 && provenance.originalAngle == 1)
+        #expect(provenance.originalChapterRange?.closedRange == 1...2)
+        #expect(try Data(contentsOf: output) == playable)
+    }
+
     @Test("A2-40 suspended BDMV inspection cannot publish over a new selection")
     @MainActor func staleInspection() async {
         let check = BDMVSafetyCheck()

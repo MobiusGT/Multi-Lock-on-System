@@ -146,6 +146,7 @@ extension AppModel {
     /// with full redo support, strictly respecting `CueLockFlags`.
     private struct SpreadsheetState {
         var notes: [TranslatorNoteRecord]
+        var expected: [UUID: SpreadsheetCueInput] = [:]
         var text: [UUID: (String, Bool)] = [:]
         var rows: [SubCompareRow]?
     }
@@ -159,15 +160,31 @@ extension AppModel {
         }
         let epoch = subCompareUndoEpoch
         lastBatchSkippedLockedCount = plan.skippedLockedCount
+        lastBatchSkippedStaleCount = plan.skippedStaleCount
         do {
             let notes = try await readNotes(translatorNotesStore(for: id))
-            var previous = SpreadsheetState(notes: notes)
-            var next = SpreadsheetState(notes: Self.applyingSpreadsheetNoteUpdates(plan.noteUpdates, to: notes))
+            guard flushPendingCueEdits() else { return 0 }
+            let live = Dictionary(currentCheckpointCues(for: scope).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let byCue = Dictionary(grouping: notes.filter { $0.visibility != .hiddenInternal }, by: \.cueID)
+            let stale = Set(plan.expectedCues.compactMap { uid, expected -> UUID? in
+                guard let cue = live[uid], cue.text == expected.currentText,
+                      cue.startMs == expected.startMs, cue.endMs == expected.endMs,
+                      (byCue[uid] ?? []) == expected.notes else { return uid }
+                return nil
+            })
+            lastBatchSkippedStaleCount = plan.skippedStaleCount + stale.count
+            if lastBatchSkippedStaleCount > 0 {
+                extractionErrorMessage = "Skipped \(lastBatchSkippedStaleCount) cues edited after the spreadsheet preview."
+            }
+            let eligible = plan.expectedCues.filter { !stale.contains($0.key) }
+            let updates = plan.noteUpdates.filter { !stale.contains($0.cueID) }
+            var previous = SpreadsheetState(notes: notes, expected: eligible)
+            var next = SpreadsheetState(notes: Self.applyingSpreadsheetNoteUpdates(updates, to: notes))
             var count = next.notes == previous.notes ? 0 : 1
             switch scope {
             case .job:
                 for cue in fetchCues(for: id) {
-                    guard let text = plan.textUpdatesByCueID[cue.uid], text != cue.editedText else { continue }
+                    guard !stale.contains(cue.uid), let text = plan.textUpdatesByCueID[cue.uid], text != cue.editedText else { continue }
                     guard cue.cueLocks.canMutateText else { lastBatchSkippedLockedCount += 1; continue }
                     previous.text[cue.uid] = (cue.editedText, cue.userModifiedText)
                     next.text[cue.uid] = (text, true)
@@ -177,7 +194,7 @@ extension AppModel {
                 guard subCompareSessionID == id, subCompareUndoEpoch == epoch else { return 0 }
                 var rows = subCompareRows
                 for i in rows.indices {
-                    guard let text = plan.textUpdatesByCueID[rows[i].id], text != rows[i].masterText else { continue }
+                    guard !stale.contains(rows[i].id), let text = plan.textUpdatesByCueID[rows[i].id], text != rows[i].masterText else { continue }
                     guard rows[i].cueLocks.canMutateText else { lastBatchSkippedLockedCount += 1; continue }
                     rows[i].masterText = text
                     rows[i].userModifiedText = true
@@ -188,7 +205,10 @@ extension AppModel {
             }
             guard count > 0 else { return 0 }
             try await commitSpreadsheet(next, from: previous, id: id, epoch: epoch)
-            registerNoteUndo(name: "Import Spreadsheet Translations", manager: undoManager) { [previous, next] model, undo in
+            let sessionBound = previous.rows != nil
+            registerNoteUndo(name: "Import Spreadsheet Translations", manager: undoManager, isCurrent: { model in
+                !sessionBound || (id == model.subCompareSessionID && epoch == model.subCompareUndoEpoch)
+            }) { [previous, next] model, undo in
                 try await model.commitSpreadsheet(undo ? previous : next, from: undo ? next : previous, id: id, epoch: epoch)
             }
             return count
@@ -214,6 +234,13 @@ extension AppModel {
                 if rows != subCompareRows { restoreSubCompareMasterRows(rows) }
             } else {
                 let cues = Dictionary(fetchCues(for: id).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+                for (uid, expected) in previous.expected {
+                    guard let cue = cues[uid], cue.editedText == expected.currentText,
+                          cue.startMs == expected.startMs, cue.endMs == expected.endMs else {
+                        lastBatchSkippedStaleCount += 1
+                        throw CocoaError(.fileWriteFileExists)
+                    }
+                }
                 for (uid, state) in previous.text {
                     guard let cue = cues[uid], cue.editedText == state.0, cue.cueLocks.canMutateText else {
                         throw CocoaError(.fileWriteFileExists)

@@ -304,4 +304,122 @@ struct SelectiveReextractionAndShootoutTests {
         #expect(agreementReport.scorecards[0].engineID == specStrong.id)
         #expect(agreementReport.scorecards[2].engineID == specWeak.id)
     }
+    @Test("A2-14 selective transcription honors the current track without modifying Stage 1.5")
+    func privateSlice() async throws {
+        let root = try Self.makeTempDir("audio")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appending(path: "media")
+        let wav = root.appending(path: "audio.wav")
+        let marker = root.appending(path: "audio.source")
+        let header = Data("RIFF0000WAVE".utf8) + Data(count: 32)
+        let a = header + Data("A".utf8), b = header + Data("B".utf8)
+        try a.write(to: wav)
+        try b.write(to: source)
+        let signature = AudioTrackExtractor.sourceID(videoPath: source.path, track: 0)
+        try Data(signature.utf8).write(to: marker)
+        #expect(AudioTrackExtractor.matchesSource(wav, videoPath: source.path, track: 0))
+        #expect(!AudioTrackExtractor.matchesSource(wav, videoPath: "different", track: 0))
+        let executable = root.appending(path: "ffmpeg")
+        let script = """
+        #!/bin/sh
+        case " $* " in *" -map 0:a:1 "*) ;; *) exit 1 ;; esac
+        for arg do last="$arg"; done
+        /bin/cp "\(source.path)" "$last"
+        """
+        try Data(script.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let workerAudio = try await AppModel.withSelectiveRun(root: root, worker: WorkerProcessBox()) { dir, box in
+            var request = WorkerSelectiveReextractPayload(jobID: UUID().uuidString, operation: "re_transcribe_slice",
+                                                         outputDir: dir.path)
+            try AppModel.prepareSelectiveSlice(&request, range: (0, 1000), cachedWAV: wav, media: source.path,
+                                               track: 1, ffmpegPath: executable.path, directory: dir, processes: box)
+            #expect(request.startMs == 0 && request.endMs == 1000)
+            let path = try #require(request.audioWavPath)
+            #expect(path != wav.path)
+            return try Data(contentsOf: URL(fileURLWithPath: path))
+        }
+        #expect(workerAudio == b)
+        #expect(try Data(contentsOf: wav) == a)
+        #expect(try Data(contentsOf: marker) == Data(signature.utf8))
+    }
+
+    @Test("A2-14 and A2-33 cancel live extraction and worker processes before removing scratch", arguments: [true, false])
+    func childCancellation(_ extracting: Bool) async throws {
+        let root = try Self.makeTempDir("cancel")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scratch = root.appending(path: "runs", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let wav = root.appending(path: "audio.wav")
+        let marker = root.appending(path: "audio.source")
+        let media = root.appending(path: "media")
+        let original = Data("RIFF0000WAVE".utf8) + Data(count: 44)
+        let source = Data(AudioTrackExtractor.sourceID(videoPath: media.path, track: 0).utf8)
+        try original.write(to: wav)
+        try source.write(to: marker)
+        try Data([1]).write(to: media)
+        let script = root.appending(path: "child")
+        let pidFile = root.appending(path: "pid")
+        try Data("#!/bin/sh\necho $$ > \"\(pidFile.path)\"\nexec /bin/sleep 20\n".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let worker = WorkerProcessBox()
+        let task = Task {
+            try await AppModel.withSelectiveRun(root: scratch, worker: worker) { dir, ffmpeg in
+                try Data([1]).write(to: dir.appending(path: "partial"))
+                if extracting {
+                    _ = try AppModel.selectiveAudio(cachedWAV: wav, media: media.path, track: 1, ffmpegPath: script.path,
+                                                    directory: dir, processes: ffmpeg)
+                } else {
+                    let payload = WorkerSelectiveReextractPayload(jobID: UUID().uuidString, operation: "re_ocr", outputDir: dir.path)
+                    _ = try await WorkerProcessClient.execute(request: .selectiveReextract(payload),
+                        launch: .init(executablePath: script.path, arguments: [], workingDirectory: dir), processBox: worker)
+                }
+            }
+        }
+        defer { task.cancel() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var pid: pid_t?
+        while pid == nil && ContinuousClock.now < deadline {
+            if let value = try? String(contentsOf: pidFile, encoding: .utf8) {
+                pid = pid_t(value.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let child = try #require(pid)
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(kill(child, 0) == -1 && errno == ESRCH)
+        #expect(worker.activePID == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).isEmpty)
+        #expect(try Data(contentsOf: wav) == original)
+        #expect(try Data(contentsOf: marker) == source)
+    }
+
+    @Test("A2-19 post-preview text and timing edits survive selective apply and undo")
+    @MainActor func selectiveStale() throws {
+        let root = try Self.makeTempDir("stale")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try Self.makeIsolatedModel(rootDirectory: root)
+        let job = ExtractionJob(title: "Selective", sourcePath: "")
+        model.container.mainContext.insert(job)
+        let cues = (1...3).map { i in
+            SubtitleCue(jobUID: job.uid, index: i, startMs: i * 1000, endMs: i * 1000 + 900,
+                        engineAText: "A", engineBText: "", editedText: "A")
+        }
+        for cue in cues { model.container.mainContext.insert(cue) }
+        let items = cues.map { SelectiveReextractionDiffItem(cueID: $0.uid, cueIndex: $0.index, startMs: $0.startMs,
+            endMs: $0.endMs, beforeText: "A", afterText: "B", engineLabel: "Test", isLocked: false, isIncluded: true) }
+        cues[0].editedText = "Local"
+        cues[1].endMs += 10
+        try model.container.mainContext.save()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        let outcome = model.applySelectiveReextraction(items: items, jobUID: job.uid, undoManager: undo)
+        undo.endUndoGrouping()
+        #expect(outcome?.skippedStaleCount == 2 && outcome?.appliedCueIDs == [cues[2].uid])
+        #expect(cues.map(\.editedText) == ["Local", "A", "B"])
+        undo.undo()
+        #expect(cues.map(\.editedText) == ["Local", "A", "A"] && cues[1].endMs == 2910)
+    }
+
 }

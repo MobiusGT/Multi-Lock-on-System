@@ -51,6 +51,7 @@ struct RawSignTranslationSheetView: View {
     @State private var errorMessage: String? = nil
     @State private var statusBanner: String? = nil
     @State private var deduplicatedCount: Int = 0
+    @State private var captureTask: Task<Void, Never>?
     @State private var runTask: Task<Void, Never>? = nil
 
     @State private var isCaptureSectionExpanded: Bool = false
@@ -424,6 +425,9 @@ struct RawSignTranslationSheetView: View {
 
     private func stopRun() {
         runTask?.cancel()
+        captureTask?.cancel()
+        captureTask = nil
+        isCapturingCrop = false
         runTask = nil
         model.cancelRawSignTranslation()
         isRunning = false
@@ -436,7 +440,7 @@ struct RawSignTranslationSheetView: View {
         let start = max(0, manualStartMs)
         let end = max(start + 500, manualEndMs)
 
-        Task {
+        captureTask = Task {
             do {
                 let captured = try await model.captureRawSignFrameCrop(
                     scope: request.scope,
@@ -444,9 +448,11 @@ struct RawSignTranslationSheetView: View {
                     startMs: start,
                     endMs: end
                 )
+                guard !Task.isCancelled else { return }
                 candidateCrops.append(captured)
                 isCapturingCrop = false
             } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
                 isCapturingCrop = false
                 errorMessage = "Couldn’t capture sign frame: \(error.localizedDescription)"
             }

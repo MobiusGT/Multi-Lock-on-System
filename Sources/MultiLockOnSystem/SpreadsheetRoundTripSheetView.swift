@@ -290,6 +290,11 @@ struct SpreadsheetRoundTripSheetView: View {
     private var footerBar: some View {
         let changeCount = (applyPlan?.textUpdatesByCueID.count ?? 0) + (applyPlan?.noteUpdates.count ?? 0)
         return HStack(spacing: Space.md) {
+            if let plan = applyPlan, plan.skippedStaleCount > 0 {
+                Text("\(plan.skippedStaleCount) edited since preview, skipped")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if let plan = applyPlan, plan.skippedLockedCount > 0 {
                 Text("\(plan.skippedLockedCount) locked \(plan.skippedLockedCount == 1 ? "cue" : "cues") protected")
                     .font(.caption)

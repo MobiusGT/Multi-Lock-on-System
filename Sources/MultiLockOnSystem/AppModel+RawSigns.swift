@@ -163,7 +163,7 @@ extension AppModel {
         let signID = "manual-\(UUID().uuidString.prefix(8))"
         let destinationURL = cropsDir.appending(path: "\(signID).png", directoryHint: .notDirectory)
 
-        try await Task.detached(priority: .userInitiated) {
+        try await performRawCapture(destination: destinationURL) {
             let source = MediaSource.file(videoURL)
             let time = RationalTime(rawPTS: Int64(midpointMs), timebase: Rational(1, 1_000))
             let frame = try await PsychoFrameTools.captureFrame(from: source, at: time)
@@ -187,7 +187,7 @@ extension AppModel {
             guard CGImageDestinationFinalize(dest) else {
                 throw CocoaError(.fileWriteUnknown)
             }
-        }.value
+        }
 
         return WorkerRawSignCropInput(
             signId: signID,
@@ -327,7 +327,31 @@ extension AppModel {
         )
     }
 
+    func performRawCapture(destination: URL, capture: @escaping @Sendable () async throws -> Void) async throws {
+        rawCaptureTask?.cancel()
+        let id = UUID()
+        rawCaptureID = id
+        let task = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            try await capture()
+            try Task.checkCancellation()
+        }
+        rawCaptureTask = task
+        defer { if rawCaptureID == id { rawCaptureTask = nil } }
+        do {
+            try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            guard rawCaptureID == id, !Task.isCancelled else { throw CancellationError() }
+        } catch {
+            await BackgroundIO.run { try? FileManager.default.removeItem(at: destination) }
+            if task.isCancelled || Task.isCancelled { throw CancellationError() }
+            throw error
+        }
+    }
+
     func cancelRawSignTranslation() {
+        rawCaptureID = UUID()
+        rawCaptureTask?.cancel()
+        rawCaptureTask = nil
         rawSignProcessBox.terminateTreeAndClear()
     }
 

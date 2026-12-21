@@ -534,51 +534,28 @@ public struct ASSTagSafeTranslationEnvelope: Equatable, Sendable {
         let cleaned = stripStrayASSOverrideBlocks(trimmed)
 
         if innerTokens.isEmpty {
+            guard !cleaned.contains("⟪ASS_"), ASSTextLexer.segments(cleaned).allSatisfy({ $0.kind == .text })
+            else { return originalRawText }
             let leadWS = textSlots.first?.leadingWhitespace ?? ""
             let trailWS = textSlots.last?.trailingWhitespace ?? ""
             return leadingPrefix + leadWS + cleaned + trailWS + trailingSuffix
         }
 
-        // Fast path: all deterministic markers survived in the translated text.
-        if innerTokens.allSatisfy({ cleaned.contains($0.marker) }) {
-            var restored = cleaned
-            for token in innerTokens {
-                restored = restored.replacingOccurrences(of: token.marker, with: token.literal)
-            }
-            return leadingPrefix + restored + trailingSuffix
+        // Translation is allowed to move words, never the ordered frozen tokens. A malformed
+        // response cannot tell us which span a tag belongs to, so retain the complete source.
+        let markers = cleaned.matches(of: /⟪ASS_[^⟫]*⟫/)
+        guard markers.map({ String($0.output) }) == innerTokens.map(\.marker),
+              !cleaned.contains(where: \.isNewline),
+              ASSTextLexer.segments(cleaned).allSatisfy({ $0.kind == .text }) else { return originalRawText }
+        var restored = leadingPrefix
+        var cursor = cleaned.startIndex
+        for (marker, token) in zip(markers, innerTokens) {
+            restored += cleaned[cursor..<marker.range.lowerBound]
+            restored += token.literal
+            cursor = marker.range.upperBound
         }
-
-        // Fallback path when an LLM dropped or altered some ⟪ASS_k⟫ markers:
-        // Replace any surviving markers, remove dangling placeholders, and re-anchor missing escapes/tags cleanly.
-        var working = cleaned
-        var missingTokens: [(index: Int, literal: String)] = []
-        for (idx, token) in innerTokens.enumerated() {
-            if working.contains(token.marker) {
-                working = working.replacingOccurrences(of: token.marker, with: token.literal)
-            } else {
-                missingTokens.append((idx, token.literal))
-            }
-        }
-        // Strip any malformed ⟪ASS_...⟫ remnants.
-        working = working.replacing(/⟪ASS_\d+⟫/, with: "")
-
-        // Map raw newlines to \N if the original had \N escapes that went missing.
-        if working.contains("\n"), missingTokens.contains(where: { $0.literal == "\\N" || $0.literal == "\\n" }) {
-            let preferredBreak = missingTokens.first(where: { $0.literal == "\\N" || $0.literal == "\\n" })?.literal ?? "\\N"
-            working = working.replacingOccurrences(of: "\n", with: preferredBreak)
-            missingTokens.removeAll { $0.literal == "\\N" || $0.literal == "\\n" }
-        }
-
-        // Re-insert any remaining missing tokens proportionally between words so no tag or escape is ever lost.
-        if !missingTokens.isEmpty {
-            let totalSlots = max(1, innerTokens.count + 1)
-            for item in missingTokens.reversed() {
-                let fraction = Double(item.index + 1) / Double(totalSlots)
-                working = insertLiteralProportionally(item.literal, into: working, fraction: fraction)
-            }
-        }
-
-        return leadingPrefix + working + trailingSuffix
+        restored += cleaned[cursor...]
+        return restored + trailingSuffix
     }
 
     private static func splitOuterWhitespace(_ text: String) -> (leading: String, core: String, trailing: String) {
@@ -607,22 +584,6 @@ public struct ASSTagSafeTranslationEnvelope: Equatable, Sendable {
         }.joined()
     }
 
-    private func insertLiteralProportionally(_ literal: String, into text: String, fraction: Double) -> String {
-        guard !text.isEmpty else { return literal }
-        let words = text.split(separator: " ", omittingEmptySubsequences: false)
-        if words.count <= 1 {
-            return literal == "\\N" || literal == "\\n" || literal == "\\h"
-                ? text + literal
-                : literal + text
-        }
-        let splitIdx = min(max(1, Int((Double(words.count) * fraction).rounded())), words.count - 1)
-        let left = words[..<splitIdx].joined(separator: " ")
-        let right = words[splitIdx...].joined(separator: " ")
-        if literal == "\\N" || literal == "\\n" || literal == "\\h" {
-            return left + literal + right
-        }
-        return left + " " + literal + right
-    }
 }
 
 // MARK: - Overlap Matcher (Mode 2b Grounding & Omission Detection)
@@ -1811,18 +1772,20 @@ public enum SubtitleRelayTranslationEngine: Sendable {
                 customHonorifics: customHonorifics,
                 glossary: glossary
             )
-            var urls: [URL] = []
-            for track in analysis.tracks {
+            let urls = analysis.tracks.map { track in
                 let filename = track.sidecarFilename(
                     stem: cleanedStem,
                     fileExtension: ext,
                     template: baseOptions.filenameTemplate,
                     context: baseOptions.filenameContext
                 )
-                let destination = directory.appendingPathComponent(filename, isDirectory: false)
+                return directory.appendingPathComponent(filename, isDirectory: false)
+            }
+            try ExportFileSafety.validate(urls, protecting: baseOptions.protectedInputURLs)
+            for (track, destination) in zip(analysis.tracks, urls) {
                 let content = renderStandaloneContent(cues: track.cues, format: format, options: baseOptions)
-                try SubtitleExporter.writeUTF8(content, to: destination, directoryPath: directory.path)
-                urls.append(destination)
+                try SubtitleExporter.writeUTF8(content, to: destination, directoryPath: directory.path,
+                                               protecting: baseOptions.protectedInputURLs)
             }
             return RelayStandaloneExportResult(
                 exportedURLs: urls,
@@ -1878,7 +1841,8 @@ public enum SubtitleRelayTranslationEngine: Sendable {
         }
         let destination = directory.appendingPathComponent(filename, isDirectory: false)
         let content = renderStandaloneContent(cues: exportableCues, format: format, options: options)
-        try SubtitleExporter.writeUTF8(content, to: destination, directoryPath: directory.path)
+        try SubtitleExporter.writeUTF8(content, to: destination, directoryPath: directory.path,
+                                       protecting: options.protectedInputURLs)
 
         return RelayStandaloneExportResult(
             exportedURLs: [destination],

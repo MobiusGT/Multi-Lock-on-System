@@ -235,9 +235,8 @@ enum Stage15Runner {
         var wavPath = audioWavURL.path
         if request.mockChunkResponses == nil || FileManager.default.fileExists(atPath: request.videoPath) {
             let sourceMarker = stage15Dir.appending(path: "audio.source")
-            let sourceID = "\(request.selectedAudioTrackIndex)\n\(request.videoPath)"
-            let sameSource = (try? String(contentsOf: sourceMarker, encoding: .utf8)) == sourceID
-            if !sameSource || !AudioTrackExtractor.isValidWaveFile(at: audioWavURL) {
+            let sourceID = AudioTrackExtractor.sourceID(videoPath: request.videoPath, track: request.selectedAudioTrackIndex)
+            if !AudioTrackExtractor.matchesSource(audioWavURL, videoPath: request.videoPath, track: request.selectedAudioTrackIndex) {
                 guard let ffmpegPath = request.ffmpegPath else { throw AudioTrackExtractionError.missingFFmpeg }
                 onProgress(
                     Stage15ProgressUpdate(

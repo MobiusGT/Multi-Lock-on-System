@@ -41,7 +41,8 @@ struct RawSignAndHDREyedropperTests {
         let schema = Schema([ExtractionJob.self, SubtitleCue.self, ShowPreset.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: schema, configurations: [config])
-        return AppModel(container: container, audioOutputEnabled: false)
+        let root = FileManager.default.temporaryDirectory.appending(path: "MLS-Tests-\(UUID().uuidString)")
+        return AppModel(container: container, audioOutputEnabled: false, assetsRootOverride: root)
     }
 
     // MARK: - 1. RawSignTranslationEngine
@@ -542,4 +543,25 @@ struct RawSignAndHDREyedropperTests {
         undoManager.redo()
         #expect(preset.effectiveASSStyleProfile.defaultStyle.primaryColor == sampled.assColor)
     }
+    @Test("A2-33 sheet and model cancellation reach detached capture and remove late output", arguments: [true, false])
+    @MainActor func cancelCapture(_ cancelModel: Bool) async throws {
+        let model = try Self.makeInMemoryModel()
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = TestSuspension()
+        let task = Task {
+            try await model.performRawCapture(destination: url) {
+                await gate.suspend()
+                #expect(Task.isCancelled)
+                try Data([0]).write(to: url)
+            }
+        }
+        await gate.started()
+        if cancelModel { model.cancelRawSignTranslation() } else { task.cancel() }
+        await gate.resume()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(model.rawCaptureTask == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
 }

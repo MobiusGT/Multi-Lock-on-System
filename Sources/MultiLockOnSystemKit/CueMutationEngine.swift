@@ -10,6 +10,13 @@ public struct CueLockFlags: OptionSet, Sendable, Codable, Hashable {
     public static let timing: Self = [.startTime, .endTime]
     public static let all: Self = [.text, .startTime, .endTime]
 
+    /// Check the final values, after snapping and minimum-duration clamps.
+    public func permits(text: Bool = false, start: Bool = false, end: Bool = false,
+                        structural: Bool = false) -> Bool {
+        if structural { return isDisjoint(with: .all) }
+        return (!text || canMutateText) && (!start || canMutateStart) && (!end || canMutateEnd)
+    }
+
     public var canMutateText: Bool { !contains(.text) }
     public var canMutateStart: Bool { !contains(.startTime) }
     public var canMutateEnd: Bool { !contains(.endTime) }

@@ -109,15 +109,17 @@ extension AppModel {
 
     /// UndoManager captures the reciprocal synchronously. Serialize disk-backed callbacks, even on rapid redo.
     func registerNoteUndo(name: String, manager: UndoManager?, undo: Bool = true,
+                          isCurrent: @escaping @MainActor (AppModel) -> Bool = { _ in true },
                           operation: @escaping @MainActor (AppModel, Bool) async throws -> Void) {
         manager?.registerUndo(withTarget: self) { [weak manager] model in
+            guard isCurrent(model) else { return }
             let prior = model.noteUndoTask
             model.noteUndoTask = Task {
                 await prior?.value
                 do { try await operation(model, undo) }
                 catch { model.extractionErrorMessage = error.localizedDescription }
             }
-            model.registerNoteUndo(name: name, manager: manager, undo: !undo, operation: operation)
+            model.registerNoteUndo(name: name, manager: manager, undo: !undo, isCurrent: isCurrent, operation: operation)
         }
         manager?.setActionName(name)
     }

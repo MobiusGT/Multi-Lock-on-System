@@ -276,6 +276,7 @@ extension AppModel {
         undoManager: UndoManager? = nil
     ) async throws {
         guard mode != .incompatible else { throw ZGMFXError.incompatible }
+        guard flushPendingCueEdits() else { throw CocoaError(.fileWriteUnknown) }
         let payload = mode.payload
         let presetRecord = resolveZGMFXPreset(bundle: bundle, job: job, fullRestore: payload.contains(.preset))
         let store = zgmfxStore
@@ -327,9 +328,10 @@ extension AppModel {
         }
 
         if payload.contains(.cues) {
-            replaceZGMFXCues(bundle.cueSheet, for: job.uid, undoManager: undoManager)
+            try replaceZGMFXCues(bundle.cueSheet, for: job.uid, undoManager: undoManager)
+        } else {
+            try container.mainContext.save()
         }
-        try container.mainContext.save()
 
         if payload.contains(.karaoke), let karaoke = bundle.karaoke {
             let jobUID = job.uid
@@ -436,23 +438,21 @@ extension AppModel {
         return local + incoming.filter { seen.insert(key($0)).inserted }
     }
 
-    /// Replaces the job's cues and chapters; undo restores the previous cue sheet the same way.
-    private func replaceZGMFXCues(_ sheet: ZGMFXCueSheet, for jobUID: UUID, undoManager: UndoManager?) {
-        guard let job = fetchJob(uid: jobUID) else { return }
-        let context = container.mainContext
+    func replaceZGMFXCues(_ sheet: ZGMFXCueSheet, for jobUID: UUID, undoManager: UndoManager?) throws {
+        guard flushPendingCueEdits(), let job = fetchJob(uid: jobUID) else { throw CocoaError(.fileWriteUnknown) }
         let existing = fetchCues(for: jobUID)
-        let previous = ZGMFXCueSheet(cues: existing.map(ZGMFXCue.init(record:)), chapters: job.probedChapters)
-        existing.forEach(context.delete)
-        let records = sheet.cues.map { SubtitleCue(zgmfx: $0, jobUID: jobUID) }
-        records.forEach(context.insert)
-        job.probedChapters = sheet.chapters
-        job.cueCount = records.count
-        job.flaggedCount = records.count(where: \.isFlagged)
-        try? context.save()
-        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
-            model.replaceZGMFXCues(previous, for: jobUID, undoManager: undoManager)
+        let previous = CueBatchState(job, cues: existing, selection: selectedCueUID, chapters: true)
+        let protected = Set(existing.filter { !$0.cueLocks.permits(structural: true) }.map(\.uid))
+        lastBatchSkippedLockedCount = protected.count
+        let context = container.mainContext
+        for cue in existing where !protected.contains(cue.uid) { context.delete(cue) }
+        for incoming in sheet.cues where !protected.contains(incoming.id) {
+            context.insert(SubtitleCue(zgmfx: incoming, jobUID: jobUID))
         }
-        undoManager?.setActionName("Import .zgmfx Episode")
+        job.probedChapters = sheet.chapters
+        guard finishCueBatch(previous, name: "Import .zgmfx Episode", manager: undoManager) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
     }
 
     // MARK: Acoustic Theme Fingerprints

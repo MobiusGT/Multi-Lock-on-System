@@ -40,7 +40,8 @@ struct PreFlightCoverageAndBroadcastTests {
         let schema = Schema([ExtractionJob.self, SubtitleCue.self, ShowPreset.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: schema, configurations: [config])
-        return AppModel(container: container, audioOutputEnabled: false)
+        let root = FileManager.default.temporaryDirectory.appending(path: "MLS-Tests-\(UUID().uuidString)")
+        return AppModel(container: container, audioOutputEnabled: false, assetsRootOverride: root)
     }
 
     // MARK: - 1. CropBlockDetector (Letterbox, Pillarbox, Flash Resilience, Even-Pixel Alignment)
@@ -514,6 +515,52 @@ struct PreFlightCoverageAndBroadcastTests {
         defer { try? FileManager.default.removeItem(at: file) }
         try Data(count: 16 * 1024 * 1024 + 1).write(to: file)
         #expect(throws: CocoaError.self) { _ = try BroadcastCaptionParser.parseFile(at: file) }
+    }
+
+    @Test("A2-32 cancelled pre-flight and sound scans cannot finish the replacement")
+    @MainActor func replacedScans() async throws {
+        let model = try Self.makeInMemoryModel()
+        let id = UUID()
+        let first = TestSuspension(), second = TestSuspension()
+        model.startPreFlightWork(jobUID: id) { progress in
+            await first.suspend()
+            progress(0.99, "stale")
+            throw CancellationError()
+        }
+        await first.started()
+        let old = model.preFlightTask
+        model.startPreFlightWork(jobUID: id) { _ in await second.suspend(); throw CancellationError() }
+        await second.started()
+        await first.resume()
+        await old?.value
+        await Task.yield()
+        #expect(model.preFlightProgressText != "stale" && model.isRunningPreFlight)
+        let current = try #require(model.preFlightTask)
+        model.cancelSourcePreFlight()
+        #expect(current.isCancelled)
+        await second.resume()
+        await current.value
+
+        let a = TestSuspension(), b = TestSuspension()
+        model.startSoundScanWork(keyID: id) { progress in
+            await a.suspend()
+            progress(0.99)
+            throw CancellationError()
+        }
+        await a.started()
+        let stale = model.soundEventTask
+        model.startSoundScanWork(keyID: id) { _ in await b.suspend(); return [] }
+        await b.started()
+        await a.resume()
+        await stale?.value
+        await Task.yield()
+        #expect(model.soundEventScanProgress != 0.99 && model.isScanningSoundEvents)
+        let replacement = try #require(model.soundEventTask)
+        model.cancelSoundEventScan()
+        #expect(replacement.isCancelled)
+        await b.resume()
+        await replacement.value
+        #expect(model.soundEventsByScopeID[id] == nil)
     }
 
 }

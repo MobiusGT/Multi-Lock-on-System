@@ -38,7 +38,8 @@ struct SubtitleRelayTranslatorTests {
         let schema = Schema([ExtractionJob.self, SubtitleCue.self, ShowPreset.self])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         let container = try ModelContainer(for: schema, configurations: [config])
-        return AppModel(container: container, audioOutputEnabled: false)
+        let root = FileManager.default.temporaryDirectory.appending(path: "MLS-Tests-\(UUID().uuidString)")
+        return AppModel(container: container, audioOutputEnabled: false, assetsRootOverride: root)
     }
 
     // MARK: - 1. Video-Optional Parsing & All 3 Modes
@@ -471,6 +472,20 @@ struct SubtitleRelayTranslatorTests {
         #expect(!engContent.contains("Tanaka-senpai"))
         #expect(enmContent.contains("Good morning, Tanaka-senpai."))
 
+        // A protected transcript at the second destination must prevent even the first write.
+        let protected = tempDir.appending(path: "Existing.enm.ass")
+        try Data("source".utf8).write(to: protected)
+        var options = SubtitleExportOptions()
+        options.protectedInputURLs = [protected]
+        #expect(throws: SubtitleExportError.self) {
+            try SubtitleRelayTranslationEngine.exportStandalone(
+                items: dualItems, mode: .transcriptGroundedRelay, targetLanguage: .english,
+                dualHonorificsEnabled: true, format: .ass, stem: "Existing", to: tempDir, options: options
+            )
+        }
+        #expect(try Data(contentsOf: protected) == Data("source".utf8))
+        #expect(!FileManager.default.fileExists(atPath: tempDir.appending(path: "Existing.eng.ass").path))
+
         // Non-English targets: Spanish, French, Brazilian Portuguese
         let nonEnglishItems = [
             RelayCueDraftItem(
@@ -635,7 +650,106 @@ struct SubtitleRelayTranslatorTests {
             await gate.resume()
             await first.value
             #expect((transcript ? model.relayTranscriptCues : model.relayPrimaryCues) == [b])
+            #expect((transcript ? model.relayTranscriptInputURLs : model.relayPrimaryInputURLs) == [url])
         }
+    }
+
+    @Test("A2-29 malformed marker order, count and raw line breaks retain the complete source")
+    func malformedMarkers() {
+        let source = "{\\an8}a\\Nb\\Nc{\\i1}d{\\i0}"
+        let envelope = ASSTagSafeTranslationEnvelope.extract(from: source)
+        for response in ["x⟪ASS_0⟫⟪ASS_0⟫y⟪ASS_1⟫z⟪ASS_2⟫w", "x⟪ASS_2⟫z⟪ASS_1⟫w⟪ASS_0⟫y",
+                         "x⟪ASS_0⟫y⟪ASS_2⟫w", "x\ny", "a⟪ASS_0⟫b⟪ASS_1⟫c⟪ASS_2⟫d⟪ASS_3⟫"] {
+            #expect(envelope.reinject(translatedTokenizedText: response) == source)
+        }
+        #expect(envelope.reinject(translatedTokenizedText: "x⟪ASS_0⟫y⟪ASS_1⟫z⟪ASS_2⟫w") == "{\\an8}x\\Ny\\Nz{\\i1}w{\\i0}")
+    }
+
+    @Test("A2-27 prior source progress, result, failure and apply targets cannot leak",
+          arguments: [SubtitleTranslationBackend.mlsAIProvider, .appleOnDeviceTranslation])
+    @MainActor func staleRelay(_ backend: SubtitleTranslationBackend) async throws {
+        let model = try Self.makeInMemoryModel()
+        let jobA = ExtractionJob(title: "A", sourcePath: "")
+        let jobB = ExtractionJob(title: "B", sourcePath: "")
+        model.container.mainContext.insert(jobA)
+        model.container.mainContext.insert(jobB)
+        try model.container.mainContext.save()
+        model.aiDraftsWorkspaceMode = .translateCC
+        model.relayUseShowPresetContext = false
+        model.relayBackend = backend
+        let a = RelaySourceCue(index: 1, startMs: 0, endMs: 900, rawText: "A")
+        let b = RelaySourceCue(index: 1, startMs: 0, endMs: 900, rawText: "B")
+        model.relayPrimaryCues = [a]
+        model.relayTargetApplyScope = .job(jobA.uid)
+        let run = model.beginRelayRun()
+        #expect(run.request.backend == backend)
+        let gate = TestSuspension()
+        let callback = Task {
+            await gate.suspend()
+            model.relayProgress(run, completed: 1, total: 1)
+            let item = RelayCueDraftItem(cueID: a.cueID, index: 1, startMs: 0, endMs: 900,
+                                         originalCueText: "A", translatedText: "Old translation")
+            model.finishRelayTranslation(with: .init(mode: .originalCC, backend: backend, targetLanguage: .english,
+                                                     timingAnchor: .keepForeignSubTiming, items: [item]), run: run)
+            model.endRelayRun(run, error: CocoaError(.fileReadUnknown))
+        }
+        await gate.started()
+        model.relayPrimaryCues = [b]
+        #expect(model.relayRun == nil && !model.relayIsTranslating)
+        model.relayTargetApplyScope = .job(jobB.uid)
+        let new = model.beginRelayRun()
+        await gate.resume()
+        await callback.value
+        #expect(model.relayPrimaryCues == [b] && model.relayDraftItems.isEmpty)
+        #expect(model.relayErrorMessage == nil && model.relayCompletedCues == 0)
+        #expect(model.relayRun?.id == new.id && model.resolvedRelayApplyScope == .job(jobB.uid))
+        model.relayTranscriptCues = [a]
+        #expect(model.relayRun == nil)
+        _ = model.beginRelayRun()
+        model.aiDraftsWorkspaceMode = .translateForeignSubs
+        #expect(model.relayRun == nil)
+        _ = model.beginRelayRun()
+        model.relayTargetApplyScope = .job(jobA.uid)
+        #expect(model.relayRun == nil)
+    }
+
+    @Test("A2-30 timing-only Relay edits and inserted evidence survive repeated undo")
+    @MainActor func relayHistory() throws {
+        let model = try Self.makeInMemoryModel()
+        let job = ExtractionJob(title: "Relay", sourcePath: "")
+        model.container.mainContext.insert(job)
+        let cue = SubtitleCue(jobUID: job.uid, index: 1, startMs: 0, endMs: 900,
+                              engineAText: "evidence", engineBText: "B", editedText: "Same")
+        cue.userApprovedText = true
+        cue.hasLowTimingConfidence = true
+        model.container.mainContext.insert(cue)
+        try model.container.mainContext.save()
+        let before = CueEditState(cue)
+        let added = UUID()
+        let items = [
+            RelayCueDraftItem(cueID: cue.uid, index: 1, startMs: 20, endMs: 900, originalCueText: "Same", translatedText: "Same"),
+            RelayCueDraftItem(cueID: added, index: 2, startMs: 1000, endMs: 2000, actorName: "Lead",
+                              originalCueText: "Original", translatedText: "Translated"),
+        ]
+        let undo = UndoManager()
+        model.beforeModelSave = { throw CocoaError(.fileWriteNoPermission) }
+        #expect(model.applyRelayTranslationToJob(job.uid, items: items, undoManager: undo) == 0)
+        #expect(model.fetchCues(for: job.uid).map(CueEditState.init) == [before])
+        #expect(model.extractionErrorMessage != nil && !undo.canUndo)
+        model.beforeModelSave = nil
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        let count = model.applyRelayTranslationToJob(job.uid, items: items, undoManager: undo)
+        undo.endUndoGrouping()
+        let after = model.fetchCues(for: job.uid).map(CueEditState.init)
+        #expect(count == 2 && cue.userModifiedTiming && !cue.userModifiedText)
+        undo.undo()
+        #expect(model.fetchCues(for: job.uid).map(CueEditState.init) == [before] && !undo.canUndo)
+        undo.redo()
+        #expect(model.fetchCues(for: job.uid).map(CueEditState.init) == after)
+        #expect(model.fetchCue(uid: added)?.engineAText == "Original")
+        undo.undo()
+        #expect(model.fetchCues(for: job.uid).map(CueEditState.init) == [before])
     }
 
 }

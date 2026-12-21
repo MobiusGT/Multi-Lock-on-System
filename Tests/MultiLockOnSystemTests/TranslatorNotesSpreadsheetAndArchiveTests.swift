@@ -1240,6 +1240,28 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         #expect(!FileManager.default.fileExists(atPath: store.notesURL.path))
     }
 
+    @Test("A2-20 failed mixed review save restores the job and Sub Compare without history")
+    @MainActor func failedReviewCommit() throws {
+        let root = try Self.makeTempDir("mixed-review")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try Self.makeIsolatedModel(rootDirectory: root)
+        let job = ExtractionJob(title: "Review", sourcePath: "")
+        let cue = SubtitleCue(jobUID: job.uid, index: 1, startMs: 1, endMs: 1000, engineAText: "A", engineBText: "", editedText: "A")
+        model.container.mainContext.insert(job)
+        model.container.mainContext.insert(cue)
+        try model.container.mainContext.save()
+        let row = SubCompareRow(rowIndex: 1, cells: [:], status: .identical, masterText: "A", masterEndMs: 1000)
+        model.subCompareRows = [row]
+        let undo = UndoManager()
+        model.beforeModelSave = { throw CocoaError(.fileWriteNoPermission) }
+        let count = model.applyCueRewrites([
+            .init(source: .job(job.uid), cueID: cue.uid, expectedText: "A", newText: "B"),
+            .init(source: .subCompare(sessionID: model.subCompareSessionID), cueID: row.id, expectedText: "A", newText: "B"),
+        ], actionName: "Review", undoManager: undo)
+        #expect(count == 0 && !undo.canUndo && model.extractionErrorMessage != nil)
+        #expect(cue.editedText == "A" && !cue.userModifiedText && model.subCompareRows == [row])
+    }
+
     @Test("A2-20 and A2-40 obsolete note reads and session undo are inert")
     @MainActor func noteSession() async throws {
         let root = try Self.makeTempDir("notes-session")
@@ -1271,8 +1293,52 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         model.subCompareRows = []
         undo.undo()
         await model.noteUndoTask?.value
-        #expect(model.subCompareRows.isEmpty)
+        #expect(model.subCompareRows.isEmpty && !undo.canRedo)
         #expect(try model.translatorNotesStore(for: id).load().first?.noteText == "note")
+    }
+
+    @Test("A2-19 spreadsheet apply skips edits to live text, timing and note identity after preview")
+    @MainActor func staleSpreadsheet() async throws {
+        let root = try Self.makeTempDir("stale")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try Self.makeIsolatedModel(rootDirectory: root)
+        let job = ExtractionJob(title: "Preview", sourcePath: "")
+        model.container.mainContext.insert(job)
+        let cues = (1...4).map { i in
+            SubtitleCue(jobUID: job.uid, index: i, startMs: i * 1000, endMs: i * 1000 + 900,
+                        engineAText: "A", engineBText: "", editedText: "A")
+        }
+        for cue in cues { model.container.mainContext.insert(cue) }
+        try model.container.mainContext.save()
+        let scope = CheckpointScope.job(job.uid)
+        let inputs = try await model.spreadsheetCueInputs(for: scope)
+        var rows = try SpreadsheetRoundTripEngine.parse(data: SpreadsheetRoundTripEngine.exportCSV(cues: inputs), format: .csv)
+        for i in rows.indices { rows[i].translatedText = "B" }
+        rows[2].translatorNote = "imported"
+        let preview = SpreadsheetRoundTripEngine.planImport(parsedRows: rows, currentCues: inputs, format: .csv)
+        let plan = SpreadsheetRoundTripEngine.buildApplyPlan(plan: preview, currentSnapshots: model.currentCheckpointCues(for: scope),
+                                                            locksByCueID: [:])
+        cues[0].editedText = "New"
+        cues[1].startMs += 50
+        try model.container.mainContext.save()
+        let refreshed = SpreadsheetRoundTripEngine.buildApplyPlan(
+            plan: preview, currentSnapshots: model.currentCheckpointCues(for: scope), locksByCueID: [:]
+        )
+        #expect(refreshed.skippedStaleCount == 2 && refreshed.textUpdatesByCueID.count == 2)
+        #expect(refreshed.textUpdatesByCueID[cues[0].uid] == nil && refreshed.textUpdatesByCueID[cues[1].uid] == nil)
+        let local = TranslatorNoteRecord(cueID: cues[2].uid, startMs: 3000, endMs: 3900, noteText: "local")
+        try await model.upsertTranslatorNote(local, projectID: job.uid)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        let count = await model.applySpreadsheetImport(plan, scope: scope, undoManager: undo)
+        undo.endUndoGrouping()
+        #expect(count == 1 && model.lastBatchSkippedStaleCount == 3)
+        #expect(cues.map(\.editedText) == ["New", "A", "A", "B"])
+        undo.undo()
+        await model.noteUndoTask?.value
+        #expect(cues.map(\.editedText) == ["New", "A", "A", "A"] && cues[1].startMs == 2050)
+        #expect(try model.translatorNotesStore(for: job.uid).load().first?.noteText == "local")
     }
 
 }

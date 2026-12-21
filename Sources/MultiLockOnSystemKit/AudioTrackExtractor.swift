@@ -78,6 +78,18 @@ public enum AudioTrackExtractor: Sendable {
         ]
     }
 
+    public static func sourceID(videoPath: String, track: Int) -> String {
+        "\(track)\n\(videoPath)"
+    }
+
+    public static func matchesSource(_ wav: URL, videoPath: String, track: Int) -> Bool {
+        let marker = wav.deletingLastPathComponent().appending(path: "audio.source")
+        guard let data = try? SafeFiles.read(marker, limit: 64 * 1024),
+              String(decoding: data, as: UTF8.self) == sourceID(videoPath: videoPath, track: track)
+        else { return false }
+        return SafeFiles.regular(wav, limit: Int.max) && isValidWaveFile(at: wav)
+    }
+
     /// Verifies that a file on disk begins with a valid `RIFF....WAVE` header and has PCM payload bytes.
     public static func isValidWaveFile(at url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }

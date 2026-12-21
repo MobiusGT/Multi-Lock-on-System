@@ -241,6 +241,7 @@ public struct SelectiveReextractionPlan: Equatable, Sendable {
 
 /// Verified atomic apply result built via `CueMutationEngine` (respecting `CueLockFlags`).
 public struct SelectiveReextractionApplyOutcome: Equatable, Sendable {
+    public var skippedStaleCount = 0
     public var transaction: CueMutationTransaction
     public var appliedCueIDs: Set<UUID>
     public var skippedLockedCount: Int
@@ -327,9 +328,14 @@ public enum SelectiveReextractionPlanner: Sendable {
         let cueByID = Dictionary(uniqueKeysWithValues: currentCues.map { ($0.id, $0) })
         var operations: [CueMutationOperation] = []
         var skippedLocked = 0
+        var stale = 0
 
         for item in items {
-            guard let existing = cueByID[item.cueID] else { continue }
+            guard let existing = cueByID[item.cueID], existing.text == item.beforeText,
+                  existing.startMs == item.startMs, existing.endMs == item.endMs else {
+                if item.isIncluded && item.hasChange { stale += 1 }
+                continue
+            }
             if existing.locks.isTextLocked {
                 if item.hasChange { skippedLocked += 1 }
                 continue
@@ -340,12 +346,14 @@ public enum SelectiveReextractionPlanner: Sendable {
 
         let transaction = try CueMutationEngine.apply(.batch(operations), to: currentCues, respectLocks: true)
         let diff = buildCheckpointDiff(before: currentCues, after: transaction.afterSnapshot)
-        return SelectiveReextractionApplyOutcome(
+        var outcome = SelectiveReextractionApplyOutcome(
             transaction: transaction,
             appliedCueIDs: transaction.changedCueIDs,
             skippedLockedCount: max(skippedLocked, transaction.skippedLockedCueIDs.count),
             checkpointDiff: diff
         )
+        outcome.skippedStaleCount = stale
+        return outcome
     }
 
     private static func previewRecords(

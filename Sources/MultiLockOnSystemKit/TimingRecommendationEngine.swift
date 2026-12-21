@@ -488,7 +488,8 @@ public enum TimingRecommendationEngine: Sendable {
         speechIntervals: [SpeechInterval] = [],
         sceneCutMs: [Int] = [],
         minDisplayMs: Int = defaultMinDisplayMs,
-        preserveManualOverrides: Bool = true
+        preserveManualOverrides: Bool = true,
+        onLocked: (UUID) -> Void = { _ in }
     ) -> [SubCompareRow] {
         guard !rows.isEmpty else { return [] }
         let sortedSpeech = speechIntervals.sorted { $0.startMs < $1.startMs }
@@ -506,11 +507,21 @@ public enum TimingRecommendationEngine: Sendable {
 
         var updated = rows
 
+        func protect(_ index: Int, _ candidate: inout SubCompareRow) {
+            let original = rows[index]
+            if !original.cueLocks.permits(start: original.masterStartMs != candidate.masterStartMs,
+                                          end: original.masterEndMs != candidate.masterEndMs) {
+                candidate = original
+                onLocked(original.id)
+            }
+        }
+
         switch mode {
         case .recommendedTrack:
             let preferredSlot = pinnedSlot ?? recommendedSlot
             for i in updated.indices {
                 if preserveManualOverrides && updated[i].timingSource == .manual { continue }
+                defer { protect(i, &updated[i]) }
                 if let cell = updated[i].cells[preferredSlot] {
                     updated[i].masterStartMs = cell.startMs
                     updated[i].masterEndMs = cell.endMs
@@ -525,6 +536,7 @@ public enum TimingRecommendationEngine: Sendable {
         case .bestPerLine:
             for i in updated.indices {
                 if preserveManualOverrides && updated[i].timingSource == .manual { continue }
+                defer { protect(i, &updated[i]) }
                 let prevEnd = i > 0 ? updated[i - 1].masterEndMs : nil
                 let nextStart = i + 1 < updated.count ? earliestStart(in: updated[i + 1]) : nil
                 if let bestCell = bestCellForRow(
@@ -544,6 +556,7 @@ public enum TimingRecommendationEngine: Sendable {
         case .autoTiming:
             for i in updated.indices {
                 if preserveManualOverrides && updated[i].timingSource == .manual { continue }
+                defer { protect(i, &updated[i]) }
                 let prevEnd = i > 0 ? updated[i - 1].masterEndMs : nil
                 let nextStart = i + 1 < updated.count ? earliestStart(in: updated[i + 1]) : nil
                 let baseCell = bestCellForRow(
@@ -569,7 +582,7 @@ public enum TimingRecommendationEngine: Sendable {
             }
 
             // Forward non-overlap pass on standard dialogue rows (leaving simultaneous top signs untouched)
-            resolveDialogueOverlaps(in: &updated, preserveManualOverrides: preserveManualOverrides)
+            resolveDialogueOverlaps(in: &updated, preserveManualOverrides: preserveManualOverrides, onLocked: onLocked)
         }
 
         return updated
@@ -583,7 +596,8 @@ public enum TimingRecommendationEngine: Sendable {
         customEndMs: Int? = nil,
         speechIntervals: [SpeechInterval] = [],
         sceneCutMs: [Int] = [],
-        minDisplayMs: Int = defaultMinDisplayMs
+        minDisplayMs: Int = defaultMinDisplayMs,
+        onLocked: () -> Void = {}
     ) -> SubCompareRow {
         var copy = row
         switch source {
@@ -610,6 +624,11 @@ public enum TimingRecommendationEngine: Sendable {
             copy.masterStartMs = start
             copy.masterEndMs = end
             copy.timingSource = .manual
+        }
+        guard row.cueLocks.permits(start: row.masterStartMs != copy.masterStartMs,
+                                   end: row.masterEndMs != copy.masterEndMs) else {
+            onLocked()
+            return row
         }
         return copy
     }
@@ -679,13 +698,16 @@ public enum TimingRecommendationEngine: Sendable {
 
     private static func resolveDialogueOverlaps(
         in rows: inout [SubCompareRow],
-        preserveManualOverrides: Bool
+        preserveManualOverrides: Bool,
+        onLocked: (UUID) -> Void
     ) {
         var lastDialogueIndex: Int? = nil
         for i in rows.indices {
             guard !rows[i].masterIsTopZone else { continue }
             if let prevIdx = lastDialogueIndex {
                 if rows[prevIdx].masterEndMs > rows[i].masterStartMs {
+                    let previous = rows[prevIdx]
+                    let current = rows[i]
                     let prevCanEdit = !(preserveManualOverrides && rows[prevIdx].timingSource == .manual)
                     let currCanEdit = !(preserveManualOverrides && rows[i].timingSource == .manual)
                     if prevCanEdit && rows[i].masterStartMs > rows[prevIdx].masterStartMs + 200 {
@@ -695,6 +717,13 @@ public enum TimingRecommendationEngine: Sendable {
                         rows[i].masterEndMs = max(rows[i].masterStartMs + 250, rows[i].masterEndMs)
                     } else if prevCanEdit {
                         rows[prevIdx].masterEndMs = max(rows[prevIdx].masterStartMs + 100, rows[i].masterStartMs)
+                    }
+                    for (index, original) in [(prevIdx, previous), (i, current)] {
+                        if !original.cueLocks.permits(start: original.masterStartMs != rows[index].masterStartMs,
+                                                     end: original.masterEndMs != rows[index].masterEndMs) {
+                            rows[index] = original
+                            onLocked(original.id)
+                        }
                     }
                 }
             }

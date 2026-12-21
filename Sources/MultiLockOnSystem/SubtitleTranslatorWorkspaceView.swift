@@ -99,8 +99,8 @@ struct SubtitleTranslatorWorkspaceView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .translationTask(model.relayAppleTranslationConfiguration) { session in
-            await model.executeAppleRelayTranslation(session: session)
+        .translationTask(model.relayAppleTranslationConfiguration) { [run = model.relayRun] session in
+            await model.executeAppleRelayTranslation(session: session, run: run)
         }
         .sheet(item: $model.relayPendingDiffApply) { session in
             RelayCheckpointDiffSheetView(session: session, undoManager: undoManager)

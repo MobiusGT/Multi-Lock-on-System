@@ -229,6 +229,7 @@ public enum SpreadsheetConflictResolution: String, CaseIterable, Codable, Identi
 
 /// Complete re-import analysis comparing parsed spreadsheet rows against current episode cues.
 public struct SpreadsheetImportPlan: Equatable, Sendable {
+    public var expectedCues: [UUID: SpreadsheetCueInput] = [:]
     public var format: SpreadsheetFormat
     public var rows: [SpreadsheetImportRow]
     public var cleanUpdateCount: Int
@@ -282,6 +283,8 @@ public struct SpreadsheetNoteUpdate: Equatable, Sendable {
 
 /// Concrete text and translator-note changes bridged through `CheckpointDiffEngine` for atomic `⌘Z` commit.
 public struct SpreadsheetApplyPlan: Equatable, Sendable {
+    public var skippedStaleCount = 0
+    public var expectedCues: [UUID: SpreadsheetCueInput] = [:]
     public var diff: CheckpointDiffResult
     public var textUpdatesByCueID: [UUID: String]
     public var noteUpdates: [SpreadsheetNoteUpdate]
@@ -580,7 +583,7 @@ public enum SpreadsheetRoundTripEngine: Sendable {
             ))
         }
 
-        return SpreadsheetImportPlan(
+        var plan = SpreadsheetImportPlan(
             format: format,
             rows: results,
             cleanUpdateCount: cleanCount,
@@ -589,6 +592,8 @@ public enum SpreadsheetRoundTripEngine: Sendable {
             unchangedCount: unchangedCount,
             unknownCueCount: unknownCount
         )
+        plan.expectedCues = cuesByID
+        return plan
     }
 
     /// Bridges approved rows from `plan` into `CheckpointDiffEngine.diff` (Before → After) and builds a
@@ -650,6 +655,18 @@ public enum SpreadsheetRoundTripEngine: Sendable {
             }
         }
 
+        // A refreshed preview must not silently adopt a new baseline for a previously approved edit.
+        let current = Dictionary(currentSnapshots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let affected = Set(textUpdates.keys).union(noteUpdates.map(\.cueID))
+        let stale = affected.filter { id in
+            guard let expected = plan.expectedCues[id] else { return false }
+            guard let snapshot = current[id] else { return true }
+            return snapshot.text != expected.currentText || snapshot.startMs != expected.startMs ||
+                snapshot.endMs != expected.endMs
+        }
+        for id in stale { textUpdates[id] = nil }
+        noteUpdates.removeAll { stale.contains($0.cueID) }
+
         let proposedSnapshots: [CheckpointCueSnapshot] = currentSnapshots.map { snapshot in
             guard let newText = textUpdates[snapshot.id] else { return snapshot }
             var copy = snapshot
@@ -664,12 +681,15 @@ public enum SpreadsheetRoundTripEngine: Sendable {
             options: CheckpointDiffOptions(matchByTime: false, compareStyleProfiles: false)
         )
 
-        return SpreadsheetApplyPlan(
+        var apply = SpreadsheetApplyPlan(
             diff: diff,
             textUpdatesByCueID: textUpdates,
             noteUpdates: noteUpdates,
             skippedLockedCount: plan.skippedLockedCount + extraSkippedLocked
         )
+        apply.skippedStaleCount = stale.count
+        apply.expectedCues = plan.expectedCues.filter { affected.contains($0.key) && !stale.contains($0.key) }
+        return apply
     }
 
     // MARK: - CSV Codec (RFC 4180)
