@@ -16,7 +16,29 @@ How each project is used:
 
 | Project | License | Use in MLS |
 | --- | --- | --- |
-| PsychoFrame | GPL-3.0 (`PsychoFrameDeps-gpl.xcframework`) | Sole embedded playback engine for video, audio, waveform and libass subtitle preview. The GPL-3.0 dependency flavor is compatible with AGPL-3.0 under Section 13 for FOSS releases. Proprietary builds require the LGPL PsychoFrame flavor. |
+| [PsychoFrame](https://github.com/MobiusGT/Psycho-Frame) v0.4.2 | GPL-3.0 (`PsychoFrameDeps-gpl.xcframework`, release `deps-0.4.0`) | Sole embedded playback engine for video, audio, waveform and libass subtitle preview, disc and PGS reading, rendered subtitle checks and color sampling. The GPL-3.0 dependency flavor is compatible with AGPL-3.0 under Section 13 for FOSS releases. Proprietary builds require the LGPL PsychoFrame flavor. |
+
+### Static libraries inside `deps-0.4.0` (GPL flavor)
+
+| Project | Version | License |
+| --- | --- | --- |
+| [FFmpeg](https://ffmpeg.org) (libavformat, libavcodec, libavfilter, libavutil, libswscale, libswresample) | 9.1 | GPL-3.0-or-later as configured |
+| [zimg](https://github.com/sekrit-twc/zimg) (libzimg) | v3.0.6 | WTFPL v2 |
+| [libass](https://github.com/libass/libass) | 0.17.5 | ISC |
+| [dav1d](https://code.videolan.org/videolan/dav1d) | 1.5.4 | BSD-2-Clause |
+| [FreeType](https://freetype.org) | 2.15.0 | FreeType Project License |
+| [FriBidi](https://github.com/fribidi/fribidi) | 1.0.17 | LGPL-2.1-or-later |
+| [HarfBuzz](https://github.com/harfbuzz/harfbuzz) | 15.0.0 | Old MIT |
+| [libdvdread](https://code.videolan.org/videolan/libdvdread) | 7.1.1 | GPL-2.0-or-later |
+| [libdvdnav](https://code.videolan.org/videolan/libdvdnav) | 7.0.0 | GPL-2.0-or-later |
+
+Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
+
+PsychoFrame's [THIRD_PARTY_LICENSES.md](https://github.com/MobiusGT/Psycho-Frame/blob/v0.4.2/THIRD_PARTY_LICENSES.md) lists the source archives, checksums, patches and build scripts. MLS contains no AACS, BD+ or CSS decryption code and reads only decrypted Blu-ray folders. libdvdread may load a libdvdcss library that the user has installed separately.
+
+## Sample Content
+
+*MLS Sample — Rooftop Signal (CC0)* is 100% original work written for this project and dedicated to the public domain under [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). It contains text only. It includes no third-party media, artwork, audio or font files, and its styles name the macOS system font Helvetica Neue without embedding it.
 
 ## Worker Packages
 
@@ -24,13 +46,25 @@ How each project is used:
 | --- | --- | --- |
 | [FontCollector](https://github.com/moi15moi/FontCollector) | MIT | `mastering` extra. Export font collection, glyph coverage checks and variable-font collections for MKV attachments (`font_mastering.py`). |
 | [VideoTimestamps](https://github.com/moi15moi/VideoTimestamps) | MIT | `mastering` extra. Exact per-frame timestamps for frame-boundary timing snap, including variable frame rate video (`frame_timing.py`). |
+| [NumPy](https://numpy.org) | BSD-3-Clause | Core worker. Image and audio math, including the built-in `spectral_vocal_focus` vocal isolation (NumPy and Python's `wave` module, no model). |
+| [Pillow](https://python-pillow.org) | MIT-CMU | Core worker. Cue images and contact sheets. |
+| [HTTPX](https://github.com/encode/httpx) | BSD-3-Clause | Core worker. Requests to providers and servers the user configures. |
+| [openai-python](https://github.com/openai/openai-python) | Apache-2.0 | Core worker. Opt-in requests to OpenAI-compatible endpoints the user configures. |
 | [cutlet](https://github.com/polm/cutlet) | MIT | `romanize` extra. Japanese romanization in ASCII Modified Hepburn without macrons (`use_foreign_spelling=False`). |
-| [fugashi](https://github.com/polm/fugashi) | MIT | `romanize` extra. MeCab tokenizer wrapper used by cutlet. |
+| [fugashi](https://github.com/polm/fugashi) | MIT and BSD-3-Clause | `romanize` extra. MeCab tokenizer wrapper used by cutlet. |
 | [unidic-lite](https://github.com/polm/unidic-lite) | MIT (package). Bundled UniDic data: BSD-3-Clause, GPL-2.0 or LGPL-2.1 at the recipient's choice | `romanize` extra. Japanese dictionary for fugashi and cutlet. |
+| [pykakasi](https://codeberg.org/miurahr/pykakasi) | GPL-3.0-or-later | `romanize` extra. Fallback Japanese readings. |
+| [pypinyin](https://github.com/mozillazg/python-pinyin) | MIT | `romanize` extra. Chinese romanization. |
+| [korean-romanizer](https://github.com/osori/korean-romanizer) | GPL-3.0 | `romanize` extra. Korean romanization. |
 | [pysubs2](https://github.com/tkarabela/pysubs2) | MIT | Core worker. Reading and writing subtitle files. |
 | [google-genai](https://github.com/googleapis/python-genai) | Apache-2.0 | Core worker. Opt-in Gemini requests when the user saves a Gemini API key. |
 | [mlx-whisper](https://github.com/ml-explore/mlx-examples) | MIT | `audio` extra. Local Apple Silicon speech-to-text for Stage 1.5. |
 | [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) | MIT | `mlx-vlm` extra. Local Apple Silicon vision and language models for Stage 2 and Stage 2.5. |
+| [haas-mlx](https://github.com/matsuurajun/haas-mlx) | See the upstream repository | `audio-haas` extra. Runs the Haas-ja speech model. |
+| [Transformers](https://github.com/huggingface/transformers) and [Accelerate](https://github.com/huggingface/accelerate) | Apache-2.0 | `audio-hf` and `diarization` extras. Local speech and speaker models. |
+| [PyTorch](https://pytorch.org) | BSD-3-Clause | `audio-hf` and `diarization` extras. |
+| [RapidOCR](https://github.com/RapidAI/RapidOCR) | Apache-2.0 | `paddle` extra. Local OCR through ONNX Runtime. |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | MIT | `paddle` extra. |
 
 ## External Tools
 
@@ -39,12 +73,21 @@ How each project is used:
 | [FFmpeg](https://ffmpeg.org) | LGPL-2.1-or-later, or GPL-2.0-or-later for builds with GPL components | `ffmpeg` and `ffprobe` for probing, audio extraction, frame capture and the MKV mux fallback. Not bundled. |
 | [MKVToolNix](https://mkvtoolnix.download) (`mkvmerge`) | GPL-2.0 | Preferred non-destructive MKV muxing with subtitle tracks, fonts and chapters. Not bundled. |
 | [uv](https://github.com/astral-sh/uv) | MIT or Apache-2.0 | Creates and syncs the Python worker environment and runs the worker. Not bundled. |
+| [Demucs](https://github.com/adefossez/demucs) | MIT | Optional. Used for vocal isolation only when the user has already installed `demucs`. MLS does not install or bundle it, and the tool manages its own model files. |
+| [audio-separator](https://github.com/nomadkaraoke/python-audio-separator) | MIT | Optional. Used for vocal isolation only when the user has already installed `audio-separator`. MLS does not install or bundle it, and the tool manages its own model files. |
 
 ## Downloaded Models
 
+MLS ships no model weights. Each license is the one stated on the upstream model card, so check the card before use. Models enter the local cache only when the user downloads them, and custom model IDs are the user's choice.
+
 | Project | License | Use in MLS |
 | --- | --- | --- |
+| [kotoba-tech/kotoba-whisper-v2.2](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.2), [mlx-community/whisper-large-v3-turbo](https://huggingface.co/mlx-community/whisper-large-v3-turbo), [litagin/anime-whisper](https://huggingface.co/litagin/anime-whisper), [jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf](https://huggingface.co/jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf), [mrjnzzz/Haas-ja-v1.0-mlx](https://huggingface.co/mrjnzzz/Haas-ja-v1.0-mlx) | As stated on each upstream model card | Optional Stage 1.5 speech-to-text. |
+| [jaykwok/MOSS-Transcribe-Diarize-JA-Anime](https://huggingface.co/jaykwok/MOSS-Transcribe-Diarize-JA-Anime) | As stated on the upstream model card | Optional Stage 1.5 transcription and speaker labels. |
+| [mlx-community](https://huggingface.co/mlx-community) PaddleOCR-VL 1.8, Gemma 4 (E4B, 12B, 26B-A4B, 31B) and Qwen 3.8 27B builds | As stated on each upstream model card | Optional local Vision OCR and language models. |
 | [microsoft/wavlm-base-plus-sv](https://huggingface.co/microsoft/wavlm-base-plus-sv) | As stated on the upstream model card | `diarization` extra. Speaker embeddings for matching speakers across audio chunks. Downloaded by the user on demand and not redistributed. |
+
+Apple Vision, SpeechAnalyzer, Foundation Models, Translation, SoundAnalysis and Natural Language are macOS system frameworks. Their models are supplied by macOS and are not redistributed.
 
 ## Architectural References
 

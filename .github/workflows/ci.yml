@@ -12,8 +12,8 @@ permissions:
 
 jobs:
   test:
-    name: Test & Lint (macOS 26 arm64)
-    runs-on: macos-26
+    name: Test, Lint & Bundle (macOS 27 arm64)
+    runs-on: macos-27
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -32,15 +32,25 @@ jobs:
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
 
+      - name: Check the worker lockfile
+        working-directory: worker
+        run: uv lock --check
+
       - name: Install Python worker test dependencies
         working-directory: worker
-        run: uv sync --frozen --python 3.12 --extra dev --extra romanize
+        run: uv sync --locked --python 3.12 --extra dev --extra mastering --extra romanize
 
       - name: Run Swift unit tests
         run: swift test
 
       - name: Run Python worker tests
-        run: worker/.venv/bin/pytest worker/tests -q
+        working-directory: worker
+        run: uv run --locked --extra dev --extra mastering --extra romanize pytest
 
       - name: Run layout grid lint
         run: ./tools/grid-lint.sh
+
+      - name: Build and check the app bundle
+        run: |
+          ./build.sh
+          ./tools/check-bundle.sh "$HOME/Applications/Multi Lock-on System.app"

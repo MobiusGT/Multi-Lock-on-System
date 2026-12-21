@@ -998,7 +998,6 @@ final class AppModel {
     var workerProcessBox = WorkerProcessBox()
 
     /// 12-20b-2 Opt-in Raw Japanese Sign OCR & Translation process handle (`AppModel+RawSigns.swift`).
-    @ObservationIgnored
     @ObservationIgnored var rawCaptureTask: Task<Void, Error>?
     @ObservationIgnored var rawCaptureID = UUID()
     var rawSignProcessBox = WorkerProcessBox()

@@ -170,7 +170,8 @@ extension AppModel {
     @discardableResult
     func restoreProjectArchive(
         from archiveURL: URL,
-        policy: RestoreConflictPolicy = .createAsNewCopy
+        policy: RestoreConflictPolicy = .createAsNewCopy,
+        undoManager: UndoManager? = nil
     ) async throws -> ExtractionJob? {
         try flushArchiveEdits()
         let context = container.mainContext
@@ -188,6 +189,8 @@ extension AppModel {
         ) { [self] result in
             try commitArchiveModels(result.remappedSnapshot, policy: policy)
         }
+        // Earlier undo steps describe cues that no longer exist, so ⌘Z must not replay them.
+        if policy == .replaceExisting { undoManager?.removeAllActions() }
 
         let snapshot = extracted.remappedSnapshot
         if let session = snapshot.subCompareSession {

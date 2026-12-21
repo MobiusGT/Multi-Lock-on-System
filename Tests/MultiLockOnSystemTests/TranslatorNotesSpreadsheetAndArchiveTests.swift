@@ -615,7 +615,10 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         try b.sentinel(face)
         let preview = try await model.inspectProjectArchive(at: b.file)
         #expect(!preview.matchingProjectExists && preview.matchingPresetExists && preview.matchingSessionExists)
-        let restored = try #require(try await model.restoreProjectArchive(from: b.file))
+        let undo = UndoManager()
+        undo.registerUndo(withTarget: model) { _ in }
+        let restored = try #require(try await model.restoreProjectArchive(from: b.file, undoManager: undo))
+        #expect(undo.canUndo, "A new copy leaves existing cues and their undo steps alone")
         #expect(restored.uid == b.job && restored.presetUID != b.preset)
         let newPreset = try #require(restored.presetUID)
         #expect(try String(contentsOf: sample, encoding: .utf8) == "keep")
@@ -854,7 +857,13 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         model.subCompareSessionTitle = "Previous"
         let destination = b.target.project(b.job).directory
         try b.sentinel(destination.appending(path: "translator_notes/notes.json"))
-        let restored = try #require(try await model.restoreProjectArchive(from: b.file, policy: .replaceExisting))
+        let undo = UndoManager()
+        undo.registerUndo(withTarget: model) { _ in Issue.record("Replayed an edit from before the restore") }
+        #expect(undo.canUndo)
+        let restored = try #require(
+            try await model.restoreProjectArchive(from: b.file, policy: .replaceExisting, undoManager: undo)
+        )
+        #expect(!undo.canUndo && !undo.canRedo)
         #expect(restored.title == "Restored")
         #expect(model.karaokeLyricsText == "new" && model.subCompareSessionTitle == "Bundled")
         #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)

@@ -34,6 +34,16 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Flag | A verification reason badge marking a cue for review (`OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Unknown Term`, `STT Meaning Divergence`) | warning, issue, error tag |
 | Missing-Line Probe | A frame automatically sampled where speech occurred with no overlapping Stage 1 OCR cue | gap frame, audio probe, orphan |
 | Release Notes | Optional `<filename>_release_notes.md` summary logging approved translation revisions | changelog, diff report, QA log |
+| Honorifics Track | The English track that keeps honorifics such as `-san` and `-senpai`, titled `English (Honorifics)` and tagged with the language code `enm` so players list it separately from `eng` | honorific subs, second English, weeb track |
+| Verified Master | An exported MKV whose staged copy passed the streams, duration, subtitle, font, chapter, timing and rendered subtitle checks before replacing any earlier master | final MKV, checked file |
+| Mastering Fingerprint | The SHA-256 digest of every input that affects a master (`MasteringFingerprint` in code). A change marks the existing master `Outdated` and never invalidates a Stage Cache | export hash, checksum |
+| Cue Lock | A per-cue lock on text, start or end (`CueLockFlags` in code) that batch edits, cleanup and re-runs must respect | freeze, pin, protect flag |
+| Translator Note | A note attached to a cue. It exports as a top-aligned `TLNote` style line in `.ass`, goes to Release Notes, or stays internal | TL comment, annotation |
+| Project Archive | A portable `.mlosarchive` backup of one project with a SHA-256 manifest. It leaves out source media, caches, models and credentials | backup zip, export bundle |
+| PGS (`.sup`) | The Blu-ray bitmap subtitle format, read as a source and written from styled `.ass` on export | image subs, SUP rip |
+| Spectral Vocal Focus | Built-in local vocal isolation that lowers background music before Stage 1.5, with no model download | denoise, vocal remover |
+| Onion-Skin Verify | A translucent overlay of a reference frame or subtitle band on the video player for checking placement | ghost, overlay compare |
+| `mls-cli` | The command-line tool inside the app bundle for offline QC, export, archive checks and the CC0 sample. It never calls AI | CLI app, terminal mode |
 | Dependency | An external binary, Python environment, or local model managed under Settings > Dependencies | requirement, tool, runtime |
 
 ## Actions

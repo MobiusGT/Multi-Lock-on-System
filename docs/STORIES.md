@@ -753,7 +753,7 @@ Acceptance:
 - [manual] Checkpoints `11B-Mini2` and `11C-1a` build cleanly (`swift build`) with `TimingFixerView.swift`, `AppModel+TimingFixer.swift`, `SubtitleTimingAuditEngine.swift`, and `⌘7` sidebar/menu navigation.
 Status: done
 
-### S-055 (11B-3) Searchable vector PDF diff exporter, `.ass` font inspector, preset bundles & crop-aware safe-area overlay
+### S-055 Searchable vector PDF diff exporter, `.ass` font inspector, preset bundles & crop-aware safe-area overlay
 As the user, I can export searchable vector `Sub Compare` diff reports using CoreGraphics + CoreText (`SubComparePDFExporter.swift`, never `ImageRenderer`) with `Full`/`Condensed` modes, `Dark`/`Light` palettes, `[Sign]` tags with collapsed motion-tracked runs, optional existing AI Translation and Romaji, a timing-divergence footnote, and clickable PDF outlines, plus run `.ass` font/glyph inspection (`ASSFontInspector.swift`), opt-in cleanup rules (`SubtitleCleanupEngine`), Export pre-flight, Show Preset `.json` bundles, and crop-aware safe-area guides.
 Screens: sub-compare, export-sheet, presets-glossary
 Depends: S-049
@@ -785,11 +785,11 @@ Acceptance:
 - [manual] Checkpoint `11C-1b` builds cleanly (`swift build` and `py_compile`) with `DialoguePolisherView.swift`, `AppModel+DialoguePolisher.swift`, `DialoguePolisherHelpers.swift`, and `line_polish.py`.
 Status: done
 
-### S-055 (11C-2b) Season-Wide Batch Consistency Dashboard
+### S-055b Season-Wide Batch Consistency Dashboard
 As the user, after running or loading multiple episodes from a season, I can toggle a Season Consistency panel inside `Capture & Queue` (`⌘1`) to inspect cross-episode Show Glossary drift, honorifics policy mismatches, font/style inconsistencies, and recurring timing/QC warnings in one batch overview before final mastering, with 1-click navigation to affected episodes/cues or batch glossary fixes.
-Note: Remaining `v1.1.0` Milestone 11 story (`11C-2b`); the `S-055` ID was also used in Checkpoint `11B-3` for the shipped Searchable Vector PDF Diff Exporter (`SubComparePDFExporter.swift`).
+Note: Shipped in `v1.1.0` Checkpoint `11C-2b` under the ID `S-055`, which belongs to the PDF diff exporter. Code and tests that say "S-055 Season Consistency" mean this story.
 Screens: capture-queue
-Depends: S-039, S-051, S-055 (11B-3)
+Depends: S-039, S-051, S-055
 Acceptance:
 - [unit] Cross-episode consistency aggregator surfaces glossary, honorifics, font/style, and QC drift across multiple jobs/sessions cleanly off `@MainActor`. Verified in `12A` (`SeasonConsistencyAggregatorTests`).
 - [self] Verified in `12A`: the `Capture & Queue` Season Consistency toggle audits the seeded season off the main actor, applies batch glossary fixes with exact `⌘Z` undo, and leaves no audit running when hidden.
@@ -805,9 +805,9 @@ Acceptance:
 - [self] Live `PsychoFrame` preview renders Classic Fansub and Vertical Japanese karaoke cleanly with valid `.ass` export.
 Status: done
 
-### S-038 (11C-3b) Level 3 Cross-Chunk Speaker Stitching
+### S-038b Level 3 Cross-Chunk Speaker Stitching
 As the user, when Stage 1.5 diarizes a long episode in several audio chunks (MOSS primary or 2nd pass, Gemini Transcribe diarization), the same character keeps one speaker badge and ASS `Name` (Actor) across the whole episode because chunk-local labels are matched by voice with `microsoft/wavlm-base-plus-sv` embeddings (`speaker_stitcher.py`), with no LLM involved.
-Note: Final `v1.1.0` feature checkpoint (`11C-3b`). Extends the S-038 overlap-window stitcher, which remains the no-audio fallback tier.
+Note: Shipped in `v1.1.0` Checkpoint `11C-3b` under the ID `S-038`. Extends the `S-038` overlap-window stitcher, which remains the no-audio fallback tier.
 Screens: stt-compare, sub-compare
 Depends: S-038, S-050
 Acceptance:
@@ -817,19 +817,287 @@ Status: done
 
 ---
 
-## Unified `v1.2.0` Roadmap
+## Milestone 12 — `v1.2.0` (`S-060`–`S-090`)
 
-> Locked architecture for the next release. Formal story IDs (`S-060+`) and `UX:` blocks are assigned when each wave opens. Upstream permissive references will be attributed in `THIRD_PARTY_NOTICES.md`.
+> Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
-- **14b Swift audit fixes, checkpoint 1 complete.** Protect source files and sample bundles, reject empty PGS exports, align CLI and Shortcuts QC, bound spreadsheet and broadcast imports, preserve translator notes through persistence failures, verify remux provenance and move file validation off the main actor. Covers A2-02, A2-15 through A2-18, A2-20, A2-26, A2-35, A2-38, A2-40 and A2-41.
-- **14b Swift audit fixes, checkpoint 2 complete (20/20 across both checkpoints).** Verify the audio track before selective transcription, reject stale edits, enforce cue locks, restore full cue history, preserve ordered ASS tags and cancel superseded capture, translation and analysis work. Covers A2-14, A2-19, A2-21, A2-22, A2-27, A2-29, A2-30, A2-32 and A2-33. The remaining 11 findings and full verification gate are scheduled for 14c.
-- **14c Swift audit fixes, checkpoint 1 complete (8/11).** Protect every queued source on filtered runs and retries, unify mastering and verification history, check appended tracks and rendered ASS, serialize Spotlight deletion and playback handoffs, and isolate the shared PsychoFrame test environment.
-- **14c Swift audit fixes, checkpoint 2 complete (11/11).** Isolate offline worker readiness, bound both Vision cold starts, align AI Drafts page probes and require arm64 executables, app intent metadata and valid signatures before installation. Covers A1-04, A1-05 and A2-37.
-- **Single Consolidated Audit Pass:** One opposite-provider audit of everything since `v1.1.0` runs before `v1.2.0` ships (work-log rows record `Deferred (pre-v1.2.0)` until then).
-- **`.zgmfx` Project Bundles:** Directory bundles scoped to one episode each, with persisted Karaoke state and per-show `ShowPreset.customHonorifics` (`strip` | `keep` | `replaceWith`). Auto-detected Sync offers **Same Episode** (full import) or **Season Carryover** (glossary and templates only). `vDSP` acoustic signatures match OP/ED themes across multi-cour seasons.
-- **1-Click Dependencies & Model Catalog Polish:** Expose the `diarization` optional extra and the `wavlm-base-plus-sv` download in `Settings > Dependencies`.
-- **FOSS Worker Integration & Honorifics Engine:** Thin worker wrappers around `FontCollector`, `muxtools` and `video_timestamps`, each distilled into a `docs/reference/` brief first. A 3-tier curated honorifics lexicon (`Standard`, `Role/Kinship`, `Anime Slang/Diminutives`) plus Stage 2.5 retention of honorific-bearing variants for `.drop` runs.
-- **Mastering & Dual `eng` / `enm` Honorifics Export:** Analysis-gated dual-track export (`eng` without honorifics, `enm` titled `English (Honorifics)`) with `default-track` routing and `.eng.ass` / `.enm.ass` sidecars; zero-AI `<Name>-<unknownSuffix>` honorific auto-discovery; remaining layout polish (STT Compare `62 pt` gap, Season Consistency table right edge).
+### S-060 `.zgmfx` Episode Bundles, custom honorifics & OP/ED theme matching
+As the user, I save one episode as a `.zgmfx` directory bundle with cues, Karaoke state and Show Preset data, import it as **Same Episode** or **Season Carryover**, edit per-show custom honorific rules, and match OP/ED themes with local `vDSP` signatures.
+Checkpoint: `12-1a`, `12-1b` (`cdb171c`, `bbaca6d`, `0e2ad8c`)
+Screens: capture-queue, presets-glossary, karaoke
+Depends: S-043, S-057
+Acceptance:
+- [unit] `ZGMFXBundleTests` and `ZGMFXImportTests` cover round trips, path guards, sync detection, theme matching, locked records and failed saves.
+Status: done
+
+### S-061 `PsychoFrame v0.4.2` playback engine & live HDR output
+As the user, every video pane plays through one `PsychoFrame v0.4.2` engine with HDR output that I can switch live in all open viewers, and packet indexes are cached under `Cache/packet_index/`.
+Checkpoint: `12-2`, `12-11`, `12-15b-2`, `12-20b-1` (`88be448`, `f19df90`, `4471fbb`, `2abc12b`)
+Screens: settings-appearance, sub-compare, timing-fixer
+Depends: S-058
+Acceptance:
+- [unit] `PsychoFramePlayerTests` verifies enabled capabilities, packet index confinement and live HDR switching.
+Status: done
+
+### S-062 Verified engine readiness before extraction
+As the user, Settings and preflight check that each selected engine has its package, weights, key and endpoint before extraction starts, and tell me what is missing.
+Checkpoint: `12-3` (`aed1dae`)
+Screens: settings-engines, settings-dependencies
+Depends: S-006
+Acceptance:
+- [unit] `EngineRegistryTests`, `WorkerSyncPlanTests` and `AppleNativeEnginesTests` cover readiness states and requirements.
+Status: done
+
+### S-063 Mastering worker tools & dual `eng` / `enm` honorifics export
+As the user, I collect fonts, snap cues to exact frame times and clean up ASS files with the optional `mastering` extra, and export paired tracks: `eng` without honorifics and `enm` titled `English (Honorifics)`, as sidecars or in one MKV.
+Checkpoint: `12-4`, `12-9a`, `12-9b` (`928e9f8`, `795455c`, `07d6f28`)
+Screens: export-sheet, presets-glossary
+Depends: S-039, S-042
+Acceptance:
+- [unit] `HonorificsExportTests`, `Stage25HonorificRetentionTests`, `MKVMuxerTests` and the `test_font_mastering.py`, `test_frame_timing.py`, `test_ass_hygiene.py` and `test_honorifics.py` worker suites pass.
+Status: done
+
+### S-064 JP CC pairing, section playback & detailed waveform
+As the user, Sub Compare pairs Japanese captions with English lines by transcript anchors or timing alignment, plays a section as audio or video, and shows a zoomable Peak + RMS waveform or spectrogram with a Japanese or Romaji interval lane.
+Checkpoint: `12-6a`, `12-6b` (`43da6f7`, `f5b72c1`)
+Screens: sub-compare
+Depends: S-034, S-041
+Acceptance:
+- [unit] `JPCCAlignmentTests` and `AudioWaveformDetailedTests` pass.
+Status: done
+
+### S-065 On-device Apple SpeechAnalyzer & Foundation Models
+As the user, I can choose Apple SpeechAnalyzer for Stage 1.5 and Apple Foundation Models for enrichment, QA, polish, glossary, drafts and chapters, with clear availability states and no silent fallback.
+Checkpoint: `12-10` (`3d6ba71`)
+Screens: settings-engines
+Depends: S-062
+Acceptance:
+- [unit] `AppleNativeEnginesTests` covers availability fixtures, timed runs, structured generation and fingerprints offline.
+Status: done
+
+### S-066 Protected project data & exact cue mutations
+As the user, my edits live under `Projects/<id>/`, rebuildable files live under the backup-excluded `Cache/<id>/`, old data migrates on first use, and realigning Sub Compare keeps my Master edits in one `⌘Z` step.
+Checkpoint: `12-10b` (`c1ad794`)
+Screens: sub-compare, capture-queue
+Depends: S-013, S-036
+Acceptance:
+- [unit] `ProjectStorageSeparationTests`, `CueMutationEngineTests`, `MissingLineDetectorSignSplitTests` and `SubCompareRealignmentSafetyTests` pass.
+Status: done
+
+### S-067 Decrypted Blu-ray `BDMV/` ingestion & Media Relinking
+As the user, I open a decrypted `BDMV/` folder or `.mpls` playlist, pick episodes and a chapter range, remux them losslessly to `.mkv`, read PGS directly, and relink moved or renamed media for one episode or a whole season.
+Checkpoint: `12-11` (`f19df90`)
+Screens: capture-queue, bitmap-subs, flagged-review, sub-compare
+Depends: S-028, S-061
+Acceptance:
+- [unit] `BDMVAndMediaRelinkTests` covers discovery, playlist grouping, output safety, completion records, relinking and live `.sup` extraction.
+Status: done
+
+### S-068 Shared magnetic timeline
+As the user, I move and trim cues on one multi-cue lane that snaps to shot cuts, chapters, neighbors and speech edges in Sub Compare, Timing Fixer and Karaoke, with one undo step per drag.
+Checkpoint: `12-12` (`2744eb2`)
+Screens: sub-compare, timing-fixer, karaoke
+Depends: S-054, S-057, S-064
+Acceptance:
+- [unit] `MagneticTimelineTests` pass.
+Status: done
+
+### S-069 Manual Smart Rewrap
+As the user, I preview balanced line breaks with length and CPS badges and apply only the lines I select, never signs or drawings.
+Checkpoint: `12-13` (`32faec2`)
+Screens: flagged-review, stt-compare, sub-compare, timing-fixer
+Depends: S-049
+Acceptance:
+- [unit] `SubtitleRewrapperTests` pass.
+Status: done
+
+### S-070 Per-show ASS style & typography editor
+As the user, I edit dialogue, top and sign styles per Show Preset with starter presets and a live preview, and the styles travel with preset and `.zgmfx` files.
+Checkpoint: `12-14a` (`ee465cb`)
+Screens: presets-glossary
+Depends: S-012, S-026
+Acceptance:
+- [unit] `ASSStyleProfileTests` and `ShowPresetBundleTypographyTests` pass, including unchanged legacy output.
+Status: done
+
+### S-071 Character Sheet & confirmed Voice Bank
+As the user, I keep characters, aliases, speech notes and relationship-aware honorifics on one Character Sheet, and confirm voice matches (`Confident`, `Unsure`, `Unmatched`) after hearing a clip before they become ASS Actors.
+Checkpoint: `12-14b` (`8e9f534`)
+Screens: presets-glossary, flagged-review, stt-compare
+Depends: S-038b, S-059
+Acceptance:
+- [unit] `CharacterVoiceBankTests` and `CharacterVoiceBankAppTests` cover matching, confirmation gates, migration, path confinement and undo.
+Status: done
+
+### S-072 Theater QC
+As the user, I watch an episode distraction-free (`⌃⌘T`), flip between tracks, log timestamped notes with frame grabs, review five range modes, resume where I left off, and control playback with a game controller.
+Checkpoint: `12-15a`, `12-20a-2`, `12-21b` (`2760b19`, `a49bcdf`, `16a9e67`, `fb700f1`)
+Screens: theater-qc
+Depends: S-061
+Acceptance:
+- [unit] `TheaterQCEngineTests`, `TheaterQCRangesAndProgressTests` and `ReviewErgonomicsAndTheaterQoLTests` pass.
+Status: done
+
+### S-073 Mastering core, WebVTT & export history
+As the user, I export `.vtt`, name files with templates, add staff credits, build zero-AI chapters from matched themes, import and export OGM or Matroska XML chapters, and see each episode as `Ready`, `Exported`, `Verified` or `Outdated`.
+Checkpoint: `12-15b-1` (`14795da`)
+Screens: export-sheet, capture-queue
+Depends: S-056, S-063
+Acceptance:
+- [unit] `MasteringExportSuiteTests` pass.
+Status: done
+
+### S-074 Verified Master, AudioQC, Rendered Subtitle QC & Season Auto-Master
+As the user, a staged MKV must pass verification before it replaces an earlier master, optional read-only AudioQC reports EBU R128 loudness, Rendered Subtitle QC checks real `libass` frames and font portability, and Season Auto-Master runs a dry run before mastering a season under a Draft, Standard or Strict policy.
+Checkpoint: `12-15b-2` (`4471fbb`, `15ce138`, `be4e24a`, `bd4581b`)
+Screens: export-sheet, capture-queue
+Depends: S-073
+Acceptance:
+- [unit] `VerifiedMasterAndRenderedQCTests` covers fingerprints, staged promotion, failure and cancel paths, rendered QC, font states and Auto-Master policies.
+Status: done
+
+### S-075 ASS-safe Find & Replace and QC Fix-It
+As the user, I find and replace with regex across a season without touching ASS tags, and apply selected QC fixes in one undo step.
+Checkpoint: `12-18` (`298b4d2`)
+Screens: flagged-review, stt-compare, sub-compare, export-sheet
+Depends: S-040
+Acceptance:
+- [unit] `ASSTagSafeReplaceAndQCFixTests` and `ExportReleaseNotesDefaultTests` pass.
+Status: done
+
+### S-076 Episode Checkpoints, visual diff & patch notes
+As the user, I save named checkpoints, compare them with another checkpoint, a `.zgmfx` bundle or the last exported master, restore text or timing per cue, and copy `v2` patch notes from the diff.
+Checkpoint: `12-19a`, `12-20a-1` (`0d17594`, `9b3f827`)
+Screens: flagged-review, sub-compare
+Depends: S-060, S-066
+Acceptance:
+- [unit] `EpisodeCheckpointEngineTests` and `PatchNotesAndSpellcheckTests` pass.
+Status: done
+
+### S-077 Season Progress Matrix & Keyboard Shortcuts
+As the user, the Season panel shows eight readiness stages per episode with one Next Action, and `⌘/` opens a searchable list of verified shortcuts.
+Checkpoint: `12-19b` (`a422657`)
+Screens: capture-queue
+Depends: S-055b
+Acceptance:
+- [unit] `SeasonProgressAndShortcutsTests` pass.
+Status: done
+
+### S-078 Season memory & local season intelligence
+As the user, I get suggestions from earlier approved translations and scoped OCR corrections, find recaps and repeated scenes, compare OP/ED versions, and search a season by meaning on this Mac.
+Checkpoint: `12-20a-2` (`a49bcdf`, `16a9e67`)
+Screens: flagged-review, stt-compare, sub-compare, presets-glossary, capture-queue
+Depends: S-071
+Acceptance:
+- [unit] `SeasonMemoryAndIntelligenceTests` pass, with no Stage Cache invalidation.
+Status: done
+
+### S-079 Signs & Songs Track Builder & speaker styling
+As the user, I export up to six tracks (Full Dialogue, Honorifics, Signs & Songs, Signs Only, Japanese and Romaji) with per-cue overrides, and give a character their own dialogue style.
+Checkpoint: `12-20b-1` (`2abc12b`)
+Screens: export-sheet, presets-glossary
+Depends: S-063, S-071
+Acceptance:
+- [unit] `SignsAndSpeakerStylingTests` pass.
+Status: done
+
+### S-080 Raw Japanese sign translation & HDR-aware eyedropper
+As the user, I opt in to OCR and translate Japanese signs into positioned `\an5\pos` cues, and sample subtitle colors from video frames with BT.2390 tone mapping and clipping warnings.
+Checkpoint: `12-20b-2` (`c9fb120`, `3bb3b1a`)
+Screens: flagged-review, sub-compare, presets-glossary
+Depends: S-070, S-079
+Acceptance:
+- [unit] `RawSignAndHDREyedropperTests` and `test_raw_sign_ocr.py` pass.
+Status: done
+
+### S-081 Video-optional subtitle & relay translator
+As the user, I translate original-language captions, relay a foreign subtitle file, or ground the relay in a transcript without attaching a video, using Apple Translation or a configured AI engine, with divergence flags.
+Checkpoint: `12-20c` (`28e4118`, `73e5173`)
+Screens: ai-drafts, sub-compare
+Depends: S-053
+Acceptance:
+- [unit] `SubtitleRelayTranslatorTests` and `test_subtitle_translator.py` pass.
+Status: done
+
+### S-082 Source Pre-Flight, broadcast captions, SDH & coverage
+As the user, I check framing, streams and media integrity before extraction, import EIA-608 `.scc` or ARIB STD-B24 captions, add opt-in SDH cues from on-device SoundAnalysis, and inspect seven coverage lanes and a timing heatmap.
+Checkpoint: `12-21a` (`c5f85fe`, `2635a1e`)
+Screens: capture-queue, flagged-review, sub-compare
+Depends: S-061, S-068
+Acceptance:
+- [unit] `PreFlightCoverageAndBroadcastTests` pass.
+Status: done
+
+### S-083 Intelligent Cue Split, cue locks & Pop-Out Monitor
+As the user, I split a cue at a natural break, lock text or timing so batch edits skip it, see neighboring cues, compare frames with Onion-Skin Verify, and move video to a second monitor.
+Checkpoint: `12-21b` (`7893170`, `fb700f1`)
+Screens: flagged-review, stt-compare, sub-compare
+Depends: S-066
+Acceptance:
+- [unit] `ReviewErgonomicsAndTheaterQoLTests` pass, including all eight lock combinations for Run Cleanup.
+Status: done
+
+### S-084 ASS to Blu-ray PGS (`.sup`) export
+As the user, I export styled `.ass` as a Blu-ray `.sup`, including paired `.eng.sup` and `.enm.sup` files, through a pure-Swift encoder.
+Checkpoint: `12-21c-1` (`be0be52`)
+Screens: export-sheet
+Depends: S-061, S-063
+Acceptance:
+- [unit] `PGSBitmapEncoderTests` covers encoding limits and live round trips through `PsychoFrame`.
+Status: done
+
+### S-085 Translator Notes, spreadsheets & Project Archives
+As the user, I attach notes to cues, send cues through `.csv` or `.xlsx` and review conflicts before applying them, and back up or restore a project as a SHA-256 verified `.mlosarchive`.
+Checkpoint: `12-21c-2` (`38ca2f4`, `65f8cef`)
+Screens: flagged-review, sub-compare, export-sheet
+Depends: S-066, S-076
+Acceptance:
+- [unit] `TranslatorNotesSpreadsheetAndArchiveTests` covers ZIP limits, conflicts, locks, tamper rejection and rollback. **Replace Existing Project** clears earlier undo steps.
+Status: done
+
+### S-086 Selective Re-Extraction, vocal isolation & Engine Shootout
+As the user, I re-run OCR, frame capture, transcription or QA on selected cues, reduce background music locally before transcription, and compare engines by WER, CER and latency.
+Checkpoint: `12-22` (`2ed155a`, `0271e23`)
+Screens: capture-queue, flagged-review, stt-compare, settings-engines
+Depends: S-019, S-066
+Acceptance:
+- [unit] `SelectiveReextractionAndShootoutTests` and `test_vocal_isolation_and_reextract.py` pass.
+Status: done
+
+### S-087 `mls-cli`, Shortcuts, Spotlight & CC0 sample
+As the user, I run QC, export, archive checks and the sample from the command line, use four non-AI Shortcuts actions, opt in to Spotlight per project, and explore the original *Rooftop Signal* CC0 sample offline.
+Checkpoint: `12-16` (`da5d8d1`, `ada968a`)
+Screens: capture-queue
+Depends: S-085
+Acceptance:
+- [unit] `CLIShortcutsSpotlightAndSampleTests` pass and `tools/check-bundle.sh` verifies the bundled executable and App Intents metadata.
+Status: done
+
+### S-088 Global `⌘K` Command Palette
+As the user, I press `⌘K` to search every workspace action, see why one is unavailable, and run it from the keyboard.
+Checkpoint: `12-17` (`8a46ef5`)
+Screens: all
+Depends: S-077
+Acceptance:
+- [unit] `CommandPaletteTests` pass.
+Status: done
+
+### S-089 Native Liquid Glass chrome
+As the user, floating controls, HUDs and palettes use one native Liquid Glass surface that turns opaque under Reduce Transparency.
+Checkpoint: `12s` (`b60e686`)
+Screens: all
+Depends: S-048
+Acceptance:
+- [snap] All 46 Light and Dark snapshots pass `tools/check-layout.swift`.
+Status: done
+
+### S-090 Release audit fixes
+As the user, my source files, archives, undo history, cue locks and credentials stay protected when work fails, overlaps or is cancelled.
+Checkpoint: `13A-3a`, `14b`, `14c`, `15` (`37d74ab`, `bd31597`, `35733d1`, `4f43bc6`, `ec84f28`, `3d12b49`, `f5a9c94`, `cdfd0aa`)
+Screens: all
+Acceptance:
+- [unit] All 48 audit findings are closed with regression coverage in the Swift and worker suites.
+Status: done
 
 ---
 
@@ -837,7 +1105,7 @@ Status: done
 
 Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `APP_STORE` overridden to a temporary store, never the user's real store) covers the current 9-tab workspace (`Capture & Queue` `⌘1`, `Bitmap Subs` `⌘2`, `Flagged Review` `⌘3`, `STT Compare` `⌘4`, `Presets & Glossary` `⌘5`, `Sub Compare` `⌘6`, `Timing Fixer` `⌘7`, `AI Drafts` `⌘8`, `Karaoke` `⌘9`):
 - 3 `ShowPreset` records (`Sample Anime — JPN`, `Broadcast Doc — ENG`, and the `11C-2b` `Sample Anime — JPN (Fansub B)` preset with a shared Show Glossary, `Drop Honorifics` and `Trebuchet MS` styles) with Bottom/Top zones, Exclusion Masks, Style Sample thumbnails, and Show Glossary entries.
-- 6 `ExtractionJob` records: `Episode_01_1080p_HEVC.mkv` (`.completed` with 3 probed audio tracks, 8 `SubtitleCue` records covering `Verified`, `OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Typeset`, `Unknown Term`, `STT Meaning Divergence`, `Translation QA` + aligned `STTSegment` tracks and per-stage cache telemetry), `Episode_02_1080p_HEVC.mkv` (`.queued`), `Movie_BD_Remux_1080p.mkv` (`.completed` Blu-ray MKV-embedded PGS with 3 subtitle tracks and 2 PGS cues), `OVA_Special_01_VobSub.idx` (`.queued` VobSub pair with companion `.mkv`), and the `11C-2b` S-055 Season Consistency episodes `Episode_03_1080p_HEVC.mkv` (`.completed`, 8 cues on `Sample Anime — JPN`) and `Episode_04_1080p_HEVC.mkv` (`.completed`, 3 cues on `Fansub B`) with deterministic glossary, honorifics, QC and font drift.
+- 6 `ExtractionJob` records: `Episode_01_1080p_HEVC.mkv` (`.completed` with 3 probed audio tracks, 8 `SubtitleCue` records covering `Verified`, `OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Typeset`, `Unknown Term`, `STT Meaning Divergence`, `Translation QA` + aligned `STTSegment` tracks and per-stage cache telemetry), `Episode_02_1080p_HEVC.mkv` (`.queued`), `Movie_BD_Remux_1080p.mkv` (`.completed` Blu-ray MKV-embedded PGS with 3 subtitle tracks and 2 PGS cues), `OVA_Special_01_VobSub.idx` (`.queued` VobSub pair with companion `.mkv`), and the `11C-2b` S-055b Season Consistency episodes `Episode_03_1080p_HEVC.mkv` (`.completed`, 8 cues on `Sample Anime — JPN`) and `Episode_04_1080p_HEVC.mkv` (`.completed`, 3 cues on `Fansub B`) with deterministic glossary, honorifics, QC and font drift.
 - Seeded local model/worker cache state (`kotoba-whisper` + `audio`/`romanize` worker extras) and a 3-track `Sub Compare` session (`Blu-ray`, `Fansub A`, `Streaming`) with embedded JP CC reference layers, scene cuts, `LinePolishSuggestion` previews, `PsychoFramePlayerController` preview state, and a `Karaoke` `⌘9` session with original Full-size lyrics and a 4-line TV cut on `Episode_01`'s OP span (`Timing Fixer` `⌘7` and `AI Drafts` `⌘8` load from jobs or dropped files on demand).
 
 ## Dropped

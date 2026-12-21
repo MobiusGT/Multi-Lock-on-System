@@ -259,7 +259,7 @@ struct ContentView: View {
                 }
             )
         ) { session in
-            ProjectArchiveRestoreSheetView(session: session)
+            ProjectArchiveRestoreSheetView(session: session, undoManager: undoManager)
                 .environment(model)
         }
         .alert(

@@ -6,7 +6,7 @@
   <h1>Multi Lock-on System</h1>
 
   <p>
-    Native <strong>macOS subtitle OCR, comparison, timing, and MKV mastering suite</strong> for Apple Silicon. Extract burned-in and bitmap subtitles into clean <code>.srt</code> and styled <code>.ass</code> scripts, compare multiple subtitle tracks side by side, audit and fix timing with native video playback, and export release-ready MKVs.
+    Native <strong>macOS subtitle OCR, comparison, timing, translation, and MKV mastering suite</strong> for Apple Silicon. Extract burned-in and bitmap subtitles into clean <code>.srt</code> and styled <code>.ass</code> scripts, compare multiple subtitle tracks side by side, audit and fix timing with native video playback, and export release-ready MKVs.
   </p>
 
   <p>
@@ -43,7 +43,24 @@ Extracting and polishing subtitles on macOS usually means juggling fragile scrip
 3. **Speech-to-Text Cross-Check:** Extracts audio from the selected track to transcribe spoken dialogue and probe gaps where OCR missed a line.
 4. **OCR, Romanization & Cleanup:** Runs pluggable local or cloud Vision OCR using your Show Glossary and style samples, then applies offline phonetic romanization, cleanup rules, and multi-signal anomaly flagging.
 5. **Review, Compare & Time:** Triage flagged lines, cross-check against audio transcripts, diff up to 4 subtitle tracks in **Sub Compare**, polish timing with live A/B playback in **Timing Fixer**, generate **AI Drafts**, auto-extract **Show Glossaries**, or refine individual lines with the **Dialogue Polisher**.
-6. **Pre-Flight & Export:** Inspect `.ass` fonts, run opt-in subtitle cleanup, rename or generate spoiler-free MKV chapters, and export `.srt`, styled `.ass`, searchable diff PDFs, or remuxed MKV files.
+6. **QC & Export:** Watch the episode in **Theater QC**, inspect `.ass` fonts and rendered frames, rename or generate spoiler-free MKV chapters, and export `.srt`, `.vtt`, styled `.ass`, Blu-ray `.sup`, searchable diff PDFs, or a **Verified Master** MKV.
+
+---
+
+## Feature Highlights
+
+Current release: **`v1.2.0`**.
+
+| Area | What You Get |
+| :--- | :--- |
+| **Sources** | Lossless ingestion of decrypted Blu-ray `BDMV/` folders and `.mpls` playlists, **Media Relinking** for moved files, **Source Pre-Flight** checks for framing and integrity, and broadcast captions (EIA-608 `.scc`, ARIB STD-B24). |
+| **Extraction** | **Selective Re-Extraction** of chosen cues, local vocal isolation before transcription, opt-in SDH cues from Apple SoundAnalysis, and an **Engine Shootout** that scores engines by WER and CER. |
+| **Characters & Signs** | A **Character Sheet** with a confirmed Voice Bank, a **Signs & Songs Track Builder**, opt-in raw Japanese sign OCR with positioned translations, and a BT.2390 HDR-aware eyedropper. |
+| **Translation** | Translate or relay `.ass`, `.srt` and `.vtt` files with no video attached, using Apple Translation or your configured AI engine. |
+| **Review** | **Intelligent Cue Split**, per-cue text and timing locks, a Pop-Out Monitor, game controller support in Theater QC, and Translator Notes. |
+| **Mastering** | **Verified Master** exports that replace an earlier file only after every check passes, read-only AudioQC, Rendered Subtitle QC, **Season Auto-Master**, paired `eng`/`enm` honorifics tracks, and a pure-Swift ASS to Blu-ray PGS `.sup` encoder. |
+| **Projects** | `.csv`/`.xlsx` round trips with conflict review, SHA-256 verified `.mlosarchive` backups, episode checkpoints with visual diff, and an original CC0 sample project. |
+| **Everywhere** | A global **Command Palette** (`⌘K`), native Liquid Glass controls, four non-AI Shortcuts actions, opt-in Spotlight indexing per project, and the headless `mls-cli`. |
 
 ---
 
@@ -58,12 +75,12 @@ Nine sidebar workspaces, each one keystroke away:
 | `⌘3` | **Flagged Review** | Triage anomaly-flagged cues with J/K stepping, Space preview, separate Approve Text / Approve Timing, and bookmarks. |
 | `⌘4` | **STT Compare** | Cross-check OCR against audio transcripts with speaker badges and inline editing. |
 | `⌘5` | **Presets & Glossary** | Manage Show Presets, Show Glossaries, the Glossary Auto-Extractor, and preset bundles. |
-| `⌘6` | **Sub Compare** | Zero-AI word diff across up to 4 subtitle tracks, 50 ms Start/End timing diff, and searchable vector diff PDFs; AI Conflict Judge is opt-in. |
+| `⌘6` | **Sub Compare** | Zero-AI word diff across up to 4 subtitle tracks, 50 ms Start/End timing diff, a magnetic multi-cue timeline, and searchable vector diff PDFs; AI Conflict Judge is opt-in. |
 | `⌘7` | **Timing Fixer** | Zero-AI timing audit against scene cuts and speech envelopes, with global offset/FPS drift detection and one-click shift or rescale. |
-| `⌘8` | **AI Drafts** | Opt-in `.ass` drafts with confidence-scored cue cards before export. |
+| `⌘8` | **AI Drafts** | Opt-in `.ass` drafts with confidence-scored cue cards, plus **Translate CC** and **Translate Foreign Subs** for subtitle files with no video. |
 | `⌘9` | **Karaoke** | Bilingual `\k` / `\kf` OP/ED karaoke: TV-vs-Full lyric detection, ASR-anchored TV-cut extraction, Classic Fansub layout, and vertical Japanese. |
 
-Settings (`⌘,`) holds Dependencies, Engines, and Keychain-backed API keys.
+Press `⌘K` for the Command Palette, `⌘/` for keyboard shortcuts, and `⌃⌘T` for Theater QC. Settings (`⌘,`) holds Dependencies, Engines, and Keychain-backed API keys.
 
 ---
 
@@ -71,10 +88,12 @@ Settings (`⌘,`) holds Dependencies, Engines, and Keychain-backed API keys.
 
 | Category | Formats |
 | :--- | :--- |
-| **Video & Disc Sources** | `.mkv`, `.mp4`, `.mov`, `.webm`, `.ts`, DVD `VIDEO_TS` (`VOB`+`IFO`), DVD `.iso` |
+| **Video & Disc Sources** | `.mkv`, `.mp4`, `.mov`, `.webm`, `.ts`, DVD `VIDEO_TS` (`VOB`+`IFO`), DVD `.iso`, decrypted Blu-ray `BDMV/` and `.mpls` |
 | **Bitmap Subtitles** | Blu-ray PGS (`.sup`), MKV-embedded PGS & VobSub, VobSub (`.idx`/`.sub`) |
 | **Text Subtitles** | `.ass`, `.ssa`, `.srt`, `.vtt`, MP4 `mov_text` |
-| **Exports & Bundles** | `.ass`, `.srt`, remuxed `.mkv` (with fonts & chapters), searchable Diff `.pdf`, Markdown edit/release summaries, Show Preset `.json` bundles |
+| **Broadcast Captions** | EIA-608 `.scc`, ARIB STD-B24 (`.arib`, `.b24`) |
+| **Exports** | `.ass`, `.srt`, `.vtt`, Blu-ray `.sup`, remuxed `.mkv` (with fonts & chapters), searchable Diff `.pdf`, `.csv`, `.xlsx`, Markdown and JSON release reports |
+| **Projects** | `.zgmfx` episode bundles, `.mlosarchive` project archives, Show Preset `.json` bundles |
 
 ---
 
@@ -109,7 +128,32 @@ cd Multi-Lock-on-System
 ./build.sh --open
 ```
 
-`./build.sh` builds the `arm64` release binary with SwiftPM, bundles `worker/` with a SHA-256 `worker-manifest.json`, installs `~/Applications/Multi Lock-on System.app`, and opens it (pass `--debug` for a debug build).
+`./build.sh` builds the `arm64` release binary with SwiftPM, bundles `worker/` with a SHA-256 `worker-manifest.json`, runs `tools/check-bundle.sh`, and installs `~/Applications/Multi Lock-on System.app`. `--open` launches it and `--debug` makes a debug build. `./tools/make_dmg.sh` packages the `.dmg` and its `.sha256` into `dist/`.
+
+### Run the Tests
+
+```zsh
+swift test
+(cd worker && uv lock --check && uv run --locked --extra dev --extra mastering --extra romanize pytest)
+./tools/grid-lint.sh
+./tools/selftest.sh
+```
+
+`selftest.sh` needs a built app and the worker environment from the `pytest` step. It uses a temporary store.
+
+### Command Line (`mls-cli`)
+
+`mls-cli` ships inside the app, works offline and never calls AI:
+
+```zsh
+cli="/Applications/Multi Lock-on System.app/Contents/MacOS/mls-cli"
+"$cli" qc episode.ass --json
+"$cli" export episode.ass --format vtt --output episode.vtt
+"$cli" verify-archive episode.mlosarchive
+"$cli" sample --output-dir ./sample
+```
+
+Builds from source install to `~/Applications` instead.
 
 ---
 
@@ -118,7 +162,8 @@ cd Multi-Lock-on-System
 | Component | Technology | Description |
 | :--- | :--- | :--- |
 | **Desktop App** | Swift 6.4, SwiftUI, AppKit, SwiftData | Native macOS 27 workspace with Liquid Glass UI, local job/cue persistence, menu bar progress monitoring, undoable editing, and Keychain credential storage. |
-| **Video & Subtitle Engine** | [`PsychoFrame`](https://github.com/MobiusGT/Psycho-Frame) (VideoToolbox, `AVSampleBufferDisplayLayer`, `libass`) | Native HDR/EDR playback, MKV `PixelCrop*` geometry, frame-accurate scrubbing, GPU deinterlacing, dual live `.ass` A/B slots, in-memory font loading, off-clock frame capture, and audio waveform peaks. |
+| **Video & Subtitle Engine** | [`PsychoFrame v0.4.2`](https://github.com/MobiusGT/Psycho-Frame) (VideoToolbox, `AVSampleBufferDisplayLayer`, `libass`) | Native HDR/EDR playback, decrypted Blu-ray and PGS reading, rendered subtitle inspection, MKV `PixelCrop*` geometry, frame-accurate scrubbing, GPU deinterlacing, dual live `.ass` A/B slots, in-memory font loading, off-clock frame capture, and audio waveform peaks. |
+| **On-Device Apple Frameworks** | SpeechAnalyzer, Foundation Models, Translation, SoundAnalysis, Natural Language | Optional transcription, enrichment, translation, sound-event captions and season search that run on this Mac. |
 | **Native OCR, PDF & Media** | Apple Vision, CoreText, CoreGraphics, `ffmpeg`, `ffprobe` | Stage 1 cue scanning (`VNRecognizeTextRequest`), `.ass` font & glyph inspection, searchable diff PDF rendering, stream probing, and MKV remuxing. |
 | **Worker Runtime** | Python 3.11+, `uv`, Pillow, NumPy, `pysubs2`, `httpx` | Local NDJSON stdio worker with SHA-256 stage caching, checkpointed batching, and unified memory cleanup. |
 | **Pluggable Local & Cloud AI** | Apple Silicon MLX, ONNX/RapidOCR, Local & Cloud STT / LLM APIs | Modular Speech-to-Text, Vision OCR, Translation QA, AI Drafts, Glossary Extraction, Dialogue Polishing, and Spoiler-Free Chapter Generation—fully offline or hybrid. |
@@ -145,11 +190,13 @@ cd Multi-Lock-on-System
 
 Multi Lock-on System was built with AI assistance from OpenAI GPT-6.3 Astra, Google Gemini 4 Neon, and Anthropic Claude Opus 5.5 for architecture, implementation, and cross-review.
 
+AI features in the app are optional. The app ships no model weights: local models are downloaded only when you choose them, and cloud engines run only with your own API key. See [Third-Party Notices](./THIRD_PARTY_NOTICES.md) for every model, library and license.
+
 ---
 
 ## Acknowledgements
 
-Built with [`PsychoFrame`](https://github.com/MobiusGT/Psycho-Frame), [FFmpeg](https://ffmpeg.org/), [`libass`](https://github.com/libass/libass), [uv](https://github.com/astral-sh/uv), [MLX](https://github.com/ml-explore/mlx), [RapidOCR](https://github.com/RapidAI/RapidOCR), [`pysubs2`](https://github.com/tkarabela/pysubs2), [Pillow](https://python-pillow.org/), [NumPy](https://numpy.org/), [`cutlet`](https://github.com/polm/cutlet), [`fugashi`](https://github.com/polm/fugashi), [`pykakasi`](https://github.com/miurahr/pykakasi), [`pypinyin`](https://github.com/mozillazg/python-pinyin), and [`korean-romanizer`](https://github.com/osori/korean-romanizer).
+Built with [`PsychoFrame`](https://github.com/MobiusGT/Psycho-Frame), [FFmpeg](https://ffmpeg.org/), [`zimg`](https://github.com/sekrit-twc/zimg), [`dav1d`](https://code.videolan.org/videolan/dav1d), [`libass`](https://github.com/libass/libass), [uv](https://github.com/astral-sh/uv), [MLX](https://github.com/ml-explore/mlx), [RapidOCR](https://github.com/RapidAI/RapidOCR), [`pysubs2`](https://github.com/tkarabela/pysubs2), [Pillow](https://python-pillow.org/), [NumPy](https://numpy.org/), [`cutlet`](https://github.com/polm/cutlet), [`fugashi`](https://github.com/polm/fugashi), [`pykakasi`](https://github.com/miurahr/pykakasi), [`pypinyin`](https://github.com/mozillazg/python-pinyin), and [`korean-romanizer`](https://github.com/osori/korean-romanizer).
 
 ---
 

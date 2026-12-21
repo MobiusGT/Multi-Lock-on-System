@@ -196,6 +196,8 @@ struct ProjectArchiveRestoreSheetView: View {
     @Environment(\.dismiss) private var dismiss
 
     @Bindable var session: ProjectArchiveRestoreSession
+    /// The window's undo manager, cleared after Replace Existing Project succeeds.
+    let undoManager: UndoManager?
     @State private var showManifestDetails = false
 
     var body: some View {
@@ -397,7 +399,7 @@ struct ProjectArchiveRestoreSheetView: View {
         let policy = session.policy
         session.task = Task {
             do {
-                let job = try await model.restoreProjectArchive(from: url, policy: policy)
+                let job = try await model.restoreProjectArchive(from: url, policy: policy, undoManager: undoManager)
                 model.projectArchiveNotice = ProjectArchiveNotice(
                     title: "Project Archive Restored",
                     message: "Restored \(job?.title ?? url.lastPathComponent) with full integrity verification.",
