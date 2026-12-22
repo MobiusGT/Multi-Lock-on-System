@@ -398,8 +398,8 @@ struct CaptureQueuePage: View {
                                     guard let presetUID = activePreset?.uid else { return }
                                     model.removeExclusionMask(maskID, for: presetUID, undoManager: undoManager)
                                 },
-                                onAutoDetectZones: {
-                                    model.autoDetectCaptureZones(for: job.uid, undoManager: undoManager)
+                                onAutoDetectZones: { mode in
+                                    model.autoDetectCaptureZones(for: job.uid, mode: mode, undoManager: undoManager)
                                 },
                                 onResetZones: {
                                     guard let presetUID = activePreset?.uid else { return }
@@ -834,7 +834,7 @@ private struct SelectedJobMetadataCard: View {
     let onToggleTopZone: () -> Void
     let onAddExclusionMask: () -> Void
     let onRemoveExclusionMask: (UUID) -> Void
-    let onAutoDetectZones: () -> Void
+    let onAutoDetectZones: (CaptureZoneScanMode) -> Void
     let onResetZones: () -> Void
     let onCaptureStyleSample: () -> Void
     let onRemoveStyleSample: (UUID) -> Void
@@ -1220,7 +1220,7 @@ private struct VideoFrameScrubberSection: View {
     let onToggleTopZone: () -> Void
     let onAddExclusionMask: () -> Void
     let onRemoveExclusionMask: (UUID) -> Void
-    let onAutoDetectZones: () -> Void
+    let onAutoDetectZones: (CaptureZoneScanMode) -> Void
     let onResetZones: () -> Void
 
     @State private var isDraggingSlider = false
@@ -1463,7 +1463,7 @@ private struct VideoFrameScrubberSection: View {
                     }
                     InfoPopoverButton(
                         title: "Fast Frame Scrubber",
-                        message: "Extracts single frames on demand via ffmpeg fast seek (-ss before -i) using VideoToolbox hardware decode on Apple Silicon with automatic software fallback for 10-bit HEVC or AV1. Press ←/→ to step 1 frame or ⇧←/⇧→ to jump 1 second."
+                        message: "Extracts single frames on demand via ffmpeg fast seek (-ss before -i) using VideoToolbox hardware decode on Apple Silicon with automatic software fallback for 10-bit HEVC or AV1. Without ffmpeg, the built-in decoder shows the frame. Press ←/→ to step 1 frame or ⇧←/⇧→ to jump 1 second."
                     )
                 }
             }
@@ -1483,18 +1483,27 @@ private struct VideoFrameScrubberSection: View {
                 .help("Enable or disable the optional Top Zone for \\an8 upper subtitles and signs (⌘Z to undo)")
 
                 if zoneStatus?.isRunning == true {
-                    Button("Stop Detecting", systemImage: "stop.fill") {
+                    Button("Cancel Scan", systemImage: "stop.fill") {
                         model.cancelCaptureZoneDetection()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Stop reading frames and keep the current zones")
                 } else {
-                    Button("Auto-Detect Zones", systemImage: "text.viewfinder", action: onAutoDetectZones)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(activePreset == nil || job.durationSeconds <= 0)
-                        .help("Read \(CaptureZoneSampler.sampleCount) frames on this Mac and fit the zones to recurring subtitles (⌘Z to undo)")
+                    Menu {
+                        Button("Standard Scan (Every 10 s)") { onAutoDetectZones(.standard) }
+                        Button("Full Scan (Every 1 s)") { onAutoDetectZones(.full) }
+                    } label: {
+                        Label("Auto-Detect Zones", systemImage: "text.viewfinder")
+                    } primaryAction: {
+                        onAutoDetectZones(.standard)
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(activePreset == nil || job.durationSeconds <= 0)
+                    .help("Fit the zones to recurring subtitles on this Mac (⌘Z to undo). Click for a Standard Scan of one frame every 10 s, up to 120 frames. Use the arrow for a Full Scan of every second, which is slower but finds rare top lines.")
                 }
 
                 Button {
@@ -1543,7 +1552,7 @@ private struct VideoFrameScrubberSection: View {
 
                     InfoPopoverButton(
                         title: "Crop Zones & Exclusion Masks",
-                        message: "Bottom (green) and optional Top (\\an8, dashed blue) Include Zones tell Stage 1 where to scan for burned-in subtitles. Red diagonally hatched Exclusion Masks are painted solid black via ffmpeg drawbox before cropping so broadcast clocks, channel bugs, and corner watermarks never trigger false cues. Auto-Detect Zones reads a few frames on this Mac and fits the zones to subtitles that recur. It runs only when you click it. Click any region and press arrow keys (⇧ for 16 px, ⌥+arrows to resize) to adjust precisely without a pointer."
+                        message: "Bottom (green) and optional Top (\\an8, dashed blue) Include Zones tell Stage 1 where to scan for burned-in subtitles. Red diagonally hatched Exclusion Masks are painted solid black via ffmpeg drawbox before cropping so broadcast clocks, channel bugs, and corner watermarks never trigger false cues. Auto-Detect Zones samples frames on this Mac and fits the zones to subtitles that recur. It runs only when you click it. Choose Full Scan from its menu when a Standard Scan misses rare top lines. Click any region and press arrow keys (⇧ for 16 px, ⌥+arrows to resize) to adjust precisely without a pointer."
                     )
                 }
             }
@@ -1561,7 +1570,7 @@ private struct CaptureZoneStatusLabel: View {
             HStack(spacing: Space.sm) {
                 ProgressView()
                     .controlSize(.small)
-                Text("Reading frame \(finished + 1) of \(total)…")
+                Text("Scanning \(finished.formatted()) / \(total.formatted()) frames…")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }

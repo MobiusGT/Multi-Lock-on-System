@@ -395,17 +395,6 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
-            id: "qwen38-27b-6bit",
-            repoID: "mlx-community/Qwen3.8-27B-6bit",
-            displayName: "Qwen 3.8 27B (6-bit)",
-            kind: .visionLLM,
-            approximateDownloadSize: "~22.5 GB Storage",
-            peakRAMGB: 25.0,
-            estimatedStorageGB: 22.5,
-            note: "32 GB Experimental Tier (26 GB budget)",
-            requiredExtra: .mlxVLM
-        ),
-        LocalModelSpec(
             id: "qwen4-35b-a3b-oq3e",
             repoID: "mlx-community/Qwen4-35B-A3B-oQ3e-mtp",
             displayName: "Qwen 4 35B-A3B (oQ3e)",
@@ -428,6 +417,12 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             note: "High-precision Qwen 4 MoE (64 GB+ Macs)",
             requiredExtra: .mlxVLM
         ),
+    ]
+
+    /// Replacements for built-in repositories that were removed from the catalog.
+    /// `mlx-community` never published a 6-bit Qwen 3.8 27B, so every download of it failed with HTTP 401.
+    static let retiredRepositories: [String: String] = [
+        "mlx-community/Qwen3.8-27B-6bit": "mlx-community/Qwen3.8-27B-4bit",
     ]
 
     public static var audioCatalog: [LocalModelSpec] {

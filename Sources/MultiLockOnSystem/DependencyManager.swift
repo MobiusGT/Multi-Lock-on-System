@@ -29,15 +29,25 @@ final class DependencyManager {
     @ObservationIgnored
     private var runningTask: Task<Void, Never>?
 
+    private let environment: DependencySearchEnvironment
+
     var isBusy: Bool { activeTaskLabel != nil }
 
-    init() {
+    init(environment: DependencySearchEnvironment = DependencySearchEnvironment()) {
+        self.environment = environment
         if !Store.isOverridden {
             for tool in DependencyTool.allCases {
                 if let saved = UserDefaults.standard.string(forKey: Self.overrideKey(for: tool)), !saved.isEmpty {
                     customPaths[tool] = saved
                 }
             }
+        }
+        // Finding the binaries takes only a few file checks. Views that load before `probeAll()` has read
+        // the versions would otherwise report installed tools as missing.
+        for tool in DependencyTool.allCases {
+            probes[tool] = DependencyResolver.resolve(
+                tool: tool, customOverridePath: customPaths[tool], environment: environment
+            )
         }
     }
 
@@ -62,7 +72,7 @@ final class DependencyManager {
         }
 
         // Update probe immediately for responsive UI & synchronous self-tests, then verify version async.
-        let immediate = DependencyResolver.resolve(tool: tool, customOverridePath: newValue)
+        let immediate = DependencyResolver.resolve(tool: tool, customOverridePath: newValue, environment: environment)
         probes[tool] = immediate
 
         undoManager?.registerUndo(withTarget: self) { manager in
@@ -214,8 +224,9 @@ final class DependencyManager {
     func probeAll() async {
         isProbing = true
         let overrides = customPaths
+        let environment = environment
         let snapshot = await Task.detached(priority: .utility) {
-            Self.runBlockingProbe(overrides: overrides)
+            Self.runBlockingProbe(overrides: overrides, environment: environment)
         }.value
 
         probes = snapshot.results
@@ -225,9 +236,9 @@ final class DependencyManager {
     }
 
     private nonisolated static func runBlockingProbe(
-        overrides: [DependencyTool: String]
+        overrides: [DependencyTool: String],
+        environment: DependencySearchEnvironment
     ) -> (results: [DependencyTool: DependencyProbeResult], homebrewPath: String?) {
-        let env = DependencySearchEnvironment()
         let brew = DependencyResolver.resolveHomebrewPath()
         var results: [DependencyTool: DependencyProbeResult] = [:]
 
@@ -235,7 +246,7 @@ final class DependencyManager {
             var probe = DependencyResolver.resolve(
                 tool: tool,
                 customOverridePath: overrides[tool],
-                environment: env
+                environment: environment
             )
             if let path = probe.executablePath,
                let output = readVersionOutput(executablePath: path, arguments: tool.versionArguments)

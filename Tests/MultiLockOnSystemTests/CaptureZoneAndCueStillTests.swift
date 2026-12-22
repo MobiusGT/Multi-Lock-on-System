@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import MultiLockOnSystemKit
+import os
 import SwiftData
 import SwiftUI
 import Testing
@@ -131,43 +132,77 @@ struct CaptureZoneSamplerTests {
         return context.makeImage()!
     }
 
-    @Test("Sampling reads recurring dialogue from real frames, skips blank frames and survives one bad frame")
+    /// Adapts a function that returns one frame to the stream the sampler reads.
+    private nonisolated static func source(
+        _ capture: @escaping @Sendable (Double) async throws -> CGImage
+    ) -> CaptureZoneSampler.FrameSource {
+        { times in
+            let next = OSAllocatedUnfairLock(initialState: times.makeIterator())
+            return AsyncThrowingStream(unfolding: {
+                guard let time = next.withLock({ $0.next() }) else { return nil }
+                return try await capture(time)
+            })
+        }
+    }
+
+    @Test("Sampling reads recurring dialogue from real frames, skips blank frames and survives bad ones")
     func detectsFromFrames() async throws {
         let black = CGContext(
             data: nil, width: 64, height: 36, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
         )!.makeImage()!
         #expect(CaptureZoneSampler.isBlank(black))
-        let result = try await CaptureZoneSampler.detect(duration: 1000, exclusionMasks: [], capture: { seconds in
+        let progress = OSAllocatedUnfairLock(initialState: [Int]())
+        let times = CaptureZoneScanMode.standard.sampleTimes(duration: 400)
+        let result = try await CaptureZoneSampler.detect(times: times, exclusionMasks: [], frames: Self.source { seconds in
             switch seconds {
-            case ..<110: return black
-            case ..<200: throw URLError(.cannotDecodeContentData)
-            case ..<400: return Self.frame([("The store room is empty", 0.90)])
-            case ..<600: return Self.frame([("We looked everywhere for it", 0.84), ("but nobody was there", 0.90)])
+            case ..<50: return black
+            case ..<80: throw URLError(.cannotDecodeContentData)
+            case ..<200: return Self.frame([("The store room is empty", 0.90)])
+            case ..<300: return Self.frame([("We looked everywhere for it", 0.84), ("but nobody was there", 0.90)])
             default: return Self.frame([])
             }
-        }, onProgress: { _, _ in })
+        }, onProgress: { finished, _ in progress.withLock { $0.append(finished) } })
         // The plain background frames are flat, so they count as blank as well.
         let zone = try #require(result.bottomZone)
         #expect(result.topZone == nil)
-        #expect(result.bottomFrameCount == result.sampledFrameCount)
+        #expect(result.sampledFrameCount == 22 && result.bottomFrameCount == 22)
         #expect(zone.y < 0.81 && zone.maxY > 0.92)
+        #expect(progress.withLock { $0.sorted() } == Array(1...40), "Every sample is reported once")
     }
 
-    @Test("A video without readable frames reports an error, and cancellation stops before the next frame")
-    func failsAndCancels() async throws {
+    @Test("A video without readable frames reports an error after a few tries")
+    func failsWithoutReadableFrames() async throws {
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
         await #expect(throws: CaptureZoneSamplerError.self) {
-            try await CaptureZoneSampler.detect(duration: 100, exclusionMasks: [], capture: { _ in
-                throw URLError(.fileDoesNotExist)
-            }, onProgress: { _, _ in })
+            try await CaptureZoneSampler.detect(
+                times: CaptureZoneScanMode.full.sampleTimes(duration: 1_440), exclusionMasks: [],
+                frames: Self.source { _ in
+                    attempts.withLock { $0 += 1 }
+                    throw URLError(.fileDoesNotExist)
+                }, onProgress: { _, _ in }
+            )
         }
+        #expect(attempts.withLock { $0 } <= 20)
+    }
+
+    @Test("Cancelling a scan stops every worker before its next frame", arguments: CaptureZoneScanMode.allCases)
+    func cancels(mode: CaptureZoneScanMode) async throws {
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
         let task = Task {
-            try await CaptureZoneSampler.detect(duration: 100, exclusionMasks: [], capture: { _ in
-                withUnsafeCurrentTask { $0?.cancel() }
-                return Self.frame([("Hello there", 0.9)])
-            }, onProgress: { finished, _ in #expect(finished == 0) })
+            try await CaptureZoneSampler.detect(
+                times: mode.sampleTimes(duration: 1_440), exclusionMasks: [],
+                frames: Self.source { _ in
+                    attempts.withLock { $0 += 1 }
+                    try? await Task.sleep(for: .seconds(60))
+                    return Self.frame([("Hello there", 0.9)])
+                }, onProgress: { _, _ in Issue.record("No frame may finish") }
+            )
         }
+        while attempts.withLock({ $0 }) < 4 { try await Task.sleep(for: .milliseconds(2)) }
+        task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(attempts.withLock { $0 } == 4, "One frame per worker")
     }
 
     @Test("Detected zones apply together, undo in one step and keep bands without recurring text")

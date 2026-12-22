@@ -121,4 +121,73 @@ struct CaptureZoneAutoDetectorTests {
         let shuffled = Array(frames.map { Array($0.reversed()) }.reversed())
         #expect(CaptureZoneAutoDetector.detect(frames: frames) == CaptureZoneAutoDetector.detect(frames: shuffled))
     }
+
+    // MARK: - Scan modes
+
+    @Test("Standard samples every 10 s up to 120 frames, and Full samples every second", arguments: [
+        (CaptureZoneScanMode.standard, 600.0, 60, 10.0),
+        (.standard, 1_200, 120, 10),
+        (.standard, 1_440, 120, 12),
+        (.standard, 7_200, 120, 60),
+        (.standard, 30, 10, 3),
+        (.full, 1_440, 1_440, 1),
+        (.full, 7_200, 7_200, 1),
+        (.full, 5, 10, 0.5),
+    ])
+    func sampleTimes(mode: CaptureZoneScanMode, duration: Double, count: Int, interval: Double) throws {
+        let times = mode.sampleTimes(duration: duration)
+        #expect(times.count == count)
+        #expect(zip(times, times.dropFirst()).allSatisfy { abs($1 - $0 - interval) < 1e-6 })
+        // The samples cover the whole video and stay inside it.
+        #expect(abs(try #require(times.first) - interval / 2) < 1e-6)
+        #expect(abs(duration - (try #require(times.last)) - interval / 2) < 1e-6)
+    }
+
+    @Test("A video without a usable duration has no sample times", arguments: [0, -5, .nan, .infinity])
+    func noSampleTimes(duration: Double) {
+        #expect(CaptureZoneScanMode.allCases.allSatisfy { $0.sampleTimes(duration: duration).isEmpty })
+    }
+
+    /// One frame per sample of a 24-minute episode. Dialogue fills half of every 6 seconds.
+    private func episode(
+        _ mode: CaptureZoneScanMode, _ extra: (Double) -> [NormalizedTextBox]
+    ) -> CaptureZoneDetection {
+        let times = mode.sampleTimes(duration: 1_440)
+        let frames = times.map { time in
+            (time.truncatingRemainder(dividingBy: 6) < 3 ? [line(0.90)] : []) + extra(time)
+        }
+        return CaptureZoneAutoDetector.detect(frames: frames, times: times)
+    }
+
+    @Test("A Full Scan ignores a sign or title card that stays up for a few seconds")
+    func fullScanIgnoresBriefSign() throws {
+        for seconds in [3.0, 8, 25] {
+            let result = episode(.full) { (600..<(600 + seconds)).contains($0) ? [line(0.12, width: 0.5)] : [] }
+            #expect(result.topZone == nil, "\(seconds) s")
+            #expect(result.bottomFrameCount == 720)
+        }
+        // Two unrelated signs on the same row are still not dialogue.
+        #expect(episode(.full) { [300, 900].contains(($0 / 3).rounded(.down) * 3) ? [line(0.12)] : [] }.topZone == nil)
+    }
+
+    @Test("A Full Scan finds a few short top lines spread over the episode that a Standard Scan can miss")
+    func fullScanFindsRareTopLines() throws {
+        // Six lines of 2 seconds each.
+        let isTop = { (time: Double) in [101.0, 340, 584, 811, 1_030, 1_291].contains { ($0..<($0 + 2)).contains(time) } }
+        let result = episode(.full) { isTop($0) ? [line(0.08, width: 0.5)] : [] }
+        let top = try #require(result.topZone)
+        #expect(result.topFrameCount == 12 && result.sampledFrameCount == 1_440)
+        #expect(top.y <= 0.055 && top.maxY >= 0.105 + 0.05 && top.maxY < 0.3)
+        #expect(episode(.standard) { isTop($0) ? [line(0.08, width: 0.5)] : [] }.topZone == nil)
+    }
+
+    @Test("Scene text next to dialogue in a few of many frames does not stretch the zone", arguments: CaptureZoneScanMode.allCases)
+    func rareNeighborsDoNotStretch(mode: CaptureZoneScanMode) throws {
+        let clean = try #require(episode(mode) { _ in [] }.bottomZone)
+        let noisy = try #require(episode(mode) { (600..<603).contains($0) ? [line(0.83, width: 0.98), line(0.76)] : [] }.bottomZone)
+        #expect(noisy == clean)
+        // Real second lines recur, so they still widen it.
+        let twoLines = try #require(episode(mode) { Int($0 / 60) % 3 == 0 ? [line(0.80, height: 0.06)] : [] }.bottomZone)
+        #expect(twoLines.y < 0.77 && twoLines.y < clean.y)
+    }
 }

@@ -21,7 +21,6 @@ struct PreM5UpgradesTests {
             ("mlx-community/gemma-4-26b-a4b-it-4bit", "~17.0 GB RAM · ~15.3 GB Storage"),
             ("mlx-community/Qwen3.8-27B-4bit", "~20.5 GB RAM · ~16.1 GB Storage"),
             ("mlx-community/gemma-4-31b-it-4bit", "~22.2 GB RAM · ~18.5 GB Storage"),
-            ("mlx-community/Qwen3.8-27B-6bit", "~25.0 GB RAM · ~22.5 GB Storage"),
             ("mlx-community/Qwen4-35B-A3B-oQ3e-mtp", "~33.0 GB RAM (~18.1 GB via oMLX offload) · ~28.5 GB Storage"),
             ("mlx-community/Qwen4-35B-A3B-oQ6e-mtp", "~46.0 GB RAM · ~44.0 GB Storage"),
         ]

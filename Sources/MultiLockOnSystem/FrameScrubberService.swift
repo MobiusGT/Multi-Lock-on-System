@@ -5,17 +5,20 @@ import Foundation
 import ImageIO
 import MultiLockOnSystemKit
 import os
+import PsychoFrame
 
 /// Origin of the currently rendered video preview frame.
 enum FrameSourceBadge: Equatable, Sendable {
     case videoToolbox
     case software
+    case builtIn
     case preview
 
     var title: String {
         switch self {
         case .videoToolbox: "VideoToolbox"
         case .software: "Software"
+        case .builtIn: "Built-In Decoder"
         case .preview: "Preview Frame"
         }
     }
@@ -23,9 +26,31 @@ enum FrameSourceBadge: Equatable, Sendable {
     var symbol: String {
         switch self {
         case .videoToolbox: "bolt.horizontal.fill"
-        case .software: "cpu"
+        case .software, .builtIn: "cpu"
         case .preview: "film"
         }
+    }
+}
+
+/// Decodes single frames with the FFmpeg libraries linked into PsychoFrame, so no installed tool is needed.
+nonisolated enum BuiltInFrameDecoder {
+    static func frame(from source: MediaSource, atSeconds seconds: Double) async throws -> CGImage {
+        let time = RationalTime(rawPTS: Int64((max(0, seconds) * 1000).rounded()), timebase: Rational(1, 1_000))
+        return try await PsychoFrameTools.captureFrame(from: source, at: time)
+    }
+
+    /// Frame of a video file, scaled down to `maxDimension` like the ffmpeg previews.
+    static func preview(path: String, atSeconds seconds: Double, maxDimension: Int = 1280) async -> CGImage? {
+        guard let image = try? await frame(from: .file(URL(fileURLWithPath: path)), atSeconds: seconds) else { return nil }
+        let scale = Double(maxDimension) / Double(max(image.width, image.height))
+        guard scale < 1, let context = CGContext(
+            data: nil, width: max(1, Int(Double(image.width) * scale)), height: max(1, Int(Double(image.height) * scale)),
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return image }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        return context.makeImage() ?? image
     }
 }
 
@@ -82,7 +107,8 @@ private struct FrameExtractResult: Sendable {
     let error: String?
 }
 
-/// Manages coalesced, cancellable on-demand `ffmpeg` single-frame extraction off the main actor.
+/// Manages coalesced, cancellable on-demand single-frame extraction off the main actor. Uses `ffmpeg` when it
+/// is installed and PsychoFrame's built-in decoder otherwise.
 @MainActor
 @Observable
 final class FrameScrubberController {
@@ -143,7 +169,7 @@ final class FrameScrubberController {
             guard !Task.isCancelled else { return }
 
             let detached = Task.detached(priority: .userInitiated) {
-                Self.extractFrameOffMain(
+                await Self.extractFrameOffMain(
                     videoPath: videoPath,
                     jobTitle: jobTitle,
                     timestamp: clampedTime,
@@ -199,7 +225,8 @@ final class FrameScrubberController {
 
     // MARK: - Off-Main Decoding
 
-    private nonisolated static func extractFrameOffMain(
+    @concurrent
+    private static func extractFrameOffMain(
         videoPath: String,
         jobTitle: String,
         timestamp: Double,
@@ -207,7 +234,7 @@ final class FrameScrubberController {
         ffmpegPath: String?,
         allowSyntheticPreview: Bool,
         processBox: LocalProcessBox
-    ) -> FrameExtractResult {
+    ) async -> FrameExtractResult {
         if Task.isCancelled {
             return FrameExtractResult(image: nil, source: nil, error: nil)
         }
@@ -232,14 +259,37 @@ final class FrameScrubberController {
             )
         }
 
-        guard let resolvedFFmpeg = ffmpegPath, FileManager.default.isExecutableFile(atPath: resolvedFFmpeg) else {
-            return FrameExtractResult(
-                image: nil,
-                source: nil,
-                error: "ffmpeg is missing. Install or locate ffmpeg in Settings > Dependencies."
-            )
+        if let ffmpegPath, FileManager.default.isExecutableFile(atPath: ffmpegPath),
+           let result = extractWithFFmpeg(
+               ffmpegPath, videoPath: videoPath, timestamp: timestamp, processBox: processBox
+           )
+        {
+            return result
         }
 
+        // No ffmpeg, or an ffmpeg that cannot run or read this file.
+        if !Task.isCancelled, let image = await BuiltInFrameDecoder.preview(path: videoPath, atSeconds: timestamp) {
+            return FrameExtractResult(image: image, source: .builtIn, error: nil)
+        }
+
+        guard !Task.isCancelled else {
+            return FrameExtractResult(image: nil, source: nil, error: nil)
+        }
+
+        return FrameExtractResult(
+            image: nil,
+            source: nil,
+            error: "Could not decode the frame at \(FFmpegFrameCommand.formatTimecode(timestamp))."
+        )
+    }
+
+    /// `nil` when neither the hardware nor the software pass returned a frame.
+    private nonisolated static func extractWithFFmpeg(
+        _ resolvedFFmpeg: String,
+        videoPath: String,
+        timestamp: Double,
+        processBox: LocalProcessBox
+    ) -> FrameExtractResult? {
         // Primary path: Apple Silicon VideoToolbox hardware decode.
         if let hwData = runFFmpeg(
             executablePath: resolvedFFmpeg,
@@ -274,15 +324,7 @@ final class FrameScrubberController {
             return FrameExtractResult(image: cgImage, source: .software, error: nil)
         }
 
-        guard !Task.isCancelled else {
-            return FrameExtractResult(image: nil, source: nil, error: nil)
-        }
-
-        return FrameExtractResult(
-            image: nil,
-            source: nil,
-            error: "ffmpeg could not decode frame at \(FFmpegFrameCommand.formatTimecode(timestamp))."
-        )
+        return nil
     }
 
     private nonisolated static func runFFmpeg(

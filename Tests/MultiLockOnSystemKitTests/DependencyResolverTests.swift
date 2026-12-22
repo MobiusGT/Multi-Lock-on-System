@@ -15,6 +15,7 @@ struct DependencyResolverTests {
         #expect(dirs == [
             "/opt/homebrew/bin",
             "/Users/tester/.local/bin",
+            "/usr/local/bin",
             "/usr/bin",
             "/bin",
             "/custom/tools/bin",

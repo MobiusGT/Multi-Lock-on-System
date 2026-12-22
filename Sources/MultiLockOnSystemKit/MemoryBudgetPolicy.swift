@@ -171,7 +171,7 @@ public enum MemoryBudgetPolicy: Sendable {
         if spec.peakRAMGB > budgetGB + 0.05 {
             return .exceedsBudget
         }
-        // Within 1.5 GB of the configured ceiling (e.g., 25 GB Qwen3.8-27B-6bit on a 26 GB Experimental budget).
+        // Within 1.5 GB of the configured ceiling (e.g., 25 GB of weights on a 26 GB Experimental budget).
         if budgetGB - spec.peakRAMGB <= 1.5 {
             return .tightFit
         }

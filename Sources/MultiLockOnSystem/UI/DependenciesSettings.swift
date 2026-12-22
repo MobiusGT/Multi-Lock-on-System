@@ -71,7 +71,7 @@ struct DependenciesSettings: View {
         } header: {
             Text("External Tools")
         } footer: {
-            Text("Checks /opt/homebrew/bin, ~/.local/bin, PATH, and Application Support automatically.")
+            Text("Checks /opt/homebrew/bin, ~/.local/bin, /usr/local/bin, PATH, and Application Support automatically.")
         }
 
         Section {
@@ -238,7 +238,7 @@ struct DependenciesSettings: View {
                 Text("Local Model RAM Budget")
                 InfoPopoverButton(
                     title: "Local Model RAM Budget & Experimental Mode",
-                    message: "Safe Auto reserves 75% of unified memory (24 GB on a 32 GB Mac) to prevent macOS Metal memory pressure.\n\nExperimental Mode raises the ceiling to 26 GB on 32 GB Macs (40 GB on 48 GB, 54 GB on 64 GB) so heavier quants like Qwen 3.8 27B 6-bit can run with other heavy apps closed (or after raising iogpu.wired_limit_mb via sysctl).\n\nFor Qwen 4 35B-A3B (oQ3e), enabling SSD N-gram Offload in oMLX lets it run in ~18.1 GB RAM on 32 GB Macs."
+                    message: "Safe Auto reserves 75% of unified memory (24 GB on a 32 GB Mac) to prevent macOS Metal memory pressure.\n\nExperimental Mode raises the ceiling to 26 GB on 32 GB Macs (40 GB on 48 GB, 54 GB on 64 GB) so models that need more memory can run with other heavy apps closed (or after raising iogpu.wired_limit_mb via sysctl).\n\nFor Qwen 4 35B-A3B (oQ3e), enabling SSD N-gram Offload in oMLX lets it run in ~18.1 GB RAM on 32 GB Macs."
                 )
             }
         } footer: {
@@ -743,7 +743,7 @@ private struct DependencyToolRow: View {
                             .truncationMode(.middle)
                             .help(path)
                     } else {
-                        Text("Not found in /opt/homebrew/bin, PATH, or Application Support")
+                        Text("Not found in the folders listed below")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

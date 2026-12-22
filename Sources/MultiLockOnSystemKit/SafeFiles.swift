@@ -40,6 +40,12 @@ enum SafeFiles {
 }
 
 public enum CropPathResolver {
+    /// Name of a Stage 2 re-crop. Cue numbers change when cues are split, merged or deleted, so the name uses the
+    /// cue's UUID. Cues keep their stored filename, so older `cue_0001_recrop.png` files still resolve.
+    public static func recropFilename(for cueID: UUID) -> String {
+        "cue_\(cueID.uuidString)_recrop.png"
+    }
+
     public static func resolve(cropsDir: URL, filename: String) -> URL? {
         guard let url = SafeFiles.child(cropsDir, filename: filename, extensions: ["png", "jpg"]),
               SafeFiles.regular(url, limit: 25 * 1024 * 1024) else { return nil }

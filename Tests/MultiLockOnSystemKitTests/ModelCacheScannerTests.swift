@@ -26,7 +26,9 @@ struct ModelCacheScannerTests {
         #expect(repoIDs.contains("mlx-community/gemma-4-26b-a4b-it-4bit"))
         #expect(repoIDs.contains("mlx-community/Qwen3.8-27B-4bit"))
         #expect(repoIDs.contains("mlx-community/gemma-4-31b-it-4bit"))
-        #expect(repoIDs.contains("mlx-community/Qwen3.8-27B-6bit"))
+        #expect(!repoIDs.contains("mlx-community/Qwen3.8-27B-6bit"), "The repository does not exist on Hugging Face")
+        #expect(repoIDs.count == LocalModelSpec.catalog.count, "No repository is listed twice")
+        #expect(LocalModelSpec.retiredRepositories.allSatisfy { !repoIDs.contains($0.key) && repoIDs.contains($0.value) })
         #expect(repoIDs.contains("mlx-community/Qwen4-35B-A3B-oQ3e-mtp"))
         #expect(repoIDs.contains("mlx-community/Qwen4-35B-A3B-oQ6e-mtp"))
     }

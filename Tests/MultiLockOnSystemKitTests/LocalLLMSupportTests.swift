@@ -80,6 +80,32 @@ struct LocalLLMSupportTests {
         #expect(remote.lastModelMigrationNotice == nil)
     }
 
+    @Test("Saved selections of the unpublished Qwen 3.8 6-bit repository move to 4-bit in every local role")
+    func migratesRetiredRepository() throws {
+        let retired = "mlx-community/Qwen3.8-27B-6bit", current = "mlx-community/Qwen3.8-27B-4bit"
+        var saved = EngineConfiguration()
+        saved.stage2Engine = .mlxVLM
+        saved.stage2Model = retired
+        saved.stage2EscalationProvider = .mlxVLM
+        saved.stage2EscalationModel = retired
+        saved.translatorEngine = .localLLM
+        saved.translatorModel = retired
+        saved.stage35Engine = .localLLM
+        saved.stage35Model = retired
+        var loaded = try JSONDecoder().decode(EngineConfiguration.self, from: JSONEncoder().encode(saved))
+        #expect([loaded.stage2Model, loaded.stage2EscalationModel, loaded.translatorModel, loaded.stage35Model]
+            .allSatisfy { $0 == current })
+        #expect(loaded.takeModelMigrationNotice() == "\(retired) → \(current)", "One notice covers every role")
+
+        // Saving the migrated settings must not migrate or notify again.
+        let again = try JSONDecoder().decode(EngineConfiguration.self, from: JSONEncoder().encode(loaded))
+        #expect(again == loaded && again.lastModelMigrationNotice == nil)
+
+        // A LAN server may serve its own 6-bit conversion under this name.
+        saved.stage2Engine = .remoteLAN
+        #expect(try JSONDecoder().decode(EngineConfiguration.self, from: JSONEncoder().encode(saved)).stage2Model == retired)
+    }
+
     @Test("Only affected local OCR caches are read again")
     func fingerprintsInvalidateLocalOCR() {
         func stage2(_ engine: Stage2VisionEngine, _ model: String) -> String {

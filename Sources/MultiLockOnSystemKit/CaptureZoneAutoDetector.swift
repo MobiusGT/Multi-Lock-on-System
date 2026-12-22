@@ -42,13 +42,41 @@ public struct CaptureZoneDetection: Equatable, Sendable {
     }
 }
 
+/// How densely Auto-Detect Zones samples a video.
+public enum CaptureZoneScanMode: CaseIterable, Sendable {
+    /// One frame every 10 seconds, up to 120 frames. Longer videos space the 120 frames evenly.
+    case standard
+    /// One frame every second of the whole video.
+    case full
+
+    private static let standardMaximum = 120
+    /// Short clips still need enough frames to tell a recurring row from a single one.
+    private static let minimumCount = 10
+
+    /// Sample times in seconds, each in the middle of an equal share of the video.
+    public func sampleTimes(duration: Double) -> [Double] {
+        guard duration.isFinite, duration > 0 else { return [] }
+        let count = switch self {
+        case .standard: min(Self.standardMaximum, max(Self.minimumCount, Int(duration / 10)))
+        case .full: max(Self.minimumCount, Int(duration))
+        }
+        let interval = duration / Double(count)
+        return (0..<count).map { (Double($0) + 0.5) * interval }
+    }
+}
+
 /// Finds the rows where burned-in subtitles recur and sizes Crop Zones around them.
 ///
-/// Dialogue returns to the same row in many frames. Scene text appears once, and channel logos sit in a
-/// corner, so both are ignored. The result depends only on the input boxes.
+/// Dialogue returns to the same row again and again. Scene text appears once, and channel logos sit in a
+/// corner, so both are ignored. The result depends only on the input boxes and their times.
 public enum CaptureZoneAutoDetector: Sendable {
-    /// Text must return to the same row in at least this many frames.
-    static let minimumRecurrence = 2
+    /// Text on one row counts as seen again only after this many seconds, so a sign or title card that stays up
+    /// for a few seconds counts once no matter how densely the video was sampled.
+    private static let sightingSpacing = 10.0
+    /// Sightings a row needs, as a share of the most it could have. More samples meet more unrelated scene text.
+    private static let recurrenceShare = 0.025
+    /// The upper limit keeps the few top lines of a long movie detectable.
+    private static let recurrenceLimits = 2...8
 
     private static let lowerBandStart = 0.60
     private static let upperBandEnd = 0.35
@@ -67,11 +95,16 @@ public enum CaptureZoneAutoDetector: Sendable {
     /// - Parameters:
     ///   - frames: Text boxes of each readable sample, in full-frame coordinates. Keep empty arrays for
     ///     frames without text, and leave out blank frames.
+    ///   - times: Time of each sample in seconds, in ascending order. Without it, every frame counts as a
+    ///     separate sighting.
     ///   - exclusionMasks: Masked areas whose text is ignored.
-    public static func detect(frames: [[NormalizedTextBox]], exclusionMasks: [NormalizedRect] = []) -> CaptureZoneDetection {
+    public static func detect(
+        frames: [[NormalizedTextBox]], times: [Double]? = nil, exclusionMasks: [NormalizedRect] = []
+    ) -> CaptureZoneDetection {
         let rows = frames.map { textRows(in: $0, masks: exclusionMasks) }
-        let bottom = zone(in: rows, band: .lower)
-        let top = zone(in: rows, band: .upper)
+        let sightings = Sightings(times: times, frameCount: frames.count)
+        let bottom = zone(in: rows, band: .lower, sightings: sightings)
+        let top = zone(in: rows, band: .upper, sightings: sightings)
         return CaptureZoneDetection(
             bottomZone: bottom?.rect,
             topZone: top?.rect,
@@ -79,6 +112,54 @@ public enum CaptureZoneAutoDetector: Sendable {
             topFrameCount: top?.frames ?? 0,
             sampledFrameCount: frames.count
         )
+    }
+
+    // MARK: - Recurrence
+
+    private struct Sightings {
+        private let times: [Double]
+        private let spacing: Double
+        /// Sightings that make a row recurring.
+        let required: Int
+
+        init(times: [Double]?, frameCount: Int) {
+            let separate = (0..<frameCount).map(Double.init)
+            if let times, times.count == frameCount, let first = times.first, let last = times.last, last > first {
+                self.times = times
+                // A clip shorter than about 90 seconds has less time between separate lines.
+                spacing = min(sightingSpacing, (last - first) / 9) - 1e-6
+            } else {
+                self.times = separate
+                spacing = 1
+            }
+            let span = (self.times.last ?? 0) - (self.times.first ?? 0)
+            let possible = min(frameCount, Int(span / spacing) + 1)
+            let share = Int((recurrenceShare * Double(possible)).rounded(.up))
+            required = min(max(share, recurrenceLimits.lowerBound), recurrenceLimits.upperBound)
+        }
+
+        /// Counts separate sightings. `frames` must be in ascending order and may repeat a frame.
+        func count(_ frames: some Sequence<Int>) -> Int {
+            var count = 0
+            var last = -Double.infinity
+            for frame in frames where times[frame] - last >= spacing {
+                count += 1
+                last = times[frame]
+            }
+            return count
+        }
+
+        /// The outermost value that enough of the recurring text reaches. One noisy frame among hundreds must not
+        /// stretch a zone. With few samples, a single frame is enough.
+        func outermost(_ values: [(frame: Int, value: Double)], by isFartherOut: (Double, Double) -> Bool) -> Double? {
+            let sorted = values.sorted { isFartherOut($0.value, $1.value) }
+            var frames: [Int] = []
+            for (frame, value) in sorted {
+                frames.insert(frame, at: frames.firstIndex { $0 > frame } ?? frames.endIndex)
+                if count(frames) >= required - 1 { return value }
+            }
+            return sorted.last?.value
+        }
     }
 
     // MARK: - Rows
@@ -107,40 +188,50 @@ public enum CaptureZoneAutoDetector: Sendable {
 
     // MARK: - Zone
 
-    private static func zone(in frames: [[NormalizedTextBox]], band: Band) -> (rect: NormalizedRect, frames: Int)? {
+    private static func zone(
+        in frames: [[NormalizedTextBox]], band: Band, sightings: Sightings
+    ) -> (rect: NormalizedRect, frames: Int)? {
         let candidates = frames.enumerated().flatMap { index, rows in
             rows.filter { isInside($0, band) }.map { (frame: index, row: $0) }
         }
 
-        // The row shared by the most frames is the dialogue line. On a tie, take the one nearest the frame edge,
+        // The row seen most often is the dialogue line. On a tie, take the one nearest the frame edge,
         // which one-line and two-line subtitles have in common.
         var core: [(frame: Int, row: NormalizedTextBox)] = []
         var coreCount = 0
         for seed in candidates.sorted(by: { edgeDistance($0.row, band) < edgeDistance($1.row, band) }) {
             let tolerance = max(0.015, 0.5 * seed.row.height)
-            let members = candidates.filter { abs(midY($0.row) - midY(seed.row)) <= tolerance }
-            let count = Set(members.map(\.frame)).count
-            if count > coreCount { (core, coreCount) = (members, count) }
+            let members = candidates.lazy.filter { abs(midY($0.row) - midY(seed.row)) <= tolerance }
+            let count = sightings.count(members.map(\.frame))
+            if count > coreCount { (core, coreCount) = (Array(members), count) }
         }
-        guard coreCount >= minimumRecurrence else { return nil }
+        guard coreCount >= sightings.required else { return nil }
+        let coreFrames = Dictionary(grouping: core, by: \.frame)
 
         // Add the other lines of multi-line subtitles from the same frames.
-        var text: [NormalizedTextBox] = []
-        for frame in Set(core.map(\.frame)).sorted() {
-            var block = core.filter { $0.frame == frame }.map(\.row)
+        var blocks: [(frame: Int, rows: [NormalizedTextBox])] = []
+        for (frame, members) in coreFrames.sorted(by: { $0.key < $1.key }) {
+            var block = members.map(\.row)
             var others = frames[frame].filter { !block.contains($0) && isNearHalf($0, band) }
             while let index = others.firstIndex(where: { row in block.contains { isNextLine(row, $0) } }) {
                 block.append(others.remove(at: index))
             }
-            text += block
+            blocks.append((frame, block))
+        }
+        func edge(
+            _ value: (NormalizedTextBox) -> Double, by isFartherOut: @escaping (Double, Double) -> Bool
+        ) -> Double? {
+            sightings.outermost(blocks.compactMap { block in
+                block.rows.map(value).min(by: isFartherOut).map { (block.frame, $0) }
+            }, by: isFartherOut)
         }
 
         let heights = core.map(\.row.height).sorted()
         let lineHeight = heights[heights.count / 2]
         let coreTop = core.map(\.row.y).min() ?? 0
         let coreBottom = core.map(\.row.maxY).max() ?? 1
-        var top = text.map(\.y).min() ?? coreTop
-        var bottom = text.map(\.maxY).max() ?? coreBottom
+        var top = min(coreTop, edge(\.y, by: <) ?? coreTop)
+        var bottom = max(coreBottom, edge(\.maxY, by: >) ?? coreBottom)
         // Always leave room for a second line, even if every sample had only one.
         switch band {
         case .lower: top = min(top, coreTop - lineSpacing * lineHeight)
@@ -151,13 +242,13 @@ public enum CaptureZoneAutoDetector: Sendable {
         bottom += max(0.015, 0.5 * lineHeight)
 
         // Subtitles are centered and the longest line was probably not sampled. Never go narrower than the default zone.
-        let reach = text.map { max(0.5 - $0.x, $0.maxX - 0.5) }.max() ?? 0
+        let reach = edge({ max(0.5 - $0.x, $0.maxX - 0.5) }, by: >) ?? 0
         let halfWidth = min(0.5, max(band == .lower ? 0.42 : 0.33, reach + 0.03))
         top = max(0, top)
         bottom = min(1, bottom)
         return (
             NormalizedRect(x: 0.5 - halfWidth, y: top, width: 2 * halfWidth, height: bottom - top).clamped(),
-            coreCount
+            coreFrames.count
         )
     }
 

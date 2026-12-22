@@ -89,16 +89,14 @@ public struct DependencySearchEnvironment: Sendable {
     /// Ordered Apple Silicon search directories:
     /// 1. /opt/homebrew/bin (Apple Silicon Homebrew)
     /// 2. ~/.local/bin (standalone installs)
-    /// 3. Remaining PATH entries (preserving order, deduplicated)
-    /// 4. ~/Library/Application Support/Multi Lock-on System/bin (App-Managed)
+    /// 3. /usr/local/bin (manual installs). Apps opened from Finder do not have it on PATH.
+    /// 4. Remaining PATH entries (preserving order, deduplicated)
+    /// 5. ~/Library/Application Support/Multi Lock-on System/bin (App-Managed)
     public var orderedSearchDirectories: [String] {
         let localBin = URL(fileURLWithPath: homeDirectory)
             .appending(path: ".local/bin")
             .path
-        let raw = [
-            "/opt/homebrew/bin",
-            localBin,
-        ] + pathEntries + [appManagedBinDirectory]
+        let raw = homebrewBinDirectories + [localBin, "/usr/local/bin"] + pathEntries + [appManagedBinDirectory]
 
         var seen = Set<String>()
         var result: [String] = []

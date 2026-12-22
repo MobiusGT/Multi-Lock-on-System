@@ -17,7 +17,7 @@ actor CueStillLoader {
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private nonisolated let processes = OSAllocatedUnfairLock<[ObjectIdentifier: LocalProcessBox]>(initialState: [:])
 
-    init(decode: @escaping Decoder = CueStillLoader.decodeWithFFmpeg) {
+    init(decode: @escaping Decoder = CueStillLoader.decodeStill) {
         self.decode = decode
         stills.countLimit = 8
         crops.countLimit = 160
@@ -91,11 +91,20 @@ actor CueStillLoader {
     }
 
     @concurrent
-    private static func decodeWithFFmpeg(
+    private static func decodeStill(
         _ descriptor: CueStillDescriptor, ffmpeg: String?, box: LocalProcessBox
     ) async -> CGImage? {
-        guard let ffmpeg, !descriptor.sourcePath.isEmpty,
+        guard !descriptor.sourcePath.isEmpty,
               FileManager.default.fileExists(atPath: descriptor.sourcePath) else { return nil }
+        if let ffmpeg, let image = await runFFmpeg(ffmpeg, descriptor, box: box) { return image }
+        guard !Task.isCancelled else { return nil }
+        return await BuiltInFrameDecoder.preview(path: descriptor.sourcePath, atSeconds: descriptor.timestampSeconds)
+    }
+
+    @concurrent
+    private static func runFFmpeg(
+        _ ffmpeg: String, _ descriptor: CueStillDescriptor, box: LocalProcessBox
+    ) async -> CGImage? {
         let arguments = FFmpegFrameCommand.arguments(
             forVideoPath: descriptor.sourcePath, atSeconds: descriptor.timestampSeconds,
             decodeMode: .software, maxDimension: 1280

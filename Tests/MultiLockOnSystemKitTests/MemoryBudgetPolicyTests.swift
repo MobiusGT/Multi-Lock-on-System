@@ -59,19 +59,19 @@ struct MemoryBudgetPolicyTests {
     func fitRatingsOn32GBMac() throws {
         let qwen38_4bit = try #require(LocalModelSpec.catalog.first { $0.repoID == "mlx-community/Qwen3.8-27B-4bit" })
         let gemma31b = try #require(LocalModelSpec.catalog.first { $0.repoID == "mlx-community/gemma-4-31b-it-4bit" })
-        let qwen38_6bit = try #require(LocalModelSpec.catalog.first { $0.repoID == "mlx-community/Qwen3.8-27B-6bit" })
+        let custom25GB = LocalModelSpec.customHuggingFace(repoID: "someone/custom-vlm", kind: .visionLLM, peakRAMGB: 25.0)
         let qwen4_oq3e = try #require(LocalModelSpec.catalog.first { $0.repoID == "mlx-community/Qwen4-35B-A3B-oQ3e-mtp" })
 
         // Safe 24 GB budget
         #expect(MemoryBudgetPolicy.fitRating(for: qwen38_4bit, budgetGB: 24.0) == .recommended)
         #expect(MemoryBudgetPolicy.fitRating(for: gemma31b, budgetGB: 24.0) == .fitsBudget)
-        #expect(MemoryBudgetPolicy.fitRating(for: qwen38_6bit, budgetGB: 24.0) == .exceedsBudget)
+        #expect(MemoryBudgetPolicy.fitRating(for: custom25GB, budgetGB: 24.0) == .exceedsBudget)
         #expect(MemoryBudgetPolicy.fitRating(for: qwen4_oq3e, budgetGB: 24.0) == .exceedsBudget)
 
-        // Experimental 26 GB budget unlocks Qwen3.8-27B-6bit as Tight Fit
-        #expect(MemoryBudgetPolicy.fitRating(for: qwen38_6bit, budgetGB: 26.0) == .tightFit)
-        // 36 GB budget (48 GB Mac Safe) makes 6-bit comfortable and recommends Qwen4 oQ3e
-        #expect(MemoryBudgetPolicy.fitRating(for: qwen38_6bit, budgetGB: 36.0) == .fitsBudget)
+        // Experimental 26 GB budget unlocks a 25 GB model as Tight Fit
+        #expect(MemoryBudgetPolicy.fitRating(for: custom25GB, budgetGB: 26.0) == .tightFit)
+        // 36 GB budget (48 GB Mac Safe) makes it comfortable and recommends Qwen4 oQ3e
+        #expect(MemoryBudgetPolicy.fitRating(for: custom25GB, budgetGB: 36.0) == .fitsBudget)
         #expect(MemoryBudgetPolicy.fitRating(for: qwen4_oq3e, budgetGB: 36.0) == .recommended)
     }
 }

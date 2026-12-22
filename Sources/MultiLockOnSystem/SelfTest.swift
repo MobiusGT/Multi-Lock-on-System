@@ -837,9 +837,12 @@ enum SelfTest {
                                     let sheetURL = model.stageCache.stage2OCRURL(for: job.uid)
                                         .deletingLastPathComponent()
                                         .appending(path: "sheets/sheet_001.png")
-                                    let recropURL = model.stageCache.stage1CropsDirectory(for: job.uid)
-                                        .appending(path: "cue_0001_recrop.png")
+                                    let cropsDir = model.stageCache.stage1CropsDirectory(for: job.uid)
                                     let updatedCues = model.fetchCues().filter { $0.jobUID == job.uid }
+                                    let hasRecrop = updatedCues.contains {
+                                        $0.cropFilename == CropPathResolver.recropFilename(for: $0.uid)
+                                            && CropPathResolver.resolve(cropsDir: cropsDir, filename: $0.cropFilename) != nil
+                                    }
 
                                     check(
                                         "Stage 2 builds contact sheet PNG, retries malformed batch, and caches stage2/ocr.json",
@@ -852,8 +855,8 @@ enum SelfTest {
                                         "Stage 2 syncs dual-speaker separation, typeset fields, and clipped-text safety-net re-crop",
                                         updatedCues.contains(where: { $0.isDualSpeaker && $0.secondaryText == "- HOLD FIRE FOR VEDA" })
                                             && updatedCues.contains(where: { $0.isTypeset && $0.typesetCategory == "title_card" && $0.textColorHex == "#FFCC00" && !$0.isTextClipped })
-                                            && FileManager.default.fileExists(atPath: recropURL.path),
-                                        "recropExists=\(FileManager.default.fileExists(atPath: recropURL.path))"
+                                            && hasRecrop,
+                                        "hasRecrop=\(hasRecrop)"
                                     )
 
                                     job.enableAudioCrossCheck = true

@@ -546,6 +546,14 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
             if !migrations.contains(note) { migrations.append(note) }
             return replacement
         }
+        func migratedVision(_ model: String, engine: Stage2VisionEngine) -> String {
+            guard engine == .mlxVLM, let replacement = LocalModelSpec.retiredRepositories[model] else {
+                return migrated(model, hosted: engine.apiKeyAccount != nil)
+            }
+            let note = "\(model) → \(replacement)"
+            if !migrations.contains(note) { migrations.append(note) }
+            return replacement
+        }
         stage1Engine = try c.decodeIfPresent(Stage1Engine.self, forKey: .stage1Engine) ?? .appleVision
         stage1ScanFPS = try c.decodeIfPresent(Double.self, forKey: .stage1ScanFPS) ?? 4.0
         stage1SimilarityThreshold = try c.decodeIfPresent(Double.self, forKey: .stage1SimilarityThreshold) ?? 0.85
@@ -585,7 +593,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
 
         stage2Engine = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2Engine) ?? .geminiAPI
         stage2Model = try c.decodeIfPresent(String.self, forKey: .stage2Model) ?? GeminiModelCatalog.defaultVisionModelID
-        stage2Model = migrated(stage2Model, hosted: stage2Engine.apiKeyAccount != nil)
+        stage2Model = migratedVision(stage2Model, engine: stage2Engine)
         stage2MediaResolution = try c.decodeIfPresent(GeminiMediaResolution.self, forKey: .stage2MediaResolution) ?? .high
         let rawStage2Thinking = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .stage2GeminiThinkingLevel) ?? .low
         stage2GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(rawStage2Thinking, for: stage2Model)
@@ -600,7 +608,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         enableStage2Escalation = try c.decodeIfPresent(Bool.self, forKey: .enableStage2Escalation) ?? false
         stage2EscalationProvider = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2EscalationProvider) ?? .geminiAPI
         stage2EscalationModel = try c.decodeIfPresent(String.self, forKey: .stage2EscalationModel) ?? GeminiModelCatalog.defaultQAModelID
-        stage2EscalationModel = migrated(stage2EscalationModel, hosted: stage2EscalationProvider.apiKeyAccount != nil)
+        stage2EscalationModel = migratedVision(stage2EscalationModel, engine: stage2EscalationProvider)
         stage2EscalationRemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage2EscalationRemoteServerID)
         stage2EscalationMaxCues = min(max(1, try c.decodeIfPresent(Int.self, forKey: .stage2EscalationMaxCues) ?? 40), 200)
 

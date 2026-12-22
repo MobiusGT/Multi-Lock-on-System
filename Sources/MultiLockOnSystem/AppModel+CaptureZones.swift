@@ -22,24 +22,26 @@ struct CaptureZoneDetectionStatus: Equatable {
 // MARK: - Auto-Detect Zones (opt-in, runs only on click)
 
 extension AppModel {
-    func autoDetectCaptureZones(for jobUID: UUID, undoManager: UndoManager? = nil) {
+    func autoDetectCaptureZones(
+        for jobUID: UUID, mode: CaptureZoneScanMode = .standard, undoManager: UndoManager? = nil
+    ) {
         cancelCaptureZoneDetection()
         guard let job = fetchJob(uid: jobUID), let preset = resolvedPreset(for: job) else { return }
         guard job.durationSeconds > 0, let source = theaterQCMediaSource(for: .job(jobUID)) else {
             captureZoneStatus = .init(jobUID: jobUID, phase: .failed("The source video is offline. Relink it, then try again."))
             return
         }
-        let duration = job.durationSeconds
+        let times = mode.sampleTimes(duration: job.durationSeconds)
         let presetUID = preset.uid
         let masks = preset.exclusionMasks.map(\.rect)
         let runID = UUID()
         captureZoneRunID = runID
-        captureZoneStatus = .init(jobUID: jobUID, phase: .running(finished: 0, total: CaptureZoneSampler.sampleCount))
+        captureZoneStatus = .init(jobUID: jobUID, phase: .running(finished: 0, total: times.count))
 
         captureZoneTask = Task { [weak self, weak undoManager] in
             do {
                 let detection = try await CaptureZoneSampler.detect(
-                    duration: duration, exclusionMasks: masks, capture: CaptureZoneSampler.frames(from: source)
+                    times: times, exclusionMasks: masks, frames: CaptureZoneSampler.frames(from: source, mode: mode)
                 ) { [weak self] finished, total in
                     await self?.updateCaptureZoneProgress(runID, finished: finished, total: total)
                 }
@@ -69,12 +71,12 @@ extension AppModel {
     }
 
     private func updateCaptureZoneProgress(_ runID: UUID, finished: Int, total: Int) {
-        guard captureZoneRunID == runID else { return }
+        guard captureZoneRunID == runID, case .running(let shown, _) = captureZoneStatus?.phase, finished > shown else { return }
         captureZoneStatus?.phase = .running(finished: finished, total: total)
     }
 
     /// Applies every detected zone in one save and one Undo step. A band without recurring text keeps its
-    /// current zone, because ten samples cannot prove that a video never uses it.
+    /// current zone, because samples cannot prove that a video never uses it.
     func applyDetectedZones(_ detection: CaptureZoneDetection, for presetUID: UUID, undoManager: UndoManager? = nil) {
         guard detection.foundSubtitles, let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
         setZones(

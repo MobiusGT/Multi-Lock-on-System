@@ -22,7 +22,6 @@ public enum LocalLLMSupport: Sendable {
         "mlx-community/gemma-4-26b-a4b-it-4bit": "gemma4",
         "mlx-community/gemma-4-31b-it-4bit": "gemma4",
         "mlx-community/Qwen3.8-27B-4bit": "qwen3_5",
-        "mlx-community/Qwen3.8-27B-6bit": "qwen3_5",
         "mlx-community/Qwen4-35B-A3B-oQ3e-mtp": "qwen4_moe",
         "mlx-community/Qwen4-35B-A3B-oQ6e-mtp": "qwen4_moe",
     ]
@@ -36,6 +35,7 @@ public enum LocalLLMSupport: Sendable {
 
     /// Supported model that replaces a saved Local LLM selection, or `nil` when the selection still works.
     public static func replacement(for modelID: String) -> String? {
+        if let current = LocalModelSpec.retiredRepositories[modelID] { return current }
         guard !supports(modelID) else { return nil }
         // Qwen 4 users have the memory for Qwen 3.8 27B. PaddleOCR-VL was the pick for the smallest budgets.
         return MemoryBudgetPolicy.recommendedLocalLLMModelID(forBudgetGB: isPaddleOCRVL(modelID) ? 0 : 24)

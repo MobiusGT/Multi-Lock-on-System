@@ -725,7 +725,7 @@ enum Stage1Runner {
         durationSeconds: Double,
         ffmpegPath: String,
         jobUID: UUID,
-        cueIndex: Int,
+        cueID: UUID,
         startMs: Int,
         endMs: Int,
         currentRect: MultiLockOnSystemKit.NormalizedRect,
@@ -784,7 +784,7 @@ enum Stage1Runner {
         }
 
         let cacheManager = StageCacheManager(rootDirectory: cacheRootDirectory)
-        let filename = String(format: "cue_%04d_recrop.png", cueIndex)
+        let filename = CropPathResolver.recropFilename(for: cueID)
         guard let savedURL = try? TemporalMedianCompositor.saveCropPNG(
             composited.image,
             filename: filename,

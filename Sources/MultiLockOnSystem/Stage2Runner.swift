@@ -478,7 +478,7 @@ enum Stage2Runner {
                         durationSeconds: request.durationSeconds,
                         ffmpegPath: ffmpegPath,
                         jobUID: request.jobUID,
-                        cueIndex: s1Cue.index,
+                        cueID: s1Cue.id,
                         startMs: s1Cue.startMs,
                         endMs: s1Cue.endMs,
                         currentRect: currentRect,
@@ -488,7 +488,7 @@ enum Stage2Runner {
                         continue
                     }
 
-                    let recropDir = stage2Dir.appending(path: "recrop_\(s1Cue.index)", directoryHint: .isDirectory)
+                    let recropDir = stage2Dir.appending(path: "recrop_\(s1Cue.id.uuidString)", directoryHint: .isDirectory)
                     let singlePayload = WorkerStage2OCRPayload(
                         jobID: request.jobUID.uuidString,
                         engine: request.engines.stage2Engine.rawValue,
@@ -517,7 +517,7 @@ enum Stage2Runner {
                         glossary: glossaryInputs,
                         sttSegments: sttInputs,
                         outputDir: recropDir.path,
-                        checkpointFingerprint: "\(request.stage2Fingerprint)-recrop-\(s1Cue.index)",
+                        checkpointFingerprint: "\(request.stage2Fingerprint)-recrop-\(s1Cue.id.uuidString)",
                         maxRateLimitWaitSeconds: request.engines.geminiMaxRateLimitWaitSeconds,
                         dailyQuotaAction: request.engines.geminiDailyQuotaAction.rawValue,
                         mockBatchResponses: request.mockRecropResponses
