@@ -49,9 +49,9 @@ final class TheaterQCInlineEditTests {
         return session
     }
 
-    private func until(_ condition: () -> Bool) async throws {
+    private func until(sourceLocation: SourceLocation = #_sourceLocation, _ condition: () -> Bool) async throws {
         for _ in 0..<400 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(condition())
+        try #require(condition(), sourceLocation: sourceLocation)
     }
 
     private func shown(_ session: TheaterQCSession, _ position: TheaterSlotPosition) -> String? {
@@ -153,7 +153,7 @@ final class TheaterQCInlineEditTests {
         model.closeTheaterQC()
     }
 
-    // MARK: 17e Delete, quiet buttons and Find & Replace
+    // MARK: Delete, quiet buttons and Find & Replace
 
     /// One user action, closed as the event loop would.
     private func step(_ action: () -> Void) {
@@ -162,7 +162,8 @@ final class TheaterQCInlineEditTests {
         undo.endUndoGrouping()
     }
 
-    @Test("One click deletes the line in either layout, and one ⌘Z restores the whole cue", arguments: TheaterQCSubtitleLayout.allCases)
+    @Test("One click in the editor deletes the line in either layout, and one ⌘Z restores the whole cue",
+          arguments: TheaterQCSubtitleLayout.allCases)
     func deleteLine(layout: TheaterQCSubtitleLayout) async throws {
         let session = try await open()
         model.setTheaterQCLayout(layout)
@@ -176,12 +177,22 @@ final class TheaterQCInlineEditTests {
         // The loop starts a little before the cue. Stay on the cue.
         model.theaterQCPlayer.setPreviewState(videoTitle: "episode.mkv", currentMs: 1_500, isPlaying: true)
 
-        step { #expect(model.deleteTheaterQCLine(line)) }
+        // A line nobody is editing has nothing to delete it with.
+        #expect(!model.deleteTheaterQCLine() && model.fetchCue(uid: id) != nil && model.theaterQCPlayer.isPlaying)
+        #expect(model.beginTheaterQCInlineEdit(line))
+        session.inlineEdit?.text = "Typed, then deleted"
+        await model.theaterQCSubtitleTask?.value
+
+        step { #expect(model.deleteTheaterQCLine()) }
         #expect(model.fetchCue(uid: id) == nil && model.fetchCues(for: job.uid).map(\.editedText) == ["Untouched"])
-        // Gone at once, without an editor, a question, a message or a pause.
+        // Gone at once, with its editor, and without a question or a message.
         #expect(session.visibleCues.isEmpty && shown(session, .a) == nil && shown(session, .b) == nil)
         #expect(session.inlineEdit == nil && session.transientPill == nil && session.loopedCueRange == nil)
-        #expect(model.theaterQCPlayer.isPlaying)
+        // The picture shows subtitles again only with the line gone from the script.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while layout == .overlay, !model.theaterQCPlayer.liveASSOverrideVisible, .now < deadline { await Task.yield() }
+        #expect(model.theaterQCPlayer.liveASSOverrideVisible == (layout == .overlay))
+        #expect(layout == .bands || session.slots?.a.script.contains("wait!") == false)
         try await until { session.slots?.a.script.contains("wait!") == false }
 
         undo.undo()
@@ -194,14 +205,65 @@ final class TheaterQCInlineEditTests {
         model.closeTheaterQC()
     }
 
-    @Test("Any lock refuses the delete and says so", arguments: [CueLockFlags.text, .timing, .startTime, [.text, .timing]])
+    @Test("Any lock refuses the delete, says so and keeps the editor as typed",
+          arguments: [CueLockFlags.text, .timing, .startTime, [.text, .timing]])
     func deleteRefusesLocks(locks: CueLockFlags) async throws {
         let session = try await open()
-        let line = try #require(session.visibleCues.first?.lines.first)
+        #expect(model.beginTheaterQCInlineEdit(try #require(session.visibleCues.first?.lines.first)))
+        session.inlineEdit?.text = "Still typing"
         model.setCueLocks(locks, uid: cue.uid)
-        #expect(!model.deleteTheaterQCLine(line))
+        #expect(!model.deleteTheaterQCLine())
         #expect(model.fetchCues(for: job.uid).count == 2 && !undo.canUndo)
         #expect(session.refusedLockedCueID == cue.uid && session.transientPill?.contains("locked") == true)
+        #expect(session.inlineEdit?.text == "Still typing" && cue.editedText == "Akari-san, wait!")
+
+        model.setCueLocks([], uid: cue.uid)
+        step { #expect(model.deleteTheaterQCLine()) }
+        #expect(session.refusedLockedCueID == nil && model.fetchCues(for: job.uid).count == 1)
+        model.closeTheaterQC()
+    }
+
+    @Test("In Overlay the hint stays off the open editor and its delete button", arguments: [
+        (TheaterQCSubtitleLayout.overlay, 0.82, true), (.overlay, 0.05, false), (.bands, 0.82, false),
+    ])
+    func hintClearsEditor(layout: TheaterQCSubtitleLayout, top: Double, onTop: Bool) async throws {
+        let session = try await open()
+        model.setTheaterQCLayout(layout)
+        #expect(!session.showsPillOnTop)
+        let line = try #require(session.visibleCues.first?.lines.first)
+        #expect(model.beginTheaterQCInlineEdit(line, area: CGRect(x: 0.2, y: top, width: 0.6, height: 0.12)))
+        #expect(session.showsPillOnTop == onTop)
+        model.closeTheaterQC()
+    }
+
+    @Test("The editor takes the keyboard with the whole line selected, even when its window comes later")
+    func editorTakesFocus() async throws {
+        let host = NSHostingView(rootView: TheaterQCCueTextView(text: .constant("Akari, wait!"), onCommit: {}, onCancel: {}))
+        host.frame.size = CGSize(width: 320, height: 60)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        try await until { (window.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: 0, length: 12) }
+    }
+
+    @Test("Deleting the only cue leaves nothing on the picture, and ⌘Z brings it back")
+    func deleteOnlyCue() async throws {
+        for other in model.fetchCues(for: job.uid) where other.uid != cue.uid { model.container.mainContext.delete(other) }
+        try model.container.mainContext.save()
+        let session = try await open()
+        model.setTheaterQCLayout(.overlay)
+        #expect(model.beginTheaterQCInlineEdit(try #require(session.visibleCues.first?.lines.first)))
+        step { #expect(model.deleteTheaterQCLine()) }
+        #expect(session.visibleCues.isEmpty)
+        // Without cues there are no scripts left to show.
+        try await until { session.slots == nil }
+        #expect(session.statusMessage == AppModel.theaterQCNoCuesMessage && session.visibleCues.isEmpty)
+        undo.undo()
+        try await until { session.visibleCues.count == 1 }
+        await model.theaterQCSubtitleTask?.value
+        #expect(model.theaterQCPlayer.liveASSOverrideVisible && session.statusMessage == nil)
         model.closeTheaterQC()
     }
 
@@ -213,7 +275,8 @@ final class TheaterQCInlineEditTests {
         let session = try await open()
         let lines = try #require(session.visibleCues.first?.lines)
         try #require(lines.count == 2)
-        step { #expect(model.deleteTheaterQCLine(lines[second ? 1 : 0])) }
+        #expect(model.beginTheaterQCInlineEdit(lines[second ? 1 : 0]))
+        step { #expect(model.deleteTheaterQCLine()) }
         #expect(cue.editedText == (second ? "Akari-san, wait!" : "What is it?"))
         #expect(cue.secondaryText.isEmpty && !cue.isDualSpeaker && session.visibleCues.first?.lines.count == 1)
         undo.undo()
@@ -246,7 +309,6 @@ final class TheaterQCInlineEditTests {
             ("Speed", { _ = self.model.theaterQCPlayer.setSpeed(1.5) }),
             ("Mute", { self.model.theaterQCPlayer.toggleMute() }),
             ("Resume", { self.model.resumeTheaterQCFromSavedPosition() }),
-            ("Watched", { self.model.toggleTheaterQCFullViewingCompleted() }),
             ("Entire Episode", { self.model.setTheaterQCReviewMode(.entireEpisode) }),
             ("Quick Mark", { self.model.quickMarkTheaterQCNote(undoManager: nil) }),
             ("QC Notes", { session.showsDrawer.toggle() }),
@@ -257,7 +319,7 @@ final class TheaterQCInlineEditTests {
             action()
             #expect(session.transientPill == nil, "\(name)")
         }
-        #expect(session.notes.count == 1 && session.loopedCueRange == nil && session.viewingProgress.hasCompletedFullViewing)
+        #expect(session.notes.count == 1 && session.loopedCueRange == nil)
 
         // What the buttons can't show still does.
         model.setTheaterQCReviewMode(.changedCuesOnly)
@@ -290,17 +352,57 @@ final class TheaterQCInlineEditTests {
         model.closeTheaterQC()
     }
 
+    @Test("Watching an episode still counts for the season, with no status in the bar")
+    func watchedProgress() async throws {
+        let session = try await open()
+        model.theaterQCPlayer.setPreviewState(videoTitle: "episode.mkv", currentMs: 0, durationMs: 60_000, isPlaying: true)
+        for ms in stride(from: 0, through: 40_000, by: 2_000) { model.handleTheaterQCPlaybackTick(currentMs: ms, isPlaying: true) }
+        #expect(!session.viewingProgress.hasCompletedFullViewing && abs(session.viewingProgress.watchedFraction - 0.66) < 0.02)
+        for ms in stride(from: 40_000, through: 58_000, by: 2_000) { model.handleTheaterQCPlaybackTick(currentMs: ms, isPlaying: true) }
+        #expect(session.viewingProgress.hasCompletedFullViewing)
+        let store = session.store
+        model.closeTheaterQC()
+        try await until { (try? store.loadViewingProgress())?.hasCompletedFullViewing == true }
+    }
+
+    // MARK: Keys
+
+    @Test("Every Theater QC shortcut in the ⌘/ list does what it says")
+    func shortcutListMatchesKeys() {
+        let codes: [String: UInt16] = ["Space": 49, "←": 123, "→": 124, "Tab": 48, "Esc": 53]
+        let modifiers: [String: NSEvent.ModifierFlags] = ["⇧": .shift, "⌥": .option, "⌃": .control, "⌘": .command]
+        let actions: [String: TheaterQCKey] = [
+            "theater.play": .playPause, "theater.escape": .escape,
+            "theater.back": .jump(-5_000), "theater.forward": .jump(5_000),
+            "theater.back-shift": .jump(-5_000), "theater.forward-shift": .jump(5_000),
+            "theater.previous-frame": .step(-1), "theater.next-frame": .step(1),
+            "theater.previous-frame-option": .step(-1), "theater.next-frame-option": .step(1),
+            "theater.flip": .flip, "theater.flip-tab": .flip, "theater.subtitles": .subtitles, "theater.log-note": .logNote,
+        ]
+        // The composer's default button takes Return.
+        let listed = KeyboardShortcutsCatalog.allEntries.filter { $0.scopes == [.theaterQC] && $0.id != "theater.save-note" }
+        #expect(Set(listed.map(\.id)) == Set(actions.keys))
+        for entry in listed {
+            let flags = entry.keyCaps.compactMap { modifiers[$0] }.reduce(into: NSEvent.ModifierFlags()) { $0.formUnion($1) }
+            let cap = entry.keyCaps.last ?? "", code = codes[cap]
+            let key = { TheaterQCKey(code: code ?? .max, key: code == nil ? cap.lowercased() : "", flags: flags, isEditingText: $0) }
+            #expect(key(false) == actions[entry.id], "\(entry.id)")
+            // Text keeps every key but Esc.
+            #expect(key(true) == (entry.id == "theater.escape" ? .escape : nil), "\(entry.id)")
+        }
+        // Loop Cue works without an entry of its own.
+        #expect(TheaterQCKey(code: 37, key: "l", flags: [], isEditingText: false) == .loopCurrentCue)
+        #expect(TheaterQCKey(code: 37, key: "l", flags: [], isEditingText: true) == nil)
+    }
+
     @Test("Keys go to the text while the editor is open")
     func keysYield() async throws {
-        for (code, key) in [(49, " "), (123, ""), (124, ""), (48, "\t"), (0, "a"), (1, "s"), (37, "l"), (45, "n")] as [(UInt16, String)] {
-            #expect(TheaterQCKey(code: code, key: key, flags: [], isEditingText: false) != nil)
-            #expect(TheaterQCKey(code: code, key: key, flags: [], isEditingText: true) == nil)
-        }
         let session = try await open()
         #expect(model.beginTheaterQCInlineEdit(try #require(session.visibleCues.first?.lines.first)))
         model.toggleTheaterQCPlayback()
         model.flipTheaterQCTrack()
         model.jumpTheaterQC(byMs: 5_000)
+        model.stepTheaterQC(frames: 1)
         #expect(!model.theaterQCPlayer.isPlaying && model.theaterQCPlayer.currentPlayheadMs() == 1_500)
         #expect(session.activePosition == .a)
 
@@ -342,16 +444,18 @@ final class TheaterQCInlineEditTests {
         session.activePosition = .b
         #expect(!model.beginTheaterQCInlineEdit(try #require(span.lines.first)))
         #expect(session.transientPill?.contains("read-only") == true)
-        #expect(!model.deleteTheaterQCLine(try #require(span.lines.first)) && model.subCompareRows.count == 1)
-        #expect(session.transientPill?.contains("read-only") == true)
+        #expect(!model.deleteTheaterQCLine() && model.subCompareRows.count == 1)
         session.activePosition = .a
 
-        step { #expect(model.deleteTheaterQCLine(span.lines[0])) }
+        #expect(model.beginTheaterQCInlineEdit(span.lines[0]))
+        step { #expect(model.deleteTheaterQCLine()) }
         #expect(model.subCompareRows.isEmpty && session.visibleCues.isEmpty)
         undo.undo()
         #expect(model.subCompareRows == [row] && !undo.canUndo)
         model.subCompareRows[0].cueLocks = [.endTime]
-        #expect(!model.deleteTheaterQCLine(span.lines[0]) && session.refusedLockedCueID == row.id)
+        #expect(model.beginTheaterQCInlineEdit(span.lines[0]))
+        #expect(!model.deleteTheaterQCLine() && session.refusedLockedCueID == row.id && model.subCompareRows.count == 1)
+        model.cancelTheaterQCInlineEdit()
         model.subCompareRows[0].cueLocks = []
         undo.removeAllActions()
         session.slots = TheaterTrackSlotPair(source: .masterReference, a: slot, b: slot)

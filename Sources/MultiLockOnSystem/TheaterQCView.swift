@@ -113,6 +113,21 @@ private struct TheaterQCStage: View {
         session.showsBands ? TheaterQCBandedStage<EmptyView>.bandHeight(stageHeight: stageHeight) : 0
     }
 
+    @ViewBuilder private var pill: some View {
+        if let text = session.transientPill
+            ?? (session.inlineEdit == nil ? nil : "Return saves  ·  ⇧Return adds a line  ·  Esc cancels") {
+            Text(text)
+                .font(.title3.weight(.semibold))
+                .padding(.horizontal, Space.lg)
+                .padding(.vertical, Space.sm)
+                .kitGlassPill(overMedia: true)
+                .kitGlassTransition()
+                .transition(.opacity)
+                .accessibilityAddTraits(.updatesFrequently)
+                .padding(.bottom, session.draft == nil ? bandClearance : 0)
+        }
+    }
+
     private var canHideControls: Bool {
         player.isPlaying && !session.isComposing && !session.showsDrawer && !voiceOverEnabled
             && (!GridProbes.enabled || TheaterQCControls.hidesInSnapshots)
@@ -147,20 +162,11 @@ private struct TheaterQCStage: View {
                                     .padding(.top, bandClearance)
                             }
 
+                            if session.showsPillOnTop { pill }
+
                             Spacer(minLength: 0)
 
-                            if let pill = session.transientPill
-                                ?? (session.inlineEdit == nil ? nil : "Return saves  ·  ⇧Return adds a line  ·  Esc cancels") {
-                                Text(pill)
-                                    .font(.title3.weight(.semibold))
-                                    .padding(.horizontal, Space.lg)
-                                    .padding(.vertical, Space.sm)
-                                    .kitGlassPill(overMedia: true)
-                                    .kitGlassTransition()
-                                    .transition(.opacity)
-                                    .accessibilityAddTraits(.updatesFrequently)
-                                    .padding(.bottom, session.draft == nil ? bandClearance : 0)
-                            }
+                            if !session.showsPillOnTop { pill }
 
                             if session.draft != nil {
                                 TheaterQCComposer(session: session, undoManager: undoManager)
@@ -563,7 +569,7 @@ private struct TheaterQCTopHUD: View {
                     .disabled(session.slots == nil || session.isComposing)
                 reviewControls
                 TheaterQCSongControls(session: session, player: player)
-                viewingStatus
+                resumeButton
                 TheaterHDRBadge(player: player)
 
                 if let controllerName = model.theaterGameController.connectedControllerName {
@@ -669,8 +675,8 @@ private struct TheaterQCTopHUD: View {
     }
 
     @ViewBuilder private var reviewControls: some View {
-        AdaptiveOptionPicker(
-            "Review Mode",
+        TheaterQCBarMenu(
+            title: "Theater QC Review Mode",
             options: TheaterQCReviewMode.allCases,
             selection: Binding(
                 get: { session.reviewMode },
@@ -678,11 +684,8 @@ private struct TheaterQCTopHUD: View {
             ),
             help: session.reviewMode.helpText
         ) { $0.title }
-            .labelsHidden()
             .controlSize(.small)
-            .fixedSize()
             .disabled(session.isComposing)
-            .accessibilityLabel("Theater QC Review Mode")
 
         if session.reviewMode != .entireEpisode {
             StatusBadge(
@@ -720,7 +723,7 @@ private struct TheaterQCTopHUD: View {
         }
     }
 
-    @ViewBuilder private var viewingStatus: some View {
+    @ViewBuilder private var resumeButton: some View {
         if session.viewingProgress.lastPositionMs > 0 {
             let resumeLabel = SeasonTranslationMemoryEngine.formatCompactTimestamp(session.viewingProgress.lastPositionMs)
             Button {
@@ -734,30 +737,6 @@ private struct TheaterQCTopHUD: View {
             .help("Seek to your saved Theater QC position (\(resumeLabel))")
             .accessibilityLabel("Resume playback at \(resumeLabel)")
         }
-
-        Button {
-            model.toggleTheaterQCFullViewingCompleted()
-        } label: {
-            let completed = session.viewingProgress.hasCompletedFullViewing
-            let percent = Int((session.viewingProgress.watchedFraction * 100).rounded())
-            StatusBadge(
-                title: completed ? "Watched" : (percent > 0 ? "\(percent)% Watched" : "Not Watched"),
-                symbol: completed ? "checkmark.seal.fill" : "eye",
-                tone: completed ? .ready : .neutral
-            )
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help(
-            session.viewingProgress.hasCompletedFullViewing
-                ? "Full viewing completed (saved in Projects/). Click to toggle manual completion."
-                : "Watching 95% of the episode marks full viewing completed automatically. Click to confirm manually."
-        )
-        .accessibilityLabel(
-            session.viewingProgress.hasCompletedFullViewing
-                ? "Full viewing completed"
-                : "Mark full viewing completed"
-        )
     }
 }
 
@@ -901,14 +880,14 @@ private struct TheaterQCTransportHUD: View {
             } label: {
                 Label("Replay -5 s", systemImage: "gobackward.5")
             }
-            .help("Replay -5 seconds without pausing (⇧← or Gamepad L1)")
+            .help("Replay -5 seconds without pausing (← or Gamepad L1)")
 
             Button {
                 model.stepTheaterQC(frames: -1)
             } label: {
                 Label("Previous Frame", systemImage: "backward.frame")
             }
-            .help("Previous frame (←)")
+            .help("Previous frame (comma or ⌥←)")
 
             TheaterPlayPauseButton(player: player) { model.toggleTheaterQCPlayback() }
 
@@ -917,14 +896,14 @@ private struct TheaterQCTransportHUD: View {
             } label: {
                 Label("Next Frame", systemImage: "forward.frame")
             }
-            .help("Next frame (→)")
+            .help("Next frame (period or ⌥→)")
 
             Button {
                 model.jumpTheaterQC(byMs: AppModel.theaterQCJumpMs)
             } label: {
                 Label("Forward 5 Seconds", systemImage: "goforward.5")
             }
-            .help("Forward 5 seconds (⇧→)")
+            .help("Forward 5 seconds (→)")
         }
         .labelStyle(.iconOnly)
         .fixedSize()
@@ -970,7 +949,7 @@ private struct TheaterQCTransportHUD: View {
     private func playbackControls(loaded: Bool) -> some View {
         HStack(spacing: Space.sm) {
             PsychoFrameVolumeControl(controller: player, isDisabled: !loaded)
-            PsychoFrameSpeedPicker(controller: player, isDisabled: !loaded)
+            TheaterQCSpeedMenu(player: player)
         }
         .fixedSize()
     }
@@ -994,6 +973,63 @@ private struct TheaterQCTransportHUD: View {
         }
         .fixedSize()
         .disabled(!loaded || composing || !session.notesLoaded)
+    }
+}
+
+/// A choice that looks like the buttons beside it. A native picker leaves the color of its label to AppKit, which turns
+/// it white whenever another window has the keyboard.
+private struct TheaterQCBarMenu<Option: Hashable>: View {
+    let title: String
+    let options: [Option]
+    @Binding var selection: Option
+    let help: String
+    var isProminent = false
+    /// As wide as the widest option, so nothing beside the menu moves.
+    var keepsWidth = false
+    let label: (Option) -> String
+
+    var body: some View {
+        Menu {
+            Picker(title, selection: $selection) {
+                ForEach(options, id: \.self) { Text(label($0)).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: Space.xs) {
+                ZStack {
+                    if keepsWidth {
+                        ForEach(options, id: \.self) { Text(label($0)).fontWeight(.semibold).hidden() }
+                    }
+                    Text(label(selection))
+                }
+                .monospacedDigit()
+                Image(systemName: "chevron.up.chevron.down")
+                    .imageScale(.small)
+                    .fontWeight(.medium)
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(TheaterQCBarButtonStyle(isProminent: isProminent))
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(help)
+        .accessibilityLabel(title)
+        .accessibilityValue(label(selection))
+    }
+}
+
+/// The playback speed, solid while it is not 1×.
+struct TheaterQCSpeedMenu: View {
+    let player: PsychoFramePlayerController
+
+    var body: some View {
+        TheaterQCBarMenu(
+            title: "Playback speed", options: PsychoFramePlayerController.speedOptions,
+            selection: Bindable(player).selectedSpeed, help: "Playback speed (0.5× to 2×)",
+            isProminent: player.selectedSpeed != 1, keepsWidth: true
+        ) { PsychoFramePlayerController.speedTitle($0) }
+            .disabled(!player.isFileLoaded)
     }
 }
 
@@ -1484,13 +1520,15 @@ enum TheaterQCKey: Equatable {
         guard !isEditingText else { return nil }
         switch (code, flags) {
         case (49, []): self = .playPause
-        case (123, []): self = .step(-1)
-        case (124, []): self = .step(1)
-        case (123, [.shift]): self = .jump(-AppModel.theaterQCJumpMs)
-        case (124, [.shift]): self = .jump(AppModel.theaterQCJumpMs)
+        case (123, []), (123, [.shift]): self = .jump(-AppModel.theaterQCJumpMs)
+        case (124, []), (124, [.shift]): self = .jump(AppModel.theaterQCJumpMs)
+        case (123, [.option]): self = .step(-1)
+        case (124, [.option]): self = .step(1)
         case (48, []): self = .flip
         default:
             switch (key, flags) {
+            case (",", []): self = .step(-1)
+            case (".", []): self = .step(1)
             case ("a", []): self = .flip
             case ("s", []): self = .subtitles
             case ("l", []): self = .loopCurrentCue

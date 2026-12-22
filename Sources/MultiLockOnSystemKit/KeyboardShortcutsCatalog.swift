@@ -140,7 +140,7 @@ public enum KeyboardShortcutsCatalog {
     static let spokenNames: [String: String] = [
         "⌘": "Command", "⇧": "Shift", "⌥": "Option", "⌃": "Control",
         "←": "Left Arrow", "→": "Right Arrow", "↑": "Up Arrow", "↓": "Down Arrow",
-        "⌫": "Delete", "Esc": "Escape", "1–4": "1 to 4",
+        "⌫": "Delete", "Esc": "Escape", "1–4": "1 to 4", ",": "Comma", ".": "Period",
     ]
 
     /// Plain words a key cap answers to in search.
@@ -161,6 +161,8 @@ public enum KeyboardShortcutsCatalog {
         "Arrow Keys": ["arrow", "arrows", "←", "→", "↑", "↓"],
         "Drag": ["drag", "mouse"],
         "1–4": ["1", "2", "3", "4", "digit", "number"],
+        ",": ["comma"],
+        ".": ["period", "dot"],
     ]
 
     private static let reviewTabs: [ShortcutScope] = [.flaggedReview, .sttCompare, .subCompare, .timingFixer]
@@ -424,20 +426,36 @@ public enum KeyboardShortcutsCatalog {
             keyCaps: ["Space"], category: .theaterQC, scopes: [.theaterQC]
         ),
         ShortcutEntry(
-            id: "theater.previous-frame", title: "Previous Frame", detail: "Step one frame back.",
+            id: "theater.back", title: "Back 5 Seconds", detail: "Jump 5 seconds back.",
             keyCaps: ["←"], category: .theaterQC, scopes: [.theaterQC]
         ),
         ShortcutEntry(
-            id: "theater.next-frame", title: "Next Frame", detail: "Step one frame forward.",
+            id: "theater.forward", title: "Forward 5 Seconds", detail: "Jump 5 seconds forward.",
             keyCaps: ["→"], category: .theaterQC, scopes: [.theaterQC]
         ),
         ShortcutEntry(
-            id: "theater.back", title: "Back 5 Seconds", detail: "Jump 5 seconds back.",
+            id: "theater.back-shift", title: "Back 5 Seconds", detail: "Same as ←.",
             keyCaps: ["⇧", "←"], category: .theaterQC, scopes: [.theaterQC]
         ),
         ShortcutEntry(
-            id: "theater.forward", title: "Forward 5 Seconds", detail: "Jump 5 seconds forward.",
+            id: "theater.forward-shift", title: "Forward 5 Seconds", detail: "Same as →.",
             keyCaps: ["⇧", "→"], category: .theaterQC, scopes: [.theaterQC]
+        ),
+        ShortcutEntry(
+            id: "theater.previous-frame", title: "Previous Frame", detail: "Step one frame back.",
+            keyCaps: [","], category: .theaterQC, scopes: [.theaterQC]
+        ),
+        ShortcutEntry(
+            id: "theater.next-frame", title: "Next Frame", detail: "Step one frame forward.",
+            keyCaps: ["."], category: .theaterQC, scopes: [.theaterQC]
+        ),
+        ShortcutEntry(
+            id: "theater.previous-frame-option", title: "Previous Frame", detail: "Same as the comma key.",
+            keyCaps: ["⌥", "←"], category: .theaterQC, scopes: [.theaterQC]
+        ),
+        ShortcutEntry(
+            id: "theater.next-frame-option", title: "Next Frame", detail: "Same as the period key.",
+            keyCaps: ["⌥", "→"], category: .theaterQC, scopes: [.theaterQC]
         ),
         ShortcutEntry(
             id: "theater.flip", title: "Flip Track", detail: "Flip the live subtitles between Slot A and Slot B.",

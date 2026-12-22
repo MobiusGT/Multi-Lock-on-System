@@ -45,11 +45,13 @@ struct LocalLLMSupportTests {
     }
 
     @Test("The JP→EN translators are offered for translation and for local sign OCR, and never picked by themselves", arguments: [
-        ("mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-6bit", "qwen3_5", 48.0),
-        ("mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit", "gemma4", 48.0),
-        ("mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit", "gemma4", 36.0),
+        ("mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-4bit", "qwen3_5", 32.0, ModelFitRating.fitsBudget),
+        ("mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-5bit", "qwen3_5", 36.0, .tightFit),
+        ("mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-6bit", "qwen3_5", 48.0, .exceedsBudget),
+        ("mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit", "gemma4", 48.0, .exceedsBudget),
+        ("mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit", "gemma4", 36.0, .exceedsBudget),
     ])
-    func japaneseTranslators(repoID: String, modelType: String, macGB: Double) throws {
+    func japaneseTranslators(repoID: String, modelType: String, macGB: Double, on32GB: ModelFitRating) throws {
         let spec = try #require(LocalModelSpec.visionCatalog.first { $0.repoID == repoID })
         #expect(spec.isJapaneseTranslator && spec.requiredExtra == .mlxVLM)
         #expect(spec.displayName.contains("Heretic JP→EN (") && spec.note.contains("temperature 0.3 with thinking off"))
@@ -57,8 +59,9 @@ struct LocalLLMSupportTests {
         #expect(TranslatorEngine.localLLM.recommendedModels.contains(repoID))
         #expect(Stage2VisionEngine.mlxVLM.recommendedModels.contains(repoID))
 
-        // They need more memory than a 32 GB Mac may use, so no budget picks them automatically.
-        #expect(MemoryBudgetPolicy.fitRating(for: spec, budgetGB: 24) == .exceedsBudget)
+        // The Mac named in the note runs it. A 32 GB Mac may use 24 GB, and no budget picks a translator by itself.
+        #expect(spec.note.contains("(\(Int(macGB)) GB Macs"))
+        #expect(MemoryBudgetPolicy.fitRating(for: spec, budgetGB: 24) == on32GB)
         #expect(MemoryBudgetPolicy.fitRating(for: spec, budgetGB: MemoryBudgetPolicy.safeBudgetGB(totalMemoryGB: macGB)) != .exceedsBudget)
         #expect(!stride(from: 4.0, through: 96, by: 2).contains {
             MemoryBudgetPolicy.recommendedLocalLLMModelID(forBudgetGB: $0) == repoID

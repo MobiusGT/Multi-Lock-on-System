@@ -1443,9 +1443,24 @@ private struct ModelSelectorRow: View {
     let helpText: String
     var optionLabel: ((String) -> String)? = nil
     @Binding var selection: String
+    @Environment(AppModel.self) private var model
     @State private var isCustomMode: Bool = false
 
     private static let customTag = "__custom__"
+    private static let customTitle = "Custom Model ID…"
+
+    /// The closed picker has room for a local model's name. Its sizes are in the open menu and below the picker.
+    private var closedLabel: ((String) -> String)? {
+        guard optionLabel != nil else { return nil }
+        return { id in
+            id == Self.customTag ? Self.customTitle : model.modelCache.spec(forRepoID: id)?.pickerTitle ?? id
+        }
+    }
+
+    private var sizing: String {
+        guard let spec = model.modelCache.spec(forRepoID: selection) else { return "" }
+        return spec.pickerSizing(actualDiskBytes: model.modelCache.status(for: spec.id)?.sizeBytes)
+    }
 
     private func label(for modelID: String) -> String {
         let name = optionLabel?(modelID) ?? modelID
@@ -1476,7 +1491,8 @@ private struct ModelSelectorRow: View {
                     title,
                     options: recommended,
                     selection: $selection,
-                    help: helpText
+                    help: helpText,
+                    currentValueLabel: closedLabel
                 ) { label(for: $0) }
             } else {
                 AdaptiveOptionPicker(
@@ -1498,9 +1514,10 @@ private struct ModelSelectorRow: View {
                             }
                         }
                     ),
-                    help: helpText
+                    help: helpText,
+                    currentValueLabel: closedLabel
                 ) { id in
-                    id == Self.customTag ? "Custom Model ID…" : label(for: id)
+                    id == Self.customTag ? Self.customTitle : label(for: id)
                 }
 
                 if isCustomMode || !recommended.contains(selection) {
@@ -1510,8 +1527,15 @@ private struct ModelSelectorRow: View {
                         .help("Enter any custom preview model ID or Hugging Face repo slug")
                 }
             }
-            // The picker shows a short name, so the full repository ID stays readable below it.
+            // The closed picker shows a short name, so the sizes and the full repository ID stay readable below it.
             if optionLabel != nil, !isCustomMode, recommended.contains(selection) {
+                if !sizing.isEmpty {
+                    Text(sizing)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text(selection)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)

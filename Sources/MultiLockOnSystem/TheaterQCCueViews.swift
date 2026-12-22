@@ -42,7 +42,7 @@ struct TheaterQCBandedStage<Video: View>: View {
                     .onHover { onHoverBand(.bottom, $0) }
                     .opacity(session.showsBands ? 1 : 0)
             }
-            // In both layouts, so a visible bar never covers a line or its buttons.
+            // In both layouts, so a visible bar never covers a line.
             .padding(.top, insets.top)
             .padding(.bottom, insets.bottom)
         }
@@ -93,14 +93,8 @@ private struct TheaterQCBandLine: View {
                 .frame(maxWidth: LayoutMetric.sheetWide, maxHeight: .infinity)
                 .padding(.vertical, Space.xs)
         } else {
-            // Two buttons side by side, so a click on one never reaches the other.
-            HStack(spacing: Space.xs) {
-                editButton
-                TheaterQCDeleteLineButton(line: line, isLineHovered: isHovered)
-            }
-            // Dialogue stays centered under the picture.
-            .padding(.leading, line.placement == .bottom ? TheaterQCDeleteLineButton.width + Space.xs : 0)
-            .onHover { isHovered = $0 }
+            editButton
+                .onHover { isHovered = $0 }
         }
     }
 
@@ -133,41 +127,6 @@ private struct TheaterQCBandLine: View {
     }
 }
 
-/// Deletes the line it sits beside. Quiet until the pointer is near, and always in the same place.
-private struct TheaterQCDeleteLineButton: View {
-    @Environment(AppModel.self) private var model
-    static let width = LayoutMetric.theaterBarButtonHeight
-
-    let line: TheaterQCCueLine
-    let isLineHovered: Bool
-    /// On the picture the glyph needs a backing of its own.
-    var overVideo = false
-    @State private var isHovered = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-        Button {
-            model.deleteTheaterQCLine(line)
-        } label: {
-            Label("Delete Line", systemImage: "trash")
-                .labelStyle(.iconOnly)
-                .font(.body.weight(.medium))
-                .foregroundStyle(isHovered ? Surface.danger : .primary)
-                .opacity(isHovered || isLineHovered ? 1 : 0.6)
-                .frame(width: Self.width)
-                .frame(minHeight: Space.lg, maxHeight: Self.width)
-                .background(isHovered ? Surface.cardHover : .clear, in: shape)
-                .background(overVideo ? KitInk.opaqueChrome : .clear, in: shape)
-                .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .kitMotion(.snappy, value: isHovered || isLineHovered)
-        .help("Delete this line (⌘Z to undo)")
-        .accessibilityLabel("Delete line: \(line.visibleText)")
-    }
-}
-
 /// Click targets over the subtitles drawn on the picture. Only this leaf reads the rendered regions.
 struct TheaterQCCueTargets: View {
     @Environment(AppModel.self) private var model
@@ -186,36 +145,26 @@ struct TheaterQCCueTargets: View {
                     for: lines, rendered: player.engine.renderedSubtitleRects.map(\.normalizedRect)
                 )
                 ForEach(Array(zip(lines, areas)), id: \.0.id) { line, area in
-                    let size = targetSize(area)
                     TheaterQCCueTarget(
                         line: line,
-                        isLocked: session.refusedLockedCueID != nil && session.refusedLockedCueID == line.cueID,
-                        deletesFromLeading: !hasRoomAfter(area, width: size.width)
+                        isLocked: session.refusedLockedCueID != nil && session.refusedLockedCueID == line.cueID
                     ) {
                         model.beginTheaterQCInlineEdit(line, area: area)
                     }
-                    .frame(width: size.width, height: size.height)
+                    .frame(
+                        width: max(Space.xxl, area.width * videoRect.width + Space.md),
+                        height: max(Space.xxl, area.height * videoRect.height + Space.sm)
+                    )
                     .position(point(area)) // grid: ok over the cue in the video
                 }
             }
         }
     }
 
-    private func targetSize(_ area: CGRect) -> CGSize {
-        CGSize(
-            width: max(Space.xxl, area.width * videoRect.width + Space.md),
-            height: max(Space.xxl, area.height * videoRect.height + Space.sm)
-        )
-    }
-
-    /// The delete button follows the line, or comes before it when the line ends at the edge of the picture.
-    private func hasRoomAfter(_ area: CGRect, width: CGFloat) -> Bool {
-        point(area).x + width / 2 + Space.xs + TheaterQCDeleteLineButton.width <= videoRect.maxX
-    }
-
     private func editor(for edit: TheaterQCInlineEdit) -> some View {
         let area = edit.area ?? CGRect(x: 0.2, y: 0.82, width: 0.6, height: 0.12) // grid: ok share of the frame
-        let width = min(videoRect.width, max(LayoutMetric.sheetCompact, area.width * videoRect.width + Space.section))
+        let textWidth = area.width * videoRect.width + Space.section + TheaterQCInlineEditor.sideWidth * 2
+        let width = min(videoRect.width, max(LayoutMetric.sheetCompact, textWidth))
         let height = min(videoRect.height, max(LayoutMetric.theaterBandMinHeight, area.height * videoRect.height + Space.lg))
         let center = point(area)
         // Signs near an edge keep the whole editor inside the picture.
@@ -235,7 +184,6 @@ struct TheaterQCCueTargets: View {
 private struct TheaterQCCueTarget: View {
     let line: TheaterQCCueLine
     let isLocked: Bool
-    let deletesFromLeading: Bool
     let action: () -> Void
     @State private var isHovered = false
 
@@ -252,11 +200,6 @@ private struct TheaterQCCueTarget: View {
         .help("Click to edit this subtitle")
         .accessibilityLabel(line.visibleText)
         .accessibilityHint("Edits this subtitle")
-        // Beside the edit target, not in it, so a click on one never reaches the other.
-        .overlay(alignment: deletesFromLeading ? .leading : .trailing) {
-            TheaterQCDeleteLineButton(line: line, isLineHovered: isHovered, overVideo: true)
-                .offset(x: (TheaterQCDeleteLineButton.width + Space.xs) * (deletesFromLeading ? -1 : 1)) // grid: ok 28 pt button plus one 4 pt step
-        }
         .onHover { isHovered = $0 }
     }
 }
@@ -269,25 +212,68 @@ private struct TheaterQCLockBadge: View {
     }
 }
 
+/// The line being typed over, with its delete button. Only this editor offers to delete, so nothing sits beside the
+/// subtitles while an episode plays.
 private struct TheaterQCInlineEditor: View {
     @Environment(AppModel.self) private var model
+    /// What the delete button takes at the end. The start gets as much, so the text stays where the line was.
+    static let sideWidth = TheaterQCDeleteLineButton.width + Space.xs
+
     let session: TheaterQCSession
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-        TheaterQCCueTextView(
-            text: Binding(
-                get: { session.inlineEdit?.text ?? "" },
-                set: { session.inlineEdit?.text = $0 }
-            ),
-            onCommit: { model.commitTheaterQCInlineEdit() },
-            onCancel: { model.cancelTheaterQCInlineEdit() }
-        )
+        let line = session.inlineEdit?.line
+        let isLocked = session.refusedLockedCueID != nil && session.refusedLockedCueID == line?.cueID
+        HStack(spacing: Space.xs) {
+            if isLocked { TheaterQCLockBadge() }
+            TheaterQCCueTextView(
+                text: Binding(
+                    get: { session.inlineEdit?.text ?? "" },
+                    set: { session.inlineEdit?.text = $0 }
+                ),
+                onCommit: { model.commitTheaterQCInlineEdit() },
+                onCancel: { model.cancelTheaterQCInlineEdit() }
+            )
+            .accessibilityLabel("Edit subtitle")
+            if let line { TheaterQCDeleteLineButton(line: line) }
+        }
+        .padding(.leading, isLocked ? 0 : Self.sideWidth)
         .padding(.horizontal, Space.xs)
         .background(KitInk.opaqueChrome, in: shape)
         .overlay { shape.strokeBorder(Palette.accent, lineWidth: 2) }
         .clipShape(shape)
-        .accessibilityLabel("Edit subtitle")
+    }
+}
+
+/// Deletes the open line in one click.
+private struct TheaterQCDeleteLineButton: View {
+    @Environment(AppModel.self) private var model
+    static let width = LayoutMetric.theaterBarButtonHeight
+
+    let line: TheaterQCCueLine
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        Button {
+            model.deleteTheaterQCLine()
+        } label: {
+            Label("Delete Line", systemImage: "trash")
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.medium))
+                .foregroundStyle(isHovered ? Surface.danger : .primary)
+                .frame(width: Self.width)
+                // Two speakers share the height of one band.
+                .frame(minHeight: Space.lg, maxHeight: Self.width)
+                .background(isHovered ? Surface.cardHover : .clear, in: shape)
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .kitMotion(.snappy, value: isHovered)
+        .help("Delete this line (⌘Z to undo)")
+        .accessibilityLabel("Delete line: \(line.visibleText)")
     }
 }
 
@@ -299,8 +285,24 @@ struct TheaterQCCueTextView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    /// Takes the keyboard once it is in a window, with the whole line selected.
+    private final class TextView: NSTextView {
+        private var isNew = true
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard isNew, window != nil else { return }
+            isNew = false
+            // SwiftUI is still adding the view here.
+            Task { [weak self] in
+                guard let self, self.window?.makeFirstResponder(self) == true else { return }
+                self.selectAll(nil)
+            }
+        }
+    }
+
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        let scroll = TextView.scrollableTextView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = false
         guard let view = scroll.documentView as? NSTextView else { return scroll }
@@ -317,10 +319,6 @@ struct TheaterQCCueTextView: NSViewRepresentable {
         view.alignment = .center
         view.string = text
         view.setAccessibilityLabel("Subtitle text")
-        Task { @MainActor [weak view] in
-            guard let view, view.window?.makeFirstResponder(view) == true else { return }
-            view.selectAll(nil)
-        }
         return scroll
     }
 

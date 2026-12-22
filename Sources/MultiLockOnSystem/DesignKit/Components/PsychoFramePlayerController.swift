@@ -444,6 +444,16 @@ final class PsychoFramePlayerController: AudioTransport {
         engine.rate
     }
 
+    /// The offered speed closest to the current one.
+    var selectedSpeed: Double {
+        get { Self.speedOptions.min { abs($0 - playbackSpeed) < abs($1 - playbackSpeed) } ?? 1 }
+        set { setSpeed(newValue) }
+    }
+
+    static func speedTitle(_ speed: Double) -> String {
+        speed.formatted(.number.precision(.fractionLength(0...2))) + "×"
+    }
+
     var volume: Float {
         get { engine.volume }
         set {
@@ -889,6 +899,21 @@ final class PsychoFramePlayerController: AudioTransport {
         }
         guard isFileLoaded else { return }
         seekCoalesced(toSeconds: Double(clamped) / 1000.0, exact: exact)
+    }
+
+    /// Moves inside the media, without pausing. Quick presses add up: each one starts from the seek still on its way,
+    /// not from the clock, which moves only once that seek lands.
+    func seek(byMs deltaMs: Int) {
+        if isPreviewMode {
+            previewCurrentMs = TheaterQCEngine.replayTargetMs(
+                from: previewCurrentMs, deltaMs: deltaMs, durationMs: previewDurationMs
+            )
+            return
+        }
+        guard isFileLoaded else { return }
+        transportTask?.cancel()
+        // A later seek ends an earlier one with an error, as with every coalesced seek.
+        Task { [engine] in try? await engine.seek(bySeconds: Double(deltaMs) / 1_000) }
     }
 
     func seekCoalesced(toSeconds seconds: Double, exact: Bool) {

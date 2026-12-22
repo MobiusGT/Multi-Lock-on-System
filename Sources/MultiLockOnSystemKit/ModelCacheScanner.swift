@@ -118,10 +118,16 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
 
     /// Concise picker row label displaying the model name alongside explicit RAM + Storage specs.
     public func pickerDisplayLabel(actualDiskBytes: Int64? = nil) -> String {
-        let diskOverride = (estimatedStorageGB > 0) ? nil : actualDiskBytes
-        let sizing = ramAndStorageSummary(actualDiskBytes: diskOverride)
-        let title = isCustom ? repoID : displayName
-        return sizing.isEmpty ? title : "\(title) — \(sizing)"
+        let sizing = pickerSizing(actualDiskBytes: actualDiskBytes)
+        return sizing.isEmpty ? pickerTitle : "\(pickerTitle) — \(sizing)"
+    }
+
+    /// The name in `pickerDisplayLabel`. A custom model shows its repository ID.
+    public var pickerTitle: String { isCustom ? repoID : displayName }
+
+    /// The sizes in `pickerDisplayLabel`. The catalog's storage estimate wins over the bytes on disk.
+    public func pickerSizing(actualDiskBytes: Int64? = nil) -> String {
+        ramAndStorageSummary(actualDiskBytes: estimatedStorageGB > 0 ? nil : actualDiskBytes)
     }
 
     public init(
@@ -395,6 +401,28 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             peakRAMGB: 22.2,
             estimatedStorageGB: 18.5,
             note: "Strong JP→EN alternative (32 GB Safe). Can misread small or dense subtitles",
+            requiredExtra: .mlxVLM
+        ),
+        LocalModelSpec(
+            id: "qwen38-27b-jp-en-4bit",
+            repoID: "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-4bit",
+            displayName: "Qwen 3.8 27B Heretic JP→EN (4-bit)",
+            kind: .visionLLM,
+            approximateDownloadSize: "~17.8 GB Storage",
+            peakRAMGB: 22.2,
+            estimatedStorageGB: 17.8,
+            note: "\(jpEnTranslatorNote) (32 GB Macs)",
+            requiredExtra: .mlxVLM
+        ),
+        LocalModelSpec(
+            id: "qwen38-27b-jp-en-5bit",
+            repoID: "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-5bit",
+            displayName: "Qwen 3.8 27B Heretic JP→EN (5-bit)",
+            kind: .visionLLM,
+            approximateDownloadSize: "~19.4 GB Storage",
+            peakRAMGB: 23.8,
+            estimatedStorageGB: 19.4,
+            note: "\(jpEnTranslatorNote) (36 GB Macs, tight on 32 GB)",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(

@@ -245,12 +245,18 @@ enum Snapshot {
                 openSettings()
                 // The longest model names, for both jobs a local translator does.
                 let engines = model.engines.configuration
-                let translators = LocalModelSpec.visionCatalog.filter(\.isJapaneseTranslator)
+                func translator(_ bits: String) -> String? {
+                    LocalModelSpec.visionCatalog.first {
+                        $0.isJapaneseTranslator && $0.repoID.contains("Qwen") && $0.repoID.hasSuffix(bits)
+                    }?.repoID
+                }
                 model.engines.update(actionName: "Snapshot", undoManager: nil) {
                     $0.stage2Engine = .mlxVLM
                     $0.translatorEngine = .localLLM
-                    $0.stage2Model = translators.first { $0.repoID.hasSuffix("5bit") }?.repoID ?? $0.stage2Model
-                    $0.translatorModel = translators.first { $0.repoID.contains("Qwen") }?.repoID ?? $0.translatorModel
+                    $0.stage35Engine = .localLLM
+                    $0.stage2Model = translator("4bit") ?? $0.stage2Model
+                    $0.translatorModel = translator("5bit") ?? $0.translatorModel
+                    $0.stage35Model = translator("6bit") ?? $0.stage35Model
                 }
                 defer { model.engines.update(actionName: "Snapshot", undoManager: nil) { $0 = engines } }
                 try? await Task.sleep(for: .seconds(1.0))
@@ -266,9 +272,11 @@ enum Snapshot {
                         }
                         capture(to: "\(dir)/settings-\(tab.rawValue)-\(mode).png", window: settings)
                         if tab == .dependencies {
-                            model.settingsScrollTarget = "dependencies-bottom"
-                            try? await Task.sleep(for: .seconds(0.5))
-                            capture(to: "\(dir)/settings-dependencies-models-\(mode).png", window: settings)
+                            for (target, page) in [("qwen38-27b-jp-en-6bit", "translators"), ("dependencies-bottom", "models")] {
+                                model.settingsScrollTarget = target
+                                try? await Task.sleep(for: .seconds(0.5))
+                                capture(to: "\(dir)/settings-dependencies-\(page)-\(mode).png", window: settings)
+                            }
                             model.settingsScrollTarget = nil
                         }
                         if tab == .engines {
@@ -300,8 +308,9 @@ enum Snapshot {
         NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
     }
 
-    /// `scrolled` pages run under the toolbar on purpose, so the layout check skips its top edge.
-    private static func capture(to path: String, window: NSWindow? = nil, scrolled: Bool = false) {
+    /// `scrolled` pages run under the toolbar on purpose, so the layout check skips its top edge. With `isKey` off,
+    /// the window that is key stays key, and `window` shows how it looks behind it.
+    private static func capture(to path: String, window: NSWindow? = nil, scrolled: Bool = false, isKey: Bool = true) {
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         guard let window = window ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else {
             print("SNAPSHOT no window")
@@ -309,7 +318,7 @@ enum Snapshot {
         }
         NSRunningApplication.current.activate(options: [.activateAllWindows])
         NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
+        if isKey { window.makeKeyAndOrderFront(nil) }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
         let size = window.contentView?.bounds.size ?? .zero
         GridProbes.shared.write(
@@ -482,7 +491,7 @@ enum Snapshot {
         return TheaterQCSample(job: job, cues: cues, folder: clip.deletingLastPathComponent())
     }
 
-    /// Captures Bands, Overlay, the notes, active modes and the pop-out monitor.
+    /// Captures Bands, Overlay, the open editor, the notes, active modes and the pop-out monitor.
     private static func captureTheaterQC(model: AppModel, dir: String, mode: String) async {
         guard let sample = await openTheaterQCSample(model: model) else { return }
         for (layout, name) in [(TheaterQCSubtitleLayout.bands, "theater-qc"), (.overlay, "theater-qc-overlay")] {
@@ -490,14 +499,24 @@ enum Snapshot {
             try? await Task.sleep(for: .seconds(1.2))
             let main = NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
             capture(to: "\(dir)/\(name)-\(mode).png", window: main)
+            guard editTheaterQCDialogue(model: model) != nil else { continue }
+            try? await Task.sleep(for: .seconds(0.6))
+            capture(to: "\(dir)/\(name)-edit-\(mode).png", window: main)
+            model.cancelTheaterQCInlineEdit()
         }
         model.setTheaterQCLayout(.bands)
-        // A refused delete marks the line, and Find & Replace opens over the paused video.
-        if let line = model.theaterQC?.visibleCues.flatMap(\.lines).first(where: { $0.placement == .bottom }), let id = line.cueID {
+        if let main = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
+            await captureTheaterQCSpeeds(model: model, window: main, path: "\(dir)/theater-qc", mode: mode)
+        }
+        // A refused delete marks the line and leaves its editor open. Find & Replace opens over the paused video.
+        if let id = editTheaterQCDialogue(model: model) {
             model.setCueLocks([.timing], uid: id)
-            report("theater-qc-delete-locked-\(mode)", !model.deleteTheaterQCLine(line) && model.fetchCue(uid: id) != nil, "the locked cue is gone")
-            try? await Task.sleep(for: .seconds(0.4))
+            report("theater-qc-delete-locked-\(mode)",
+                   !model.deleteTheaterQCLine() && model.fetchCue(uid: id) != nil && model.theaterQC?.inlineEdit != nil,
+                   "the locked cue or its editor is gone")
+            try? await Task.sleep(for: .seconds(0.6))
             capture(to: "\(dir)/theater-qc-locked-\(mode).png")
+            model.cancelTheaterQCInlineEdit()
             model.setCueLocks([], uid: id)
             model.theaterQC?.refusedLockedCueID = nil
         }
@@ -554,6 +573,12 @@ enum Snapshot {
         monitor.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: .seconds(1.5))
         capture(to: "\(dir)/theater-qc-popout-\(mode).png", window: monitor)
+        await captureTheaterQCSpeeds(model: model, window: monitor, path: "\(dir)/theater-qc-popout", mode: mode)
+        if editTheaterQCDialogue(model: model) != nil {
+            try? await Task.sleep(for: .seconds(0.6))
+            capture(to: "\(dir)/theater-qc-popout-edit-\(mode).png", window: monitor)
+            model.cancelTheaterQCInlineEdit()
+        }
         model.clearSeasonSong(.opening, scope: .job(sample.job.uid), undoManager: nil)
         checkWindowButtons(in: monitor, title: model.theaterQC?.titleLeading, name: "theater-qc-popout-window-buttons-\(mode)")
         model.closeTheaterQC()
@@ -564,12 +589,44 @@ enum Snapshot {
         sample.remove(from: model.container.mainContext)
     }
 
+    /// Opens the editor on the dialogue line, as a click on it does. Returns its cue.
+    private static func editTheaterQCDialogue(model: AppModel) -> UUID? {
+        let lines = model.theaterQC?.visibleCues.flatMap(\.lines) ?? []
+        let areas = TheaterQCEngine.clickAreas(
+            for: lines, rendered: model.theaterQCPlayer.engine.renderedSubtitleRects.map(\.normalizedRect)
+        )
+        guard let (line, area) = zip(lines, areas).first(where: { $0.0.placement == .bottom }),
+              model.beginTheaterQCInlineEdit(line, area: area) else { return nil }
+        return line.cueID
+    }
+
+    /// 17f: the speed control at 1× and at another speed, in the key window and behind another one. AppKit colors
+    /// native controls differently there, which is how the control once turned white.
+    private static func captureTheaterQCSpeeds(model: AppModel, window: NSWindow, path: String, mode: String) async {
+        let other = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 80), styleMask: [.titled],
+                             backing: .buffered, defer: false)
+        other.isReleasedWhenClosed = false
+        for (speed, isKey, name) in [(1.0, false, "inactive"), (1.5, true, "fast"), (1.5, false, "fast-inactive")] {
+            await model.theaterQCPlayer.setSpeed(speed).value
+            if !isKey {
+                NSApp.activate()
+                other.makeKeyAndOrderFront(nil)
+            }
+            try? await Task.sleep(for: .seconds(0.5))
+            capture(to: "\(path)-\(name)-\(mode).png", window: window, isKey: isKey)
+        }
+        other.close()
+        await model.theaterQCPlayer.setSpeed(1).value
+        window.makeKeyAndOrderFront(nil)
+    }
+
     /// The timed Theater QC checks: every window size, the picture growing without the bars, and the pop-out window.
     private static func checkTheaterQCWindow(model: AppModel, dir: String, openWindow: OpenWindowAction) async {
         guard let sample = await openTheaterQCSample(model: model),
               let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else { return }
         await checkTheaterQCResize(model: model, dir: dir)
         await checkVideoGrows(model: model, window: window, dir: dir)
+        await checkTheaterQCKeys(model: model, window: window, name: "embedded")
         // The first row lies under the title bar, where a click must still reach the buttons.
         await clickDone(in: window)
         for _ in 0..<20 where model.theaterQC != nil { try? await Task.sleep(for: .seconds(0.1)) }
@@ -724,6 +781,7 @@ enum Snapshot {
             guard let window = monitor() else { return }
             try? await Task.sleep(for: .seconds(0.5))
             checkWindowButtons(in: window, title: model.theaterQC?.titleLeading, name: "theater-qc-popout-buttons-before-\(close)")
+            if close == "done" { await checkTheaterQCKeys(model: model, window: window, name: "popout") }
             if close == "red-button" {
                 window.performClose(nil)
             } else {
@@ -742,12 +800,78 @@ enum Snapshot {
         }
     }
 
+    /// 17f: real key presses. The arrows move 5 s, comma and period one frame. An open editor gets them as text, and a
+    /// real click on its delete button removes the line until ⌘Z.
+    private static func checkTheaterQCKeys(model: AppModel, window: NSWindow, name: String) async {
+        let player = model.theaterQCPlayer
+        func wait(_ condition: () -> Bool) async -> Bool {
+            for _ in 0..<40 where !condition() { try? await Task.sleep(for: .seconds(0.05)) }
+            return condition()
+        }
+        func press(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                guard let event = NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+                    isARepeat: false, keyCode: code
+                ) else { return }
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+        // macOS may hold the focus back while another app is in use.
+        for _ in 0..<25 where !window.isKeyWindow {
+            NSRunningApplication.current.activate(options: [.activateAllWindows])
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(for: .seconds(0.2))
+        }
+        player.pause()
+        model.seekTheaterQC(toMs: 2_000)
+        guard await wait({ window.isKeyWindow && !player.isPlaying && player.currentPlayheadMs() == 2_000 }) else {
+            return report("theater-qc-keys-\(name)", false, "key window \(window.isKeyWindow), at \(player.currentPlayheadMs())")
+        }
+        let left = "\u{F702}", right = "\u{F703}"
+        let moves: [(String, String, UInt16, NSEvent.ModifierFlags, Int)] = [
+            ("→", right, 124, [], 7_000), ("←", left, 123, [], 2_000), (".", ".", 47, [], 2_042), (",", ",", 43, [], 2_000),
+            ("⌥→", right, 124, .option, 2_042), ("⌥←", left, 123, .option, 2_000), ("← at the start", left, 123, [], 0),
+        ]
+        var wrong: [String] = []
+        for (title, key, code, flags, target) in moves {
+            press(key, code, flags)
+            if await !wait({ abs(player.currentPlayheadMs() - target) <= 2 }) { wrong.append("\(title) went to \(player.currentPlayheadMs())") }
+        }
+        report("theater-qc-keys-\(name)", wrong.isEmpty, wrong.joined(separator: ", "))
+
+        guard let id = editTheaterQCDialogue(model: model), let original = model.theaterQC?.inlineEdit?.original,
+              await wait({ (window.firstResponder as? NSTextView)?.selectedRange().length == original.utf16.count }) else {
+            return report("theater-qc-typing-\(name)", false, "\(window.firstResponder.map { "\(type(of: $0))" } ?? "nothing") has the focus")
+        }
+        let before = player.currentPlayheadMs()
+        for (key, code) in [(right, 124), (",", 43), (".", 47), (" ", 49)] as [(String, UInt16)] { press(key, code) }
+        let typed = await wait { model.theaterQC?.inlineEdit?.text == original + ",. " }
+        report("theater-qc-typing-\(name)", typed && !player.isPlaying && player.currentPlayheadMs() == before,
+               "“\(model.theaterQC?.inlineEdit?.text ?? "")”, playing \(player.isPlaying), at \(player.currentPlayheadMs())")
+
+        // The button follows the text in the editor.
+        if let text = (window.firstResponder as? NSTextView)?.enclosingScrollView {
+            let frame = text.convert(text.bounds, to: nil)
+            await click(at: NSPoint(x: frame.maxX + Space.xs + LayoutMetric.theaterBarButtonHeight / 2, y: frame.midY), in: window)
+        }
+        let deleted = await wait { model.fetchCue(uid: id) == nil && model.theaterQC?.inlineEdit == nil }
+        press("z", 6, .command)
+        let restored = await wait { model.fetchCue(uid: id)?.editedText.isEmpty == false }
+        report("theater-qc-delete-\(name)", deleted && restored, "deleted \(deleted), ⌘Z restored \(restored)")
+    }
+
     /// **Done** sits at the end of the top bar. A click reaches it while another app has the keyboard; Esc would not.
     private static func clickDone(in window: NSWindow) async {
         guard let zoom = window.standardWindowButton(.zoomButton) else { return }
         // It shares its row with the window's buttons.
         let row = zoom.convert(NSPoint(x: zoom.bounds.midX, y: zoom.bounds.midY), to: nil).y
-        let point = NSPoint(x: window.frame.width - Space.lg - Space.md, y: row)
+        await click(at: NSPoint(x: window.frame.width - Space.lg - Space.md, y: row), in: window)
+    }
+
+    private static func click(at point: NSPoint, in window: NSWindow) async {
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             guard let event = NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,

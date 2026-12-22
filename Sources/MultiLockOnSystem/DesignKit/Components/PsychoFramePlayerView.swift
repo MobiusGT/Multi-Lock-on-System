@@ -641,18 +641,9 @@ struct PsychoFrameSpeedPicker: View {
         AdaptiveOptionPicker(
             "Speed",
             options: PsychoFramePlayerController.speedOptions,
-            selection: Binding(
-                get: {
-                    PsychoFramePlayerController.speedOptions.min {
-                        abs($0 - controller.playbackSpeed) < abs($1 - controller.playbackSpeed)
-                    } ?? 1.0
-                },
-                set: { controller.setSpeed($0) }
-            ),
+            selection: Bindable(controller).selectedSpeed,
             help: "Playback speed (0.5× to 2×)"
-        ) { speed in
-            speed.formatted(.number.precision(.fractionLength(0...2))) + "×"
-        }
+        ) { PsychoFramePlayerController.speedTitle($0) }
         .labelsHidden()
         .fixedSize()
         .disabled(isDisabled)

@@ -22,6 +22,8 @@ public enum LocalLLMSupport: Sendable {
         "mlx-community/gemma-4-26b-a4b-it-4bit": "gemma4",
         "mlx-community/gemma-4-31b-it-4bit": "gemma4",
         "mlx-community/Qwen3.8-27B-4bit": "qwen3_5",
+        "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-4bit": "qwen3_5",
+        "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-5bit": "qwen3_5",
         "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-6bit": "qwen3_5",
         "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit": "gemma4",
         "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit": "gemma4",

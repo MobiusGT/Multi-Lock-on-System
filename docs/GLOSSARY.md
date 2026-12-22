@@ -72,7 +72,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Find & Replace… | Open the sheet that corrects a word in `eng`, `enm` or both across the episode or season. **Replace All** never changes a locked cue | Search and Replace, Bulk Edit |
 | Also save to Season OCR Memory | Keep a replacement as a rule marked **Automatic**, which corrects the same misreading in later episodes | Learn, Remember Fix |
 | Import from AniList / MAL… | Add an anime's characters to the Character Sheet and Show Glossary from a link or title | Scrape, Sync Cast |
-| Delete this line | Theater QC's trash button beside a subtitle. One click, `⌘Z` restores it, and locked lines stay | Remove Cue, Hide Line |
+| Delete this line | The trash button in Theater QC's open line editor. One click, `⌘Z` restores it, and locked lines stay | Remove Cue, Hide Line |
 | Copy to Editor | Replace the cue's editable OCR text with the STT Translation (logging rationale if QA tracking is on) | Use Translation, Apply STT |
 | Insert Below | Append the STT Translation below the current OCR text | Append Translation |
 | Test Engine | Run a 1-second connectivity/load sanity check on one stage engine | Ping, Probe, Validate |

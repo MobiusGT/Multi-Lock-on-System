@@ -50,7 +50,7 @@ extension AppModel {
 
     /// Rebuilds both live scripts after any cue edit, undo or redo while Theater QC is open.
     func refreshTheaterQCSlots() {
-        guard let session = theaterQC, session.slots != nil || session.isPreparingSlots else { return }
+        guard let session = theaterQC else { return }
         prepareTheaterQCSlots(session)
     }
 
@@ -158,22 +158,14 @@ extension AppModel {
 
     // MARK: Delete
 
-    /// Deletes one line on screen as one `⌘Z` step, without a question and without pausing. A cue with two
-    /// speakers on separate lines loses only the clicked one. Any lock refuses.
+    /// Deletes the line open in the editor as one `⌘Z` step, without a question, and closes the editor. A cue with two
+    /// speakers on separate lines loses only the open one. Any lock refuses, and the editor then keeps what was typed.
     @discardableResult
-    func deleteTheaterQCLine(_ line: TheaterQCCueLine) -> Bool {
-        guard let session = theaterQC, session.draft == nil else { return false }
-        // The open editor is dropped with its own line and saved for any other.
-        if let edit = session.inlineEdit {
-            if edit.line.id == line.id { cancelTheaterQCInlineEdit() } else if !commitTheaterQCInlineEdit() { return false }
-        }
+    func deleteTheaterQCLine() -> Bool {
+        guard let session = theaterQC, let line = session.inlineEdit?.line else { return false }
         session.refusedLockedCueID = nil
         guard let id = line.cueID, let locks = theaterQCLocks(for: id) else {
             showTheaterQCPill("This line can’t be deleted here")
-            return false
-        }
-        guard !(session.slots?.source == .masterReference && session.activePosition == .b) else {
-            showTheaterQCPill("The reference track is read-only. Switch to Master to delete.")
             return false
         }
         guard locks.permits(structural: true) else {
@@ -200,7 +192,9 @@ extension AppModel {
             showTheaterQCPill("Couldn’t delete this line")
             return false
         }
-        // Take it off the screen now. The rebuilt scripts follow as soon as they are ready.
+        // Take it off the screen now. The picture still has the old script, so Overlay stays clear until the rebuilt
+        // one is in.
+        session.inlineEdit = nil
         session.slots?.removeLine(cueID: id, isSecondary: keepsOtherLine ? line.isSecondary : nil)
         if !keepsOtherLine, let span, let loop = session.loopedCueRange, loop.contains(span.startMs), loop.contains(span.endMs) {
             session.loopedCueRange = nil

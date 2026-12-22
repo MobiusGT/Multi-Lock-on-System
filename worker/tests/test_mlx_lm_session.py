@@ -22,10 +22,12 @@ from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMSession, is_gemma4
 from multi_lock_on_system_worker.stage25_enrich import build_text_batches, run_stage25_enrich
 from multi_lock_on_system_worker.subtitle_translator import run_translate_subtitles
 
+QWEN_4 = "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-4bit"
+QWEN_5 = "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-5bit"
 QWEN_6 = "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-6bit"
 GEMMA_6 = "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit"
 GEMMA_5 = "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit"
-TRANSLATORS = [QWEN_6, GEMMA_6, GEMMA_5]
+TRANSLATORS = [QWEN_4, QWEN_5, QWEN_6, GEMMA_6, GEMMA_5]
 
 
 def _gemma_config(**text: Any) -> dict[str, Any]:
@@ -147,7 +149,7 @@ def test_episode_translation_uses_batches_with_thinking_off(monkeypatch: pytest.
     assert all(t == {"tokenize": False, "add_generation_prompt": True, "enable_thinking": False} for t in fake.templates)
 
 
-@pytest.mark.parametrize(("repo", "temperature"), [(GEMMA_6, 0.3), ("mlx-community/Qwen3.8-27B-4bit", 0.1)])
+@pytest.mark.parametrize(("repo", "temperature"), [(QWEN_4, 0.3), (QWEN_5, 0.3), (GEMMA_6, 0.3), ("mlx-community/Qwen3.8-27B-4bit", 0.1)])
 def test_stage25_sends_the_models_own_temperature(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, repo: str, temperature: float) -> None:
     fake = FakeLM(monkeypatch, lambda prompt: json.dumps({"segments": [{"id": "s1", "english": "Let's go", "english_translation": "Let's go"}]}))
     result = run_stage25_enrich({

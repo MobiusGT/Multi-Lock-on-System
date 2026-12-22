@@ -336,6 +336,8 @@ struct AdaptiveOptionPicker<Option: Hashable>: View {
     let helpText: String
     /// Shown by the closed control when the full label does not fit. The open menu keeps the full labels.
     let closedLabel: ((Option) -> String)?
+    /// Always shown by the closed control, for a row that lists the rest of the label below it.
+    let currentValueLabel: ((Option) -> String)?
 
     init(
         _ title: String,
@@ -343,9 +345,11 @@ struct AdaptiveOptionPicker<Option: Hashable>: View {
         selection: Binding<Option>,
         help: String,
         closedLabel: ((Option) -> String)? = nil,
+        currentValueLabel: ((Option) -> String)? = nil,
         label: @escaping (Option) -> String
     ) {
         self.closedLabel = closedLabel
+        self.currentValueLabel = currentValueLabel
         self.title = title
         self.options = options
         self._selection = selection
@@ -386,11 +390,24 @@ struct AdaptiveOptionPicker<Option: Hashable>: View {
         }
     }
 
+    @ViewBuilder
     private var picker: some View {
-        Picker(title, selection: $selection) {
-            ForEach(options, id: \.self) { option in
-                Text(label(option)).tag(option)
+        if let currentValueLabel {
+            Picker(title, selection: $selection) {
+                choices
+            } currentValueLabel: {
+                Text(currentValueLabel(selection))
             }
+        } else {
+            Picker(title, selection: $selection) {
+                choices
+            }
+        }
+    }
+
+    private var choices: some View {
+        ForEach(options, id: \.self) { option in
+            Text(label(option)).tag(option)
         }
     }
 }

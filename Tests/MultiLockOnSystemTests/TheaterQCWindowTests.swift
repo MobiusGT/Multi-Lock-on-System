@@ -108,6 +108,55 @@ final class TheaterQCWindowTests {
         #expect(controls.isVisible)
     }
 
+    /// A test window is never key, which is when AppKit once turned the label white.
+    @Test("The speed control keeps the accent while another window has the keyboard",
+          arguments: [1.0, 1.5], [NSAppearance.Name.aqua, .darkAqua])
+    func speedKeepsAccent(speed: Double, look: NSAppearance.Name) async throws {
+        let player = PsychoFramePlayerController(audioOutputEnabled: false)
+        player.setPreviewState(videoTitle: "episode.mkv")
+        await player.setSpeed(speed).value
+        #expect(player.selectedSpeed == speed)
+
+        // The swatch shows what the accent looks like when it is drawn this way.
+        let host = NSHostingView(
+            rootView: HStack(spacing: 0) {
+                (speed == 1 ? Palette.accentText : Palette.accent).frame(width: Space.lg)
+                TheaterQCSpeedMenu(player: player).padding(Space.sm)
+            }
+            .background(.black)
+            .environment(\.colorScheme, .dark)
+        )
+        host.frame.size = host.fittingSize
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: look)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        #expect(!window.isKeyWindow)
+
+        let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: image)
+        func rgb(_ x: Int, _ y: Int) -> SIMD3<Double> {
+            let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+            return color.map { [$0.redComponent, $0.greenComponent, $0.blueComponent] } ?? .zero
+        }
+        let swatch = Int(Space.lg) * image.pixelsWide / Int(host.bounds.width)
+        let accent = rgb(swatch / 2, image.pixelsHigh / 2)
+        try #require(accent.max() - accent.min() > 0.3, "the swatch has no color")
+        var accented = 0, white = 0
+        for x in (swatch + 1)..<image.pixelsWide {
+            for y in 0..<image.pixelsHigh {
+                let pixel = rgb(x, y), distance = pixel - accent
+                if (distance * distance).sum() < 0.01 { accented += 1 }
+                if pixel.min() > 0.8 { white += 1 }
+            }
+        }
+        // At 1× the label itself has the accent. At any other speed it is white on a solid accent.
+        let share = Double(accented) / Double((image.pixelsWide - swatch) * image.pixelsHigh)
+        #expect(speed == 1 ? accented > 100 && white == 0 : share > 0.3, "\(accented) accent and \(white) white pixels, share \(share)")
+        await player.teardown()
+    }
+
     @Test("Pausing, editing or opening the notes brings the bars straight back")
     func mayNotHide() async {
         let controls = TheaterQCControls(), start = ContinuousClock.now
@@ -212,6 +261,65 @@ final class TheaterQCWindowTests {
         view.cancel()
         await view.value
         #expect(latest.ended)
+    }
+
+    @Test("Arrow keys move 5 s per press, also in a quick row, and never leave the episode. Comma and period move one frame.",
+          .timeLimit(.minutes(1)), .enabled(if: DependencyResolver.resolve(tool: .ffmpeg).executablePath != nil))
+    func arrowAndFrameKeys() async throws {
+        let ffmpeg = try #require(DependencyResolver.resolve(tool: .ffmpeg).executablePath)
+        let clip = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mkv")
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let output = try await LocalProcessBox().run(executable: ffmpeg, arguments: [
+            "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=160x96:r=25:d=22", "-c:v", "ffv1", clip.path,
+        ])
+        try #require(output.status == 0, "\(output.detail)")
+        job.sourcePath = clip.path
+        model.openTheaterQC(scope: .job(job.uid))
+        let player = model.theaterQCPlayer
+        for _ in 0..<400 where !player.isFileLoaded || player.isLoadingMedia { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(player.isFileLoaded)
+
+        func press(_ code: UInt16, _ key: String = "", _ flags: NSEvent.ModifierFlags = [], times: Int = 1) throws {
+            for _ in 0..<times {
+                switch TheaterQCKey(code: code, key: key, flags: flags, isEditingText: false) {
+                case .jump(let ms): model.jumpTheaterQC(byMs: ms)
+                case .step(let frames): model.stepTheaterQC(frames: frames)
+                case let other: Issue.record("\(code) \(key) is \(String(describing: other))")
+                }
+            }
+        }
+        func lands(at ms: Int, _ comment: Comment, within slack: Int = 2) async throws {
+            for _ in 0..<300 where abs(player.currentPlayheadMs() - ms) > slack { try await Task.sleep(for: .milliseconds(10)) }
+            // A late seek must not move it again.
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(abs(player.currentPlayheadMs() - ms) <= slack, comment)
+        }
+
+        player.pause()
+        for _ in 0..<200 where player.isPlaying { try await Task.sleep(for: .milliseconds(10)) }
+        model.seekTheaterQC(toMs: 2_000)
+        try await lands(at: 2_000, "start")
+        try press(124)
+        try await lands(at: 7_000, "→")
+        try press(124, times: 2)
+        try await lands(at: 17_000, "→ → in a quick row")
+        try press(123)
+        try await lands(at: 12_000, "←")
+        try press(47, ".")
+        try await lands(at: 12_040, "period")
+        try press(43, ",")
+        try await lands(at: 12_000, "comma")
+        try press(124, "", [.option])
+        try await lands(at: 12_040, "⌥→")
+        try press(123, "", [.option])
+        try await lands(at: 12_000, "⌥←")
+        try press(123, times: 4)
+        try await lands(at: 0, "← past the start")
+        try press(124, times: 6)
+        try await lands(at: 22_000, "→ past the end", within: 50)
+        #expect(!player.isPlaying)
+        model.closeTheaterQC()
+        await model.theaterQCTeardownTask?.value
     }
 
     private final class LatestTime {

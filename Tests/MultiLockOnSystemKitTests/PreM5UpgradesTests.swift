@@ -21,6 +21,8 @@ struct PreM5UpgradesTests {
             ("mlx-community/gemma-4-26b-a4b-it-4bit", "~17.0 GB RAM · ~15.3 GB Storage"),
             ("mlx-community/Qwen3.8-27B-4bit", "~20.5 GB RAM · ~16.1 GB Storage"),
             ("mlx-community/gemma-4-31b-it-4bit", "~22.2 GB RAM · ~18.5 GB Storage"),
+            ("mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-4bit", "~22.2 GB RAM · ~17.8 GB Storage"),
+            ("mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-5bit", "~23.8 GB RAM · ~19.4 GB Storage"),
             ("mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-6bit", "~27.2 GB RAM · ~22.8 GB Storage"),
             ("mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit", "~29.8 GB RAM · ~26.1 GB Storage"),
             ("mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit", "~26.0 GB RAM · ~22.3 GB Storage"),
@@ -31,12 +33,16 @@ struct PreM5UpgradesTests {
         for (repoID, expectedSummary) in expectations {
             let item: ModelCatalogItem = try #require(LocalModelSpec.catalog.first { $0.repoID == repoID })
             #expect(item.ramAndStorageSummary() == expectedSummary)
-            #expect(item.pickerDisplayLabel().contains(expectedSummary))
+            // The open menu shows both parts. The closed picker shows the name, with the sizes below it.
+            #expect(item.pickerTitle == item.displayName && item.pickerSizing() == expectedSummary)
+            #expect(item.pickerDisplayLabel() == "\(item.pickerTitle) — \(item.pickerSizing())")
         }
 
         // Custom HF model displays live disk usage once downloaded
         let custom = LocalModelSpec.customHuggingFace(repoID: "mlx-community/Custom-VLM-4bit", kind: .visionLLM, peakRAMGB: 14.0)
         #expect(custom.ramAndStorageSummary(actualDiskBytes: 12_500_000_000).contains("12.5 GB Storage"))
+        #expect(custom.pickerSizing(actualDiskBytes: 12_500_000_000).contains("12.5 GB Storage"))
+        #expect(custom.pickerTitle == "mlx-community/Custom-VLM-4bit")
     }
 
     @Test("Volume storage inspector checks local free space and flags unmounted /Volumes NAS shares offline")

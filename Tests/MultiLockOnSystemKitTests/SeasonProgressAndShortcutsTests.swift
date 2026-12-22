@@ -255,6 +255,27 @@ struct KeyboardShortcutsCatalogTests {
         }
     }
 
+    @Test("No two actions share a key where both work", arguments: ShortcutScope.allCases)
+    func noCollisions(scope: ShortcutScope) {
+        let active = Self.entries.filter { $0.isGlobal || $0.scopes.contains(scope) }
+        let shared = Dictionary(grouping: active) { $0.keyComboText.uppercased() }.filter { $1.count > 1 }
+        #expect(shared.isEmpty, "\(shared.mapValues { $0.map(\.id) })")
+        #expect(KeyboardShortcutsCatalog.duplicateGlobalShortcuts().isEmpty)
+    }
+
+    @Test("Theater QC moves 5 seconds with the arrows and one frame with comma and period")
+    func theaterTransportKeys() {
+        func theater(_ query: String) -> [String] {
+            Self.ids(KeyboardShortcutsCatalog.filtered(query: query, activeScope: .theaterQC, category: .theaterQC))
+        }
+        #expect(Self.entries.first { $0.id == "theater.back" }?.keyCaps == ["←"])
+        #expect(Self.entries.first { $0.id == "theater.forward" }?.keyCaps == ["→"])
+        #expect(theater("comma").first == "theater.previous-frame")
+        #expect(theater("period").first == "theater.next-frame")
+        #expect(theater("left").contains("theater.back"))
+        #expect(Self.entries.first { $0.id == "theater.next-frame" }?.spokenKeyCombo == "Period")
+    }
+
     @Test("⌘K stays assigned to the Command Palette")
     func commandKOpensPalette() {
         #expect(Self.entries.filter { $0.keyCaps == ["⌘", "K"] }.map(\.id) == ["view.command-palette"])

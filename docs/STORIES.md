@@ -827,7 +827,7 @@ Status: done
 
 ---
 
-## Milestone 12 — `v1.2.0` (`S-060`–`S-095`)
+## Milestone 12 — `v1.2.0` (`S-060`–`S-096`)
 
 > Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
@@ -1177,6 +1177,23 @@ Acceptance:
 - [unit] `TheaterQCWindowTests`: an adaptive color resolves off the main thread. Doing so could end the app.
 - [snap] In **Overlay**, a visible bar never covers a subtitle or its delete button.
 - [snap] The **Find & Replace** and **Import from AniList / MAL…** buttons and sheets fit at 880×560 and 1160×760 without cut-off labels.
+Status: done
+
+### S-096 Clean Theater QC playback & smaller JP→EN models
+As the user, I watch an episode with nothing beside the subtitles, delete a line only while I edit it, move 5 seconds with the arrow keys, and run the JP→EN translator on a 32 GB Mac.
+Checkpoint: `17f`
+Screens: theater-qc, settings
+Depends: S-093, S-095
+Acceptance:
+- [unit] `TheaterQCInlineEditTests`: only the open editor deletes a line. One `⌘Z` brings it back, even when it was the only line. A locked line refuses and keeps what was typed.
+- [unit] `TheaterQCInlineEditTests`: the editor always takes the keyboard, and in **Overlay** the hint never covers it.
+- [unit] `TheaterQCWindowTests`: `←` and `→` move 5 s per press, also in a quick row, and stay inside the episode. `,` and `.` move one frame.
+- [unit] `TheaterQCInlineEditTests`, `SeasonProgressAndShortcutsTests`: each Theater QC key does what the `⌘/` list says and yields to text, and no two shortcuts in one place share keys.
+- [unit] `TheaterQCWindowTests`: the speed control keeps the accent while another window has the keyboard. AppKit used to turn it white.
+- [unit] `LocalLLMSupportTests`, `test_mlx_lm_session.py`: the 4-bit, 5-bit and 6-bit `mobiusNT` Qwen 3.8 models are offered for translation at temperature 0.3 and for sign OCR at 0.0, with thinking off.
+- [snap] Real key presses and a real click on the delete button work in the main window and in the pop-out.
+- [snap] The bars show no watch status, and the speed control has the accent at 1× and 1.5×, in front and behind another window, in Light and Dark.
+- [snap] **Settings** shows the name and bit depth of the 4-bit, 5-bit and 6-bit models in full. The sizes and the repository ID are below the picker.
 Status: done
 
 ---

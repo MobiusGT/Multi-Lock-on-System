@@ -145,6 +145,11 @@ final class TheaterQCSession {
     var isComposing: Bool { draft != nil || inlineEdit != nil || showsFindReplace }
     /// Frame Compare needs subtitles on the picture, so bands step aside while it is on.
     var showsBands: Bool { layout == .bands && !isSideBySideCompareEnabled }
+    /// In Overlay the open editor lies on the picture, so the pill takes the other half and never covers it.
+    var showsPillOnTop: Bool {
+        guard !showsBands, let inlineEdit else { return false }
+        return (inlineEdit.area?.midY ?? 1) > 0.5
+    }
 }
 
 extension AppModel {
@@ -152,6 +157,7 @@ extension AppModel {
     static let theaterQCPreRollMs = 1_500
     static let theaterQCPillDwell: Duration = .milliseconds(1_600)
     static let theaterQCJumpMs = 5_000
+    static let theaterQCNoCuesMessage = "There are no cues to show yet."
     static let theaterQCIncludeNotesKey = "theaterQC.includeInReleaseNotes"
 
     // MARK: Availability
@@ -516,15 +522,6 @@ extension AppModel {
         theaterQCPlayer.seek(toMs: pos, exact: true)
     }
 
-    func toggleTheaterQCFullViewingCompleted() {
-        guard let session = theaterQC else { return }
-        var progress = session.viewingProgress
-        progress.explicitlyMarkedComplete.toggle()
-        progress.lastReviewedAtMs = EpisodeCheckpoint.milliseconds(since1970: .now)
-        session.viewingProgress = progress
-        persistTheaterQCViewingProgressNow(for: session)
-    }
-
     /// Called by the leaf `TheaterQCScrubber` clock observer: updates viewing coverage and
     /// automatically advances across review ranges in filtered modes.
     func handleTheaterQCPlaybackTick(currentMs: Int, isPlaying: Bool) {
@@ -716,13 +713,17 @@ extension AppModel {
                 session.fontFiles = built.fonts
                 session.honorifics = built.honorifics
                 session.isPreparingSlots = false
-                if session.slotsInstalled, let pair = built.pair {
-                    self.replaceTheaterQCSlots(pair, in: session)
-                    return
+                if built.pair == nil {
+                    session.statusMessage = Self.theaterQCNoCuesMessage
+                } else if session.statusMessage == Self.theaterQCNoCuesMessage {
+                    session.statusMessage = nil
                 }
-                session.slots = built.pair
-                if built.pair == nil { session.statusMessage = "There are no cues to show yet." }
-                self.installTheaterQCSlotsIfReady()
+                if session.slotsInstalled {
+                    self.replaceTheaterQCSlots(built.pair, in: session)
+                } else {
+                    session.slots = built.pair
+                    self.installTheaterQCSlotsIfReady()
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -821,16 +822,17 @@ extension AppModel {
         rebuildTheaterQCPlaylist(for: session)
     }
 
-    /// Swaps in scripts rebuilt after an edit or undo. The shown track and playhead stay put.
-    private func replaceTheaterQCSlots(_ pair: TheaterTrackSlotPair, in session: TheaterQCSession) {
+    /// Swaps in scripts rebuilt after an edit or undo. The shown track and playhead stay put. Deleting the last cue
+    /// leaves no pair, which clears both scripts until an undo brings a cue back.
+    private func replaceTheaterQCSlots(_ pair: TheaterTrackSlotPair?, in session: TheaterQCSession) {
         guard session.slots != pair else { return }
         session.slots = pair
-        if !pair.hasSlotB { session.activePosition = .a }
+        if pair?.hasSlotB == false { session.activePosition = .a }
         theaterQCPlayer.registerFonts(urls: session.fontFiles)
         enqueueTheaterQCSubtitleWork { [weak self] engine in
             do {
-                try await engine.setLiveASSOverride(pair.a.script, slot: .primary)
-                try await engine.setLiveASSOverride(pair.b?.script, slot: .secondary)
+                try await engine.setLiveASSOverride(pair?.a.script, slot: .primary)
+                try await engine.setLiveASSOverride(pair?.b?.script, slot: .secondary)
             } catch {
                 self?.theaterQC?.statusMessage = "Couldn’t load the subtitle preview: \(error.localizedDescription)"
             }
@@ -905,12 +907,10 @@ extension AppModel {
         theaterQCPlayer.stepFrame(by: frames)
     }
 
+    /// Keeps playing or paused, and stays inside the episode.
     func jumpTheaterQC(byMs delta: Int) {
-        guard theaterQC?.isComposing != true, theaterQCPlayer.isFileLoaded else { return }
-        let duration = theaterQCPlayer.durationMs
-        var target = max(0, theaterQCPlayer.currentPlayheadMs() + delta)
-        if duration > 0 { target = min(target, duration) }
-        theaterQCPlayer.seek(toMs: target, exact: true)
+        guard theaterQC?.isComposing != true else { return }
+        theaterQCPlayer.seek(byMs: delta)
     }
 
     func seekTheaterQC(toMs ms: Int) {
@@ -950,13 +950,7 @@ extension AppModel {
 
     /// Replay -5 s without pausing playback.
     func replayTheaterQCBack5s() {
-        guard theaterQC?.isComposing != true, theaterQCPlayer.isFileLoaded else { return }
-        let target = TheaterQCEngine.replayTargetMs(
-            from: theaterQCPlayer.currentPlayheadMs(),
-            deltaMs: -Self.theaterQCJumpMs,
-            durationMs: theaterQCPlayer.durationMs
-        )
-        theaterQCPlayer.seek(toMs: target, exact: true)
+        jumpTheaterQC(byMs: -Self.theaterQCJumpMs)
     }
 
     /// Toggles looping across the active cue (`[max(0, startMs - 300), endMs + 300]`).
