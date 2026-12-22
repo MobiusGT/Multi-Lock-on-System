@@ -514,6 +514,44 @@ extension AppModel {
         syncMenuState()
     }
 
+    /// Clears the episode's transcripts, mismatch flags and cached transcription. Cue text, timing,
+    /// edits, locks and assigned speaker names stay, and so do the honorifics that `enm` exports use.
+    /// `⌘Z` brings the rows back. The cached transcription is gone either way.
+    @discardableResult
+    func clearSTTResults(for jobUID: UUID, undoManager: UndoManager? = nil) -> Bool {
+        guard extractionJobUID != jobUID, flushPendingCueEdits(), let job = fetchJob(uid: jobUID) else { return false }
+        let cues = fetchCues(for: jobUID)
+        let before = CueBatchState(job, cues: cues, selection: selectedCueUID)
+        let diarized = Set(job.speakerCentroids.map(\.speakerID))
+        for cue in cues {
+            cue.sttOriginal = ""
+            cue.sttRomanized = ""
+            cue.sttEnglish = ""
+            cue.sttPrimaryDialogueText = ""
+            cue.sttMossDialogueText = ""
+            cue.sttReconciliationSource = ""
+            cue.sttReconciliationNote = ""
+            // A diarizer's own label is a result. A name someone gave a speaker is an edit.
+            if diarized.contains(cue.sttSpeakerLabel) { cue.sttSpeakerLabel = "" }
+            cue.flagReasonsRaw = cue.flagReasons.filter { $0 != CueFlagReason.sttMeaningDivergence.rawValue }
+                .joined(separator: "|")
+        }
+        job.speakerCentroids = []
+        job.staleStages.subtract([.stage15AudioSTT, .stage25Enrichment])
+        guard finishCueBatch(before, name: "Clear STT Results", manager: undoManager) else { return false }
+        audioClipPlayer.stop()
+        enqueueCacheWrite { [weak self] cache in
+            do {
+                try cache.clearSTTResults(for: jobUID)
+            } catch {
+                let message = error.localizedDescription
+                Task { @MainActor in self?.extractionErrorMessage = "Couldn’t clear the cached transcription: \(message)" }
+            }
+            Task { @MainActor in self?.cacheRevision &+= 1 }
+        }
+        return true
+    }
+
     /// Aligns enriched Stage 2.5 STT segments to every `SubtitleCue` by timestamp and flags obvious
     /// OCR-vs-STT meaning divergences with `"STT Meaning Divergence"`.
     func applyStage25Enrichment(_ segments: [CachedEnrichedSTTSegment], to job: ExtractionJob, preserveVerified: Bool) {
@@ -605,5 +643,13 @@ extension AppModel {
         result.tieBreakerEngine = cfg.translatorEngine.rawValue
         try launch.setEndpointEnvironment(env, for: .tieBreaker)
         return result
+    }
+}
+
+extension SubtitleCue {
+    /// Transcript text or a mismatch flag from an audio comparison.
+    var hasSTTResults: Bool {
+        !sttOriginal.isEmpty || !sttRomanized.isEmpty || !sttEnglish.isEmpty
+            || flagReasons.contains(CueFlagReason.sttMeaningDivergence.rawValue)
     }
 }

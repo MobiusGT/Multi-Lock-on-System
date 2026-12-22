@@ -212,6 +212,64 @@ public struct HonorificsExportEngine: Sendable {
         }.sorted { $0.count == $1.count ? $0.suffix < $1.suffix : $0.count > $1.count }
     }
 
+    /// The text to store after someone edits the `eng` (No Honorifics) line of `cue`. Honorifics that
+    /// line hides go back on the names that survived the edit, so the `enm` line keeps them.
+    /// Returns `edited` unchanged when that would show anything else in `eng`.
+    public func sourceText(forEditedPlain edited: String, of cue: HonorificsExportCue) -> String {
+        var hidden: [HiddenHonorific] = []
+        let plain = variants(cue.source, spans: cue.honorificSpans, hidden: &hidden).eng
+        guard !hidden.isEmpty else { return edited }
+
+        let old = Self.words(in: plain), new = Self.words(in: edited)
+        var kept = [Int: Int]()
+        let changes = new.map(\.text).difference(from: old.map(\.text))
+        var removed = Set<Int>(), inserted = Set<Int>()
+        for change in changes {
+            switch change {
+            case .remove(let offset, _, _): removed.insert(offset)
+            case .insert(let offset, _, _): inserted.insert(offset)
+            }
+        }
+        // Unchanged words pair in order. Between them, equally many replaced words pair too, so
+        // correcting a misspelled name keeps its honorific.
+        let sameOld = old.indices.filter { !removed.contains($0) } + [old.count]
+        let sameNew = new.indices.filter { !inserted.contains($0) } + [new.count]
+        var lastOld = -1, lastNew = -1
+        for (oldIndex, newIndex) in zip(sameOld, sameNew) {
+            if oldIndex - lastOld == newIndex - lastNew {
+                for step in 1..<max(1, oldIndex - lastOld)
+                where new[lastNew + step].text.first?.isUppercase == true {
+                    kept[lastOld + step] = lastNew + step
+                }
+            }
+            kept[oldIndex] = newIndex
+            (lastOld, lastNew) = (oldIndex, newIndex)
+        }
+
+        var result = edited
+        for item in hidden.reversed() {
+            guard let oldIndex = old.firstIndex(where: { $0.offset == item.offset }),
+                  let newIndex = kept[oldIndex], newIndex < new.count,
+                  !new[newIndex].text.isEmpty else { continue }
+            let end = result.index(result.startIndex, offsetBy: new[newIndex].offset + new[newIndex].text.count)
+            guard !result[end...].hasPrefix(item.suffix) else { continue }
+            result.insert(contentsOf: item.suffix, at: end)
+        }
+        return variants(result, spans: []).eng == edited ? result : edited
+    }
+
+    /// An honorific the `eng` text leaves out: the name's character offset there, and what followed it.
+    private struct HiddenHonorific {
+        let offset: Int
+        let suffix: String
+    }
+
+    private static func words(in text: String) -> [(offset: Int, text: String)] {
+        text.matches(of: /[\p{L}][\p{L}\p{M}'’]*/).map {
+            (text.distance(from: text.startIndex, to: $0.range.lowerBound), String($0.output))
+        }
+    }
+
     private struct Token {
         let range: Range<String.Index>
         let name: String
@@ -222,6 +280,13 @@ public struct HonorificsExportEngine: Sendable {
     /// Validate worker evidence against visible tokens. Stale, overlapping or out-of-range
     /// offsets cannot move a rewrite onto unrelated text, even after a user edit.
     private func variants(_ text: String, spans: [WorkerHonorificSpan]) -> (eng: String, enm: String, count: Int) {
+        var hidden: [HiddenHonorific] = []
+        return variants(text, spans: spans, hidden: &hidden)
+    }
+
+    private func variants(
+        _ text: String, spans: [WorkerHonorificSpan], hidden: inout [HiddenHonorific]
+    ) -> (eng: String, enm: String, count: Int) {
         let scalars = text.unicodeScalars
         var annotations: [Range<String.Index>: WorkerHonorificSpan] = [:]
         for span in spans {
@@ -248,6 +313,7 @@ public struct HonorificsExportEngine: Sendable {
             let original = String(text[token.range])
             switch action {
             case .strip:
+                hidden.append(.init(offset: eng.count, suffix: String(original.dropFirst(token.name.count))))
                 eng += token.name
                 enm += original
             case .replaceWith:

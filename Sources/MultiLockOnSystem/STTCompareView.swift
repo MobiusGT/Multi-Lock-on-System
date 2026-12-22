@@ -38,6 +38,51 @@ struct STTComparePage: View {
     }
 }
 
+/// 17b: starts the episode's audio comparison over. Subtitles, edits, locks and exports stay as they are.
+private struct ClearSTTResultsButton: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let jobUID: UUID?
+    let cues: [SubtitleCue]
+    @State private var hasCache = false
+    @State private var isConfirming = false
+
+    var body: some View {
+        let isBusy = jobUID != nil && model.extractionJobUID == jobUID
+        Button("Clear STT Results", systemImage: "trash") { isConfirming = true }
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(jobUID == nil || isBusy || !(hasCache || cues.contains(where: \.hasSTTResults)))
+            .help(
+                isBusy
+                    ? "Wait for this episode’s extraction to finish"
+                    : "Clear this episode’s transcripts, mismatches and cached audio transcription. Subtitles stay."
+            )
+            .task(id: CacheKey(jobUID: jobUID, revision: model.cacheRevision)) {
+                guard let jobUID else {
+                    hasCache = false
+                    return
+                }
+                let cache = model.stageCache
+                let found = await BackgroundIO.run { cache.hasSTTResults(for: jobUID) }
+                if !Task.isCancelled { hasCache = found }
+            }
+            .alert("Clear STT Results?", isPresented: $isConfirming) {
+                Button("Clear STT Results", role: .destructive) {
+                    if let jobUID { model.clearSTTResults(for: jobUID, undoManager: undoManager) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes the transcripts and mismatch flags for this episode, and its cached audio transcription. Subtitle text, timing, edits and locks stay. The next audio run transcribes the episode again.")
+            }
+    }
+
+    private struct CacheKey: Equatable {
+        let jobUID: UUID?
+        let revision: Int
+    }
+}
+
 private struct STTCompareWorkspace: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
@@ -347,7 +392,7 @@ private struct STTCompareWorkspace: View {
     // MARK: - Top Controls Header (Layout Switch + STT Layer Toggle Pills)
 
     private var controlsHeaderBar: some View {
-        HStack(spacing: Space.md) {
+        WrappingRow(spacing: Space.sm) {
             AdaptiveOptionPicker(
                 "Layout", options: STTCompareLayoutMode.allCases,
                 selection: Bindable(model).sttCompareLayout,
@@ -355,10 +400,7 @@ private struct STTCompareWorkspace: View {
             ) { $0.title }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 264)
-
-            Divider()
-                .frame(height: 20)
+            .fixedSize()
 
             HStack(spacing: Space.xs) {
                 layerPill("Original STT", symbol: "waveform", isOn: Bindable(model).showSTTOriginal, help: "Show or hide original-language Audio STT row")
@@ -366,7 +408,8 @@ private struct STTCompareWorkspace: View {
                 layerPill("English STT", symbol: "sparkles", isOn: Bindable(model).showSTTEnglish, help: "Show or hide English translation of Audio STT row")
             }
 
-            Spacer(minLength: Space.sm)
+            ClearSTTResultsButton(jobUID: rewrapJobUID, cues: activeJobCues)
+                .rowTrailing()
         }
         .gridProbe("stt-controls", area: "page")
         .padding(.horizontal, Space.margin)
@@ -379,6 +422,8 @@ private struct STTCompareWorkspace: View {
         } label: {
             Label(title, systemImage: symbol)
                 .font(.caption.weight(isOn.wrappedValue ? .semibold : .regular))
+                .lineLimit(1)
+                .fixedSize()
                 .foregroundStyle(isOn.wrappedValue ? Palette.accentText : .secondary)
                 .padding(.horizontal, Space.md)
                 .padding(.vertical, Space.xs)

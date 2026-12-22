@@ -31,7 +31,7 @@ extension AppModel {
             captureZoneStatus = .init(jobUID: jobUID, phase: .failed("The source video is offline. Relink it, then try again."))
             return
         }
-        let times = mode.sampleTimes(duration: job.durationSeconds)
+        let times = mode.sampleTimes(duration: job.durationSeconds, frameRate: job.frameRate)
         let presetUID = preset.uid
         let masks = preset.exclusionMasks.map(\.rect)
         let runID = UUID()

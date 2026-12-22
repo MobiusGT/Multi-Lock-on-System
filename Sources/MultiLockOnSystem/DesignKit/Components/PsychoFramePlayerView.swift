@@ -419,24 +419,7 @@ struct PsychoFramePlayerView: View {
             .disabled(isTransportDisabled || activeCueStartMs == nil)
             .help("Loop the active row with ±250 ms pre-roll and tail padding")
 
-            AdaptiveOptionPicker(
-                "Speed",
-                options: PsychoFramePlayerController.speedOptions,
-                selection: Binding(
-                    get: {
-                        PsychoFramePlayerController.speedOptions.min {
-                            abs($0 - controller.playbackSpeed) < abs($1 - controller.playbackSpeed)
-                        } ?? 1.0
-                    },
-                    set: { controller.setSpeed($0) }
-                ),
-                help: "Change embedded playback speed (0.5× to 2.0×)"
-            ) { speed in
-                String(format: "%.2g×", speed)
-            }
-            .labelsHidden()
-            .frame(width: 68)
-            .disabled(isTransportDisabled)
+            PsychoFrameSpeedPicker(controller: controller, isDisabled: isTransportDisabled)
 
             PsychoFrameVolumeControl(controller: controller, isDisabled: isTransportDisabled)
         }
@@ -470,20 +453,28 @@ struct PsychoFramePlayerView: View {
     @ViewBuilder
     private var audioTrackPicker: some View {
         if !controller.audioTracks.isEmpty {
-            AdaptiveOptionPicker(
-                "Audio Track",
-                options: controller.audioTracks.map(\.id),
-                selection: Binding(
-                    // SwiftUI can read this after quitting has torn the player down and emptied the tracks.
-                    get: { controller.selectedAudioTrackID ?? controller.audioTracks.first?.id ?? -1 },
-                    set: { controller.selectAudioTrack(streamIndex: $0) }
-                ),
-                help: "Switch embedded audio stream and refresh the waveform strip"
-            ) { streamIndex in
-                controller.audioTracks.first(where: { $0.id == streamIndex })?.displayLabel ?? "Track \(streamIndex + 1)"
+            // SwiftUI can read this after quitting has torn the player down and emptied the tracks.
+            let selected = controller.audioTracks.first { $0.id == controller.selectedAudioTrackID }
+                ?? controller.audioTracks.first
+            // The menu lists full track names. The closed control shows one that always fits.
+            Menu(selected?.shortLabel ?? "Audio Track") {
+                Picker(
+                    "Audio Track",
+                    selection: Binding(
+                        get: { controller.selectedAudioTrackID ?? controller.audioTracks.first?.id ?? -1 },
+                        set: { controller.selectAudioTrack(streamIndex: $0) }
+                    )
+                ) {
+                    ForEach(controller.audioTracks) { track in
+                        Text(track.displayLabel).tag(track.id)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
             }
-            .labelsHidden()
-            .frame(maxWidth: 224)
+            .fixedSize()
+            .accessibilityLabel("Audio track")
+            .help("Audio track: \(selected?.displayLabel ?? "None"). Switching refreshes the waveform strip.")
         }
     }
 
@@ -641,12 +632,39 @@ struct PlayerHDROutputControl: View {
 
 // MARK: - Volume Control
 
-private struct PsychoFrameVolumeControl: View {
+struct PsychoFrameSpeedPicker: View {
     let controller: PsychoFramePlayerController
     let isDisabled: Bool
 
     var body: some View {
-        let muted = controller.isMuted || controller.volume <= 0.001
+        AdaptiveOptionPicker(
+            "Speed",
+            options: PsychoFramePlayerController.speedOptions,
+            selection: Binding(
+                get: {
+                    PsychoFramePlayerController.speedOptions.min {
+                        abs($0 - controller.playbackSpeed) < abs($1 - controller.playbackSpeed)
+                    } ?? 1.0
+                },
+                set: { controller.setSpeed($0) }
+            ),
+            help: "Playback speed (0.5× to 2×)"
+        ) { speed in
+            speed.formatted(.number.precision(.fractionLength(0...2))) + "×"
+        }
+        .labelsHidden()
+        .fixedSize()
+        .disabled(isDisabled)
+        .accessibilityLabel("Playback speed")
+    }
+}
+
+struct PsychoFrameVolumeControl: View {
+    let controller: PsychoFramePlayerController
+    let isDisabled: Bool
+
+    var body: some View {
+        let muted = controller.isSilent
         let iconName: String = if muted {
             "speaker.slash.fill"
         } else if controller.volume < 0.34 {
@@ -659,7 +677,7 @@ private struct PsychoFrameVolumeControl: View {
 
         HStack(spacing: Space.xs) {
             Button {
-                controller.isMuted.toggle()
+                controller.toggleMute()
             } label: {
                 Image(systemName: iconName)
                     .frame(width: Space.lg)
@@ -673,12 +691,7 @@ private struct PsychoFrameVolumeControl: View {
             Slider(
                 value: Binding(
                     get: { Double(controller.volume) },
-                    set: { newValue in
-                        controller.volume = Float(newValue)
-                        if newValue > 0, controller.isMuted {
-                            controller.isMuted = false
-                        }
-                    }
+                    set: { controller.setVolume(Float($0)) }
                 ),
                 in: 0...1
             )
@@ -686,7 +699,8 @@ private struct PsychoFrameVolumeControl: View {
             .frame(width: 64)
             .disabled(isDisabled)
             .accessibilityLabel("Player volume")
-            .help("Adjust embedded player output volume")
+            .accessibilityValue(Double(controller.volume).formatted(.percent.precision(.fractionLength(0))))
+            .help("Volume: \(Double(controller.volume).formatted(.percent.precision(.fractionLength(0))))")
         }
     }
 }

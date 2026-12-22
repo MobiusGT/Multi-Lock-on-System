@@ -172,7 +172,7 @@ struct BitmapSubsPage: View {
     private func sourceAndTrackHeaderCard(job: ExtractionJob) -> some View {
         SectionCard {
             VStack(alignment: .leading, spacing: Space.md) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                WrappingRow(spacing: Space.sm) {
                     if bitmapJobs.count > 1 {
                         AdaptiveOptionPicker(
                             "Bitmap Job",
@@ -211,11 +211,10 @@ struct BitmapSubsPage: View {
                     )
                     .fixedSize()
 
-                    Spacer()
-
                     Button("Add Bitmap Subs / Disc / MKV…") {
                         presentAddBitmapPanel()
                     }
+                    .rowTrailing()
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Import Blu-ray PGS (.sup), VobSub (.idx/.sub), DVD VOB+IFO, VIDEO_TS, or MKV/M2TS files")
@@ -250,7 +249,10 @@ struct BitmapSubsPage: View {
                                             model.selectEmbeddedSubtitleTrack(idx, for: job.uid, undoManager: undoManager)
                                         }
                                     ),
-                                    help: "Choose which embedded bitmap subtitle track to demux and decode"
+                                    help: "Choose which embedded bitmap subtitle track to demux and decode",
+                                    closedLabel: { idx in
+                                        job.bitmapSubtitleTracks.first(where: { $0.subtitleIndex == idx })?.shortLabel ?? "Sub \(idx + 1)"
+                                    }
                                 ) { idx in
                                     job.bitmapSubtitleTracks.first(where: { $0.subtitleIndex == idx })?.displayLabel
                                         ?? "Sub \(idx + 1)"
@@ -601,7 +603,10 @@ struct BitmapSubsPage: View {
                                             model.selectAudioTrack(idx, for: job.uid, manualPin: true, undoManager: undoManager)
                                         }
                                     ),
-                                    help: "Select the audio track Stage 1.5 transcribes for STT cross-checking"
+                                    help: "Select the audio track Stage 1.5 transcribes for STT cross-checking",
+                                    closedLabel: { idx in
+                                        job.probedAudioTracks.first(where: { $0.audioIndex == idx })?.shortLabel ?? "Track \(idx + 1)"
+                                    }
                                 ) { idx in
                                     job.probedAudioTracks.first(where: { $0.audioIndex == idx })?.displayLabel
                                         ?? "Track \(idx + 1)"

@@ -360,7 +360,7 @@ struct RawSignTranslationSheetView: View {
 
     private var footerBar: some View {
         HStack(spacing: Space.sm) {
-            Text("Applied signs are marked Typeset (isTypeset = true) and flow into Signs & Songs / Signs Only tracks.")
+            Text("Applied signs become Typeset cues in the Signs & Songs and Signs Only tracks.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

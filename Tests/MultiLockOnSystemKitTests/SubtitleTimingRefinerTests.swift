@@ -201,6 +201,21 @@ struct SubtitleTimingRefinerTests {
         #expect(coarse.first?.startMs == 1_250)
     }
 
+    @Test("Every cue of a backlog is reported while it is resolved")
+    func backlogReports() {
+        let cues = (0..<40).map { index in
+            ClusteredCue(
+                startMs: index * 1_000, endMs: index * 1_000 + 500, startBracketLowMs: index * 1_000 - 250,
+                endBracketHighMs: index * 1_000 + 750, representativeText: "Line \(index)", confidence: 1,
+                sampleTimestampsMs: [index * 1_000]
+            )
+        }
+        var reports: [Int] = []
+        var refiner = SubtitleTimingRefiner(cues: cues, fps: 24, onResolve: { reports.append($0) })
+        #expect(refiner.finish().count == 40)
+        #expect(reports == Array(1...40))
+    }
+
     @Test("Text rows ignore marks that only one reading has")
     func textRows() {
         func box(_ x: Double, _ y: Double, _ width: Double, _ height: Double = 0.3) -> NormalizedTextBox {

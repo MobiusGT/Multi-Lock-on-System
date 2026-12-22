@@ -202,7 +202,7 @@ private struct Stage1Card: View {
 
                 HStack(spacing: Space.xs) {
                     Toggle(
-                        "Full-episode typeset & missing-text sweep",
+                        "Find signs outside the dialogue zones",
                         isOn: Binding(
                             get: { engines.configuration.stage1TypesetSweepEnabled },
                             set: { value in
@@ -212,16 +212,16 @@ private struct Stage1Card: View {
                             }
                         )
                     )
-                    .help("Run a fast sparse 720p sweep outside Bottom/Top zones to catch English signs, titles, and screen overlays")
+                    .help("Detect on-screen signs and titles outside the Bottom and Top zones, and place each one as a positioned cue")
 
                     InfoPopoverButton(
-                        title: "Fast Full-Episode Typeset Sweep",
-                        message: "After scanning your tight Bottom/Top zones, runs a sparse 0.5–1.0 fps 720p sweep with Bottom/Top zones and red Exclusion Masks blacked out.\n\nDrops single-frame flashes via persistence clustering, ignores raw in-world Japanese CJK signs when set to Latin / English Only, and records screen bounding boxes for dedicated .ass Typeset positioning."
+                        title: "Automatic Signs",
+                        message: "After the dialogue zones, Stage 1 looks for text that stays in one place anywhere else on screen. Each sign gets its own tight crop and its exact start and end, then exports as a positioned Typeset cue.\n\nDialogue zones and red Exclusion Masks are skipped. Single-frame flashes, moving text, staff credits and channel logos are ignored. Latin / English Only also ignores Japanese signs."
                     )
                 }
 
                 if engines.configuration.stage1TypesetSweepEnabled {
-                    LabeledContent("Sweep frame rate") {
+                    LabeledContent("Sign scan rate") {
                         Text("\(String(format: "%.1f", engines.configuration.stage1TypesetSweepFPS)) fps")
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -235,10 +235,10 @@ private struct Stage1Card: View {
                                 }
                             }
                         ),
-                        in: 0.5...2.0,
+                        in: 0.5...4.0,
                         step: 0.5
                     )
-                    .help("Sampling rate for the fast full-frame 720p typeset sweep (default 1.0 fps)")
+                    .help("Frames checked for signs per second (default 2.0). A higher rate finds shorter signs and takes longer.")
 
                     AdaptiveOptionPicker(
                         "Script filter",

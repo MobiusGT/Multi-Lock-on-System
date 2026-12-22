@@ -2,12 +2,15 @@ import AVFoundation
 import CoreText
 import Foundation
 import MultiLockOnSystemKit
+import PsychoFrame
 import SwiftData
 import Testing
 @testable import MultiLockOnSystem
 
 /// Short H.264 clips written with AVFoundation, so these tests need no installed tools.
 enum VideoFixture {
+    static let fps = 4.0
+
     static func image(_ lines: [(text: String, midY: Double)], size: CGSize = CGSize(width: 1280, height: 720)) -> CGImage {
         let context = CGContext(
             data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
@@ -155,7 +158,7 @@ struct ExternalToolFallbackTests {
         #expect(scrubber.errorMessage?.hasPrefix("Could not decode the frame") == true)
     }
 
-    @Test("Both scan modes read a real video and agree on the zones", arguments: CaptureZoneScanMode.allCases)
+    @Test("All scans read a real video and agree on the zones", arguments: CaptureZoneScanMode.allCases)
     func scansRealVideo(mode: CaptureZoneScanMode) async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -165,7 +168,7 @@ struct ExternalToolFallbackTests {
             if time.truncatingRemainder(dividingBy: 10) < 4 { lines.append(("Somebody is calling", 0.08)) }
             return lines
         }
-        let times = mode.sampleTimes(duration: 30)
+        let times = mode.sampleTimes(duration: 30, frameRate: VideoFixture.fps)
         let result = try await CaptureZoneSampler.detect(
             times: times, exclusionMasks: [], frames: CaptureZoneSampler.frames(from: .file(video), mode: mode),
             onProgress: { _, _ in }
@@ -175,6 +178,23 @@ struct ExternalToolFallbackTests {
         #expect(result.sampledFrameCount == times.count && result.bottomFrameCount == times.count)
         #expect(bottom.y < 0.87 && bottom.y > 0.7 && bottom.maxY > 0.92)
         #expect(top.y < 0.06 && top.maxY > 0.10 && top.maxY < 0.3)
+    }
+
+    @Test("A Deep Scan asks for every frame once, in order, and stops where the video ends before the audio")
+    func deepScanReadsEveryFrame() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appending(path: "clip.mov")
+        try await VideoFixture.write(to: video, seconds: 10) { _ in [("The store room is empty", 0.90)] }
+        let index = try await VideoPacketIndexer.index(.file(video))
+        #expect(index.count == 40)
+        func frames(_ duration: Double) -> [Int] {
+            CaptureZoneSampler.requests(
+                for: CaptureZoneScanMode.deep.sampleTimes(duration: duration, frameRate: VideoFixture.fps), in: index
+            ).compactMap { if case .frameIndex(let number) = $0.target { number } else { nil } }
+        }
+        #expect(frames(10) == Array(0..<40))
+        #expect(frames(13) == Array(0..<40))
     }
 
     @Test("Cancelling a scan in the model leaves the zones and Undo untouched")
@@ -191,6 +211,7 @@ struct ExternalToolFallbackTests {
         let preset = ShowPreset(name: "Test")
         let job = ExtractionJob(title: "Clip", sourcePath: video.path)
         job.durationSeconds = 20
+        job.frameRate = VideoFixture.fps
         container.mainContext.insert(preset)
         container.mainContext.insert(job)
         try container.mainContext.save()
@@ -198,16 +219,16 @@ struct ExternalToolFallbackTests {
         let original = (preset.bottomZone, preset.topZone, preset.hasTopZone)
         let undo = UndoManager()
 
-        model.autoDetectCaptureZones(for: job.uid, mode: .full, undoManager: undo)
+        model.autoDetectCaptureZones(for: job.uid, mode: .deep, undoManager: undo)
         let task = try #require(model.captureZoneTask)
-        #expect(model.captureZoneStatus?.phase == .running(finished: 0, total: 20))
+        #expect(model.captureZoneStatus?.phase == .running(finished: 0, total: 80))
         model.cancelCaptureZoneDetection()
         await task.value
         #expect(model.captureZoneStatus == nil && !undo.canUndo)
         #expect(preset.bottomZone == original.0 && preset.topZone == original.1 && preset.hasTopZone == original.2)
 
         // The same scan changes the zones when it runs to the end.
-        model.autoDetectCaptureZones(for: job.uid, mode: .full, undoManager: undo)
+        model.autoDetectCaptureZones(for: job.uid, mode: .deep, undoManager: undo)
         await model.captureZoneTask?.value
         #expect(preset.bottomZone != original.0 && undo.canUndo)
     }

@@ -44,24 +44,30 @@ public struct CaptureZoneDetection: Equatable, Sendable {
 
 /// How densely Auto-Detect Zones samples a video.
 public enum CaptureZoneScanMode: CaseIterable, Sendable {
-    /// One frame every 10 seconds, up to 120 frames. Longer videos space the 120 frames evenly.
-    case standard
     /// One frame every second of the whole video.
-    case full
+    case standard
+    /// One frame every 10 seconds, for a quick look or a slow network drive.
+    case light
+    /// Every frame.
+    case deep
 
-    private static let standardMaximum = 120
     /// Short clips still need enough frames to tell a recurring row from a single one.
     private static let minimumCount = 10
 
-    /// Sample times in seconds, each in the middle of an equal share of the video.
-    public func sampleTimes(duration: Double) -> [Double] {
+    /// Dense samples share keyframes, so decoding from start to end is faster than seeking to each one.
+    public var decodesSequentially: Bool { self != .light }
+
+    /// Sample times in seconds, each in the middle of an equal share of the video. In a Deep Scan every share is
+    /// one frame.
+    public func sampleTimes(duration: Double, frameRate: Double) -> [Double] {
         guard duration.isFinite, duration > 0 else { return [] }
         let count = switch self {
-        case .standard: min(Self.standardMaximum, max(Self.minimumCount, Int(duration / 10)))
-        case .full: max(Self.minimumCount, Int(duration))
+        case .standard: duration
+        case .light: duration / 10
+        case .deep: (duration * FFmpegFrameCommand.sanitizedFPS(frameRate)).rounded()
         }
-        let interval = duration / Double(count)
-        return (0..<count).map { (Double($0) + 0.5) * interval }
+        let interval = duration / Double(max(Self.minimumCount, Int(count)))
+        return (0..<max(Self.minimumCount, Int(count))).map { (Double($0) + 0.5) * interval }
     }
 }
 

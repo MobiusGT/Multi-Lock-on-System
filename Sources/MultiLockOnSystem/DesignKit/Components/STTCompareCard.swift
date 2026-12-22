@@ -99,114 +99,27 @@ struct STTCompareCard: View {
 
         VStack(alignment: .leading, spacing: Space.md) {
             // LAYER 1 — Visual & Audio Anchor
-            HStack(alignment: .center, spacing: Space.md) {
-                Button(action: onInspectFrame) {
-                    ZStack {
-                        Surface.videoCanvas
-                        if let sourceCue {
-                            STTCueCrop(cue: sourceCue)
-                        } else if let cropImage {
-                            Image(decorative: cropImage, scale: 1.0)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                        } else {
-                            Image(systemName: "photo")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+            // Narrow cards move the buttons under the times, so neither is ever squeezed.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: Space.md) {
+                    cropButton
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        timing
+                        HStack(spacing: Space.xs) { badges }
+                            .fixedSize()
                     }
-                    .frame(width: 144, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Radius.xs, style: .continuous)
-                            .strokeBorder(Surface.hairline, lineWidth: 1)
-                    )
+                    Spacer(minLength: Space.sm)
+                    actions
                 }
-                .buttonStyle(.plain)
-                .help("Inspect full video frame at \(SubtitleCue.formatMs(startMs))")
-
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    HStack(spacing: Space.xs) {
-                        Text("#\(String(format: "%03d", index))")
-                            .font(.callout.weight(.semibold))
-                            .monospacedDigit()
-
-                        timingNudgeGroup(
-                            label: SubtitleCue.formatMs(startMs),
-                            minusHelp: "Nudge cue start 50ms earlier",
-                            plusHelp: "Nudge cue start 50ms later",
-                            onMinus: { onNudgeStart(-50) },
-                            onPlus: { onNudgeStart(50) }
-                        )
-
-                        Text("→")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-
-                        timingNudgeGroup(
-                            label: SubtitleCue.formatMs(endMs),
-                            minusHelp: "Nudge cue end 50ms earlier",
-                            plusHelp: "Nudge cue end 50ms later",
-                            onMinus: { onNudgeEnd(-50) },
-                            onPlus: { onNudgeEnd(50) }
-                        )
-                    }
-
-                    HStack(spacing: Space.xs) {
-                        if isNearDuplicate { NearDuplicateMark() }
-                        if isVerified {
-                            StatusBadge(title: "Verified", symbol: "checkmark.circle.fill", tone: .ready)
-                        }
-                        if !speakerLabel.isEmpty {
-                            StatusBadge(title: speakerLabel, symbol: "person.wave.2", tone: .info)
-                                .help(reconciliationTooltip.isEmpty ? "Speaker \(speakerLabel)" : reconciliationTooltip)
-                        }
-                        if isTopZone {
-                            StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)
-                        }
-                        ForEach(flagReasons.prefix(3), id: \.self) { rawReason in
-                            let parsed = CueFlagReason(rawValue: rawReason)
-                            StatusBadge(
-                                title: rawReason,
-                                symbol: parsed?.symbol ?? "exclamationmark.triangle.fill",
-                                tone: parsed == .sttMeaningDivergence ? .warning : .info
-                            )
+                HStack(alignment: .center, spacing: Space.md) {
+                    cropButton
+                    VStack(alignment: .leading, spacing: Space.sm) {
+                        timing
+                        actions
+                        if hasBadges {
+                            WrappingRow(spacing: Space.xs) { badges }
                         }
                     }
-                }
-
-                Spacer(minLength: Space.sm)
-
-                HStack(spacing: Space.sm) {
-                    if let sourceCue, let onBookmark {
-                        ReviewBookmarkButton(marked: sourceCue.isBookmarked, toggle: onBookmark)
-                    }
-                    if let onToggleTextLock, let onToggleTimingLock {
-                        CueLockControls(
-                            locks: locks,
-                            onToggleTextLock: onToggleTextLock,
-                            onToggleTimingLock: onToggleTimingLock
-                        )
-                    }
-                    Button(action: onToggleAudio) {
-                        Label(
-                            isPlayingAudio ? "Stop" : "Play",
-                            systemImage: isPlayingAudio ? "stop.fill" : "waveform"
-                        )
-                        .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(isPlayingAudio ? Palette.accent : nil)
-                    .controlSize(.small)
-                    .help("Play or pause this cue’s audio clip. Space previews with 1.5 seconds of pre-roll outside the editor.")
-
-                    Button(action: onVerify) {
-                        Label(isVerified ? "Verified" : "Verify", systemImage: "checkmark.circle.fill")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .help("Mark cue verified and jump cursor to next cue (⌘Return)")
                 }
             }
 
@@ -317,6 +230,126 @@ struct STTCompareCard: View {
         .opacity(forcedState == .disabled ? 0.55 : 1.0)
         .contentShape(shape)
         .onTapGesture(perform: onSelect)
+    }
+
+    // MARK: Header Parts
+
+    private var cropButton: some View {
+        Button(action: onInspectFrame) {
+            ZStack {
+                Surface.videoCanvas
+                if let sourceCue {
+                    STTCueCrop(cue: sourceCue)
+                } else if let cropImage {
+                    Image(decorative: cropImage, scale: 1.0)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                } else {
+                    Image(systemName: "photo")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 144, height: 48)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.xs, style: .continuous)
+                    .strokeBorder(Surface.hairline, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .help("Inspect full video frame at \(SubtitleCue.formatMs(startMs))")
+    }
+
+    private var timing: some View {
+        HStack(spacing: Space.xs) {
+            Text("#\(String(format: "%03d", index))")
+                .font(.callout.weight(.semibold))
+                .monospacedDigit()
+
+            timingNudgeGroup(
+                label: SubtitleCue.formatMs(startMs),
+                minusHelp: "Nudge cue start 50ms earlier",
+                plusHelp: "Nudge cue start 50ms later",
+                onMinus: { onNudgeStart(-50) },
+                onPlus: { onNudgeStart(50) }
+            )
+
+            Text("→")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            timingNudgeGroup(
+                label: SubtitleCue.formatMs(endMs),
+                minusHelp: "Nudge cue end 50ms earlier",
+                plusHelp: "Nudge cue end 50ms later",
+                onMinus: { onNudgeEnd(-50) },
+                onPlus: { onNudgeEnd(50) }
+            )
+        }
+        .lineLimit(1)
+        .fixedSize()
+    }
+
+    private var hasBadges: Bool {
+        isNearDuplicate || isVerified || !speakerLabel.isEmpty || isTopZone || !flagReasons.isEmpty
+    }
+
+    @ViewBuilder private var badges: some View {
+        if isNearDuplicate { NearDuplicateMark() }
+        if isVerified {
+            StatusBadge(title: "Verified", symbol: "checkmark.circle.fill", tone: .ready)
+        }
+        if !speakerLabel.isEmpty {
+            StatusBadge(title: speakerLabel, symbol: "person.wave.2", tone: .info)
+                .help(reconciliationTooltip.isEmpty ? "Speaker \(speakerLabel)" : reconciliationTooltip)
+        }
+        if isTopZone {
+            StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)
+        }
+        ForEach(flagReasons.prefix(3), id: \.self) { rawReason in
+            let parsed = CueFlagReason(rawValue: rawReason)
+            StatusBadge(
+                title: rawReason,
+                symbol: parsed?.symbol ?? "exclamationmark.triangle.fill",
+                tone: parsed == .sttMeaningDivergence ? .warning : .info
+            )
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: Space.sm) {
+            if let sourceCue, let onBookmark {
+                ReviewBookmarkButton(marked: sourceCue.isBookmarked, toggle: onBookmark)
+            }
+            if let onToggleTextLock, let onToggleTimingLock {
+                CueLockControls(
+                    locks: locks,
+                    onToggleTextLock: onToggleTextLock,
+                    onToggleTimingLock: onToggleTimingLock
+                )
+            }
+            Button(action: onToggleAudio) {
+                Label(
+                    isPlayingAudio ? "Stop" : "Play",
+                    systemImage: isPlayingAudio ? "stop.fill" : "waveform"
+                )
+                .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .tint(isPlayingAudio ? Palette.accent : nil)
+            .controlSize(.small)
+            .help("Play or pause this cue’s audio clip. Space previews with 1.5 seconds of pre-roll outside the editor.")
+
+            Button(action: onVerify) {
+                Label(isVerified ? "Verified" : "Verify", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .help("Mark cue verified and jump cursor to next cue (⌘Return)")
+        }
+        .fixedSize()
     }
 
     @ViewBuilder

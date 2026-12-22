@@ -33,6 +33,7 @@ nonisolated enum VisionTextRecovery {
             guard !isCancelled(), !(error is CancellationError) else { throw CancellationError() }
             resetModelCache()
         }
+        Stage1Pulse.current?.modelReloads()
         guard !isCancelled() else { throw CancellationError() }
         do {
             return try perform(.cpuOnly)
@@ -77,6 +78,18 @@ nonisolated final class Stage1VisionFailure: Sendable {
     func capture<Output>(_ body: () throws -> Output) -> Output? {
         do {
             return try body()
+        } catch is CancellationError {
+            return nil
+        } catch {
+            first.withLock { if $0 == nil { $0 = error } }
+            return nil
+        }
+    }
+
+    /// Like `capture`, for a request that first waits for a permit.
+    func capture<Output>(_ permits: AsyncPermits, _ body: () throws -> Output) async -> Output? {
+        do {
+            return try await permits.withPermit(body)
         } catch is CancellationError {
             return nil
         } catch {

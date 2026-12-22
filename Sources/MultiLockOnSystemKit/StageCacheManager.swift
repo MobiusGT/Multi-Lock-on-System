@@ -948,6 +948,30 @@ public struct StageCacheManager: Sendable {
         return affected
     }
 
+    /// Whether Stage 1.5 or Stage 2.5 left anything for this episode.
+    public func hasSTTResults(for jobUID: UUID) -> Bool {
+        let manifest = loadManifest(for: jobUID)
+        return Self.sttStages.contains { manifest.record(for: $0) != nil }
+            || FileManager.default.fileExists(atPath: stage15STTURL(for: jobUID).path)
+    }
+
+    /// Removes the episode's transcript, enrichment, extracted audio and speaker data. Every other
+    /// stage keeps its artifacts and records.
+    public func clearSTTResults(for jobUID: UUID) throws {
+        let fm = FileManager.default
+        for name in ["stage15", "stage25"] {
+            let folder = try artifact(name, for: jobUID, directory: true)
+            guard fm.fileExists(atPath: folder.path) else { continue }
+            try fm.removeItem(at: folder)
+        }
+        var manifest = loadManifest(for: jobUID)
+        guard Self.sttStages.contains(where: { manifest.record(for: $0) != nil }) else { return }
+        for stage in Self.sttStages { manifest.removeRecord(for: stage) }
+        try saveManifest(manifest)
+    }
+
+    private static let sttStages: [PipelineStage] = [.stage15AudioSTT, .stage25Enrichment]
+
     public func clearJobCache(jobUID: UUID) {
         try? storage.clearCache(for: jobUID)
     }

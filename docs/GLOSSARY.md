@@ -44,6 +44,9 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | PGS (`.sup`) | The Blu-ray bitmap subtitle format, read as a source and written from styled `.ass` on export | image subs, SUP rip |
 | Spectral Vocal Focus | Built-in local vocal isolation that lowers background music before Stage 1.5, with no model download | denoise, vocal remover |
 | Onion-Skin Verify | A translucent overlay of a reference frame or subtitle band on the video player for checking placement | ghost, overlay compare |
+| Bands | The Theater QC layout that shrinks the video slightly and shows subtitles in dark bands above and below it, clear of burned-in text | letterbox mode, black bars |
+| Overlay | The Theater QC layout that draws subtitles on the full-frame video as players do | normal mode, burned view |
+| Light Scan / Deep Scan | Auto-Detect Zones on one frame every 10 s, or on every frame. **Default Scan** reads one frame per second | quick scan, full scan |
 | `mls-cli` | The command-line tool inside the app bundle for offline QC, export, archive checks and the CC0 sample. It never calls AI | CLI app, terminal mode |
 | Dependency | An external binary, Python environment, or local model managed under Settings > Dependencies | requirement, tool, runtime |
 

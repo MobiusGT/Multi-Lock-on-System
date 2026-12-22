@@ -4,44 +4,8 @@ import ImageIO
 import MultiLockOnSystemKit
 import Testing
 
-@Suite("S-015 BoundaryRefiner & TemporalMedianCompositor")
+@Suite("S-015 TemporalMedianCompositor")
 struct Stage1RefinementTests {
-    @Test("Binary search narrows a coarse 4 fps bracket (±250 ms) to exact single-frame precision in <= 4 probes")
-    func binarySearchBoundaryPrecisionAndProbeBudget() async {
-        let fps = 24.0
-        // True subtitle spans exact frames 17...49 (708 ms ... 2042 ms)
-        let trueStartFrame = 17
-        let trueEndFrame = 49
-        let trueStartMs = BoundaryRefiner.ms(forFrame: trueStartFrame, fps: fps) // 708 ms
-        let trueEndMs = BoundaryRefiner.ms(forFrame: trueEndFrame, fps: fps)     // 2042 ms
-
-        // Coarse 4 fps scan saw empty at 500 ms (frame 12) and present at 750 ms (frame 18)
-        let startResult = await BoundaryRefiner.refineStart(
-            lowMs: 500,
-            highMs: 750,
-            fps: fps,
-            maxProbes: 4
-        ) { tsMs in
-            let f = BoundaryRefiner.frameIndex(forMs: tsMs, fps: fps)
-            return f >= trueStartFrame && f < trueEndFrame
-        }
-        #expect(startResult.probeCount <= 4)
-        #expect(startResult.timestampMs == trueStartMs)
-
-        // Coarse 4 fps scan saw present at 2000 ms (frame 48) and absent at 2250 ms (frame 54)
-        let endResult = await BoundaryRefiner.refineEnd(
-            lowMs: 2000,
-            highMs: 2250,
-            fps: fps,
-            maxProbes: 4
-        ) { tsMs in
-            let f = BoundaryRefiner.frameIndex(forMs: tsMs, fps: fps)
-            return f >= trueStartFrame && f < trueEndFrame
-        }
-        #expect(endResult.probeCount <= 4)
-        #expect(endResult.timestampMs == trueEndMs)
-    }
-
     @Test("Temporal median suppresses moving-background variance while keeping static RGB subtitle pixels crisp")
     func temporalMedianReducesBackgroundNoiseAndPreservesColor() throws {
         let width = 40

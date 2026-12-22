@@ -1012,7 +1012,10 @@ private struct SelectedJobMetadataCard: View {
                                         },
                                         set: { onSelectAudioTrack($0) }
                                     ),
-                                    help: "Choose which audio track Stage 1.5 transcribes"
+                                    help: "Choose which audio track Stage 1.5 transcribes",
+                                    closedLabel: { idx in
+                                        tracks.first(where: { $0.audioIndex == idx })?.shortLabel ?? "Track \(idx + 1)"
+                                    }
                                 ) { idx in
                                     tracks.first(where: { $0.audioIndex == idx })?.displayLabel ?? "Track \(idx + 1)"
                                 }
@@ -1132,11 +1135,12 @@ private struct BitmapSubtitleSourceSection: View {
                 Text(trackSummary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Open in Bitmap Subs") {
                     onOpenInBitmapSubs()
                 }
+                .fixedSize()
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .help("Configure bitmap tracks, preview decoded cues, and inspect spatial placement in Bitmap Subs (⌘2)")
@@ -1491,8 +1495,9 @@ private struct VideoFrameScrubberSection: View {
                     .help("Stop reading frames and keep the current zones")
                 } else {
                     Menu {
-                        Button("Standard Scan (Every 10 s)") { onAutoDetectZones(.standard) }
-                        Button("Full Scan (Every 1 s)") { onAutoDetectZones(.full) }
+                        Button("Default Scan (Every 1 s)") { onAutoDetectZones(.standard) }
+                        Button("Light Scan (Every 10 s)") { onAutoDetectZones(.light) }
+                        Button("Deep Scan (Every Frame)") { onAutoDetectZones(.deep) }
                     } label: {
                         Label("Auto-Detect Zones", systemImage: "text.viewfinder")
                     } primaryAction: {
@@ -1503,7 +1508,7 @@ private struct VideoFrameScrubberSection: View {
                     .controlSize(.small)
                     .fixedSize()
                     .disabled(activePreset == nil || job.durationSeconds <= 0)
-                    .help("Fit the zones to recurring subtitles on this Mac (⌘Z to undo). Click for a Standard Scan of one frame every 10 s, up to 120 frames. Use the arrow for a Full Scan of every second, which is slower but finds rare top lines.")
+                    .help("Fit the zones to recurring subtitles on this Mac (⌘Z to undo). Click to check one frame every second. Use the arrow for a Light Scan of one frame every 10 s, for quick looks and network drives, or a Deep Scan of every frame.")
                 }
 
                 Button {
@@ -1552,7 +1557,7 @@ private struct VideoFrameScrubberSection: View {
 
                     InfoPopoverButton(
                         title: "Crop Zones & Exclusion Masks",
-                        message: "Bottom (green) and optional Top (\\an8, dashed blue) Include Zones tell Stage 1 where to scan for burned-in subtitles. Red diagonally hatched Exclusion Masks are painted solid black via ffmpeg drawbox before cropping so broadcast clocks, channel bugs, and corner watermarks never trigger false cues. Auto-Detect Zones samples frames on this Mac and fits the zones to subtitles that recur. It runs only when you click it. Choose Full Scan from its menu when a Standard Scan misses rare top lines. Click any region and press arrow keys (⇧ for 16 px, ⌥+arrows to resize) to adjust precisely without a pointer."
+                        message: "Bottom (green) and optional Top (\\an8, dashed blue) Include Zones tell Stage 1 where to scan for burned-in subtitles. Red diagonally hatched Exclusion Masks are painted solid black via ffmpeg drawbox before cropping so broadcast clocks, channel bugs, and corner watermarks never trigger false cues. Auto-Detect Zones samples frames on this Mac and fits the zones to subtitles that recur. It runs only when you click it. It checks one frame every second. Its menu has a Light Scan of one frame every 10 seconds for quick looks and network drives, and a Deep Scan of every frame for lines that show only for a moment. Click any region and press arrow keys (⇧ for 16 px, ⌥+arrows to resize) to adjust precisely without a pointer."
                     )
                 }
             }
@@ -1570,7 +1575,7 @@ private struct CaptureZoneStatusLabel: View {
             HStack(spacing: Space.sm) {
                 ProgressView()
                     .controlSize(.small)
-                Text("Scanning \(finished.formatted()) / \(total.formatted()) frames…")
+                Text("Frame \(finished.formatted()) / \(total.formatted())")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }

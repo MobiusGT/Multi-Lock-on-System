@@ -46,21 +46,27 @@ enum Snapshot {
 
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             try? await Task.sleep(for: .seconds(1.2))
-            if let size = env["APP_SNAPSHOT_SIZE"]?.split(separator: "x").compactMap({ Double($0) }), size.count == 2,
-               let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
-                window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: size[0], height: size[1])),
+            // The inspector and some sheets widen the window, so every page starts from the requested size.
+            let requested = env["APP_SNAPSHOT_SIZE"]?.split(separator: "x").compactMap { Double($0) }
+            @MainActor func resize() {
+                guard let requested, requested.count == 2,
+                      let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else { return }
+                window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: requested[0], height: requested[1])),
                                 display: true)
             }
+            resize()
 
             for mode in ["light", "dark"] {
                 NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
                 for page in SidebarItem.allCases where only?.contains(page.rawValue) ?? true {
                     model.dependencies.simulatedMissingTools = nil
+                    resize()
                     model.sidebar = page
                     try? await Task.sleep(for: .seconds(0.8))
                     capture(to: "\(dir)/\(page.rawValue)-\(mode).png")
                 }
                 if only == nil || only?.contains("capture-queue-missing-deps") == true {
+                    resize()
                     model.sidebar = .captureQueue
                     model.dependencies.simulatedMissingTools = ["ffmpeg", "uv"]
                     try? await Task.sleep(for: .seconds(0.8))
@@ -68,6 +74,7 @@ enum Snapshot {
                     model.dependencies.simulatedMissingTools = nil
                 }
                 if only == nil || only?.contains("capture-queue-inspector") == true {
+                    resize()
                     model.sidebar = .captureQueue
                     model.showInspector = true
                     try? await Task.sleep(for: .seconds(0.8))
@@ -75,6 +82,7 @@ enum Snapshot {
                     model.showInspector = false
                 }
                 if only == nil || only?.contains("capture-queue-batch") == true {
+                    resize()
                     model.sidebar = .captureQueue
                     model.showInspector = false
                     let ordered = model.orderedQueueJobs()
@@ -126,6 +134,7 @@ enum Snapshot {
                     model.selectedJobUID = originalSelected
                 }
                 if only == nil || only?.contains("batch-folder-import") == true {
+                    resize()
                     model.sidebar = .captureQueue
                     model.showInspector = false
                     let mockFolder = prepareBatchFolderImportPreview()
@@ -146,7 +155,17 @@ enum Snapshot {
                     }
                     try? await Task.sleep(for: .seconds(0.4))
                 }
+                if only == nil || only?.contains("theater-qc") == true {
+                    model.sidebar = .captureQueue
+                    resize()
+                    await captureTheaterQC(model: model, dir: dir, mode: mode)
+                }
+                if only == nil || only?.contains("sheets") == true {
+                    resize()
+                    await captureSheets(model: model, dir: dir, mode: mode)
+                }
                 if only == nil || only?.contains("vobsub-inspector") == true {
+                    resize()
                     model.sidebar = .captureQueue
                     let originalSelected = model.selectedJobUID
                     if let vobSubJob = model.orderedQueueJobs().first(where: { $0.inputSourceKind.isBitmapSubtitle }) {
@@ -159,6 +178,7 @@ enum Snapshot {
                     model.selectedJobUID = originalSelected
                 }
                 if only == nil || only?.contains("stt-compare-table") == true {
+                    resize()
                     model.sidebar = .sttCompare
                     model.sttCompareLayout = .splitTable
                     try? await Task.sleep(for: .seconds(0.8))
@@ -167,6 +187,7 @@ enum Snapshot {
                 }
                 // `karaoke` (Classic Fansub) is captured by the page loop; this adds Vertical Right.
                 if only == nil || only?.contains("karaoke-vertical") == true {
+                    resize()
                     model.sidebar = .karaoke
                     let originalLayout = model.karaokeRenderConfig.layout
                     model.karaokeRenderConfig.layout = .verticalRight
@@ -175,6 +196,7 @@ enum Snapshot {
                     model.karaokeRenderConfig.layout = originalLayout
                 }
                 if only == nil || only?.contains("capture-queue-season") == true {
+                    resize()
                     model.sidebar = .captureQueue
                     model.showInspector = false
                     model.showSeasonConsistency = true
@@ -187,6 +209,7 @@ enum Snapshot {
                     model.showSeasonConsistency = false
                 }
                 if only == nil || only?.contains("kit-gallery") == true {
+                    resize()
                     model.showKitGallery = true
                     try? await Task.sleep(for: .seconds(0.7))
                     capture(to: "\(dir)/kit-gallery-\(mode).png")
@@ -277,6 +300,147 @@ enum Snapshot {
         if let data = rep.representation(using: .png, properties: [:]) {
             try? data.write(to: URL(fileURLWithPath: path))
             print("SNAPSHOT \(path) (fallback: no Screen Recording permission)")
+        }
+    }
+
+    // MARK: Sheets
+
+    /// Opens each sheet the Command Palette can open for the seeded episode.
+    private static func captureSheets(model: AppModel, dir: String, mode: String) async {
+        let commands: [CommandPaletteCommandID] = [
+            .export, .coverage, .qcFixIt, .smartRewrap, .splitCue, .translatorNote,
+            .engineShootout, .rawSigns, .checkpoints, .keyboardShortcuts,
+        ]
+        for command in commands {
+            model.sidebar = .flaggedReview
+            let name = "sheet-\(command.rawValue.replacingOccurrences(of: ".", with: "-"))"
+            guard model.executePaletteCommand(command) else {
+                print("SNAPSHOT missing \(name)")
+                continue
+            }
+            try? await Task.sleep(for: .seconds(1))
+            let main = NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
+            if let sheet = main?.attachedSheet {
+                capture(to: "\(dir)/\(name)-\(mode).png", window: sheet)
+            } else {
+                print("SNAPSHOT missing \(name)")
+            }
+            model.workspaceSheet = nil
+            model.showKeyboardShortcuts = false
+            model.closeEpisodeCheckpoints()
+            for _ in 0..<20 where main?.attachedSheet != nil { try? await Task.sleep(for: .seconds(0.1)) }
+        }
+    }
+
+    // MARK: Theater QC
+
+    /// Opens a short generated clip with a burned-in line, and captures Bands and Overlay.
+    private static func captureTheaterQC(model: AppModel, dir: String, mode: String) async {
+        guard let ffmpeg = model.dependencies.probes[.ffmpeg]?.executablePath,
+              let clip = await makeTheaterQCClip(ffmpeg: ffmpeg) else {
+            print("SNAPSHOT missing theater-qc: FFmpeg could not make the test clip")
+            return
+        }
+        let context = model.container.mainContext
+        let job = ExtractionJob(title: "Sample Episode 01", sourcePath: clip.path)
+        let lines: [(String, Int, Int)] = [
+            ("Akari-san, wait!\\NThe store room is locked.", 0, 9_000),
+            ("Meanwhile, at the harbor", 0, 9_000),
+            ("Store room 03", 0, 9_000),
+        ]
+        let cues = lines.enumerated().map { index, line in
+            SubtitleCue(jobUID: job.uid, index: index + 1, startMs: line.1, endMs: line.2,
+                        engineAText: line.0, engineBText: "", editedText: line.0)
+        }
+        cues[1].zoneRaw = "top"
+        cues[2].isTypeset = true
+        cues[2].typesetBounds = NormalizedRect(x: 0.62, y: 0.36, width: 0.2, height: 0.06) // grid: ok share of the frame
+        context.insert(job)
+        cues.forEach(context.insert)
+        try? context.save()
+
+        model.openTheaterQC(scope: .job(job.uid))
+        for _ in 0..<50 where model.theaterQC?.slots == nil || !model.theaterQCPlayer.isFileLoaded {
+            try? await Task.sleep(for: .seconds(0.2))
+        }
+        try? await Task.sleep(for: .seconds(1))
+        model.theaterQCPlayer.pause()
+        model.seekTheaterQC(toMs: 2_000)
+        // The track name fades out by itself.
+        try? await Task.sleep(for: .seconds(1.5))
+        if model.theaterQC?.lastPlaybackTickMs != model.theaterQCPlayer.currentPlayheadMs() {
+            print("SNAPSHOT missing theater-qc playback ticks")
+        }
+        for (layout, name) in [(TheaterQCSubtitleLayout.bands, "theater-qc"), (.overlay, "theater-qc-overlay")] {
+            model.setTheaterQCLayout(layout)
+            try? await Task.sleep(for: .seconds(1.2))
+            let main = NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
+            guard let sheet = main?.attachedSheet else {
+                print("SNAPSHOT missing \(name) sheet")
+                continue
+            }
+            capture(to: "\(dir)/\(name)-\(mode).png", window: sheet)
+        }
+        // The pop-out monitor at its minimum size. The sheet closes while it is open.
+        model.setTheaterQCLayout(.bands)
+        model.popOutMonitorMode = .theaterQC
+        let monitor = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 640, height: 400),
+                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        monitor.isReleasedWhenClosed = false
+        monitor.contentView = NSHostingView(
+            rootView: TheaterQCView(undoManager: nil, isPoppedOut: true).environment(model).themed()
+        )
+        monitor.setContentSize(NSSize(width: 640, height: 400))
+        monitor.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(for: .seconds(1.5))
+        capture(to: "\(dir)/theater-qc-popout-\(mode).png", window: monitor)
+        model.closeTheaterQC()
+        monitor.contentView = nil
+        monitor.close()
+        model.popOutMonitorMode = nil
+        try? await Task.sleep(for: .seconds(0.6))
+        await model.theaterQCTeardownTask?.value
+        cues.forEach(context.delete)
+        context.delete(job)
+        try? context.save()
+        try? FileManager.default.removeItem(at: clip.deletingLastPathComponent())
+    }
+
+    private static func makeTheaterQCClip(ffmpeg: String) async -> URL? {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "MultiLockOnSystem-theater-preview", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let still = folder.appending(path: "still.png"), clip = folder.appending(path: "Sample Episode 01.mkv")
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 1280, pixelsHigh: 720, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ), let graphics = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphics
+        let frame = NSRect(x: 0, y: 0, width: 1280, height: 720)
+        NSGradient(starting: .systemIndigo, ending: .systemTeal)?.draw(in: frame, angle: 60)
+        let shadow = NSShadow()
+        shadow.shadowBlurRadius = 6
+        shadow.shadowColor = .black
+        let line = NSAttributedString(string: "Akari, wait! The storeroom is locked.", attributes: [
+            .font: NSFont.boldSystemFont(ofSize: 44), .foregroundColor: NSColor.white, .shadow: shadow,
+        ])
+        line.draw(at: NSPoint(x: (frame.width - line.size().width) / 2, y: 40))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = rep.representation(using: .png, properties: [:]),
+              (try? data.write(to: still)) != nil else { return nil }
+        let (input, output) = (still.path, clip.path)
+        return await BackgroundIO.run {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: ffmpeg)
+            process.arguments = ["-y", "-v", "error", "-nostdin", "-loop", "1", "-framerate", "24", "-i", input,
+                                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "10",
+                                 "-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", output]
+            process.standardError = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return nil }
+            process.waitUntilExit()
+            return process.terminationStatus == 0 ? clip : nil
         }
     }
 

@@ -708,7 +708,7 @@ private struct DependencyToolRow: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             HStack(alignment: .center, spacing: Space.sm) {
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: Space.sm) {
+                    WrappingRow(spacing: Space.sm) {
                         Text(tool.displayName)
                             .font(.headline)
                         if probe.isInstalled {

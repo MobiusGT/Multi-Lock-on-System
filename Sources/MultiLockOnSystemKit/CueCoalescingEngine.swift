@@ -287,6 +287,9 @@ public enum CueCoalescingEngine: Sendable {
         cues[cleanestIndex(cues.map { ($0.text, max(1, Double($0.endMs - $0.startMs)) * max(0.05, $0.confidence)) })]
     }
 
+    /// Different texts that take part in choosing the best one.
+    private static let maximumCandidates = 24
+
     private static func cleanestIndex(_ readings: [(text: String, weight: Double)]) -> Int {
         var weights: [String: Double] = [:], order: [String] = []
         for reading in readings {
@@ -298,6 +301,11 @@ public enum CueCoalescingEngine: Sendable {
         if isProgressive(order) {
             best = order.max { $0.count < $1.count } ?? order[0]
         } else {
+            // Every text is compared with every other. A line that stays up for a minute has hundreds of readings.
+            if order.count > maximumCandidates {
+                let heaviest = order.indices.sorted { (weights[order[$1]] ?? 0, $0) < (weights[order[$0]] ?? 0, $1) }
+                order = heaviest.prefix(maximumCandidates).sorted().map { order[$0] }
+            }
             func support(_ text: String) -> Double {
                 let similarity = order.reduce(0.0) { sum, other in
                     let match = text == other ? 1 : exactSimilarity(text, other)
@@ -326,14 +334,13 @@ public enum CueCoalescingEngine: Sendable {
     private static func exactSimilarity(_ first: String, _ second: String) -> Double {
         let a = Array(first), b = Array(second)
         guard !a.isEmpty, !b.isEmpty else { return 0 }
-        var previous = Array(0...b.count)
+        var previous = Array(0...b.count), current = previous
         for i in a.indices {
-            var current = [i + 1]
-            current.reserveCapacity(b.count + 1)
+            current[0] = i + 1
             for j in b.indices {
-                current.append(min(previous[j + 1] + 1, current[j] + 1, previous[j] + (a[i] == b[j] ? 0 : 1)))
+                current[j + 1] = min(previous[j + 1] + 1, current[j] + 1, previous[j] + (a[i] == b[j] ? 0 : 1))
             }
-            previous = current
+            swap(&previous, &current)
         }
         return 1 - Double(previous[b.count]) / Double(max(a.count, b.count))
     }

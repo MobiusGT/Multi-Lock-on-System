@@ -229,7 +229,7 @@ struct KaraokePage: View {
     private var songSpanRow: some View {
         let spanMs = max(0, model.karaokeSongEndMs - model.karaokeSongStartMs)
 
-        return HStack(spacing: Space.sm) {
+        return WrappingRow(spacing: Space.sm) {
             Text("Song Span")
                 .font(.callout.weight(.medium))
 
@@ -267,8 +267,6 @@ struct KaraokePage: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
 
-            Spacer(minLength: Space.sm)
-
             Button("Play Song", systemImage: "play.fill") {
                 model.playKaraokeSongSpan()
             }
@@ -276,6 +274,7 @@ struct KaraokePage: View {
             .controlSize(.small)
             .disabled(!hasPreviewVideo)
             .help(hasPreviewVideo ? "Play the whole song span in the preview" : "Attach a video to play the song span")
+            .rowTrailing()
 
             InfoPopoverButton(
                 title: "Song Span",
@@ -428,7 +427,7 @@ struct KaraokePage: View {
 
         return SectionCard {
             VStack(alignment: .leading, spacing: Space.sm) {
-                HStack(spacing: Space.sm) {
+                WrappingRow(spacing: Space.sm) {
                     Label("Live Karaoke Preview", systemImage: "play.rectangle.on.rectangle")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -442,31 +441,33 @@ struct KaraokePage: View {
                         : "Romaji on top, Japanese at the bottom")
                     StatusBadge(title: config.tagStyle.title, symbol: "timer", tone: .neutral)
                         .help("Karaoke timing tag used for every syllable")
-                    Spacer()
-                    if model.karaokeDocument != nil, model.magneticTimelinePreferences.showInKaraoke {
-                        shotCutControl
-                    }
-                    if model.karaokeDocument != nil {
-                        Toggle(isOn: Bindable(model).magneticTimelinePreferences.showInKaraoke) {
-                            Label("Timeline", systemImage: "rectangle.split.3x1")
-                                .font(.caption.weight(.medium))
+                    HStack(spacing: Space.sm) {
+                        if model.karaokeDocument != nil, model.magneticTimelinePreferences.showInKaraoke {
+                            shotCutControl
                         }
-                        .toggleStyle(.button)
-                        .controlSize(.small)
-                        .help("Show or hide the Magnetic Timeline lane for the song span")
-                    }
-                    if let line = selectedLine {
-                        Button {
-                            model.previewKaraokeLine(line.index)
-                        } label: {
-                            Label("Preview Line", systemImage: "play.fill")
-                                .font(.caption.weight(.medium))
+                        if model.karaokeDocument != nil {
+                            Toggle(isOn: Bindable(model).magneticTimelinePreferences.showInKaraoke) {
+                                Label("Timeline", systemImage: "rectangle.split.3x1")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .toggleStyle(.button)
+                            .controlSize(.small)
+                            .help("Show or hide the Magnetic Timeline lane for the song span")
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(!hasPreviewVideo)
-                        .help(hasPreviewVideo ? "Play the selected line with 1.5 s pre-roll" : "Attach a video to preview karaoke on video")
+                        if let line = selectedLine {
+                            Button {
+                                model.previewKaraokeLine(line.index)
+                            } label: {
+                                Label("Preview Line", systemImage: "play.fill")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!hasPreviewVideo)
+                            .help(hasPreviewVideo ? "Play the selected line with 1.5 s pre-roll" : "Attach a video to preview karaoke on video")
+                        }
                     }
+                    .rowTrailing()
                 }
 
                 PsychoFramePlayerView(

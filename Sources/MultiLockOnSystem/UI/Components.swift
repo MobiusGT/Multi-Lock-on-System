@@ -100,7 +100,7 @@ struct InlineBanner: View {
                     Text(detail)
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(4)
                 }
             }
 
@@ -108,12 +108,14 @@ struct InlineBanner: View {
 
             if let secondaryTitle = secondaryActionTitle, let secondaryAction {
                 Button(secondaryTitle, action: secondaryAction)
+                    .fixedSize()
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help(secondaryActionHelp)
             }
 
             Button(actionTitle, action: action)
+                .fixedSize()
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .help(actionHelp)
@@ -144,13 +146,24 @@ struct SectionCard<Content: View>: View {
 }
 
 /// Lays views out left to right at their ideal width and starts a new line when the next one does not fit.
+/// `.rowTrailing()` pushes a view, and what follows it, to the right end of its line.
 nonisolated struct WrappingRow: Layout {
     let spacing: CGFloat
 
+    struct Trailing: LayoutValueKey { static let defaultValue = false }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        // SwiftUI asks for the smallest size with a zero width. One item per line would answer with a
+        // height that no page can give, so report a single line.
+        if proposal.width == 0 {
+            let sizes = subviews.map { $0.sizeThatFits(.zero) }
+            return CGSize(width: sizes.map(\.width).max() ?? 0, height: sizes.map(\.height).max() ?? 0)
+        }
         let lines = lines(for: subviews, width: proposal.width ?? .infinity)
+        // A trailing view needs the whole row, once the row has a width to offer.
+        let fills = subviews.contains { $0[Trailing.self] }
         return CGSize(
-            width: lines.map(\.width).max() ?? 0,
+            width: max(lines.map(\.width).max() ?? 0, fills ? proposal.replacingUnspecifiedDimensions(by: .zero).width : 0),
             height: lines.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, lines.count - 1))
         )
     }
@@ -160,6 +173,7 @@ nonisolated struct WrappingRow: Layout {
         for line in lines(for: subviews, width: bounds.width) {
             var x = bounds.minX
             for (index, size) in line.items {
+                if subviews[index][Trailing.self] { x = max(x, bounds.maxX - line.width(from: index, spacing: spacing)) }
                 subviews[index].place(at: CGPoint(x: x, y: y + line.height / 2), anchor: .leading, proposal: .init(size))
                 x += size.width + spacing
             }
@@ -171,6 +185,11 @@ nonisolated struct WrappingRow: Layout {
         var items: [(index: Int, size: CGSize)] = []
         var width: CGFloat = 0
         var height: CGFloat = 0
+
+        func width(from index: Int, spacing: CGFloat) -> CGFloat {
+            let rest = items.filter { $0.index >= index }
+            return rest.map(\.size.width).reduce(0, +) + spacing * CGFloat(max(0, rest.count - 1))
+        }
     }
 
     private func lines(for subviews: Subviews, width: CGFloat) -> [Line] {
@@ -189,6 +208,10 @@ nonisolated struct WrappingRow: Layout {
         }
         return lines
     }
+}
+
+extension View {
+    func rowTrailing() -> some View { layoutValue(key: WrappingRow.Trailing.self, value: true) }
 }
 
 /// A control row that wraps on narrow pages. Views keep their identity, so shortcuts and popovers exist once.
@@ -276,14 +299,18 @@ struct AdaptiveOptionPicker<Option: Hashable>: View {
     @Binding var selection: Option
     let label: (Option) -> String
     let helpText: String
+    /// Shown by the closed control when the full label does not fit. The open menu keeps the full labels.
+    let closedLabel: ((Option) -> String)?
 
     init(
         _ title: String,
         options: [Option],
         selection: Binding<Option>,
         help: String,
+        closedLabel: ((Option) -> String)? = nil,
         label: @escaping (Option) -> String
     ) {
+        self.closedLabel = closedLabel
         self.title = title
         self.options = options
         self._selection = selection
@@ -304,13 +331,31 @@ struct AdaptiveOptionPicker<Option: Hashable>: View {
                     .help(helpText)
             }
             .help(helpText)
-        } else {
-            Picker(title, selection: $selection) {
-                ForEach(options, id: \.self) { option in
-                    Text(label(option)).tag(option)
+        } else if let closedLabel {
+            ViewThatFits(in: .horizontal) {
+                picker
+                    .fixedSize()
+                Menu(closedLabel(selection)) {
+                    picker
+                        .pickerStyle(.inline)
+                        .labelsHidden()
                 }
+                .fixedSize()
+                .accessibilityLabel(title)
+                .accessibilityValue(label(selection))
             }
             .help(helpText)
+        } else {
+            picker
+                .help(helpText)
+        }
+    }
+
+    private var picker: some View {
+        Picker(title, selection: $selection) {
+            ForEach(options, id: \.self) { option in
+                Text(label(option)).tag(option)
+            }
         }
     }
 }

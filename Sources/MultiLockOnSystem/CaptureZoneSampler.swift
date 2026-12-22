@@ -26,10 +26,7 @@ nonisolated enum CaptureZoneSampler {
 
     /// Seeks to each frame when samples are far apart, and decodes in one pass when they share keyframes.
     static func frames(from source: MediaSource, mode: CaptureZoneScanMode) -> FrameSource {
-        switch mode {
-        case .standard: seekingFrames(from: source)
-        case .full: sequentialFrames(from: source)
-        }
+        mode.decodesSequentially ? sequentialFrames(from: source) : seekingFrames(from: source)
     }
 
     private static func seekingFrames(from source: MediaSource) -> FrameSource {
@@ -42,25 +39,58 @@ nonisolated enum CaptureZoneSampler {
         }
     }
 
-    /// The workers share one packet index, and each stream owns its decoder.
+    /// The workers share one packet index. Each has its own decoder, which jumps to the start of its part once and
+    /// then reads on, frame after frame. A frame is decoded when the worker asks for it and freed before the next one.
     private static func sequentialFrames(from source: MediaSource) -> FrameSource {
-        let extractor = FrameExtractor(configuration: FrameExtractorConfiguration(source: source))
+        let index = SharedPacketIndex(source: source)
         return { times in
-            let requests = times.map { time in
-                FrameExtractionRequest(target: .pts(RationalTime(
-                    rawPTS: Int64((time * 1000).rounded()), timebase: Rational(1, 1_000)
-                )))
-            }
-            let results = OSAllocatedUnfairLock(
-                uncheckedState: extractor.streamBatch(requests).makeAsyncIterator()
+            let cursor = OSAllocatedUnfairLock<AsyncThrowingStream<ExtractedFrameResult, any Error>.AsyncIterator?>(
+                uncheckedState: nil
             )
             return AsyncThrowingStream(unfolding: {
                 // One consumer pulls this stream, so the iterator is never used twice at once.
-                var iterator = results.withLockUnchecked { $0 }
-                guard let result = try await iterator.next() else { return nil }
+                var iterator = cursor.withLockUnchecked { $0 }
+                if iterator == nil {
+                    let packets = try await index.value()
+                    let extractor = FrameExtractor(configuration: FrameExtractorConfiguration(source: source, packetIndex: packets))
+                    iterator = extractor.streamBatch(requests(for: times, in: packets)).makeAsyncIterator()
+                    let first = iterator
+                    cursor.withLockUnchecked { $0 = first }
+                }
+                guard let result = try await iterator?.next() else { return nil }
                 guard let image = lumaImage(result.frame) else { throw CaptureZoneSamplerError.noReadableFrames }
                 return image
             })
+        }
+    }
+
+    /// The frame on screen at each time. The stream ends at the last frame, because audio often runs longer than video.
+    static func requests(for times: [Double], in index: VideoPacketIndex) -> [FrameExtractionRequest] {
+        let starts = index.entries.map { entry in
+            let time = index.rationalTime(for: entry)
+            return Double(time.normalizedPTS) * Double(time.timebase.num) / Double(time.timebase.den)
+        }
+        guard let last = starts.last else { return [] }
+        let end = last + (starts.count > 1 ? (last - starts[0]) / Double(starts.count - 1) : 1)
+        var number = 0
+        return times.prefix { $0 < end }.map { time in
+            while number + 1 < starts.count, starts[number + 1] <= time { number += 1 }
+            return FrameExtractionRequest(target: .frameIndex(number))
+        }
+    }
+
+    /// Reads the packet index of a video once for all workers.
+    private actor SharedPacketIndex {
+        private let source: MediaSource
+        private var task: Task<VideoPacketIndex, any Error>?
+
+        init(source: MediaSource) { self.source = source }
+        deinit { task?.cancel() }
+
+        func value() async throws -> VideoPacketIndex {
+            let task = task ?? Task { [source] in try await VideoPacketIndexer.index(source) }
+            self.task = task
+            return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         }
     }
 
@@ -74,13 +104,16 @@ nonisolated enum CaptureZoneSampler {
         onProgress: @escaping @Sendable (_ finished: Int, _ total: Int) async -> Void
     ) async throws -> CaptureZoneDetection {
         let finished = OSAllocatedUnfairLock(initialState: 0)
+        // A Deep Scan finishes hundreds of frames a second, far more than the screen can show.
+        let reportStep = max(1, times.count / 1_000)
         let partSize = max(1, (times.count + workerCount - 1) / workerCount)
         let samples = try await withThrowingTaskGroup(of: [Sample].self) { group in
             for start in stride(from: 0, to: times.count, by: partSize) {
                 let part = Array(times[start..<min(start + partSize, times.count)])
                 group.addTask(executorPreference: MediaScanExecutor.shared) {
                     try await scan(part, frames: frames) {
-                        await onProgress(finished.withLock { $0 += 1; return $0 }, times.count)
+                        let count = finished.withLock { $0 += 1; return $0 }
+                        if count % reportStep == 0 || count == times.count { await onProgress(count, times.count) }
                     }
                 }
             }
@@ -105,6 +138,7 @@ nonisolated enum CaptureZoneSampler {
         var samples: [Sample] = []
         var index = 0
         var failures = 0
+        var held: (pixels: Data, boxes: [NormalizedTextBox]?)?
         while index < times.count, failures < failureLimit {
             var stream = frames(Array(times[index...])).makeAsyncIterator()
             do {
@@ -112,7 +146,15 @@ nonisolated enum CaptureZoneSampler {
                     try Task.checkCancellation()
                     guard let frame = try await nextFrame(&stream) else { break }
                     try Task.checkCancellation()
-                    if let boxes = try textBoxes(in: frame) { samples.append(Sample(time: times[index], boxes: boxes)) }
+                    let pixels = frame.dataProvider?.data as Data? ?? Data()
+                    // Neighboring frames often show the same picture, which needs no second reading.
+                    let boxes = if let held, Stage1Runner.areFramesNearlyIdentical(held.pixels, pixels) {
+                        held.boxes
+                    } else {
+                        try textBoxes(in: frame)
+                    }
+                    held = (pixels, boxes)
+                    if let boxes { samples.append(Sample(time: times[index], boxes: boxes)) }
                     index += 1
                     failures = 0
                     await onFrame()

@@ -112,6 +112,8 @@ struct LocalLLMSupportTests {
             var engines = EngineConfiguration()
             engines.stage2Engine = engine
             engines.stage2Model = model
+            // The hashes below were recorded with the sign scan rate that existing settings keep.
+            engines.stage1TypesetSweepFPS = 1
             let preset = ShowPresetSnapshot(
                 sourceLanguage: "jpn", bottomZone: .defaultBottomZone, hasTopZone: false, topZone: .defaultTopZone,
                 exclusionMasks: [], styleSampleFilenames: [], timingRules: .default, glossaryEntries: []

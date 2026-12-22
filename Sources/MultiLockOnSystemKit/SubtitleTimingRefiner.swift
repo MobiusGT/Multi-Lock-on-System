@@ -38,6 +38,7 @@ public struct SubtitleTimingRefiner {
     private let frameMs: Double
     private let similarityThreshold: Double
     private let reader: Reader
+    private let onResolve: (Int) -> Void
 
     public private(set) var resolvedCount = 0
     /// True once every cue has its times. The rest of the video does not matter.
@@ -47,7 +48,13 @@ public struct SubtitleTimingRefiner {
     ///   - cues: Cues of one Crop Zone from `CueClusterer`.
     ///   - fps: Rate of the frames passed to `consume`.
     ///   - similarityThreshold: Text similarity that joins cues whose strokes cannot be compared.
-    public init(cues: [ClusteredCue], fps: Double, similarityThreshold: Double = 0.85, reader: @escaping Reader = { _, _ in false }) {
+    ///   - onResolve: Called after every cue with the number resolved so far. One call to `consume` or `finish` can
+    ///     resolve a long backlog, so callers that report progress cannot rely on those returning quickly.
+    public init(
+        cues: [ClusteredCue], fps: Double, similarityThreshold: Double = 0.85,
+        onResolve: @escaping (Int) -> Void = { _ in }, reader: @escaping Reader = { _, _ in false }
+    ) {
+        self.onResolve = onResolve
         frameMs = 1_000 / FFmpegFrameCommand.sanitizedFPS(fps)
         self.similarityThreshold = similarityThreshold
         self.reader = reader
@@ -137,6 +144,7 @@ public struct SubtitleTimingRefiner {
         append(track, window: window)
         pending.removeFirst()
         resolvedCount += 1
+        onResolve(resolvedCount)
         frames = frames.filter { isNeeded($0.timestampMs) }
         return true
     }

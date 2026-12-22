@@ -153,7 +153,7 @@ struct CaptureZoneSamplerTests {
         )!.makeImage()!
         #expect(CaptureZoneSampler.isBlank(black))
         let progress = OSAllocatedUnfairLock(initialState: [Int]())
-        let times = CaptureZoneScanMode.standard.sampleTimes(duration: 400)
+        let times = CaptureZoneScanMode.light.sampleTimes(duration: 400, frameRate: 24)
         let result = try await CaptureZoneSampler.detect(times: times, exclusionMasks: [], frames: Self.source { seconds in
             switch seconds {
             case ..<50: return black
@@ -176,7 +176,7 @@ struct CaptureZoneSamplerTests {
         let attempts = OSAllocatedUnfairLock(initialState: 0)
         await #expect(throws: CaptureZoneSamplerError.self) {
             try await CaptureZoneSampler.detect(
-                times: CaptureZoneScanMode.full.sampleTimes(duration: 1_440), exclusionMasks: [],
+                times: CaptureZoneScanMode.standard.sampleTimes(duration: 1_440, frameRate: 24), exclusionMasks: [],
                 frames: Self.source { _ in
                     attempts.withLock { $0 += 1 }
                     throw URLError(.fileDoesNotExist)
@@ -191,7 +191,7 @@ struct CaptureZoneSamplerTests {
         let attempts = OSAllocatedUnfairLock(initialState: 0)
         let task = Task {
             try await CaptureZoneSampler.detect(
-                times: mode.sampleTimes(duration: 1_440), exclusionMasks: [],
+                times: mode.sampleTimes(duration: 1_440, frameRate: 24), exclusionMasks: [],
                 frames: Self.source { _ in
                     attempts.withLock { $0 += 1 }
                     try? await Task.sleep(for: .seconds(60))

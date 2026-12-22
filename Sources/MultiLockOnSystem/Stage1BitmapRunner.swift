@@ -6,7 +6,7 @@ import Vision
 
 /// Pure Sendable input for off-main Blu-ray PGS (`.sup`), MKV/M2TS embedded bitmap, VobSub,
 /// and DVD VOB+IFO / `VIDEO_TS` Stage 1 ingestion. Completely bypasses FFmpeg video frame scanning
-/// and `BoundaryRefiner`, preserving built-in millisecond timestamps and normalized `(x, y, w, h)`
+/// and the timing pass, preserving built-in millisecond timestamps and normalized `(x, y, w, h)`
 /// screen bounds, then runs native Apple Vision (`VNRecognizeTextRequest`) as Engine A.
 struct Stage1BitmapRunRequest: Sendable {
     let jobUID: UUID

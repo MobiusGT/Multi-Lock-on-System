@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // MARK: - 12-15a Theater QC Notes
@@ -114,6 +115,56 @@ public enum TheaterSlotPosition: String, CaseIterable, Codable, Sendable {
     public var other: Self { self == .a ? .b : .a }
 }
 
+/// Where the exported `.ass` draws a cue. Letterbox bands and click targets both follow it.
+public enum TheaterQCCuePlacement: Equatable, Sendable {
+    /// `\an2` dialogue.
+    case bottom
+    /// `\an8` lines.
+    case top
+    /// A positioned sign. `x` and `y` are its normalized `\an5\pos` center.
+    case sign(x: Double, y: Double)
+
+    init(_ cue: ExportableSubtitleCue) {
+        if cue.isTypeset, let bounds = cue.typesetBounds?.clamped(minimum: 0.01) {
+            self = .sign(x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2)
+        } else {
+            self = cue.zone == .top ? .top : .bottom
+        }
+    }
+
+    public var horizontal: Double { anchor.x }
+
+    /// Normalized point the text gathers around.
+    var anchor: CGPoint {
+        switch self {
+        case .bottom: CGPoint(x: 0.5, y: 0.9)
+        case .top: CGPoint(x: 0.5, y: 0.08)
+        case .sign(let x, let y): CGPoint(x: x, y: y)
+        }
+    }
+}
+
+/// One clickable line: a cue's own text, or the second speaker of a dual-speaker cue.
+public struct TheaterQCCueLine: Equatable, Identifiable, Sendable {
+    public struct ID: Hashable, Sendable {
+        public var cueID: UUID?
+        public var startMs: Int
+        public var text: String
+        public var isSecondary: Bool
+    }
+
+    public var cueID: UUID?
+    public var startMs: Int
+    public var text: String
+    public var placement: TheaterQCCuePlacement
+    public var isItalic: Bool
+    public var isSecondary: Bool
+
+    public var id: ID { ID(cueID: cueID, startMs: startMs, text: cueID == nil ? text : "", isSecondary: isSecondary) }
+    /// The line as people read it: no override tags, real line breaks.
+    public var visibleText: String { SubtitleRewrapper.visibleText(text) }
+}
+
 /// One cue's on-screen interval in a Theater slot, shifted by the export's global timing offset.
 public struct TheaterQCCueSpan: Equatable, Sendable {
     /// `SubtitleCue.uid` or `SubCompareRow.id`, or nil when the source id is not a UUID.
@@ -121,12 +172,31 @@ public struct TheaterQCCueSpan: Equatable, Sendable {
     public var startMs: Int
     public var endMs: Int
     public var text: String
+    /// The second speaker, only when it exports as a line of its own.
+    public var secondaryText: String
+    public var placement: TheaterQCCuePlacement
+    public var isItalic: Bool
 
-    public init(id: UUID?, startMs: Int, endMs: Int, text: String) {
+    public init(
+        id: UUID?, startMs: Int, endMs: Int, text: String, secondaryText: String = "",
+        placement: TheaterQCCuePlacement = .bottom, isItalic: Bool = false
+    ) {
         self.id = id
         self.startMs = startMs
         self.endMs = endMs
         self.text = text
+        self.secondaryText = secondaryText
+        self.placement = placement
+        self.isItalic = isItalic
+    }
+
+    public var lines: [TheaterQCCueLine] {
+        [(text, false), (secondaryText, true)].filter { !$0.0.isEmpty }.map { text, isSecondary in
+            TheaterQCCueLine(
+                cueID: id, startMs: startMs, text: text, placement: placement,
+                isItalic: isItalic, isSecondary: isSecondary
+            )
+        }
     }
 }
 
@@ -191,6 +261,26 @@ public struct TheaterTrackSlotPair: Equatable, Sendable {
 
     public func slot(_ position: TheaterSlotPosition) -> TheaterTrackSlot {
         position == .b ? (b ?? a) : a
+    }
+
+    /// `eng` and `enm`, or `Master` and `Reference`. Full names belong in a tooltip.
+    public func shortTitle(_ position: TheaterSlotPosition) -> String {
+        guard source == .masterReference else { return slot(position).badge }
+        return position == .b ? "Reference" : "Master"
+    }
+
+    /// Updates one cue's shown text before its script is rendered again.
+    public mutating func setText(_ text: String, cueID: UUID, isSecondary: Bool, at position: TheaterSlotPosition) {
+        func update(_ slot: inout TheaterTrackSlot) {
+            guard let index = slot.cues.firstIndex(where: { $0.id == cueID }) else { return }
+            if isSecondary { slot.cues[index].secondaryText = text } else { slot.cues[index].text = text }
+        }
+        if position == .b, var slot = b {
+            update(&slot)
+            b = slot
+        } else {
+            update(&a)
+        }
     }
 
     /// Builds the pair the export would produce. Honorific variants take priority; a non-empty
@@ -265,7 +355,11 @@ public struct TheaterTrackSlotPair: Equatable, Sendable {
                 id: paired ? UUID(uuidString: ids[offset]) : nil,
                 startMs: max(0, cue.startMs + offsetMs),
                 endMs: max(0, cue.endMs + offsetMs),
-                text: cue.text
+                text: cue.text,
+                secondaryText: cue.isDualSpeaker && !cue.isTypeset && !cue.text.contains(cue.secondaryText)
+                    ? cue.secondaryText : "",
+                placement: TheaterQCCuePlacement(cue),
+                isItalic: cue.isItalic
             )
         }
         .sorted { $0.startMs == $1.startMs ? $0.endMs < $1.endMs : $0.startMs < $1.startMs }
@@ -307,6 +401,49 @@ public enum TheaterQCEngine {
             best = (span, distance)
         }
         return best?.span
+    }
+
+    /// Every cue on screen at `ms`, in start order. End times are exclusive.
+    public static func visibleCues(atMs ms: Int, in cues: [TheaterQCCueSpan]) -> [TheaterQCCueSpan] {
+        cues.filter { $0.startMs <= ms && ms < $0.endMs }
+    }
+
+    /// Normalized click areas for `lines`, matched to the regions libass drew. A line without a drawn
+    /// region gets an estimate at its own place, so every visible cue stays clickable.
+    public static func clickAreas(for lines: [TheaterQCCueLine], rendered: [CGRect]) -> [CGRect] {
+        func distance(_ rect: CGRect, _ anchor: CGPoint) -> Double {
+            hypot(rect.midX - anchor.x, rect.midY - anchor.y)
+        }
+        var areas = [CGRect?](repeating: nil, count: lines.count)
+        // Lines that share a place stack: libass keeps the first one nearest its edge.
+        var groups: [(anchor: CGPoint, lines: [Int], rects: [CGRect])] = []
+        for (index, line) in lines.enumerated() {
+            if let group = groups.firstIndex(where: { $0.anchor == line.placement.anchor }) {
+                groups[group].lines.append(index)
+            } else {
+                groups.append((line.placement.anchor, [index], []))
+            }
+        }
+        for rect in rendered where !groups.isEmpty {
+            let nearest = groups.indices.min { distance(rect, groups[$0].anchor) < distance(rect, groups[$1].anchor) }!
+            groups[nearest].rects.append(rect)
+        }
+        for group in groups {
+            let fromBottom = group.anchor.y > 0.5
+            let rects = group.rects.sorted { fromBottom ? $0.maxY > $1.maxY : $0.minY < $1.minY }
+            for (offset, rect) in rects.enumerated() {
+                let line = group.lines[min(offset, group.lines.count - 1)]
+                areas[line] = areas[line]?.union(rect) ?? rect
+            }
+        }
+        return zip(lines, areas).map { line, area in
+            if let area { return area }
+            let rows = line.visibleText.split(whereSeparator: \.isNewline)
+            let width = min(0.9, max(0.08, Double(rows.map(\.count).max() ?? 0) * 0.018))
+            let height = 0.075 * Double(max(1, rows.count))
+            let anchor = line.placement.anchor
+            return CGRect(x: anchor.x - width / 2, y: anchor.y - height / 2, width: width, height: height)
+        }
     }
 
     public static func formatTimestamp(_ ms: Int) -> String {

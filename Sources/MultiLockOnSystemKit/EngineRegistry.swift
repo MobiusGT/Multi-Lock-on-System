@@ -455,7 +455,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage1EdgeClipMargin: Double = 0.025
     public var stage1MaxAutoExpandSteps: Int = 2
     public var stage1TypesetSweepEnabled: Bool = true
-    public var stage1TypesetSweepFPS: Double = 1.0
+    public var stage1TypesetSweepFPS: Double = 2.0
     public var stage1TypesetScriptFilter: TypesetScriptFilter = .latinOnly
 
     // Stage 1.5
@@ -561,7 +561,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage1EdgeClipMargin = try c.decodeIfPresent(Double.self, forKey: .stage1EdgeClipMargin) ?? 0.025
         stage1MaxAutoExpandSteps = try c.decodeIfPresent(Int.self, forKey: .stage1MaxAutoExpandSteps) ?? 2
         stage1TypesetSweepEnabled = try c.decodeIfPresent(Bool.self, forKey: .stage1TypesetSweepEnabled) ?? true
-        stage1TypesetSweepFPS = try c.decodeIfPresent(Double.self, forKey: .stage1TypesetSweepFPS) ?? 1.0
+        stage1TypesetSweepFPS = try c.decodeIfPresent(Double.self, forKey: .stage1TypesetSweepFPS) ?? 2.0
         stage1TypesetScriptFilter = try c.decodeIfPresent(TypesetScriptFilter.self, forKey: .stage1TypesetScriptFilter) ?? .latinOnly
 
         // Keep pre-engine local snapshots offline. Recognize older model-only cloud selections.

@@ -16,14 +16,17 @@ public struct AudioTrackInfo: Identifiable, Hashable, Codable, Sendable {
 
     public var id: Int { audioIndex }
 
+    /// Without the title and codec, for controls with little room.
+    public var shortLabel: String { "Track \(audioIndex + 1) — \(Self.languageLabel(languageCode))" }
+
+    private static func languageLabel(_ code: String?) -> String {
+        guard let code, !code.isEmpty else { return "Undetermined" }
+        let readable = ISO639Language.displayName(for: code)
+        return readable == code.uppercased() ? code : "\(readable) (\(code))"
+    }
+
     public var displayLabel: String {
-        let langPart: String
-        if let code = languageCode, !code.isEmpty {
-            let readable = ISO639Language.displayName(for: code)
-            langPart = readable == code.uppercased() ? code : "\(readable) (\(code))"
-        } else {
-            langPart = "Undetermined"
-        }
+        let langPart = Self.languageLabel(languageCode)
 
         var details: [String] = []
         if let title, !title.isEmpty {
@@ -136,14 +139,17 @@ public struct SubtitleTrackInfo: Identifiable, Hashable, Codable, Sendable {
         }
     }
 
+    /// Without the title and codec, for controls with little room.
+    public var shortLabel: String { "Sub \(subtitleIndex + 1) — \(Self.languageLabel(languageCode))" }
+
+    private static func languageLabel(_ code: String?) -> String {
+        guard let code, !code.isEmpty else { return "Undetermined" }
+        let readable = ISO639Language.displayName(for: code)
+        return readable == code.uppercased() ? code : "\(readable) (\(code))"
+    }
+
     public var displayLabel: String {
-        let langPart: String
-        if let code = languageCode, !code.isEmpty {
-            let readable = ISO639Language.displayName(for: code)
-            langPart = readable == code.uppercased() ? code : "\(readable) (\(code))"
-        } else {
-            langPart = "Undetermined"
-        }
+        let langPart = Self.languageLabel(languageCode)
         var details: [String] = []
         if let title, !title.isEmpty {
             details.append(title)

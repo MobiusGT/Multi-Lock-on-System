@@ -342,10 +342,11 @@ private struct PresetDetailEditor: View {
     private var identityAndZonesCard: some View {
         SectionCard {
             VStack(alignment: .leading, spacing: Space.md) {
-                HStack(spacing: Space.sm) {
+                WrappingRow(spacing: Space.sm) {
                     TextField("Show Preset Name", text: $nameDraft)
                         .textFieldStyle(.roundedBorder)
                         .font(.headline)
+                        .frame(idealWidth: LayoutMetric.sheetCompact)
                         .onSubmit {
                             model.renamePreset(nameDraft, for: preset.uid, undoManager: undoManager)
                         }
@@ -358,6 +359,7 @@ private struct PresetDetailEditor: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
+                        .rowTrailing()
                         .help("Assign this Show Preset to \(jobTitle)")
                     }
 

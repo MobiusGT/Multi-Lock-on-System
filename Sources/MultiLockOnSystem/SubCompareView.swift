@@ -77,7 +77,7 @@ struct SubComparePage: View {
         if model.subCompareTracks.isEmpty {
             return "Load up to 4 subtitle tracks to compare"
         }
-        return "\(model.subCompareTracks.count) tracks • \(model.subCompareRows.count) rows • \(model.subCompareDiffCount) diffs • \(model.subCompareReviewedCount) reviewed"
+        return "\(model.subCompareDiffCount) diffs • \(model.subCompareReviewedCount)/\(model.subCompareRows.count) reviewed"
     }
 
     var body: some View {
@@ -525,7 +525,8 @@ struct SubComparePage: View {
     private var setupAndControlsDeck: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             // Row 1: Loaded Track 1..4 Chips + Original-Language Reference Controls
-            AdaptiveRow(wraps: isNarrow) {
+            // Wraps as soon as something would not fit, so no chip or button is ever cut short.
+            WrappingRow(spacing: Space.sm) {
                 ForEach(0..<4, id: \.self) { slot in
                     if let track = model.subCompareTracks.first(where: { $0.slotIndex == slot }) {
                         loadedTrackChip(track)
@@ -547,9 +548,8 @@ struct SubComparePage: View {
                     )
                 }
 
-                if !isNarrow { Spacer(minLength: Space.sm) }
-
                 originalReferenceStrip
+                    .rowTrailing()
             }
 
             // Row 2: Alignment, Timing Mode, Recommended Timing Score, Layers, Player toggle
@@ -574,16 +574,11 @@ struct SubComparePage: View {
 
             // Row 3: Filter Pills + Consensus Auto-Fill + Next/Previous Conflict Stepping
             if !model.subCompareRows.isEmpty {
-                AdaptiveRow(wraps: isNarrow) {
+                WrappingRow(spacing: Space.sm) {
                     HStack(spacing: Space.xs) {
                         ForEach(SubCompareFilterMode.allCases) { filter in
                             filterPill(filter)
                         }
-                    }
-
-                    if !isNarrow {
-                        Divider()
-                            .frame(height: 16)
                     }
 
                     Button {
@@ -607,8 +602,6 @@ struct SubComparePage: View {
                         title: "Consensus Auto-Fill & Conflict Stepping",
                         message: "Auto-Fill Consensus marks every row where all loaded tracks agree (ignoring minor whitespace or punctuation differences) as Reviewed using the highest-scoring track's punctuation, reversible in one ⌘Z undo.\n\nUse Previous Conflict (⌥⌘↑) and Next Conflict (⌥⌘↓) to jump strictly between disagreeing or missing lines while seeking the embedded video player."
                     )
-
-                    if !isNarrow { Spacer(minLength: Space.sm) }
 
                     HStack(spacing: Space.sm) {
                         Text("\(model.subCompareUnreviewedConflictCount) conflict\(model.subCompareUnreviewedConflictCount == 1 ? "" : "s")")
@@ -640,6 +633,7 @@ struct SubComparePage: View {
                         .disabled(model.subCompareDiffCount == 0)
                         .help("Jump to the next disagreeing or missing line and seek embedded video (⌥⌘↓)")
                     }
+                    .rowTrailing()
                 }
                 HStack(spacing: Space.sm) {
                     Toggle(isOn: $ignorePunctuationAndCasingNoise) {

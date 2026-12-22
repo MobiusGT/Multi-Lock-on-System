@@ -138,12 +138,6 @@ struct AIDraftsPage: View {
             .frame(maxWidth: 440)
             .accessibilityLabel("AI Drafts Workspace Mode")
 
-            Text(model.aiDraftsWorkspaceMode.subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
             Spacer(minLength: 0)
         }
         .padding(.vertical, Space.sm)
@@ -218,14 +212,14 @@ struct AIDraftsPage: View {
         let glossaryCount = activePreset?.glossaryEntries.count ?? 0
 
         return VStack(alignment: .leading, spacing: Space.sm) {
-            HStack(spacing: Space.md) {
+            WrappingRow(spacing: Space.md) {
                 AdaptiveOptionPicker(
                     "Source",
                     options: AIDraftSourceKind.allCases,
                     selection: $model.aiDraftsSourceKind,
                     help: "Choose which transcript or Japanese cue track feeds AI Draft generation"
                 ) { $0.title }
-                .frame(maxWidth: 320)
+                .fixedSize()
 
                 StatusBadge(
                     title: "\(source.cues.count) source \(source.cues.count == 1 ? "cue" : "cues")",
@@ -244,8 +238,6 @@ struct AIDraftsPage: View {
                     .controlSize(.small)
                     .help("Show or hide the embedded PsychoFrame live preview player")
 
-                Spacer(minLength: Space.sm)
-
                 if model.aiDraftsIsGenerating {
                     Button("Stop", systemImage: "stop.fill", role: .destructive) {
                         model.cancelAIDraftsBackgroundWork()
@@ -253,6 +245,7 @@ struct AIDraftsPage: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Cancel the active AI Draft generation task")
+                    .rowTrailing()
                 } else {
                     Button {
                         model.generateAIDraft()
@@ -263,6 +256,7 @@ struct AIDraftsPage: View {
                     .controlSize(.small)
                     .disabled(source.cues.isEmpty)
                     .help("Opt-in: generate English + ASCII Modified Hepburn Romaji draft cues using the active LLM, Show Preset Honorifics Policy, and Show Glossary")
+                    .rowTrailing()
                 }
             }
 

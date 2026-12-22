@@ -37,12 +37,18 @@ nonisolated struct PlayerAudioTrack: Identifiable, Equatable, Sendable {
         self.isSelected = isSelected
     }
 
+    private var languageLabel: String? {
+        let trimmed = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.lowercased() != "und" else { return nil }
+        return ISO639Language.displayName(for: trimmed)
+    }
+
+    /// `Track 1 · Japanese`, for a closed menu that has no room for the full label.
+    var shortLabel: String {
+        ["Track \(orderIndex + 1)", languageLabel].compactMap(\.self).joined(separator: " · ")
+    }
+
     var displayLabel: String {
-        let trimmedLang = language.trimmingCharacters(in: .whitespacesAndNewlines)
-        let languageLabel: String? = {
-            guard !trimmedLang.isEmpty, trimmedLang.lowercased() != "und" else { return nil }
-            return ISO639Language.displayName(for: trimmedLang)
-        }()
 
         let channelBadge: String? = {
             if let rawLayout = channelLayout?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLayout.isEmpty {
@@ -282,6 +288,8 @@ final class PsychoFramePlayerController: AudioTransport {
     }
 
     static let speedOptions: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    private static let silentVolume: Float = 0.001
+    @ObservationIgnored private var lastAudibleVolume: Float = 1
 
     static func makeConfiguration(audioOutputEnabled: Bool, hdrOutputEnabled: Bool) -> PsychoFrameConfiguration {
         PsychoFrameConfiguration(
@@ -416,7 +424,30 @@ final class PsychoFramePlayerController: AudioTransport {
 
     var volume: Float {
         get { engine.volume }
-        set { engine.volume = newValue }
+        set {
+            let clamped = newValue.isFinite ? min(1, max(0, newValue)) : 0
+            if clamped > Self.silentVolume { lastAudibleVolume = clamped }
+            engine.volume = clamped
+        }
+    }
+
+    /// Muted, or turned all the way down.
+    var isSilent: Bool { isMuted || volume <= Self.silentVolume }
+
+    /// Moves the volume slider. Turning it up also unmutes.
+    func setVolume(_ value: Float) {
+        volume = value
+        if volume > Self.silentVolume { isMuted = false }
+    }
+
+    /// Unmuting brings back the last volume that could be heard, even after a drag to zero.
+    func toggleMute() {
+        if isSilent {
+            if volume <= Self.silentVolume { volume = lastAudibleVolume }
+            isMuted = false
+        } else {
+            isMuted = true
+        }
     }
 
     var isMuted: Bool {
@@ -911,12 +942,12 @@ final class PsychoFramePlayerController: AudioTransport {
         cancelActiveRange()
     }
 
-    func setSpeed(_ speed: Double) {
-        let clamped = min(max(0.5, speed), 2.0)
-        guard !isPreviewMode else { return }
-        runTransport { [engine] in
-            await engine.setRate(clamped)
-        }
+    /// Changes the rate of whatever is playing. It stays out of the transport queue, whose next command
+    /// cancels the one before it, so a cue loop keeps running and audio ownership never moves.
+    @discardableResult
+    func setSpeed(_ speed: Double) -> Task<Void, Never> {
+        let clamped = speed.isFinite ? min(max(0.5, speed), 2.0) : 1
+        return Task { [engine] in await engine.setRate(clamped) }
     }
 
     // MARK: - Audio & Subtitle Track Selection

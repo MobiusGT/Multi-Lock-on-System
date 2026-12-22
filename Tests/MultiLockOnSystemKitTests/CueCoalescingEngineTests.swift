@@ -166,4 +166,21 @@ struct CueCoalescingEngineTests {
         #expect(cleanest([("x=WJ", 5), ("Hey.", 0.4)]) == "Hey.")
         #expect(cleanest([]) == "")
     }
+
+    @Test("Hundreds of different readings of one long line are voted on quickly")
+    func manyReadings() {
+        let line = "The lanterns drift along the river tonight"
+        let readings = (0..<900).map { index -> (text: String, weight: Double) in
+            guard index % 3 > 0 else { return (line, 0.9) }
+            var letters = Array(line)
+            letters[index * 7 % letters.count] = Character(UnicodeScalar(97 + index % 26)!)
+            letters[index * 11 % letters.count] = Character(UnicodeScalar(65 + index % 26)!)
+            return (String(letters), 0.4)
+        }
+        var best = ""
+        let time = ContinuousClock().measure { best = CueCoalescingEngine.cleanestText(readings) }
+        #expect(best == line)
+        // Comparing all 600 with each other takes minutes in a debug build.
+        #expect(time < .seconds(5))
+    }
 }

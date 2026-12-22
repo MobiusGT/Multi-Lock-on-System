@@ -29,6 +29,7 @@ struct TheaterQCView: View {
         .environment(\.colorScheme, .dark)
         .noInitialFocus()
         .onAppear {
+            model.theaterQC?.undoManager = undoManager
             model.startTheaterQCGameController(undoManager: undoManager)
         }
         .onDisappear {
@@ -67,14 +68,22 @@ private struct TheaterQCStage: View {
     let player: PsychoFramePlayerController
     let undoManager: UndoManager?
     let isPoppedOut: Bool
+    @State private var insets = TheaterQCBandInsets()
+    @State private var stageHeight: CGFloat = 0
+
+    /// Pills and toasts float over the picture, so they never cover a band.
+    private var bandClearance: CGFloat {
+        session.showsBands ? TheaterQCBandedStage<EmptyView>.bandHeight(stageHeight: stageHeight) : 0
+    }
 
     var body: some View {
         HStack(spacing: 0) {
             ZStack {
-                TheaterQCCanvas(session: session, player: player)
+                TheaterQCCanvas(session: session, player: player, insets: insets)
 
                 VStack(spacing: Space.md) {
                     TheaterQCTopHUD(session: session, player: player, isPoppedOut: isPoppedOut)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { insets.top = $0 + Space.lg }
 
                     if let message = session.statusMessage ?? player.statusNote {
                         Label(message, systemImage: "exclamationmark.triangle")
@@ -84,11 +93,13 @@ private struct TheaterQCStage: View {
                             .padding(.vertical, Space.sm)
                             .kitGlassPill(overMedia: true)
                             .kitGlassTransition()
+                            .padding(.top, bandClearance)
                     }
 
                     Spacer(minLength: 0)
 
-                    if let pill = session.transientPill {
+                    if let pill = session.transientPill
+                        ?? (session.inlineEdit == nil ? nil : "Return saves  ·  ⇧Return adds a line  ·  Esc cancels") {
                         Text(pill)
                             .font(.title3.weight(.semibold))
                             .padding(.horizontal, Space.lg)
@@ -97,6 +108,7 @@ private struct TheaterQCStage: View {
                             .kitGlassTransition()
                             .transition(.opacity)
                             .accessibilityAddTraits(.updatesFrequently)
+                            .padding(.bottom, session.draft == nil ? bandClearance : 0)
                     }
 
                     if session.draft != nil {
@@ -106,6 +118,7 @@ private struct TheaterQCStage: View {
                     }
 
                     TheaterQCTransportHUD(session: session, player: player, undoManager: undoManager)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { insets.bottom = $0 + Space.lg }
                 }
                 .padding(Space.lg)
                 // One sampling region for every floating HUD, pill and toast over the video.
@@ -113,6 +126,7 @@ private struct TheaterQCStage: View {
                 .kitMotion(.snappy, value: session.transientPill)
                 .kitMotion(.smooth, value: session.draft != nil)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stageHeight = $0 }
 
             if session.showsDrawer {
                 TheaterQCNotesDrawer(session: session, undoManager: undoManager)
@@ -130,17 +144,17 @@ private struct TheaterQCStage: View {
 
     /// Esc closes the composer first, then Theater. Other keys only act with no text field focused.
     private func handle(_ key: TheaterQCKey) -> Bool {
-        let composing = session.draft != nil
+        let composing = session.isComposing
         switch key {
         case .escape:
-            if composing { model.cancelTheaterQCNote() } else { model.closeTheaterQC() }
+            if session.inlineEdit != nil { model.cancelTheaterQCInlineEdit() } else if composing { model.cancelTheaterQCNote() } else { model.closeTheaterQC() }
             return true
         case .undo:
-            guard let undoManager, undoManager.canUndo else { return false }
+            guard session.inlineEdit == nil, let undoManager, undoManager.canUndo else { return false }
             undoManager.undo()
             return true
         case .redo:
-            guard let undoManager, undoManager.canRedo else { return false }
+            guard session.inlineEdit == nil, let undoManager, undoManager.canRedo else { return false }
             undoManager.redo()
             return true
         case .playPause:
@@ -183,6 +197,7 @@ private struct TheaterQCCanvas: View {
     @Environment(AppModel.self) private var model
     let session: TheaterQCSession
     let player: PsychoFramePlayerController
+    let insets: TheaterQCBandInsets
 
     @State private var videoContentRect: CGRect = .zero
 
@@ -200,6 +215,7 @@ private struct TheaterQCCanvas: View {
                             .accessibilityLabel("Live Video")
                             .overlay {
                                 TitleSafeGuideOverlay(videoContentRect: videoContentRect)
+                                TheaterQCCueTargets(session: session, player: player, videoRect: videoContentRect)
                             }
                             StatusBadge(
                                 title: session.activeSlot?.pillTitle ?? "Live",
@@ -261,13 +277,16 @@ private struct TheaterQCCanvas: View {
                     }
                     .padding(.horizontal, Space.sm)
                 } else {
-                    PsychoFrameViewport(controller: player.engine) { rect in
-                        videoContentRect = rect
-                    }
-                    .accessibilityLabel("Video")
-                    .overlay {
-                        // 12-18 reuses the player's persisted safe-area guide; no second overlay.
-                        TitleSafeGuideOverlay(videoContentRect: videoContentRect)
+                    TheaterQCBandedStage(session: session, insets: insets) {
+                        PsychoFrameViewport(controller: player.engine) { rect in
+                            videoContentRect = rect
+                        }
+                        .accessibilityLabel("Video")
+                        .overlay {
+                            // 12-18 reuses the player's persisted safe-area guide; no second overlay.
+                            TitleSafeGuideOverlay(videoContentRect: videoContentRect)
+                            TheaterQCCueTargets(session: session, player: player, videoRect: videoContentRect)
+                        }
                     }
                 }
             }
@@ -315,155 +334,82 @@ private struct TheaterQCTopHUD: View {
                     .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .help(session.mediaURL.lastPathComponent)
-
-                trackSwitcher
-
-                TheaterHDRBadge(player: player)
-
-                if let controllerName = model.theaterGameController.connectedControllerName {
-                    StatusBadge(title: controllerName, symbol: "gamecontroller.fill", tone: .info)
-                        .help("Connected Game Controller:\n\(TheaterQCGameControllerService.mappingTooltip)")
-                        .accessibilityLabel("Game controller connected: \(controllerName)")
-                }
+                    .help("\(session.title)\n\(session.mediaURL.lastPathComponent)")
 
                 Spacer(minLength: Space.sm)
 
-                if session.viewingProgress.lastPositionMs > 0 {
-                    let resumeLabel = SeasonTranslationMemoryEngine.formatCompactTimestamp(session.viewingProgress.lastPositionMs)
-                    Button {
-                        model.resumeTheaterQCFromSavedPosition()
-                    } label: {
-                        Label("Resume at \(resumeLabel)", systemImage: "arrow.counterclockwise.circle")
-                    }
-                    .controlSize(.small)
-                    .disabled(!player.isFileLoaded || session.draft != nil)
-                    .help("Seek to your saved Theater QC position (\(resumeLabel))")
-                    .accessibilityLabel("Resume playback at \(resumeLabel)")
+                // Titles give way to icons as a group, so no button is ever cut short.
+                ViewThatFits(in: .horizontal) {
+                    actions.labelStyle(.titleAndIcon)
+                    actions.labelStyle(.iconOnly)
                 }
-
-                Button {
-                    model.toggleTheaterQCFullViewingCompleted()
-                } label: {
-                    let completed = session.viewingProgress.hasCompletedFullViewing
-                    let pct = Int((session.viewingProgress.watchedFraction * 100).rounded())
-                    StatusBadge(
-                        title: completed ? "Full Viewing Completed" : (pct > 0 ? "\(pct)% Watched" : "Not Fully Watched"),
-                        symbol: completed ? "checkmark.seal.fill" : "eye",
-                        tone: completed ? .ready : .neutral
-                    )
-                }
-                .buttonStyle(.plain)
-                .help(
-                    session.viewingProgress.hasCompletedFullViewing
-                        ? "Full viewing completed (saved in Projects/). Click to toggle manual completion."
-                        : "Watching 95% of the episode marks full viewing completed automatically. Click to confirm manually."
-                )
-                .accessibilityLabel(
-                    session.viewingProgress.hasCompletedFullViewing
-                        ? "Full viewing completed"
-                        : "Mark full viewing completed"
-                )
-
-                TitleSafeGuideToggle()
-
-                Button {
-                    model.toggleTheaterQCSideBySideCompare()
-                } label: {
-                    Label(
-                        session.isSideBySideCompareEnabled ? "Single View" : "Compare",
-                        systemImage: "rectangle.split.2x1"
-                    )
-                }
-                .tint(session.isSideBySideCompareEnabled ? Palette.accent : nil)
-                .disabled(!player.isFileLoaded || session.draft != nil)
-                .help("Toggle Side-by-Side Frame Compare against a pinned frame, QC note grab, or eng/enm track")
-
-                if !isPoppedOut {
-                    Button {
-                        model.preparePopOutTheaterQC()
-                        openWindow(id: AppWindowID.popOutMonitor)
-                    } label: {
-                        Label("Pop Out", systemImage: "display")
-                    }
-                    .help("Move Theater QC into a dedicated Multi-Monitor Pop-Out window")
-                }
-
-                Button {
-                    session.showsDrawer.toggle()
-                } label: {
-                    Label(noteCountTitle, systemImage: "note.text")
-                }
-                .help(session.showsDrawer ? "Hide the QC Notes drawer" : "Show the QC Notes drawer")
-                .accessibilityLabel(session.showsDrawer ? "Hide QC Notes" : "Show QC Notes")
-
-                Button("Done") {
-                    model.closeTheaterQC()
-                }
-                .help("Close Theater QC Mode (Esc)")
+                .layoutPriority(1)
             }
 
-            HStack(spacing: Space.sm) {
-                AdaptiveOptionPicker(
-                    "Review Mode",
-                    options: TheaterQCReviewMode.allCases,
-                    selection: Binding(
-                        get: { session.reviewMode },
-                        set: { model.setTheaterQCReviewMode($0) }
-                    ),
-                    help: session.reviewMode.helpText
-                ) { $0.title }
-                .labelsHidden()
-                .controlSize(.small)
-                .fixedSize()
-                .disabled(session.draft != nil)
-                .accessibilityLabel("Theater QC Review Mode")
+            WrappingRow(spacing: Space.sm) {
+                trackSwitcher
+                layoutSwitcher
+                reviewControls
+                viewingStatus
+                TheaterHDRBadge(player: player)
 
-                if session.reviewMode != .entireEpisode {
-                    StatusBadge(
-                        title: session.reviewPlaylist.summaryText,
-                        symbol: session.reviewMode.symbolName,
-                        tone: session.reviewPlaylist.isEmpty ? .neutral : .info
-                    )
-                    .help(
-                        session.baselineLabel.map { "Comparing against \($0)" }
-                            ?? session.reviewMode.helpText
-                    )
-
-                    if let baseline = session.baselineLabel, session.reviewMode.requiresBaseline {
-                        Text("vs. \(baseline)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Button {
-                        model.stepTheaterQCRange(delta: -1)
-                    } label: {
-                        Label("Previous Range", systemImage: "backward.end.fill")
-                    }
-                    .controlSize(.small)
-                    .disabled(session.reviewPlaylist.isEmpty || !player.isFileLoaded || session.draft != nil)
-                    .help("Jump to the previous review range")
-                    .accessibilityLabel("Previous review range")
-
-                    Button {
-                        model.stepTheaterQCRange(delta: 1)
-                    } label: {
-                        Label("Next Range", systemImage: "forward.end.fill")
-                    }
-                    .controlSize(.small)
-                    .disabled(session.reviewPlaylist.isEmpty || !player.isFileLoaded || session.draft != nil)
-                    .help("Jump to the next review range")
-                    .accessibilityLabel("Next review range")
+                if let controllerName = model.theaterGameController.connectedControllerName {
+                    StatusBadge(title: "Controller", symbol: "gamecontroller.fill", tone: .info)
+                        .fixedSize()
+                        .help("Connected Game Controller: \(controllerName)\n\(TheaterQCGameControllerService.mappingTooltip)")
+                        .accessibilityLabel("Game controller connected: \(controllerName)")
                 }
-
-                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, Space.lg)
         .padding(.vertical, Space.sm)
         .kitGlassPanel(overMedia: true)
+    }
+
+    private var actions: some View {
+        HStack(spacing: Space.sm) {
+            TitleSafeGuideToggle()
+
+            Button {
+                model.toggleTheaterQCSideBySideCompare()
+            } label: {
+                Label(
+                    session.isSideBySideCompareEnabled ? "Single View" : "Compare",
+                    systemImage: session.isSideBySideCompareEnabled ? "rectangle" : "rectangle.split.2x1"
+                )
+            }
+            .tint(session.isSideBySideCompareEnabled ? Palette.accent : nil)
+            .disabled(!player.isFileLoaded || session.isComposing)
+            .help(
+                session.isSideBySideCompareEnabled
+                    ? "Return to the single view"
+                    : "Compare side by side with a pinned frame, a QC note grab or the other subtitle track"
+            )
+
+            if !isPoppedOut {
+                Button {
+                    model.preparePopOutTheaterQC()
+                    openWindow(id: AppWindowID.popOutMonitor)
+                } label: {
+                    Label("Pop Out", systemImage: "display")
+                }
+                .help("Move Theater QC into its own window for a second display")
+            }
+
+            Button {
+                session.showsDrawer.toggle()
+            } label: {
+                Label(noteCountTitle, systemImage: "note.text")
+            }
+            .help(session.showsDrawer ? "Hide QC Notes" : "Show \(noteCountTitle)")
+            .accessibilityLabel(session.showsDrawer ? "Hide QC Notes" : "Show QC Notes")
+
+            Button("Done") {
+                model.closeTheaterQC()
+            }
+            .help("Close Theater QC Mode (Esc)")
+        }
+        .fixedSize()
     }
 
     @ViewBuilder private var trackSwitcher: some View {
@@ -475,13 +421,127 @@ private struct TheaterQCTopHUD: View {
                     get: { session.activePosition },
                     set: { model.flipTheaterQCTrack(to: $0) }
                 ),
-                help: slots.hasSlotB ? "Switch the live subtitle track (A or Tab)" : "The live subtitle track"
-            ) { slots.slot($0).pillTitle }
+                help: trackHelp(slots)
+            ) { slots.shortTitle($0) }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                .disabled(!session.slotsInstalled)
+                .disabled(!session.slotsInstalled || session.inlineEdit != nil)
+                .accessibilityLabel("Subtitle track")
         }
+    }
+
+    private func trackHelp(_ slots: TheaterTrackSlotPair) -> String {
+        let names = slots.positions.map { "\(slots.shortTitle($0)): \(slots.slot($0).label)" }
+        return (["Subtitle track on screen"] + names + (slots.hasSlotB ? ["Press A or Tab to switch"] : []))
+            .joined(separator: "\n")
+    }
+
+    private var layoutSwitcher: some View {
+        AdaptiveOptionPicker(
+            "Subtitle Layout",
+            options: TheaterQCSubtitleLayout.allCases,
+            selection: Binding(get: { session.layout }, set: { model.setTheaterQCLayout($0) }),
+            help: "Bands: subtitles above and below the picture, clear of burned-in text\n"
+                + "Overlay: subtitles on the picture as exported, with OP/ED templates and karaoke"
+        ) { $0.title }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .disabled(session.isSideBySideCompareEnabled || session.inlineEdit != nil)
+            .accessibilityLabel("Subtitle layout")
+    }
+
+    @ViewBuilder private var reviewControls: some View {
+        AdaptiveOptionPicker(
+            "Review Mode",
+            options: TheaterQCReviewMode.allCases,
+            selection: Binding(
+                get: { session.reviewMode },
+                set: { model.setTheaterQCReviewMode($0) }
+            ),
+            help: session.reviewMode.helpText
+        ) { $0.title }
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(session.isComposing)
+            .accessibilityLabel("Theater QC Review Mode")
+
+        if session.reviewMode != .entireEpisode {
+            StatusBadge(
+                title: session.reviewPlaylist.summaryText,
+                symbol: session.reviewMode.symbolName,
+                tone: session.reviewPlaylist.isEmpty ? .neutral : .info
+            )
+            .fixedSize()
+            .help(
+                session.baselineLabel.map { "Comparing against \($0)" }
+                    ?? session.reviewMode.helpText
+            )
+
+            HStack(spacing: Space.xs) {
+                Button {
+                    model.stepTheaterQCRange(delta: -1)
+                } label: {
+                    Label("Previous Range", systemImage: "backward.end.fill")
+                }
+                .help("Jump to the previous review range")
+                .accessibilityLabel("Previous review range")
+
+                Button {
+                    model.stepTheaterQCRange(delta: 1)
+                } label: {
+                    Label("Next Range", systemImage: "forward.end.fill")
+                }
+                .help("Jump to the next review range")
+                .accessibilityLabel("Next review range")
+            }
+            .labelStyle(.iconOnly)
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(session.reviewPlaylist.isEmpty || !player.isFileLoaded || session.isComposing)
+        }
+    }
+
+    @ViewBuilder private var viewingStatus: some View {
+        if session.viewingProgress.lastPositionMs > 0 {
+            let resumeLabel = SeasonTranslationMemoryEngine.formatCompactTimestamp(session.viewingProgress.lastPositionMs)
+            Button {
+                model.resumeTheaterQCFromSavedPosition()
+            } label: {
+                Label("Resume \(resumeLabel)", systemImage: "arrow.counterclockwise.circle")
+            }
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(!player.isFileLoaded || session.isComposing)
+            .help("Seek to your saved Theater QC position (\(resumeLabel))")
+            .accessibilityLabel("Resume playback at \(resumeLabel)")
+        }
+
+        Button {
+            model.toggleTheaterQCFullViewingCompleted()
+        } label: {
+            let completed = session.viewingProgress.hasCompletedFullViewing
+            let percent = Int((session.viewingProgress.watchedFraction * 100).rounded())
+            StatusBadge(
+                title: completed ? "Watched" : (percent > 0 ? "\(percent)% Watched" : "Not Watched"),
+                symbol: completed ? "checkmark.seal.fill" : "eye",
+                tone: completed ? .ready : .neutral
+            )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(
+            session.viewingProgress.hasCompletedFullViewing
+                ? "Full viewing completed (saved in Projects/). Click to toggle manual completion."
+                : "Watching 95% of the episode marks full viewing completed automatically. Click to confirm manually."
+        )
+        .accessibilityLabel(
+            session.viewingProgress.hasCompletedFullViewing
+                ? "Full viewing completed"
+                : "Mark full viewing completed"
+        )
     }
 }
 
@@ -514,7 +574,7 @@ private struct TheaterQCTransportHUD: View {
     let undoManager: UndoManager?
 
     var body: some View {
-        let composing = session.draft != nil
+        let composing = session.isComposing
         let loaded = player.isFileLoaded
         VStack(spacing: Space.sm) {
             TheaterQCScrubber(
@@ -523,105 +583,151 @@ private struct TheaterQCTransportHUD: View {
                 tickMs: session.notes.map(\.timestampMs),
                 highlightedRanges: session.reviewMode == .entireEpisode ? [] : session.reviewPlaylist.ranges,
                 isPlaying: player.isPlaying,
+                isLoaded: loaded,
                 isEnabled: loaded && !composing,
                 onTick: { ms, playing in model.handleTheaterQCPlaybackTick(currentMs: ms, isPlaying: playing) },
                 onScrub: { player.seekCoalesced(toSeconds: Double($0) / 1_000, exact: false) },
                 onCommit: { model.seekTheaterQC(toMs: $0) }
             )
 
-            HStack(spacing: Space.sm) {
-                Group {
-                    Button {
-                        model.replayTheaterQCBack5s()
-                    } label: {
-                        Label("Replay -5 s", systemImage: "gobackward.5")
+            // Full titles when there is room, then icons for the secondary controls, then two rows.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.sm) {
+                    transport(loaded: loaded, composing: composing)
+                    Divider().frame(height: Space.lg)
+                    trackControls(loaded: loaded, composing: composing).labelStyle(.titleAndIcon)
+                    playbackControls(loaded: loaded)
+                    Spacer(minLength: Space.sm)
+                    noteControls(loaded: loaded, composing: composing).labelStyle(.titleAndIcon)
+                }
+                HStack(spacing: Space.sm) {
+                    transport(loaded: loaded, composing: composing)
+                    Divider().frame(height: Space.lg)
+                    trackControls(loaded: loaded, composing: composing).labelStyle(.iconOnly)
+                    playbackControls(loaded: loaded)
+                    Spacer(minLength: Space.sm)
+                    noteControls(loaded: loaded, composing: composing).labelStyle(.titleAndIcon)
+                }
+                VStack(spacing: Space.sm) {
+                    HStack(spacing: Space.sm) {
+                        transport(loaded: loaded, composing: composing)
+                        Spacer(minLength: Space.sm)
+                        playbackControls(loaded: loaded)
                     }
-                    .help("Replay -5 seconds without pausing (⇧← or Gamepad L1)")
-
-                    Button {
-                        model.stepTheaterQC(frames: -1)
-                    } label: {
-                        Label("Previous Frame", systemImage: "backward.frame")
+                    HStack(spacing: Space.sm) {
+                        trackControls(loaded: loaded, composing: composing).labelStyle(.iconOnly)
+                        Spacer(minLength: Space.sm)
+                        noteControls(loaded: loaded, composing: composing).labelStyle(.titleAndIcon)
                     }
-                    .help("Previous frame (←)")
-
-                    TheaterPlayPauseButton(player: player) { model.toggleTheaterQCPlayback() }
-
-                    Button {
-                        model.stepTheaterQC(frames: 1)
-                    } label: {
-                        Label("Next Frame", systemImage: "forward.frame")
-                    }
-                    .help("Next frame (→)")
-
-                    Button {
-                        model.jumpTheaterQC(byMs: AppModel.theaterQCJumpMs)
-                    } label: {
-                        Label("Forward 5 Seconds", systemImage: "goforward.5")
-                    }
-                    .help("Forward 5 seconds (⇧→)")
                 }
-                .labelStyle(.iconOnly)
-                .disabled(!loaded || composing)
-
-                Divider()
-                    .frame(height: Space.lg)
-
-                Button {
-                    model.flipTheaterQCTrack()
-                } label: {
-                    Label("Flip Track", systemImage: "arrow.left.arrow.right")
-                }
-                .disabled(!session.canFlip || composing)
-                .help(session.canFlip ? "Flip between Slot A and Slot B (A or Tab)" : "Only one subtitle track is available")
-
-                Button {
-                    model.toggleTheaterQCSubtitles()
-                } label: {
-                    Label(
-                        session.subtitlesVisible ? "Hide Subtitles" : "Show Subtitles",
-                        systemImage: session.subtitlesVisible ? "captions.bubble.fill" : "captions.bubble"
-                    )
-                }
-                .disabled(!session.slotsInstalled || composing)
-                .help(session.subtitlesVisible ? "Hide subtitles (S)" : "Show subtitles (S)")
-
-                Button {
-                    model.toggleTheaterQCLoopCurrentCue()
-                } label: {
-                    Label(
-                        session.loopedCueRange != nil ? "Looping Cue" : "Loop Cue",
-                        systemImage: "repeat"
-                    )
-                }
-                .buttonStyle(.bordered)
-                .tint(session.loopedCueRange != nil ? Palette.accent : nil)
-                .disabled(!loaded || composing)
-                .help("Loop playback across the active cue with ±300 ms padding (L or Gamepad Y)")
-
-                Spacer(minLength: Space.sm)
-
-                Button {
-                    model.quickMarkTheaterQCNote(undoManager: undoManager)
-                } label: {
-                    Label("Quick Mark", systemImage: "bookmark.circle")
-                }
-                .buttonStyle(.bordered)
-                .disabled(!loaded || composing || !session.notesLoaded)
-                .help("Drop a timestamped QC note at the live playhead without pausing playback (⇧N or Gamepad B)")
-
-                Button {
-                    model.beginTheaterQCNote()
-                } label: {
-                    Label("Log QC Note", systemImage: "square.and.pencil")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!loaded || composing || !session.notesLoaded)
-                .help("Pause and log a timestamped QC note with a frame grab (N)")
             }
         }
         .padding(Space.md)
         .kitGlassPanel(overMedia: true)
+    }
+
+    private func transport(loaded: Bool, composing: Bool) -> some View {
+        HStack(spacing: Space.sm) {
+            Button {
+                model.replayTheaterQCBack5s()
+            } label: {
+                Label("Replay -5 s", systemImage: "gobackward.5")
+            }
+            .help("Replay -5 seconds without pausing (⇧← or Gamepad L1)")
+
+            Button {
+                model.stepTheaterQC(frames: -1)
+            } label: {
+                Label("Previous Frame", systemImage: "backward.frame")
+            }
+            .help("Previous frame (←)")
+
+            TheaterPlayPauseButton(player: player) { model.toggleTheaterQCPlayback() }
+
+            Button {
+                model.stepTheaterQC(frames: 1)
+            } label: {
+                Label("Next Frame", systemImage: "forward.frame")
+            }
+            .help("Next frame (→)")
+
+            Button {
+                model.jumpTheaterQC(byMs: AppModel.theaterQCJumpMs)
+            } label: {
+                Label("Forward 5 Seconds", systemImage: "goforward.5")
+            }
+            .help("Forward 5 seconds (⇧→)")
+        }
+        .labelStyle(.iconOnly)
+        .fixedSize()
+        .disabled(!loaded || composing)
+    }
+
+    private func trackControls(loaded: Bool, composing: Bool) -> some View {
+        HStack(spacing: Space.sm) {
+            Button {
+                model.flipTheaterQCTrack()
+            } label: {
+                Label("Flip Track", systemImage: "arrow.left.arrow.right")
+            }
+            .disabled(!session.canFlip || composing)
+            .help(session.canFlip ? "Flip between the two subtitle tracks (A or Tab)" : "Only one subtitle track is available")
+
+            Button {
+                model.toggleTheaterQCSubtitles()
+            } label: {
+                Label(
+                    session.subtitlesVisible ? "Hide Subtitles" : "Show Subtitles",
+                    systemImage: session.subtitlesVisible ? "captions.bubble.fill" : "captions.bubble"
+                )
+            }
+            .disabled(!session.slotsInstalled || composing)
+            .help(session.subtitlesVisible ? "Hide subtitles (S)" : "Show subtitles (S)")
+
+            Button {
+                model.toggleTheaterQCLoopCurrentCue()
+            } label: {
+                Label(
+                    session.loopedCueRange != nil ? "Looping Cue" : "Loop Cue",
+                    systemImage: "repeat"
+                )
+            }
+            .buttonStyle(.bordered)
+            .tint(session.loopedCueRange != nil ? Palette.accent : nil)
+            .disabled(!loaded || composing)
+            .help("Loop playback across the active cue with ±300 ms padding (L or Gamepad Y)")
+        }
+        .fixedSize()
+    }
+
+    private func playbackControls(loaded: Bool) -> some View {
+        HStack(spacing: Space.sm) {
+            PsychoFrameVolumeControl(controller: player, isDisabled: !loaded)
+            PsychoFrameSpeedPicker(controller: player, isDisabled: !loaded)
+        }
+        .fixedSize()
+    }
+
+    private func noteControls(loaded: Bool, composing: Bool) -> some View {
+        HStack(spacing: Space.sm) {
+            Button {
+                model.quickMarkTheaterQCNote(undoManager: undoManager)
+            } label: {
+                Label("Quick Mark", systemImage: "bookmark.circle")
+            }
+            .buttonStyle(.bordered)
+            .help("Drop a timestamped QC note at the live playhead without pausing playback (⇧N or Gamepad B)")
+
+            Button {
+                model.beginTheaterQCNote()
+            } label: {
+                Label("Log QC Note", systemImage: "square.and.pencil")
+            }
+            .buttonStyle(.borderedProminent)
+            .help("Pause and log a timestamped QC note with a frame grab (N)")
+        }
+        .fixedSize()
+        .disabled(!loaded || composing || !session.notesLoaded)
     }
 }
 
@@ -645,6 +751,7 @@ private struct TheaterQCScrubber: View {
     let tickMs: [Int]
     let highlightedRanges: [TheaterPlaybackRange]
     let isPlaying: Bool
+    let isLoaded: Bool
     let isEnabled: Bool
     let onTick: (Int, Bool) -> Void
     let onScrub: (Int) -> Void
@@ -726,7 +833,9 @@ private struct TheaterQCScrubber: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .task(id: ObjectIdentifier(clock)) {
+        // The clock's stream ends for good when no media is open, so start it once the file has loaded.
+        .task(id: isLoaded ? ObjectIdentifier(clock) : nil) {
+            guard isLoaded else { return }
             for await time in clock.times(every: .milliseconds(33)) {
                 if dragMs == nil, time.seconds.isFinite {
                     let ms = max(0, Int((time.seconds * 1_000).rounded()))

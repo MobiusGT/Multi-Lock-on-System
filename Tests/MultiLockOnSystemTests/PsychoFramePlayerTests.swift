@@ -74,6 +74,68 @@ struct PsychoFramePlayerTests {
         await model.teardownAllPlaybackControllers()
     }
 
+    @Test func volumeClampsAndMuteRestoresIt() {
+        let player = PsychoFramePlayerController(audioOutputEnabled: false)
+        player.setVolume(1.7)
+        #expect(player.volume == 1)
+        player.setVolume(-3)
+        #expect(player.volume == 0 && player.isSilent)
+        player.setVolume(.nan)
+        #expect(player.volume == 0)
+
+        player.setVolume(0.35)
+        player.toggleMute()
+        #expect(player.isMuted && player.isSilent && player.volume == 0.35)
+        player.toggleMute()
+        #expect(!player.isMuted && player.volume == 0.35)
+
+        // Dragging to zero is silent too, and unmuting returns to the last audible level.
+        player.setVolume(0)
+        player.toggleMute()
+        #expect(!player.isSilent && player.volume == 0.35)
+        player.toggleMute()
+        player.setVolume(0.6)
+        #expect(!player.isMuted && player.volume == 0.6)
+    }
+
+    @Test(.enabled(if: DependencyResolver.resolve(tool: .ffmpeg).executablePath != nil))
+    func speedChangesKeepPlaybackLoopAndAudioOwner() async throws {
+        let ffmpeg = try #require(DependencyResolver.resolve(tool: .ffmpeg).executablePath)
+        let clip = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mkv")
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let output = try await LocalProcessBox().run(executable: ffmpeg, arguments: [
+            "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=160x96:r=24:d=30", "-c:v", "ffv1", clip.path
+        ])
+        try #require(output.status == 0, "\(output.detail)")
+
+        let player = PsychoFramePlayerController(audioOutputEnabled: false)
+        let ownership = PlaybackAudioOwnership()
+        player.audioOwnership = ownership
+        player.openVideo(url: clip)
+        for _ in 0..<200 where !player.isFileLoaded || player.isLoadingMedia { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(player.isFileLoaded)
+        player.setVolume(0.4)
+        player.setABLoop(startMs: 1_000, endMs: 20_000)
+        for _ in 0..<200 where !player.isPlaying { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(player.isPlaying)
+
+        var last = player.currentPlayheadMs()
+        for speed in PsychoFramePlayerController.speedOptions {
+            await player.setSpeed(speed).value
+            #expect(player.playbackSpeed == speed)
+            #expect(player.isPlaying && player.abLoopEnabled && ownership.owner === player)
+            try await Task.sleep(for: .milliseconds(80))
+            let now = player.currentPlayheadMs()
+            #expect(now >= last && now < last + 2_000, "The playhead moved from \(last) to \(now)")
+            last = now
+        }
+        await player.setSpeed(9).value
+        #expect(player.playbackSpeed == 2)
+        await player.setSpeed(0.1).value
+        #expect(player.playbackSpeed == 0.5 && player.volume == 0.4)
+        await player.teardown()
+    }
+
     @Test func versionCapabilitiesAndViewerPreferences() async throws {
         #expect(PsychoFrame.version == "0.4.2")
         let suite = "MLS-Viewer-\(UUID().uuidString)"

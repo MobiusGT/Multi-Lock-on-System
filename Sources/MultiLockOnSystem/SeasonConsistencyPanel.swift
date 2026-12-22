@@ -131,7 +131,7 @@ struct SeasonConsistencyPanel: View {
     // MARK: Header
 
     private func header(report: SeasonConsistencyReport?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+        WrappingRow(spacing: Space.sm) {
             Label("Season Consistency", systemImage: "rectangle.stack.badge.person.crop")
                 .font(.headline)
             InfoPopoverButton(
@@ -148,7 +148,6 @@ struct SeasonConsistencyPanel: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            Spacer(minLength: Space.sm)
             Button("Auto-Master Season…", systemImage: "film.stack") {
                 model.openSeasonAutoMaster(presetFilterID: model.seasonConsistencyAnchorPresetUID)
             }
@@ -157,6 +156,7 @@ struct SeasonConsistencyPanel: View {
             .disabled(jobs.isEmpty)
             .help("Open Season Auto-Master for Dry Run, policy gating, and verified batch mastering")
             .accessibilityLabel("Open Season Auto-Master")
+            .rowTrailing()
 
             Button("Re-run Audit", systemImage: "arrow.clockwise") {
                 model.refreshSeasonConsistency()

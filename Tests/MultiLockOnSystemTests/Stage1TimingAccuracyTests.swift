@@ -11,9 +11,10 @@ enum HardsubFixture {
         let text: String
         let frames: Range<Int>
         var fade = 0
+        var midX = 0.5
         var midY = 0.88
-        init(_ text: String, _ frames: Range<Int>, fade: Int = 0, midY: Double = 0.88) {
-            (self.text, self.frames, self.fade, self.midY) = (text, frames, fade, midY)
+        init(_ text: String, _ frames: Range<Int>, fade: Int = 0, midX: Double = 0.5, midY: Double = 0.88) {
+            (self.text, self.frames, self.fade, self.midX, self.midY) = (text, frames, fade, midX, midY)
         }
     }
 
@@ -64,7 +65,7 @@ enum HardsubFixture {
         return context.makeImage()!
     }
 
-    static func draw(_ text: String, midY: Double, alpha: Double, in context: CGContext, fontSize: Double = 27) {
+    static func draw(_ text: String, midX: Double = 0.5, midY: Double, alpha: Double, in context: CGContext, fontSize: Double = 27) {
         let font = CTFontCreateWithName("Arial-BoldMT" as CFString, fontSize, nil)
         let rows = text.components(separatedBy: "\n")
         for (row, string) in rows.enumerated() {
@@ -83,7 +84,7 @@ enum HardsubFixture {
                 context.setLineWidth(5)
                 context.setStrokeColor(CGColor(gray: gray, alpha: 1))
                 context.setFillColor(CGColor(gray: gray, alpha: 1))
-                context.textPosition = CGPoint(x: (size.width - bounds.width) / 2, y: baseline)
+                context.textPosition = CGPoint(x: size.width * midX - bounds.width / 2, y: baseline)
                 CTLineDraw(line, context)
             }
             context.endTransparencyLayer()
@@ -118,7 +119,7 @@ enum HardsubFixture {
             for line in lines where line.frames.contains(frame) {
                 let edge = min(frame - line.frames.lowerBound, line.frames.upperBound - frame)
                 let alpha = line.fade > 0 ? min(1, Double(edge) / Double(line.fade)) : 1
-                draw(line.text, midY: line.midY, alpha: alpha, in: context)
+                draw(line.text, midX: line.midX, midY: line.midY, alpha: alpha, in: context)
             }
             paint?(frame, context)
             input.fileHandleForWriting.write(Data(bytes: context.data!, count: bytesPerRow * Int(size.height)))
@@ -147,10 +148,10 @@ enum HardsubFixture {
     }
 
     static func runStage1(
-        _ url: URL, frames: Int, root: URL, topZone: Bool = false, language: String = "eng"
+        _ url: URL, frames: Int, root: URL, topZone: Bool = false, language: String = "eng", findsSigns: Bool = false
     ) async throws -> [CachedStage1Cue] {
         var engines = EngineConfiguration()
-        engines.stage1TypesetSweepEnabled = false
+        engines.stage1TypesetSweepEnabled = findsSigns
         let request = Stage1RunRequest(
             jobUID: UUID(), videoPath: url.path, codedWidth: Int(size.width), codedHeight: Int(size.height),
             sampleAspectRatio: "1:1", frameRate: fps, durationSeconds: Double(frames) / fps,

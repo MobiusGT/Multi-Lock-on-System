@@ -57,7 +57,7 @@ extension AppModel {
         }
 
         // S-028: DVD VobSub / VOB+IFO / VIDEO_TS bitmap subtitle inputs bypass FFmpeg video frame
-        // scanning & BoundaryRefiner completely — decode SPU bitmaps directly + Apple Vision Engine A.
+        // scanning completely — decode SPU bitmaps directly + Apple Vision Engine A.
         if job.inputSourceKind.isBitmapSubtitle {
             if launchOverride == nil {
                 workerSync.syncSourcesOnLaunch()
@@ -173,16 +173,7 @@ extension AppModel {
         startScanWatchdog(token: token, usesVision: request.engines.stage1Engine == .appleVision)
         let progressHandler: @Sendable (Stage1ProgressUpdate) -> Void = { [weak self] update in
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                let previous = self.scanTimeout?.deadline
-                self.scanTimeout?.observe(update.watchdogEvent, now: .now)
-                // The first real frame or cue shortens the startup sleep. Later progress
-                // can extend the existing timer without creating a task for every frame.
-                if let previous, let deadline = self.scanTimeout?.deadline, deadline < previous {
-                    self.armScanWatchdog(token: token)
-                }
-                self.extractionProgressFraction = update.fraction
-                self.extractionProgressText = update.message
+                self?.receiveScanProgress(update, token: token)
             }
         }
         extractionTask = Task { [weak self] in
@@ -218,8 +209,19 @@ extension AppModel {
         }
     }
 
+    func receiveScanProgress(_ update: Stage1ProgressUpdate, token: UInt64) {
+        guard extractionRunToken == token, isExtracting else { return }
+        let previous = scanTimeout?.deadline
+        scanTimeout?.observe(update.watchdogEvent, now: .now)
+        // The first real frame or cue shortens the startup sleep. Later progress can extend the existing timer
+        // without creating a task for every frame.
+        if let previous, let deadline = scanTimeout?.deadline, deadline < previous { armScanWatchdog(token: token) }
+        extractionProgressFraction = update.fraction
+        extractionProgressText = update.message
+    }
+
     func startScanWatchdog(token: UInt64, usesVision: Bool) {
-        scanTimeout = Stage1Watchdog(now: .now, usesVision: usesVision)
+        scanTimeout = Stage1Watchdog(now: .now, usesVision: usesVision, limits: scanTimeLimits)
         armScanWatchdog(token: token)
     }
 
@@ -227,10 +229,14 @@ extension AppModel {
         scanWatchdog?.cancel()
         scanWatchdog = Task { [weak self] in
             while let deadline = self?.scanTimeout?.deadline {
-                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                do {
+                    try await Task.sleep(until: deadline, clock: .suspending)
+                    if let pause = self?.scanTimeout?.lastCheck { try await Task.sleep(for: pause, clock: .suspending) }
+                } catch { return }
                 guard !Task.isCancelled, let self, self.extractionRunToken == token,
                       let timer = self.scanTimeout else { return }
-                guard timer.expired(now: .now) else { continue }
+                // Progress during the pause moved the deadline, so wait for the new one.
+                guard timer.deadline == deadline, timer.expired(now: .now) else { continue }
                 self.stopExtraction()
                 self.extractionErrorMessage = "Stage 1 stopped after \(timer.allowance.components.seconds) seconds without scan progress."
                 return

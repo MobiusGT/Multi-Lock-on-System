@@ -330,4 +330,65 @@ struct TheaterQCEngineTests {
         #expect(text.hasPrefix(plainText))
         #expect(text.contains("| `00:00:02.000` | Translation | English | — | Reword |"))
     }
+
+    // MARK: - 17b Bands, click areas and inline eng/enm edits
+
+    @Test("Spans carry the exported placement, second speaker and italics")
+    func spanPlacement() throws {
+        let ids = (0..<4).map { _ in UUID() }
+        let cues = [
+            ExportableSubtitleCue(index: 1, startMs: 0, endMs: 1_000, text: "Bottom", isDualSpeaker: true, secondaryText: "Reply"),
+            ExportableSubtitleCue(index: 2, startMs: 0, endMs: 1_000, zone: .top, text: "Top", isItalic: true),
+            ExportableSubtitleCue(index: 3, startMs: 0, endMs: 1_000, text: "Store room 03", isTypeset: true,
+                                  typesetBounds: NormalizedRect(x: 0.2, y: 0.3, width: 0.2, height: 0.1)),
+            ExportableSubtitleCue(index: 4, startMs: 1_000, endMs: 2_000, text: "Later"),
+        ]
+        let pair = try #require(try TheaterTrackSlotPair.make(
+            master: zip(ids, cues).map { HonorificsExportCue($1, id: $0.uuidString) }
+        ))
+        let visible = TheaterQCEngine.visibleCues(atMs: 999, in: pair.a.cues)
+        #expect(Set(visible.compactMap(\.id)) == Set(ids.prefix(3)))
+        #expect(TheaterQCEngine.visibleCues(atMs: 1_000, in: pair.a.cues).map(\.id) == [ids[3]])
+
+        let byID = Dictionary(uniqueKeysWithValues: visible.map { ($0.id!, $0) })
+        #expect(byID[ids[0]]?.lines.map(\.text) == ["Bottom", "Reply"])
+        #expect(byID[ids[1]]?.placement == .top && byID[ids[1]]?.isItalic == true)
+        guard case .sign(let x, let y) = byID[ids[2]]?.placement else { Issue.record("Not a sign"); return }
+        #expect(abs(x - 0.3) < 0.001 && abs(y - 0.35) < 0.001)
+    }
+
+    @Test("Click areas follow the regions libass drew, and fall back to each cue's own place")
+    func clickAreas() {
+        let first = TheaterQCCueSpan(id: UUID(), startMs: 0, endMs: 9, text: "First line")
+        let second = TheaterQCCueSpan(id: UUID(), startMs: 1, endMs: 9, text: "Second line")
+        let sign = TheaterQCCueSpan(id: UUID(), startMs: 0, endMs: 9, text: "Sign", placement: .sign(x: 0.3, y: 0.3))
+        let lines = [first, second, sign].flatMap(\.lines)
+        let low = CGRect(x: 0.3, y: 0.88, width: 0.4, height: 0.06)
+        let high = CGRect(x: 0.35, y: 0.8, width: 0.3, height: 0.06)
+        let drawnSign = CGRect(x: 0.22, y: 0.27, width: 0.16, height: 0.05)
+        #expect(TheaterQCEngine.clickAreas(for: lines, rendered: [high, drawnSign, low]) == [low, high, drawnSign])
+
+        let estimated = TheaterQCEngine.clickAreas(for: lines, rendered: [])
+        #expect(estimated.count == 3)
+        #expect(estimated[0].midY > 0.8 && abs(estimated[2].midX - 0.3) < 0.001)
+        #expect(TheaterQCEngine.clickAreas(for: [], rendered: [low]).isEmpty)
+    }
+
+    @Test("An eng edit keeps the honorifics the enm track shows", arguments: [
+        ("Akari-san, wait!", "Akari, hold on!", "Akari-san, hold on!"),
+        ("Akari-san and Ren-kun left.", "Ren and Akari left.", nil),
+        ("Akarri-san, wait!", "Akari, wait!", "Akari-san, wait!"),
+        ("Akari-san saw Akari.", "Akari saw nobody.", "Akari-san saw nobody."),
+        ("Akari-san, wait!", "She can wait!", "She can wait!"),
+        ("Nothing here.", "Nothing at all.", "Nothing at all."),
+    ] as [(String, String, String?)])
+    func editedPlainText(source: String, edited: String, expected: String?) throws {
+        let engine = HonorificsExportEngine()
+        let cue = HonorificsExportCue(ExportableSubtitleCue(index: 1, startMs: 0, endMs: 1, text: source))
+        let stored = engine.sourceText(forEditedPlain: edited, of: cue)
+        if let expected { #expect(stored == expected) }
+        // Whatever is stored, the edited track shows exactly what was typed.
+        let result = try engine.analyze([HonorificsExportCue(ExportableSubtitleCue(index: 1, startMs: 0, endMs: 1, text: stored))])
+        #expect(result.tracks[0].cues[0].text == edited)
+    }
 }

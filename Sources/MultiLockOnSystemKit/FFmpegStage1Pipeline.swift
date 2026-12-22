@@ -92,9 +92,12 @@ public enum FFmpegStage1Pipeline: Sendable {
 
     /// Builds `ffmpeg` arguments that decode the whole video once, in order and without seeking, and stream every
     /// frame of the masked crop as 8-bit brightness. Frame `n` belongs to `n / fps` seconds.
+    ///
+    /// `frames` limits the output to those frame numbers. They must be in ascending order and apart. The video is
+    /// still decoded from the start, so the numbers stay exact.
     public static func lumaStreamArguments(
         videoPath: String, zone: NormalizedRect, exclusionMasks: [NormalizedRect], codedWidth: Int, codedHeight: Int,
-        sampleAspectRatio: String = "1:1", fps: Double, useVideoToolbox: Bool = true
+        sampleAspectRatio: String = "1:1", fps: Double, frames: [ClosedRange<Int>] = [], useVideoToolbox: Bool = true
     ) -> [String] {
         let size = lumaDimensions(for: zone, codedWidth: codedWidth, codedHeight: codedHeight, sampleAspectRatio: sampleAspectRatio)
         let rate = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), fps)
@@ -102,9 +105,13 @@ public enum FFmpegStage1Pipeline: Sendable {
             zone: zone, exclusionMasks: exclusionMasks, codedWidth: codedWidth, codedHeight: codedHeight,
             sampleAspectRatio: sampleAspectRatio
         )
+        // New timestamps close the gaps, or ffmpeg would fill them with repeated frames.
+        let selection = frames.isEmpty ? "" : "select='"
+            + frames.map { "between(n,\($0.lowerBound),\($0.upperBound))" }.joined(separator: "+")
+            + "',setpts=N/(\(rate)*TB),"
         return ["-hide_banner", "-loglevel", "error"] + (useVideoToolbox ? ["-hwaccel", "videotoolbox"] : []) + [
             "-nostdin", "-protocol_whitelist", "file,pipe", "-i", videoPath, "-an", "-sn", "-dn",
-            "-vf", "fps=\(rate):round=near:start_time=0,\(crop),scale=\(size.width):\(size.height):flags=area,format=gray",
+            "-vf", "fps=\(rate):round=near:start_time=0,\(selection)\(crop),scale=\(size.width):\(size.height):flags=area,format=gray",
             "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
         ]
     }

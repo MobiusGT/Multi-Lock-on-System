@@ -95,7 +95,7 @@ private struct FlaggedReviewWorkspace: View {
         if activeJobCues.isEmpty { return "No cues loaded" }
         let flaggedCount = index.buckets[.flaggedOnly, default: 0]
         let verifiedCount = index.verified
-        return "\(flaggedCount) flagged • \(verifiedCount) verified of \(activeJobCues.count) cues"
+        return "\(flaggedCount) flagged • \(verifiedCount)/\(activeJobCues.count) verified"
     }
 
     var body: some View {

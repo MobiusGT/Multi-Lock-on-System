@@ -167,6 +167,7 @@ extension AppModel {
             // The disposable mirror follows committed SwiftData edits in order, including undo.
             enqueueCacheWrite { cache in try? cache.saveTranslationRevisions(revisions, jobUID: uid) }
         }
+        refreshTheaterQCSlots()
         return true
     }
 

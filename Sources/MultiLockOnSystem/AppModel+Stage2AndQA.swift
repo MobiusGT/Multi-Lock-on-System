@@ -425,7 +425,8 @@ extension AppModel {
             cue.noiseReason = foundNoText && (!output.isSourceHardsubOrNoise || reason.isEmpty) ? SubtitleCue.noTextReason : reason
             if cue.isNoise { noise += 1 }
             cue.isTextClipped = output.isTextClipped
-            cue.isTypeset = output.isTypeset
+            // A sign found outside the Crop Zones stays a sign, or it would lose its place on the picture.
+            cue.isTypeset = output.isTypeset || cue.isTypesetSweepProbe
             cue.typesetCategory = output.typesetCategory ?? ""
             cue.textColorHex = output.textColorHex ?? ""
             cue.stage2Confidence = output.confidence
@@ -464,7 +465,7 @@ extension AppModel {
                 zone: ZoneKind(rawValue: cue.zoneRaw) ?? .bottom,
                 startMs: cue.startMs,
                 endMs: cue.endMs,
-                isNoise: cue.isNoise
+                isNoise: cue.isNoise || cue.isSign
             )
         }
         let polished = polishesTiming ? SubtitleCleanupEngine.polishTimings(windows, rules: rules) : []

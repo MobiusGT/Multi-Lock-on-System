@@ -55,7 +55,7 @@ struct TimingFixerPage: View {
 
     private var subtitleText: String {
         if model.timingFixerCues.isEmpty {
-            return "Single-video subtitle timing audit & frame-accurate polish"
+            return "No script loaded"
         }
         let dialogueCount = model.timingFixerDialogueResults.count
         let issueCount = model.timingFixerIssueCount
@@ -214,7 +214,7 @@ struct TimingFixerPage: View {
         let safeCount = model.timingFixerSafeBatchAcceptCount
 
         return VStack(alignment: .leading, spacing: Space.sm) {
-            HStack(spacing: Space.sm) {
+            WrappingRow(spacing: Space.sm) {
                 AdaptiveOptionPicker(
                     "Reading Speed",
                     options: ReadingSpeedPreset.allCases,
@@ -261,8 +261,6 @@ struct TimingFixerPage: View {
                     )
                 }
 
-                Spacer(minLength: Space.sm)
-
                 Picker(
                     "Preview Slot",
                     selection: Binding(
@@ -279,9 +277,10 @@ struct TimingFixerPage: View {
                 .frame(width: 212)
                 .disabled(model.timingFixerVideoURL == nil || model.timingFixerCues.isEmpty)
                 .help("Toggle live PsychoFrame .ass overlay between Original (.primary) and Suggested (.secondary) with zero reparsing (A)")
+                .rowTrailing()
             }
 
-            HStack(spacing: Space.sm) {
+            WrappingRow(spacing: Space.sm) {
                 Picker("Filter", selection: $model.timingFixerFilter) {
                     ForEach(TimingFixerFilterMode.allCases) { mode in
                         Text(mode.title).tag(mode)
@@ -312,13 +311,12 @@ struct TimingFixerPage: View {
                         .help("Variable Frame Rate video detected. Linear FPS rescaling can drift on VFR sources.")
                 }
 
-                Spacer(minLength: Space.sm)
-
                 Toggle(isOn: Bindable(model).magneticTimelinePreferences.showInTimingFixer) {
                     Label("Timeline", systemImage: "rectangle.split.3x1")
                 }
                 .toggleStyle(.button)
                 .help("Show or hide the Magnetic Timeline lane under the waveform")
+                .rowTrailing()
 
                 InfoPopoverButton(
                     title: "Timing Fixer Shortcuts",

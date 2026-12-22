@@ -831,6 +831,7 @@ final class AppModel {
     func invalidateExportContext() {
         exportTarget = nil
         exportRevision &+= 1
+        refreshTheaterQCSlots()
     }
 
     var hasExportableJob: Bool {
@@ -995,6 +996,7 @@ final class AppModel {
 
     @ObservationIgnored var scanWatchdog: Task<Void, Never>?
     @ObservationIgnored var scanTimeout: Stage1Watchdog?
+    @ObservationIgnored var scanTimeLimits = Stage1Watchdog.Limits()
     @ObservationIgnored var extractionRunToken: UInt64 = 0
     @ObservationIgnored var extractionJobUID: UUID?
 
@@ -1177,6 +1179,7 @@ final class AppModel {
         }
         self.subCompareOnSessionMutated = { [weak self] in
             self?.persistCurrentSubCompareSession()
+            self?.refreshTheaterQCSlots()
         }
         syncMenuState()
         retryPendingSpotlightDeletions()

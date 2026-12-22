@@ -659,7 +659,7 @@ public enum ASSExporter: Sendable {
                 )
                 var tags = blurTags(.typeset)
                 if let bounds = cue.typesetBounds {
-                    let clamped = bounds.clamped()
+                    let clamped = bounds.clamped(minimum: 0.01)
                     let centerX = Int(((clamped.x + clamped.width / 2.0) * Double(playResX)).rounded())
                     let centerY = Int(((clamped.y + clamped.height / 2.0) * Double(playResY)).rounded())
                     tags.append("\\an5")

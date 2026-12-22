@@ -20,9 +20,9 @@ public enum AIDraftsWorkspaceMode: String, CaseIterable, Codable, Identifiable, 
 
     public var subtitle: String {
         switch self {
-        case .episodeDraft: "Opt-in English + ASCII Modified Hepburn Romaji .ass drafts"
-        case .translateCC: "Video-optional original-language CC subtitle translation"
-        case .translateForeignSubs: "Video-optional direct or transcript-grounded relay translation"
+        case .episodeDraft: "Opt-in English and Romaji"
+        case .translateCC: "Translate original CC"
+        case .translateForeignSubs: "Direct or relay translation"
         }
     }
 }

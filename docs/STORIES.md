@@ -332,12 +332,12 @@ Status: done
 ## Milestone 5 — Stage 1.5 Audio STT, Missing-Line Detector, Stage 2.5 Enrichment & Stage 3.5 QA
 
 ### S-019a Detect floating typeset signs and missed lines via fast full-episode sweep
-As the user, Stage 1 runs a fast sparse full-frame 720p sweep (`0.5–2.0 fps`, default `1.0 fps`) with my Bottom/Top zones and red Exclusion Masks blacked out, filters by script (`Latin / English Only` by default so raw in-world Japanese signs are ignored), drops single-frame flashes, refines surviving signs with `BoundaryRefiner` + `TemporalMedianCompositor`, saves exact `typesetBounds` for `.ass` `\pos(x,y)`, and queues them to Stage 2 tagged `isTypesetSweepProbe = true`.
+As the user, Stage 1 samples the full frame (`0.5–4.0 fps`, default `2.0 fps`) outside my Bottom/Top zones and red Exclusion Masks, filters by script (`Latin / English Only` by default so raw in-world Japanese signs are ignored), drops single-frame flashes, finds the exact first and last frame of each sign with `SubtitleTimingRefiner`, saves exact `typesetBounds` for `.ass` `\pos(x,y)`, and queues them to Stage 2 tagged `isTypesetSweepProbe = true`.
 Screens: settings-engines, capture-queue-progress
 Depends: S-015
 Acceptance:
-- [unit] `TypesetSweepFilter` ignores pure CJK/Kana signs under `Latin / English Only` while keeping English/Latin signs, and `TypesetSweepClusterer` rejects single-frame flashes while clustering persistent multi-frame signs and deduplicating auto-expanded zone cues.
-- [unit] `TypesetSweepFFmpeg` blacks out Bottom/Top zones and all Exclusion Masks via `drawbox` and scales frames to `≤ 720p`.
+- [unit] `TypesetSweepFilter` ignores pure CJK/Kana signs under `Latin / English Only` while keeping English/Latin signs, and `DynamicSignTracker` rejects single-frame flashes, credits, logos and moving text while holding stationary signs without repeating zone dialogue.
+- [unit] `TypesetSweepFFmpeg` blacks out all Exclusion Masks via `drawbox` and scales frames to `≤ 720p`.
 - [self] Live Stage 1 extraction catches a floating English sign outside the Bottom zone (`isTypesetSweepProbe = true` + `typesetBounds`) while ignoring a raw in-world Japanese sign (`渋谷駅`).
 UX:
 - Name: Full-Episode Typeset & Missing-Text Sweep (configurable inside Stage 1 `Advanced Parameters` in `Settings > Engines & Pipeline`, runs automatically at the end of Stage 1).
@@ -1118,6 +1118,20 @@ Acceptance:
 - [unit] `CueCoalescingEngineTests`: lines split by OCR noise and karaoke bursts become one cue after Stage 1 and Stage 2. Distinct lines, such as `Unit 01` and `Unit 02`, never do.
 - [unit] `CombineLinesTests`: **Combine with Next** (`⌥⌘M`), **Combine Selected Lines** and **Combine Near-Duplicates** each undo and redo in one step and refuse locked cues.
 - [unit] `Stage1TimingAccuracyTests`, `SubtitleNoiseFilterTests`, `CaptureZoneAutoDetectorTests` and `test_gemma4_ocr.py` cover exact times, noise, full-width zones and one crop per OCR call.
+Status: done
+
+### S-092 Full-episode reliability & editing in Theater QC
+As the user, Stage 1 finishes full episodes, signs are found without drawing a box, and I can fix a line in Theater QC while I watch it.
+Checkpoint: `17b`
+Screens: capture-queue, stt-compare, sub-compare, theater-qc
+Depends: S-019a, S-083, S-091
+Acceptance:
+- [unit] `Stage1WatchdogTests`: work longer than the deadline never trips the watchdog while it makes progress. A true stall and **Stop** end it at once.
+- [unit] `CaptureZoneAutoDetectorTests`: **Default Scan**, **Light Scan** and **Deep Scan** schedules, recurrence and cancellation.
+- [unit] `DynamicSignTrackerTests`, `Stage1SignTests`: signs become positioned cues. Dialogue, credits and noise do not.
+- [unit] `TheaterQCInlineEditTests`, `PsychoFramePlayerTests`: **Bands** and **Overlay** defaults, one-step undo, locks, volume, mute and speed.
+- [unit] `ClearSTTResultsTests`: **Clear STT Results** keeps text, timing and locks, also after a reload.
+- [snap] `tools/check-layout.swift` fails when a label is cut short. All pages and Theater QC pass at 880×560 and 1160×760.
 Status: done
 
 ---
