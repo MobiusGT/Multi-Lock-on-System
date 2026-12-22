@@ -549,16 +549,21 @@ final class EngineManager {
         }
     }
 
+    /// Built-in and user-added models that the locked `mlx-lm` can load.
+    private func localLLMModels(modelCache: ModelCacheManager) -> [String] {
+        var list = LocalModelSpec.localLLMCatalog.map(\.repoID)
+        for custom in modelCache.customModelIDs(for: .visionLLM) where !list.contains(custom) && LocalLLMSupport.supports(custom) {
+            list.append(custom)
+        }
+        return list
+    }
+
     func modelsForStage25Translator(modelCache: ModelCacheManager) -> [String] {
         switch configuration.translatorEngine {
         case .cloudLLM:
             return cachedGeminiModels
         case .localLLM:
-            var list = LocalModelSpec.visionCatalog.map(\.repoID)
-            for custom in modelCache.customModelIDs(for: .visionLLM) where !list.contains(custom) {
-                list.append(custom)
-            }
-            return list
+            return localLLMModels(modelCache: modelCache)
         case .remoteLAN:
             if let server = remoteServer(id: configuration.stage25RemoteServerID), !server.discoveredModels.isEmpty {
                 return server.discoveredModels
@@ -574,11 +579,7 @@ final class EngineManager {
         case .geminiAPI:
             return cachedGeminiModels
         case .localLLM:
-            var list = LocalModelSpec.visionCatalog.map(\.repoID)
-            for custom in modelCache.customModelIDs(for: .visionLLM) where !list.contains(custom) {
-                list.append(custom)
-            }
-            return list
+            return localLLMModels(modelCache: modelCache)
         case .remoteLAN:
             if let server = remoteServer(id: configuration.stage35RemoteServerID), !server.discoveredModels.isEmpty {
                 return server.discoveredModels
@@ -599,7 +600,7 @@ final class EngineManager {
         let recommended = MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: budgetGB)
         if configuration.stage2Model != recommended {
             configuration.stage2Model = recommended
-            configuration.translatorModel = recommended
+            configuration.translatorModel = MemoryBudgetPolicy.recommendedLocalLLMModelID(forBudgetGB: budgetGB)
         }
     }
 
@@ -701,6 +702,7 @@ final class EngineManager {
             context.foundationAvailability = SystemLanguageModel.default.availability
         }
         context.visionFallback = modelCache.recommendedVisionModelID
+        context.llmFallback = modelCache.recommendedLocalLLMModelID
         context.keys = Set(keyPresence.compactMap { $0.value ? $0.key : nil })
         context.failedKeys = rejectedKeys
         context.profiles = remoteServers

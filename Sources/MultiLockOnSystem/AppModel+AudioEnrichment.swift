@@ -375,7 +375,7 @@ extension AppModel {
                 }
             } else {
                 fallbackEngine = TranslatorEngine.localLLM.rawValue
-                fallbackModel = modelCache.localReference(modelCache.recommendedVisionModelID)
+                fallbackModel = modelCache.localReference(modelCache.recommendedLocalLLMModelID)
             }
         }
 
@@ -595,7 +595,7 @@ extension AppModel {
             result.tieBreakerBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: server)
             env = try WorkerEndpointRole.tieBreaker.remoteEnvironment(server, token: engines.readRemoteServerToken(for: server))
         case .localLLM:
-            result.tieBreakerModel = modelCache.localReference(cfg.translatorModel.isEmpty ? modelCache.recommendedVisionModelID : cfg.translatorModel)
+            result.tieBreakerModel = modelCache.localReference(cfg.translatorModel.isEmpty ? modelCache.recommendedLocalLLMModelID : cfg.translatorModel)
             env = [:]
         case .appleFoundationModels:
             throw Stage15RunnerError.unsupportedLocalModel("Choose automatic reconciliation without the MOSS LLM tie-breaker.")

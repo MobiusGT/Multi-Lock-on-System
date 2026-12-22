@@ -20,6 +20,7 @@ from PIL import Image
 
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMNotInstalledError, MLXVLMSession
 from multi_lock_on_system_worker.provider_http import client_args, gemini_client, post
 from multi_lock_on_system_worker.safety import confined_bytes, bounded_json, output_directory, prompt_field, strip_json_fences
 from multi_lock_on_system_worker.stage2_ocr import normalize_gemini_thinking_level
@@ -566,41 +567,22 @@ class MLXVLMRawSignProvider:
         prompt: str,
         config: RawSignProviderConfig,
     ) -> str:
+        # Each sign is its own image, so every crop already gets the full vision budget.
+        images = [Image.open(BytesIO(data)).convert("RGB") for _, data in crops]
+        session = MLXVLMSession()
+        self.last_usage = (0, 0, 0)
         try:
-            import mlx_vlm
-            from mlx_vlm.prompt_utils import apply_chat_template
-        except ImportError as exc:
-            raise RawSignOCRError(
-                "mlx-vlm is not installed. Enable 'Local Vision LLM (mlx-vlm)' in Settings > Dependencies."
-            ) from exc
-
-        model = None
-        processor = None
-        try:
-            model, processor = mlx_vlm.load(config.model)
-            images = [Image.open(BytesIO(data)).convert("RGB") for _, data in crops]
-            full_prompt = f"{RAW_SIGN_SYSTEM_INSTRUCTION}\n\n{prompt}"
-            formatted = apply_chat_template(
-                processor,
-                model.config,
-                full_prompt,
-                num_images=len(images),
+            return session.transcribe(
+                config.model,
+                system=RAW_SIGN_SYSTEM_INSTRUCTION,
+                prompt=prompt,
+                images=images,
+                temperature=config.temperature,
             )
-            output = mlx_vlm.generate(
-                model,
-                processor,
-                formatted,
-                image=images,
-                temp=float(config.temperature),
-                max_tokens=4096,
-            )
-            self.last_usage = (0, 0, 0)
-            if isinstance(output, str):
-                return output
-            return str(getattr(output, "text", output))
+        except MLXVLMNotInstalledError as exc:
+            raise RawSignOCRError(str(exc)) from exc
         finally:
-            del model
-            del processor
+            session.close()
             release_accelerator_memory("raw_sign_ocr_mlx_vlm")
 
 

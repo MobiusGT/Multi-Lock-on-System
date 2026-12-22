@@ -130,15 +130,16 @@ public enum MemoryBudgetPolicy: Sendable {
         return effective > safeBudgetGB(totalMemoryGB: totalMemoryGB) + 0.05
     }
 
-    /// Auto-recommended flagship Vision OCR model for a given active RAM budget.
+    /// Auto-recommended Vision OCR model for a given active RAM budget.
+    /// Gemma 4 is never picked: it resizes each image to a fixed token budget and misreads small, dense subtitles.
     public static func recommendedVisionModelID(forBudgetGB budgetGB: Double) -> String {
         switch budgetGB {
         case ..<6.0:
             "mlx-community/PaddleOCR-VL-1.8-8bit"
         case 6.0..<10.0:
-            "mlx-community/gemma-4-e4b-it-4bit"
+            "mlx-community/Qwen3.5-4B-MLX-8bit"
         case 10.0..<18.0:
-            "mlx-community/gemma-4-12b-it-4bit"
+            "mlx-community/Qwen3.5-9B-6bit"
         case 18.0..<33.0:
             "mlx-community/Qwen3.8-27B-4bit"
         case 33.0..<46.0:
@@ -146,6 +147,14 @@ public enum MemoryBudgetPolicy: Sendable {
         default:
             "mlx-community/Qwen4-35B-A3B-oQ6e-mtp"
         }
+    }
+
+    /// Recommended Local LLM for Stage 2.5 and Stage 3.5. Reuses the Vision OCR pick when `mlx-lm` can load it,
+    /// so one download covers both roles.
+    public static func recommendedLocalLLMModelID(forBudgetGB budgetGB: Double) -> String {
+        let vision = recommendedVisionModelID(forBudgetGB: budgetGB)
+        if LocalLLMSupport.supports(vision) { return vision }
+        return budgetGB < 18.0 ? "mlx-community/Qwen3.5-4B-MLX-8bit" : "mlx-community/Qwen3.8-27B-4bit"
     }
 
     /// Computes live fit rating for any built-in or user-added model against the active RAM budget.

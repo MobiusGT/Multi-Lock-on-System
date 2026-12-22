@@ -1,0 +1,104 @@
+import Foundation
+import Testing
+@testable import MultiLockOnSystemKit
+
+@Suite("Local LLM and local OCR model support")
+struct LocalLLMSupportTests {
+    @Test("Every listed Local LLM uses an architecture that the locked mlx-lm can load")
+    func listedModelsAreSupported() throws {
+        #expect(!LocalModelSpec.localLLMCatalog.isEmpty)
+        for spec in LocalModelSpec.localLLMCatalog {
+            let type = try #require(LocalLLMSupport.catalogModelTypes[spec.repoID], "Record the model_type of \(spec.repoID)")
+            #expect(LocalLLMSupport.supportedModelTypes.contains(type))
+        }
+        // Every vision entry needs a recorded architecture, or it could slip past the check above.
+        for spec in LocalModelSpec.visionCatalog {
+            #expect(LocalLLMSupport.catalogModelTypes[spec.repoID] != nil, "\(spec.repoID)")
+        }
+        let listed = LocalModelSpec.localLLMCatalog.map(\.repoID)
+        #expect(!listed.contains { $0.contains("Qwen4") })
+        #expect(TranslatorEngine.localLLM.recommendedModels == listed)
+        #expect(Stage35QAEngine.localLLM.recommendedModels == listed)
+    }
+
+    @Test("The support table was read from the mlx-lm version in worker/uv.lock")
+    func tableMatchesLockedVersion() throws {
+        let lock = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "worker/uv.lock")
+        let text = try String(contentsOf: lock, encoding: .utf8)
+        #expect(
+            text.contains("name = \"mlx-lm\"\nversion = \"\(LocalLLMSupport.verifiedVersion)\""),
+            "mlx-lm changed. Recheck LocalLLMSupport.supportedModelTypes against the new release."
+        )
+    }
+
+    @Test("Every RAM budget recommends a listed Local LLM and never Gemma 4 for OCR",
+          arguments: [4.0, 6.0, 8.0, 12.0, 17.9, 18.0, 24.0, 26.0, 36.0, 48.0, 96.0])
+    func recommendations(budget: Double) {
+        let listed = LocalModelSpec.localLLMCatalog.map(\.repoID)
+        #expect(listed.contains(MemoryBudgetPolicy.recommendedLocalLLMModelID(forBudgetGB: budget)))
+        let vision = MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: budget)
+        #expect(LocalModelSpec.visionCatalog.contains { $0.repoID == vision })
+        #expect(!vision.contains("gemma"))
+        let preset = EngineRegistry.configuration(for: .localOffline, visionBudgetGB: budget)
+        #expect(LocalLLMSupport.supports(preset.translatorModel))
+    }
+
+    @Test("Custom repositories are kept unless their family cannot load", arguments: [
+        ("mlx-community/Qwen4-35B-A3B-oQ4e-mtp", false),
+        ("someone/qwen-4-35b-mlx", false),
+        ("/Models/PaddleOCR-VL-1.8", false),
+        ("mlx-community/Qwen3.5-4B-MLX-4bit", true),
+        ("someone/Qwen-4B-Chat", true),
+        ("/Models/Qwen4/my-llama", true),
+    ])
+    func customRepositories(id: String, supported: Bool) {
+        #expect(LocalLLMSupport.supports(id) == supported)
+    }
+
+    @Test("Saved Qwen 4 Local LLM selections move to a supported model and keep Vision OCR choices")
+    func migratesSavedSelections() throws {
+        let qwen4 = "mlx-community/Qwen4-35B-A3B-oQ3e-mtp"
+        var saved = EngineConfiguration()
+        saved.stage2Engine = .mlxVLM
+        saved.stage2Model = qwen4
+        saved.translatorEngine = .localLLM
+        saved.translatorModel = qwen4
+        saved.stage35Engine = .localLLM
+        saved.stage35Model = "mlx-community/Qwen4-35B-A3B-oQ6e-mtp"
+        let loaded = try JSONDecoder().decode(EngineConfiguration.self, from: JSONEncoder().encode(saved))
+        #expect(loaded.translatorModel == "mlx-community/Qwen3.8-27B-4bit")
+        #expect(loaded.stage35Model == "mlx-community/Qwen3.8-27B-4bit")
+        #expect(loaded.stage2Model == qwen4, "mlx-vlm supports Qwen 4 for Vision OCR")
+        #expect(loaded.lastModelMigrationNotice?.contains("Qwen4-35B-A3B-oQ6e-mtp →") == true)
+
+        // A LAN server runs its own runtime, so its model name stays.
+        saved.translatorEngine = .remoteLAN
+        saved.stage35Engine = .remoteLAN
+        let remote = try JSONDecoder().decode(EngineConfiguration.self, from: JSONEncoder().encode(saved))
+        #expect(remote.translatorModel == qwen4)
+        #expect(remote.lastModelMigrationNotice == nil)
+    }
+
+    @Test("Only affected local OCR caches are read again")
+    func fingerprintsInvalidateLocalOCR() {
+        func stage2(_ engine: Stage2VisionEngine, _ model: String) -> String {
+            var engines = EngineConfiguration()
+            engines.stage2Engine = engine
+            engines.stage2Model = model
+            let preset = ShowPresetSnapshot(
+                sourceLanguage: "jpn", bottomZone: .defaultBottomZone, hasTopZone: false, topZone: .defaultTopZone,
+                exclusionMasks: [], styleSampleFilenames: [], timingRules: .default, glossaryEntries: []
+            )
+            return StageCacheManager.computeFingerprints(inputs: StageCacheInputs(
+                sourcePath: "/tmp/ep01.mkv", videoWidth: 1920, videoHeight: 1080, durationSeconds: 1440,
+                selectedAudioTrackIndex: 0, preset: preset, engines: engines
+            )).stage2
+        }
+        // Hashes recorded before 16d. Cloud and unaffected LAN caches must keep them.
+        #expect(stage2(.geminiAPI, "gemini-4-hydrogen") == "9fa76a646263313d41645d8eea751adb74a7e42624460ffb3c0acc103d8a82c0")
+        #expect(stage2(.remoteLAN, "qwen3.8:27b") == "968aae711d2f6dd15e6e3833a93300afd95bd397adbfac49109a843391bb41f2")
+        #expect(stage2(.mlxVLM, "mlx-community/gemma-4-31b-it-4bit") != "83895c9433a5db2720d0afbb767ebb205ba4f58f986d4f6ecc8ec91b64f4ab33")
+        #expect(stage2(.remoteLAN, "gemma4:31b") != "b4eba7cf6e08e8fef4eb2b37e949d42f699759e5ce2dae9fffbeda1d6ebcfadd")
+    }
+}

@@ -101,6 +101,7 @@ public struct EngineReadinessContext: Sendable {
     public var foundationAvailability: SystemLanguageModel.Availability?
     public var sourceLanguage = "jpn"
     public var visionFallback = MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: 24)
+    public var llmFallback = MemoryBudgetPolicy.recommendedLocalLLMModelID(forBudgetGB: 24)
     public var requireWavLM = false
 
     public init() {}
@@ -348,7 +349,9 @@ public struct EngineReadinessContext: Sendable {
                 let model = profile.discoveredModels.first ?? defaults.first ?? ""
                 items.append(remote(profile.id, model: model, audio: stt))
             } else {
-                items.append(stt ? audio(defaultAudio) : .local(stage == .stage2VisionOCR ? .mlxVLM : .mlxLM, model: visionFallback))
+                items.append(stt ? audio(defaultAudio) : (stage == .stage2VisionOCR
+                    ? .local(.mlxVLM, model: visionFallback)
+                    : .local(.mlxLM, model: llmFallback)))
             }
         }
         return items

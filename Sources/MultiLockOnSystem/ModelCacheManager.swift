@@ -96,6 +96,10 @@ final class ModelCacheManager {
         MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: effectiveBudgetGB)
     }
 
+    var recommendedLocalLLMModelID: String {
+        MemoryBudgetPolicy.recommendedLocalLLMModelID(forBudgetGB: effectiveBudgetGB)
+    }
+
     var allModelSpecs: [LocalModelSpec] {
         LocalModelSpec.catalog + customModels
     }

@@ -406,8 +406,7 @@ final class AppModel {
     var showSTTRomanized: Bool = true
     var showSTTEnglish: Bool = true
 
-    @ObservationIgnored var fullFrameGeneration: UInt64 = 0
-    @ObservationIgnored var fullFrameProcess: LocalProcessBox?
+    @ObservationIgnored var cueStills = CueStillLoader()
 
     var subCompareAlignmentTask: Task<Void, Never>?
     var subCompareRealignmentSummary: SubCompareRealignmentSummary?
@@ -857,6 +856,10 @@ final class AppModel {
     }
     var selectedPresetUID: UUID? { didSet { exportRevision &+= 1 } }
     var selectedOverlayRegion: OverlayRegionSelection = .bottomZone
+    /// Auto-Detect Zones run (`AppModel+CaptureZones.swift`).
+    var captureZoneStatus: CaptureZoneDetectionStatus?
+    @ObservationIgnored var captureZoneRunID = UUID()
+    @ObservationIgnored var captureZoneTask: Task<Void, Never>?
     var scrubTimestampByJob: [UUID: Double] = [:]
     var searchText: String = ""
     var showFindReplaceBar: Bool = false
@@ -1131,7 +1134,8 @@ final class AppModel {
                 self.stopExtraction()
                 self.engines.cancelBackgroundWork()
                 self.frameScrubber.cancelAll()
-                self.fullFrameProcess?.cancel()
+                self.cueStills.cancelAll()
+                self.cancelCaptureZoneDetection()
                 self.inspectionTask?.cancel()
                 self.sessionLoadTask?.cancel()
                 self.cancelSubCompareImports()
@@ -1178,7 +1182,8 @@ final class AppModel {
         subCompareReferenceTask?.cancel()
         for task in subCompareImportTasks.values { task.cancel() }
         batchRecoveryTask?.cancel()
-        fullFrameProcess?.cancel()
+        cueStills.cancelAll()
+        captureZoneTask?.cancel()
         scanWatchdog?.cancel()
         extractionTask?.cancel()
         batchTask?.cancel()

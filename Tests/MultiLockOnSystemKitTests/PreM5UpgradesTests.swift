@@ -14,6 +14,8 @@ struct PreM5UpgradesTests {
             ("mrjnzzz/Haas-ja-v1.0-mlx", "~1.8 GB RAM · ~1.2 GB Storage"),
             ("jaykwok/MOSS-Transcribe-Diarize-JA-Anime", "~2.5 GB RAM · ~1.8 GB Storage"),
             ("mlx-community/PaddleOCR-VL-1.8-8bit", "~1.9 GB RAM · ~1.1 GB Storage"),
+            ("mlx-community/Qwen3.5-4B-MLX-8bit", "~6.3 GB RAM · ~5.2 GB Storage"),
+            ("mlx-community/Qwen3.5-9B-6bit", "~9.8 GB RAM · ~8.2 GB Storage"),
             ("mlx-community/gemma-4-e4b-it-4bit", "~6.5 GB RAM · ~5.2 GB Storage"),
             ("mlx-community/gemma-4-12b-it-4bit", "~9.5 GB RAM · ~7.8 GB Storage"),
             ("mlx-community/gemma-4-26b-a4b-it-4bit", "~17.0 GB RAM · ~15.3 GB Storage"),

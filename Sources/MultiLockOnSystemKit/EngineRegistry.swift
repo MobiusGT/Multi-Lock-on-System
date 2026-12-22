@@ -312,7 +312,7 @@ public enum TranslatorEngine: String, CaseIterable, Identifiable, Codable, Senda
         switch self {
         case .appleFoundationModels: ["SystemLanguageModel"]
         case .cloudLLM: GeminiModelCatalog.fallbackModels
-        case .localLLM: LocalModelSpec.visionCatalog.map(\.repoID)
+        case .localLLM: LocalModelSpec.localLLMCatalog.map(\.repoID)
         case .remoteLAN: ["qwen3.8:27b", "gemma4:31b"]
         case .deepl: ["deepl-pro", "deepl-free"]
         case .disabled: []
@@ -355,7 +355,7 @@ public enum Stage35QAEngine: String, CaseIterable, Identifiable, Codable, Sendab
         case .disabled: []
         case .geminiAPI: GeminiModelCatalog.fallbackModels
         case .openAICustom: HostedModelDescriptor.customAPIModels
-        case .localLLM: LocalModelSpec.visionCatalog.map(\.repoID)
+        case .localLLM: LocalModelSpec.localLLMCatalog.map(\.repoID)
         case .remoteLAN: ["qwen3.8:27b", "gemma4:31b"]
         }
     }
@@ -540,6 +540,12 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
             if !migrations.contains(note) { migrations.append(note) }
             return replacement
         }
+        func migratedLocalLLM(_ model: String, isLocalLLM: Bool) -> String {
+            guard isLocalLLM, let replacement = LocalLLMSupport.replacement(for: model) else { return model }
+            let note = "\(model) → \(replacement)"
+            if !migrations.contains(note) { migrations.append(note) }
+            return replacement
+        }
         stage1Engine = try c.decodeIfPresent(Stage1Engine.self, forKey: .stage1Engine) ?? .appleVision
         stage1ScanFPS = try c.decodeIfPresent(Double.self, forKey: .stage1ScanFPS) ?? 4.0
         stage1SimilarityThreshold = try c.decodeIfPresent(Double.self, forKey: .stage1SimilarityThreshold) ?? 0.85
@@ -602,6 +608,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         translatorEngine = try c.decodeIfPresent(TranslatorEngine.self, forKey: .translatorEngine) ?? .cloudLLM
         translatorModel = try c.decodeIfPresent(String.self, forKey: .translatorModel) ?? GeminiModelCatalog.defaultVisionModelID
         translatorModel = migrated(translatorModel, hosted: translatorEngine == .cloudLLM)
+        translatorModel = migratedLocalLLM(translatorModel, isLocalLLM: translatorEngine == .localLLM)
         stage25BatchSize = try c.decodeIfPresent(Int.self, forKey: .stage25BatchSize) ?? 25
         stage25Temperature = try c.decodeIfPresent(Double.self, forKey: .stage25Temperature) ?? 0.1
         stage25RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage25RemoteServerID)
@@ -609,6 +616,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage35Engine = try c.decodeIfPresent(Stage35QAEngine.self, forKey: .stage35Engine) ?? .geminiAPI
         stage35Model = try c.decodeIfPresent(String.self, forKey: .stage35Model) ?? GeminiModelCatalog.defaultQAModelID
         stage35Model = migrated(stage35Model, hosted: stage35Engine.apiKeyAccount != nil)
+        stage35Model = migratedLocalLLM(stage35Model, isLocalLLM: stage35Engine == .localLLM)
         let rawStage35Thinking = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .stage35GeminiThinkingLevel) ?? .medium
         stage35GeminiThinkingLevel = GeminiModelCatalog.clampedThinkingLevel(rawStage35Thinking, for: stage35Model)
         stage35Temperature = try c.decodeIfPresent(Double.self, forKey: .stage35Temperature) ?? 0.1
@@ -651,7 +659,7 @@ public enum EngineRegistry: Sendable {
             config.stage2Model = recommendedLocalVLM
             config.romanizerEngine = .deterministic
             config.translatorEngine = .localLLM
-            config.translatorModel = recommendedLocalVLM
+            config.translatorModel = MemoryBudgetPolicy.recommendedLocalLLMModelID(forBudgetGB: visionBudgetGB)
             config.stage35Engine = .disabled
             config.stage35Model = ""
 

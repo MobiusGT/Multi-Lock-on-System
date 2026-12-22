@@ -66,7 +66,7 @@ struct EngineRegistryTests {
         #expect(EngineRegistry.requiredExtras(for: offline24) == [.audioHF, .mlxVLM, .mlxLM, .romanize])
 
         let offline12 = EngineRegistry.configuration(for: .localOffline, visionBudgetGB: 12.0)
-        #expect(offline12.stage2Model == "mlx-community/gemma-4-12b-it-4bit")
+        #expect(offline12.stage2Model == "mlx-community/Qwen3.5-9B-6bit")
 
         let offline48 = EngineRegistry.configuration(for: .localOffline, visionBudgetGB: 48.0)
         #expect(offline48.stage2Model == "mlx-community/Qwen4-35B-A3B-oQ6e-mtp")

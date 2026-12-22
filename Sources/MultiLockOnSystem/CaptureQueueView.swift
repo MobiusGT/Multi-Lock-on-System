@@ -239,38 +239,44 @@ struct CaptureQueuePage: View {
                     } description: {
                         Text("Drop videos, folders, decrypted Blu-ray BDMV folders, VobSub (.idx/.sub), VOB+IFO, or DVD VIDEO_TS here to configure zones and extract subtitles.")
                     } actions: {
-                        HStack(spacing: Space.sm) {
-                            Button("Add Video…") {
-                                presentAddVideoPanel()
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .help("Choose one or more video or subtitle files to add to the Queue (Command-O)")
+                        VStack(spacing: Space.sm) {
+                            HStack(spacing: Space.sm) {
+                                Button("Add Video…") {
+                                    presentAddVideoPanel()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .help("Choose one or more video or subtitle files to add to the Queue (Command-O)")
 
-                            Button("Add Folder…") {
-                                presentAddFolderPanel()
+                                Button("Add Folder…") {
+                                    presentAddFolderPanel()
+                                }
+                                .buttonStyle(.bordered)
+                                .help("Recursively scan a folder to batch-import videos, VobSub pairs, and DVD titles (Shift-Command-O)")
                             }
-                            .buttonStyle(.bordered)
-                            .help("Recursively scan a folder to batch-import videos, VobSub pairs, and DVD titles (Shift-Command-O)")
 
-                            Button("Open Blu-ray Folder (BDMV)…") {
-                                presentOpenBDMVPanel()
-                            }
-                            .buttonStyle(.bordered)
-                            .help("Inspect a decrypted Blu-ray disc root, BDMV folder, or .mpls playlist to preview or remux episodes")
+                            HStack(spacing: Space.sm) {
+                                Button("Open Blu-ray Folder (BDMV)…") {
+                                    presentOpenBDMVPanel()
+                                }
+                                .buttonStyle(.bordered)
+                                .help("Inspect a decrypted Blu-ray disc root, BDMV folder, or .mpls playlist to preview or remux episodes")
 
-                            Button("Restore Archive…") {
-                                model.presentRestoreProjectArchivePanel()
-                            }
-                            .buttonStyle(.bordered)
-                            .help("Restore a SHA-256 verified .mlosarchive complete project backup into your library")
+                                Button("Restore Archive…") {
+                                    model.presentRestoreProjectArchivePanel()
+                                }
+                                .buttonStyle(.bordered)
+                                .help("Restore a SHA-256 verified .mlosarchive complete project backup into your library")
 
-                            Button("Open CC0 Sample Project") {
-                                _ = model.openBundledCC0SampleProject()
+                                Button("Open CC0 Sample Project") {
+                                    _ = model.openBundledCC0SampleProject()
+                                }
+                                .buttonStyle(.bordered)
+                                .accessibilityLabel("Open Bundled CC0 Sample Project")
+                                .help("Load a 100% original CC0 12-cue anime sample project offline with Character Sheet, Glossary, Translator Note, and QC demo cue")
                             }
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel("Open Bundled CC0 Sample Project")
-                            .help("Load a 100% original CC0 12-cue anime sample project offline with Character Sheet, Glossary, Translator Note, and QC demo cue")
                         }
+                        // Two fixed-size rows fit the minimum window width without shortening a label.
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .gridProbe("empty", area: "page")
@@ -291,6 +297,11 @@ struct CaptureQueuePage: View {
                         bdmvAndRelinkBanners
                         ExtractionProgressCard()
                             .kitMotion(.gentle, value: model.isExtracting)
+
+                        if let job = selectedJob, job.status == .completed, !job.isAIDraft, !model.isExtracting {
+                            NextStepBanner(job: job)
+                                .id(job.uid)
+                        }
 
                         if let job = selectedJob,
                            !job.inputSourceKind.isBitmapSubtitle,
@@ -386,6 +397,9 @@ struct CaptureQueuePage: View {
                                 onRemoveExclusionMask: { maskID in
                                     guard let presetUID = activePreset?.uid else { return }
                                     model.removeExclusionMask(maskID, for: presetUID, undoManager: undoManager)
+                                },
+                                onAutoDetectZones: {
+                                    model.autoDetectCaptureZones(for: job.uid, undoManager: undoManager)
                                 },
                                 onResetZones: {
                                     guard let presetUID = activePreset?.uid else { return }
@@ -820,6 +834,7 @@ private struct SelectedJobMetadataCard: View {
     let onToggleTopZone: () -> Void
     let onAddExclusionMask: () -> Void
     let onRemoveExclusionMask: (UUID) -> Void
+    let onAutoDetectZones: () -> Void
     let onResetZones: () -> Void
     let onCaptureStyleSample: () -> Void
     let onRemoveStyleSample: (UUID) -> Void
@@ -915,6 +930,7 @@ private struct SelectedJobMetadataCard: View {
                         onToggleTopZone: onToggleTopZone,
                         onAddExclusionMask: onAddExclusionMask,
                         onRemoveExclusionMask: onRemoveExclusionMask,
+                        onAutoDetectZones: onAutoDetectZones,
                         onResetZones: onResetZones
                     )
                     .id(job.uid)
@@ -1204,6 +1220,7 @@ private struct VideoFrameScrubberSection: View {
     let onToggleTopZone: () -> Void
     let onAddExclusionMask: () -> Void
     let onRemoveExclusionMask: (UUID) -> Void
+    let onAutoDetectZones: () -> Void
     let onResetZones: () -> Void
 
     @State private var isDraggingSlider = false
@@ -1239,6 +1256,10 @@ private struct VideoFrameScrubberSection: View {
 
     private var topZone: NormalizedRect {
         activePreset?.topZone ?? .defaultTopZone
+    }
+
+    private var zoneStatus: CaptureZoneDetectionStatus? {
+        model.captureZoneStatus.flatMap { $0.jobUID == job.uid ? $0 : nil }
     }
 
     private var exclusionMasks: [ExclusionMask] {
@@ -1448,7 +1469,7 @@ private struct VideoFrameScrubberSection: View {
             }
             .kitGlassContainer(spacing: Space.sm)
 
-            HStack(spacing: Space.sm) {
+            WrappingRow(spacing: Space.sm) {
                 Toggle(isOn: Binding(
                     get: { hasTopZone },
                     set: { _ in onToggleTopZone() }
@@ -1460,6 +1481,21 @@ private struct VideoFrameScrubberSection: View {
                 .controlSize(.small)
                 .disabled(activePreset == nil)
                 .help("Enable or disable the optional Top Zone for \\an8 upper subtitles and signs (⌘Z to undo)")
+
+                if zoneStatus?.isRunning == true {
+                    Button("Stop Detecting", systemImage: "stop.fill") {
+                        model.cancelCaptureZoneDetection()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Stop reading frames and keep the current zones")
+                } else {
+                    Button("Auto-Detect Zones", systemImage: "text.viewfinder", action: onAutoDetectZones)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(activePreset == nil || job.durationSeconds <= 0)
+                        .help("Read \(CaptureZoneSampler.sampleCount) frames on this Mac and fit the zones to recurring subtitles (⌘Z to undo)")
+                }
 
                 Button {
                     onAddExclusionMask()
@@ -1489,8 +1525,14 @@ private struct VideoFrameScrubberSection: View {
                 .controlSize(.small)
                 .disabled(activePreset == nil)
                 .help("Restore Bottom and Top Zones to default coordinates (⌘Z to undo)")
+            }
 
-                Spacer()
+            HStack(spacing: Space.sm) {
+                if let zoneStatus {
+                    CaptureZoneStatusLabel(phase: zoneStatus.phase)
+                }
+
+                Spacer(minLength: 0)
 
                 HStack(spacing: Space.xs) {
                     Text(selectedRegionReadout)
@@ -1501,10 +1543,101 @@ private struct VideoFrameScrubberSection: View {
 
                     InfoPopoverButton(
                         title: "Crop Zones & Exclusion Masks",
-                        message: "Bottom (green) and optional Top (\\an8, dashed blue) Include Zones tell Stage 1 where to scan for burned-in subtitles. Red diagonally hatched Exclusion Masks are painted solid black via ffmpeg drawbox before cropping so broadcast clocks, channel bugs, and corner watermarks never trigger false cues. Click any region and press arrow keys (⇧ for 16 px, ⌥+arrows to resize) to adjust precisely without a pointer."
+                        message: "Bottom (green) and optional Top (\\an8, dashed blue) Include Zones tell Stage 1 where to scan for burned-in subtitles. Red diagonally hatched Exclusion Masks are painted solid black via ffmpeg drawbox before cropping so broadcast clocks, channel bugs, and corner watermarks never trigger false cues. Auto-Detect Zones reads a few frames on this Mac and fits the zones to subtitles that recur. It runs only when you click it. Click any region and press arrow keys (⇧ for 16 px, ⌥+arrows to resize) to adjust precisely without a pointer."
                     )
                 }
             }
+        }
+    }
+}
+
+/// Progress and result of Auto-Detect Zones, shown beside the zone readout.
+private struct CaptureZoneStatusLabel: View {
+    let phase: CaptureZoneDetectionStatus.Phase
+
+    var body: some View {
+        switch phase {
+        case .running(let finished, let total):
+            HStack(spacing: Space.sm) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Reading frame \(finished + 1) of \(total)…")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+        case .found(let message):
+            result(message, symbol: "checkmark.circle.fill", color: Surface.success)
+        case .notFound(let message):
+            result(message, symbol: "info.circle", color: .secondary)
+        case .failed(let message):
+            result(message, symbol: "exclamationmark.triangle.fill", color: Surface.warning)
+        }
+    }
+
+    private func result(_ message: String, symbol: String, color: Color) -> some View {
+        Label(message, systemImage: symbol)
+            .font(.caption)
+            .foregroundStyle(color)
+            .lineLimit(2)
+            .help(message)
+    }
+}
+
+/// Summarizes a finished job and opens the workspace that needs attention next.
+private struct NextStepBanner: View {
+    @Environment(AppModel.self) private var model
+    @Query private var cues: [SubtitleCue]
+    private let job: ExtractionJob
+
+    init(job: ExtractionJob) {
+        self.job = job
+        let uid = job.uid
+        _cues = Query(filter: #Predicate<SubtitleCue> { $0.jobUID == uid && !$0.isNoise })
+    }
+
+    private var counts: ExtractionNextStep.Counts {
+        var counts = ExtractionNextStep.Counts(cues: cues.count)
+        for cue in cues {
+            if cue.isFlagged { counts.flagged += 1 }
+            guard !cue.sttOriginal.isEmpty || !cue.sttEnglish.isEmpty else { continue }
+            counts.sttLines += 1
+            guard !cue.isVerified else { continue }
+            counts.sttUnverified += 1
+            if cue.isMissingLineProbe || cue.flagReasons.contains(CueFlagReason.sttMeaningDivergence.rawValue) {
+                counts.sttMismatches += 1
+            }
+        }
+        return counts
+    }
+
+    var body: some View {
+        if let step = ExtractionNextStep.recommend(counts, canOpenTheaterQC: model.canOpenTheaterQC(.job(job.uid))) {
+            InlineBanner(
+                symbol: "checkmark.circle.fill",
+                title: "Next Step",
+                detail: step.summary,
+                tone: .ready,
+                actionTitle: step.primary.title,
+                actionHelp: step.primary.help,
+                secondaryActionTitle: step.secondary?.title,
+                secondaryActionHelp: step.secondary?.help ?? "",
+                secondaryAction: step.secondary.map { action in { open(action.destination) } }
+            ) {
+                open(step.primary.destination)
+            }
+            .gridProbe("next-step", area: "page")
+        }
+    }
+
+    private func open(_ destination: ExtractionNextStep.Destination) {
+        // The job may be shown only because it is first in the queue. The other pages need an explicit selection.
+        model.selectedJobUID = job.uid
+        switch destination {
+        case .sttCompare: model.sidebar = .sttCompare
+        case .flaggedReview: model.sidebar = .flaggedReview
+        case .theaterQC: model.openTheaterQC(scope: .job(job.uid))
+        case .export: model.exportTriggerCount += 1
         }
     }
 }

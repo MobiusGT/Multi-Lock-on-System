@@ -20,6 +20,7 @@ from multi_lock_on_system_worker.contact_sheet import (
     CueSpec,
     GlossaryEntrySpec,
     STTSnippetSpec,
+    Stage2Batch,
     StyleSampleSpec,
     safe_image_bytes,
     build_contact_sheet,
@@ -28,6 +29,7 @@ from multi_lock_on_system_worker.contact_sheet import (
     split_into_batches,
 )
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMNotInstalledError, MLXVLMSession, focused_sheet_cues
 from multi_lock_on_system_worker.prompts import (
     STAGE2_RESPONSE_JSON_SCHEMA,
     STAGE2_SYSTEM_INSTRUCTION,
@@ -491,6 +493,7 @@ class MLXVLMProvider:
 
     def __init__(self) -> None:
         self.last_usage: tuple[int, int, int] = (0, 0, 0)
+        self._session = MLXVLMSession()
 
     def transcribe_sheet(
         self,
@@ -498,47 +501,27 @@ class MLXVLMProvider:
         prompt: str,
         config: Stage2ProviderConfig,
     ) -> str:
-        try:
-            import mlx_vlm
-            from mlx_vlm.prompt_utils import apply_chat_template
-        except ImportError as exc:
-            raise Stage2ProviderError(
-                "mlx-vlm is not installed. Enable 'Local Vision LLM (mlx-vlm)' in Settings > Dependencies."
-            ) from exc
+        from io import BytesIO
+        from PIL import Image
 
-        model = None
-        processor = None
+        image_list = [Image.open(BytesIO(artifact.sheet_data)).convert("RGB")]
+        if artifact.style_data:
+            image_list.insert(0, Image.open(BytesIO(artifact.style_data)).convert("RGB"))
+        self.last_usage = (0, 0, 0)
         try:
-            model, processor = mlx_vlm.load(config.model)
-            from io import BytesIO
-            from PIL import Image
-            image_list = [Image.open(BytesIO(artifact.sheet_data)).convert("RGB")]
-            if artifact.style_data:
-                image_list.insert(0, Image.open(BytesIO(artifact.style_data)).convert("RGB"))
+            return self._session.transcribe(
+                config.model,
+                system=STAGE2_SYSTEM_INSTRUCTION,
+                prompt=prompt,
+                images=image_list,
+                temperature=config.temperature,
+            )
+        except MLXVLMNotInstalledError as exc:
+            raise Stage2ProviderError(str(exc)) from exc
 
-            full_prompt = f"{STAGE2_SYSTEM_INSTRUCTION}\n\n{prompt}"
-            formatted = apply_chat_template(
-                processor,
-                model.config,
-                full_prompt,
-                num_images=len(image_list),
-            )
-            output = mlx_vlm.generate(
-                model,
-                processor,
-                formatted,
-                image=image_list,
-                temp=float(config.temperature),
-                max_tokens=4096,
-            )
-            self.last_usage = (0, 0, 0)
-            if isinstance(output, str):
-                return output
-            return str(getattr(output, "text", output))
-        finally:
-            del model
-            del processor
-            release_accelerator_memory("stage2_mlx_vlm")
+    def close(self) -> None:
+        """Drops the loaded model. `run_stage2_ocr` calls this before it releases accelerator memory."""
+        self._session.close()
 
 
 class OllamaLlamaCppProvider:
@@ -1011,7 +994,6 @@ def run_stage2_ocr(
                 allowed_roots=crop_roots,
             )
             sheet_paths.append(artifact.sheet_path)
-            expected_labels = [entry.sheet_label for entry in artifact.entries]
 
             cached_batch = checkpoint.load_batch(batch_idx)
             if isinstance(cached_batch, list) and {row["id"] for row in cached_batch} == {cue.id for cue in batch.cues}:
@@ -1087,12 +1069,58 @@ def run_stage2_ocr(
                     f"Sheet #{batch_idx + 1} failed schema validation after {target_config.max_retries + 1} attempts: {last_error}"
                 )
 
+            def _transcribe_batch(
+                target_provider: Stage2Provider,
+                target_config: Stage2ProviderConfig,
+                target_batch: Stage2Batch,
+                target_artifact: ContactSheetArtifact,
+            ) -> list[dict[str, Any]]:
+                """Sends one sheet, or several small sheets when the model would shrink a full one past legibility."""
+                labels = [entry.sheet_label for entry in target_artifact.entries]
+                limit = focused_sheet_cues(target_config.engine, target_config.model)
+                if limit is None or len(target_batch.cues) <= limit:
+                    return _run_batch_with_schema_retries(target_provider, target_config, target_artifact, labels)
+
+                parts = split_into_batches(
+                    target_batch.cues,
+                    batch_size=limit,
+                    overlap_cues=2,
+                    glossary=target_batch.glossary,
+                    stt_segments=target_batch.aligned_stt,
+                    style_samples=target_batch.style_samples,
+                )
+                parts[0] = replace(parts[0], prev_context_cues=target_batch.prev_context_cues)
+                parts[-1] = replace(parts[-1], next_context_cues=target_batch.next_context_cues)
+                label_by_cue = {cue_id: label for label, cue_id in target_artifact.id_map.items()}
+                focused_dir = Path(target_artifact.sheet_path).parent.parent / f"focused_{batch_idx + 1:03d}"
+                rows: list[dict[str, Any]] = []
+                for part_idx, part in enumerate(parts):
+                    if on_progress is not None:
+                        on_progress(
+                            0.25 + ((batch_idx + part_idx / len(parts)) / max(1, total_batches)) * 0.70,
+                            batch_idx + 1,
+                            total_batches,
+                            f"Transcribing sheet {batch_idx + 1} / {total_batches}, "
+                            f"part {part_idx + 1} / {len(parts)} ({target_config.engine})…",
+                        )
+                    focused = build_contact_sheet(
+                        part,
+                        focused_dir,
+                        style_reference_sheet_path=style_strip_path, style_data=snapshots[0] if snapshots else None,
+                        allowed_roots=crop_roots,
+                    )
+                    for row in _run_batch_with_schema_retries(
+                        target_provider, target_config, focused, [entry.sheet_label for entry in focused.entries]
+                    ):
+                        rows.append({**row, "id": label_by_cue[focused.id_map[row["id"]]]})
+                return rows
+
             try:
-                validated_batch = _run_batch_with_schema_retries(
+                validated_batch = _transcribe_batch(
                     active_provider,
                     initial_config,
+                    batch,
                     artifact,
-                    expected_labels,
                 )
             except DailyQuotaExhaustedError as exc:
                 if daily_quota_action == "fallback_local_or_lan" and (
@@ -1114,11 +1142,11 @@ def run_stage2_ocr(
                         source_language=active_config.source_language,
                         batch_size=active_config.batch_size,
                     )
-                    validated_batch = _run_batch_with_schema_retries(
+                    validated_batch = _transcribe_batch(
                         active_provider,
                         active_config,
+                        batch,
                         artifact,
-                        expected_labels,
                     )
                 else:
                     paused_rate_limited = True
@@ -1153,13 +1181,12 @@ def run_stage2_ocr(
                         style_reference_sheet_path=style_strip_path, style_data=snapshots[0] if snapshots else None,
                         allowed_roots=crop_roots,
                     )
-                    esc_labels = [entry.sheet_label for entry in esc_artifact.entries]
                     try:
-                        escalated = _run_batch_with_schema_retries(
+                        escalated = _transcribe_batch(
                             active_provider,
                             replace(active_config, media_resolution="HIGH"),
+                            esc_batch,
                             esc_artifact,
-                            esc_labels,
                         )
                         esc_by_cue_id = {
                             esc_artifact.id_map[item["id"]]: item for item in escalated
@@ -1206,6 +1233,10 @@ def run_stage2_ocr(
         if not paused_rate_limited:
             checkpoint.write_manifest(status="completed")
     finally:
+        for used in (provider, active_provider):
+            close = getattr(used, "close", None)
+            if callable(close):
+                close()
         report = release_accelerator_memory(f"stage2_{active_config.engine}")
         if on_memory is not None:
             on_memory(report)

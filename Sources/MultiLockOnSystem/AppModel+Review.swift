@@ -18,70 +18,57 @@ extension AppModel {
         )
     }
 
-    func fallbackCrop(for cue: SubtitleCue) async -> CGImage? {
-        // Seed / fallback preview: render crisp synthetic subtitle frame cropped to the cue's active zone
+    /// The still for one cue. The STT Compare row and the sheet it opens both start here.
+    func stillDescriptor(for cue: SubtitleCue) -> CueStillDescriptor {
         let job = fetchJob(uid: cue.jobUID)
-        let zoneRect = cue.effectiveCropRect
-            ?? (cue.zoneRaw == "top" ? NormalizedRect.defaultTopZone : NormalizedRect.defaultBottomZone)
-        return await Self.renderCrop(
-            aspect: job?.probedMediaInfo.displayAspectRatioValue ?? (16.0 / 9.0),
-            timestamp: Double(cue.startMs) / 1000.0, title: job?.title ?? "Subtitle Preview", zoneRect: zoneRect
+        return CueStillDescriptor(
+            jobID: cue.jobUID, cueID: cue.uid, sourcePath: job?.sourcePath ?? "",
+            startMs: cue.startMs, endMs: cue.endMs, cropFilename: cue.cropFilename,
+            zone: cue.effectiveCropRect ?? (cue.zoneRaw == "top" ? .defaultTopZone : .defaultBottomZone),
+            revision: cacheRevision, prefersSavedCrop: job?.inputSourceKind.isBitmapSubtitle ?? false
         )
     }
 
-    @concurrent
-    private nonisolated static func renderCrop(
-        aspect: Double, timestamp: Double, title: String, zoneRect: NormalizedRect
-    ) async -> CGImage? {
-        guard !Task.isCancelled, let full = SyntheticFrameRenderer.render(
-            displayAspectRatio: aspect, timestamp: timestamp, jobTitle: title
-        ) else { return nil }
-        let pxRect = CGRect(
-            x: zoneRect.x * Double(full.width),
-            y: zoneRect.y * Double(full.height),
-            width: max(32, zoneRect.width * Double(full.width)),
-            height: max(24, zoneRect.height * Double(full.height))
-        ).integral
-        return full.cropping(to: pxRect) ?? full
-    }
-
-    /// Returns a full video frame at `cue.startMs` (using live ffmpeg if the source video exists,
-    /// otherwise rendering a crisp synthetic frame).
-    func loadFullFrame(for cue: SubtitleCue) async -> CGImage? {
-        guard !Task.isCancelled else { return nil }
-        fullFrameGeneration &+= 1
-        let generation = fullFrameGeneration
-        fullFrameProcess?.cancel()
-        let box = LocalProcessBox()
-        fullFrameProcess = box
-        defer { if fullFrameGeneration == generation { fullFrameProcess = nil } }
-
-        let job = fetchJob(uid: cue.jobUID)
-        let timestamp = Double(cue.startMs + max(0, (cue.endMs - cue.startMs) / 2)) / 1000.0
-        let result = await Self.decodeFullFrame(
-            source: job?.sourcePath, ffmpeg: dependencies.probes[.ffmpeg]?.executablePath, timestamp: timestamp,
-            dar: job?.probedMediaInfo.displayAspectRatioValue ?? (16.0 / 9.0), title: job?.title ?? "Preview Frame",
-            box: box
-        )
-        guard !Task.isCancelled, generation == fullFrameGeneration else { return nil }
-        return result
-    }
-
-    @concurrent
-    private nonisolated static func decodeFullFrame(
-        source: String?, ffmpeg: String?, timestamp: Double, dar: Double, title: String, box: LocalProcessBox
-    ) async -> CGImage? {
-        if let source, let ffmpeg, FileManager.default.fileExists(atPath: source) {
-            let args = FFmpegFrameCommand.arguments(
-                forVideoPath: source, atSeconds: timestamp, decodeMode: .software, maxDimension: 1280
-            )
-            if let result = try? await box.run(executable: ffmpeg, arguments: args, timeout: 30),
-               !Task.isCancelled, result.status == 0,
-               let image = CGImageSourceCreateWithData(result.stdout as CFData, nil),
-               let frame = CGImageSourceCreateImageAtIndex(image, 0, nil) { return frame }
+    /// The cue's zone cut from its still. Falls back to the saved crop only when the source video cannot be
+    /// read.
+    func loadStillCrop(for descriptor: CueStillDescriptor) async -> CGImage? {
+        if !descriptor.prefersSavedCrop,
+           let crop = await cueStills.crop(for: descriptor, ffmpeg: dependencies.probes[.ffmpeg]?.executablePath) {
+            return Task.isCancelled ? nil : crop
         }
         guard !Task.isCancelled else { return nil }
-        return SyntheticFrameRenderer.render(displayAspectRatio: dar, timestamp: timestamp, jobTitle: title)
+        let saved = ReviewCropRequest(
+            directory: stageCache.stage1CropsDirectory(for: descriptor.jobID), filename: descriptor.cropFilename,
+            revision: descriptor.revision, cueID: descriptor.cueID, timestamp: descriptor.timestampMs, zone: "", rect: ""
+        )
+        if let image = await CropImageCache.shared.image(for: saved) { return Task.isCancelled ? nil : image }
+        // The synthetic frame shows sample dialogue, so it stands in for a real cue only in test stores.
+        guard !Task.isCancelled, Store.isOverridden,
+              let preview = await syntheticStill(for: descriptor), !Task.isCancelled else { return nil }
+        return CueStillLoader.crop(preview, to: descriptor.zone) ?? preview
+    }
+
+    /// Full video frame at the middle of the cue, or a synthetic preview when the source video cannot be read.
+    func loadFullFrame(for cue: SubtitleCue) async -> CGImage? {
+        let descriptor = stillDescriptor(for: cue)
+        let frame = await cueStills.still(for: descriptor, ffmpeg: dependencies.probes[.ffmpeg]?.executablePath)
+        guard !Task.isCancelled else { return nil }
+        if let frame { return frame }
+        let preview = await syntheticStill(for: descriptor)
+        return Task.isCancelled ? nil : preview
+    }
+
+    private func syntheticStill(for descriptor: CueStillDescriptor) async -> CGImage? {
+        let job = fetchJob(uid: descriptor.jobID)
+        return await Self.renderSyntheticStill(
+            aspect: job?.probedMediaInfo.displayAspectRatioValue ?? (16.0 / 9.0),
+            timestamp: descriptor.timestampSeconds, title: job?.title ?? "Preview Frame"
+        )
+    }
+
+    @concurrent
+    private nonisolated static func renderSyntheticStill(aspect: Double, timestamp: Double, title: String) async -> CGImage? {
+        Task.isCancelled ? nil : SyntheticFrameRenderer.render(displayAspectRatio: aspect, timestamp: timestamp, jobTitle: title)
     }
 
     // MARK: - Triage & Undoable Cue Mutations

@@ -1030,7 +1030,7 @@ private struct Stage25Card: View {
                             if value == .cloudLLM {
                                 $0.translatorModel = engines.preferredGeminiModel
                             } else if value == .localLLM {
-                                $0.translatorModel = model.modelCache.recommendedVisionModelID
+                                $0.translatorModel = model.modelCache.recommendedLocalLLMModelID
                             } else if value == .remoteLAN {
                                 let server = engines.remoteServer(id: $0.stage25RemoteServerID)
                                 $0.stage25RemoteServerID = server?.id
@@ -1159,7 +1159,7 @@ private struct Stage35Card: View {
                                     for: $0.stage35Model
                                 )
                             } else if value == .localLLM {
-                                $0.stage35Model = model.modelCache.recommendedVisionModelID
+                                $0.stage35Model = model.modelCache.recommendedLocalLLMModelID
                             } else if value == .remoteLAN {
                                 let server = engines.remoteServer(id: $0.stage35RemoteServerID)
                                 $0.stage35RemoteServerID = server?.id

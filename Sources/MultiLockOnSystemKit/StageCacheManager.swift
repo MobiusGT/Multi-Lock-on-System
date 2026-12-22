@@ -460,6 +460,16 @@ public struct StageCacheManager: Sendable {
 
     // MARK: - Dependency Fingerprint Graph
 
+    /// Mirrors `focused_sheet_cues` in the worker's `mlx_vlm_session.py`.
+    private static func rereadsLocalOCR(engine: Stage2VisionEngine, model: String) -> Bool {
+        switch engine {
+        case .mlxVLM: true
+        case .geminiAPI, .paddleOCR: false
+        case .openAICustomVision, .ollamaLlamaCpp, .remoteLAN:
+            model.range(of: #"gemma[-_ ]?4(?![0-9])|paddleocr[-_ ]?vl"#, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+    }
+
     /// Computes per-stage SHA-256 fingerprints reflecting exact upstream dependencies:
     /// - Stage 1 depends only on video media, Crop Zones/Exclusion Masks, and Stage 1 settings.
     /// - Stage 1.5 includes the selected track, effective hints, vocabulary, and provider settings.
@@ -555,6 +565,12 @@ public struct StageCacheManager: Sendable {
             fp2Parts.append("escSrv=\(e.stage2EscalationRemoteServerID?.uuidString ?? "")")
             fp2Parts.append("escModel=\(e.stage2EscalationModel)")
             fp2Parts.append("escMax=\(e.stage2EscalationMaxCues)")
+        }
+        // 16d: local MLX OCR now decodes greedily and gives Gemma 4 and PaddleOCR-VL small sheets. Re-read the
+        // text that older settings may have garbled, and keep every other Stage 2 cache valid.
+        if rereadsLocalOCR(engine: e.stage2Engine, model: e.stage2Model) { fp2Parts.append("localOCR=2") }
+        if e.enableStage2Escalation, rereadsLocalOCR(engine: e.stage2EscalationProvider, model: e.stage2EscalationModel) {
+            fp2Parts.append("escLocalOCR=2")
         }
         let fp2 = sha256Hex(fp2Parts.joined(separator: "\n"))
 

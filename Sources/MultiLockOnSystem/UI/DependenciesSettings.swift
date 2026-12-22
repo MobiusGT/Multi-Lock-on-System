@@ -373,7 +373,7 @@ struct DependenciesSettings: View {
                 }
             }
         } footer: {
-            Text("Newest model families only (Kotoba Whisper v2.2, Anime Whisper, Qwen3-ASR, Haas-ja MLX, MOSS Diarize, PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4). Linked folders are verified in place without copying.")
+            Text("Newest model families only (Kotoba Whisper v2.2, Anime Whisper, Qwen3-ASR, Haas-ja MLX, MOSS Diarize, PaddleOCR-VL 1.8, Qwen 3.5, Qwen 3.8, Gemma 4, Qwen 4). Qwen reads small, dense subtitles more reliably than Gemma 4. Qwen 4 and PaddleOCR-VL work for Vision OCR only. Linked folders are verified in place without copying.")
         }
 
         Section {

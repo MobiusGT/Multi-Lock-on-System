@@ -48,8 +48,8 @@ struct MemoryBudgetPolicyTests {
     @Test("Recommends newest flagship Vision OCR model for each RAM tier")
     func recommendsNewestVisionModelPerTier() {
         #expect(MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: 5.0) == "mlx-community/PaddleOCR-VL-1.8-8bit")
-        #expect(MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: 8.0) == "mlx-community/gemma-4-e4b-it-4bit")
-        #expect(MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: 12.0) == "mlx-community/gemma-4-12b-it-4bit")
+        #expect(MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: 8.0) == "mlx-community/Qwen3.5-4B-MLX-8bit")
+        #expect(MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: 12.0) == "mlx-community/Qwen3.5-9B-6bit")
         #expect(MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: 24.0) == "mlx-community/Qwen3.8-27B-4bit")
         #expect(MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: 36.0) == "mlx-community/Qwen4-35B-A3B-oQ3e-mtp")
         #expect(MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: 48.0) == "mlx-community/Qwen4-35B-A3B-oQ6e-mtp")

@@ -221,7 +221,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
     }
 
     /// Newest current local model families only:
-    /// Audio STT (Japanese-first anime/general ASR catalog) + Vision OCR & JP->EN (PaddleOCR-VL 1.8, Gemma 4, Qwen 3.8, Qwen 4).
+    /// Audio STT (Japanese-first anime/general ASR catalog) + Vision OCR & JP->EN (PaddleOCR-VL 1.8, Qwen 3.5, Gemma 4, Qwen 3.8, Qwen 4).
     public static let catalog: [LocalModelSpec] = [
         // Audio STT — Japanese-First Recommendations & Specialized Anime/Galgame ASR
         LocalModelSpec(
@@ -318,6 +318,28 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
+            id: "qwen35-4b-8bit",
+            repoID: "mlx-community/Qwen3.5-4B-MLX-8bit",
+            displayName: "Qwen 3.5 4B (8-bit)",
+            kind: .visionLLM,
+            approximateDownloadSize: "~5.2 GB Storage",
+            peakRAMGB: 6.3,
+            estimatedStorageGB: 5.2,
+            note: "Recommended for subtitle OCR (6–10 GB budget). 8-bit keeps small text accurate",
+            requiredExtra: .mlxVLM
+        ),
+        LocalModelSpec(
+            id: "qwen35-9b-6bit",
+            repoID: "mlx-community/Qwen3.5-9B-6bit",
+            displayName: "Qwen 3.5 9B (6-bit)",
+            kind: .visionLLM,
+            approximateDownloadSize: "~8.2 GB Storage",
+            peakRAMGB: 9.8,
+            estimatedStorageGB: 8.2,
+            note: "Recommended for subtitle OCR (16 GB Macs)",
+            requiredExtra: .mlxVLM
+        ),
+        LocalModelSpec(
             id: "gemma-4-e4b-4bit",
             repoID: "mlx-community/gemma-4-e4b-it-4bit",
             displayName: "Gemma 4 E4B (4-bit)",
@@ -325,7 +347,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             approximateDownloadSize: "~5.2 GB Storage",
             peakRAMGB: 6.5,
             estimatedStorageGB: 5.2,
-            note: "Compact Gemma 4 VLM (6–9 GB budget)",
+            note: "Better for translation than OCR. Can misread small or dense subtitles",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
@@ -336,7 +358,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             approximateDownloadSize: "~7.8 GB Storage",
             peakRAMGB: 9.5,
             estimatedStorageGB: 7.8,
-            note: "Balanced Gemma 4 VLM (16 GB Macs)",
+            note: "Better for translation than OCR. Can misread small or dense subtitles",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
@@ -347,7 +369,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             approximateDownloadSize: "~15.3 GB Storage",
             peakRAMGB: 17.0,
             estimatedStorageGB: 15.3,
-            note: "Fast MoE VLM (18+ GB budget)",
+            note: "Fast MoE for translation (18+ GB budget). Can misread small or dense subtitles",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
@@ -358,7 +380,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             approximateDownloadSize: "~16.1 GB Storage",
             peakRAMGB: 20.5,
             estimatedStorageGB: 16.1,
-            note: "Recommended 32 GB Safe Default — strong English OCR + JP→EN nuance",
+            note: "Recommended for subtitle OCR and JP→EN (32 GB Safe Default)",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
@@ -369,7 +391,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             approximateDownloadSize: "~18.5 GB Storage",
             peakRAMGB: 22.2,
             estimatedStorageGB: 18.5,
-            note: "Strong 32 GB Safe Alternative for JP→EN & OCR",
+            note: "Strong JP→EN alternative (32 GB Safe). Can misread small or dense subtitles",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
@@ -414,6 +436,11 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
 
     public static var visionCatalog: [LocalModelSpec] {
         catalog.filter { $0.kind == .visionLLM }
+    }
+
+    /// Built-in models offered for Local LLM stages. Excludes architectures the locked `mlx-lm` cannot load.
+    public static var localLLMCatalog: [LocalModelSpec] {
+        visionCatalog.filter { LocalLLMSupport.supports($0.repoID) }
     }
 }
 

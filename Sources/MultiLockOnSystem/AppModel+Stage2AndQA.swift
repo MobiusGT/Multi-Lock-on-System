@@ -575,7 +575,7 @@ extension AppModel {
                 }
             } else {
                 fallbackEngine = Stage35QAEngine.localLLM.rawValue
-                fallbackModel = modelCache.localReference(modelCache.recommendedVisionModelID)
+                fallbackModel = modelCache.localReference(modelCache.recommendedLocalLLMModelID)
             }
         }
 

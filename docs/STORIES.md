@@ -80,6 +80,7 @@ Depends: S-004
 Acceptance:
 - [unit] Model cache scanner computes directory disk usage and presence state (`Not Downloaded`, `Verified`, `Incomplete`) under `~/Library/Application Support/Multi Lock-on System/models/`.
 - [unit] Download progress follows real bytes, stays within 0 to 100% and never moves backward.
+- [unit] Local LLM pickers list only architectures the locked `mlx-lm` can load, and saved choices it cannot load move to a supported model.
 - [snap] Local Model Cache section lists each model with human-readable byte size, status badge, and `Download` / `Verify` / `Delete` actions.
 - [self] Deleting a cached model asks confirmation ("Delete <Model Name>?") and updates the disk-size badge to `Not Downloaded`.
 UX:
@@ -168,12 +169,13 @@ Acceptance:
 - [unit] Normalized coordinate math clamps rects inside `0...1`, converts cleanly to pixel rects for `ffmpeg` `crop` and `drawbox=color=black@1:t=fill`, and supports `⌘Z` undo/redo.
 - [snap] `VideoCropOverlay` renders Bottom/Top zones, red hatched Exclusion Masks, corner handles, and captions in light/dark mode and in `KitGallery`.
 - [self] Keyboard accessibility actions ("Move Up/Down/Left/Right", resize, toggle Top Zone, add/remove Exclusion Mask) work without a pointer.
+- [unit] Each zone takes pointer input only inside its own box and handle pads. **Auto-Detect Zones** runs only on click, fits the zones to subtitles that recur across sampled frames, ignores corner watermarks and single-frame text, and applies as one `⌘Z` step.
 UX:
 - Name: `VideoCropOverlay` (DesignKit interactive normalized zone and mask overlay over the Capture frame canvas + `KitGallery` state viewer).
 - Flow: Bottom include Zone is always active; user drags interiors to move or 8 pt corner handles to resize with live coded pixel readouts on dark scrim pills, toggles optional Top `\an8` Zone, and adds/removes 0–N red diagonally hatched Exclusion Masks. Every committed move, resize, toggle, add, or delete registers a single `⌘Z` undo step on the active Show Preset.
 - Where: Directly overlaid on the aspect-fitted video frame in `Capture & Queue`, with an inline Zone & Mask control bar directly beneath the transport bar (no modal).
 - States: `rest` (1.5 pt stroke, 10% fill), `hover` (2 pt stroke, handles shown), `selected` (2 pt stroke, solid corner handles), `dragging` (live pixel readout pill), `focused` (keyboard focus ring + arrow nudging), `disabled` (40% opacity).
-- Words: "Bottom", "Top (\an8)", "Mask 1", "Top Zone (\an8)", "Add Exclusion Mask", "Remove Mask", "Reset Zones", plus `InfoPopoverButton` explaining Exclusion Masks (`drawbox` solid black fill before `crop`).
+- Words: "Bottom", "Top (\an8)", "Mask 1", "Top Zone (\an8)", "Add Exclusion Mask", "Remove Mask", "Auto-Detect Zones", "Stop Detecting", "Reset Zones", plus `InfoPopoverButton` explaining Exclusion Masks (`drawbox` solid black fill before `crop`).
 - Access: Distinct non-color patterns (solid = Bottom, dashed = Top, diagonal hatch = Exclusion Mask); keyboard nudging (4 px / 16 px Shift) & resize (`⌥`+arrows); VoiceOver announcements with pixel crop dimensions and named actions ("Move Up/Down/Left/Right", "Widen", "Narrow", "Increase Height", "Decrease Height", "Toggle Top Zone", "Add Exclusion Mask", "Remove Exclusion Mask").
 Status: done
 
@@ -449,6 +451,7 @@ Screens: stt-compare, stt-compare-table, kit-gallery
 Depends: S-021, S-023
 Acceptance:
 - [snap] `STTCompareCard` and both Card and Split-Table layouts render cleanly in light/dark mode (with toolbar pills toggling Original / Romanized / English STT tracks) and in `KitGallery`.
+- [unit] Every row image is cut from the same still that opens on click, also after filtering, reordering or retiming.
 - [self] Pressing `⌥Space` while focused inside the cue's text editor plays/pauses the exact `[startMs, endMs]` audio clip from `stage15/audio.wav` without losing cursor position.
 - [self] `⌘↓`/`⌘↑` moves focus directly between cue editors, `⌘Return` verifies & advances, `⌘I` toggles Italic, `⌘Z` undoes every text/timing/toggle edit, and `⌘F` searches OCR + Original + Romanized + English STT simultaneously.
 UX:

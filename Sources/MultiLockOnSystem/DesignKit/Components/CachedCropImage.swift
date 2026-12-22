@@ -28,7 +28,7 @@ nonisolated struct ReviewCropRequest: Equatable, Sendable {
 
 /// Resolve sandboxed paths and force ImageIO decompression before publishing
 /// the thumbnail. The actor serializes transient decode buffers during fast scroll.
-private actor CropImageCache {
+actor CropImageCache {
     static let shared = CropImageCache()
     private let images = NSCache<NSString, CGImage>()
 
@@ -80,10 +80,39 @@ struct CachedCropImage<Placeholder: View>: View {
             loaded = nil
             var image = await CropImageCache.shared.image(for: request)
             if image == nil, !Task.isCancelled, let fallbackCue {
-                image = await model.fallbackCrop(for: fallbackCue)
+                image = await model.loadStillCrop(for: model.stillDescriptor(for: fallbackCue))
             }
             guard !Task.isCancelled, let image else { return }
             loaded = (request, image)
+        }
+    }
+}
+
+/// Row image cut from the same still that opens when the row is clicked.
+struct CueStillImage<Placeholder: View>: View {
+    @Environment(AppModel.self) private var model
+    let descriptor: CueStillDescriptor
+    @ViewBuilder let placeholder: () -> Placeholder
+    @State private var loaded: (descriptor: CueStillDescriptor, image: CGImage)?
+
+    var body: some View {
+        Group {
+            // A reused row never shows the previous cue's image, even before its task restarts.
+            if let loaded, loaded.descriptor == descriptor {
+                Image(decorative: loaded.image, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                placeholder()
+            }
+        }
+        .task(id: descriptor) {
+            loaded = nil
+            // Rows that only pass by during a fast scroll never start a decode.
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            guard let image = await model.loadStillCrop(for: descriptor), !Task.isCancelled else { return }
+            loaded = (descriptor, image)
         }
     }
 }

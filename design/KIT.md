@@ -27,6 +27,7 @@ All 5 DesignKit parts read `Space`, `Radius`, `Surface`, `Palette`, and `Motion`
 Interactive normalized (`0...1`) overlay drawn over the video frame canvas in **Capture & Queue**.
 - **Anatomy:** Bottom include Zone (`KitInk.bottomZone`), optional Top `\an8` include Zone (`KitInk.topZone`), 0–N red diagonally hatched Exclusion Masks (`KitInk.exclusionMask`), 8 pt corner/edge resize handles, dark scrim label pill (`Bottom`, `Top (\an8)`, `Mask 1`), and optional dashed Style Sample capture highlight.
 - **States:** `rest` (1.5 pt stroke, 10% fill), `hover` (2 pt stroke, handles revealed), `selected` (2 pt stroke, solid corner handles, resize cursors), `dragging` (live pixel readout badge on scrim), `focused` (keyboard focus ring + `Move Up/Down/Left/Right` and `Resize` accessibility actions), `disabled` (40% opacity, non-interactive).
+- **Pointer:** One drag gesture in the fixed `captureZoneCanvas` space serves every region. `CaptureZoneHitTester` checks the selected region's handle pads first, then the smallest box under the pointer, so no zone can cover another. Live geometry stays in the view and commits once on release.
 - **Accessibility:** Full keyboard nudging (4 px / 16 px with Shift), VoiceOver announces normalized bounds and pixel crop rect, Differentiate Without Color uses distinct dash patterns (solid = Bottom, dashed = Top, diagonal hatch = Exclusion Mask).
 
 ### 2. `OCRDiffStrip`

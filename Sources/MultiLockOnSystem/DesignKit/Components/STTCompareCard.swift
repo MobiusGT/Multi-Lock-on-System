@@ -434,7 +434,7 @@ private struct STTCueCrop: View {
     let cue: SubtitleCue
 
     var body: some View {
-        CachedCropImage(request: model.cropRequest(for: cue), fallbackCue: cue) {
+        CueStillImage(descriptor: model.stillDescriptor(for: cue)) {
             Image(systemName: "photo").foregroundStyle(.secondary)
         }
     }
