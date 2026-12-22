@@ -42,8 +42,9 @@ struct TheaterQCBandedStage<Video: View>: View {
                     .onHover { onHoverBand(.bottom, $0) }
                     .opacity(session.showsBands ? 1 : 0)
             }
-            .padding(.top, session.showsBands ? insets.top : 0)
-            .padding(.bottom, session.showsBands ? insets.bottom : 0)
+            // In both layouts, so a visible bar never covers a line or its buttons.
+            .padding(.top, insets.top)
+            .padding(.bottom, insets.bottom)
         }
     }
 }
@@ -92,33 +93,78 @@ private struct TheaterQCBandLine: View {
                 .frame(maxWidth: LayoutMetric.sheetWide, maxHeight: .infinity)
                 .padding(.vertical, Space.xs)
         } else {
-            Button {
-                model.beginTheaterQCInlineEdit(line)
-            } label: {
-                HStack(spacing: Space.sm) {
-                    if session.refusedLockedCueID != nil, session.refusedLockedCueID == line.cueID {
-                        TheaterQCTextLockBadge()
-                    }
-                    Text(line.visibleText)
-                        .font(.title2.weight(.medium))
-                        .italic(line.isItalic)
-                        .foregroundStyle(.primary)
-                        .multilineTextAlignment(.center)
-                        .minimumScaleFactor(0.5)
-                }
-                .padding(.horizontal, Space.sm)
-                .frame(maxHeight: .infinity)
-                .background(
-                    isHovered ? Surface.cardHover : .clear,
-                    in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                )
-                .contentShape(Rectangle())
+            // Two buttons side by side, so a click on one never reaches the other.
+            HStack(spacing: Space.xs) {
+                editButton
+                TheaterQCDeleteLineButton(line: line, isLineHovered: isHovered)
             }
-            .buttonStyle(.plain)
+            // Dialogue stays centered under the picture.
+            .padding(.leading, line.placement == .bottom ? TheaterQCDeleteLineButton.width + Space.xs : 0)
             .onHover { isHovered = $0 }
-            .help("Click to edit this subtitle")
-            .accessibilityHint("Edits this subtitle")
         }
+    }
+
+    private var editButton: some View {
+        Button {
+            model.beginTheaterQCInlineEdit(line)
+        } label: {
+            HStack(spacing: Space.sm) {
+                if session.refusedLockedCueID != nil, session.refusedLockedCueID == line.cueID {
+                    TheaterQCLockBadge()
+                }
+                Text(line.visibleText)
+                    .font(.title2.weight(.medium))
+                    .italic(line.isItalic)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.5)
+            }
+            .padding(.horizontal, Space.sm)
+            .frame(maxHeight: .infinity)
+            .background(
+                isHovered ? Surface.cardHover : .clear,
+                in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Click to edit this subtitle")
+        .accessibilityHint("Edits this subtitle")
+    }
+}
+
+/// Deletes the line it sits beside. Quiet until the pointer is near, and always in the same place.
+private struct TheaterQCDeleteLineButton: View {
+    @Environment(AppModel.self) private var model
+    static let width = LayoutMetric.theaterBarButtonHeight
+
+    let line: TheaterQCCueLine
+    let isLineHovered: Bool
+    /// On the picture the glyph needs a backing of its own.
+    var overVideo = false
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        Button {
+            model.deleteTheaterQCLine(line)
+        } label: {
+            Label("Delete Line", systemImage: "trash")
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.medium))
+                .foregroundStyle(isHovered ? Surface.danger : .primary)
+                .opacity(isHovered || isLineHovered ? 1 : 0.6)
+                .frame(width: Self.width)
+                .frame(minHeight: Space.lg, maxHeight: Self.width)
+                .background(isHovered ? Surface.cardHover : .clear, in: shape)
+                .background(overVideo ? KitInk.opaqueChrome : .clear, in: shape)
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .kitMotion(.snappy, value: isHovered || isLineHovered)
+        .help("Delete this line (⌘Z to undo)")
+        .accessibilityLabel("Delete line: \(line.visibleText)")
     }
 }
 
@@ -140,20 +186,31 @@ struct TheaterQCCueTargets: View {
                     for: lines, rendered: player.engine.renderedSubtitleRects.map(\.normalizedRect)
                 )
                 ForEach(Array(zip(lines, areas)), id: \.0.id) { line, area in
+                    let size = targetSize(area)
                     TheaterQCCueTarget(
                         line: line,
-                        isLocked: session.refusedLockedCueID != nil && session.refusedLockedCueID == line.cueID
+                        isLocked: session.refusedLockedCueID != nil && session.refusedLockedCueID == line.cueID,
+                        deletesFromLeading: !hasRoomAfter(area, width: size.width)
                     ) {
                         model.beginTheaterQCInlineEdit(line, area: area)
                     }
-                    .frame(
-                        width: max(Space.xxl, area.width * videoRect.width + Space.md),
-                        height: max(Space.xxl, area.height * videoRect.height + Space.sm)
-                    )
+                    .frame(width: size.width, height: size.height)
                     .position(point(area)) // grid: ok over the cue in the video
                 }
             }
         }
+    }
+
+    private func targetSize(_ area: CGRect) -> CGSize {
+        CGSize(
+            width: max(Space.xxl, area.width * videoRect.width + Space.md),
+            height: max(Space.xxl, area.height * videoRect.height + Space.sm)
+        )
+    }
+
+    /// The delete button follows the line, or comes before it when the line ends at the edge of the picture.
+    private func hasRoomAfter(_ area: CGRect, width: CGFloat) -> Bool {
+        point(area).x + width / 2 + Space.xs + TheaterQCDeleteLineButton.width <= videoRect.maxX
     }
 
     private func editor(for edit: TheaterQCInlineEdit) -> some View {
@@ -178,6 +235,7 @@ struct TheaterQCCueTargets: View {
 private struct TheaterQCCueTarget: View {
     let line: TheaterQCCueLine
     let isLocked: Bool
+    let deletesFromLeading: Bool
     let action: () -> Void
     @State private var isHovered = false
 
@@ -189,20 +247,25 @@ private struct TheaterQCCueTarget: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .top) {
-            if isLocked { TheaterQCTextLockBadge() }
+            if isLocked { TheaterQCLockBadge() }
         }
-        .onHover { isHovered = $0 }
         .help("Click to edit this subtitle")
         .accessibilityLabel(line.visibleText)
         .accessibilityHint("Edits this subtitle")
+        // Beside the edit target, not in it, so a click on one never reaches the other.
+        .overlay(alignment: deletesFromLeading ? .leading : .trailing) {
+            TheaterQCDeleteLineButton(line: line, isLineHovered: isHovered, overVideo: true)
+                .offset(x: (TheaterQCDeleteLineButton.width + Space.xs) * (deletesFromLeading ? -1 : 1)) // grid: ok 28 pt button plus one 4 pt step
+        }
+        .onHover { isHovered = $0 }
     }
 }
 
-private struct TheaterQCTextLockBadge: View {
+private struct TheaterQCLockBadge: View {
     var body: some View {
-        StatusBadge(title: "Text Locked", symbol: "lock.fill", tone: .warning)
+        StatusBadge(title: "Locked", symbol: "lock.fill", tone: .warning)
             .fixedSize()
-            .help("This cue’s text is locked, so it can’t be edited")
+            .help("This cue is locked, so nothing was changed")
     }
 }
 

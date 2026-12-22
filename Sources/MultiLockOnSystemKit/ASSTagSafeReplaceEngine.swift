@@ -199,12 +199,18 @@ public struct FindReplaceItem: Identifiable, Equatable, Sendable {
     public var episodeTitle: String?
     /// 12-21b independent per-cue locks; items with `.text` locked are skipped and counted.
     public var locks: CueLockFlags
+    /// 17e: the second speaker of a dual-speaker cue, stored apart from `text`.
+    public var secondaryText: String
+    /// 17e: what `eng` and `enm` show, when that can differ from `text`.
+    public var trackTexts: FindReplaceTrackTexts?
 
     public init(
         id: UUID, cueIndex: Int, startMs: Int, text: String,
         episodeID: UUID? = nil, episodeTitle: String? = nil,
-        locks: CueLockFlags = []
+        locks: CueLockFlags = [], secondaryText: String = "", trackTexts: FindReplaceTrackTexts? = nil
     ) {
+        self.secondaryText = secondaryText
+        self.trackTexts = trackTexts
         self.id = id
         self.cueIndex = cueIndex
         self.startMs = startMs
@@ -223,16 +229,26 @@ public struct FindReplaceMatchProposal: Identifiable, Equatable, Sendable {
     public var startMs: Int
     public var episodeID: UUID?
     public var episodeTitle: String?
+    /// The stored line, before and after.
     public var beforeText: String
     public var afterText: String
+    /// 17e: the stored second speaker, before and after. Nil when it has no match.
+    public var secondaryBefore: String?
+    public var secondaryAfter: String?
+    /// 17e: the searched text in order, with every match marked.
+    public var pieces: [FindReplacePiece]
     public var matchCount: Int
     /// Matches found inside `{…}` override blocks or escapes and left alone.
     public var skippedTagCount: Int
 
     public init(
         cueID: UUID, cueIndex: Int, startMs: Int, episodeID: UUID? = nil, episodeTitle: String? = nil,
-        beforeText: String, afterText: String, matchCount: Int, skippedTagCount: Int
+        beforeText: String, afterText: String, matchCount: Int, skippedTagCount: Int,
+        secondaryBefore: String? = nil, secondaryAfter: String? = nil, pieces: [FindReplacePiece] = []
     ) {
+        self.secondaryBefore = secondaryBefore
+        self.secondaryAfter = secondaryAfter
+        self.pieces = pieces
         self.cueID = cueID
         self.cueIndex = cueIndex
         self.startMs = startMs
@@ -323,7 +339,9 @@ public enum ASSTagSafeReplaceEngine {
         _ items: [FindReplaceItem],
         query: String,
         replacement: String,
-        options: FindReplaceOptions
+        options: FindReplaceOptions,
+        track: FindReplaceTrack = .both,
+        engine: HonorificsExportEngine = .init()
     ) -> FindReplacePreview {
         let matcher: Matcher
         do {
@@ -334,19 +352,29 @@ public enum ASSTagSafeReplaceEngine {
         var preview = FindReplacePreview()
         for item in items {
             if Task.isCancelled { break }
-            let outcome = matcher.apply(item.text)
-            preview.totalSkippedTagMatches += outcome.skippedTagMatches
-            guard outcome.replacements > 0, outcome.text != item.text else { continue }
+            let primary = match(item, track: track, matcher: matcher, engine: engine)
+            let secondary = item.secondaryText.isEmpty ? nil : matcher.pieces(item.secondaryText)
+            let skippedTags = primary.skippedTags + (secondary?.skippedTags ?? 0)
+            preview.totalSkippedTagMatches += skippedTags
+            let changesPrimary = primary.count > 0 && primary.text != item.text
+            let changesSecondary = secondary.map { $0.count > 0 && $0.after != item.secondaryText } ?? false
+            guard changesPrimary || changesSecondary else { continue }
+            let matches = (changesPrimary ? primary.count : 0) + (changesSecondary ? secondary?.count ?? 0 : 0)
+            var pieces = primary.pieces
+            if changesSecondary, let secondary { pieces += [.kept("\n")] + secondary.pieces }
             if !item.locks.canMutateText {
                 preview.skippedLockedCount += 1
                 continue
             }
-            preview.totalMatches += outcome.replacements
+            preview.totalMatches += matches
             preview.proposals.append(FindReplaceMatchProposal(
                 cueID: item.id, cueIndex: item.cueIndex, startMs: item.startMs,
                 episodeID: item.episodeID, episodeTitle: item.episodeTitle,
-                beforeText: item.text, afterText: outcome.text,
-                matchCount: outcome.replacements, skippedTagCount: outcome.skippedTagMatches
+                beforeText: item.text, afterText: changesPrimary ? primary.text : item.text,
+                matchCount: matches, skippedTagCount: skippedTags,
+                secondaryBefore: changesSecondary ? item.secondaryText : nil,
+                secondaryAfter: changesSecondary ? secondary?.after : nil,
+                pieces: pieces
             ))
         }
         return preview
@@ -355,7 +383,7 @@ public enum ASSTagSafeReplaceEngine {
     // MARK: Matcher
 
     /// One compiled query. Built once per preview, never shared across tasks.
-    private struct Matcher {
+    struct Matcher {
         let regex: NSRegularExpression
         let template: String
         let preserveTags: Bool
@@ -421,32 +449,52 @@ public enum ASSTagSafeReplaceEngine {
         }
 
         func apply(_ text: String) -> ASSReplaceOutcome {
-            guard preserveTags else {
-                let (rewritten, count) = replaceRun(text)
-                return ASSReplaceOutcome(text: rewritten, replacements: count, skippedTagMatches: 0)
-            }
-            var output = ""
-            output.reserveCapacity(text.utf8.count)
-            var replacements = 0
-            var skipped = 0
-            for segment in ASSTextLexer.segments(text) {
-                if segment.kind == .text {
-                    let (rewritten, count) = replaceRun(segment.text)
-                    output += rewritten
-                    replacements += count
-                } else {
-                    output += segment.text
-                    skipped += Self.matchCount(regex, segment.text)
-                }
-            }
-            return ASSReplaceOutcome(text: output, replacements: replacements, skippedTagMatches: skipped)
+            let result = pieces(text)
+            return ASSReplaceOutcome(text: result.after, replacements: result.count, skippedTagMatches: result.skippedTags)
         }
 
-        private func replaceRun(_ run: String) -> (String, Int) {
-            let range = NSRange(run.startIndex..<run.endIndex, in: run)
-            let count = regex.numberOfMatches(in: run, options: [], range: range)
-            guard count > 0 else { return (run, 0) }
-            return (regex.stringByReplacingMatches(in: run, options: [], range: range, withTemplate: template), count)
+        /// The text in order, with every match marked.
+        func pieces(_ text: String) -> (pieces: [FindReplacePiece], after: String, count: Int, skippedTags: Int) {
+            var pieces: [FindReplacePiece] = []
+            var skipped = 0
+            if preserveTags {
+                for segment in ASSTextLexer.segments(text) {
+                    if segment.kind == .text {
+                        appendRun(segment.text, to: &pieces)
+                    } else {
+                        pieces.append(.kept(segment.text))
+                        skipped += Self.matchCount(regex, segment.text)
+                    }
+                }
+            } else {
+                appendRun(text, to: &pieces)
+            }
+            let count = pieces.count(where: \.isMatch)
+            return (pieces, count > 0 ? pieces.map(\.after).joined() : text, count, skipped)
+        }
+
+        private func appendRun(_ run: String, to pieces: inout [FindReplacePiece]) {
+            let source = run as NSString
+            var end = 0
+            for match in regex.matches(in: run, options: [], range: NSRange(location: 0, length: source.length)) {
+                if match.range.location > end {
+                    pieces.append(.kept(source.substring(with: NSRange(location: end, length: match.range.location - end))))
+                }
+                end = match.range.location + match.range.length
+                let touchesWord = Self.isWord(source, at: match.range.location - 1) || Self.isWord(source, at: end)
+                pieces.append(FindReplacePiece(
+                    before: source.substring(with: match.range),
+                    after: regex.replacementString(for: match, in: run, offset: 0, template: template),
+                    isWholeWord: !touchesWord
+                ))
+            }
+            if end < source.length { pieces.append(.kept(source.substring(from: end))) }
+        }
+
+        private static func isWord(_ text: NSString, at index: Int) -> Bool {
+            guard index >= 0, index < text.length else { return false }
+            let neighbor = text.substring(with: text.rangeOfComposedCharacterSequence(at: index))
+            return neighbor.first.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false
         }
 
         private static func matchCount(_ regex: NSRegularExpression, _ text: String) -> Int {

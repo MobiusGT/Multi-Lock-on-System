@@ -879,7 +879,10 @@ final class AppModel {
     @ObservationIgnored var captureZoneTask: Task<Void, Never>?
     var scrubTimestampByJob: [UUID: Double] = [:]
     var searchText: String = ""
-    var showFindReplaceBar: Bool = false
+    /// Find & Replace over a review workspace. Theater QC keeps its own in `TheaterQCSession`.
+    var isFindReplacePresented = false
+    /// 17e: the open **Import from AniList / MAL…** sheet.
+    var animeCastImport: AnimeCastImportSession?
     var findQuery: String = ""
     var replaceQuery: String = ""
     var findCaseSensitive: Bool = false
@@ -888,6 +891,7 @@ final class AppModel {
     var findUseRegex: Bool = false
     var findPreserveASSTags: Bool = true
     var findScope: FindReplaceScope = .currentEpisode
+    var findTrack: FindReplaceTrack = .both
     var pendingGlossaryApplyTerm: String? = nil
     var pendingGlossaryApplySourceTerm: String? = nil
     var pendingGlossaryApplyJobUID: UUID? = nil

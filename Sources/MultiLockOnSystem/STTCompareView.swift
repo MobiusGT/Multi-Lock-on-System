@@ -138,7 +138,9 @@ private struct STTCompareWorkspace: View {
 
             if !activeJobCues.isEmpty {
                 // Probed on the grid: 20 pt below the controls and 16 pt above the first card or table row.
-                CueReviewToolbar(counts: index.counts, selection: $chip, showWaveform: $showWaveform, probe: "stt-review")
+                CueReviewToolbar(counts: index.counts, selection: $chip, showWaveform: $showWaveform, probe: "stt-review") {
+                    model.isFindReplacePresented = true
+                }
                     .padding(.top, Space.xs)
                 if showWaveform, let cue = selectedCue {
                     CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [])
@@ -164,13 +166,6 @@ private struct STTCompareWorkspace: View {
                         .padding(.vertical, Space.sm)
                     }
                 }
-            }
-
-            if model.showFindReplaceBar {
-                FindReplaceBarView(source: rewrapJobUID.map(CueRewriteSource.job)) { uid in
-                    model.selectedCueUID = uid
-                }
-                .overlay(alignment: .bottom) { Divider() }
             }
 
             if let jobUID = rewrapJobUID, !index.nearDuplicates.isEmpty {
@@ -230,7 +225,10 @@ private struct STTCompareWorkspace: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .gridArea("page")
-        .kitMotion(.smooth, value: model.showFindReplaceBar)
+        .findReplaceSheet(source: rewrapJobUID.map(CueRewriteSource.job)) { uid in
+            chip = nil
+            model.selectedCueUID = uid
+        }
         .kitMotion(.smooth, value: showWaveform)
         .background { ReviewKeyMonitor(tab: .sttCompare, handle: triage) }
         .onChange(of: activeJobCues, initial: true) { refresh(rebuild: true) }
@@ -253,14 +251,6 @@ private struct STTCompareWorkspace: View {
             }
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
-                Button {
-                    model.showFindReplaceBar.toggle()
-                } label: {
-                    Label("Find & Replace", systemImage: "text.magnifyingglass")
-                }
-                .disabled(alignedCues.isEmpty)
-                .help("Toggle the ASS-tag-safe Find & Replace bar with Before → After preview (⌥⌘F)")
-
                 SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
                     guard let jobUID = rewrapJobUID else { return }
                     model.openRewrap(for: .job(jobUID))

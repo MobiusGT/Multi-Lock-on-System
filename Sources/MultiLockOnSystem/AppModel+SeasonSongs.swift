@@ -142,7 +142,7 @@ extension AppModel {
         undoManager?.setActionName(name)
     }
 
-    private func inOneUndoStep(_ undoManager: UndoManager?, _ change: () -> Void) {
+    func inOneUndoStep(_ undoManager: UndoManager?, _ change: () -> Void) {
         undoManager?.beginUndoGrouping()
         change()
         undoManager?.endUndoGrouping()
@@ -186,13 +186,11 @@ extension AppModel {
         }
         guard let range = draft.range else {
             session.songDrafts[kind] = draft
-            let next = edge == .start ? "Now set its end." : "Now set its start."
-            showTheaterQCPill("\(kind.shortTitle) \(edge == .start ? "Start" : "End") Set. \(next)")
             return
         }
-        if let mark = saveSeasonSong(kind, range, scope: session.scope, undoManager: session.undoManager) {
+        // The badge beside the menu shows an open range and a saved one.
+        if saveSeasonSong(kind, range, scope: session.scope, undoManager: session.undoManager) != nil {
             session.songDrafts[kind] = nil
-            showTheaterQCPill(SeasonSongCopy.saved(mark))
         } else {
             session.songDrafts[kind] = draft
             showTheaterQCPill("Choose a Show Preset for this episode first")
@@ -203,7 +201,6 @@ extension AppModel {
         guard let session = theaterQC else { return }
         session.songDrafts[kind] = nil
         clearSeasonSong(kind, scope: session.scope, undoManager: session.undoManager)
-        showTheaterQCPill("\(kind.shortTitle) Range Cleared")
     }
 
     func applyTheaterQCSeasonSong(_ mark: SeasonSongMark) {

@@ -13,18 +13,23 @@ extension AppModel {
 
     var hasPresentedCommandSheet: Bool {
         workspaceSheet != nil || showKeyboardShortcuts || episodeCheckpoints != nil
-            || isTheaterQCEmbedded || seasonAutoMasterSession != nil
+            || isTheaterQCEmbedded || isFindReplacePresented || animeCastImport != nil || seasonAutoMasterSession != nil
             || spreadsheetImportSession != nil || projectArchiveExportSession != nil || projectArchiveRestoreSession != nil
             || dialoguePolisherSession != nil || zgmfxImportSession != nil || bdmvPickerRequest != nil
             || seasonRelinkSession != nil || NSApp?.modalWindow != nil
             || NSApp?.windows.contains(where: { $0.attachedSheet != nil }) == true
     }
 
+    /// `⌥⌘F`. Opens over Theater QC when that is what the key window shows.
     func toggleFindReplace() {
+        if theaterQC != nil, isTheaterQCEmbedded || NSApp?.keyWindow?.identifier?.rawValue.hasPrefix(AppWindowID.popOutMonitor) == true {
+            openTheaterQCFindReplace()
+            return
+        }
         if sidebar != .flaggedReview && sidebar != .sttCompare && sidebar != .subCompare {
             sidebar = .flaggedReview
         }
-        showFindReplaceBar.toggle()
+        isFindReplacePresented.toggle()
     }
 
     /// Resolve one target for both availability and dispatch. Never fall through from an

@@ -77,7 +77,7 @@ struct CharacterSheetSection: View {
                     }
 
                     if sheet.characters.isEmpty {
-                        Text("No characters saved yet. Add cast members here or assign diarized speakers from Flagged Review / STT Compare.")
+                        Text("No characters saved yet. Add cast members here, import them or assign diarized speakers from Flagged Review / STT Compare.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
@@ -190,20 +190,26 @@ struct CharacterSheetSection: View {
     }
 
     private var addCharacterRow: some View {
-        HStack(spacing: Space.sm) {
-            TextField("New character canonical name…", text: $newCharacterName)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(addCharacter)
-                .accessibilityLabel("New character canonical name")
-                .help("Enter a character's canonical name (press Return to add; ⌘Z to undo)")
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.sm) {
+                TextField("New character canonical name…", text: $newCharacterName)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(addCharacter)
+                    .accessibilityLabel("New character canonical name")
+                    .help("Enter a character's canonical name (press Return to add; ⌘Z to undo)")
 
-            Button("Add Character", systemImage: "person.badge.plus") {
-                addCharacter()
+                Button("Add Character", systemImage: "person.badge.plus") {
+                    addCharacter()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(newCharacterName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .fixedSize()
+                .help("Add a new character card to this Show Preset (⌘Z to undo)")
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(newCharacterName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .help("Add a new character card to this Show Preset (⌘Z to undo)")
+            AnimeCastImportButton(presetUID: preset.uid)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
         }
     }
 

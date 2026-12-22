@@ -82,7 +82,7 @@ final class TheaterQCSession {
     /// Cues under the playhead in the active slot. The scrubber's clock tick writes it only on change.
     var visibleCues: [TheaterQCCueSpan] = []
     var inlineEdit: TheaterQCInlineEdit?
-    /// The text-locked cue the last click was refused for.
+    /// The locked cue the last click was refused for.
     var refusedLockedCueID: UUID?
     /// The rules that split one stored line into `eng` and `enm`, for mapping an `eng` edit back.
     @ObservationIgnored var honorifics = HonorificsExportEngine()
@@ -98,6 +98,8 @@ final class TheaterQCSession {
     var notesLoaded = false
     var draft: TheaterQCDraft?
     var showsDrawer = false
+    /// 17e: Find & Replace over the paused video.
+    var showsFindReplace = false
     var transientPill: String?
 
     // 12-20a-2 5-mode range review playlist & persisted viewing progress
@@ -139,8 +141,8 @@ final class TheaterQCSession {
 
     var activeSlot: TheaterTrackSlot? { slots?.slot(activePosition) }
     var canFlip: Bool { slotsInstalled && slots?.hasSlotB == true }
-    /// A QC note or a cue is being written, so transport and single-key shortcuts wait.
-    var isComposing: Bool { draft != nil || inlineEdit != nil }
+    /// A QC note, a cue or a replacement is being written, so transport and single-key shortcuts wait.
+    var isComposing: Bool { draft != nil || inlineEdit != nil || showsFindReplace }
     /// Frame Compare needs subtitles on the picture, so bands step aside while it is on.
     var showsBands: Bool { layout == .bands && !isSideBySideCompareEnabled }
 }
@@ -483,14 +485,11 @@ extension AppModel {
         if mode != .entireEpisode, let first = session.reviewPlaylist.ranges.first, theaterQCPlayer.isFileLoaded {
             session.activeRangeIndex = 0
             theaterQCPlayer.seek(toMs: first.startMs, exact: true)
-            showTheaterQCPill("\(mode.title) · \(session.reviewPlaylist.summaryText)")
         } else if mode != .entireEpisode, session.reviewPlaylist.ranges.isEmpty {
             let reason = (mode.requiresBaseline && session.baselineCues == nil)
                 ? "No saved export or checkpoint baseline yet."
                 : "No matching ranges for \(mode.title)."
             showTheaterQCPill(reason)
-        } else {
-            showTheaterQCPill(mode.title)
         }
     }
 
@@ -508,7 +507,6 @@ extension AppModel {
         session.activeRangeIndex = idx
         session.lastAutoAdvanceTargetMs = nil
         theaterQCPlayer.seek(toMs: target.startMs, exact: true)
-        showTheaterQCPill("Range \(idx + 1) of \(ranges.count)")
     }
 
     func resumeTheaterQCFromSavedPosition() {
@@ -516,7 +514,6 @@ extension AppModel {
         let pos = session.viewingProgress.lastPositionMs
         guard pos > 0 else { return }
         theaterQCPlayer.seek(toMs: pos, exact: true)
-        showTheaterQCPill("Resumed at \(SeasonTranslationMemoryEngine.formatCompactTimestamp(pos))")
     }
 
     func toggleTheaterQCFullViewingCompleted() {
@@ -526,11 +523,6 @@ extension AppModel {
         progress.lastReviewedAtMs = EpisodeCheckpoint.milliseconds(since1970: .now)
         session.viewingProgress = progress
         persistTheaterQCViewingProgressNow(for: session)
-        showTheaterQCPill(
-            progress.hasCompletedFullViewing
-                ? "Marked Full Viewing Completed"
-                : "Unmarked Full Viewing"
-        )
     }
 
     /// Called by the leaf `TheaterQCScrubber` clock observer: updates viewing coverage and
@@ -827,7 +819,6 @@ extension AppModel {
         applyTheaterQCSubtitleState()
         updateTheaterQCVisibleCues()
         rebuildTheaterQCPlaylist(for: session)
-        showTheaterQCPill(slots.slot(slots.preferred).pillTitle)
     }
 
     /// Swaps in scripts rebuilt after an edit or undo. The shown track and playhead stay put.
@@ -873,14 +864,13 @@ extension AppModel {
 
     /// `A` / `Tab`: flips Slot A ↔ Slot B, or selects `target` from the track picker.
     func flipTheaterQCTrack(to target: TheaterSlotPosition? = nil) {
-        guard let session = theaterQC, session.canFlip, session.inlineEdit == nil, let slots = session.slots else { return }
+        guard let session = theaterQC, session.canFlip, session.inlineEdit == nil else { return }
         let next = target ?? session.activePosition.other
         guard next != session.activePosition else { return }
         session.activePosition = next
         if !session.subtitlesVisible { session.subtitlesVisible = true }
         applyTheaterQCSubtitleState()
         updateTheaterQCVisibleCues()
-        showTheaterQCPill(slots.slot(next).pillTitle)
     }
 
     /// `S`: shows or hides the live subtitle layer. Embedded subtitles always stay off.
@@ -888,9 +878,10 @@ extension AppModel {
         guard let session = theaterQC, session.slotsInstalled else { return }
         session.subtitlesVisible.toggle()
         applyTheaterQCSubtitleState()
-        showTheaterQCPill(session.subtitlesVisible ? (session.activeSlot?.pillTitle ?? "Subtitles On") : "Subtitles Off")
     }
 
+    /// For what the controls cannot show: refusals, errors and things that happen on their own. A button's own
+    /// state is its feedback, so a click that did what it says shows nothing here.
     func showTheaterQCPill(_ text: String) {
         guard let session = theaterQC else { return }
         session.transientPill = text
@@ -966,7 +957,6 @@ extension AppModel {
             durationMs: theaterQCPlayer.durationMs
         )
         theaterQCPlayer.seek(toMs: target, exact: true)
-        showTheaterQCPill("Replay -5 s")
     }
 
     /// Toggles looping across the active cue (`[max(0, startMs - 300), endMs + 300]`).
@@ -975,7 +965,6 @@ extension AppModel {
         if session.loopedCueRange != nil {
             session.loopedCueRange = nil
             theaterQCPlayer.clearABLoop()
-            showTheaterQCPill("Cue Loop Off")
             return
         }
         let cues = session.activeSlot?.cues ?? []
@@ -993,9 +982,6 @@ extension AppModel {
         )
         session.loopedCueRange = bounds
         theaterQCPlayer.setABLoop(startMs: bounds.lowerBound, endMs: bounds.upperBound)
-        showTheaterQCPill(
-            "Looping Cue · \(TheaterQCEngine.formatTenthsTimestamp(bounds.lowerBound))–\(TheaterQCEngine.formatTenthsTimestamp(bounds.upperBound))"
-        )
     }
 
     /// Steps previous/next review range in filtered modes, or previous/next cue in Entire Episode mode.
@@ -1016,11 +1002,11 @@ extension AppModel {
         }
         guard let target else { return }
         theaterQCPlayer.seek(toMs: target.startMs, exact: true)
-        showTheaterQCPill(TheaterQCEngine.formatTenthsTimestamp(target.startMs))
     }
 
     /// Drops a timestamped `TheaterQCNote` at the live playback PTS WITHOUT pausing playback,
-    /// persists it under `Projects/<id>/theater_qc/`, grabs a frame off-clock, and shows a calm pill.
+    /// persists it under `Projects/<id>/theater_qc/` and grabs a frame off-clock. The note count and the
+    /// scrubber mark show it.
     @discardableResult
     func quickMarkTheaterQCNote(undoManager: UndoManager?) -> TheaterQCNote? {
         guard let session = theaterQC, !session.isComposing, session.notesLoaded,
@@ -1058,7 +1044,6 @@ extension AppModel {
         if !theaterQCPlayer.isPreviewMode {
             startTheaterQCFrameGrab(noteID: noteID, atMs: ms, session: session)
         }
-        showTheaterQCPill("Note marked at \(TheaterQCEngine.formatTenthsTimestamp(ms))")
         return note
     }
 
@@ -1355,6 +1340,5 @@ extension AppModel {
         guard !markdown.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(markdown, forType: .string)
-        showTheaterQCPill(notes.count == 1 ? "Copied QC Note Markdown" : "Copied QC Notes Markdown")
     }
 }

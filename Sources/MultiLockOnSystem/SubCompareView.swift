@@ -86,6 +86,12 @@ struct SubComparePage: View {
             .sheet(isPresented: $showPDFExport) {
                 DiffPDFSheet(visibleIDs: Set(visibleRows.map(\.id)), ignoreNoise: ignorePunctuationAndCasingNoise)
             }
+            .findReplaceSheet(source: .subCompare(sessionID: model.subCompareSessionID)) { rowID in
+                if !model.visibleSubCompareRows.contains(where: { $0.id == rowID }) {
+                    model.subCompareFilter = .all
+                }
+                model.seekSubComparePlayer(toRowID: rowID)
+            }
             .task(id: QCFixCountKey(revision: model.exportRevision)) {
                 // 12-18: counts fixable QC findings for the toolbar entry. Counting never changes a row.
                 do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
@@ -305,17 +311,6 @@ struct SubComparePage: View {
                     if chip == .nearDuplicate { chip = nil } else { refreshRows() }
                 }
             }
-
-            if model.showFindReplaceBar && !model.subCompareRows.isEmpty {
-                FindReplaceBarView(source: .subCompare(sessionID: model.subCompareSessionID)) { rowID in
-                    if !model.visibleSubCompareRows.contains(where: { $0.id == rowID }) {
-                        model.subCompareFilter = .all
-                    }
-                    model.subCompareSelectedRowID = rowID
-                    model.seekSubComparePlayer(toRowID: rowID)
-                }
-                .overlay(alignment: .bottom) { Divider() }
-            }
         }
     }
 
@@ -409,14 +404,6 @@ struct SubComparePage: View {
                     pickVideoFile()
                 }
                 .help("Attach an MKV, MP4, M2TS, TS, or VOB video to the embedded PsychoFrame player")
-
-                Button {
-                    model.showFindReplaceBar.toggle()
-                } label: {
-                    Label("Find & Replace", systemImage: "text.magnifyingglass")
-                }
-                .disabled(model.subCompareRows.isEmpty)
-                .help("Toggle the ASS-tag-safe Find & Replace bar for Master text with Before → After preview (⌥⌘F)")
 
                 SmartRewrapToolbarButton(isDisabled: model.subCompareRows.isEmpty) {
                     model.openRewrap(for: .subCompareSession(model.subCompareSessionID))
@@ -583,6 +570,11 @@ struct SubComparePage: View {
                             filterPill(filter)
                         }
                     }
+
+                    FindReplaceButton { model.isFindReplacePresented = true }
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
 
                     Button {
                         _ = model.autoFillSubCompareConsensusRows(undoManager: undoManager)

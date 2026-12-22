@@ -1280,6 +1280,12 @@ enum Stage1Runner {
         process.standardOutput = outPipe
         process.standardError = FileHandle.nullDevice
 
+        // `waitUntilExit()` can wait forever when it runs on another thread than `run()`, as it does after an `await`.
+        let (exitStatus, exited) = AsyncStream.makeStream(of: Int32.self)
+        process.terminationHandler = {
+            exited.yield($0.terminationStatus)
+            exited.finish()
+        }
         try process.run()
         processBox.register(process)
         let reader = outPipe.fileHandleForReading
@@ -1483,9 +1489,9 @@ enum Stage1Runner {
             return (samples, noiseCount)
         }
         try? reader.close()
-        process.waitUntilExit()
-        if !Task.isCancelled && process.terminationStatus != 0 && samples.isEmpty {
-            throw Stage1RunnerError.ffmpegFailed(process.terminationStatus)
+        // Cancelling ends the wait too.
+        if let status = await exitStatus.first(where: { _ in true }), !Task.isCancelled, status != 0, samples.isEmpty {
+            throw Stage1RunnerError.ffmpegFailed(status)
         }
         return (samples, noiseCount)
     }

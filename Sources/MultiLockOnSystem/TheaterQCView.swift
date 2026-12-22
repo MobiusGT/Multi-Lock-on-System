@@ -33,6 +33,14 @@ struct TheaterQCView: View {
         // The top bar shares its row with the window's buttons, so the title bar leaves no empty strip.
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.colorScheme, .dark)
+        // After the dark canvas, so the sheet follows the app's own appearance.
+        .sheet(isPresented: Binding(
+            get: { model.theaterQC?.showsFindReplace ?? false },
+            set: { model.theaterQC?.showsFindReplace = $0 }
+        )) {
+            FindReplaceSheetView(source: findReplaceSource, undoManager: undoManager) { model.revealTheaterQCCue($0) }
+                .environment(model)
+        }
         .noInitialFocus()
         .onAppear {
             shown = model.theaterQC
@@ -43,6 +51,14 @@ struct TheaterQCView: View {
             // Moving from the main window to the pop-out monitor keeps the session.
             guard let shown, shown === model.theaterQC, isPoppedOut || model.popOutMonitorMode != .theaterQC else { return }
             model.closeTheaterQC()
+        }
+    }
+
+    private var findReplaceSource: CueRewriteSource? {
+        switch model.theaterQC?.scope {
+        case .job(let uid): .job(uid)
+        case .subCompareSession(let id): .subCompare(sessionID: id)
+        case nil: nil
         }
     }
 
@@ -87,7 +103,7 @@ private struct TheaterQCStage: View {
     @State private var controls = TheaterQCControls()
     @State private var windowControls = WindowControlsArea()
 
-    /// The video and its bands take the space of the bars while those are hidden.
+    /// The video, with or without bands, takes the space of the bars while those are hidden.
     private var chromeInsets: TheaterQCBandInsets {
         controls.isVisible ? insets : TheaterQCBandInsets(windowControls: windowControls.width)
     }
@@ -263,7 +279,7 @@ final class TheaterQCControls {
     /// under a still pointer reports the same point again, and that is no movement.
     func pointerMoved(to point: CGPoint? = nil, at now: ContinuousClock.Instant = .now) {
         if let point {
-            guard point != lastPoint else { return }
+            guard point != lastPoint, !Self.hidesInSnapshots else { return }
             lastPoint = point
         }
         lastActivity = now
@@ -273,7 +289,7 @@ final class TheaterQCControls {
     /// Never brings the bars back: a band can slide under a resting pointer as they hide.
     func hover(_ region: Region, inside: Bool, at now: ContinuousClock.Instant = .now) {
         if inside { hovered.insert(region) } else { hovered.remove(region) }
-        lastActivity = now
+        if !Self.hidesInSnapshots { lastActivity = now }
     }
 
     /// An open menu covers the video, and hiding its button would close it.
@@ -542,6 +558,9 @@ private struct TheaterQCTopHUD: View {
                 trackSwitcher
                 HonorificsSourceBadge(jobUID: session.scope.jobUID)
                 layoutSwitcher
+                FindReplaceButton { model.openTheaterQCFindReplace() }
+                    .controlSize(.small)
+                    .disabled(session.slots == nil || session.isComposing)
                 reviewControls
                 TheaterQCSongControls(session: session, player: player)
                 viewingStatus
@@ -1190,15 +1209,10 @@ private struct TheaterQCNotesDrawer: View {
                 Label("QC Notes", systemImage: "note.text")
                     .font(.headline)
                 Spacer(minLength: 0)
-                Button {
-                    model.copyTheaterQCMarkdown(session.notes)
-                } label: {
-                    Label("Copy QC Notes Markdown", systemImage: "doc.on.doc")
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .disabled(session.notes.isEmpty)
-                .help("Copy every QC note as a Markdown table")
+                TheaterCopyMarkdownButton(title: "Copy QC Notes Markdown", notes: session.notes)
+                    .buttonStyle(.borderless)
+                    .disabled(session.notes.isEmpty)
+                    .help("Copy every QC note as a Markdown table")
 
                 Button {
                     session.showsDrawer = false
@@ -1332,13 +1346,8 @@ private struct TheaterQCNoteRow: View {
 
                 Spacer(minLength: 0)
 
-                Button {
-                    model.copyTheaterQCMarkdown([note])
-                } label: {
-                    Label("Copy Markdown", systemImage: "doc.on.doc")
-                }
-                .labelStyle(.iconOnly)
-                .help("Copy this note as Markdown")
+                TheaterCopyMarkdownButton(title: "Copy Markdown", notes: [note])
+                    .help("Copy this note as Markdown")
 
                 Button(role: .destructive) {
                     model.deleteTheaterQCNote(note, undoManager: undoManager)
@@ -1357,6 +1366,32 @@ private struct TheaterQCNoteRow: View {
 }
 
 // MARK: - Shared Pieces
+
+/// Nothing else shows that the clipboard changed, so the button itself turns into a checkmark for a moment.
+private struct TheaterCopyMarkdownButton: View {
+    @Environment(AppModel.self) private var model
+    let title: String
+    let notes: [TheaterQCNote]
+    @State private var copies = 0
+    @State private var isCopied = false
+
+    var body: some View {
+        Button {
+            model.copyTheaterQCMarkdown(notes)
+            copies += 1
+        } label: {
+            Label(isCopied ? "Copied" : title, systemImage: isCopied ? "checkmark" : "doc.on.doc")
+        }
+        .labelStyle(.iconOnly)
+        .contentTransition(.symbolEffect(.replace))
+        .task(id: copies) {
+            guard copies > 0 else { return }
+            isCopied = true
+            try? await Task.sleep(for: AppModel.theaterQCPillDwell)
+            if !Task.isCancelled { isCopied = false }
+        }
+    }
+}
 
 private struct TheaterTimestampPill: View {
     let ms: Int

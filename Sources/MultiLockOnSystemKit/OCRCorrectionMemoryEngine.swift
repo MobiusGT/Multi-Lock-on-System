@@ -93,7 +93,8 @@ public enum OCRCorrectionKind: String, CaseIterable, Codable, Equatable, Hashabl
 }
 
 /// One scoped OCR correction rule persisted per `ShowPreset`.
-/// Never applied automatically: users preview Before → After and opt in per batch (`⌘Z`).
+/// Learned and manual rules are never applied on their own: users preview Before → After and opt in per batch
+/// (`⌘Z`). 17e: only a rule saved with **Also save to Season OCR Memory** also corrects newly read cues.
 public struct OCRCorrectionRule: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: UUID
     public var pattern: String
@@ -104,6 +105,8 @@ public struct OCRCorrectionRule: Codable, Equatable, Hashable, Identifiable, Sen
     public var isEnabled: Bool
     public var isUserConfirmed: Bool
     public var createdAtMs: Int64
+    /// 17e: corrects cues as Stage 2 reads them. Set only by an explicit choice in Find & Replace.
+    public var appliesAutomatically: Bool
 
     public init(
         id: UUID = UUID(),
@@ -114,8 +117,10 @@ public struct OCRCorrectionRule: Codable, Equatable, Hashable, Identifiable, Sen
         observationCount: Int = 1,
         isEnabled: Bool = true,
         isUserConfirmed: Bool = false,
-        createdAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
+        createdAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now),
+        appliesAutomatically: Bool = false
     ) {
+        self.appliesAutomatically = appliesAutomatically
         self.id = id
         self.pattern = pattern
         self.replacement = replacement
@@ -129,6 +134,7 @@ public struct OCRCorrectionRule: Codable, Equatable, Hashable, Identifiable, Sen
 
     private enum CodingKeys: String, CodingKey {
         case id, pattern, replacement, kind, scope, observationCount, isEnabled, isUserConfirmed, createdAtMs
+        case appliesAutomatically
     }
 
     public init(from decoder: any Decoder) throws {
@@ -143,7 +149,8 @@ public struct OCRCorrectionRule: Codable, Equatable, Hashable, Identifiable, Sen
             observationCount: try c.decodeIfPresent(Int.self, forKey: .observationCount) ?? 1,
             isEnabled: try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true,
             isUserConfirmed: try c.decodeIfPresent(Bool.self, forKey: .isUserConfirmed) ?? false,
-            createdAtMs: try c.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? 0
+            createdAtMs: try c.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? 0,
+            appliesAutomatically: try c.decodeIfPresent(Bool.self, forKey: .appliesAutomatically) ?? false
         )
     }
 }
@@ -462,6 +469,79 @@ public enum OCRCorrectionMemoryEngine: Sendable {
             }
         }
         return proposals
+    }
+
+    // MARK: 17e Rules saved from Find & Replace
+
+    /// Whether a replacement can become a rule: one visible line of a sensible length, without tags.
+    public static func canSaveRule(pattern: String, replacement: String) -> Bool {
+        let pattern = pattern.trimmingCharacters(in: .whitespaces)
+        return !pattern.isEmpty && pattern != replacement
+            && [pattern, replacement].allSatisfy { text in
+                text.count <= maxLearnedPatternLength && !text.contains { $0.isNewline || "{}\\".contains($0) }
+            }
+    }
+
+    /// Saves what a Find & Replace changed as rules for the whole season. The spelling that was really found
+    /// becomes the pattern. A pattern that already has a rule updates it, so saving twice adds nothing.
+    /// Returns how many rules now cover the replacement. A rule that would also change text that is already right,
+    /// such as `Yohk` → `Yohko` inside words, is left out.
+    @discardableResult
+    public static func saveReplacements(
+        in proposals: [FindReplaceMatchProposal], wholeWord: Bool, to memory: inout OCRCorrectionMemory
+    ) -> Int {
+        var found: [String: (replacement: String, isWholeWord: Bool)] = [:]
+        var order: [String] = []
+        for piece in proposals.flatMap(\.pieces) where piece.isMatch && canSaveRule(pattern: piece.before, replacement: piece.after) {
+            if let known = found[piece.before] {
+                found[piece.before] = (known.replacement, known.isWholeWord && piece.isWholeWord)
+            } else {
+                order.append(piece.before)
+                found[piece.before] = (piece.after, piece.isWholeWord)
+            }
+        }
+        var saved = 0
+        for pattern in order {
+            guard let (replacement, isWholeWord) = found[pattern] else { continue }
+            let kind: OCRCorrectionKind = wholeWord || isWholeWord
+                ? .singleWord
+                : pattern.contains(where: \.isWhitespace) ? .repeatedPhrase : .glyphConfusion
+            guard corrected(replacement, rules: [OCRCorrectionRule(pattern: pattern, replacement: replacement, kind: kind)]) == replacement else {
+                continue
+            }
+            saved += 1
+            // An opposite rule would undo this one again.
+            memory.rules.removeAll { $0.scope.isEmpty && $0.pattern == replacement && $0.replacement == pattern }
+            memory.observations.removeAll { $0.pattern == pattern && $0.replacement == replacement }
+            var rule = memory.rules.first { $0.scope.isEmpty && $0.pattern == pattern }
+                ?? OCRCorrectionRule(pattern: pattern, replacement: replacement)
+            rule.replacement = replacement
+            rule.kind = kind
+            rule.isEnabled = true
+            rule.isUserConfirmed = true
+            rule.appliesAutomatically = true
+            if let index = memory.rules.firstIndex(where: { $0.id == rule.id }) {
+                memory.rules[index] = rule
+                memory.rules.removeAll { $0.id != rule.id && $0.scope.isEmpty && $0.pattern == pattern }
+            } else {
+                memory.rules.append(rule)
+            }
+        }
+        return saved
+    }
+
+    /// The rules that correct new cues, in the order they run.
+    public static func automaticRules(in memory: OCRCorrectionMemory, activeScope: OCRCorrectionScope) -> [OCRCorrectionRule] {
+        matchingRules(in: memory, activeScope: activeScope, includeUnconfirmed: false).filter(\.appliesAutomatically)
+    }
+
+    /// `text` with every rule applied outside ASS tags.
+    public static func corrected(_ text: String, rules: [OCRCorrectionRule]) -> String {
+        rules.reduce(text) { current, rule in
+            (try? ASSTagSafeReplaceEngine.replace(
+                in: current, query: rule.pattern, replacement: rule.replacement, options: rule.kind.findReplaceOptions
+            ))?.text ?? current
+        }
     }
 
     private static func kindOrder(_ kind: OCRCorrectionKind) -> Int {

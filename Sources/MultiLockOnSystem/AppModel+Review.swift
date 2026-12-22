@@ -889,13 +889,16 @@ nonisolated struct CueRewrite: Sendable {
     let cueID: UUID
     let expectedText: String
     let newText: String
+    /// Second speaker of a dual-speaker cue. Nil leaves it alone.
+    var expectedSecondary: String? = nil
+    var newSecondary: String? = nil
     var moveToTopZone = false
 }
 
 /// Reads season cues in a dedicated context, off the main actor. Only values leave the actor.
 @ModelActor
 private actor FindReplaceCueReader {
-    func read(_ episodes: [FindReplaceEpisode]) throws -> [FindReplaceItem] {
+    func read(_ episodes: [FindReplaceEpisode], engine: HonorificsExportEngine) throws -> [FindReplaceItem] {
         var items: [FindReplaceItem] = []
         for episode in episodes {
             try Task.checkCancellation()
@@ -903,9 +906,15 @@ private actor FindReplaceCueReader {
             let descriptor = FetchDescriptor<SubtitleCue>(
                 predicate: #Predicate { $0.jobUID == jobUID }, sortBy: [SortDescriptor(\.index)]
             )
-            items += try modelContext.fetch(descriptor).map {
-                FindReplaceItem(id: $0.uid, cueIndex: $0.index, startMs: $0.startMs, text: $0.editedText,
-                                episodeID: episode.id, episodeTitle: episode.title, locks: $0.cueLocks)
+            items += try modelContext.fetch(descriptor).map { cue in
+                let exported = CueHonorificEvidence.exportCue(
+                    ExportableSubtitleCue(record: cue), id: cue.uid.uuidString, json: cue.sttHonorificsJSON
+                )
+                return FindReplaceItem(
+                    id: cue.uid, cueIndex: cue.index, startMs: cue.startMs, text: cue.editedText,
+                    episodeID: episode.id, episodeTitle: episode.title, locks: cue.cueLocks,
+                    secondaryText: cue.isDualSpeaker ? cue.secondaryText : "", trackTexts: FindReplaceTrackTexts(exported, engine: engine)
+                )
             }
         }
         return items
@@ -919,7 +928,7 @@ private nonisolated struct FindReplaceEpisode: Sendable {
 
 extension AppModel {
     /// Cue snapshot for the Find & Replace preview. Never called on extraction, import, edit or
-    /// export: only the Find & Replace bar builds it, after the user types a query.
+    /// export: only the Find & Replace sheet builds it, after the user types a query.
     func findReplaceItems(for source: CueRewriteSource, scope: FindReplaceScope) async throws -> [FindReplaceItem] {
         flushPendingCueEdits()
         var items: [FindReplaceItem] = []
@@ -946,7 +955,48 @@ extension AppModel {
             }
         }
         guard !episodes.isEmpty else { return items }
-        return try await items + FindReplaceCueReader(modelContainer: container).read(episodes)
+        return try await items + FindReplaceCueReader(modelContainer: container)
+            .read(episodes, engine: findReplaceEngine(for: source))
+    }
+
+    /// The Show Preset a Find & Replace in `source` belongs to.
+    func findReplacePreset(for source: CueRewriteSource) -> ShowPreset? {
+        switch source {
+        case .job(let uid): fetchJob(uid: uid).flatMap { resolvedPreset(for: $0) }
+        case .subCompare: resolvedSubComparePreset()
+        }
+    }
+
+    /// The export's own rules for what `eng` leaves out.
+    func findReplaceEngine(for source: CueRewriteSource) -> HonorificsExportEngine {
+        let preset = findReplacePreset(for: source)
+        return HonorificsExportEngine(
+            policy: preset?.honorificsPolicy ?? .flagMismatches,
+            customHonorifics: preset?.customHonorifics ?? [], glossary: preset?.glossaryEntries ?? []
+        )
+    }
+
+    /// Replaces every proposal and, when asked, saves the fix to the season's OCR Correction Memory. Both are one
+    /// `⌘Z` step. Returns the changed cues and the saved rules.
+    @discardableResult
+    func replaceAll(
+        _ proposals: [FindReplaceMatchProposal], source: CueRewriteSource, savesToSeasonMemory: Bool,
+        wholeWord: Bool = false, undoManager: UndoManager?
+    ) -> (changed: Int, savedRules: Int) {
+        guard savesToSeasonMemory else {
+            return (applyFindReplace(proposals, source: source, undoManager: undoManager), 0)
+        }
+        var result = (changed: 0, savedRules: 0)
+        inOneUndoStep(undoManager) {
+            result.changed = applyFindReplace(proposals, source: source, undoManager: undoManager)
+            guard result.changed > 0, let preset = findReplacePreset(for: source) else { return }
+            var memory = preset.ocrCorrectionMemory
+            result.savedRules = OCRCorrectionMemoryEngine.saveReplacements(in: proposals, wholeWord: wholeWord, to: &memory)
+            updatePresetOCRCorrectionMemory(
+                memory, for: preset.uid, actionName: Self.replaceActionName(proposals), undoManager: undoManager
+            )
+        }
+        return result
     }
 
     /// Commits checked Find & Replace proposals across every scoped episode as one `⌘Z` step.
@@ -955,10 +1005,15 @@ extension AppModel {
         let rewrites = proposals.compactMap { proposal -> CueRewrite? in
             guard let episode = proposal.episodeID else { return nil }
             let target: CueRewriteSource = source == .subCompare(sessionID: episode) ? source : .job(episode)
-            return CueRewrite(source: target, cueID: proposal.cueID, expectedText: proposal.beforeText, newText: proposal.afterText)
+            return CueRewrite(source: target, cueID: proposal.cueID, expectedText: proposal.beforeText, newText: proposal.afterText,
+                              expectedSecondary: proposal.secondaryBefore, newSecondary: proposal.secondaryAfter)
         }
+        return applyCueRewrites(rewrites, actionName: Self.replaceActionName(proposals), undoManager: undoManager)
+    }
+
+    private static func replaceActionName(_ proposals: [FindReplaceMatchProposal]) -> String {
         let total = proposals.reduce(0) { $0 + $1.matchCount }
-        return applyCueRewrites(rewrites, actionName: total == 1 ? "Replace" : "Replace (\(total))", undoManager: undoManager)
+        return total == 1 ? "Replace" : "Replace (\(total))"
     }
 
     /// QC Fix-It candidates for one job, matching the export sheet's QC inputs. Callers flush pending
@@ -1005,8 +1060,10 @@ extension AppModel {
             let cues = Dictionary(fetchCues(for: jobUID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
             let before = snapshots.count
             for rewrite in jobRewrites[jobUID] ?? [] {
-                guard let cue = cues[rewrite.cueID], cue.editedText == rewrite.expectedText else { continue }
-                let wantsTextChange = cue.editedText != rewrite.newText
+                guard let cue = cues[rewrite.cueID], cue.editedText == rewrite.expectedText,
+                      rewrite.expectedSecondary.map({ $0 == cue.secondaryText }) ?? true else { continue }
+                let secondary = rewrite.newSecondary ?? cue.secondaryText
+                let wantsTextChange = cue.editedText != rewrite.newText || cue.secondaryText != secondary
                 let changesText = wantsTextChange && cue.cueLocks.canMutateText
                 if wantsTextChange && !cue.cueLocks.canMutateText {
                     skippedLocked += 1
@@ -1016,6 +1073,7 @@ extension AppModel {
                 snapshots.append(CueRewriteSnapshot(cue))
                 if changesText {
                     cue.editedText = rewrite.newText
+                    cue.secondaryText = secondary
                     cue.userModifiedText = true
                 }
                 if moves { cue.zoneRaw = "top" }
@@ -1044,6 +1102,7 @@ extension AppModel {
                 extractionErrorMessage = error.localizedDescription
                 return 0
             }
+            invalidateExportContext()
             syncMenuState()
         }
 
@@ -1080,6 +1139,7 @@ extension AppModel {
                 extractionErrorMessage = error.localizedDescription
                 return
             }
+            invalidateExportContext()
             syncMenuState()
         }
         if let rowsBefore, subCompareUndoEpoch == epoch, subCompareSessionID == sessionID {
@@ -1097,6 +1157,7 @@ private struct CueRewriteSnapshot {
     let uid: UUID
     let jobUID: UUID
     let editedText: String
+    let secondaryText: String
     let userModifiedText: Bool
     let zoneRaw: String
 
@@ -1104,12 +1165,14 @@ private struct CueRewriteSnapshot {
         uid = cue.uid
         jobUID = cue.jobUID
         editedText = cue.editedText
+        secondaryText = cue.secondaryText
         userModifiedText = cue.userModifiedText
         zoneRaw = cue.zoneRaw
     }
 
     func restore(_ cue: SubtitleCue) {
         cue.editedText = editedText
+        cue.secondaryText = secondaryText
         cue.userModifiedText = userModifiedText
         cue.zoneRaw = zoneRaw
     }

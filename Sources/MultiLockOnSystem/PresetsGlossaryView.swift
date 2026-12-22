@@ -95,6 +95,7 @@ struct PresetsGlossaryPage: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .help("Create a new reusable Show Preset (⌘Z to undo)")
+                        AnimeCastImportButton(presetUID: nil)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .gridProbe("empty", area: "page")
@@ -195,6 +196,10 @@ struct PresetsGlossaryPage: View {
             Text(bundleError ?? "")
         }
         .kitMotion(.smooth, value: activeID)
+        .sheet(item: Bindable(model).animeCastImport) { session in
+            AnimeCastImportSheetView(session: session, undoManager: undoManager)
+                .environment(model)
+        }
         .navigationTitle(SidebarItem.presetsGlossary.title)
         .navigationSubtitle(subtitleText)
         .toolbar {
@@ -931,7 +936,7 @@ private struct PresetDetailEditor: View {
         let entries = preset.glossaryEntries
         return SectionCard {
             VStack(alignment: .leading, spacing: Space.md) {
-                HStack(spacing: Space.xs) {
+                WrappingRow(spacing: Space.xs) {
                     Text("Show Glossary (\(entries.count))")
                         .font(.headline)
                         .monospacedDigit()
@@ -939,7 +944,10 @@ private struct PresetDetailEditor: View {
                         title: "Show Glossary",
                         message: "Add character names, mecha, organizations, and recurring terms once per series. Stage 2 Vision OCR and Stage 2.5 STT Translation receive these canonical spellings automatically. Adding or editing a term registers an undo action and marks Stage 2, 2.5, and 3.5 caches stale on jobs using this preset."
                     )
-                    Spacer()
+                    AnimeCastImportButton(presetUID: preset.uid)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .rowTrailing()
                 }
 
                 // Honorifics Policy (S-039)
@@ -995,6 +1003,7 @@ private struct PresetDetailEditor: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .fixedSize()
                     .disabled(newTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .help("Add term to Show Glossary and invalidate downstream Stage 2/2.5/3.5 caches (⌘Z to undo)")
                 }

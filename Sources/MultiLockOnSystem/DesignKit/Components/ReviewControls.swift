@@ -202,6 +202,7 @@ struct CueReviewToolbar: View {
     @Binding var showWaveform: Bool
     /// Optional layout probe in the `page` area. A probed toolbar keeps a 24 pt grid row height.
     var probe: String? = nil
+    let onFindReplace: () -> Void
 
     var body: some View {
         if let probe {
@@ -217,14 +218,33 @@ struct CueReviewToolbar: View {
         }
     }
 
+    /// On a narrow page Waveform keeps only its symbol, so every filter stays readable.
     private var content: some View {
+        ViewThatFits(in: .horizontal) {
+            row(waveformStyle: .titleAndIcon)
+            row(waveformStyle: .iconOnly)
+        }
+    }
+
+    private func row(waveformStyle: some LabelStyle) -> some View {
         HStack(spacing: Space.sm) {
             QuickFilterChips(counts: counts, selection: $selection)
             HStack(spacing: Space.sm) {
+                Button(action: onFindReplace) {
+                    Label("Find & Replace", systemImage: "text.magnifyingglass")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, Space.sm)
+                        .padding(.vertical, Space.xs)
+                }
+                .buttonStyle(.plain)
+                .kitGlassPill()
+                .fixedSize()
+                .help("Replace a word or name in every cue at once, with a preview (⌥⌘F)")
                 Button {
                     showWaveform.toggle()
                 } label: {
                     Label("Waveform", systemImage: "waveform")
+                        .labelStyle(waveformStyle)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(showWaveform ? Palette.accentText : .primary)
                         .padding(.horizontal, Space.sm)

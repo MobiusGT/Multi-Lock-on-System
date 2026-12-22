@@ -970,9 +970,18 @@ extension AppModel {
     // MARK: - 12-18 Find & Replace and QC Fix-It (undo registered by `AppModel+Review`)
 
     func subCompareFindReplaceItems(sessionID: UUID) -> [FindReplaceItem] {
-        subCompareRows.map { row in
-            FindReplaceItem(id: row.id, cueIndex: row.rowIndex, startMs: row.masterStartMs, text: row.masterText,
-                            episodeID: sessionID, episodeTitle: subCompareSessionTitle, locks: row.cueLocks)
+        let engine = findReplaceEngine(for: .subCompare(sessionID: sessionID))
+        return subCompareRows.map { row in
+            let evidence = row.applicableHonorificEvidence
+            let exported = HonorificsExportCue(
+                ExportableSubtitleCue(index: row.rowIndex, startMs: row.masterStartMs, endMs: row.masterEndMs, text: row.masterText),
+                englishWithHonorifics: evidence?.englishWithHonorifics, honorificSpans: evidence?.spans
+            )
+            return FindReplaceItem(
+                id: row.id, cueIndex: row.rowIndex, startMs: row.masterStartMs, text: row.masterText,
+                episodeID: sessionID, episodeTitle: subCompareSessionTitle, locks: row.cueLocks,
+                trackTexts: FindReplaceTrackTexts(exported, engine: engine)
+            )
         }
     }
 

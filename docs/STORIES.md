@@ -827,7 +827,7 @@ Status: done
 
 ---
 
-## Milestone 12 — `v1.2.0` (`S-060`–`S-094`)
+## Milestone 12 — `v1.2.0` (`S-060`–`S-095`)
 
 > Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
@@ -1161,6 +1161,22 @@ Acceptance:
 - [unit] `TheaterQCWindowTests`: the bars stay while paused, over a bar or band, and while a menu is open.
 - [snap] The window's buttons share the first row of the top bar and stay clear of the title, also in the pop-out window. **Done** brings the normal title bar back.
 - [snap] During playback the picture grows when the bars hide, and shrinks back on pause.
+Status: done
+
+### S-095 Quick line fixes in Theater QC & cast import
+As the user, I delete a stray line or correct a misread name without leaving the video, fix it for the season, and fill the Character Sheet from AniList or MyAnimeList.
+Checkpoint: `17e`
+Screens: theater-qc, flagged-review, stt-compare, sub-compare, presets-glossary
+Depends: S-092, S-094
+Acceptance:
+- [unit] `TheaterQCInlineEditTests`: one click deletes a line in **Bands** and **Overlay**, one `⌘Z` restores the whole cue, and a locked cue refuses with a notice.
+- [unit] `TheaterQCInlineEditTests`: buttons that show their own state add no message. **Find & Replace** pauses playback.
+- [unit] `FindReplaceTrackEngineTests`, `FindReplaceAndCastImportTests`: **Replace All** corrects `eng`, `enm` or both, keeps locked cues and honorifics, and undoes in one step. A season rule is saved once and corrects the next episode.
+- [unit] `AnimeCastImportEngineTests`: links, titles, pages, the Jikan fallback, name order, duplicates and errors, all from fixtures.
+- [unit] `Stage1TimingAccuracyTests`, `Stage1DecoderTests`: a scan ends as soon as its decoder exits. It could wait forever.
+- [unit] `TheaterQCWindowTests`: an adaptive color resolves off the main thread. Doing so could end the app.
+- [snap] In **Overlay**, a visible bar never covers a subtitle or its delete button.
+- [snap] The **Find & Replace** and **Import from AniList / MAL…** buttons and sheets fit at 880×560 and 1160×760 without cut-off labels.
 Status: done
 
 ---

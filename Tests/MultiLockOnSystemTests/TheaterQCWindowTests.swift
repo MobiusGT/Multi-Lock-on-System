@@ -1,3 +1,4 @@
+import AppKit
 import CoreMedia
 import Foundation
 import MultiLockOnSystemKit
@@ -6,6 +7,28 @@ import SwiftData
 import SwiftUI
 import Testing
 @testable import MultiLockOnSystem
+
+@Suite("17e Colors on a background thread")
+struct AdaptiveColorThreadTests {
+    /// SwiftUI draws some animations on its own thread and resolves their colors there. A color tied to the main
+    /// thread ends the app.
+    @Test("An adaptive color resolves off the main thread", arguments: [
+        (NSAppearance.Name.aqua, 1.0), (.darkAqua, 0.0),
+    ])
+    func resolvesOffMainThread(appearance: NSAppearance.Name, red: CGFloat) async throws {
+        let color = await MainActor.run { NSColor(Color(light: 0xFF0000, dark: 0x0000FF)) }
+        let resolved: CGFloat? = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                var value: CGFloat?
+                NSAppearance(named: appearance)?.performAsCurrentDrawingAppearance {
+                    value = color.usingColorSpace(.sRGB)?.redComponent
+                }
+                continuation.resume(returning: value)
+            }
+        }
+        #expect(abs(try #require(resolved) - red) < 0.01)
+    }
+}
 
 @Suite("17c Theater QC window, controls and playback times", .serialized)
 @MainActor

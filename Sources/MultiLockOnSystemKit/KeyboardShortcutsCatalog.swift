@@ -477,7 +477,7 @@ public enum KeyboardShortcutsCatalog {
             keyCaps: ["⇧", "⌘", "Z"], category: .editingAndTools
         ),
         ShortcutEntry(
-            id: "edit.find-replace", title: "Find and Replace…", detail: "Toggle the ASS-tag-safe Find & Replace bar with Before → After preview.",
+            id: "edit.find-replace", title: "Find and Replace…", detail: "Replace a word or name in every cue at once, with a preview. Also in Theater QC.",
             keyCaps: ["⌥", "⌘", "F"], category: .editingAndTools
         ),
         ShortcutEntry(

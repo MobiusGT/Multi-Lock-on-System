@@ -35,7 +35,7 @@ struct OCRCorrectionMemorySection: View {
             FullRowDisclosure(
                 "OCR Correction Memory",
                 collapsedTitle: collapsedTitle,
-                help: "Review scoped per-show OCR correction rules learned from repeated manual edits or added by hand. Never auto-mutates cues.",
+                help: "Review scoped per-show OCR correction rules learned from repeated manual edits, saved from Find & Replace or added by hand.",
                 isExpanded: $isExpanded
             ) {
                 VStack(alignment: .leading, spacing: Space.md) {
@@ -83,7 +83,7 @@ struct OCRCorrectionMemorySection: View {
                 .font(.subheadline.weight(.semibold))
             InfoPopoverButton(
                 title: "Scoped OCR Correction Memory",
-                message: "Learns repeated manual OCR fixes (2+ observations) isolated by release tag, visual style, OCR engine, and language so fansub-font quirks never bleed across releases. All replacements preserve ASS {…} override tags and \\N escapes, and apply strictly opt-in in one Command-Z step."
+                message: "Learns repeated manual OCR fixes (2+ observations) isolated by release tag, visual style, OCR engine, and language so fansub-font quirks never bleed across releases. All replacements preserve ASS {…} override tags and \\N escapes, and apply strictly opt-in in one Command-Z step.\n\nRules marked Automatic were saved with “Also save to Season OCR Memory” in Find & Replace. They also correct new cues while an episode is read, and when you run Cleanup."
             )
             Spacer(minLength: Space.sm)
             Button("Apply Learned OCR Fixes…", systemImage: "wand.and.stars") {
@@ -122,6 +122,11 @@ struct OCRCorrectionMemorySection: View {
                     .truncationMode(.tail)
 
                 StatusBadge(title: rule.kind.title, symbol: "textformat.abc", tone: .neutral)
+
+                if rule.appliesAutomatically {
+                    StatusBadge(title: "Automatic", symbol: "bolt.fill", tone: .ready)
+                        .help("Saved from Find & Replace. Corrects new cues in this season as they are read. Clear the checkbox to stop it")
+                }
 
                 if !rule.isUserConfirmed {
                     StatusBadge(

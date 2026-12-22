@@ -129,7 +129,8 @@ extension Color {
         highContrastLightAlpha: Double? = nil,
         highContrastDarkAlpha: Double? = nil
     ) {
-        self.init(nsColor: NSColor(name: nil) { appearance in
+        // SwiftUI also resolves colors on its render thread, so this must not be tied to the main actor.
+        self.init(nsColor: NSColor(name: nil) { @Sendable appearance in
             switch appearance.bestMatch(from: [
                 .aqua,
                 .darkAqua,
@@ -150,7 +151,7 @@ extension Color {
 }
 
 extension NSColor {
-    convenience init(hex: UInt32, alpha: Double = 1.0) {
+    nonisolated convenience init(hex: UInt32, alpha: Double = 1.0) {
         self.init(
             srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
             green: CGFloat((hex >> 8) & 0xFF) / 255,

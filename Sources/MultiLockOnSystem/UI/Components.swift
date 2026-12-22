@@ -162,8 +162,11 @@ nonisolated struct WrappingRow: Layout {
         let lines = lines(for: subviews, width: proposal.width ?? .infinity)
         // A trailing view needs the whole row, once the row has a width to offer.
         let fills = subviews.contains { $0[Trailing.self] }
+        let widest = lines.map(\.width).max() ?? 0
+        let limit = proposal.width ?? .infinity
         return CGSize(
-            width: max(lines.map(\.width).max() ?? 0, fills ? proposal.replacingUnspecifiedDimensions(by: .zero).width : 0),
+            // The hair of tolerance in `lines(for:width:)` must not widen the page.
+            width: max(widest <= limit + 0.5 ? min(widest, limit) : widest, fills ? proposal.replacingUnspecifiedDimensions(by: .zero).width : 0),
             height: lines.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, lines.count - 1))
         )
     }

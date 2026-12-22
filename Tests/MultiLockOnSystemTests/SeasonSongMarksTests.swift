@@ -205,7 +205,7 @@ final class SeasonSongMarksTests {
         let mark = try #require(preset.seasonSongMarks.mark(.opening, episodeID: first.uid))
         #expect(mark.startMs == 72_000 && mark.durationMs == 90_000 && mark.episodeTitle == "Episode 01")
         #expect(mark.lines.map(\.offsetMs) == [500, 8_000])
-        #expect(session.transientPill == "OP 01:12–02:42 Saved to Season" && session.songDrafts.isEmpty)
+        #expect(SeasonSongCopy.saved(mark) == "OP 01:12–02:42 Saved to Season" && session.songDrafts.isEmpty)
         #expect(first.probedChapters.contains { $0.kind == .opening && $0.startMs == 72_000 && $0.endMs == 162_000 })
 
         undo.undo()

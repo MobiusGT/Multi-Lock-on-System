@@ -386,6 +386,7 @@ extension AppModel {
         let outputsByID = Dictionary(outputs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let stage1ByID = Dictionary(stage1Cues.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let absorbed = Self.absorbedCues(stage1Cues, in: cues)
+        let seasonFixes = seasonOCRFixes(for: job)
 
         var noise = 0
         var seen = Set<String>()
@@ -416,7 +417,7 @@ extension AppModel {
             }
             cue.isItalic = output.italic
             cue.isDualSpeaker = output.isDualSpeaker
-            cue.secondaryText = output.secondaryText ?? ""
+            cue.secondaryText = OCRCorrectionMemoryEngine.corrected(output.secondaryText ?? "", rules: seasonFixes)
             // An empty image confirms that a stray letter was never a subtitle. Real words that only Stage 1 read
             // stay visible and get a flag.
             cue.isNoise = output.isSourceHardsubOrNoise
@@ -440,6 +441,14 @@ extension AppModel {
         return (noise, combined)
     }
 
+    /// Fixes saved for the whole season from Find & Replace. They correct the text of a cue. Its raw readings stay.
+    private func seasonOCRFixes(for job: ExtractionJob) -> [OCRCorrectionRule] {
+        guard let preset = resolvedPreset(for: job) else { return [] }
+        return OCRCorrectionMemoryEngine.automaticRules(
+            in: preset.ocrCorrectionMemory, activeScope: activeOCRCorrectionScope(for: job, preset: preset)
+        )
+    }
+
     /// Runs S-023 deterministic OCR cleanup and multi-signal A/B cross-checking across all cues belonging to
     /// `jobUID` using the job's Show Preset timing rules & Show Glossary.
     ///
@@ -450,6 +459,7 @@ extension AppModel {
         let preset = resolvedPreset(for: job)
         let rules = preset?.timingRules ?? .default
         let glossary = preset?.glossaryEntries ?? []
+        let seasonFixes = seasonOCRFixes(for: job)
 
         let cues = fetchCues(for: jobUID)
             .sorted { lhs, rhs in
@@ -501,8 +511,10 @@ extension AppModel {
             }
 
             var input = CueClassificationInput(
-                engineAText: cue.engineAText,
-                engineBText: cue.engineBText.isEmpty ? cue.editedText : cue.engineBText,
+                engineAText: OCRCorrectionMemoryEngine.corrected(cue.engineAText, rules: seasonFixes),
+                engineBText: OCRCorrectionMemoryEngine.corrected(
+                    cue.engineBText.isEmpty ? cue.editedText : cue.engineBText, rules: seasonFixes
+                ),
                 stage2Confidence: cue.stage2Confidence,
                 isMissingLineProbe: cue.isMissingLineProbe,
                 isDualSpeaker: cue.isDualSpeaker,

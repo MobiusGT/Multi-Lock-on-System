@@ -163,7 +163,9 @@ enum Snapshot {
                     resize()
                     await captureTheaterQC(model: model, dir: dir, mode: mode)
                 }
-                if mode == "light", only == nil || only?.contains("theater-qc-window") == true {
+                // Once, after the last captures: SwiftUI keeps the closed pop-out window's view, and a second pop-out
+                // made for a capture would then fight it for the one player.
+                if mode == modes.last, only == nil || only?.contains("theater-qc-window") == true {
                     model.sidebar = .captureQueue
                     resize()
                     await checkTheaterQCWindow(model: model, dir: dir, openWindow: openWindow)
@@ -171,6 +173,10 @@ enum Snapshot {
                 if only == nil || only?.contains("sheets") == true {
                     resize()
                     await captureSheets(model: model, dir: dir, mode: mode)
+                }
+                if only == nil || only?.contains("find-replace") == true {
+                    resize()
+                    await captureFindReplaceAndCastImport(model: model, dir: dir, mode: mode)
                 }
                 if only == nil || only?.contains("vobsub-inspector") == true {
                     resize()
@@ -366,6 +372,62 @@ enum Snapshot {
         }
     }
 
+    /// 17e: Find & Replace with matches, and the cast import before and after a load. The cast is made up here, so
+    /// no request leaves the Mac.
+    private static func captureFindReplaceAndCastImport(model: AppModel, dir: String, mode: String) async {
+        func captureSheet(_ name: String) async {
+            try? await Task.sleep(for: .seconds(1.4))
+            let main = NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
+            if let sheet = main?.attachedSheet {
+                capture(to: "\(dir)/\(name)-\(mode).png", window: sheet)
+            } else {
+                print("SNAPSHOT missing \(name)")
+            }
+        }
+        func waitForClose() async {
+            for _ in 0..<20 where NSApp.windows.contains(where: { $0.attachedSheet != nil }) { try? await Task.sleep(for: .seconds(0.1)) }
+        }
+        let query = (model.findQuery, model.replaceQuery)
+        for (name, find, replace) in [("sheet-find-replace", "the", "THE"), ("sheet-find-replace-empty", "", "")] {
+            model.sidebar = .flaggedReview
+            (model.findQuery, model.replaceQuery) = (find, replace)
+            model.isFindReplacePresented = true
+            await captureSheet(name)
+            model.isFindReplacePresented = false
+            await waitForClose()
+        }
+        (model.findQuery, model.replaceQuery) = query
+
+        let names = [("Yohko Asagiri", "Yohko", "Asagiri", "朝霧陽子", "MAIN"), ("Yoni", "Yoni", "", "ヨニ", "MAIN"), ("Lingam", "Lingam", "", "", "SUPPORTING"),
+                     ("Zell", "Zell", "", "ゼル", "SUPPORTING"), ("Castle Guard", "", "", "", "BACKGROUND")]
+        let edges = names.enumerated().map { index, name in
+            #"{"role":"\#(name.4)","node":{"id":\#(index),"name":{"full":"\#(name.0)","first":"\#(name.1)","last":"\#(name.2)","native":"\#(name.3)"}}}"#
+        }
+        let answer = Data(#"{"data":{"Media":{"id":1,"title":{"english":"Sample Anime"},"characters":{"pageInfo":{"hasNextPage":false},"edges":[\#(edges.joined(separator: ","))]}}}}"#.utf8)
+        model.sidebar = .presetsGlossary
+        let session = AnimeCastImportSession(
+            presetUID: model.selectedPresetUID ?? model.fetchPresets().first?.uid, engine: AnimeCastImportEngine { _ in answer }
+        )
+        try? await Task.sleep(for: .seconds(0.4))
+        model.animeCastImport = session
+        await captureSheet("sheet-cast-import-empty")
+        session.input = "https://anilist.co/anime/1/Sample-Anime/"
+        session.fetch()
+        await captureSheet("sheet-cast-import")
+        session.input = "https://example.com/anime/1"
+        session.fetch()
+        await captureSheet("sheet-cast-import-error")
+        model.animeCastImport = nil
+        await waitForClose()
+        // The Show Glossary card with its import button sits further down the page.
+        scrollToEnd()
+        try? await Task.sleep(for: .seconds(0.6))
+        capture(to: "\(dir)/presets-glossary-end-\(mode).png", scrolled: true)
+        // The next pass opens this page again from the top.
+        model.sidebar = .flaggedReview
+        try? await Task.sleep(for: .seconds(0.4))
+    }
+
     /// Scrolls the page's largest scroll view to its last line.
     private static func scrollToEnd() {
         func scrollViews(in view: NSView) -> [NSScrollView] {
@@ -430,6 +492,27 @@ enum Snapshot {
             capture(to: "\(dir)/\(name)-\(mode).png", window: main)
         }
         model.setTheaterQCLayout(.bands)
+        // A refused delete marks the line, and Find & Replace opens over the paused video.
+        if let line = model.theaterQC?.visibleCues.flatMap(\.lines).first(where: { $0.placement == .bottom }), let id = line.cueID {
+            model.setCueLocks([.timing], uid: id)
+            report("theater-qc-delete-locked-\(mode)", !model.deleteTheaterQCLine(line) && model.fetchCue(uid: id) != nil, "the locked cue is gone")
+            try? await Task.sleep(for: .seconds(0.4))
+            capture(to: "\(dir)/theater-qc-locked-\(mode).png")
+            model.setCueLocks([], uid: id)
+            model.theaterQC?.refusedLockedCueID = nil
+        }
+        model.findQuery = "Akari"
+        model.replaceQuery = "Aki"
+        model.toggleFindReplace()
+        try? await Task.sleep(for: .seconds(1.4))
+        if let sheet = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet })?.attachedSheet {
+            capture(to: "\(dir)/theater-qc-find-replace-\(mode).png", window: sheet)
+        } else {
+            print("SNAPSHOT missing theater-qc-find-replace")
+        }
+        model.theaterQC?.showsFindReplace = false
+        (model.findQuery, model.replaceQuery) = ("", "")
+        try? await Task.sleep(for: .seconds(1))
         model.quickMarkTheaterQCNote(undoManager: nil)
         model.theaterQC?.showsDrawer = true
         try? await Task.sleep(for: .seconds(1.2))
@@ -588,8 +671,8 @@ enum Snapshot {
                 model.theaterQCPlayer.pause()
                 try? await Task.sleep(for: .seconds(1))
                 let back = session.renderedVideoSize
-                // Overlay already fills the window under the floating bars, so there it must only stay the same.
-                let grew = layout == .bands ? hidden.height > shown.height + 40 : hidden == shown && shown.width > 0
+                // Overlay keeps clear of the visible bars too. Only its width can limit how much it grows.
+                let grew = shown.width > 0 && hidden.height > shown.height + 40
                 print("SNAPSHOT measure \(name): video \(Int(shown.width))x\(Int(shown.height)) to \(Int(hidden.width))x\(Int(hidden.height)) pt, window content \(Int(window.frame.height)) pt")
                 report(name, grew && abs(back.height - shown.height) < 1, "\(shown) to \(hidden), back to \(back)")
             }

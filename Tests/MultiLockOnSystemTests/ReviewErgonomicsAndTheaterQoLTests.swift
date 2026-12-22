@@ -380,7 +380,8 @@ struct ReviewErgonomicsAndTheaterQoLTests {
         #expect(model.theaterQCPlayer.isPlaying == true)
         #expect(marked.timestampMs == 41_240)
         #expect(marked.cueID == cue.uid)
-        #expect(session.transientPill == "Note marked at 00:41.2")
+        // The note count on the QC Notes button is the feedback, so nothing pops up.
+        #expect(session.transientPill == nil && session.notes.map(\.id) == [marked.id])
         #expect(cue.isBookmarked == true)
 
         // Persisted under Projects/<id>/theater_qc/theater_qc_notes.json

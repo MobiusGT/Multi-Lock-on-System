@@ -183,7 +183,9 @@ struct CommandPaletteTests {
             model.workspaceSheet = nil
         }
         #expect(model.executePaletteCommand(.findReplace))
-        #expect(model.showFindReplaceBar)
+        #expect(model.isFindReplacePresented)
+        #expect(!model.executePaletteCommand(.export))
+        model.isFindReplacePresented = false
         #expect(model.executePaletteCommand(.contextRail))
         #expect(model.showReviewContextRail)
         var onionSkin = false

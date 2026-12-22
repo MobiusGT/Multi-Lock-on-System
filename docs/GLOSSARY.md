@@ -69,6 +69,10 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Combine Near-Duplicates | Combine every group of Near-Duplicates in one `⌘Z` step | Deduplicate, Clean Up |
 | Mark Selected as OP / ED | Save the selected cues' range and text as the season's opening or ending | Tag Intro, Set Song |
 | Apply Season OP / ED | Put the season's marked opening or ending into another episode: its chapter and lyrics, never a locked cue | Sync Song, Copy Intro |
+| Find & Replace… | Open the sheet that corrects a word in `eng`, `enm` or both across the episode or season. **Replace All** never changes a locked cue | Search and Replace, Bulk Edit |
+| Also save to Season OCR Memory | Keep a replacement as a rule marked **Automatic**, which corrects the same misreading in later episodes | Learn, Remember Fix |
+| Import from AniList / MAL… | Add an anime's characters to the Character Sheet and Show Glossary from a link or title | Scrape, Sync Cast |
+| Delete this line | Theater QC's trash button beside a subtitle. One click, `⌘Z` restores it, and locked lines stay | Remove Cue, Hide Line |
 | Copy to Editor | Replace the cue's editable OCR text with the STT Translation (logging rationale if QA tracking is on) | Use Translation, Apply STT |
 | Insert Below | Append the STT Translation below the current OCR text | Append Translation |
 | Test Engine | Run a 1-second connectivity/load sanity check on one stage engine | Ping, Probe, Validate |

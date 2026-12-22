@@ -104,7 +104,9 @@ private struct FlaggedReviewWorkspace: View {
                 .overlay(alignment: .bottom) { Divider() }
 
             if !activeJobCues.isEmpty {
-                CueReviewToolbar(counts: index.counts, selection: $chip, showWaveform: $showWaveform)
+                CueReviewToolbar(counts: index.counts, selection: $chip, showWaveform: $showWaveform) {
+                    model.isFindReplacePresented = true
+                }
                 if showWaveform, let cue = selectedCue {
                     CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [])
                         .padding(.horizontal, Space.margin)
@@ -133,17 +135,6 @@ private struct FlaggedReviewWorkspace: View {
                         .padding(.vertical, Space.sm)
                     }
                 }
-            }
-
-            if model.showFindReplaceBar {
-                FindReplaceBarView(source: rewrapJobUID.map(CueRewriteSource.job)) { uid in
-                    if !filteredCues.contains(where: { $0.uid == uid }) {
-                        chip = nil
-                        model.reviewFilter = .allCues
-                    }
-                    model.selectedCueUID = uid
-                }
-                .overlay(alignment: .bottom) { Divider() }
             }
 
             if let term = model.pendingGlossaryApplyTerm,
@@ -226,7 +217,13 @@ private struct FlaggedReviewWorkspace: View {
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .gridArea("page")
-        .kitMotion(.smooth, value: model.showFindReplaceBar)
+        .findReplaceSheet(source: rewrapJobUID.map(CueRewriteSource.job)) { uid in
+            if !filteredCues.contains(where: { $0.uid == uid }) {
+                chip = nil
+                model.reviewFilter = .allCues
+            }
+            model.selectedCueUID = uid
+        }
         .kitMotion(.smooth, value: showWaveform)
         .background { ReviewKeyMonitor(tab: .flaggedReview, handle: triage) }
         .onChange(of: activeJobCues, initial: true) { refresh(rebuild: true) }
@@ -254,14 +251,6 @@ private struct FlaggedReviewWorkspace: View {
             }
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
-                Button {
-                    model.showFindReplaceBar.toggle()
-                } label: {
-                    Label("Find & Replace", systemImage: "text.magnifyingglass")
-                }
-                .disabled(activeJobCues.isEmpty)
-                .help("Toggle the ASS-tag-safe Find & Replace bar with Before → After preview (⌥⌘F)")
-
                 SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
                     guard let jobUID = rewrapJobUID else { return }
                     model.openRewrap(for: .job(jobUID))

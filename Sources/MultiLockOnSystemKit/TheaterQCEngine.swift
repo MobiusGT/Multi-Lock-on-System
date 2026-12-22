@@ -283,6 +283,26 @@ public struct TheaterTrackSlotPair: Equatable, Sendable {
         }
     }
 
+    /// Takes a deleted cue, or one of its two speakers, out of both slots before their scripts are rendered again.
+    /// A reference track keeps its own lines.
+    public mutating func removeLine(cueID: UUID, isSecondary: Bool? = nil) {
+        func remove(from slot: inout TheaterTrackSlot) {
+            guard let index = slot.cues.firstIndex(where: { $0.id == cueID }) else { return }
+            switch isSecondary {
+            case nil: slot.cues.remove(at: index)
+            case true?: slot.cues[index].secondaryText = ""
+            case false?:
+                slot.cues[index].text = slot.cues[index].secondaryText
+                slot.cues[index].secondaryText = ""
+            }
+        }
+        remove(from: &a)
+        if source == .honorifics, var slot = b {
+            remove(from: &slot)
+            b = slot
+        }
+    }
+
     /// Builds the pair the export would produce. Honorific variants take priority; a non-empty
     /// `reference` gives Master vs. Reference; otherwise one slot. Returns nil with nothing to show.
     public static func make(
