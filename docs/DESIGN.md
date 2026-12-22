@@ -43,7 +43,7 @@ Menu bar order: **Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window,
 | **App** | Settings… | `⌘,` | Opens Settings scene on last-used tab. |
 | **File** | Add Video… / Add Folder… | `⌘O` / `⇧⌘O` | Adds media/bitmap files or scans an entire folder recursively into the Batch Queue. |
 | **File** | Export… | `⌘E` | Exports `.srt`, customizable styled `.ass`, and optional `_release_notes.md`. |
-| **Edit** | Undo / Redo (named) | `⌘Z` / `⇧⌘Z` | Every text edit, flag change, split/merge, cue delete, Replace All, Glossary Apply-All, preset edit, and Settings change registers a named undo action. |
+| **Edit** | Undo / Redo (named) | `⌘Z` / `⇧⌘Z` | Every text edit, flag change, split/combine, cue delete, Replace All, Glossary Apply-All, preset edit, and Settings change registers a named undo action. |
 | **Edit** | Find / Find and Replace… | `⌘F` / `⌥⌘F` | `⌘F` focuses toolbar search across OCR + all 3 STT tracks; `⌥⌘F` toggles the inline Find & Replace bar in Review / STT Compare. |
 | **Cue** | Verify Cue | `Return` / `⌘Return` | `Return` in Flagged Review; `⌘Return` inside STT Compare text editor to Verify & advance. |
 | **Cue** | Next / Previous Cue Editor | `⌘↓` / `⌘↑` | Moves text focus directly into next/previous cue's editable field. |
@@ -51,7 +51,8 @@ Menu bar order: **Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window,
 | **Cue** | Toggle Italic | `⌘I` | Maps to `{\i1}` in `.ass` / `<i>` in `.srt`. |
 | **Cue** | Toggle Top Zone (`\an8`) | `⇧⌘T` | Toggles `Top` style placement. |
 | **Cue** | Toggle Dual Speaker | `⇧⌘D` | Opens/closes secondary speaker line. |
-| **Cue** | Split Cue / Merge with Next | `⌥⌘S` / `⌥⌘M` | Undoes cleanly via `⌘Z`. |
+| **Cue** | Split Cue / Combine with Next | `⌥⌘S` / `⌥⌘M` | Undoes cleanly via `⌘Z`. Reads **Combine Selected Lines** while several lines are picked with `⇧`-click or `⌘`-click. |
+| **Cue** | Combine Near-Duplicates | — | Combines every group of consecutive lines with nearly the same text in one `⌘Z` step. Locked and approved lines stay as they are. |
 | **Cue** | Mark as Noise / Delete Cue | `⇧⌘N` / `⌘⌫` | Non-destructive noise flag or undoable cue delete. |
 | **Cue** | Ask AI to Polish Line (`Sub Compare`) | `⇧⌘P` | Requests 2–3 English + Romanization-only rewrites for the active Master row. |
 | **Cue** | Pick Track 1–4 (`Sub Compare`) | `⌥1`–`⌥4` | Copies Track 1–4 text & styling into the active Master row (`⌘Z` undo). |

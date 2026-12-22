@@ -49,7 +49,7 @@ public enum FFmpegStage1Pipeline: Sendable {
         )
         // Resample FPS before drawbox/crop so skipped frames incur zero filter cost, while
         // preserving exact full-frame drawbox coordinates BEFORE crop.
-        let vf = "fps=\(fpsString),\(cropChain)"
+        let vf = "\(onScreenFrames(at: fpsString)),\(cropChain)"
 
         var args: [String] = [
             "-hide_banner",
@@ -68,6 +68,45 @@ public enum FFmpegStage1Pipeline: Sendable {
             "pipe:1",
         ])
         return args
+    }
+
+    /// Samples the frame that is on screen at each multiple of `1 / fps`, counted from the start of the file.
+    /// ffmpeg's default rounding would hand out a frame up to half a step later than its label.
+    static func onScreenFrames(at fps: String) -> String {
+        "fps=\(fps):round=up:start_time=0"
+    }
+
+    /// Size of the brightness frames from `lumaStreamArguments`. Wide crops shrink to 960 px, which keeps strokes intact.
+    public static func lumaDimensions(
+        for zone: NormalizedRect, codedWidth: Int, codedHeight: Int, sampleAspectRatio: String = "1:1"
+    ) -> (width: Int, height: Int) {
+        let size = outputDimensions(for: zone, codedWidth: codedWidth, codedHeight: codedHeight, sampleAspectRatio: sampleAspectRatio)
+        guard size.width > 960 else { return size }
+        return (960, max(2, Int((Double(size.height) * 960 / Double(size.width)).rounded())))
+    }
+
+    /// Rate for following cue times: the video's own rate within 10 to 60 frames per second.
+    public static func timingFPS(for frameRate: Double) -> Double {
+        min(60, max(10, FFmpegFrameCommand.sanitizedFPS(frameRate)))
+    }
+
+    /// Builds `ffmpeg` arguments that decode the whole video once, in order and without seeking, and stream every
+    /// frame of the masked crop as 8-bit brightness. Frame `n` belongs to `n / fps` seconds.
+    public static func lumaStreamArguments(
+        videoPath: String, zone: NormalizedRect, exclusionMasks: [NormalizedRect], codedWidth: Int, codedHeight: Int,
+        sampleAspectRatio: String = "1:1", fps: Double, useVideoToolbox: Bool = true
+    ) -> [String] {
+        let size = lumaDimensions(for: zone, codedWidth: codedWidth, codedHeight: codedHeight, sampleAspectRatio: sampleAspectRatio)
+        let rate = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), fps)
+        let crop = CropFilterBuilder.filterGraph(
+            zone: zone, exclusionMasks: exclusionMasks, codedWidth: codedWidth, codedHeight: codedHeight,
+            sampleAspectRatio: sampleAspectRatio
+        )
+        return ["-hide_banner", "-loglevel", "error"] + (useVideoToolbox ? ["-hwaccel", "videotoolbox"] : []) + [
+            "-nostdin", "-protocol_whitelist", "file,pipe", "-i", videoPath, "-an", "-sn", "-dn",
+            "-vf", "fps=\(rate):round=near:start_time=0,\(crop),scale=\(size.width):\(size.height):flags=area,format=gray",
+            "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
+        ]
     }
 
     /// Builds `ffmpeg` fast-seek arguments (`-ss` before `-i`) to extract a single masked, cropped
@@ -138,7 +177,7 @@ public enum FFmpegStage1Pipeline: Sendable {
         let vf: String
         if let sampleFPS, sampleFPS > 0 {
             let fpsStr = String(format: "%.4f", min(max(0.25, sampleFPS), 60.0))
-            vf = "fps=\(fpsStr),\(cropChain)"
+            vf = "\(onScreenFrames(at: fpsStr)),\(cropChain)"
         } else {
             vf = cropChain
         }

@@ -171,6 +171,22 @@ private struct FlaggedReviewWorkspace: View {
                 .overlay(alignment: .bottom) { Divider() }
             }
 
+            if let jobUID = rewrapJobUID, !index.nearDuplicates.isEmpty {
+                NearDuplicateBanner(found: index.nearDuplicates, noun: "cue", isShowingLines: chip == .nearDuplicate) {
+                    if chip == .nearDuplicate {
+                        chip = nil
+                    } else {
+                        model.reviewFilter = .allCues
+                        model.searchText = ""
+                        chip = .nearDuplicate
+                    }
+                } combine: {
+                    model.combineNearDuplicateCues(for: jobUID, undoManager: undoManager)
+                    index.setNearDuplicates([])
+                    if chip == .nearDuplicate { chip = nil }
+                }
+            }
+
             if let jobUID = rewrapJobUID,
                let mediaStatus = model.mediaStatusByJobUID[jobUID],
                !mediaStatus.isHealthy
@@ -342,12 +358,12 @@ private struct FlaggedReviewWorkspace: View {
 
                 if let jobUID = selectedCue?.jobUID ?? model.selectedJobUID {
                     Button {
-                        model.runStage3Cleanup(for: jobUID)
+                        model.runStage3Cleanup(for: jobUID, polishesTiming: true)
                     } label: {
                         Label("Run Cleanup", systemImage: "wand.and.stars")
                     }
                     .disabled(activeJobCues.isEmpty)
-                    .help("Re-run Subtitle Edit-style text cleanup, timing polish, and A/B cross-check")
+                    .help("Clean up the text, repeat the A/B cross-check and polish timing. Polishing moves cues: it stretches short ones and closes small gaps")
                 }
 
                 Button("Export…", systemImage: "square.and.arrow.up") {
@@ -394,6 +410,13 @@ private struct FlaggedReviewWorkspace: View {
             }
             let count = await QCFixItCounter.count(inputs)
             if !Task.isCancelled { qcFixableCount = count }
+        }
+        .task(id: QCFixCountKey(jobUID: rewrapJobUID, revision: model.exportRevision)) {
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            let jobUID = rewrapJobUID
+            guard await index.findNearDuplicates(in: activeJobCues.filter { $0.jobUID == jobUID }) else { return }
+            if index.nearDuplicates.isEmpty, chip == .nearDuplicate { chip = nil }
+            refresh()
         }
         .sheet(item: $fullFrameCue) { cue in
             fullFrameSheetContent
@@ -467,15 +490,18 @@ private struct FlaggedReviewWorkspace: View {
 
     private var cueListPane: some View {
         let selectedID = selectedCue?.uid
+        let picked = model.lineSelection.ids
+        let combineIssue = model.combineIssue(in: activeJobCues)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.xs) {
                     ForEach(filteredCues, id: \.uid) { cue in
                         ReviewCueRow(
                             cue: cue,
-                            isSelected: selectedID == cue.uid,
+                            isSelected: selectedID == cue.uid || picked.contains(cue.uid),
+                            isNearDuplicate: index.nearDuplicateIDs.contains(cue.uid),
                             onSelect: {
-                                model.selectedCueUID = cue.uid
+                                model.clickCue(cue.uid, in: filteredCues.map(\.uid))
                             }
                         )
                         .id(cue.uid)
@@ -495,9 +521,11 @@ private struct FlaggedReviewWorkspace: View {
                             Button("Split Cue") {
                                 model.splitCue(uid: cue.uid, undoManager: undoManager)
                             }
-                            Button("Merge with Next") {
-                                model.mergeCueWithNext(uid: cue.uid, undoManager: undoManager)
+                            let count = picked.contains(cue.uid) ? picked.count : 1
+                            Button(CombineLinesCopy.title(selected: count)) {
+                                model.combineLines(at: cue.uid, undoManager: undoManager)
                             }
+                            .disabled(count > 1 && combineIssue != nil)
                             Divider()
                             Button("Delete", role: .destructive) {
                                 model.deleteCue(uid: cue.uid, undoManager: undoManager)
@@ -591,7 +619,8 @@ private struct FlaggedReviewWorkspace: View {
                 }
 
                 // Reason badges + Quick Add to Show Glossary for Unknown Terms
-                if !cue.flagReasons.isEmpty {
+                let isNearDuplicate = index.nearDuplicateIDs.contains(cue.uid)
+                if !cue.flagReasons.isEmpty || isNearDuplicate {
                     let unknownTerms = model.unknownTermsForCue(cue)
                     VStack(alignment: .leading, spacing: Space.sm) {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -603,6 +632,10 @@ private struct FlaggedReviewWorkspace: View {
                                         symbol: parsed?.symbol ?? "exclamationmark.triangle.fill",
                                         tone: badgeTone(for: parsed)
                                     )
+                                }
+                                if isNearDuplicate {
+                                    StatusBadge(title: "Near-Duplicate", symbol: "square.on.square", tone: .info)
+                                        .help("Nearly the same text as the cue before or after it. Combine them, or approve the text to keep both")
                                 }
                             }
                         }
@@ -741,8 +774,8 @@ private struct FlaggedReviewWorkspace: View {
 
                         review
 
-                        // Quick Cue Formatting & Triage Toggles
-                        AdaptiveRow(wraps: isNarrow) {
+                        // Quick Cue Formatting Toggles. Both rows wrap at any width, so no label is cut off.
+                        AdaptiveRow(wraps: true) {
                             quickToggleButton(
                                 title: "Italic",
                                 symbol: "italic",
@@ -781,9 +814,10 @@ private struct FlaggedReviewWorkspace: View {
                             ) {
                                 model.toggleCueTypeset(uid: cue.uid, undoManager: undoManager)
                             }
+                        }
 
-                            if !isNarrow { Spacer(minLength: Space.sm) }
-
+                        // Cue Actions
+                        AdaptiveRow(wraps: true) {
                             Button {
                                 model.openSplit(cue)
                             } label: {
@@ -793,6 +827,14 @@ private struct FlaggedReviewWorkspace: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             .help("Preview an ASS-tag & scene-cut-aware split of this cue (⌘Z undoable)")
+
+                            CombineLinesButton(
+                                selectedCount: model.lineSelection.ids.count,
+                                issue: model.combineIssue(in: activeJobCues)
+                            ) {
+                                model.combineLines(at: cue.uid, undoManager: undoManager)
+                            }
+                            .buttonStyle(.bordered)
 
                             Button {
                                 model.selectedCueUID = cue.uid
@@ -1057,6 +1099,7 @@ private struct ReviewCueRow: View {
     @Environment(\.appearsActive) private var appearsActive
     let cue: SubtitleCue
     let isSelected: Bool
+    let isNearDuplicate: Bool
     let onSelect: () -> Void
 
     var body: some View {
@@ -1075,6 +1118,7 @@ private struct ReviewCueRow: View {
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                     Spacer()
+                    if isNearDuplicate { NearDuplicateMark() }
                     if cue.isBookmarked { Image(systemName: "bookmark.fill").foregroundStyle(Palette.accentText) }
                     if cue.isVerified {
                         Image(systemName: "checkmark.circle.fill")

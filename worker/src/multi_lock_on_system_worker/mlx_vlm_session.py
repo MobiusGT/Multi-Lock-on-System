@@ -14,8 +14,6 @@ from typing import Any, Sequence
 
 # Gemma 4 defaults to 280 soft tokens per image (about 645k px). 1120 is the highest budget it supports.
 GEMMA4_OCR_SOFT_TOKENS = 1120
-# These models downscale every image to a small fixed pixel budget. More cues per sheet means illegible glyphs.
-FOCUSED_SHEET_CUES = 2
 
 GEMMA4_VERBATIM_INSTRUCTION = (
     "VERBATIM OCR: When you transcribe, copy the printed characters exactly, one glyph at a time. Keep every letter, "
@@ -43,13 +41,20 @@ def is_gemma4(model: str) -> bool:
     return bool(_GEMMA4_NAME.search(model)) or _linked_model_type(model).startswith("gemma4")
 
 
-def focused_sheet_cues(engine: str, model: str) -> int | None:
-    """Most cues per contact sheet that stay legible for this model, or None when large sheets are fine."""
+def reads_one_cue_per_image(engine: str, model: str) -> bool:
+    """True when every cue gets an image of its own instead of a place on a contact sheet.
+
+    Local models scale each image to a small pixel budget, so cues that share an image lose letter detail. This is
+    slower and more accurate. `StageCacheManager.rereadsLocalOCR` mirrors this rule in Swift.
+    """
     if engine in {"geminiAPI", "paddleOCR"}:
-        return None
-    if is_gemma4(model) or _PADDLE_VL_NAME.search(model) or _linked_model_type(model) == "paddleocr_vl":
-        return FOCUSED_SHEET_CUES
-    return None
+        return False
+    return (
+        engine == "mlxVLM"
+        or is_gemma4(model)
+        or bool(_PADDLE_VL_NAME.search(model))
+        or _linked_model_type(model) == "paddleocr_vl"
+    )
 
 
 def strip_reasoning(text: str) -> str:

@@ -32,6 +32,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Romanization | Phonetic Latin-script rendering of a non-Latin transcript (e.g., Romaji, Pinyin) | phonetic text, transliteration |
 | STT Translation | Context-aware English translation of the spoken audio transcript shown beside a cue | audio English, back-translation |
 | Flag | A verification reason badge marking a cue for review (`OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Unknown Term`, `STT Meaning Divergence`) | warning, issue, error tag |
+| Near-Duplicate | One of two or more consecutive cues whose text is almost the same, so they may be one subtitle | repeat, duplicate cue, copy |
 | Missing-Line Probe | A frame automatically sampled where speech occurred with no overlapping Stage 1 OCR cue | gap frame, audio probe, orphan |
 | Release Notes | Optional `<filename>_release_notes.md` summary logging approved translation revisions | changelog, diff report, QA log |
 | Honorifics Track | The English track that keeps honorifics such as `-san` and `-senpai`, titled `English (Honorifics)` and tagged with the language code `enm` so players list it separately from `eng` | honorific subs, second English, weeb track |
@@ -58,7 +59,9 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Verify | Mark a cue reviewed and accepted (`Return` in Flagged Review, `⌘Return` in STT Compare) | Approve, Accept, Check, Confirm |
 | Mark as Noise | Exclude a false detection or baked-in source sign from exported subtitles | Ignore, Suppress, Trash |
 | Split Cue | Divide one cue into two sequential cues at the midpoint | Break, Cut Cue |
-| Merge with Next | Combine the selected cue with the following cue | Join, Combine |
+| Combine with Next | Turn the selected cue and the next one in its zone into one cue. A repeated line is kept once | Join, Merge |
+| Combine Selected Lines | Do the same with every cue picked with `⇧`-click or `⌘`-click | Join Lines, Merge Cues |
+| Combine Near-Duplicates | Combine every group of Near-Duplicates in one `⌘Z` step | Deduplicate, Clean Up |
 | Copy to Editor | Replace the cue's editable OCR text with the STT Translation (logging rationale if QA tracking is on) | Use Translation, Apply STT |
 | Insert Below | Append the STT Translation below the current OCR text | Append Translation |
 | Test Engine | Run a 1-second connectivity/load sanity check on one stage engine | Ping, Probe, Validate |

@@ -501,8 +501,9 @@ public enum KeyboardShortcutsCatalog {
             keyCaps: ["⌥", "⌘", "S"], category: .editingAndTools, scopes: cueTabs
         ),
         ShortcutEntry(
-            id: "cue.merge", title: "Merge with Next", detail: "Combine the selected cue with the following cue.",
-            keyCaps: ["⌥", "⌘", "M"], category: .editingAndTools, scopes: cueTabs
+            id: "cue.combine", title: "Combine with Next",
+            detail: "Combine the selected line with the next one, or every line you picked with ⇧-click or ⌘-click. A repeated line is kept once.",
+            keyCaps: ["⌥", "⌘", "M"], category: .editingAndTools, scopes: [.flaggedReview, .sttCompare, .subCompare]
         ),
         ShortcutEntry(
             id: "cue.delete", title: "Delete Cue", detail: "Delete the selected cue. Undo with ⌘Z.",

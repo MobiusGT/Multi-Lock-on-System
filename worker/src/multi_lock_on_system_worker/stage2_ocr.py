@@ -20,16 +20,16 @@ from multi_lock_on_system_worker.contact_sheet import (
     CueSpec,
     GlossaryEntrySpec,
     STTSnippetSpec,
-    Stage2Batch,
     StyleSampleSpec,
     safe_image_bytes,
     build_contact_sheet,
+    build_single_crop,
     build_style_samples_strip,
     deduplicate_cues_by_crop,
     split_into_batches,
 )
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
-from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMNotInstalledError, MLXVLMSession, focused_sheet_cues
+from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMNotInstalledError, MLXVLMSession, reads_one_cue_per_image
 from multi_lock_on_system_worker.prompts import (
     STAGE2_RESPONSE_JSON_SCHEMA,
     STAGE2_SYSTEM_INSTRUCTION,
@@ -54,6 +54,8 @@ from multi_lock_on_system_worker.telemetry import (
 HEX_COLOR_RE = re.compile(r"^#?[0-9A-Fa-f]{6}$")
 BITMAP_FAST_PATH_MIN_CONFIDENCE = 0.94
 BITMAP_ESCALATE_CONFIDENCE = 0.85
+# This many blank replies without a single answer in between point to a broken model, not to empty screens.
+MAX_BLANK_REPLIES = 5
 
 
 class SchemaValidationError(ValueError):
@@ -219,6 +221,21 @@ def parse_and_validate_stage2_response(
         raise SchemaValidationError(f"Missing expected cue IDs in provider response: {missing}")
 
     return [by_label[lbl] for lbl in expected_order]
+
+
+def parse_single_crop_response(raw_text: str, label: str) -> list[dict[str, Any]]:
+    """Validates the reply for one crop. The only entry belongs to `label`, whatever ID the model gave it.
+    `""`, `[]` and `{"cues": []}` are short ways to say that the crop shows no subtitle."""
+    try:
+        parsed = bounded_json(_extract_json_text(raw_text))
+    except ValueError:
+        return parse_and_validate_stage2_response(raw_text, [label])
+    cues = [parsed] if isinstance(parsed, dict) and "text" in parsed else parsed.get("cues") if isinstance(parsed, dict) else parsed
+    if cues == [] or cues == "":
+        cues = [{"text": "", "confidence": 0.0}]
+    if isinstance(cues, list) and len(cues) == 1 and isinstance(cues[0], dict):
+        raw_text = json.dumps({"cues": [{**cues[0], "id": label}]})
+    return parse_and_validate_stage2_response(raw_text, [label])
 
 
 # MARK: - Bitmap Fast-Path Eligibility
@@ -959,6 +976,8 @@ def run_stage2_ocr(
     quota_scope: str | None = None
     active_provider = provider
     active_config = config
+    blank_replies = 0
+    has_answer = False
     effective_sleep = _time.sleep if sleep_fn is None else sleep_fn
 
     def _invoke_provider(
@@ -1025,15 +1044,16 @@ def run_stage2_ocr(
                 else active_config
             )
 
-            def _run_batch_with_schema_retries(
+            def _run_with_schema_retries(
                 target_provider: Stage2Provider,
                 target_config: Stage2ProviderConfig,
                 target_artifact: ContactSheetArtifact,
-                target_labels: list[str],
             ) -> list[dict[str, Any]]:
-                nonlocal retries_used
+                nonlocal retries_used, blank_replies, has_answer
+                labels = [entry.sheet_label for entry in target_artifact.entries]
                 last_error: Exception | None = None
                 retry_feedback: str | None = None
+                raw_response = ""
                 cur_cfg = target_config
 
                 for attempt in range(target_config.max_retries + 1):
@@ -1055,73 +1075,58 @@ def run_stage2_ocr(
                         sleep_fn=effective_sleep,
                     )
                     try:
-                        return parse_and_validate_stage2_response(raw_response, target_labels)
+                        rows = (
+                            parse_single_crop_response(raw_response, labels[0])
+                            if target_artifact.is_single_crop
+                            else parse_and_validate_stage2_response(raw_response, labels)
+                        )
+                        has_answer = True
+                        return rows
                     except SchemaValidationError as exc:
                         last_error = exc
                         if attempt < target_config.max_retries:
                             retries_used += 1
                             retry_feedback = (
                                 f"Previous attempt failed strict JSON schema validation: {exc}. "
-                                f"Return ONLY valid JSON with exact IDs {target_labels}."
+                                f"Return ONLY valid JSON with exact IDs {labels}."
                             )
 
+                if target_artifact.is_single_crop and not raw_response.strip():
+                    # Some models stay silent on an empty screen, even when asked again.
+                    blank_replies += 1
+                    if has_answer or blank_replies < MAX_BLANK_REPLIES:
+                        return parse_single_crop_response('""', labels[0])
+                subject = (
+                    f"Cue #{target_artifact.entries[0].cue.index}" if target_artifact.is_single_crop else f"Sheet #{batch_idx + 1}"
+                )
                 raise Stage2ProviderError(
-                    f"Sheet #{batch_idx + 1} failed schema validation after {target_config.max_retries + 1} attempts: {last_error}"
+                    f"{subject} failed schema validation after {target_config.max_retries + 1} attempts: {last_error}"
                 )
 
             def _transcribe_batch(
                 target_provider: Stage2Provider,
                 target_config: Stage2ProviderConfig,
-                target_batch: Stage2Batch,
                 target_artifact: ContactSheetArtifact,
             ) -> list[dict[str, Any]]:
-                """Sends one sheet, or several small sheets when the model would shrink a full one past legibility."""
-                labels = [entry.sheet_label for entry in target_artifact.entries]
-                limit = focused_sheet_cues(target_config.engine, target_config.model)
-                if limit is None or len(target_batch.cues) <= limit:
-                    return _run_batch_with_schema_retries(target_provider, target_config, target_artifact, labels)
+                """Sends the whole contact sheet, or one enlarged crop per call when the model needs all its pixels for one cue."""
+                if not reads_one_cue_per_image(target_config.engine, target_config.model):
+                    return _run_with_schema_retries(target_provider, target_config, target_artifact)
 
-                parts = split_into_batches(
-                    target_batch.cues,
-                    batch_size=limit,
-                    overlap_cues=2,
-                    glossary=target_batch.glossary,
-                    stt_segments=target_batch.aligned_stt,
-                    style_samples=target_batch.style_samples,
-                )
-                parts[0] = replace(parts[0], prev_context_cues=target_batch.prev_context_cues)
-                parts[-1] = replace(parts[-1], next_context_cues=target_batch.next_context_cues)
-                label_by_cue = {cue_id: label for label, cue_id in target_artifact.id_map.items()}
-                focused_dir = Path(target_artifact.sheet_path).parent.parent / f"focused_{batch_idx + 1:03d}"
+                first_cue = sum(len(b.cues) for b in batches[:batch_idx]) + 1
                 rows: list[dict[str, Any]] = []
-                for part_idx, part in enumerate(parts):
+                for offset, entry in enumerate(target_artifact.entries):
                     if on_progress is not None:
                         on_progress(
-                            0.25 + ((batch_idx + part_idx / len(parts)) / max(1, total_batches)) * 0.70,
+                            0.25 + ((batch_idx + offset / len(target_artifact.entries)) / max(1, total_batches)) * 0.70,
                             batch_idx + 1,
                             total_batches,
-                            f"Transcribing sheet {batch_idx + 1} / {total_batches}, "
-                            f"part {part_idx + 1} / {len(parts)} ({target_config.engine})…",
+                            f"Transcribing cue {first_cue + offset} / {len(vlm_cues)} ({target_config.engine})…",
                         )
-                    focused = build_contact_sheet(
-                        part,
-                        focused_dir,
-                        style_reference_sheet_path=style_strip_path, style_data=snapshots[0] if snapshots else None,
-                        allowed_roots=crop_roots,
-                    )
-                    for row in _run_batch_with_schema_retries(
-                        target_provider, target_config, focused, [entry.sheet_label for entry in focused.entries]
-                    ):
-                        rows.append({**row, "id": label_by_cue[focused.id_map[row["id"]]]})
+                    rows += _run_with_schema_retries(target_provider, target_config, build_single_crop(target_artifact, entry))
                 return rows
 
             try:
-                validated_batch = _transcribe_batch(
-                    active_provider,
-                    initial_config,
-                    batch,
-                    artifact,
-                )
+                validated_batch = _transcribe_batch(active_provider, initial_config, artifact)
             except DailyQuotaExhaustedError as exc:
                 if daily_quota_action == "fallback_local_or_lan" and (
                     fallback_provider_override is not None or fallback_engine
@@ -1142,12 +1147,8 @@ def run_stage2_ocr(
                         source_language=active_config.source_language,
                         batch_size=active_config.batch_size,
                     )
-                    validated_batch = _transcribe_batch(
-                        active_provider,
-                        active_config,
-                        batch,
-                        artifact,
-                    )
+                    has_answer = False
+                    validated_batch = _transcribe_batch(active_provider, active_config, artifact)
                 else:
                     paused_rate_limited = True
                     retry_after_seconds = exc.retry_after_seconds
@@ -1185,7 +1186,6 @@ def run_stage2_ocr(
                         escalated = _transcribe_batch(
                             active_provider,
                             replace(active_config, media_resolution="HIGH"),
-                            esc_batch,
                             esc_artifact,
                         )
                         esc_by_cue_id = {

@@ -312,9 +312,10 @@ extension AppModel {
                 job.staleStages = remainingStale
                 job.status = .completed
                 let expandedCount = outcome.cues.filter(\.wasAutoExpanded).count
-                job.activeStageSummary = expandedCount > 0
-                    ? "Stage 1 complete (\(outcome.cues.count) cues, \(expandedCount) auto-expanded)"
-                    : "Stage 1 complete (\(outcome.cues.count) cues)"
+                var details = ["\(outcome.cues.count) cues"]
+                if expandedCount > 0 { details.append("\(expandedCount) auto-expanded") }
+                if outcome.filteredNoiseCount > 0 { details.append("\(outcome.filteredNoiseCount) noise filtered") }
+                job.activeStageSummary = "Stage 1 complete (\(details.joined(separator: ", ")))"
             }
         }
         try? container.mainContext.save()

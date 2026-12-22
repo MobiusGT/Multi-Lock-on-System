@@ -67,8 +67,9 @@ public enum CaptureZoneScanMode: CaseIterable, Sendable {
 
 /// Finds the rows where burned-in subtitles recur and sizes Crop Zones around them.
 ///
-/// Dialogue returns to the same row again and again. Scene text appears once, and channel logos sit in a
-/// corner, so both are ignored. The result depends only on the input boxes and their times.
+/// Dialogue returns to the same row again and again. Scene text appears once, channel logos sit in a corner, and
+/// production credits stand beside the center or run in long stacks, so none of them shape a zone. The result
+/// depends only on the input boxes and their times.
 public enum CaptureZoneAutoDetector: Sendable {
     /// Text on one row counts as seen again only after this many seconds, so a sign or title card that stays up
     /// for a few seconds counts once no matter how densely the video was sampled.
@@ -78,17 +79,25 @@ public enum CaptureZoneAutoDetector: Sendable {
     /// The upper limit keeps the few top lines of a long movie detectable.
     private static let recurrenceLimits = 2...8
 
-    private static let lowerBandStart = 0.60
-    private static let upperBandEnd = 0.35
+    /// Subtitles keep to the outer parts of the frame. Opening and ending credits fill the middle.
+    private static let lowerBandStart = 0.65
+    private static let upperBandEnd = 0.25
     /// Text that stays within this distance of the left or right edge is a corner logo or clock.
     private static let cornerWidth = 0.28
     private static let textHeight = 0.015...0.16
     private static let minimumTextWidth = 0.02
+    /// Vision splits a line at wide word gaps. Pieces farther apart than this are separate texts.
+    private static let maximumWordGap = 0.1
+    /// A line this long is a subtitle wherever it starts, such as a lyric set from the left edge.
+    private static let longLineWidth = 0.45
+    /// Every zone reaches this far from the center, because the longest line of an episode is easy to miss.
+    private static let minimumHalfWidth = 0.47
     /// Distance between the baselines of two subtitle lines, in text heights. Vision boxes are tighter than the
     /// font size, so this is larger than typical line spacing.
     private static let lineSpacing = 1.6
     /// Largest gap between two lines of one subtitle, in text heights.
     private static let maximumLineGap = 1.4
+    private static let maximumLines = 3
 
     private enum Band { case lower, upper }
 
@@ -164,11 +173,11 @@ public enum CaptureZoneAutoDetector: Sendable {
 
     // MARK: - Rows
 
-    /// Drops noise and corner marks, then joins the pieces Vision found on one line.
+    /// Drops noise, corner marks and vertical text, then joins the pieces Vision found on one line.
     private static func textRows(in boxes: [NormalizedTextBox], masks: [NormalizedRect]) -> [NormalizedTextBox] {
         let usable = boxes.filter { box in
             guard [box.x, box.y, box.width, box.height].allSatisfy(\.isFinite),
-                  textHeight.contains(box.height), box.width >= minimumTextWidth,
+                  textHeight.contains(box.height), box.width >= minimumTextWidth, box.height <= 2 * box.width,
                   box.maxX > cornerWidth, box.x < 1 - cornerWidth
             else { return false }
             return !masks.contains {
@@ -176,14 +185,22 @@ public enum CaptureZoneAutoDetector: Sendable {
             }
         }
         var rows: [NormalizedTextBox] = []
-        for box in usable.sorted(by: { ($0.y, $0.x, $0.width) < ($1.y, $1.x, $1.width) }) {
-            if let index = rows.firstIndex(where: { abs(midY($0) - midY(box)) < 0.5 * min($0.height, box.height) }) {
+        // From left to right, each piece meets the end of its line.
+        for box in usable.sorted(by: { ($0.x, $0.y, $0.width) < ($1.x, $1.y, $1.width) }) {
+            if let index = rows.firstIndex(where: {
+                abs(midY($0) - midY(box)) < 0.5 * min($0.height, box.height) && box.x - $0.maxX <= maximumWordGap
+            }) {
                 rows[index] = union(rows[index], box)
             } else {
                 rows.append(box)
             }
         }
         return rows
+    }
+
+    /// True for a centered or long line. Most credits and signs are neither.
+    private static func isSubtitleLike(_ row: NormalizedTextBox) -> Bool {
+        row.width >= longLineWidth || abs(midX(row) - 0.5) <= max(0.05, 0.15 * row.width)
     }
 
     // MARK: - Zone
@@ -195,25 +212,18 @@ public enum CaptureZoneAutoDetector: Sendable {
             rows.filter { isInside($0, band) }.map { (frame: index, row: $0) }
         }
 
-        // The row seen most often is the dialogue line. On a tie, take the one nearest the frame edge,
-        // which one-line and two-line subtitles have in common.
-        var core: [(frame: Int, row: NormalizedTextBox)] = []
-        var coreCount = 0
-        for seed in candidates.sorted(by: { edgeDistance($0.row, band) < edgeDistance($1.row, band) }) {
-            let tolerance = max(0.015, 0.5 * seed.row.height)
-            let members = candidates.lazy.filter { abs(midY($0.row) - midY(seed.row)) <= tolerance }
-            let count = sightings.count(members.map(\.frame))
-            if count > coreCount { (core, coreCount) = (Array(members), count) }
-        }
-        guard coreCount >= sightings.required else { return nil }
+        guard let core = coreRow(candidates, band: band, sightings: sightings) else { return nil }
         let coreFrames = Dictionary(grouping: core, by: \.frame)
 
         // Add the other lines of multi-line subtitles from the same frames.
         var blocks: [(frame: Int, rows: [NormalizedTextBox])] = []
         for (frame, members) in coreFrames.sorted(by: { $0.key < $1.key }) {
             var block = members.map(\.row)
-            var others = frames[frame].filter { !block.contains($0) && isNearHalf($0, band) }
-            while let index = others.firstIndex(where: { row in block.contains { isNextLine(row, $0) } }) {
+            let center = midY(block[0]), limit = block.count + maximumLines - 1
+            var others = frames[frame]
+                .filter { !block.contains($0) && isSubtitleLike($0) && isNear($0, band) }
+                .sorted { (abs(midY($0) - center), $0.y) < (abs(midY($1) - center), $1.y) }
+            while block.count < limit, let index = others.firstIndex(where: { row in block.contains { isNextLine(row, $0) } }) {
                 block.append(others.remove(at: index))
             }
             blocks.append((frame, block))
@@ -241,9 +251,10 @@ public enum CaptureZoneAutoDetector: Sendable {
         // Vision often cuts descenders and outlines, so pad the lower edge as well.
         bottom += max(0.015, 0.5 * lineHeight)
 
-        // Subtitles are centered and the longest line was probably not sampled. Never go narrower than the default zone.
-        let reach = edge({ max(0.5 - $0.x, $0.maxX - 0.5) }, by: >) ?? 0
-        let halfWidth = min(0.5, max(band == .lower ? 0.42 : 0.33, reach + 0.03))
+        // A clipped line loses text, so one long dialogue line is enough to widen the zone.
+        func reach(_ row: NormalizedTextBox) -> Double { max(0.5 - row.x, row.maxX - 0.5) }
+        let longest = core.map(\.row).filter(isSubtitleLike).map(reach).max() ?? 0
+        let halfWidth = min(0.5, max(minimumHalfWidth, max(longest, edge(reach, by: >) ?? 0) + 0.03))
         top = max(0, top)
         bottom = min(1, bottom)
         return (
@@ -252,12 +263,42 @@ public enum CaptureZoneAutoDetector: Sendable {
         )
     }
 
+    /// The row that recurs most among centered or long lines. Credits may recur as often as a lyric, so a row nearer
+    /// the frame edge wins with half of the sightings. One-line and two-line subtitles have that row in common.
+    private static func coreRow(
+        _ candidates: [(frame: Int, row: NormalizedTextBox)], band: Band, sightings: Sightings
+    ) -> [(frame: Int, row: NormalizedTextBox)]? {
+        func members(_ seed: NormalizedTextBox) -> [(frame: Int, row: NormalizedTextBox)] {
+            candidates.filter { isSameRow($0.row, seed) }
+        }
+        // Boxes of one row differ by a pixel or two, so one seed per 1/500 of the frame height stands for all of them.
+        var known = Set<Int>()
+        let seeds = candidates.map(\.row)
+            .sorted { (edgeDistance($0, band), $0.height) < (edgeDistance($1, band), $1.height) }
+            .filter { known.insert(Int(midY($0) * 500) * 1_000 + Int($0.height * 500)).inserted }
+        let scores = seeds.map { seed in
+            let row = members(seed)
+            let seen = sightings.count(row.map(\.frame))
+            let clear = sightings.count(row.lazy.filter { isSubtitleLike($0.row) }.map(\.frame))
+            return seen >= sightings.required && 2 * clear >= sightings.required ? seen + clear : 0
+        }
+        guard let best = scores.max(), best > 0, let outer = scores.firstIndex(where: { 2 * $0 >= best }) else { return nil }
+        // The outermost box may be a stray one at the fringe of the row.
+        let near = seeds.indices.filter { isSameRow(seeds[$0], seeds[outer]) }
+        return near.max { (scores[$0], $1) < (scores[$1], $0) }.map { members(seeds[$0]) }
+    }
+
+    private static func isSameRow(_ row: NormalizedTextBox, _ seed: NormalizedTextBox) -> Bool {
+        abs(midY(row) - midY(seed)) <= max(0.015, 0.5 * seed.height)
+    }
+
     private static func isInside(_ row: NormalizedTextBox, _ band: Band) -> Bool {
         band == .lower ? midY(row) >= lowerBandStart : midY(row) <= upperBandEnd
     }
 
-    private static func isNearHalf(_ row: NormalizedTextBox, _ band: Band) -> Bool {
-        band == .lower ? midY(row) > 0.5 : midY(row) < 0.5
+    /// Other lines of a subtitle may reach a little farther in than its main row.
+    private static func isNear(_ row: NormalizedTextBox, _ band: Band) -> Bool {
+        band == .lower ? midY(row) >= lowerBandStart - 0.05 : midY(row) <= upperBandEnd + 0.05
     }
 
     private static func edgeDistance(_ row: NormalizedTextBox, _ band: Band) -> Double {
@@ -266,7 +307,8 @@ public enum CaptureZoneAutoDetector: Sendable {
 
     private static func isNextLine(_ a: NormalizedTextBox, _ b: NormalizedTextBox) -> Bool {
         let gap = max(a.y, b.y) - min(a.maxY, b.maxY)
-        return gap <= maximumLineGap * min(a.height, b.height) && a.x < b.maxX && b.x < a.maxX
+        let small = min(a.height, b.height), large = max(a.height, b.height)
+        return gap <= maximumLineGap * small && large <= 1.7 * small && a.x < b.maxX && b.x < a.maxX
     }
 
     private static func midX(_ box: NormalizedTextBox) -> Double { box.x + box.width / 2 }

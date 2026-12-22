@@ -904,7 +904,7 @@ private struct Stage2Card: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .help("Number of cropped cues packed into each Stage 2 contact sheet (up to 24 with automatic dark-margin trimming and 2-column packing)")
+                .help("Number of cropped cues packed into each Stage 2 contact sheet (up to 24 with automatic dark-margin trimming and 2-column packing). Local vision models read one cue at a time instead")
 
                 HStack(spacing: Space.xs) {
                     Toggle(

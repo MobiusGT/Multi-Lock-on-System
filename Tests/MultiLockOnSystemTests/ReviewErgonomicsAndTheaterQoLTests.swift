@@ -544,7 +544,7 @@ struct ReviewErgonomicsAndTheaterQoLTests {
             model.nudgeSubCompareRowTiming(rowID: row.id, deltaStartMs: 1250, deltaEndMs: 0, undoManager: $0)
         }
         verify(!locks.isEmpty) { model.splitSubCompareRow(rowID: row.id, undoManager: $0) }
-        verify(!locks.isEmpty) { model.mergeSubCompareRowWithNext(rowID: row.id, undoManager: $0) }
+        verify(!locks.isEmpty) { model.combineSubCompareRowWithNext(rowID: row.id, undoManager: $0) }
         verify(!locks.isEmpty) { model.deleteSubCompareRow(rowID: row.id, undoManager: $0) }
         let split = IntelligentCueSplitEngine.preview(cue: .init(id: row.id, startMs: 100, endMs: 1400, text: row.masterText))
         try #require(split.canApply)
@@ -631,7 +631,7 @@ struct ReviewErgonomicsAndTheaterQoLTests {
             }
         }
         verify(!locks.isEmpty) { _ = model.splitCue(uid: id, undoManager: $0) }
-        verify(!locks.isEmpty) { model.mergeCueWithNext(uid: id, undoManager: $0) }
+        verify(!locks.isEmpty) { model.combineCueWithNext(uid: id, undoManager: $0) }
         verify(!locks.isEmpty) { model.deleteCue(uid: id, undoManager: $0) }
     }
 
@@ -651,7 +651,12 @@ struct ReviewErgonomicsAndTheaterQoLTests {
         model.container.mainContext.insert(cue)
         try model.container.mainContext.save()
 
+        // The cleanup after a stage keeps the times that Stage 1 found. Only Run Cleanup moves them.
         model.runStage3Cleanup(for: job.uid, checkUnknownTerms: false)
+        #expect(cue.startMs == 50 && cue.endMs == 300)
+
+        cue.editedText = "Reviewed line"
+        model.runStage3Cleanup(for: job.uid, checkUnknownTerms: false, polishesTiming: true)
         #expect(cue.editedText == (locks.isTextLocked ? "Reviewed line" : "Engine text"))
         #expect(cue.startMs == (locks.canMutateStart ? 100 : 50))
         #expect(cue.endMs == (locks.canMutateEnd ? 850 : 300))

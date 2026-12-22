@@ -92,6 +92,8 @@ struct Stage1RunOutcome: Sendable {
     let scanDurationSeconds: Double
     let refineDurationSeconds: Double
     let typesetSweepDurationSeconds: Double
+    /// Detections dropped because they were grain, line art or stray marks instead of subtitles.
+    let filteredNoiseCount: Int
 
     nonisolated init(
         cues: [CachedStage1Cue],
@@ -100,7 +102,8 @@ struct Stage1RunOutcome: Sendable {
         wasCancelled: Bool,
         scanDurationSeconds: Double = 0,
         refineDurationSeconds: Double = 0,
-        typesetSweepDurationSeconds: Double = 0
+        typesetSweepDurationSeconds: Double = 0,
+        filteredNoiseCount: Int = 0
     ) {
         self.cues = cues
         self.scannedFrames = scannedFrames
@@ -109,6 +112,7 @@ struct Stage1RunOutcome: Sendable {
         self.scanDurationSeconds = scanDurationSeconds
         self.refineDurationSeconds = refineDurationSeconds
         self.typesetSweepDurationSeconds = typesetSweepDurationSeconds
+        self.filteredNoiseCount = filteredNoiseCount
     }
 }
 
@@ -117,6 +121,7 @@ enum Stage1RunnerError: Error, LocalizedError, Sendable {
     case videoFileMissing(String)
     case unsupportedEngine(String)
     case ffmpegFailed(Int32)
+    case timingPassFailed
     case textRecognitionFailed(String)
 
     var errorDescription: String? {
@@ -129,6 +134,8 @@ enum Stage1RunnerError: Error, LocalizedError, Sendable {
             "\(name) requires the Milestone 4 Python worker. Switch Stage 1 to Apple Vision or Frame-Delta."
         case .ffmpegFailed(let code):
             "ffmpeg exited with status \(code) while scanning Stage 1 frames."
+        case .timingPassFailed:
+            "ffmpeg read no frames while timing the cues. No cues were saved. Check that the video plays, then extract again."
         case .textRecognitionFailed(let detail):
             "Apple Vision could not read text (\(detail)). No cues were saved, so none are missing. Low disk space can cause this. Free up space, reopen Multi Lock-on System and extract again."
         }
@@ -140,13 +147,16 @@ struct VisionOCRResult: Sendable {
     let text: String
     let confidence: Double
     let textBoxes: [NormalizedTextBox]
+    /// True when Vision read something, but nothing in it looks like a subtitle.
+    var isNoise = false
 }
 
 /// Executes Stage 1 cue detection completely off the main actor:
 /// streams masked (`drawbox`), cropped raw RGBA frames from `ffmpeg` into Apple Vision
 /// (`VNRecognizeTextRequest`, `.accurate`) or Frame-Delta, detects edge-clipped bounding boxes
-/// via `EdgeClipDetector`, clusters consecutive frames via `CueClusterer`, and responds to
-/// `Stop` (`⌘.`) within 1 second by terminating the active `ffmpeg` child process immediately.
+/// via `EdgeClipDetector`, clusters consecutive frames via `CueClusterer`, finds exact cue times in one
+/// sequential pass (`alignTiming`), and responds to `Stop` (`⌘.`) within 1 second by terminating the
+/// active `ffmpeg` child process immediately.
 enum Stage1Runner {
     nonisolated static func run(
         request: Stage1RunRequest,
@@ -174,9 +184,23 @@ enum Stage1Runner {
 
         var allClustered: [ClusteredCue] = []
         var totalScanned = 0
+        var filteredNoise = 0
         var useVideoToolboxForRun = true
+        let isFrameDelta = request.engines.stage1Engine == .frameDelta
         let visionFailure = Stage1VisionFailure()
         let scanStart = ContinuousClock.now
+        let accurateStarted = OSAllocatedUnfairLock(initialState: false)
+        let beginAccurate: @Sendable () -> Void = {
+            let first = accurateStarted.withLock { started in
+                guard !started else { return false }
+                started = true
+                return true
+            }
+            if first {
+                onProgress(Stage1ProgressUpdate(scannedFrames: 0, totalFrames: totalEstimatedFrames, fraction: 0.01,
+                                                message: "Starting accurate text recognition…", watchdogEvent: .accurateStartup))
+            }
+        }
 
         if request.preset.skipOPEDChaptersInOCR,
            let skipSummary = ChapterHelper.formatSkipSummary(from: request.probedChapters)
@@ -197,7 +221,10 @@ enum Stage1Runner {
             }
 
             let zoneOffset = zoneIndex * estimatedPerZone
-            let (samples, usedVT) = try scanZone(
+            // Reading frames takes most of the time. The timing pass only decodes.
+            let zoneShare = 0.65 / Double(zones.count)
+            let zoneStart = zoneShare * Double(zoneIndex), timingStart = zoneStart + zoneShare * 0.8
+            let (samples, usedVT, noiseCount) = try scanZone(
                 request: request,
                 zoneKind: zoneKind,
                 zoneRect: zoneRect,
@@ -205,12 +232,15 @@ enum Stage1Runner {
                 scanFPS: scanFPS,
                 zoneOffset: zoneOffset,
                 totalEstimatedFrames: totalEstimatedFrames,
+                fractions: zoneStart...timingStart,
                 preferVideoToolbox: useVideoToolboxForRun,
                 processBox: processBox,
+                beginAccurate: beginAccurate,
                 onProgress: onProgress
             )
             useVideoToolboxForRun = usedVT
             totalScanned += samples.count
+            filteredNoise += noiseCount
 
             if Task.isCancelled {
                 return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
@@ -222,9 +252,39 @@ enum Stage1Runner {
                 similarityThreshold: request.engines.stage1SimilarityThreshold,
                 maxMergeGapMs: max(stepMs * 2, request.preset.timingRules.mergeGapThresholdMs),
                 stepIntervalMs: stepMs,
-                minDurationMs: 0
+                minDurationMs: 0,
+                splitsOnAnyChange: !isFrameDelta
             )
-            allClustered.append(contentsOf: clustered)
+            let scannedSoFar = totalScanned
+            var timed = try alignTiming(
+                of: clustered,
+                request: request,
+                zoneRect: zoneRect,
+                exclusionMasks: masks,
+                preferVideoToolbox: usedVT,
+                processBox: processBox,
+                visionFailure: visionFailure
+            ) { fraction, timedCues in
+                onProgress(Stage1ProgressUpdate(
+                    scannedFrames: scannedSoFar, totalFrames: totalEstimatedFrames,
+                    fraction: timingStart + zoneShare * 0.2 * fraction,
+                    message: "Timing cue \(timedCues.formatted()) / \(clustered.count.formatted())…"
+                ))
+            }
+            if Task.isCancelled {
+                return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
+            }
+            if !isFrameDelta {
+                let found = timed.count
+                timed.removeAll { SubtitleNoiseFilter.isNoise($0.representativeText) }
+                var dropped = found - timed.count
+                timed = CueCoalescingEngine.combined(timed)
+                let combined = timed.count
+                timed.removeAll { SubtitleNoiseFilter.isPhantom($0) }
+                dropped += combined - timed.count
+                filteredNoise += dropped
+            }
+            allClustered.append(contentsOf: timed)
         }
 
         let scanDuration = ContinuousClock.now - scanStart
@@ -248,23 +308,11 @@ enum Stage1Runner {
         cachedCues.reserveCapacity(cueCount)
 
         let scanned = totalScanned
-        let accurateStarted = OSAllocatedUnfairLock(initialState: false)
-        let beginAccurate: @Sendable () -> Void = {
-            let first = accurateStarted.withLock { started in
-                guard !started else { return false }
-                started = true
-                return true
-            }
-            if first {
-                onProgress(Stage1ProgressUpdate(scannedFrames: scanned, totalFrames: scanned, fraction: 0.65,
-                                                message: "Starting accurate text recognition…", watchdogEvent: .accurateStartup))
-            }
-        }
 
-        // Bounded 4-way concurrent cue refinement + temporal-median compositing so 24-minute episodes
+        // Bounded 4-way concurrent temporal-median compositing and reading so 24-minute episodes
         // saturate Apple Silicon decode + Vision cores while keeping memory strictly bounded.
         if cueCount > 0 {
-            let maxConcurrentCues = refinementBudget(request).workers
+            let maxConcurrentCues = refinementWorkers(request)
             let completedCounter = OSAllocatedUnfairLock<Int>(initialState: 0)
             let useVT = useVideoToolboxForRun
             let clusteredSnapshot = allClustered
@@ -355,7 +403,10 @@ enum Stage1Runner {
             }
             try visionFailure.check()
             indexedResults.sort { $0.0 < $1.0 }
-            cachedCues = indexedResults.map(\.1)
+            let read = indexedResults.map(\.1)
+            let confirmed = read.filter { !$0.isNoise }
+            filteredNoise += read.count - confirmed.count
+            cachedCues = isFrameDelta ? confirmed : combineRepeatedCues(confirmed, in: cropsDir)
         }
 
         let refineDuration = ContinuousClock.now - refineStart
@@ -373,7 +424,7 @@ enum Stage1Runner {
                                                 fraction: 0.90, message: "Running full-frame Typeset Sweep…"))
             }
             sweepProgress()
-            let sweepCues = await runTypesetSweep(
+            let (sweepCues, sweepNoise) = await runTypesetSweep(
                 request: request,
                 existingCues: cachedCues,
                 exclusionMasks: masks,
@@ -390,6 +441,7 @@ enum Stage1Runner {
                 return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
             }
             try visionFailure.check()
+            filteredNoise += sweepNoise
             if !sweepCues.isEmpty {
                 cachedCues.append(contentsOf: sweepCues)
                 cachedCues.sort { lhs, rhs in
@@ -426,15 +478,42 @@ enum Stage1Runner {
             wasCancelled: false,
             scanDurationSeconds: scanDurationSeconds,
             refineDurationSeconds: refineDurationSeconds,
-            typesetSweepDurationSeconds: typesetSweepDurationSeconds
+            typesetSweepDurationSeconds: typesetSweepDurationSeconds,
+            filteredNoiseCount: filteredNoise
         )
     }
 
-    // MARK: - S-015 Boundary Refinement, Temporal-Median Crop & Auto-Expand
+    /// The accurate reading can show that two cues hold the same line after all. Keeps the crop with the full text.
+    private nonisolated static func combineRepeatedCues(_ cues: [CachedStage1Cue], in cropsDirectory: URL) -> [CachedStage1Cue] {
+        let found = CueCoalescingEngine.automaticCombinations(in: cues.map {
+            CoalescingCue(id: $0.id, startMs: $0.startMs, endMs: $0.endMs, zone: $0.zone, text: $0.rawText, confidence: $0.confidence)
+        })
+        guard !found.isEmpty else { return cues }
+        let byID = Dictionary(uniqueKeysWithValues: cues.map { ($0.id, $0) })
+        let starts = Dictionary(uniqueKeysWithValues: found.map { ($0.ids[0], $0) })
+        let absorbed = Set(found.flatMap { $0.ids.dropFirst() })
+        for combination in found {
+            for id in combination.ids where id != combination.sourceIDs[0] {
+                guard let name = byID[id]?.cropFilename else { continue }
+                try? FileManager.default.removeItem(at: cropsDirectory.appending(path: name, directoryHint: .notDirectory))
+            }
+        }
+        var combined = cues.filter { !absorbed.contains($0.id) }.map { cue in
+            guard let combination = starts[cue.id], var source = byID[combination.sourceIDs[0]] else { return cue }
+            source.id = cue.id
+            source.startMs = combination.startMs
+            source.endMs = combination.endMs
+            source.rawText = combination.text
+            return source
+        }
+        for index in combined.indices { combined[index].index = index + 1 }
+        return combined
+    }
 
-    // Reserve two read buffers and headroom for composition per concurrent cue.
-    // A bracket is cached only if the entire span fits, otherwise seek individual probes.
-    private nonisolated static func refinementBudget(_ request: Stage1RunRequest) -> (workers: Int, frames: Int) {
+    // MARK: - S-015 Temporal-Median Crop, Reading & Auto-Expand
+
+    /// How many cues to refine at once. Each one holds up to eight frames while it is composed.
+    private nonisolated static func refinementWorkers(_ request: Stage1RunRequest) -> Int {
         let zones = request.preset.hasTopZone
             ? [request.preset.bottomZone, request.preset.topZone] : [request.preset.bottomZone]
         let bytes = zones.map { zone in
@@ -445,8 +524,7 @@ enum Stage1Runner {
             return max(1, size.width * size.height * 4)
         }.max() ?? 1
         let slots = min(16, 256 * 1024 * 1024 / bytes)
-        let workers = max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 2, slots / 8))
-        return (workers, max(0, slots / workers - 2))
+        return max(1, min(4, ProcessInfo.processInfo.activeProcessorCount / 2, slots / 8))
     }
 
     private nonisolated static func refineAndCompositeCue(
@@ -463,119 +541,14 @@ enum Stage1Runner {
         visionFailure: Stage1VisionFailure
     ) async -> CachedStage1Cue {
         let isFrameDelta = request.engines.stage1Engine == .frameDelta
-        let matchThreshold = max(0.55, request.engines.stage1SimilarityThreshold - 0.20)
-        let sanitizedFPS = FFmpegFrameCommand.sanitizedFPS(request.frameRate)
+        let minFrameMs = max(1, Int((1000.0 / FFmpegFrameCommand.sanitizedFPS(request.frameRate)).rounded()))
+        let finalStartMs = min(cue.startMs, max(0, maxVideoMs - minFrameMs))
+        let finalEndMs = max(finalStartMs + minFrameMs, min(maxVideoMs, cue.endMs))
 
-        let evaluateFrame: @Sendable (Data, Int, Int) -> Bool = { data, width, height in
-            autoreleasepool {
-                if isFrameDelta {
-                    return hasSubtitleLumaPresence(rgba: data)
-                }
-                guard let cgImage = FFmpegStage1Pipeline.makeCGImage(
-                    fromRGBA: data,
-                    width: width,
-                    height: height
-                ) else {
-                    return false
-                }
-                guard let ocr = visionFailure.capture({
-                    try recognizeText(
-                        in: cgImage,
-                        sourceLanguage: request.preset.sourceLanguage,
-                        level: .fast
-                    )
-                }) else { return false }
-                guard !CueClusterer.normalizeForComparison(ocr.text).isEmpty else { return false }
-                return CueClusterer.textSimilarity(ocr.text, cue.representativeText) >= matchThreshold
-            }
-        }
-
-        let makeBracketProbe: (Int, Int) -> (@Sendable (Int) async -> Bool) = { lowMs, highMs in
-            let spanMs = max(0, highMs - lowMs)
-            var cachedFrames: [(timestampMs: Int, data: Data)] = []
-            var cachedWidth = 0
-            var cachedHeight = 0
-
-            // Single ffmpeg invocation for compact brackets (<= 1500 ms) instead of up to 4 separate seeks.
-            let requiredFrames = Int((Double(min(1500, spanMs)) / 1000 * sanitizedFPS).rounded(.up)) + 4
-            if spanMs > 0 && spanMs <= 1500 && requiredFrames <= refinementBudget(request).frames && !Task.isCancelled {
-                let startSec = max(0.0, Double(lowMs) / 1000.0)
-                let durationSec = Double(spanMs) / 1000.0 + (2.0 / sanitizedFPS)
-                let maxFrames = requiredFrames
-                if let range = extractCroppedFrameRange(
-                    request: request,
-                    startSeconds: startSec,
-                    durationSeconds: durationSec,
-                    sampleFPS: nil,
-                    maxFrames: maxFrames,
-                    zoneRect: baseZone,
-                    exclusionMasks: exclusionMasks,
-                    preferVideoToolbox: useVideoToolbox,
-                    processBox: processBox
-                ), !range.frames.isEmpty {
-                    cachedWidth = range.width
-                    cachedHeight = range.height
-                    let frameStepMs = 1000.0 / sanitizedFPS
-                    cachedFrames = range.frames.enumerated().map { idx, data in
-                        (lowMs + Int((Double(idx) * frameStepMs).rounded()), data)
-                    }
-                }
-            }
-
-            let framesSnapshot = cachedFrames
-            let w = cachedWidth
-            let h = cachedHeight
-            return { timestampMs in
-                guard !Task.isCancelled else { return false }
-                if !framesSnapshot.isEmpty {
-                    if let nearest = framesSnapshot.min(by: { abs($0.timestampMs - timestampMs) < abs($1.timestampMs - timestampMs) }) {
-                        return evaluateFrame(nearest.data, w, h)
-                    }
-                }
-                let clampedSec = min(max(0.0, Double(timestampMs) / 1000.0), max(0.0, request.durationSeconds - 0.005))
-                guard let frame = extractSingleCroppedRGBA(
-                    request: request,
-                    atSeconds: clampedSec,
-                    zoneRect: baseZone,
-                    exclusionMasks: exclusionMasks,
-                    preferVideoToolbox: useVideoToolbox,
-                    processBox: processBox
-                ) else {
-                    return false
-                }
-                return evaluateFrame(frame.data, frame.width, frame.height)
-            }
-        }
-
-        // 1. Binary-search start and end boundaries (≤ 4 probes each) to exact frame precision.
-        let startLowMs = max(0, cue.startBracketLowMs)
-        let startHighMs = min(maxVideoMs, cue.startMs)
-        let refinedStart = await BoundaryRefiner.refineStart(
-            lowMs: startLowMs,
-            highMs: startHighMs,
-            fps: request.frameRate,
-            maxProbes: 4,
-            isCuePresentAt: makeBracketProbe(startLowMs, startHighMs)
-        )
-
-        let endLowMs = min(maxVideoMs, cue.sampleTimestampsMs.last ?? cue.startMs)
-        let endHighMs = min(maxVideoMs, max(endLowMs, cue.endBracketHighMs))
-        let refinedEnd = await BoundaryRefiner.refineEnd(
-            lowMs: endLowMs,
-            highMs: endHighMs,
-            fps: request.frameRate,
-            maxProbes: 4,
-            isCuePresentAt: makeBracketProbe(endLowMs, endHighMs)
-        )
-
-        let finalStartMs = refinedStart.timestampMs
-        let minFrameMs = max(1, Int((1000.0 / sanitizedFPS).rounded()))
-        let finalEndMs = max(finalStartMs + minFrameMs, refinedEnd.timestampMs)
-
-        // 2. Extract 3–5 middle frames in a single ffmpeg call and composite full-color RGB temporal median.
+        // 1. Extract 3–5 middle frames in a single ffmpeg call and composite full-color RGB temporal median.
         let middleTimestamps = TemporalMedianCompositor.sampleTimestampsMs(
-            startMs: finalStartMs,
-            endMs: finalEndMs,
+            startMs: cue.completeTextMs?.lowerBound ?? finalStartMs,
+            endMs: cue.completeTextMs?.upperBound ?? finalEndMs,
             maxFrames: 5
         )
 
@@ -585,6 +558,7 @@ enum Stage1Runner {
         var finalConfidence = cue.confidence
         var recordedClippedEdges = cue.clippedEdges
         var activeClippedEdges = cue.clippedEdges
+        var isUnconfirmed = false
 
         var composited = compositeCrop(
             timestampsMs: middleTimestamps,
@@ -614,17 +588,22 @@ enum Stage1Runner {
                 return (ocr, report)
             }
             if let (ocr, report) = reading {
-                // Always prefer full `.accurate` OCR from the clean temporal-median crop over coarse `.fast` draft text.
-                if !CueClusterer.normalizeForComparison(ocr.text).isEmpty {
-                    finalText = ocr.text
-                    finalConfidence = ocr.confidence
+                if ocr.text.isEmpty {
+                    // Up to three letters that the clean image does not show came from the background.
+                    isUnconfirmed = SubtitleNoiseFilter.letterCount(cue.representativeText) <= 3 && cue.sampleTimestampsMs.count < 3
+                } else {
+                    // The median image is cleaner than any scanned frame, so it counts as much as half of them.
+                    let votes = cue.readings.map { (text: $0.rawText, weight: max(0.05, $0.confidence)) }
+                    let weight = ocr.confidence * (1 + Double(votes.count) / 2)
+                    finalText = CueCoalescingEngine.cleanestText(votes + [(text: ocr.text, weight: weight)])
+                    if finalText == ocr.text { finalConfidence = ocr.confidence }
                 }
                 activeClippedEdges.formUnion(report.touchedEdges)
                 recordedClippedEdges.formUnion(report.touchedEdges)
             }
         }
 
-        // 3. Auto-Expand Crop on Clipped Text: expand ONLY touched edge(s) (+15% V / +10% H),
+        // 2. Auto-Expand Crop on Clipped Text: expand ONLY touched edge(s) (+15% V / +10% H),
         // preserving all red Exclusion Masks, up to stage1MaxAutoExpandSteps until unclipped.
         if request.engines.stage1AutoExpandEnabled && !activeClippedEdges.isEmpty {
             let maxSteps = max(1, min(request.engines.stage1MaxAutoExpandSteps, 4))
@@ -667,7 +646,8 @@ enum Stage1Runner {
                         return (ocr, nextReport)
                     }
                     guard let (ocr, nextReport) = reading else { break }
-                    if !CueClusterer.normalizeForComparison(ocr.text).isEmpty {
+                    if !ocr.text.isEmpty {
+                        isUnconfirmed = false
                         finalText = ocr.text
                         finalConfidence = ocr.confidence
                     }
@@ -682,9 +662,10 @@ enum Stage1Runner {
             }
         }
 
-        // 4. Save full-color lossless RGB PNG crop inside jobs/<jobID>/stage1/crops/.
+        // 3. Save full-color lossless RGB PNG crop inside jobs/<jobID>/stage1/crops/.
+        let isNoise = !isFrameDelta && (isUnconfirmed || SubtitleNoiseFilter.isNoise(finalText))
         var savedFilename: String? = nil
-        if let finalCrop = composited, !Task.isCancelled {
+        if let finalCrop = composited, !isNoise, !Task.isCancelled {
             let filename = String(format: "cue_%04d.png", cueIndex)
             if (try? TemporalMedianCompositor.saveCropPNG(
                 finalCrop.image,
@@ -710,6 +691,7 @@ enum Stage1Runner {
             clippedEdges: edgeNames,
             // Reserved as a safety-net flag for Stage 2's VLM if text remains clipped after auto-expand.
             isTextClipped: false,
+            isNoise: isNoise,
             confidence: finalConfidence
         )
     }
@@ -796,7 +778,7 @@ enum Stage1Runner {
         return (filename, savedURL.path, expanded)
     }
 
-    /// Extracts a masked full-frame + zone midpoint snapshot PNG (`probe_XXXX.png`) for S-020
+    /// Extracts a masked full-frame + zone midpoint snapshot PNG (`probe_<cue UUID>.png`) for S-020
     /// audio-driven Missing-Line Gap probes so Stage 2's VLM can inspect both the primary subtitle
     /// zone and any floating screen text at the midpoint of an uncovered spoken interval.
     nonisolated static func extractMissingLineProbePNG(
@@ -807,7 +789,7 @@ enum Stage1Runner {
         durationSeconds: Double,
         ffmpegPath: String,
         jobUID: UUID,
-        probeIndex: Int,
+        cueID: UUID,
         midpointMs: Int,
         exclusionMasks: [MultiLockOnSystemKit.NormalizedRect],
         cacheRootDirectory: URL,
@@ -859,7 +841,7 @@ enum Stage1Runner {
         }
 
         let cacheManager = StageCacheManager(rootDirectory: cacheRootDirectory)
-        let filename = String(format: "probe_%04d.png", probeIndex)
+        let filename = CropPathResolver.probeFilename(for: cueID)
         guard let savedURL = try? TemporalMedianCompositor.saveCropPNG(
             cgImage,
             filename: filename,
@@ -1206,7 +1188,7 @@ enum Stage1Runner {
         cacheManager: StageCacheManager,
         processBox: ActiveProcessBox,
         visionFailure: Stage1VisionFailure
-    ) async -> [CachedStage1Cue] {
+    ) async -> (cues: [CachedStage1Cue], noiseCount: Int) {
         let sweepFPS = min(max(0.5, request.engines.stage1TypesetSweepFPS), 2.0)
         let topZone = request.preset.hasTopZone ? request.preset.topZone : nil
         let observations = scanTypesetSweepFrames(
@@ -1221,7 +1203,7 @@ enum Stage1Runner {
             processBox: processBox,
             visionFailure: visionFailure
         )
-        guard !Task.isCancelled, !observations.isEmpty else { return [] }
+        guard !Task.isCancelled, !observations.isEmpty else { return ([], 0) }
 
         let stepMs = max(100, Int((1000.0 / sweepFPS).rounded()))
         let rawCandidates = TypesetSweepClusterer.cluster(
@@ -1230,7 +1212,7 @@ enum Stage1Runner {
             minConsecutiveHits: 2
         )
         let candidates = TypesetSweepClusterer.deduplicate(candidates: rawCandidates, against: existingCues)
-        guard !candidates.isEmpty else { return [] }
+        guard !candidates.isEmpty else { return ([], 0) }
 
         let maxConcurrent = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
         var indexed: [(Int, CachedStage1Cue)] = []
@@ -1303,6 +1285,7 @@ enum Stage1Runner {
                     var savedFile: String? = nil
                     var finalTypesetText = candidate.representativeText
                     var finalTypesetConf = candidate.confidence
+                    var isNoise = false
                     if let comp = compositeCrop(
                         timestampsMs: midTimes,
                         zoneRect: box,
@@ -1319,12 +1302,15 @@ enum Stage1Runner {
                                 level: .accurate
                             )
                         }
-                        if let accurateOCR, !CueClusterer.normalizeForComparison(accurateOCR.text).isEmpty {
+                        if let accurateOCR {
+                            // The fast sweep sees letters in artwork. A sign must also be readable in the clean image.
+                            isNoise = SubtitleNoiseFilter.isNoise(accurateOCR.text)
+                                || !TypesetSweepFilter.passesScriptFilter(accurateOCR.text, filter: request.engines.stage1TypesetScriptFilter)
                             finalTypesetText = accurateOCR.text
                             finalTypesetConf = accurateOCR.confidence
                         }
                         let name = String(format: "typeset_%04d.png", cueIndex)
-                        if (try? TemporalMedianCompositor.saveCropPNG(comp.image, filename: name, jobUID: request.jobUID, cacheManager: cacheManager)) != nil {
+                        if !isNoise, (try? TemporalMedianCompositor.saveCropPNG(comp.image, filename: name, jobUID: request.jobUID, cacheManager: cacheManager)) != nil {
                             savedFile = name
                         }
                     }
@@ -1344,6 +1330,7 @@ enum Stage1Runner {
                             clippedEdges: [],
                             isTextClipped: false,
                             isTypesetSweepProbe: true,
+                            isNoise: isNoise,
                             typesetBounds: box,
                             confidence: finalTypesetConf
                         )
@@ -1365,9 +1352,10 @@ enum Stage1Runner {
             }
         }
 
-        if Task.isCancelled { return [] }
+        if Task.isCancelled { return ([], 0) }
         indexed.sort { $0.0 < $1.0 }
-        return indexed.map(\.1)
+        let signs = indexed.map(\.1).filter { !$0.isNoise }
+        return (signs, indexed.count - signs.count)
     }
 
     private nonisolated static func scanTypesetSweepFrames(
@@ -1586,13 +1574,15 @@ enum Stage1Runner {
         scanFPS: Double,
         zoneOffset: Int,
         totalEstimatedFrames: Int,
+        fractions: ClosedRange<Double>,
         preferVideoToolbox: Bool,
         processBox: ActiveProcessBox,
+        beginAccurate: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (Stage1ProgressUpdate) -> Void
-    ) throws -> (samples: [Stage1FrameSample], usedVideoToolbox: Bool) {
+    ) throws -> (samples: [Stage1FrameSample], usedVideoToolbox: Bool, noiseCount: Int) {
         if preferVideoToolbox {
             do {
-                let samples = try streamAndRecognize(
+                let (samples, noiseCount) = try streamAndRecognize(
                     request: request,
                     zoneKind: zoneKind,
                     zoneRect: zoneRect,
@@ -1600,16 +1590,18 @@ enum Stage1Runner {
                     scanFPS: scanFPS,
                     zoneOffset: zoneOffset,
                     totalEstimatedFrames: totalEstimatedFrames,
+                    fractions: fractions,
                     useVideoToolbox: true,
                     processBox: processBox,
+                    beginAccurate: beginAccurate,
                     onProgress: onProgress
                 )
-                return (samples, true)
+                return (samples, true, noiseCount)
             } catch Stage1RunnerError.ffmpegFailed {
-                guard !Task.isCancelled else { return ([], true) }
+                guard !Task.isCancelled else { return ([], true, 0) }
             }
         }
-        let samples = try streamAndRecognize(
+        let (samples, noiseCount) = try streamAndRecognize(
             request: request,
             zoneKind: zoneKind,
             zoneRect: zoneRect,
@@ -1617,11 +1609,13 @@ enum Stage1Runner {
             scanFPS: scanFPS,
             zoneOffset: zoneOffset,
             totalEstimatedFrames: totalEstimatedFrames,
+            fractions: fractions,
             useVideoToolbox: false,
             processBox: processBox,
+            beginAccurate: beginAccurate,
             onProgress: onProgress
         )
-        return (samples, false)
+        return (samples, false, noiseCount)
     }
 
     private nonisolated static func streamAndRecognize(
@@ -1632,10 +1626,12 @@ enum Stage1Runner {
         scanFPS: Double,
         zoneOffset: Int,
         totalEstimatedFrames: Int,
+        fractions: ClosedRange<Double>,
         useVideoToolbox: Bool,
         processBox: ActiveProcessBox,
+        beginAccurate: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (Stage1ProgressUpdate) -> Void
-    ) throws -> [Stage1FrameSample] {
+    ) throws -> (samples: [Stage1FrameSample], noiseCount: Int) {
         let dims = FFmpegStage1Pipeline.outputDimensions(
             for: zoneRect,
             codedWidth: request.codedWidth,
@@ -1643,7 +1639,7 @@ enum Stage1Runner {
             sampleAspectRatio: request.sampleAspectRatio
         )
         let bytesPerFrame = dims.width * dims.height * 4
-        guard bytesPerFrame > 0 else { return [] }
+        guard bytesPerFrame > 0 else { return ([], 0) }
 
         let args = FFmpegStage1Pipeline.streamArguments(
             videoPath: request.videoPath,
@@ -1656,7 +1652,7 @@ enum Stage1Runner {
             useVideoToolbox: useVideoToolbox
         )
 
-        guard !Task.isCancelled else { return [] }
+        guard !Task.isCancelled else { return ([], 0) }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: request.ffmpegPath)
@@ -1675,7 +1671,7 @@ enum Stage1Runner {
             processBox.clearIfMatching(process)
         }
         if Task.isCancelled {
-            return []
+            return ([], 0)
         }
 
         var buffer = Data()
@@ -1683,13 +1679,16 @@ enum Stage1Runner {
         var readOffset = 0
 
         var samples: [Stage1FrameSample] = []
+        // Marks that stay for several frames count once.
+        var noiseCount = 0
+        var lastWasNoise = false
         var frameIdx = 0
         var lastHash: UInt64 = 0
         var lastFrameBytes: Data? = nil
         var lastReportedTime = ContinuousClock.now
         let isFrameDelta = request.engines.stage1Engine == .frameDelta
 
-        let batchSize = max(1, min(8, 256 * 1024 * 1024 / bytesPerFrame - 3))
+        let batchSize = max(1, min(4, 256 * 1024 * 1024 / bytesPerFrame - 3))
         var pendingBatch: [(frameIndex: Int, timestampMs: Int, data: Data, skipSameAsPrev: Bool)] = []
         pendingBatch.reserveCapacity(batchSize)
 
@@ -1727,8 +1726,9 @@ enum Stage1Runner {
                     }
                 }
             } else {
-                // Parallel bounded Apple Vision OCR across up to 8 frames inside strict autoreleasepools.
-                let slotBox = OSAllocatedUnfairLock<[Stage1FrameSample?]>(
+                // Parallel bounded Apple Vision OCR across up to 4 frames inside strict autoreleasepools.
+                beginAccurate()
+                let slotBox = OSAllocatedUnfairLock<[(sample: Stage1FrameSample, isNoise: Bool)?]>(
                     initialState: Array(repeating: nil, count: batchSnapshot.count)
                 )
                 let sourceLang = request.preset.sourceLanguage
@@ -1738,7 +1738,7 @@ enum Stage1Runner {
                     guard !isCancelled(), !visionFailure.hasFailed else { return }
                     let item = batchSnapshot[i]
                     if item.skipSameAsPrev { return }
-                    let result: Stage1FrameSample? = autoreleasepool {
+                    let result: (Stage1FrameSample, Bool)? = autoreleasepool {
                         guard let cgImage = FFmpegStage1Pipeline.makeCGImage(
                             fromRGBA: item.data,
                             width: dims.width,
@@ -1749,7 +1749,6 @@ enum Stage1Runner {
                             try recognizeText(
                                 in: cgImage,
                                 sourceLanguage: sourceLang,
-                                level: .fast,
                                 isCancelled: isCancelled
                             )
                         }) else { return nil }
@@ -1759,15 +1758,16 @@ enum Stage1Runner {
                             exclusionMasks: exclusionMasks,
                             margin: clipMargin
                         )
-                        return Stage1FrameSample(
+                        return (Stage1FrameSample(
                             frameIndex: item.frameIndex,
                             timestampMs: item.timestampMs,
                             zone: zoneKind,
                             rawText: ocr.text,
                             confidence: ocr.confidence,
                             dHash: dHash,
-                            clippedEdges: clipReport.touchedEdges
-                        )
+                            clippedEdges: clipReport.touchedEdges,
+                            textBoxes: ocr.textBoxes
+                        ), ocr.isNoise)
                     }
                     if let result {
                         slotBox.withLock { $0[i] = result }
@@ -1777,8 +1777,10 @@ enum Stage1Runner {
                 let ordered = slotBox.withLock { $0 }
                 for (i, item) in batchSnapshot.enumerated() {
                     if let computed = ordered[i] {
-                        lastHash = computed.dHash
-                        samples.append(computed)
+                        lastHash = computed.sample.dHash
+                        samples.append(computed.sample)
+                        if computed.isNoise, !lastWasNoise { noiseCount += 1 }
+                        lastWasNoise = computed.isNoise
                     } else if item.skipSameAsPrev, let prev = samples.last {
                         samples.append(
                             Stage1FrameSample(
@@ -1788,7 +1790,8 @@ enum Stage1Runner {
                                 rawText: prev.rawText,
                                 confidence: prev.confidence,
                                 dHash: prev.dHash,
-                                clippedEdges: prev.clippedEdges
+                                clippedEdges: prev.clippedEdges,
+                                textBoxes: prev.textBoxes
                             )
                         )
                     }
@@ -1804,7 +1807,8 @@ enum Stage1Runner {
                     Stage1ProgressUpdate(
                         scannedFrames: globalFrame,
                         totalFrames: totalDisplay,
-                        fraction: 0.65 * (Double(globalFrame) / Double(max(1, totalDisplay))),
+                        fraction: fractions.lowerBound + (fractions.upperBound - fractions.lowerBound)
+                            * min(1, Double(frameIdx) / (max(0.25, request.durationSeconds) * scanFPS)),
                         message: "Scanning frame \(globalFrame.formatted()) / \(totalDisplay.formatted())…"
                     )
                 )
@@ -1817,7 +1821,7 @@ enum Stage1Runner {
 
         while true {
             if Task.isCancelled {
-                return samples
+                return (samples, noiseCount)
             }
 
             let chunk = autoreleasepool { reader.availableData }
@@ -1828,7 +1832,7 @@ enum Stage1Runner {
 
             while buffer.count - readOffset >= bytesPerFrame {
                 if Task.isCancelled {
-                    return samples
+                    return (samples, noiseCount)
                 }
 
                 let start = buffer.startIndex + readOffset
@@ -1870,22 +1874,21 @@ enum Stage1Runner {
         }
 
         if Task.isCancelled {
-            return samples
+            return (samples, noiseCount)
         }
         try? reader.close()
         process.waitUntilExit()
         if !Task.isCancelled && process.terminationStatus != 0 && samples.isEmpty {
             throw Stage1RunnerError.ffmpegFailed(process.terminationStatus)
         }
-        return samples
+        return (samples, noiseCount)
     }
 
-    /// Ultra-fast strided pixel equality check (0.0% accuracy loss on held/static frames while
-    /// preserving full Apple Vision recognition whenever subtitles or moving backgrounds change).
+    /// Finds held frames, which need no second reading. It checks enough pixels to notice one changed letter.
     private nonisolated static func areFramesNearlyIdentical(_ lhs: Data, _ rhs: Data) -> Bool {
         guard lhs.count == rhs.count, lhs.count >= 4 else { return false }
         let totalPixels = lhs.count / 4
-        let pixelStep = max(1, totalPixels / 1024)
+        let pixelStep = max(1, totalPixels / 8_192)
         return lhs.withUnsafeBytes { aRaw in
             rhs.withUnsafeBytes { bRaw in
                 guard let pa = aRaw.bindMemory(to: UInt8.self).baseAddress,
@@ -1927,10 +1930,17 @@ enum Stage1Runner {
             let request = VNRecognizeTextRequest()
             configure(request)
             try VisionTextRecovery.apply(compute, to: request)
+            let isAccurate = request.recognitionLevel == .accurate
+            if isAccurate { accurateRequests.wait() }
+            defer { if isAccurate { accurateRequests.signal() } }
             try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
             return request.results ?? []
         }
     }
+
+    /// The Neural Engine takes accurate requests one after another, and each one blocks several threads while it
+    /// waits. More at once are no faster, and enough of them leave Vision without a thread to finish on.
+    private nonisolated static let accurateRequests = DispatchSemaphore(value: 4)
 
     /// `Task.isCancelled` is always false on the worker threads of `concurrentPerform`, so each frame
     /// reads the calling task's flag instead.
@@ -1946,6 +1956,7 @@ enum Stage1Runner {
         }
     }
 
+    /// Reads the subtitle text in a Crop Zone image. Accurate readings leave out marks that are not subtitles.
     nonisolated static func recognizeText(
         in image: CGImage,
         sourceLanguage: String,
@@ -1953,7 +1964,7 @@ enum Stage1Runner {
         isCancelled: () -> Bool = { Task.isCancelled }
     ) throws -> VisionOCRResult {
         try autoreleasepool {
-            let observations = try textObservations(in: image, isCancelled: isCancelled) { request in
+            let observations = try textObservations(in: enlarged(image), isCancelled: isCancelled) { request in
                 request.recognitionLevel = level
                 request.usesLanguageCorrection = (level == .accurate)
                 request.minimumTextHeight = 0.04
@@ -1974,29 +1985,37 @@ enum Stage1Runner {
                 return lhs.boundingBox.minX < rhs.boundingBox.minX
             }
 
-            var lines: [String] = []
-            var boxes: [NormalizedTextBox] = []
-            var confidenceSum = 0.0
-
-            for obs in sorted {
-                guard let top = obs.topCandidates(1).first else { continue }
+            let found = sorted.compactMap { observation -> RecognizedSubtitleLine? in
+                guard let top = observation.topCandidates(1).first else { return nil }
                 let text = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
-                lines.append(text)
-                boxes.append(NormalizedTextBox.fromVisionBoundingBox(obs.boundingBox))
-                confidenceSum += Double(top.confidence)
+                guard !text.isEmpty else { return nil }
+                return RecognizedSubtitleLine(
+                    text: text, confidence: Double(top.confidence),
+                    box: NormalizedTextBox.fromVisionBoundingBox(observation.boundingBox)
+                )
             }
-
+            let lines = level == .accurate ? SubtitleNoiseFilter.subtitleLines(in: found) : found
             guard !lines.isEmpty else {
-                return VisionOCRResult(text: "", confidence: 0, textBoxes: [])
+                return VisionOCRResult(text: "", confidence: 0, textBoxes: [], isNoise: !found.isEmpty)
             }
-
             return VisionOCRResult(
-                text: lines.joined(separator: "\n"),
-                confidence: confidenceSum / Double(lines.count),
-                textBoxes: boxes
+                text: SubtitleNoiseFilter.sanitized(lines.map(\.text).joined(separator: "\n")),
+                confidence: lines.reduce(0) { $0 + $1.confidence } / Double(lines.count),
+                textBoxes: lines.map(\.box)
             )
         }
+    }
+
+    /// Vision misses short words and mixes up letters in small SD crops. Twice the size reads far better.
+    private nonisolated static func enlarged(_ image: CGImage) -> CGImage {
+        guard image.height < 180, image.width <= 2_048, let context = CGContext(
+            data: nil, width: image.width * 2, height: image.height * 2, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return image }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        return context.makeImage() ?? image
     }
 
     private nonisolated static func visionLanguageHints(for sourceLanguage: String) -> [String] {

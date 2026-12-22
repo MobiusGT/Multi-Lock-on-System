@@ -169,7 +169,7 @@ Acceptance:
 - [unit] Normalized coordinate math clamps rects inside `0...1`, converts cleanly to pixel rects for `ffmpeg` `crop` and `drawbox=color=black@1:t=fill`, and supports `⌘Z` undo/redo.
 - [snap] `VideoCropOverlay` renders Bottom/Top zones, red hatched Exclusion Masks, corner handles, and captions in light/dark mode and in `KitGallery`.
 - [self] Keyboard accessibility actions ("Move Up/Down/Left/Right", resize, toggle Top Zone, add/remove Exclusion Mask) work without a pointer.
-- [unit] Each zone takes pointer input only inside its own box and handle pads. **Auto-Detect Zones** runs only on click, fits the zones to subtitles that recur across sampled frames, ignores corner watermarks and brief signs, and applies as one `⌘Z` step. **Standard Scan** reads one frame every 10 s (at most 120) and **Full Scan** reads one every second.
+- [unit] Each zone takes pointer input only inside its own box and handle pads. **Auto-Detect Zones** runs only on click, fits the zones to subtitles that recur across sampled frames, never cuts off the longest line, ignores corner watermarks, brief signs, vertical text and production credits, and applies as one `⌘Z` step. **Standard Scan** reads one frame every 10 s (at most 120) and **Full Scan** reads one every second.
 UX:
 - Name: `VideoCropOverlay` (DesignKit interactive normalized zone and mask overlay over the Capture frame canvas + `KitGallery` state viewer).
 - Flow: Bottom include Zone is always active; user drags interiors to move or 8 pt corner handles to resize with live coded pixel readouts on dark scrim pills, toggles optional Top `\an8` Zone, and adds/removes 0–N red diagonally hatched Exclusion Masks. Every committed move, resize, toggle, add, or delete registers a single `⌘Z` undo step on the active Show Preset.
@@ -241,6 +241,7 @@ Depends: S-010, S-013
 Acceptance:
 - [unit] `CueClusterer` groups consecutive frames using normalized text similarity + perceptual image hash (`similarity_threshold`, `max_merge_gap`) and splits cleanly on subtitle transitions.
 - [unit] `FFmpegStage1Pipeline` builds valid `drawbox` exclusion filters before `crop` so masked timestamps/watermarks never trigger cues.
+- [unit] `SubtitleNoiseFilter` drops stray letters, symbols and blips under 120 ms, removes junk lines around real dialogue, and keeps short lines such as `No!`, `- Wait!` and `03`. The summary counts what was filtered.
 - [self] Stage 1 executes off the main actor, streams live progress (`Scanning frame 420 / 5,760…`), and responds to `Stop` (`⌘.`) within 1 second.
 UX:
 - Name: Stage 1 Cue Detection & Live Extraction Progress (inline progress strip in `Capture & Queue` + Stage 1 Advanced Parameters in `Settings > Engines & Pipeline`).
@@ -251,20 +252,22 @@ UX:
 - Access: Live progress announces stage and completion percent; `Stop` button mirrors `Pipeline > Stop` (`⌘.`); respects Reduce Motion.
 Status: done
 
-### S-015 Refine cue start/end boundaries via binary search and generate temporal-median crops
-As the user, every Stage 1 cue gets frame-accurate millisecond start/end timestamps via local binary search and a clean full-color RGB crop computed from the pixel-wise temporal median of 3–5 middle frames (with sharpest-frame fallback).
+### S-015 Time every cue to the frame and generate temporal-median crops
+As the user, every Stage 1 cue gets frame-accurate start/end timestamps from one sequential decode of its zone and a clean full-color RGB crop computed from the pixel-wise temporal median of 3–5 middle frames (with sharpest-frame fallback).
 Screens: capture-queue-progress
 Depends: S-014
 Acceptance:
-- [unit] Binary-search boundary solver narrows a coarse `4 fps` transition (`±250 ms`) to exact single-frame millisecond precision in `≤ 4` probes per boundary.
+- [unit] `SubtitleTimingRefiner` follows the subtitle's own strokes, so a moving background, a scene cut or an OCR slip neither splits a cue nor moves its times. Cues without steady strokes fall back to reading frames.
+- [unit] `Stage1TimingAccuracyTests` extracts long-GOP `.avi` and `.mkv` clips with a moving background and rapid cuts: every start and end within 100 ms and no line split.
+- [unit] Only **Run Cleanup** stretches short cues or closes small gaps. Stages 2 and 3 leave cue times alone.
 - [unit] Temporal median compositor reduces moving-background variance across 3–5 synthetic frames while keeping static text pixels crisp, falling back to the highest-Laplacian-variance frame when motion is minimal or cue is very short.
 - [unit] Output crops are saved as full-color RGB PNGs inside `jobs/<jobID>/stage1/crops/` (no fragile binarization).
 UX:
 - Name: Stage 1 Boundary Refinement, Temporal-Median Crops & Auto-Expand Re-Crop (seamless phase inside Stage 1 progress bar + cue metadata).
-- Flow: Immediately after coarse scanning, Stage 1 refines each cue's start/end boundaries to exact single-frame millisecond precision in `≤ 4` binary-search probes, composites 3–5 middle frames via pixel-wise temporal median (or sharpest Laplacian fallback), automatically expands only touched crop edges (`+15%` vertical / `+10%` horizontal, up to 2 passes while preserving all red Exclusion Masks) whenever `EdgeClipDetector` flags a clipped subtitle, and saves clean full-color RGB PNG crops inside `jobs/<jobID>/stage1/crops/`.
-- Where: Inline progress text (`Refining cue X / Y…`) inside `Capture & Queue`'s active extraction card, plus `auto-expanded` count in the completed job summary (no extra modal).
-- States: Scanning -> Refining cues (`Refining cue 2 / 8…`) -> Completed (`N cues, M auto-expanded`) -> Cached reuse on reopen.
-- Words: "Refining cue X / Y…", "Stage 1 complete (N cues, M auto-expanded)".
+- Flow: After scanning a zone, Stage 1 decodes it once from start to end without seeking, finds the first and last frame of each cue, composites 3–5 middle frames via pixel-wise temporal median (or sharpest Laplacian fallback), automatically expands only touched crop edges (`+15%` vertical / `+10%` horizontal, up to 2 passes while preserving all red Exclusion Masks) whenever `EdgeClipDetector` flags a clipped subtitle, and saves clean full-color RGB PNG crops inside `jobs/<jobID>/stage1/crops/`.
+- Where: Inline progress text (`Timing cue X / Y…`, `Refining cue X / Y…`) inside `Capture & Queue`'s active extraction card, plus `auto-expanded` count in the completed job summary (no extra modal).
+- States: Scanning -> Timing cues (`Timing cue 2 / 8…`) -> Refining cues (`Refining cue 2 / 8…`) -> Completed (`N cues, M auto-expanded, K noise filtered`) -> Cached reuse on reopen.
+- Words: "Timing cue X / Y…", "Refining cue X / Y…", "Stage 1 complete (N cues, M auto-expanded, K noise filtered)".
 - Access: Progress bar updates smoothly with VoiceOver status announcements; respects Reduce Motion.
 Status: done
 
@@ -296,6 +299,7 @@ Depends: S-015, S-016
 Acceptance:
 - [unit] Python `contact_sheet.py` produces deterministic vertical PNG sheets with bold `#001`–`#020` headers, separator bars, exact ID mapping, and handles mixed Bottom/Top cue widths cleanly.
 - [unit] Batch splitter preserves overlapping context metadata (neighbor cues, Show Glossary, aligned STT snippets) per sheet.
+- [unit] Local vision models get one crop per call instead of a sheet. Crops under 180 px are enlarged 2x or 3x with Lanczos, so SD letter shapes stay legible.
 UX:
 - Name: Stage 2 Contact Sheet Builder & Context Batching (internal Stage 2 visual preprocessing persisted under `jobs/<jobID>/stage2/sheets/`).
 - Flow: Before calling the selected Stage 2 Vision OCR provider, the worker batches 15–20 consecutive Stage 1 cue crops into deterministic vertical PNG contact sheets (`#001`–`#020` bold headers, dark separator bars, centered mixed Bottom/Top widths without distortion), attaches the Show Preset's Target Style Samples as visual anchors, and packages overlapping neighbor cues, Show Glossary terms, and aligned STT snippets per sheet.
@@ -312,13 +316,14 @@ Depends: S-006, S-017
 Acceptance:
 - [unit] Provider registry validates structured JSON schema (`id`, `text`, `italic`, `is_dual_speaker`, `secondary_text`, `is_source_hardsub_or_noise`, `noise_reason`, `confidence`) and retries malformed batches cleanly.
 - [unit] Gemini provider wires `media_resolution` (`MEDIUM`, `HIGH`, `ULTRA_HIGH`) and prompt rules (verbatim punctuation, `♪`, casing, `I`/`l`/`1` resolution via glossary + STT context, dual speaker separation, source hardsub rejection).
+- [unit] A crop without a subtitle comes back as empty text. A stray letter that Stage 1 read there is marked as noise, and real words get an `OCR Mismatch` flag.
 - [unit] Local MLX/PyTorch stages invoke explicit memory handoff (`mx.metal.clear_cache()` / subprocess recycling) before handing off to the next heavy local stage.
 UX:
 - Name: Pluggable Stage 2 Vision OCR & Unified Memory Handoff (runs seamlessly after Stage 1 inside `Capture & Queue`'s inline progress bar and updates Job Inspector Stage 2 cache badge).
 - Flow: Stage 2 streams numbered contact sheets + Target Style Samples + Show Glossary + aligned STT context to the selected provider (`Gemini API` with `media_resolution` + Gemini 4 `thinking_level`, `OpenAI / Claude / Custom`, `Local MLX Vision LLM`, `Ollama / llama.cpp`, or `PaddleOCR Local`), validates strict per-cue JSON with automatic malformed-batch retries, persists `jobs/<jobID>/stage2/ocr.json`, syncs dual-speaker / noise / clipped-text metadata onto `SubtitleCue`, and explicitly releases MLX/PyTorch unified memory (`mx.metal.clear_cache()` + subprocess exit) before the next heavy stage.
 - Where: Inline progress strip (`Transcribing sheet X / Y…`) inside `Capture & Queue` and `Stage 2 · Vision OCR` cache pill in the trailing Job Inspector (no modal dialogs).
-- States: Building contact sheets -> Transcribing sheet `X / Y` -> Releasing local model memory -> Completed (`Cached`) -> Retry notice on malformed JSON -> Error banner on missing key/network error.
-- Words: "Transcribing sheet X / Y…", "Releasing unified memory…", "Stage 2 complete".
+- States: Building contact sheets -> Transcribing sheet `X / Y` (local models: cue `X / Y`) -> Releasing local model memory -> Completed (`Cached`) -> Retry notice on malformed JSON -> Error banner on missing key/network error.
+- Words: "Transcribing sheet X / Y…", "Transcribing cue X / Y…", "Releasing unified memory…", "Stage 2 complete".
 - Access: Live progress updates VoiceOver status; `Stop` (`⌘.`) terminates the Python worker tree cleanly with zero orphaned processes.
 Status: done
 
@@ -368,7 +373,7 @@ Acceptance:
 - [unit] Probe snapshots feed into Stage 2; confirmed text creates a flagged `SubtitleCue` (`isMissingLineProbe = true`), while empty frames are discarded cleanly.
 UX:
 - Name: Audio-Driven Missing-Line Gap Detector (automatic Stage 1.5 -> Stage 2 cross-check governed by `Missing-line gap threshold` in Stage 1.5 `Advanced Parameters`).
-- Flow: Before building Stage 2 contact sheets, `MissingLineDetector` compares Stage 1.5 STT segments against Stage 1 (+ Typeset Sweep) OCR timelines, filters music/SFX/silence hallucinations, merges adjacent uncovered speech windows, extracts a masked full-frame midpoint snapshot (`probe_XXXX.png`) for each window `>= thresholdMs`, queues it to Stage 2 tagged `[MISSING PROBE]`, discards empty/noise frames cleanly, and inserts confirmed recovered lines into SwiftData flagged with `"Missed-Line Probe"` for fast review.
+- Flow: Before building Stage 2 contact sheets, `MissingLineDetector` compares Stage 1.5 STT segments against Stage 1 (+ Typeset Sweep) OCR timelines, filters music/SFX/silence hallucinations, merges adjacent uncovered speech windows, extracts a masked full-frame midpoint snapshot (`probe_<cue UUID>.png`) for each window `>= thresholdMs`, queues it to Stage 2 tagged `[MISSING PROBE]`, discards empty/noise frames cleanly, and inserts confirmed recovered lines into SwiftData flagged with `"Missed-Line Probe"` for fast review.
 - Where: Inline extraction progress strip (`Extracting Missing-Line Probe X / Y…`) and completed summary (`N missed recovered`) inside `Capture & Queue`, with recovered cues highlighted by the `Missed-Line Probe` badge in `Flagged Review` (no modal alerts).
 - States: No gaps -> Normal Stage 2 | Gaps found -> `Extracting Missing-Line Probe X / Y…` -> Empty/noise discarded | Confirmed text -> `Missed-Line Probe` flagged `SubtitleCue`.
 - Words: "Extracting Missing-Line Probe X / Y…", "Missed-Line Probe", "N missed recovered".
@@ -412,7 +417,7 @@ Status: done
 ## Milestone 6 — Cleanup Engine, Dual Review Workspaces, Export & Batch Queue
 
 ### S-023 Run Subtitle Edit-style cleanup, timing polish, and multi-signal A/B cross-check
-As the user, Stage 3 automatically fixes common OCR artifacts (`I`/`l`/`1` swaps, double spaces, dropped spaces, orphaned punctuation), polishes timings (minimum display duration, merge short gaps, resolve overlaps), auto-verifies high-confidence A/B agreements, and attaches structured reason badges to anomalies.
+As the user, Stage 3 automatically fixes common OCR artifacts (`I`/`l`/`1` swaps, double spaces, dropped spaces, orphaned punctuation), auto-verifies high-confidence A/B agreements, and attaches structured reason badges to anomalies. **Run Cleanup** also polishes timings (minimum display duration, short gaps, overlaps).
 Screens: flagged-review, kit-gallery
 Depends: S-018, S-020
 Acceptance:
@@ -421,7 +426,7 @@ Acceptance:
 - [snap] `OCRDiffStrip` renders cleanly in light/dark mode and Increase Contrast / Differentiate Without Color in `KitGallery`.
 UX:
 - Name: Stage 3 Subtitle Edit-Style Cleanup & Multi-Signal Cross-Check (runs automatically right after Stage 2 Vision OCR and produces structured anomaly badges + inline diff tokens).
-- Flow: Deterministically repairs OCR spacing, punctuation, dropped spaces, and `I`/`l`/`1` confusions using Show Glossary terms, polishes per-zone timestamps (minimum display time, short-gap merge, overlap clamping without colliding Top `\an8` signs with Bottom dialogue), auto-verifies high-confidence A/B matches, flags remaining anomalies with explicit text + symbol reason badges, and computes word/character-level diff spans for `OCRDiffStrip`.
+- Flow: Removes junk lines such as `x=WJ` or `- *`, repairs OCR spacing, punctuation, dropped spaces, and `I`/`l`/`1` confusions using Show Glossary terms, polishes per-zone timestamps only on **Run Cleanup** (minimum display time, short-gap merge, overlap clamping without colliding Top `\an8` signs with Bottom dialogue), auto-verifies high-confidence A/B matches, flags remaining anomalies with explicit text + symbol reason badges, and computes word/character-level diff spans for `OCRDiffStrip`.
 - Where: Runs seamlessly after Stage 2 (and refreshes whenever Show Glossary or review edits update) with reason badges surfaced inside `Flagged Review` and `STT Compare` (no extra modal).
 - States: Auto-verified (hidden from `Flagged Only` default view) | Flagged with one or more exact badges (`OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Typeset`, `Clipped Text`, `Unknown Term`, `STT Meaning Divergence`, `Translation QA`).
 - Words: "OCR Mismatch", "Missed-Line Probe", "Dual Speaker", "Typeset", "Unknown Term", "STT Meaning Divergence", "Translation QA".
@@ -435,7 +440,7 @@ Depends: S-023
 Acceptance:
 - [snap] `Flagged Review` renders filter bar, cue list, cropped frame preview, editable text field, `OCRDiffStrip`, reason badges, and Verify action cleanly in light and dark mode.
 - [self] Pressing `Return` marks the cue verified, advances to the next flagged cue, and `⌘Z` undoes verification and restores selection.
-- [self] Context menu on every cue offers Verify, Mark as Noise, Split Cue, Merge with Next, and Delete (no shortcuts in context menu; all mirrored in Cue menu).
+- [self] Context menu on every cue offers Verify, Mark as Noise, Split Cue, Combine with Next (or Combine Selected Lines), and Delete (no shortcuts in context menu; all mirrored in Cue menu).
 UX:
 - Name: Flagged Review Queue & `OCRDiffStrip` (keyboard-first triage workspace replacing the placeholder in the `Flagged Review` sidebar item).
 - Flow: Opens on `Flagged Only` by default with live count pills (`Flagged Only`, `Missing Probes`, `Typeset`, `Translation QA`, `All Cues`, `Noise`); selecting any cue displays its cropped full-color frame (click or `Space` opens full-frame inspection sheet), always-editable subtitle text field with live CPS, inline `OCRDiffStrip`, reason badges (plus one-click `Add to Show Glossary` for unknown terms), optional Stage 3.5 AI QA suggestion card with `Accept Revision`, quick toggles (`Italic`, `Top \an8`, `Dual Speaker`, `Typeset`, `Noise`, `Delete`), audio clip playback, and `Return` / `⌘Return` Verify & Advance with full `⌘Z` undo.
@@ -822,7 +827,7 @@ Status: done
 
 ---
 
-## Milestone 12 — `v1.2.0` (`S-060`–`S-090`)
+## Milestone 12 — `v1.2.0` (`S-060`–`S-091`)
 
 > Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
@@ -1102,6 +1107,17 @@ Checkpoint: `13A-3a`, `14b`, `14c`, `15` (`37d74ab`, `bd31597`, `35733d1`, `4f43
 Screens: all
 Acceptance:
 - [unit] All 48 audit findings are closed with regression coverage in the Swift and worker suites.
+Status: done
+
+### S-091 Accuracy-first extraction & Combine Lines
+As the user, I get one clean cue per subtitle with exact times, even when that takes longer, and I combine leftover pieces of a line in Flagged Review, STT Compare or Sub Compare.
+Checkpoint: `17a`
+Screens: capture-queue, flagged-review, stt-compare, sub-compare
+Depends: S-010, S-015, S-018, S-083
+Acceptance:
+- [unit] `CueCoalescingEngineTests`: lines split by OCR noise and karaoke bursts become one cue after Stage 1 and Stage 2. Distinct lines, such as `Unit 01` and `Unit 02`, never do.
+- [unit] `CombineLinesTests`: **Combine with Next** (`⌥⌘M`), **Combine Selected Lines** and **Combine Near-Duplicates** each undo and redo in one step and refuse locked cues.
+- [unit] `Stage1TimingAccuracyTests`, `SubtitleNoiseFilterTests`, `CaptureZoneAutoDetectorTests` and `test_gemma4_ocr.py` cover exact times, noise, full-width zones and one crop per OCR call.
 Status: done
 
 ---

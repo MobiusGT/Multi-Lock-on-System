@@ -1125,7 +1125,7 @@ enum SelfTest {
                         "Toggle Top Zone (\\an8)",
                         "Toggle Dual Speaker",
                         "Split Cue",
-                        "Merge with Next",
+                        "Combine with Next",
                         "Play / Pause Cue Audio",
                         "Mark as Noise",
                         "Delete Cue",
@@ -1155,7 +1155,7 @@ enum SelfTest {
                         !cueMismatch.isVerified && model.selectedCueUID == cueMismatch.uid
                     )
 
-                    // S-024: Split Cue + ⌘Z Undo, Merge with Next + ⌘Z Undo, Delete Cue + ⌘Z Undo
+                    // S-024: Split Cue + ⌘Z Undo, Combine with Next + ⌘Z Undo, Delete Cue + ⌘Z Undo
                     let baseCount = model.fetchCues().filter { $0.jobUID == m6Job.uid }.count
                     m6Undo.beginUndoGrouping()
                     let splitNewID = model.splitCue(uid: cueMismatch.uid, undoManager: m6Undo)
@@ -1171,15 +1171,15 @@ enum SelfTest {
                     )
 
                     m6Undo.beginUndoGrouping()
-                    model.mergeCueWithNext(uid: cueMismatch.uid, undoManager: m6Undo)
+                    model.combineCueWithNext(uid: cueMismatch.uid, undoManager: m6Undo)
                     m6Undo.endUndoGrouping()
                     check(
-                        "S-024 Merge with Next combines adjacent cues cleanly",
+                        "S-024 Combine with Next combines adjacent cues cleanly",
                         model.fetchCues().filter { $0.jobUID == m6Job.uid }.count == baseCount - 1
                     )
                     m6Undo.undo()
                     check(
-                        "S-024 Undo restores both cues after Merge with Next",
+                        "S-024 Undo restores both cues after Combine with Next",
                         model.fetchCues().filter { $0.jobUID == m6Job.uid }.count == baseCount
                     )
 

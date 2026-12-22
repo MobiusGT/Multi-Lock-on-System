@@ -190,4 +190,69 @@ struct CaptureZoneAutoDetectorTests {
         let twoLines = try #require(episode(mode) { Int($0 / 60) % 3 == 0 ? [line(0.80, height: 0.06)] : [] }.bottomZone)
         #expect(twoLines.y < 0.77 && twoLines.y < clean.y)
     }
+
+    // MARK: - Openings and credits
+
+    private func box(_ x: ClosedRange<Double>, _ midY: Double, height: Double = 0.05) -> NormalizedTextBox {
+        NormalizedTextBox(x: x.lowerBound, y: midY - height / 2, width: x.upperBound - x.lowerBound, height: height)
+    }
+
+    /// Opening from 60 s to 150 s: a romaji lyric on top, its translation at the bottom, a stack of Japanese
+    /// credits in between and the fansub's own credit on the left. The longest lyric shows once, for 4 seconds.
+    private func opening(_ time: Double, creditX: ClosedRange<Double>, creditTop: Double) -> [NormalizedTextBox] {
+        guard (60..<150).contains(time) else { return [] }
+        let verse = Int((time - 60) / 5)
+        let isLongest = verse == 7
+        var boxes = [
+            isLongest ? box(0.04...0.80, 0.075) : line(0.075, width: 0.3 + Double(verse % 4) * 0.05),
+            isLongest ? box(0.11...0.90, 0.91) : line(0.91, width: 0.35 + Double(verse % 3) * 0.1),
+            box(0.04...0.32, 0.80, height: 0.04),
+        ]
+        boxes += (0..<6).map { box(creditX, creditTop + Double($0) * 0.06, height: 0.045) }
+        // Vertical names beside the stack.
+        boxes.append(NormalizedTextBox(x: 0.40, y: 0.14, width: 0.03, height: 0.15))
+        return boxes
+    }
+
+    @Test("Opening lyrics are never clipped, and Japanese credits below them never stretch a zone", arguments: [
+        // Beside the center, close to the lyric and 200 px below it, and a centered stack.
+        (0.55...0.82, 0.17), (0.55...0.82, 0.27), (0.38...0.62, 0.27),
+    ], CaptureZoneScanMode.allCases)
+    func openingCredits(credits: (x: ClosedRange<Double>, top: Double), mode: CaptureZoneScanMode) throws {
+        let result = episode(mode) { opening($0, creditX: credits.x, creditTop: credits.top) }
+        let top = try #require(result.topZone), bottom = try #require(result.bottomZone)
+        #expect(top.x < 0.04 && top.maxX > 0.80)
+        #expect(top.y <= 0.05 && top.maxY >= 0.10 + 0.05, "The lyric and room for a second line")
+        #expect(top.maxY < 0.225, "Not over the credits")
+        #expect(bottom.x < 0.11 && bottom.maxX > 0.90 && bottom.maxY >= 0.935)
+        #expect(bottom.y > 0.75, "The fansub credit does not pull the zone up")
+    }
+
+    @Test("One full-width line widens the zone, because clipping it would lose text")
+    func longestLineCounts() throws {
+        let zone = try #require(episode(.full) { (600..<603).contains($0) ? [line(0.905, width: 0.99)] : [] }.bottomZone)
+        #expect(zone.x == 0 && zone.maxX == 1)
+        let usual = try #require(episode(.full) { _ in [] }.bottomZone)
+        #expect(usual.x <= 0.03 + 1e-9 && usual.maxX >= 0.97 - 1e-9)
+    }
+
+    @Test("Credits alone never create a Top Zone, and lyrics set from the left edge do")
+    func creditsAreNotSubtitles() throws {
+        let credits = episode(.full) { (60..<150).contains($0) ? [box(0.06...0.34, 0.12), box(0.62...0.88, 0.18)] : [] }
+        #expect(credits.topZone == nil)
+        let lyrics = episode(.full) { time in
+            (60..<150).contains(time) ? [box(0.04...(Int(time / 5) % 3 == 0 ? 0.62 : 0.34), 0.075)] : []
+        }
+        let top = try #require(lyrics.topZone)
+        #expect(top.x < 0.04 && top.maxY < 0.225)
+    }
+
+    @Test("A lyric near the edge wins over centered credits that recur more often")
+    func edgeRowWins() throws {
+        let result = episode(.full) { time in
+            ((60..<120).contains(time) ? [line(0.075)] : []) + ((60..<150).contains(time) ? [line(0.22, width: 0.2)] : [])
+        }
+        let top = try #require(result.topZone)
+        #expect(top.y <= 0.05 && top.maxY < 0.225)
+    }
 }

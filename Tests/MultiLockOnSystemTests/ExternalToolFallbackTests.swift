@@ -212,7 +212,7 @@ struct ExternalToolFallbackTests {
         #expect(preset.bottomZone != original.0 && undo.canUndo)
     }
 
-    @Test("Re-crops are named by cue, so renumbering, inserting and deleting cues never overwrites another crop")
+    @Test("Re-crops and probe images are named by cue, so renumbering or a later run never overwrites another image")
     func recropsFollowTheirCue() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -254,6 +254,18 @@ struct ExternalToolFallbackTests {
         for index in cues.indices { cues[index].index = index + 1 }
         let inserted = try recrop(cues[1], shade: "D")
         #expect(expected.updateValue(inserted.bytes, forKey: inserted.name) == nil)
+
+        // Two Stage 2 runs each probe their first gap.
+        for value in ["E", "F"] {
+            try Data(value.utf8).write(to: shade)
+            let probe = try #require(Stage1Runner.extractMissingLineProbePNG(
+                videoPath: video.path, codedWidth: 640, codedHeight: 360, sampleAspectRatio: "1:1", durationSeconds: 60,
+                ffmpegPath: tool.path, jobUID: jobUID, cueID: UUID(), midpointMs: 9_000, exclusionMasks: [],
+                cacheRootDirectory: root
+            ))
+            #expect(expected.updateValue(try Data(contentsOf: URL(filePath: probe.cropPath)), forKey: probe.cropFilename) == nil)
+        }
+        #expect(Set(expected.values).count == 6)
         for (name, bytes) in expected {
             let url = try #require(CropPathResolver.resolve(cropsDir: crops, filename: name))
             #expect(try Data(contentsOf: url) == bytes)

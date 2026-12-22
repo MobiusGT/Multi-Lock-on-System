@@ -460,7 +460,7 @@ public struct StageCacheManager: Sendable {
 
     // MARK: - Dependency Fingerprint Graph
 
-    /// Mirrors `focused_sheet_cues` in the worker's `mlx_vlm_session.py`.
+    /// Mirrors `reads_one_cue_per_image` in the worker's `mlx_vlm_session.py`.
     private static func rereadsLocalOCR(engine: Stage2VisionEngine, model: String) -> Bool {
         switch engine {
         case .mlxVLM: true
@@ -566,11 +566,11 @@ public struct StageCacheManager: Sendable {
             fp2Parts.append("escModel=\(e.stage2EscalationModel)")
             fp2Parts.append("escMax=\(e.stage2EscalationMaxCues)")
         }
-        // 16d: local MLX OCR now decodes greedily and gives Gemma 4 and PaddleOCR-VL small sheets. Re-read the
-        // text that older settings may have garbled, and keep every other Stage 2 cache valid.
-        if rereadsLocalOCR(engine: e.stage2Engine, model: e.stage2Model) { fp2Parts.append("localOCR=2") }
+        // 17a: local OCR now reads one enlarged crop per call and returns no text for empty frames. Re-read the
+        // text that shared or small images may have garbled, and keep every other Stage 2 cache valid.
+        if rereadsLocalOCR(engine: e.stage2Engine, model: e.stage2Model) { fp2Parts.append("localOCR=3") }
         if e.enableStage2Escalation, rereadsLocalOCR(engine: e.stage2EscalationProvider, model: e.stage2EscalationModel) {
-            fp2Parts.append("escLocalOCR=2")
+            fp2Parts.append("escLocalOCR=3")
         }
         let fp2 = sha256Hex(fp2Parts.joined(separator: "\n"))
 

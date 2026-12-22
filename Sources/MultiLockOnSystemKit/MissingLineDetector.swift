@@ -218,7 +218,7 @@ public enum MissingLineDetector: Sendable {
             let s2 = stage2ByID[idKey]
             if cue.isMissingLineProbe {
                 let text = s2?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let isEmptyOrNoise = text.isEmpty || (s2?.isSourceHardsubOrNoise == true)
+                let isEmptyOrNoise = SubtitleNoiseFilter.isNoise(text) || (s2?.isSourceHardsubOrNoise == true)
                 if isEmptyOrNoise {
                     discardedProbes += 1
                     continue

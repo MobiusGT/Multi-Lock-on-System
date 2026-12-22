@@ -30,6 +30,7 @@ struct SubComparePage: View {
     @State private var ignorePunctuationAndCasingNoise = false
     @State private var showPDFExport = false
     @State private var qcFixableCount = 0
+    @State private var nearDuplicates: [CueCombination] = []
     @State private var showJPCCAlignment = false
     @State private var pageHeight = LayoutMetric.windowDefaultHeight
     @State private var pageWidth: CGFloat = LayoutMetric.windowDefaultWidth
@@ -47,14 +48,16 @@ struct SubComparePage: View {
 
     private func refreshRows() {
         var totals: [ReviewChip: Int] = [:]
+        let repeated = Set(nearDuplicates.flatMap(\.ids))
         visibleRows = model.visibleSubCompareRows.filter { row in
             let info = model.reviewSourceInfo(for: row)
-            let tags = ReviewChip.matches(
+            var tags = ReviewChip.matches(
                 text: row.masterText, duration: row.masterEndMs - row.masterStartMs,
                 approved: row.userApprovedText && row.userApprovedTiming, lowTiming: row.hasLowTimingConfidence,
                 modified: row.userModifiedText || row.userModifiedTiming, bookmarked: row.isBookmarked,
                 sign: info.sign != nil, effects: info.effects
             )
+            if repeated.contains(row.id) { tags.insert(.nearDuplicate) }
             for tag in tags { totals[tag, default: 0] += 1 }
             return chip.map { tags.contains($0) } ?? true
         }
@@ -88,6 +91,14 @@ struct SubComparePage: View {
                 do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
                 let count = await QCFixItCounter.count(model.subCompareQCInputs())
                 if !Task.isCancelled { qcFixableCount = count }
+            }
+            .task(id: QCFixCountKey(revision: model.exportRevision)) {
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                let found = await NearDuplicateFinder.find(in: model.nearDuplicateSubCompareLines())
+                guard !Task.isCancelled, found != nearDuplicates else { return }
+                nearDuplicates = found
+                if found.isEmpty, chip == .nearDuplicate { chip = nil }
+                refreshRows()
             }
             .task(id: DiffRequest(revision: model.exportRevision, ignoreNoise: ignorePunctuationAndCasingNoise)) {
                 await model.refreshComparisonDiff(ignoreNoise: ignorePunctuationAndCasingNoise)
@@ -277,6 +288,22 @@ struct SubComparePage: View {
                 .padding(.vertical, Space.sm)
                 .gridProbe("sub-compare-media-relink", area: "page")
                 .overlay(alignment: .bottom) { Divider() }
+            }
+
+            if !nearDuplicates.isEmpty {
+                NearDuplicateBanner(found: nearDuplicates, noun: "row", isShowingLines: chip == .nearDuplicate) {
+                    if chip == .nearDuplicate {
+                        chip = nil
+                    } else {
+                        model.subCompareFilter = .all
+                        model.searchText = ""
+                        chip = .nearDuplicate
+                    }
+                } combine: {
+                    model.combineNearDuplicateSubCompareRows(undoManager: undoManager)
+                    nearDuplicates = []
+                    if chip == .nearDuplicate { chip = nil } else { refreshRows() }
+                }
             }
 
             if model.showFindReplaceBar && !model.subCompareRows.isEmpty {
@@ -1217,7 +1244,10 @@ struct SubComparePage: View {
     // MARK: - Comparison Rows List
 
     private var comparisonRowsList: some View {
-        ScrollViewReader { proxy in
+        let picked = model.lineSelection.ids
+        let combineIssue = model.subCompareCombineIssue
+        let repeated = Set(nearDuplicates.flatMap(\.ids))
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.md) {
                     ForEach(visibleRows) { row in
@@ -1228,7 +1258,10 @@ struct SubComparePage: View {
                             tracks: model.subCompareTracks,
                             verdict: model.subCompareVerdicts[row.id],
                             showAIAssist: showAIAssist,
-                            isSelected: model.subCompareSelectedRowID == row.id,
+                            isSelected: model.subCompareSelectedRowID == row.id || picked.contains(row.id),
+                            isNearDuplicate: repeated.contains(row.id),
+                            combineCount: picked.contains(row.id) ? picked.count : 1,
+                            combineIssue: picked.contains(row.id) ? combineIssue : nil,
                             isNarrow: isNarrow,
                             showOriginalCC: model.subCompareShowOriginalCC,
                             showRomaji: model.subCompareShowRomaji,
@@ -1236,6 +1269,7 @@ struct SubComparePage: View {
                             suggestions: model.subComparePolishSuggestions[row.id] ?? [],
                             isPolishing: model.subComparePolishingRowID == row.id,
                             undoManager: undoManager,
+                            onSelect: { model.clickSubCompareRow(row.id, in: visibleRows.map(\.id)) },
                             onRequestSplit: { targetRow in
                                 model.openSplit(targetRow)
                             }
@@ -1909,6 +1943,9 @@ private struct SubCompareRowCard: View {
     let verdict: WorkerConflictVerdict?
     let showAIAssist: Bool
     let isSelected: Bool
+    let isNearDuplicate: Bool
+    let combineCount: Int
+    let combineIssue: CueCoalescingEngine.CombineIssue?
     let isNarrow: Bool
     let showOriginalCC: Bool
     let showRomaji: Bool
@@ -1916,6 +1953,7 @@ private struct SubCompareRowCard: View {
     let suggestions: [LinePolishSuggestion]
     let isPolishing: Bool
     let undoManager: UndoManager?
+    let onSelect: () -> Void
     var onRequestSplit: ((SubCompareRow) -> Void)? = nil
 
     @State private var showTimingPopover: Bool = false
@@ -1962,9 +2000,7 @@ private struct SubCompareRowCard: View {
         .overlay { shape.strokeBorder(Surface.hairline, lineWidth: 1) }
         .kitConfidenceOutline(confidence)
         .contentShape(Rectangle())
-        .onTapGesture {
-            model.seekSubComparePlayer(toRowID: row.id)
-        }
+        .onTapGesture(perform: onSelect)
     }
 
     // MARK: - Row Header
@@ -2012,6 +2048,7 @@ private struct SubCompareRowCard: View {
             } else {
                 rowStatusBadge
             }
+            if isNearDuplicate { NearDuplicateMark() }
             ReviewBookmarkButton(marked: row.isBookmarked) {
                 model.toggleSubCompareBookmark(rowID: row.id, undoManager: undoManager)
             }
@@ -2083,9 +2120,10 @@ private struct SubCompareRowCard: View {
                         model.splitSubCompareRow(rowID: row.id, undoManager: undoManager)
                     }
                 }
-                Button("Merge with Next Row") {
-                    model.mergeSubCompareRowWithNext(rowID: row.id, undoManager: undoManager)
+                Button(CombineLinesCopy.title(selected: combineCount)) {
+                    model.combineSubCompareLines(at: row.id, undoManager: undoManager)
                 }
+                .disabled(combineIssue != nil)
                 Divider()
                 Button("Delete Row", role: .destructive) {
                     model.deleteSubCompareRow(rowID: row.id, undoManager: undoManager)
@@ -2097,7 +2135,7 @@ private struct SubCompareRowCard: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Split, merge, or delete this Master Track row")
+            .help("Split, combine, or delete this Master Track row")
         }
     }
 
@@ -2279,7 +2317,7 @@ private struct SubCompareRowCard: View {
 
     private var masterEditorStrip: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            HStack(spacing: Space.sm) {
+            AdaptiveRow(wraps: isNarrow) {
                 Text("Master")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Palette.accentText)
@@ -2296,7 +2334,7 @@ private struct SubCompareRowCard: View {
                         .truncationMode(.tail)
                 }
 
-                Spacer(minLength: Space.sm)
+                if !isNarrow { Spacer(minLength: Space.sm) }
 
                 Button {
                     model.toggleSubCompareMasterItalic(rowID: row.id, undoManager: undoManager)
@@ -2319,6 +2357,11 @@ private struct SubCompareRowCard: View {
                 .tint(row.masterIsTopZone ? Palette.accent : nil)
                 .controlSize(.mini)
                 .help("Toggle top-screen alignment (\\an8) on this Master Track line")
+
+                CombineLinesButton(selectedCount: combineCount, issue: combineIssue) {
+                    model.combineSubCompareLines(at: row.id, undoManager: undoManager)
+                }
+                .buttonStyle(.bordered)
 
                 let isDrawing = model.isSubCompareRowVectorDrawing(row)
                 Button {

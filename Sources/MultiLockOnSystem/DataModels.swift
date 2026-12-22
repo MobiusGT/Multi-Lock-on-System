@@ -476,6 +476,15 @@ nonisolated final class SubtitleCue {
         set { cueLocksRawValue = newValue.intRawValue }
     }
 
+    /// `noiseReason` of a cue in whose image Stage 2 saw no subtitle.
+    static let noTextReason = "no_subtitle_text"
+
+    /// True while nobody has edited, approved, bookmarked or locked this cue, so automatic steps may change it.
+    var isUntouched: Bool {
+        !userModifiedText && !userModifiedTiming && !userApprovedText && !userApprovedTiming && !isBookmarked
+            && cueLocks.permits(structural: true)
+    }
+
     var shouldSuppressLowTextConfidenceComment: Bool { userModifiedText || userApprovedText }
     var shouldSuppressLowTimingConfidenceComment: Bool { userModifiedTiming || userApprovedTiming }
 
@@ -1129,6 +1138,8 @@ final class MenuState: ObservableObject {
     @Published private(set) var hasSubCompareRows: Bool = false
     @Published private(set) var isSubCompareActive: Bool = false
     @Published private(set) var canPolishLine: Bool = false
+    /// Lines picked together with ⌘-click or ⇧-click. Zero while only the active line is selected.
+    @Published private(set) var selectedLineCount = 0
     @Published private(set) var isExtracting: Bool = false
     @Published private(set) var textScale: Double = 1.0
     @Published private(set) var activePreset: PipelinePreset = .maxAccuracy
@@ -1140,6 +1151,7 @@ final class MenuState: ObservableObject {
         hasSubCompareRows: Bool,
         isSubCompareActive: Bool,
         canPolishLine: Bool = false,
+        selectedLineCount: Int = 0,
         isExtracting: Bool,
         textScale: Double,
         activePreset: PipelinePreset
@@ -1150,6 +1162,7 @@ final class MenuState: ObservableObject {
         if self.hasSubCompareRows != hasSubCompareRows { self.hasSubCompareRows = hasSubCompareRows }
         if self.isSubCompareActive != isSubCompareActive { self.isSubCompareActive = isSubCompareActive }
         if self.canPolishLine != canPolishLine { self.canPolishLine = canPolishLine }
+        if self.selectedLineCount != selectedLineCount { self.selectedLineCount = selectedLineCount }
         if self.isExtracting != isExtracting { self.isExtracting = isExtracting }
         if self.textScale != textScale { self.textScale = textScale }
         if self.activePreset != activePreset { self.activePreset = activePreset }

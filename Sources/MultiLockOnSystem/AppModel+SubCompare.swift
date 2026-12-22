@@ -1206,31 +1206,91 @@ extension AppModel {
         registerMasterChange(snapshot, name: "Split Master Row", manager: undoManager)
     }
 
-    func mergeSubCompareRowWithNext(rowID: UUID, undoManager: UndoManager? = nil) {
-        guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }),
-              idx + 1 < subCompareRows.count
-        else { return }
-        lastBatchSkippedLockedCount = subCompareRows[idx...(idx + 1)].count { !$0.cueLocks.permits(structural: true) }
-        guard lastBatchSkippedLockedCount == 0 else { return }
-        let snapshot = subCompareRows
-        let next = subCompareRows[idx + 1]
-        let combinedText = [subCompareRows[idx].masterText, next.masterText]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
+    /// Combines a row with the next one in its zone, with one `⌘Z` step.
+    func combineSubCompareRowWithNext(rowID: UUID, undoManager: UndoManager? = nil) {
+        lastBatchSkippedLockedCount = 0
+        guard let next = CueCoalescingEngine.next(after: rowID, in: combinableLines(selected: [rowID])) else { return }
+        combineSubCompareRows([rowID, next], undoManager: undoManager)
+    }
 
-        subCompareRows[idx].userModifiedText = true
-        subCompareRows[idx].userModifiedTiming = true
-        subCompareRows[idx].masterText = combinedText
-        subCompareRows[idx].masterEndMs = max(subCompareRows[idx].masterEndMs, next.masterEndMs)
-        subCompareRows[idx].timingSource = .manual
-        subCompareRows[idx].isReviewed = true
-        subCompareRows.remove(at: idx + 1)
+    /// Combines consecutive rows into the first one, with one `⌘Z` step. Locked rows are never changed.
+    @discardableResult
+    func combineSubCompareRows(_ ids: Set<UUID>, undoManager: UndoManager? = nil) -> Bool {
+        let lines = combinableLines(selected: ids)
+        lastBatchSkippedLockedCount = lines.count { ids.contains($0.id) && !$0.canCombine }
+        guard CueCoalescingEngine.issue(combining: ids, in: lines) == nil,
+              let combination = CueCoalescingEngine.combine(lines.filter { ids.contains($0.id) }) else { return false }
+        applyRowCombinations([combination], name: "Combine Lines", marksReviewed: true, undoManager: undoManager)
+        return true
+    }
+
+    /// Combines every group of near-duplicate rows in one `⌘Z` step and returns how many groups there were.
+    @discardableResult
+    func combineNearDuplicateSubCompareRows(undoManager: UndoManager? = nil) -> Int {
+        lastBatchSkippedLockedCount = 0
+        let found = CueCoalescingEngine.suggestions(in: nearDuplicateSubCompareLines())
+        guard !found.isEmpty else { return 0 }
+        applyRowCombinations(found, name: "Combine Near-Duplicates", marksReviewed: false, undoManager: undoManager)
+        return found.count
+    }
+
+    /// Why the selected rows cannot be combined, or nil.
+    var subCompareCombineIssue: CueCoalescingEngine.CombineIssue? {
+        guard lineSelection.ids.count > 1 else { return nil }
+        return CueCoalescingEngine.issue(combining: lineSelection.ids, in: combinableLines(selected: lineSelection.ids))
+    }
+
+    /// The rows that `selected` belongs with: signs or dialogue.
+    private func combinableLines(selected: Set<UUID>) -> [CoalescingCue] {
+        let isSign = subCompareRows.first { selected.contains($0.id) }.map { reviewSourceInfo(for: $0).sign != nil }
+        return subCompareRows.filter { selected.contains($0.id) || (reviewSourceInfo(for: $0).sign != nil) == isSign }
+            .map { $0.coalescing(canCombine: $0.cueLocks.permits(structural: true)) }
+    }
+
+    private func applyRowCombinations(
+        _ found: [CueCombination], name: String, marksReviewed: Bool, undoManager: UndoManager?
+    ) {
+        let before = subCompareRows
+        let byID = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let kept = Dictionary(found.map { ($0.ids[0], $0) }, uniquingKeysWith: { first, _ in first })
+        let removed = Set(found.flatMap { $0.ids.dropFirst() })
+        let selection = subCompareSelectedRowID
+        subCompareRows = before.filter { !removed.contains($0.id) }.map { row in
+            guard let combination = kept[row.id] else { return row }
+            let parts = combination.ids.compactMap { byID[$0] }
+            // Reference lines belong to a time range, so the parts of one line often repeat them.
+            func reference(_ text: KeyPath<SubCompareRow, String>) -> String {
+                parts.map { $0[keyPath: text] }
+                    .reduce(into: [String]()) { if !$1.isEmpty, !$0.contains($1) { $0.append($1) } }
+                    .joined(separator: " ")
+            }
+            var row = row
+            if combination.sourceIDs.count == 1, let source = byID[combination.sourceIDs[0]] {
+                row.masterIsItalic = source.masterIsItalic
+            }
+            row.masterText = combination.text
+            row.masterStartMs = combination.startMs
+            row.masterEndMs = combination.endMs
+            row.originalCC = reference(\.originalCC)
+            row.romaji = reference(\.romaji)
+            row.aiTranslation = reference(\.aiTranslation)
+            row.timingSource = .manual
+            row.userModifiedText = true
+            row.userModifiedTiming = true
+            row.userApprovedText = parts.allSatisfy(\.userApprovedText)
+            row.userApprovedTiming = parts.allSatisfy(\.userApprovedTiming)
+            row.isBookmarked = parts.contains(where: \.isBookmarked)
+            row.isReviewed = marksReviewed || parts.allSatisfy(\.isReviewed)
+            return row
+        }
         reindexSubCompareRows()
+        if let selection, removed.contains(selection) {
+            subCompareSelectedRowID = found.first { $0.ids.contains(selection) }?.ids[0]
+        }
+        lineSelection = LineSelection()
         refreshSubCompareLiveSubtitles()
         notifySubCompareMutated()
-
-        registerMasterChange(snapshot, name: "Merge Master Row", manager: undoManager)
+        registerMasterChange(before, name: name, manager: undoManager)
     }
 
     func deleteSubCompareRow(rowID: UUID, undoManager: UndoManager? = nil) {

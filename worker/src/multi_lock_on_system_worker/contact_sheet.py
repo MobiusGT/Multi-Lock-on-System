@@ -53,6 +53,10 @@ TWO_COLUMN_MIN_CUES = 6
 TWO_COLUMN_GUTTER = 12
 OUTER_PADDING = 16
 HEADER_HEIGHT = 36
+# A 480p subtitle crop is 40 to 80 px tall. Below this height, thin strokes need more pixels to stay apart.
+SMALL_CROP_HEIGHT = 180
+# Enough to enlarge 480p crops 3x and 720p crops 2x. HD crops stay as they are.
+MAX_SINGLE_CROP_WIDTH = 2400
 SEPARATOR_HEIGHT = 14
 CROP_PADDING_Y = 8
 
@@ -199,6 +203,8 @@ class ContactSheetArtifact:
     style_samples: list[StyleSampleSpec] = field(default_factory=list)
     style_reference_sheet_path: str | None = None
     columns: int = 1
+    # True when `sheet_data` is only the crop of one cue, without a header.
+    is_single_crop: bool = False
     sheet_data: bytes = field(default=b"", repr=False)
     style_data: bytes | None = field(default=None, repr=False)
 
@@ -394,6 +400,50 @@ def _load_crop_image(cue: CueSpec, *, trim_dark_padding: bool = True, allowed_ro
     label = cue.stage1_text.strip() or f"Missing crop for cue {cue.index}"
     draw.text((16, 24), label[:72], fill=(220, 226, 236), font=font)
     return placeholder
+
+
+def enlarge_small_crop(image: Image.Image) -> Image.Image:
+    """Enlarges a small crop 2x or 3x with Lanczos, so a vision model sees the letter shapes of SD subtitles.
+
+    Lanczos keeps the outline contrast without the halos of a sharpening filter. Larger crops are returned unchanged.
+    """
+    if image.height >= SMALL_CROP_HEIGHT:
+        return image
+    scale = min(3 if image.height < SMALL_CROP_HEIGHT // 2 else 2, MAX_SINGLE_CROP_WIDTH / image.width)
+    # Resampling a wide HD crop by a small amount only softens it.
+    if scale < 1.5:
+        return image
+    return image.resize((round(image.width * scale), round(image.height * scale)), Image.Resampling.LANCZOS)
+
+
+def build_single_crop(sheet: ContactSheetArtifact, entry: SheetEntry, *, stt_padding_ms: int = 2000) -> ContactSheetArtifact:
+    """Turns one cue of `sheet` into its own request that keeps the cue's label. Nothing is written to disk.
+
+    The image holds only the crop. On an empty screen, a model would read a header as the subtitle. The text that
+    Stage 1 read in neighbor cues is left out too, because models copy its mistakes when one line spans several cues.
+    """
+    cue = entry.cue
+    image = _load_crop_image(cue)
+    image.thumbnail((MAX_SINGLE_CROP_WIDTH, MAX_SINGLE_CROP_WIDTH), Image.Resampling.LANCZOS)
+    image = enlarge_small_crop(image)
+    buffer = BytesIO()
+    image.save(buffer, format="PNG", compress_level=1)
+    return replace(
+        sheet,
+        sheet_data=buffer.getvalue(),
+        width=image.width,
+        height=image.height,
+        entries=[replace(entry, crop_box=(0, 0, image.width, image.height))],
+        id_map={entry.sheet_label: cue.id},
+        prev_context_cues=[],
+        next_context_cues=[],
+        aligned_stt=[
+            seg for seg in sheet.aligned_stt
+            if seg.end_ms >= cue.start_ms - stt_padding_ms and seg.start_ms <= cue.end_ms + stt_padding_ms
+        ],
+        columns=1,
+        is_single_crop=True,
+    )
 
 
 def build_style_samples_strip(

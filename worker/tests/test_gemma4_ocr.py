@@ -1,9 +1,8 @@
-"""Gemma 4 local OCR: vision budget, small sheets, greedy decoding and thinking off. No weights are downloaded."""
+"""Local OCR models: one enlarged crop per call, vision budget, greedy decoding and thinking off. No weights are downloaded."""
 
 from __future__ import annotations
 
 import json
-import math
 import re
 import sys
 import tomllib
@@ -12,18 +11,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageStat
 
 from multi_lock_on_system_worker.mlx_vlm_session import (
     GEMMA4_OCR_SOFT_TOKENS,
     GEMMA4_VERBATIM_INSTRUCTION,
     MLXVLMSession,
-    focused_sheet_cues,
     is_gemma4,
+    reads_one_cue_per_image,
     strip_reasoning,
 )
 from multi_lock_on_system_worker.rate_limit import DailyQuotaExhaustedError
-from multi_lock_on_system_worker.stage2_ocr import MLXVLMProvider, Stage2ProviderError, run_stage2_ocr
+from multi_lock_on_system_worker.stage2_ocr import MLXVLMProvider, MockSequenceProvider, Stage2ProviderError, run_stage2_ocr
 
 GEMMA = "mlx-community/gemma-4-31b-it-4bit"
 QWEN = "mlx-community/Qwen3.8-27B-4bit"
@@ -76,16 +75,19 @@ class FakeVLM:
         return json.dumps({"cues": [{"id": label, "text": start, "confidence": 0.9} for label, start in cues]})
 
 
-def _payload(tmp_path: Path, count: int, model: str, **extra: Any) -> dict[str, Any]:
+def _payload(tmp_path: Path, count: int, model: str, size: tuple[int, int] = (1612, 172), **extra: Any) -> dict[str, Any]:
     cues = []
     for i in range(count):
         path = tmp_path / "s2" / f"cue_{i:04d}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
-        # Real 1080p bottom-zone crop size. The varying fill keeps crop deduplication out of the way.
-        image = Image.new("RGB", (1612, 172), (40 + i, 60, 80))
-        image.paste((255, 255, 255), (200, 60, 1400, 110))
+        # The varying fill keeps crop deduplication out of the way.
+        image = Image.new("RGB", size, (40 + i, 60, 80))
+        image.paste((255, 255, 255), (size[0] // 8, size[1] // 3, size[0] * 7 // 8, size[1] * 2 // 3))
         image.save(path)
-        cues.append({"id": f"cue-{i}", "index": i + 1, "startMs": i * 1000, "endMs": i * 1000 + 900, "cropPath": str(path)})
+        cues.append({
+            "id": f"cue-{i}", "index": i + 1, "startMs": i * 1000, "endMs": i * 1000 + 900, "cropPath": str(path),
+            "stage1Text": f"StDfE room {i:02d}",
+        })
     return {
         "jobID": "job", "engine": "mlxVLM", "model": model, "outputDir": str(tmp_path / "s2"),
         "checkpointFingerprint": "fp", "cues": cues, **extra,
@@ -97,42 +99,116 @@ def _expected_texts(count: int) -> list[str]:
 
 
 @pytest.mark.parametrize("model_type", ["gemma4", "gemma4_unified"])
-def test_gemma4_uses_full_vision_budget_small_sheets_and_greedy_decoding(
+def test_gemma4_reads_one_enlarged_crop_per_call_with_its_full_vision_budget(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model_type: str
 ) -> None:
     fake = FakeVLM(monkeypatch, model_type)
-    result = run_stage2_ocr(_payload(tmp_path, 7, GEMMA))
+    progress: list[str] = []
+    result = run_stage2_ocr(
+        _payload(tmp_path, 7, GEMMA, size=(420, 56), batchSize=4),
+        on_progress=lambda _fraction, _current, _total, message: progress.append(message),
+    )
 
-    # Results return to their own cues in order, although the model saw four separate sheets.
+    # Every result returns to its own cue in order, although the model saw seven separate images.
     assert [row["id"] for row in result["cues"]] == [f"cue-{i}" for i in range(7)]
     assert [row["text"] for row in result["cues"]] == _expected_texts(7)
-    assert [row["sheetLabel"] for row in result["cues"]] == [f"#{i + 1:03d}" for i in range(7)]
-    assert len(fake.generations) == math.ceil(7 / 2)
-    assert fake.loads == [GEMMA], "one model load must serve every sheet"
+    assert [row["sheetLabel"] for row in result["cues"]] == ["#001", "#002", "#003", "#004", "#001", "#002", "#003"]
+    assert len(fake.generations) == 7
+    assert fake.loads == [GEMMA], "one model load must serve every cue"
+    assert [m for m in progress if m.startswith("Transcribing cue")] == [f"Transcribing cue {i} / 7 (mlxVLM)…" for i in range(1, 8)]
 
     assert set(fake.budgets) == {GEMMA4_OCR_SOFT_TOKENS} == {1120}
-    for call, template, prompt in zip(fake.generations, fake.templates, fake.prompts):
+    for i, (call, template, prompt) in enumerate(zip(fake.generations, fake.templates, fake.prompts)):
         assert call["temperature"] == 0.0
         assert "temp" not in call, "mlx-vlm 0.8 ignores `temp` and samples at the checkpoint temperature"
-        assert template["enable_thinking"] is False
+        assert template == {"num_images": 1, "enable_thinking": False}
         assert GEMMA4_VERBATIM_INSTRUCTION in prompt
-        sheet = call["image"][-1]
-        # Gemma scales each image to at most `budget * 48 * 48` pixels. Crops must not shrink below native size.
-        assert math.sqrt(GEMMA4_OCR_SOFT_TOKENS * 48 * 48 / (sheet.width * sheet.height)) >= 1.0
+        assert [image.size for image in call["image"]] == [(1260, 168)], "the crop alone, enlarged 3x"
+        assert call["image"][0].getpixel((3, 3)) == (40 + i, 60, 80), "no header above the crop"
+        assert len(re.findall(r"^- #\d{3} ", prompt, re.MULTILINE)) == 1
+        assert "StDfE" not in prompt, "a misread neighbor cue must not be copied"
+    assert not list(tmp_path.rglob("focused_*")), "single crops need no files"
 
 
-def test_other_local_models_keep_full_sheets_but_decode_greedily(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_small_crops_are_enlarged_cleanly_and_hd_crops_stay_untouched(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = FakeVLM(monkeypatch, "gemma4")
+    payload = _payload(tmp_path, 3, GEMMA)
+    font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial Bold.ttf", 30)
+    originals = []
+    for cue, size in zip(payload["cues"], [(420, 56), (1200, 110), (1612, 172)]):
+        image = Image.new("RGB", size, (70, 90, 120))
+        ImageDraw.Draw(image).text((20, 10), f"Store room 0{len(originals)}", font=font, fill="white", stroke_width=2, stroke_fill="black")
+        image.save(cue["cropPath"])
+        originals.append(image)
+    run_stage2_ocr(payload)
+
+    sent = [call["image"][0] for call in fake.generations]
+    assert [image.size for image in sent] == [(1260, 168), (2400, 220), (1612, 172)]
+    assert ImageChops.difference(sent[2], originals[2]).getbbox() is None
+    for image, original in zip(sent[:2], originals):
+        # Shrinking the enlarged crop gives the original back, so no detail was lost or invented.
+        restored = image.resize(original.size, Image.Resampling.LANCZOS)
+        assert max(ImageStat.Stat(ImageChops.difference(restored, original)).mean) < 1.5
+        assert image.convert("L").getextrema() == (0, 255), "outline and fill keep their contrast"
+
+
+@pytest.mark.parametrize("reply", [
+    '{"cues": [{"id": "#002", "text": "", "confidence": 0.98}]}', '{"cues": []}', '```json\n""\n```', "[]", "", " \n",
+])
+def test_an_empty_screen_comes_back_as_empty_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reply: str) -> None:
+    fake = FakeVLM(
+        monkeypatch, "gemma4",
+        reply=lambda prompt: reply if "- #002 " in prompt else FakeVLM._numbered_reply(prompt),
+    )
+    result = run_stage2_ocr(_payload(tmp_path, 3, GEMMA, size=(420, 56)))
+    assert [row["text"] for row in result["cues"]] == ["00:00.000", "", "00:02.000"]
+    assert not any(row["isSourceHardsubOrNoise"] for row in result["cues"]), "the app decides what an empty cue means"
+    assert result["retriesUsed"] == (0 if reply.strip() else 2), "silence is checked again, an answer is not"
+    assert len(fake.generations) == 3 + result["retriesUsed"]
+
+
+def test_a_model_that_never_answers_fails_instead_of_emptying_every_cue(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    FakeVLM(monkeypatch, "gemma4", reply=lambda _prompt: "")
+    with pytest.raises(Stage2ProviderError, match="Cue #5 .*empty response"):
+        run_stage2_ocr(_payload(tmp_path, 8, GEMMA, size=(420, 56)))
+
+
+@pytest.mark.parametrize("reply", [
+    '{"cues": [{"id": "#001", "text": "Store room 03", "confidence": 0.97}]}',
+    '{"id": "1", "text": "Store room 03", "confidence": 0.97}',
+])
+def test_the_only_entry_belongs_to_the_only_crop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reply: str) -> None:
+    FakeVLM(monkeypatch, "gemma4", reply=lambda _prompt: reply)
+    result = run_stage2_ocr(_payload(tmp_path, 3, GEMMA))
+    assert [(row["id"], row["text"]) for row in result["cues"]] == [(f"cue-{i}", "Store room 03") for i in range(3)]
+    assert result["retriesUsed"] == 0
+
+
+def test_every_local_model_reads_one_cue_per_call_and_decodes_greedily(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fake = FakeVLM(monkeypatch, "qwen3_5")
     result = run_stage2_ocr(_payload(tmp_path, 7, QWEN))
     assert [row["text"] for row in result["cues"]] == _expected_texts(7)
-    assert len(fake.generations) == 1
-    assert fake.budgets == [None]
-    assert fake.generations[0]["temperature"] == 0.0
+    assert len(fake.generations) == 7
+    assert fake.budgets == [None] * 7
+    assert {call["temperature"] for call in fake.generations} == {0.0}
     assert fake.templates[0]["enable_thinking"] is False
     assert GEMMA4_VERBATIM_INSTRUCTION not in fake.prompts[0]
 
 
-def test_quota_fallback_to_gemma4_also_splits_the_large_sheet(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize(("engine", "model", "calls"), [
+    ("remoteLAN", "gemma4:31b", 5), ("ollamaLlamaCpp", "gemma4:12b", 5), ("remoteLAN", "qwen3.8:27b", 1), ("geminiAPI", "gemini-4-hydrogen", 1),
+])
+def test_servers_get_single_crops_only_for_models_that_need_them(tmp_path: Path, engine: str, model: str, calls: int) -> None:
+    reply = json.dumps({"cues": [{"id": f"#{i + 1:03d}", "text": f"Line {i}", "confidence": 0.9} for i in range(5)]})
+    provider = MockSequenceProvider([reply])
+    payload = _payload(tmp_path, 5, model, size=(420, 56))
+    payload["engine"] = engine
+    result = run_stage2_ocr(payload, provider_override=provider)
+    assert [row["text"] for row in result["cues"]] == [f"Line {i}" for i in range(5)]
+    assert [artifact.is_single_crop for artifact, _, _ in provider.calls] == [calls == 5] * calls
+
+
+def test_quota_fallback_to_gemma4_also_reads_one_cue_per_call(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fake = FakeVLM(monkeypatch, "gemma4")
 
     class ExhaustedCloud:
@@ -151,7 +227,7 @@ def test_quota_fallback_to_gemma4_also_splits_the_large_sheet(monkeypatch: pytes
     payload["engine"] = "geminiAPI"
     result = run_stage2_ocr(payload, provider_override=ExhaustedCloud())
     assert [row["text"] for row in result["cues"]] == _expected_texts(5)
-    assert len(fake.generations) == 3
+    assert len(fake.generations) == 5
     assert set(fake.budgets) == {1120}
 
 
@@ -191,17 +267,19 @@ def test_raw_sign_ocr_uses_the_same_gemma4_settings(monkeypatch: pytest.MonkeyPa
     assert fake.templates[0] == {"num_images": 3, "enable_thinking": False}
 
 
-def test_family_detection_and_sheet_limits(tmp_path: Path) -> None:
+def test_family_detection_and_single_crop_rule(tmp_path: Path) -> None:
     assert is_gemma4("gemma4:12b") and is_gemma4("/m/models--mlx-community--gemma-4-12b-it-4bit/snapshots/a")
     assert not is_gemma4("gemma-3-12b") and not is_gemma4(QWEN) and not is_gemma4("gemma-40b")
     linked = tmp_path / "my-model"
     linked.mkdir()
     (linked / "config.json").write_text('{"model_type": "gemma4_unified"}')
     assert is_gemma4(str(linked))
-    assert focused_sheet_cues("ollamaLlamaCpp", "gemma4:31b") == 2
-    assert focused_sheet_cues("mlxVLM", "mlx-community/PaddleOCR-VL-1.8-8bit") == 2
-    assert focused_sheet_cues("mlxVLM", QWEN) is None
-    assert focused_sheet_cues("geminiAPI", "gemma-4-31b-it") is None
+    # Keep in step with `StageCacheManager.rereadsLocalOCR` in the app.
+    assert reads_one_cue_per_image("ollamaLlamaCpp", "gemma4:31b")
+    assert reads_one_cue_per_image("remoteLAN", "PaddleOCR-VL-1.8-8bit")
+    assert reads_one_cue_per_image("mlxVLM", QWEN) and reads_one_cue_per_image("mlxVLM", str(linked))
+    assert not reads_one_cue_per_image("remoteLAN", "qwen3.8:27b")
+    assert not reads_one_cue_per_image("geminiAPI", "gemma-4-31b-it") and not reads_one_cue_per_image("paddleOCR", "PP-OCRv6")
     assert strip_reasoning("<think>\n\n</think>\n{}") == "{}"
 
 

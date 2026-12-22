@@ -108,7 +108,7 @@ struct LocalLLMSupportTests {
 
     @Test("Only affected local OCR caches are read again")
     func fingerprintsInvalidateLocalOCR() {
-        func stage2(_ engine: Stage2VisionEngine, _ model: String) -> String {
+        func fingerprints(_ engine: Stage2VisionEngine, _ model: String) -> StageFingerprintSet {
             var engines = EngineConfiguration()
             engines.stage2Engine = engine
             engines.stage2Model = model
@@ -119,12 +119,22 @@ struct LocalLLMSupportTests {
             return StageCacheManager.computeFingerprints(inputs: StageCacheInputs(
                 sourcePath: "/tmp/ep01.mkv", videoWidth: 1920, videoHeight: 1080, durationSeconds: 1440,
                 selectedAudioTrackIndex: 0, preset: preset, engines: engines
-            )).stage2
+            ))
         }
+        // Stage 1 and Stage 1.5 caches stay valid, whichever model reads the text.
+        #expect(fingerprints(.mlxVLM, "x").stage1 == "3b4526c371cda31fe5029beed3857d190179e359f5fa30ae8e5f1df0feb31cd4")
+        #expect(fingerprints(.mlxVLM, "x").stage15 == "bc34e6d6d24f1509ac319de34546a58a59fdf6e9922cf4661d7b2abccce48d95")
         // Hashes recorded before 16d. Cloud and unaffected LAN caches must keep them.
-        #expect(stage2(.geminiAPI, "gemini-4-hydrogen") == "9fa76a646263313d41645d8eea751adb74a7e42624460ffb3c0acc103d8a82c0")
-        #expect(stage2(.remoteLAN, "qwen3.8:27b") == "968aae711d2f6dd15e6e3833a93300afd95bd397adbfac49109a843391bb41f2")
-        #expect(stage2(.mlxVLM, "mlx-community/gemma-4-31b-it-4bit") != "83895c9433a5db2720d0afbb767ebb205ba4f58f986d4f6ecc8ec91b64f4ab33")
-        #expect(stage2(.remoteLAN, "gemma4:31b") != "b4eba7cf6e08e8fef4eb2b37e949d42f699759e5ce2dae9fffbeda1d6ebcfadd")
+        #expect(fingerprints(.geminiAPI, "gemini-4-hydrogen").stage2 == "9fa76a646263313d41645d8eea751adb74a7e42624460ffb3c0acc103d8a82c0")
+        #expect(fingerprints(.remoteLAN, "qwen3.8:27b").stage2 == "968aae711d2f6dd15e6e3833a93300afd95bd397adbfac49109a843391bb41f2")
+        // Text that local OCR read before 16d and in 16d, which may be garbled.
+        #expect(![
+            "83895c9433a5db2720d0afbb767ebb205ba4f58f986d4f6ecc8ec91b64f4ab33",
+            "6dd67bdb06c3d34a9b94ea4eb26375a089bd95e8d49ca42acaa670372fe9d72e",
+        ].contains(fingerprints(.mlxVLM, "mlx-community/gemma-4-31b-it-4bit").stage2))
+        #expect(![
+            "b4eba7cf6e08e8fef4eb2b37e949d42f699759e5ce2dae9fffbeda1d6ebcfadd",
+            "ccac39d9c52114176e89f568ee2da126f1c94864558bd7b493beef34e47ca9b5",
+        ].contains(fingerprints(.remoteLAN, "gemma4:31b").stage2))
     }
 }

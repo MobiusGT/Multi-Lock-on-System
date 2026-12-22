@@ -115,9 +115,70 @@ struct ReviewSignTag: View {
     }
 }
 
+/// **Combine with Next**, or **Combine Selected Lines** while the line is part of a selection.
+struct CombineLinesButton: View {
+    let selectedCount: Int
+    let issue: CueCoalescingEngine.CombineIssue?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(CombineLinesCopy.title(selected: selectedCount), systemImage: "arrow.triangle.merge")
+                .font(.caption)
+        }
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(issue != nil)
+        .help(CombineLinesCopy.help(selected: selectedCount, issue: issue))
+    }
+}
+
+/// Marks a line that nearly repeats the one before or after it.
+struct NearDuplicateMark: View {
+    var body: some View {
+        Image(systemName: "square.on.square")
+            .font(.caption)
+            .foregroundStyle(Surface.info)
+            .accessibilityLabel("Near-duplicate")
+            .help("Nearly the same text as the line before or after it. Combine them, or approve the text to keep both")
+    }
+}
+
+/// Offers to combine lines that nearly repeat each other. Shown only while there are some.
+struct NearDuplicateBanner: View {
+    let found: [CueCombination]
+    /// `cue` in a job, `row` in Sub Compare.
+    let noun: String
+    let isShowingLines: Bool
+    let toggleLines: () -> Void
+    let combine: () -> Void
+
+    var body: some View {
+        let count = found.reduce(0) { $0 + $1.ids.count }
+        InlineBanner(
+            symbol: "square.on.square",
+            title: "\(count) near-duplicate \(noun)s",
+            detail: "Combining them leaves \(found.count) \(found.count == 1 ? noun : noun + "s") with the cleaner text and the full time.",
+            tone: .info,
+            actionTitle: "Combine Near-Duplicates",
+            actionHelp: "Combine each group of near-duplicates into one \(noun) (undo with ⌘Z). Locked \(noun)s and approved text stay as they are",
+            secondaryActionTitle: isShowingLines ? "Show All" : "Show \(noun.capitalized)s",
+            secondaryActionHelp: isShowingLines ? "Show every \(noun) again" : "List only the near-duplicate \(noun)s to check them first",
+            secondaryAction: toggleLines,
+            action: combine
+        )
+        .gridProbe("near-duplicates", area: "page")
+        .padding(.horizontal, Space.margin)
+        .padding(.vertical, Space.sm)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
 enum ReviewChip: String, CaseIterable {
     case unapproved = "Unapproved", lowTiming = "Low Timing", fast = "High CPS"
     case modified = "Modified", bookmarked = "Bookmarked", effects = "Has Effects"
+    /// Shown only while there are near-duplicates.
+    case nearDuplicate = "Near-Duplicates"
 
     static func matches(
         text: String, duration: Int, approved: Bool, lowTiming: Bool,
@@ -187,10 +248,18 @@ struct QuickFilterChips: View {
     @Binding var selection: ReviewChip?
     var includeEffects = false
 
+    private func isShown(_ chip: ReviewChip) -> Bool {
+        switch chip {
+        case .effects: includeEffects
+        case .nearDuplicate: counts[chip, default: 0] > 0 || selection == chip
+        default: true
+        }
+    }
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.xs) {
-                ForEach(ReviewChip.allCases.filter { includeEffects || $0 != .effects }, id: \.self) { chip in
+                ForEach(ReviewChip.allCases.filter(isShown), id: \.self) { chip in
                     let selected = selection == chip
                     Button {
                         selection = selected ? nil : chip
@@ -249,6 +318,8 @@ final class CueReviewIndex {
     private(set) var buckets: [ReviewFilter: Int] = [:]
     private(set) var verified = 0
     private(set) var neighbors: [UUID: [WaveformNeighborSpan]] = [:]
+    private(set) var nearDuplicates: [CueCombination] = []
+    private(set) var nearDuplicateIDs: Set<UUID> = []
     private(set) var revision = 0
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var entries: [Entry] = []
@@ -308,6 +379,19 @@ final class CueReviewIndex {
         buckets = byFilter
     }
 
+    /// Compares neighboring cues off the main actor. Returns true when the result changed and needs a `refresh`.
+    func findNearDuplicates(in cues: [SubtitleCue]) async -> Bool {
+        let found = await NearDuplicateFinder.find(in: AppModel.nearDuplicateLines(cues))
+        guard !Task.isCancelled, found != nearDuplicates else { return false }
+        setNearDuplicates(found)
+        return true
+    }
+
+    func setNearDuplicates(_ found: [CueCombination]) {
+        nearDuplicates = found
+        nearDuplicateIDs = Set(found.flatMap(\.ids))
+    }
+
     func refresh(filter: ReviewFilter?, search: String, chip: ReviewChip?) {
         var rows: [SubtitleCue] = []
         var totals: [ReviewChip: Int] = [:]
@@ -317,8 +401,9 @@ final class CueReviewIndex {
             if filter != nil && entry.verified { verifiedCount += 1 }
             guard entry.filters.contains(filter ?? .allCues), !requireSTT || entry.hasTranscript else { continue }
             if !search.isEmpty && !entry.fields.contains(where: { $0.localizedStandardContains(search) }) { continue }
-            for tag in entry.tags { totals[tag, default: 0] += 1 }
-            if let chip, !entry.tags.contains(chip) { continue }
+            let tags = nearDuplicateIDs.contains(entry.cue.uid) ? entry.tags.union([.nearDuplicate]) : entry.tags
+            for tag in tags { totals[tag, default: 0] += 1 }
+            if let chip, !tags.contains(chip) { continue }
             if filter == nil && entry.verified { verifiedCount += 1 }
             rows.append(entry.cue)
         }

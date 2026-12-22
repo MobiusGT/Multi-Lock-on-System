@@ -329,7 +329,7 @@ public enum TypesetSweepFFmpeg: Sendable {
         }
         blackoutZones.append(contentsOf: exclusionMasks)
 
-        var filters: [String] = ["fps=\(fpsStr)"]
+        var filters: [String] = [FFmpegStage1Pipeline.onScreenFrames(at: fpsStr)]
         for zone in blackoutZones {
             let px = CropFilterBuilder.codedPixelRect(
                 for: zone,

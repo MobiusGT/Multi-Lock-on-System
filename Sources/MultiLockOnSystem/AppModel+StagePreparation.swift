@@ -41,10 +41,8 @@ nonisolated struct StagePreparation: Sendable {
             }
         case .stage2VisionOCR:
             if reuse { result.ocr = cache.loadStage2OCR(jobUID: jobUID) }
-            if result.ocr == nil {
-                result.stage1 = cache.loadStage1Cues(jobUID: jobUID)
-                if !Task.isCancelled { result.stt = cache.loadStage15STT(jobUID: jobUID) }
-            }
+            result.stage1 = cache.loadStage1Cues(jobUID: jobUID)
+            if result.ocr == nil, !Task.isCancelled { result.stt = cache.loadStage15STT(jobUID: jobUID) }
         case .stage25Enrichment:
             if reuse { result.enrichment = cache.loadStage25Enrichment(jobUID: jobUID) }
             if result.enrichment == nil { result.stt = cache.loadStage15STT(jobUID: jobUID) }

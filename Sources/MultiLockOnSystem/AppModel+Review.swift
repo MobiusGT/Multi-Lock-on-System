@@ -338,41 +338,6 @@ extension AppModel {
         return newUID
     }
 
-    /// Merges `uid` with the immediately following cue in the same job, with full `⌘Z` undo.
-    func mergeCueWithNext(uid: UUID, undoManager: UndoManager? = nil) {
-        lastBatchSkippedLockedCount = 0
-        guard flushPendingCueEdits() else { return }
-        guard let cue = fetchCue(uid: uid) else { return }
-        let jobCues = fetchCues(for: cue.jobUID)
-            .sorted { $0.index < $1.index }
-        guard let pos = jobCues.firstIndex(where: { $0.uid == uid }),
-              pos + 1 < jobCues.count
-        else { return }
-
-        let next = jobCues[pos + 1]
-        lastBatchSkippedLockedCount = [cue, next].count { !$0.cueLocks.permits(structural: true) }
-        guard lastBatchSkippedLockedCount == 0, let job = fetchJob(uid: cue.jobUID) else { return }
-        let previous = CueBatchState(job, cues: jobCues, selection: selectedCueUID)
-        cue.userModifiedText = true
-        cue.userModifiedTiming = true
-        cue.endMs = max(cue.endMs, next.endMs)
-        cue.editedText = [cue.editedText, next.editedText].filter { !$0.isEmpty }.joined(separator: "\n")
-        cue.engineBText = [cue.engineBText, next.engineBText].filter { !$0.isEmpty }.joined(separator: "\n")
-        if !next.sttOriginal.isEmpty && next.sttOriginal != cue.sttOriginal {
-            cue.sttOriginal = [cue.sttOriginal, next.sttOriginal].filter { !$0.isEmpty }.joined(separator: " ")
-        }
-        if !next.sttRomanized.isEmpty && next.sttRomanized != cue.sttRomanized {
-            cue.sttRomanized = [cue.sttRomanized, next.sttRomanized].filter { !$0.isEmpty }.joined(separator: " ")
-        }
-        if !next.sttEnglish.isEmpty && next.sttEnglish != cue.sttEnglish {
-            cue.sttEnglish = [cue.sttEnglish, next.sttEnglish].filter { !$0.isEmpty }.joined(separator: " ")
-        }
-
-        container.mainContext.delete(next)
-        reindexCues(for: cue.jobUID)
-        finishCueBatch(previous, name: "Merge Cues", manager: undoManager)
-    }
-
     /// Deletes a cue cleanly and registers full `⌘Z` undo restoring both the cue record and selection.
     func deleteCue(uid: UUID, undoManager: UndoManager? = nil) {
         lastBatchSkippedLockedCount = 0

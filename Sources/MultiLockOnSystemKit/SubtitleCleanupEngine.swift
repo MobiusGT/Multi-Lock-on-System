@@ -82,6 +82,8 @@ public struct CueClassificationInput: Equatable, Sendable {
     public var isTypeset: Bool
     public var isTypesetSweepProbe: Bool
     public var isTextClipped: Bool
+    /// Stage 2 saw no subtitle in the image, although Stage 1 read several letters there.
+    public var stage2FoundNoText = false
     public var sttEnglish: String
     public var qaSuggestion: String
 
@@ -149,8 +151,9 @@ public enum SubtitleCleanupEngine: Sendable {
 
     // MARK: - 1. Deterministic Post-OCR Text Cleanup
 
-    /// Applies Subtitle Edit-style deterministic fixes to OCR text while preserving intentional
-    /// line breaks (`\n`), ellipses (`...`), musical notes (`♪`), and Show Glossary terms.
+    /// Removes junk lines that OCR read into the background (`SubtitleNoiseFilter`) and applies Subtitle
+    /// Edit-style deterministic fixes to OCR text while preserving intentional line breaks (`\n`),
+    /// ellipses (`...`), musical notes (`♪`), and Show Glossary terms.
     public static func cleanText(
         _ rawText: String,
         rules: TimingCleanupRules = .default,
@@ -158,9 +161,9 @@ public enum SubtitleCleanupEngine: Sendable {
     ) -> String {
         guard !rawText.isEmpty else { return "" }
 
-        let normalizedNewlines = rawText
+        let normalizedNewlines = SubtitleNoiseFilter.sanitized(rawText
             .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n"))
 
         let glossaryLookup = buildConfusableGlossaryLookup(glossary)
         let exactGlossaryTerms = Set(glossary.map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
@@ -532,7 +535,7 @@ public enum SubtitleCleanupEngine: Sendable {
             ? 1.0
             : CueClusterer.textSimilarity(normA, normB)
 
-        if !input.isNoise && !normA.isEmpty && !normB.isEmpty && abSimilarity < 0.88 {
+        if !input.isNoise && (input.stage2FoundNoText || !normA.isEmpty && !normB.isEmpty && abSimilarity < 0.88) {
             reasons.append(.ocrMismatch)
         }
 

@@ -38,6 +38,7 @@ struct STTCompareCard: View {
     var reconciliationTooltip: String = ""
     var reviewControls: KitCueReviewControls? = nil
     let layers: STTLayerVisibility
+    var isNearDuplicate = false
     let isSelected: Bool
     let isPlayingAudio: Bool
     let isEditorFocused: FocusState<UUID?>.Binding?
@@ -54,7 +55,9 @@ struct STTCompareCard: View {
     let onToggleDualSpeaker: () -> Void
     let onToggleTypeset: () -> Void
     let onSplit: () -> Void
-    let onMergeNext: () -> Void
+    var combineCount = 1
+    var combineIssue: CueCoalescingEngine.CombineIssue? = nil
+    let onCombine: () -> Void
     let onDelete: () -> Void
     let onCopySTTToEditor: (String) -> Void
     let onInsertSTTBelow: (String) -> Void
@@ -150,6 +153,7 @@ struct STTCompareCard: View {
                     }
 
                     HStack(spacing: Space.xs) {
+                        if isNearDuplicate { NearDuplicateMark() }
                         if isVerified {
                             StatusBadge(title: "Verified", symbol: "checkmark.circle.fill", tone: .ready)
                         }
@@ -256,12 +260,8 @@ struct STTCompareCard: View {
                     .buttonStyle(.borderless)
                     .help("Split cue cleanly at its midpoint (⌥⌘S)")
 
-                    Button(action: onMergeNext) {
-                        Label("Merge", systemImage: "arrow.triangle.merge")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Merge this cue with the next cue (⌥⌘M)")
+                    CombineLinesButton(selectedCount: combineCount, issue: combineIssue, action: onCombine)
+                        .buttonStyle(.borderless)
 
                     Button(role: .destructive, action: onDelete) {
                         Image(systemName: "trash")

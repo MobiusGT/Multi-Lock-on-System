@@ -128,6 +128,21 @@ private struct STTCompareWorkspace: View {
                 .overlay(alignment: .bottom) { Divider() }
             }
 
+            if let jobUID = rewrapJobUID, !index.nearDuplicates.isEmpty {
+                NearDuplicateBanner(found: index.nearDuplicates, noun: "cue", isShowingLines: chip == .nearDuplicate) {
+                    if chip == .nearDuplicate {
+                        chip = nil
+                    } else {
+                        model.searchText = ""
+                        chip = .nearDuplicate
+                    }
+                } combine: {
+                    model.combineNearDuplicateCues(for: jobUID, undoManager: undoManager)
+                    index.setNearDuplicates([])
+                    if chip == .nearDuplicate { chip = nil }
+                }
+            }
+
             if let cue = selectedCue,
                let memoryHit = model.seasonMemoryLookup(for: cue, in: activeJobCues)
             {
@@ -301,6 +316,13 @@ private struct STTCompareWorkspace: View {
             let count = await QCFixItCounter.count(inputs)
             if !Task.isCancelled { qcFixableCount = count }
         }
+        .task(id: QCFixCountKey(jobUID: rewrapJobUID, revision: model.exportRevision)) {
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            let jobUID = rewrapJobUID
+            guard await index.findNearDuplicates(in: activeJobCues.filter { $0.jobUID == jobUID }) else { return }
+            if index.nearDuplicates.isEmpty, chip == .nearDuplicate { chip = nil }
+            refresh()
+        }
         .sheet(item: $inspectingCue) { cue in
             fullFrameInspectionSheet(for: cue)
                 .task(id: ReviewFrameRequest(cue)) {
@@ -371,7 +393,9 @@ private struct STTCompareWorkspace: View {
     // MARK: - 4-Layer Card List View
 
     private var cardsScrollView: some View {
-        ScrollViewReader { proxy in
+        let picked = model.lineSelection.ids
+        let combineIssue = model.combineIssue(in: activeJobCues)
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.md) {
                     ForEach(alignedCues, id: \.uid) { cue in
@@ -408,12 +432,13 @@ private struct STTCompareWorkspace: View {
                             reconciliationTooltip: cue.sttReconciliationTooltip,
                             reviewControls: reviewControls(for: cue),
                             layers: layerVisibility,
-                            isSelected: (focusedCueUID ?? model.selectedCueUID) == cue.uid,
+                            isNearDuplicate: index.nearDuplicateIDs.contains(cue.uid),
+                            isSelected: (focusedCueUID ?? model.selectedCueUID) == cue.uid || picked.contains(cue.uid),
                             isPlayingAudio: model.audioClipPlayer.playingCueUID == cue.uid && model.audioClipPlayer.isPlaying,
                             isEditorFocused: $focusedCueUID,
                             focusID: cue.uid,
                             onSelect: {
-                                model.selectedCueUID = cue.uid
+                                model.clickCue(cue.uid, in: alignedCues.map(\.uid))
                             },
                             onInspectFrame: {
                                 openFrameSheet(for: cue)
@@ -449,8 +474,10 @@ private struct STTCompareWorkspace: View {
                             onSplit: {
                                 model.openSplit(cue)
                             },
-                            onMergeNext: {
-                                model.mergeCueWithNext(uid: cue.uid, undoManager: undoManager)
+                            combineCount: picked.contains(cue.uid) ? picked.count : 1,
+                            combineIssue: picked.contains(cue.uid) ? combineIssue : nil,
+                            onCombine: {
+                                model.combineLines(at: cue.uid, undoManager: undoManager)
                             },
                             onDelete: {
                                 model.deleteCue(uid: cue.uid, undoManager: undoManager)
@@ -546,7 +573,7 @@ private struct STTCompareWorkspace: View {
     }
 
     private func compactSplitRow(for cue: SubtitleCue) -> some View {
-        let isSelected = (focusedCueUID ?? model.selectedCueUID) == cue.uid
+        let isSelected = (focusedCueUID ?? model.selectedCueUID) == cue.uid || model.lineSelection.ids.contains(cue.uid)
         let hasDivergence = cue.flagReasons.contains(CueFlagReason.sttMeaningDivergence.rawValue)
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
 
@@ -560,6 +587,7 @@ private struct STTCompareWorkspace: View {
                     ReviewBookmarkButton(marked: cue.isBookmarked) {
                         model.toggleCueBookmark(uid: cue.uid, undoManager: undoManager)
                     }
+                    if index.nearDuplicateIDs.contains(cue.uid) { NearDuplicateMark() }
                     if cue.isVerified {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption)
@@ -689,7 +717,7 @@ private struct STTCompareWorkspace: View {
         .overlay(shape.strokeBorder(isSelected ? Palette.accent : Surface.hairline, lineWidth: isSelected ? 1.5 : 1))
         .contentShape(shape)
         .onTapGesture {
-            model.selectedCueUID = cue.uid
+            model.clickCue(cue.uid, in: alignedCues.map(\.uid))
         }
     }
 

@@ -355,6 +355,7 @@ final class AppModel {
         didSet {
             if oldValue != sidebar {
                 flushPendingCueEdits()
+                lineSelection = LineSelection()
                 exportRevision &+= 1
             }
             syncMenuState()
@@ -456,7 +457,9 @@ final class AppModel {
             syncMenuState()
         }
     }
-    var subCompareSelectedRowID: UUID? = nil
+    var subCompareSelectedRowID: UUID? = nil {
+        didSet { if oldValue != subCompareSelectedRowID { lineSelection = LineSelection() } }
+    }
     var subCompareTrackScores: [TrackTimingScore] = []
     var subCompareRecommendedSlot: Int = 0
     var subCompareVideoURL: URL? = nil {
@@ -807,9 +810,16 @@ final class AppModel {
     }
     var selectedCueUID: UUID? {
         didSet {
-            if oldValue != selectedCueUID { flushPendingCueEdits() }
+            if oldValue != selectedCueUID {
+                flushPendingCueEdits()
+                lineSelection = LineSelection()
+            }
             syncMenuState()
         }
+    }
+    /// Lines picked beside the active one in Flagged Review, STT Compare or Sub Compare.
+    var lineSelection = LineSelection() {
+        didSet { if oldValue != lineSelection { syncMenuState() } }
     }
 
     private(set) var exportRevision: UInt64 = 0
@@ -1436,6 +1446,7 @@ final class AppModel {
             hasSubCompareRows: !subCompareRows.isEmpty,
             isSubCompareActive: sidebar == .subCompare,
             canPolishLine: canPolish,
+            selectedLineCount: lineSelection.ids.count,
             isExtracting: isExtracting,
             textScale: textScale,
             activePreset: engines.activePreset

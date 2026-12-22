@@ -53,6 +53,8 @@ public struct Stage1FrameSample: Equatable, Sendable {
     public var confidence: Double
     public var dHash: UInt64
     public var clippedEdges: Set<CropEdge>
+    /// Where the text is, relative to the Crop Zone.
+    public var textBoxes: [NormalizedTextBox]
 
     public init(
         frameIndex: Int,
@@ -61,7 +63,8 @@ public struct Stage1FrameSample: Equatable, Sendable {
         rawText: String,
         confidence: Double = 1.0,
         dHash: UInt64 = 0,
-        clippedEdges: Set<CropEdge> = []
+        clippedEdges: Set<CropEdge> = [],
+        textBoxes: [NormalizedTextBox] = []
     ) {
         self.frameIndex = frameIndex
         self.timestampMs = timestampMs
@@ -70,6 +73,7 @@ public struct Stage1FrameSample: Equatable, Sendable {
         self.confidence = confidence
         self.dHash = dHash
         self.clippedEdges = clippedEdges
+        self.textBoxes = textBoxes
     }
 }
 
@@ -89,6 +93,12 @@ public struct ClusteredCue: Identifiable, Equatable, Sendable {
     public var confidence: Double
     public var sampleTimestampsMs: [Int]
     public var clippedEdges: Set<CropEdge>
+    /// Every sampled frame that showed this cue.
+    public var readings: [Stage1FrameSample]
+    /// True once `SubtitleTimingRefiner` found the exact first and last frame.
+    public var hasExactTimes = false
+    /// When the complete text shows, for a cue combined from parts of it.
+    public var completeTextMs: Range<Int>?
 
     public var isEdgeClipped: Bool { !clippedEdges.isEmpty }
 
@@ -102,7 +112,8 @@ public struct ClusteredCue: Identifiable, Equatable, Sendable {
         representativeText: String,
         confidence: Double,
         sampleTimestampsMs: [Int],
-        clippedEdges: Set<CropEdge> = []
+        clippedEdges: Set<CropEdge> = [],
+        readings: [Stage1FrameSample] = []
     ) {
         self.id = id
         self.zone = zone
@@ -114,6 +125,7 @@ public struct ClusteredCue: Identifiable, Equatable, Sendable {
         self.confidence = confidence
         self.sampleTimestampsMs = sampleTimestampsMs
         self.clippedEdges = clippedEdges
+        self.readings = readings
     }
 }
 
@@ -183,12 +195,15 @@ public enum CueClusterer: Sendable {
     ///   - maxMergeGapMs: Maximum silence/drop gap to bridge identical cues (default `500 ms`).
     ///   - stepIntervalMs: Nominal time step between scanned frames (e.g. `250 ms` at `4 fps`).
     ///   - minDurationMs: Optional minimum duration filter for single-frame OCR blips (`0` keeps all).
+    ///   - splitsOnAnyChange: Starts a new cue whenever the wording changes at all. `SubtitleTimingRefiner` then
+    ///     looks at the strokes and joins the readings that belong to one subtitle.
     public static func cluster(
         samples: [Stage1FrameSample],
         similarityThreshold: Double = 0.85,
         maxMergeGapMs: Int = 500,
         stepIntervalMs: Int = 250,
-        minDurationMs: Int = 0
+        minDurationMs: Int = 0,
+        splitsOnAnyChange: Bool = false
     ) -> [ClusteredCue] {
         guard !samples.isEmpty else { return [] }
         let ordered = samples.sorted { $0.timestampMs < $1.timestampMs }
@@ -230,7 +245,8 @@ public enum CueClusterer: Sendable {
                     representativeText: cluster.representativeText,
                     confidence: avgConf,
                     sampleTimestampsMs: cluster.samples.map(\.timestampMs),
-                    clippedEdges: cluster.clippedEdges
+                    clippedEdges: cluster.clippedEdges,
+                    readings: cluster.samples
                 )
             )
         }
@@ -268,7 +284,7 @@ public enum CueClusterer: Sendable {
                     : 0.0
 
                 let isSameCue = gapMs <= maxMergeGapMs
-                    && (textSim >= safeThreshold || (hashSim >= 0.88 && textSim >= 0.60))
+                    && (splitsOnAnyChange ? textSim == 1 : textSim >= safeThreshold || (hashSim >= 0.88 && textSim >= 0.60))
 
                 if isSameCue {
                     open.samples.append(sample)

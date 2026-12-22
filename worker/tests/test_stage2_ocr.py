@@ -233,6 +233,10 @@ def test_gemini_provider_wires_media_resolution_thinking_level_and_prompt_rules(
     # Verify prompt rules cover every S-018 requirement
     for expected_phrase in ("♪", "I / l / 1", "is_dual_speaker", "is_source_hardsub_or_noise", "Target Style Samples", "is_text_clipped"):
         assert expected_phrase in STAGE2_SYSTEM_INSTRUCTION
+    # Only subtitles are transcribed, and an empty screen gives an empty string.
+    for ignored in ("background artwork", "animation lines", "film grain", "watermarks", "Japanese production credits"):
+        assert ignored in STAGE2_SYSTEM_INSTRUCTION
+    assert 'shows no subtitle, "text" MUST be an empty string ("")' in STAGE2_SYSTEM_INSTRUCTION
     assert "Lockon Stratos" in prompt
     assert "Rokkuon" in prompt
     assert "#001" in prompt

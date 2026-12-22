@@ -37,7 +37,7 @@ extension AppModel {
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
 
         if let cachedOCR = prepared.ocr {
-            applyStage2Outputs(cachedOCR, to: job)
+            applyStage2Outputs(cachedOCR, to: job, stage1Cues: prepared.stage1 ?? [])
             job.status = .completed
             job.activeStageSummary = "Reused Stage 2 cache (\(cachedOCR.count) cues)"
             try? container.mainContext.save()
@@ -217,7 +217,9 @@ extension AppModel {
                     processBox.terminateTreeAndClear()
                 }
                 guard let self, self.extractionRunToken == token else { return }
-                self.finishStage2Extraction(jobUID: jobUID, outcome: outcome, error: nil, safeNames: safeNames)
+                self.finishStage2Extraction(
+                    jobUID: jobUID, outcome: outcome, error: nil, safeNames: safeNames, stage1Cues: stage1Cues
+                )
             } catch is CancellationError {
                 guard let self, self.extractionRunToken == token else { return }
                 self.finishStage2Extraction(
@@ -254,7 +256,8 @@ extension AppModel {
         jobUID: UUID,
         outcome: Stage2RunOutcome?,
         error: Error?,
-        safeNames: Set<String> = []
+        safeNames: Set<String> = [],
+        stage1Cues: [CachedStage1Cue] = []
     ) {
         extractionTask = nil
         extractionJobUID = nil
@@ -279,7 +282,7 @@ extension AppModel {
                 job.activeStageSummary = "Stopped"
             } else if outcome.pausedRateLimited {
                 if !outcome.cues.isEmpty {
-                    applyStage2Outputs(outcome.cues, to: job)
+                    applyStage2Outputs(outcome.cues, to: job, stage1Cues: stage1Cues)
                 }
                 job.status = .pausedRateLimited
                 let savedMsg = "Paused after \(outcome.batchesProcessed) / \(outcome.totalBatches) sheets (saved on disk). Resume whenever quota resets."
@@ -294,17 +297,17 @@ extension AppModel {
                 if let updatedStage1 = outcome.updatedStage1Cues {
                     syncUpdatedRecrops(updatedStage1, for: job, safeNames: safeNames)
                 }
-                applyStage2Outputs(outcome.cues, to: job)
+                let tidied = applyStage2Outputs(outcome.cues, to: job, stage1Cues: stage1Cues)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage2VisionOCR)
                 job.staleStages = remainingStale
                 job.status = .completed
-                let noiseCount = outcome.cues.filter(\.isSourceHardsubOrNoise).count
                 let typesetCount = outcome.cues.filter(\.isTypeset).count
                 let escalatedCount = outcome.cues.filter(\.wasEscalated).count
                 var details = ["\(outcome.cues.count) cues"]
                 if typesetCount > 0 { details.append("\(typesetCount) typeset") }
-                if noiseCount > 0 { details.append("\(noiseCount) noise") }
+                if tidied.noise > 0 { details.append("\(tidied.noise) noise") }
+                if tidied.combined > 0 { details.append("\(tidied.combined) repeats combined") }
                 if outcome.recroppedCueCount > 0 { details.append("\(outcome.recroppedCueCount) re-cropped") }
                 if escalatedCount > 0 { details.append("\(escalatedCount) escalated") }
                 if outcome.confirmedProbeCount > 0 { details.append("\(outcome.confirmedProbeCount) missed recovered") }
@@ -316,10 +319,11 @@ extension AppModel {
         syncMenuState()
     }
 
-    private func syncUpdatedRecrops(_ updatedStage1: [CachedStage1Cue], for job: ExtractionJob, safeNames: Set<String>) {
+    func syncUpdatedRecrops(_ updatedStage1: [CachedStage1Cue], for job: ExtractionJob, safeNames: Set<String>) {
         let cues = fetchCues(for: job.uid)
         let byID = Dictionary(cues.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
-        var seen = Set<UUID>()
+        // A combined cue still covers the ones it took in.
+        var seen = Set(Self.absorbedCues(updatedStage1, in: cues).values.joined().map(\.id))
         for item in updatedStage1 where seen.insert(item.id).inserted {
             let safeName = item.cropFilename.flatMap { safeNames.contains($0) ? $0 : nil }
             if let cue = byID[item.id] {
@@ -355,21 +359,71 @@ extension AppModel {
         job.cueCount = seen.count
     }
 
-    func applyStage2Outputs(_ outputs: [CachedStage2Cue], to job: ExtractionJob) {
+    /// Stage 1 cues that are gone because another cue took them in, by the cue that covers them now.
+    private static func absorbedCues(_ stage1Cues: [CachedStage1Cue], in cues: [SubtitleCue]) -> [UUID: [CachedStage1Cue]] {
+        let present = Set(cues.map(\.uid))
+        let originalEnds = Dictionary(stage1Cues.map { ($0.id, $0.endMs) }, uniquingKeysWith: { first, _ in first })
+        var absorbed: [UUID: [CachedStage1Cue]] = [:]
+        for item in stage1Cues where !present.contains(item.id) && !item.isTypeset && !item.isTypesetSweepProbe {
+            let middle = (item.startMs + item.endMs) / 2
+            let owner = cues.first { cue in
+                cue.zoneRaw == item.zone.rawValue && !cue.isSign && cue.startMs <= middle && middle < cue.endMs
+                    && originalEnds[cue.uid].map { $0 <= middle } == true
+            }
+            if let owner { absorbed[owner.uid, default: []].append(item) }
+        }
+        return absorbed
+    }
+
+    /// Copies Stage 2 results into the cues, marks phantom cues as noise and combines cues that repeat one line.
+    /// `stage1Cues` tells which cues an earlier run combined, so their text is not lost.
+    @discardableResult
+    func applyStage2Outputs(
+        _ outputs: [CachedStage2Cue], to job: ExtractionJob, stage1Cues: [CachedStage1Cue] = []
+    ) -> (noise: Int, combined: Int) {
         let cues = fetchCues(for: job.uid)
         let byID = Dictionary(cues.map { ($0.uid.uuidString, $0) }, uniquingKeysWith: { first, _ in first })
+        let outputsByID = Dictionary(outputs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let stage1ByID = Dictionary(stage1Cues.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let absorbed = Self.absorbedCues(stage1Cues, in: cues)
 
+        var noise = 0
         var seen = Set<String>()
-        for output in outputs where seen.insert(output.id).inserted {
-            guard let cue = byID[output.id] else { continue }
-            cue.engineBText = output.text
+        for item in outputs where seen.insert(item.id).inserted {
+            guard let cue = byID[item.id] else { continue }
+            var output = item
+            if let parts = absorbed[cue.uid], let own = stage1ByID[cue.uid] {
+                let readings = ([own] + parts).compactMap { part in
+                    outputsByID[part.id.uuidString].map {
+                        CoalescingCue(id: part.id, startMs: part.startMs, endMs: part.endMs, text: $0.text, confidence: $0.confidence)
+                    }
+                }
+                if let combination = CueCoalescingEngine.combine(readings),
+                   let source = outputsByID[combination.sourceIDs[0].uuidString] {
+                    output = source
+                    output.text = combination.text
+                }
+            }
+            let foundNoText = SubtitleNoiseFilter.isNoise(output.text)
+            cue.engineBText = foundNoText ? "" : output.text
             // A text lock keeps the reviewed line. The fresh OCR stays available as engine evidence.
-            if cue.cueLocks.canMutateText { cue.editedText = output.text }
+            if cue.cueLocks.canMutateText {
+                if !foundNoText {
+                    cue.editedText = output.text
+                } else if !cue.userModifiedText {
+                    cue.editedText = cue.engineAText
+                }
+            }
             cue.isItalic = output.italic
             cue.isDualSpeaker = output.isDualSpeaker
             cue.secondaryText = output.secondaryText ?? ""
+            // An empty image confirms that a stray letter was never a subtitle. Real words that only Stage 1 read
+            // stay visible and get a flag.
             cue.isNoise = output.isSourceHardsubOrNoise
-            cue.noiseReason = output.noiseReason ?? ""
+                || (foundNoText && cue.isUntouched && SubtitleNoiseFilter.isDoubtful(cue.engineAText))
+            let reason = output.noiseReason ?? ""
+            cue.noiseReason = foundNoText && (!output.isSourceHardsubOrNoise || reason.isEmpty) ? SubtitleCue.noTextReason : reason
+            if cue.isNoise { noise += 1 }
             cue.isTextClipped = output.isTextClipped
             cue.isTypeset = output.isTypeset
             cue.typesetCategory = output.typesetCategory ?? ""
@@ -379,13 +433,18 @@ extension AppModel {
             cue.escalatedByModel = output.escalatedByModel
         }
 
-        // S-023: Run deterministic Subtitle Edit-style cleanup, timing polish, and multi-signal cross-check.
+        let combined = combineRepeatedCues(for: job)
+        // S-023: Run deterministic Subtitle Edit-style cleanup and multi-signal cross-check.
         runStage3Cleanup(for: job.uid)
+        return (noise, combined)
     }
 
-    /// Runs S-023 deterministic OCR cleanup, timing polish, and multi-signal A/B cross-checking
-    /// across all cues belonging to `jobUID` using the job's Show Preset timing rules & Show Glossary.
-    func runStage3Cleanup(for jobUID: UUID, checkUnknownTerms: Bool = true) {
+    /// Runs S-023 deterministic OCR cleanup and multi-signal A/B cross-checking across all cues belonging to
+    /// `jobUID` using the job's Show Preset timing rules & Show Glossary.
+    ///
+    /// `polishesTiming` stretches short cues and closes small gaps. That moves cues off the frames where the
+    /// subtitle appears and disappears, so only the **Run Cleanup** button asks for it.
+    func runStage3Cleanup(for jobUID: UUID, checkUnknownTerms: Bool = true, polishesTiming: Bool = false) {
         guard let job = fetchJob(uid: jobUID) else { return }
         let preset = resolvedPreset(for: job)
         let rules = preset?.timingRules ?? .default
@@ -408,7 +467,7 @@ extension AppModel {
                 isNoise: cue.isNoise
             )
         }
-        let polished = SubtitleCleanupEngine.polishTimings(windows, rules: rules)
+        let polished = polishesTiming ? SubtitleCleanupEngine.polishTimings(windows, rules: rules) : []
         let polishedByID = Dictionary(polished.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         // 2. Clean text & run multi-signal A/B cross-check using macOS NSSpellChecker + Show Glossary.
@@ -440,20 +499,22 @@ extension AppModel {
                 }
             }
 
+            var input = CueClassificationInput(
+                engineAText: cue.engineAText,
+                engineBText: cue.engineBText.isEmpty ? cue.editedText : cue.engineBText,
+                stage2Confidence: cue.stage2Confidence,
+                isMissingLineProbe: cue.isMissingLineProbe,
+                isDualSpeaker: cue.isDualSpeaker,
+                isNoise: cue.isNoise,
+                isTypeset: cue.isTypeset,
+                isTypesetSweepProbe: cue.isTypesetSweepProbe,
+                isTextClipped: cue.isTextClipped,
+                sttEnglish: cue.sttEnglish,
+                qaSuggestion: cue.qaSuggestion
+            )
+            input.stage2FoundNoText = cue.noiseReason == SubtitleCue.noTextReason
             let classification = SubtitleCleanupEngine.classifyCue(
-                CueClassificationInput(
-                    engineAText: cue.engineAText,
-                    engineBText: cue.engineBText.isEmpty ? cue.editedText : cue.engineBText,
-                    stage2Confidence: cue.stage2Confidence,
-                    isMissingLineProbe: cue.isMissingLineProbe,
-                    isDualSpeaker: cue.isDualSpeaker,
-                    isNoise: cue.isNoise,
-                    isTypeset: cue.isTypeset,
-                    isTypesetSweepProbe: cue.isTypesetSweepProbe,
-                    isTextClipped: cue.isTextClipped,
-                    sttEnglish: cue.sttEnglish,
-                    qaSuggestion: cue.qaSuggestion
-                ),
+                input,
                 rules: rules,
                 glossary: glossary,
                 isKnownWord: wordValidator

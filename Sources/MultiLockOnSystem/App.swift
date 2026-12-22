@@ -243,13 +243,17 @@ struct AppCommandSet: Commands {
             .keyboardShortcut("s", modifiers: [.command, .option])
             .disabled(!menuState.hasSelectedCue)
 
-            Button("Merge with Next") {
-                if let uid = model.selectedCueUID {
-                    model.mergeCueWithNext(uid: uid, undoManager: NSApp.keyWindow?.undoManager)
-                }
+            let hasLines = menuState.isSubCompareActive ? menuState.hasSubCompareRows : menuState.hasSelectedCue
+            Button(CombineLinesCopy.title(selected: menuState.selectedLineCount)) {
+                model.combineActiveLines(undoManager: NSApp.keyWindow?.undoManager)
             }
             .keyboardShortcut("m", modifiers: [.command, .option])
-            .disabled(!menuState.hasSelectedCue)
+            .disabled(!hasLines)
+
+            Button("Combine Near-Duplicates") {
+                model.combineActiveNearDuplicates(undoManager: NSApp.keyWindow?.undoManager)
+            }
+            .disabled(!hasLines)
 
             Divider()
 

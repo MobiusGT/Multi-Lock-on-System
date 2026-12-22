@@ -194,7 +194,7 @@ struct KitGalleryView: View {
                             onToggleDualSpeaker: {},
                             onToggleTypeset: {},
                             onSplit: {},
-                            onMergeNext: {},
+                            onCombine: {},
                             onDelete: {},
                             onCopySTTToEditor: { _ in },
                             onInsertSTTBelow: { _ in }

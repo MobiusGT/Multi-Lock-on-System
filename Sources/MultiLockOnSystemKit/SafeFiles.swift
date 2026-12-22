@@ -46,6 +46,12 @@ public enum CropPathResolver {
         "cue_\(cueID.uuidString)_recrop.png"
     }
 
+    /// Name of a Missing-Line Probe image. With numbered names, a later Stage 2 run would overwrite the image of a
+    /// cue that an earlier run confirmed.
+    public static func probeFilename(for cueID: UUID) -> String {
+        "probe_\(cueID.uuidString).png"
+    }
+
     public static func resolve(cropsDir: URL, filename: String) -> URL? {
         guard let url = SafeFiles.child(cropsDir, filename: filename, extensions: ["png", "jpg"]),
               SafeFiles.regular(url, limit: 25 * 1024 * 1024) else { return nil }

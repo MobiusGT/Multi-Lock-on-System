@@ -240,7 +240,7 @@ enum Stage2Runner {
                             durationSeconds: request.durationSeconds,
                             ffmpegPath: ffmpegPath,
                             jobUID: request.jobUID,
-                            probeIndex: probeIdx,
+                            cueID: gap.id,
                             midpointMs: gap.midpointMs,
                             exclusionMasks: masks,
                             cacheRootDirectory: request.cacheRootDirectory
@@ -528,7 +528,9 @@ enum Stage2Runner {
                         launch: request.launchConfiguration.scoped(to: .primary),
                         processBox: processBox
                     ),
-                       let refined = singleResp.terminalEvent.stage2Result?.cues.first(where: { $0.id == s1Cue.id.uuidString })
+                       let refined = singleResp.terminalEvent.stage2Result?.cues.first(where: { $0.id == s1Cue.id.uuidString }),
+                       // A second look that sees no subtitle must not erase the clipped line.
+                       !SubtitleNoiseFilter.isNoise(refined.text) || SubtitleNoiseFilter.isNoise(finalCues[idx].text)
                     {
                         if let recropUsage = singleResp.terminalEvent.stage2Result?.usage {
                             totalStage2Usage = totalStage2Usage + recropUsage
