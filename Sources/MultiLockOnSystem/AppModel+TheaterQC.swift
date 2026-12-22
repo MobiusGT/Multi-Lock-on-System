@@ -19,6 +19,12 @@ enum TheaterQCScope: Hashable, Sendable {
 
     var isJob: Bool { jobUID != nil }
 
+    var episodeID: UUID {
+        switch self {
+        case .job(let id), .subCompareSession(let id): id
+        }
+    }
+
     /// Where **Jump to Edit** lands.
     var editWorkspace: SidebarItem {
         isJob ? .flaggedReview : .subCompare
@@ -115,7 +121,14 @@ final class TheaterQCSession {
     var sideBySideReferenceLabel: String = "Reference Frame"
     var isCapturingSideBySideFrame: Bool = false
 
+    /// 17d: OP and ED ranges with only one end set so far. Complete ones live in the season's Show Preset.
+    var songDrafts: [OPEDKind: SeasonSongRangeDraft] = [:]
+
     @ObservationIgnored var fontFiles: [URL] = []
+    /// The picture as drawn, without its black borders, in points. Snapshots check that it grows without the bars.
+    @ObservationIgnored var renderedVideoSize: CGSize = .zero
+    /// Where the title starts in its window. Snapshots check that it clears the window's buttons.
+    @ObservationIgnored var titleLeading: CGFloat?
 
     init(scope: TheaterQCScope, title: String, mediaURL: URL, store: TheaterQCNoteStore) {
         self.scope = scope

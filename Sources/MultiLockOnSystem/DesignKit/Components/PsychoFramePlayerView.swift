@@ -481,6 +481,7 @@ struct PsychoFramePlayerView: View {
     @ViewBuilder
     private var qcControls: some View {
         TitleSafeGuideToggle()
+            .toggleStyle(.button)
             .controlSize(.small)
             .disabled(isTransportDisabled)
 
@@ -832,7 +833,6 @@ struct TitleSafeGuideToggle: View {
             Label("Title-Safe Guide (16:9)", systemImage: "rectangle.inset.filled")
                 .labelStyle(.iconOnly)
         }
-        .toggleStyle(.button)
         .accessibilityLabel("Title-Safe Guide (16:9)")
         .help("Show the Title-Safe Guide (16:9): pixel-aligned action-safe (solid, 93%) and title-safe (dashed, 90%) frames on every video preview")
     }

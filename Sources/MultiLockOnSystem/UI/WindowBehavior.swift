@@ -102,3 +102,71 @@ struct WindowToolbarHider: NSViewRepresentable {
         }
     }
 }
+
+/// Room the close, minimize and full-screen buttons take in the top corner of a window. Zero in full screen,
+/// where macOS hides them.
+struct WindowControlsArea: Equatable {
+    /// From the window's leading edge to the end of the last button.
+    var width: CGFloat = 0
+    /// A row of this height at the top of the window is centered on the buttons.
+    var rowHeight: CGFloat = 0
+}
+
+/// Measures the real buttons, so a bar that shares their row stays aligned in every window size and macOS version.
+struct WindowControlsReader: NSViewRepresentable {
+    let onChange: (WindowControlsArea) -> Void
+
+    func makeNSView(context: Context) -> Host { Host() }
+
+    func updateNSView(_ view: Host, context: Context) { view.onChange = onChange }
+
+    static func dismantleNSView(_ view: Host, coordinator: ()) { view.onChange = nil }
+
+    final class Host: NSView {
+        var onChange: ((WindowControlsArea) -> Void)?
+        private var last: WindowControlsArea?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            last = nil
+            guard let window else { return }
+            for name in [NSWindow.didResizeNotification, NSWindow.didEnterFullScreenNotification,
+                         NSWindow.didExitFullScreenNotification, NSWindow.didBecomeKeyNotification] {
+                center.addObserver(self, selector: #selector(measure), name: name, object: window)
+            }
+            // Hiding the toolbar moves the buttons after this view appears.
+            var moved: NSView? = window.standardWindowButton(.zoomButton)
+            for _ in 0..<3 {
+                guard let view = moved else { break }
+                center.addObserver(self, selector: #selector(measure), name: NSView.frameDidChangeNotification, object: view)
+                moved = view.superview
+            }
+            measure()
+        }
+
+        override func layout() {
+            super.layout()
+            measure()
+        }
+
+        @objc private func measure() {
+            guard let window else { return }
+            var area = WindowControlsArea()
+            if !window.styleMask.contains(.fullScreen), let button = window.standardWindowButton(.zoomButton), !button.isHidden {
+                let frame = button.convert(button.bounds, to: nil)
+                area = WindowControlsArea(width: frame.maxX, rowHeight: (window.frame.height - frame.midY) * 2)
+            }
+            guard area != last else { return }
+            last = area
+            // Never changes view state in the middle of a layout pass. The run loop delivers it at once, where a task
+            // could wait behind playback.
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                MainActor.assumeIsolated { self?.onChange?(area) }
+            }
+        }
+    }
+}

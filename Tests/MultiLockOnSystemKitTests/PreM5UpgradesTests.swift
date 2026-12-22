@@ -21,9 +21,9 @@ struct PreM5UpgradesTests {
             ("mlx-community/gemma-4-26b-a4b-it-4bit", "~17.0 GB RAM · ~15.3 GB Storage"),
             ("mlx-community/Qwen3.8-27B-4bit", "~20.5 GB RAM · ~16.1 GB Storage"),
             ("mlx-community/gemma-4-31b-it-4bit", "~22.2 GB RAM · ~18.5 GB Storage"),
-            ("mobiusNT/Qwen3.8-27B-JP-EN-Translator-MLX-6bit", "~27.2 GB RAM · ~22.8 GB Storage"),
-            ("mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-6bit", "~29.8 GB RAM · ~26.1 GB Storage"),
-            ("mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-5bit", "~26.0 GB RAM · ~22.3 GB Storage"),
+            ("mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-6bit", "~27.2 GB RAM · ~22.8 GB Storage"),
+            ("mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit", "~29.8 GB RAM · ~26.1 GB Storage"),
+            ("mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit", "~26.0 GB RAM · ~22.3 GB Storage"),
             ("mlx-community/Qwen4-35B-A3B-oQ3e-mtp", "~33.0 GB RAM (~18.1 GB via oMLX offload) · ~28.5 GB Storage"),
             ("mlx-community/Qwen4-35B-A3B-oQ6e-mtp", "~46.0 GB RAM · ~44.0 GB Storage"),
         ]

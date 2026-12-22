@@ -821,6 +821,9 @@ final class AppModel {
         }
     }
     /// Lines picked beside the active one in Flagged Review, STT Compare or Sub Compare.
+    /// 17d: what **Mark Selected as OP / ED** just did, shown for a moment beside the lines.
+    var seasonSongNotice: String?
+
     var lineSelection = LineSelection() {
         didSet { if oldValue != lineSelection { syncMenuState() } }
     }

@@ -379,6 +379,7 @@ extension AppModel {
                 if let incomingOCR = incoming.ocrCorrectionMemory, !incomingOCR.isEmpty {
                     existing.ocrCorrectionMemory = incomingOCR
                 }
+                if let songs = incoming.seasonSongMarks, !songs.isEmpty { existing.seasonSongMarks = songs }
             } else {
                 existing.glossaryEntries = Self.mergedByKey(existing.glossaryEntries, snapshot.glossaryEntries) {
                     $0.term.lowercased()
@@ -394,6 +395,9 @@ extension AppModel {
                 }
                 if let incomingOCR = incoming.ocrCorrectionMemory, !incomingOCR.isEmpty {
                     existing.ocrCorrectionMemory = existing.ocrCorrectionMemory.mergingCarryover(from: incomingOCR)
+                }
+                if let songs = incoming.seasonSongMarks, !songs.isEmpty {
+                    existing.seasonSongMarks = existing.seasonSongMarks.mergingCarryover(from: songs)
                 }
             }
             return existing
@@ -424,6 +428,7 @@ extension AppModel {
         if let incomingOCR = snapshot.ocrCorrectionMemory, !incomingOCR.isEmpty {
             created.ocrCorrectionMemory = incomingOCR
         }
+        if let songs = snapshot.seasonSongMarks, !songs.isEmpty { created.seasonSongMarks = songs }
         created.honorificsPolicy = incoming.honorificsPolicy
         container.mainContext.insert(created)
         if !incomingSheet.isEmpty {

@@ -9,6 +9,8 @@ import SwiftUI
 struct TheaterQCBandInsets: Equatable {
     var top: CGFloat = 0
     var bottom: CGFloat = 0
+    /// Width of the window's buttons while a band shares the top edge with them.
+    var windowControls: CGFloat = 0
 }
 
 /// Lays the video between two dark bands. Top lines and signs read above it, dialogue below it, and
@@ -16,6 +18,7 @@ struct TheaterQCBandInsets: Equatable {
 struct TheaterQCBandedStage<Video: View>: View {
     let session: TheaterQCSession
     let insets: TheaterQCBandInsets
+    let onHoverBand: (VerticalEdge, Bool) -> Void
     @ViewBuilder let video: Video
 
     static func bandHeight(stageHeight: CGFloat) -> CGFloat {
@@ -28,13 +31,15 @@ struct TheaterQCBandedStage<Video: View>: View {
             let height = session.showsBands ? Self.bandHeight(stageHeight: geo.size.height) : 0
             // The viewport keeps its identity in both layouts, so switching never reloads the video.
             VStack(spacing: 0) {
-                TheaterQCBand(session: session, edge: .top)
+                TheaterQCBand(session: session, edge: .top, windowControls: insets.windowControls)
                     .frame(height: height)
+                    .onHover { onHoverBand(.top, $0) }
                     .opacity(session.showsBands ? 1 : 0)
                 video
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                TheaterQCBand(session: session, edge: .bottom)
+                TheaterQCBand(session: session, edge: .bottom, windowControls: insets.windowControls)
                     .frame(height: height)
+                    .onHover { onHoverBand(.bottom, $0) }
                     .opacity(session.showsBands ? 1 : 0)
             }
             .padding(.top, session.showsBands ? insets.top : 0)
@@ -46,6 +51,7 @@ struct TheaterQCBandedStage<Video: View>: View {
 private struct TheaterQCBand: View {
     let session: TheaterQCSession
     let edge: VerticalEdge
+    let windowControls: CGFloat
 
     private var lines: [TheaterQCCueLine] {
         guard session.showsBands, session.subtitlesVisible else { return [] }
@@ -65,7 +71,8 @@ private struct TheaterQCBand: View {
                 TheaterQCBandLine(session: session, line: line)
             }
         }
-        .padding(.horizontal, Space.lg)
+        // Both sides, so centered lines stay centered.
+        .padding(.horizontal, edge == .top && windowControls > 0 ? windowControls + Space.md : Space.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Surface.videoCanvas)
         .accessibilityElement(children: .contain)

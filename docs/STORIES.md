@@ -827,7 +827,7 @@ Status: done
 
 ---
 
-## Milestone 12 — `v1.2.0` (`S-060`–`S-093`)
+## Milestone 12 — `v1.2.0` (`S-060`–`S-094`)
 
 > Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
@@ -1147,6 +1147,20 @@ Acceptance:
 - [unit] `ClearContentsTests`: each Clear action removes only its own contents and undoes in one step where cues or document data change.
 - [unit] `TheaterQCWindowTests`: auto-hiding bars, pop-out close and reopen, playback ticks on every player.
 - [snap] With Theater QC open, the window takes 880×560, 1160×760 and 1440×900 and follows a corner drag in **Bands** and **Overlay**. **Done** and the red button close the pop-out window.
+Status: done
+
+### S-094 Season OP / ED marks & a roomier Theater QC
+As the user, I mark the opening and ending once while I watch, reuse them for the rest of the season, and see a larger picture in Theater QC.
+Checkpoint: `17d`
+Screens: theater-qc, capture-queue, flagged-review, stt-compare, sub-compare, settings
+Depends: S-092, S-093
+Acceptance:
+- [unit] `SeasonSongEngineTests`: the end must follow the start, and the lines and chapters inside a range are found.
+- [unit] `SeasonSongMarksTests`: marks survive a save, a reload and a shared Show Preset. **Apply Season OP** corrects or adds lyrics, keeps locked cues and undoes in one step.
+- [unit] `LocalLLMSupportTests`, `PreM5UpgradesTests`, `test_mlx_lm_session.py`: the renamed `mobiusNT` repositories, and old names carried over from saved settings.
+- [unit] `TheaterQCWindowTests`: the bars stay while paused, over a bar or band, and while a menu is open.
+- [snap] The window's buttons share the first row of the top bar and stay clear of the title, also in the pop-out window. **Done** brings the normal title bar back.
+- [snap] During playback the picture grows when the bars hide, and shrinks back on pause.
 Status: done
 
 ---

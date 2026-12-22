@@ -561,6 +561,9 @@ private struct STTCompareWorkspace: View {
                                 model.toggleCueTimingLock(uid: cue.uid, undoManager: undoManager)
                             }
                         )
+                        .contextMenu {
+                            MarkSongButtons { model.markSelectionAsSong($0, at: cue.uid, undoManager: undoManager) }
+                        }
                         .id(cue.uid)
                     }
                 }

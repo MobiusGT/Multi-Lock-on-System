@@ -22,9 +22,9 @@ from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMSession, is_gemma4
 from multi_lock_on_system_worker.stage25_enrich import build_text_batches, run_stage25_enrich
 from multi_lock_on_system_worker.subtitle_translator import run_translate_subtitles
 
-QWEN_6 = "mobiusNT/Qwen3.8-27B-JP-EN-Translator-MLX-6bit"
-GEMMA_6 = "mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-6bit"
-GEMMA_5 = "mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-5bit"
+QWEN_6 = "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-6bit"
+GEMMA_6 = "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit"
+GEMMA_5 = "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit"
 TRANSLATORS = [QWEN_6, GEMMA_6, GEMMA_5]
 
 
@@ -85,7 +85,7 @@ def _local_copy(tmp_path: Path, repo: str) -> str:
     """The app passes the downloaded folder, not the repository ID."""
     folder = tmp_path / repo.replace("/", "--")
     folder.mkdir()
-    config = _gemma_config() if "Gemma" in repo else {"model_type": "qwen3_5", "text_config": {}}
+    config = _gemma_config() if "gemma" in repo else {"model_type": "qwen3_5", "text_config": {}}
     (folder / "config.json").write_text(json.dumps(config))
     return str(folder)
 
@@ -169,7 +169,7 @@ def test_only_local_batches_are_capped() -> None:
 def test_ocr_session_settings(monkeypatch: pytest.MonkeyPatch, repo: str) -> None:
     from test_gemma4_ocr import FakeVLM
 
-    gemma = "Gemma" in repo
+    gemma = "gemma" in repo
     fake = FakeVLM(monkeypatch, "gemma4" if gemma else "qwen3_5", reply=lambda _prompt: "ok")
     assert MLXVLMSession().transcribe(repo, system="s", prompt="p", images=["image"], temperature=0.0) == "ok"
     assert fake.budgets == [1120 if gemma else None]

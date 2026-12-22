@@ -399,8 +399,8 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         ),
         LocalModelSpec(
             id: "qwen38-27b-jp-en-6bit",
-            repoID: "mobiusNT/Qwen3.8-27B-JP-EN-Translator-MLX-6bit",
-            displayName: "Qwen 3.8 27B JP→EN Translator (6-bit)",
+            repoID: "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-6bit",
+            displayName: "Qwen 3.8 27B Heretic JP→EN (6-bit)",
             kind: .visionLLM,
             approximateDownloadSize: "~22.8 GB Storage",
             peakRAMGB: 27.2,
@@ -410,8 +410,8 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         ),
         LocalModelSpec(
             id: "gemma-4-31b-jp-en-6bit",
-            repoID: "mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-6bit",
-            displayName: "Gemma 4 31B JP→EN Translator (6-bit)",
+            repoID: "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit",
+            displayName: "Gemma 4 31B Heretic JP→EN (6-bit)",
             kind: .visionLLM,
             approximateDownloadSize: "~26.1 GB Storage",
             peakRAMGB: 29.8,
@@ -421,8 +421,8 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         ),
         LocalModelSpec(
             id: "gemma-4-31b-jp-en-5bit",
-            repoID: "mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-5bit",
-            displayName: "Gemma 4 31B JP→EN Translator (5-bit)",
+            repoID: "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit",
+            displayName: "Gemma 4 31B Heretic JP→EN (5-bit)",
             kind: .visionLLM,
             approximateDownloadSize: "~22.3 GB Storage",
             peakRAMGB: 26.0,
@@ -455,10 +455,17 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         ),
     ]
 
-    /// Replacements for built-in repositories that were removed from the catalog.
+    /// Replacements for built-in repositories that were removed from the catalog or renamed.
     /// `mlx-community` never published a 6-bit Qwen 3.8 27B, so every download of it failed with HTTP 401.
     static let retiredRepositories: [String: String] = [
         "mlx-community/Qwen3.8-27B-6bit": "mlx-community/Qwen3.8-27B-4bit",
+        // Renamed on Hugging Face. The weights are the same, so a saved choice follows the new name.
+        "mobiusNT/Qwen3.8-27B-JP-EN-Translator-MLX-6bit":
+            "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-6bit",
+        "mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-5bit":
+            "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit",
+        "mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-6bit":
+            "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit",
     ]
 
     public static var audioCatalog: [LocalModelSpec] {
@@ -466,7 +473,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
     }
 
     /// Fine-tuned for one job: translating Japanese dialogue and signs into English.
-    public var isJapaneseTranslator: Bool { repoID.contains("JP-EN-Translator") }
+    public var isJapaneseTranslator: Bool { repoID.contains("Japanese-to-English-Translator") }
 
     public static var visionCatalog: [LocalModelSpec] {
         catalog.filter { $0.kind == .visionLLM }

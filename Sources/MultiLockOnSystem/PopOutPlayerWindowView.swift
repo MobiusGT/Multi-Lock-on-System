@@ -35,6 +35,9 @@ struct PopOutPlayerWindowView: View {
             }
         }
         .frame(minWidth: 640, minHeight: 400)
+        // Theater QC's own bar takes the title bar's place. The plain player keeps a normal one.
+        .toolbarBackgroundVisibility(model.popOutMonitorMode == .theaterQC ? .hidden : .automatic, for: .windowToolbar)
+        .toolbar(removing: model.popOutMonitorMode == .theaterQC ? .title : nil)
         .noInitialFocus()
         .onAppear {
             model.isPopOutMonitorOpen = true

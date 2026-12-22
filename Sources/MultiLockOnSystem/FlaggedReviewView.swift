@@ -548,6 +548,7 @@ private struct FlaggedReviewWorkspace: View {
                                 model.combineLines(at: cue.uid, undoManager: undoManager)
                             }
                             .disabled(count > 1 && combineIssue != nil)
+                            MarkSongButtons { model.markSelectionAsSong($0, at: cue.uid, undoManager: undoManager) }
                             Divider()
                             Button("Delete", role: .destructive) {
                                 model.deleteCue(uid: cue.uid, undoManager: undoManager)
@@ -857,6 +858,18 @@ private struct FlaggedReviewWorkspace: View {
                                 model.combineLines(at: cue.uid, undoManager: undoManager)
                             }
                             .buttonStyle(.bordered)
+
+                            Menu {
+                                MarkSongButtons { model.markSelectionAsSong($0, at: cue.uid, undoManager: undoManager) }
+                            } label: {
+                                Label("OP / ED", systemImage: "music.note")
+                                    .font(.caption)
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .fixedSize()
+                            .help("Save this line, or every selected line, as the season’s OP or ED")
 
                             Button {
                                 model.selectedCueUID = cue.uid

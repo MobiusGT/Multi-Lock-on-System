@@ -48,8 +48,10 @@ final class TheaterQCWindowTests {
         #expect(controls.isVisible)
     }
 
-    @Test("A pointer resting on either bar keeps both", arguments: [VerticalEdge.top, .bottom])
-    func hoverKeepsBars(bar: VerticalEdge) {
+    @Test("A pointer resting on a bar or on a subtitle band keeps both bars", arguments: [
+        TheaterQCControls.Region.bar(.top), .bar(.bottom), .band(.top), .band(.bottom),
+    ])
+    func hoverKeepsBars(bar: TheaterQCControls.Region) {
         let controls = TheaterQCControls(), start = ContinuousClock.now
         controls.hover(bar, inside: true, at: start)
         #expect(controls.hideWhenIdle(at: start + .seconds(60)) != nil)
@@ -57,6 +59,30 @@ final class TheaterQCWindowTests {
         controls.hover(bar, inside: false, at: start + .seconds(60))
         #expect(controls.hideWhenIdle(at: start + .seconds(61)) == .seconds(1.5))
         #expect(controls.hideWhenIdle(at: start + .seconds(63)) == nil)
+    }
+
+    @Test("An open menu keeps the bars, and the rest starts over when it closes")
+    func menuKeepsBars() {
+        let controls = TheaterQCControls(), start = ContinuousClock.now
+        controls.pointerMoved(at: start)
+        controls.menu(isOpen: true, at: start)
+        #expect(controls.hideWhenIdle(at: start + .seconds(60)) != nil)
+        #expect(controls.isVisible)
+        controls.menu(isOpen: false, at: start + .seconds(60))
+        #expect(controls.hideWhenIdle(at: start + .seconds(61)) == .seconds(1.5))
+        #expect(controls.hideWhenIdle(at: start + .seconds(63)) == nil)
+    }
+
+    @Test("The video growing under a still pointer never brings the bars back")
+    func stillPointer() {
+        let controls = TheaterQCControls(), start = ContinuousClock.now, rest = CGPoint(x: 200, y: 300)
+        controls.pointerMoved(to: rest, at: start)
+        #expect(controls.hideWhenIdle(at: start + .seconds(3)) == nil)
+        controls.pointerMoved(to: rest, at: start + .seconds(4))
+        controls.hover(.band(.bottom), inside: true, at: start + .seconds(4))
+        #expect(!controls.isVisible)
+        controls.pointerMoved(to: CGPoint(x: 201, y: 300), at: start + .seconds(5))
+        #expect(controls.isVisible)
     }
 
     @Test("Pausing, editing or opening the notes brings the bars straight back")

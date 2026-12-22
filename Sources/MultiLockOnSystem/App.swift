@@ -258,6 +258,13 @@ struct AppCommandSet: Commands {
             }
             .disabled(!hasLines)
 
+            ForEach(OPEDKind.allCases) { kind in
+                Button(SeasonSongCopy.markSelected(kind)) {
+                    model.markActiveLinesAsSong(kind, undoManager: NSApp.keyWindow?.undoManager)
+                }
+                .disabled(!hasLines)
+            }
+
             Divider()
 
             Button("Play / Pause Cue Audio") {

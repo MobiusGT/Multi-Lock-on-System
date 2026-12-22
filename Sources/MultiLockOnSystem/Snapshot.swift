@@ -1,6 +1,7 @@
 import AppKit
 import IOKit.pwr_mgt
 import MultiLockOnSystemKit
+import SwiftData
 import SwiftUI
 
 /// Snapshot harness for automated visual and layout-grid verification.
@@ -56,7 +57,9 @@ enum Snapshot {
             }
             resize()
 
-            for mode in ["light", "dark"] {
+            // APP_SNAPSHOT_MODE=light or dark captures one of the two.
+            let modes = ["light", "dark"].filter { env["APP_SNAPSHOT_MODE"].map { [$0] }?.contains($0) ?? true }
+            for mode in modes {
                 NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
                 for page in SidebarItem.allCases where only?.contains(page.rawValue) ?? true {
                     model.dependencies.simulatedMissingTools = nil
@@ -158,7 +161,12 @@ enum Snapshot {
                 if only == nil || only?.contains("theater-qc") == true {
                     model.sidebar = .captureQueue
                     resize()
-                    await captureTheaterQC(model: model, dir: dir, mode: mode, openWindow: openWindow)
+                    await captureTheaterQC(model: model, dir: dir, mode: mode)
+                }
+                if mode == "light", only == nil || only?.contains("theater-qc-window") == true {
+                    model.sidebar = .captureQueue
+                    resize()
+                    await checkTheaterQCWindow(model: model, dir: dir, openWindow: openWindow)
                 }
                 if only == nil || only?.contains("sheets") == true {
                     resize()
@@ -206,6 +214,16 @@ enum Snapshot {
                     }
                     try? await Task.sleep(for: .seconds(0.6))
                     capture(to: "\(dir)/capture-queue-season-\(mode).png")
+                    // The marked OP and ED sit at the end of the panel.
+                    if let marked = model.orderedQueueJobs().first(where: { $0.status == .completed }) {
+                        let scope = TheaterQCScope.job(marked.uid)
+                        model.saveSeasonSong(.opening, 72_000..<162_000, scope: scope, undoManager: nil)
+                        model.saveSeasonSong(.ending, 1_290_000..<1_380_000, scope: scope, undoManager: nil)
+                        scrollToEnd()
+                        try? await Task.sleep(for: .seconds(0.8))
+                        capture(to: "\(dir)/capture-queue-season-songs-\(mode).png", scrolled: true)
+                        for kind in OPEDKind.allCases { model.clearSeasonSong(kind, scope: scope, undoManager: nil) }
+                    }
                     model.showSeasonConsistency = false
                 }
                 if only == nil || only?.contains("kit-gallery") == true {
@@ -219,8 +237,18 @@ enum Snapshot {
 
             if only == nil || only?.contains("settings") == true {
                 openSettings()
+                // The longest model names, for both jobs a local translator does.
+                let engines = model.engines.configuration
+                let translators = LocalModelSpec.visionCatalog.filter(\.isJapaneseTranslator)
+                model.engines.update(actionName: "Snapshot", undoManager: nil) {
+                    $0.stage2Engine = .mlxVLM
+                    $0.translatorEngine = .localLLM
+                    $0.stage2Model = translators.first { $0.repoID.hasSuffix("5bit") }?.repoID ?? $0.stage2Model
+                    $0.translatorModel = translators.first { $0.repoID.contains("Qwen") }?.repoID ?? $0.translatorModel
+                }
+                defer { model.engines.update(actionName: "Snapshot", undoManager: nil) { $0 = engines } }
                 try? await Task.sleep(for: .seconds(1.0))
-                for mode in ["light", "dark"] {
+                for mode in modes {
                     NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
                     for tab in SettingsTab.allCases {
                         model.settingsScrollTarget = nil
@@ -238,6 +266,11 @@ enum Snapshot {
                             model.settingsScrollTarget = nil
                         }
                         if tab == .engines {
+                            for target in ["engines-stage2", "engines-stage25"] {
+                                model.settingsScrollTarget = target
+                                try? await Task.sleep(for: .seconds(0.5))
+                                capture(to: "\(dir)/settings-\(target)-\(mode).png", window: settings)
+                            }
                             model.settingsScrollTarget = "engines-bottom"
                             try? await Task.sleep(for: .seconds(0.5))
                             capture(to: "\(dir)/settings-engines-lower-\(mode).png", window: settings)
@@ -261,7 +294,8 @@ enum Snapshot {
         NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
     }
 
-    private static func capture(to path: String, window: NSWindow? = nil) {
+    /// `scrolled` pages run under the toolbar on purpose, so the layout check skips its top edge.
+    private static func capture(to path: String, window: NSWindow? = nil, scrolled: Bool = false) {
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         guard let window = window ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else {
             print("SNAPSHOT no window")
@@ -275,7 +309,7 @@ enum Snapshot {
         GridProbes.shared.write(
             to: path.replacingOccurrences(of: ".png", with: "-layout.json"),
             window: size,
-            contentTop: window.isSheet || window === settingsWindow
+            contentTop: scrolled || window.isSheet || window === settingsWindow
                 ? nil : size.height - window.contentLayoutRect.maxY,
             onlyArea: window === settingsWindow ? "settings" : nil
         )
@@ -332,16 +366,26 @@ enum Snapshot {
         }
     }
 
+    /// Scrolls the page's largest scroll view to its last line.
+    private static func scrollToEnd() {
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            view.subviews.flatMap { ($0 as? NSScrollView).map { [$0] } ?? scrollViews(in: $0) }
+        }
+        guard let root = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet })?.contentView,
+              let page = scrollViews(in: root).max(by: { $0.frame.width < $1.frame.width }), let document = page.documentView else { return }
+        let end = max(0, document.frame.height - page.contentView.bounds.height + page.contentInsets.bottom)
+        page.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? end : 0))
+        page.reflectScrolledClipView(page.contentView)
+    }
+
     // MARK: Theater QC
 
-    /// Opens a short generated clip with a burned-in line, and captures Bands and Overlay.
-    private static func captureTheaterQC(
-        model: AppModel, dir: String, mode: String, openWindow: OpenWindowAction
-    ) async {
+    /// Opens a short generated clip with a burned-in line, paused on its first cues.
+    private static func openTheaterQCSample(model: AppModel) async -> TheaterQCSample? {
         guard let ffmpeg = model.dependencies.probes[.ffmpeg]?.executablePath,
               let clip = await makeTheaterQCClip(ffmpeg: ffmpeg) else {
             print("SNAPSHOT missing theater-qc: FFmpeg could not make the test clip")
-            return
+            return nil
         }
         let context = model.container.mainContext
         let job = ExtractionJob(title: "Sample Episode 01", sourcePath: clip.path)
@@ -373,6 +417,12 @@ enum Snapshot {
         if model.theaterQC?.lastPlaybackTickMs != model.theaterQCPlayer.currentPlayheadMs() {
             print("SNAPSHOT missing theater-qc playback ticks")
         }
+        return TheaterQCSample(job: job, cues: cues, folder: clip.deletingLastPathComponent())
+    }
+
+    /// Captures Bands, Overlay, the notes, active modes and the pop-out monitor.
+    private static func captureTheaterQC(model: AppModel, dir: String, mode: String) async {
+        guard let sample = await openTheaterQCSample(model: model) else { return }
         for (layout, name) in [(TheaterQCSubtitleLayout.bands, "theater-qc"), (.overlay, "theater-qc-overlay")] {
             model.setTheaterQCLayout(layout)
             try? await Task.sleep(for: .seconds(1.2))
@@ -385,13 +435,35 @@ enum Snapshot {
         try? await Task.sleep(for: .seconds(1.2))
         capture(to: "\(dir)/theater-qc-notes-\(mode).png")
         model.theaterQC?.showsDrawer = false
-        if mode == "light" { await checkTheaterQCResize(model: model, dir: dir) }
+        // A complete OP range saves itself, and an ED with only its start waits for the end.
+        model.setTheaterQCSong(.opening, .start, atMs: 0)
+        model.setTheaterQCSong(.opening, .end, atMs: 9_500)
+        model.setTheaterQCSong(.ending, .start, atMs: 9_600)
+        report("theater-qc-op-saved-\(mode)",
+               model.seasonSongMarks(for: .job(sample.job.uid)).mark(.opening, episodeID: sample.job.uid)?.lines.count == 2,
+               "\(model.seasonSongMarks(for: .job(sample.job.uid)).marks)")
+        try? await Task.sleep(for: .seconds(0.6))
+        capture(to: "\(dir)/theater-qc-op-ed-\(mode).png")
+        // Loop Cue and Compare while they are on.
+        model.toggleTheaterQCLoopCurrentCue()
+        model.toggleTheaterQCSideBySideCompare()
+        try? await Task.sleep(for: .seconds(1.2))
+        capture(to: "\(dir)/theater-qc-active-\(mode).png")
+        model.toggleTheaterQCSideBySideCompare()
+        model.toggleTheaterQCLoopCurrentCue()
+        model.theaterQCPlayer.pause()
+        if let main = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
+            checkWindowButtons(in: main, title: model.theaterQC?.titleLeading, name: "theater-qc-window-buttons-\(mode)")
+        }
 
         // The pop-out monitor at its minimum size. The main window shows its workspace while it is open.
         model.popOutMonitorMode = .theaterQC
         let monitor = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 640, height: 400),
-                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                               backing: .buffered, defer: false)
         monitor.isReleasedWhenClosed = false
+        monitor.titlebarAppearsTransparent = true
+        monitor.titleVisibility = .hidden
         monitor.contentView = NSHostingView(
             rootView: TheaterQCView(undoManager: nil, isPoppedOut: true).environment(model).themed()
         )
@@ -399,16 +471,46 @@ enum Snapshot {
         monitor.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: .seconds(1.5))
         capture(to: "\(dir)/theater-qc-popout-\(mode).png", window: monitor)
+        model.clearSeasonSong(.opening, scope: .job(sample.job.uid), undoManager: nil)
+        checkWindowButtons(in: monitor, title: model.theaterQC?.titleLeading, name: "theater-qc-popout-window-buttons-\(mode)")
         model.closeTheaterQC()
         monitor.contentView = nil
         monitor.close()
         try? await Task.sleep(for: .seconds(0.6))
         await model.theaterQCTeardownTask?.value
-        if mode == "light" { await checkPopOutWindow(model: model, scope: .job(job.uid), openWindow: openWindow) }
-        cues.forEach(context.delete)
-        context.delete(job)
-        try? context.save()
-        try? FileManager.default.removeItem(at: clip.deletingLastPathComponent())
+        sample.remove(from: model.container.mainContext)
+    }
+
+    /// The timed Theater QC checks: every window size, the picture growing without the bars, and the pop-out window.
+    private static func checkTheaterQCWindow(model: AppModel, dir: String, openWindow: OpenWindowAction) async {
+        guard let sample = await openTheaterQCSample(model: model),
+              let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else { return }
+        await checkTheaterQCResize(model: model, dir: dir)
+        await checkVideoGrows(model: model, window: window, dir: dir)
+        // The first row lies under the title bar, where a click must still reach the buttons.
+        await clickDone(in: window)
+        for _ in 0..<20 where model.theaterQC != nil { try? await Task.sleep(for: .seconds(0.1)) }
+        report("theater-qc-embedded-done", model.theaterQC == nil, "session \(model.theaterQC != nil)")
+        model.closeTheaterQC()
+        await model.theaterQCTeardownTask?.value
+        try? await Task.sleep(for: .seconds(0.6))
+        report("theater-qc-closed-title-bar", window.toolbar?.isVisible == true && !window.titlebarAppearsTransparent,
+               "toolbar \(String(describing: window.toolbar?.isVisible)), transparent \(window.titlebarAppearsTransparent)")
+        await checkPopOutWindow(model: model, scope: .job(sample.job.uid), openWindow: openWindow)
+        sample.remove(from: model.container.mainContext)
+    }
+
+    private struct TheaterQCSample {
+        let job: ExtractionJob
+        let cues: [SubtitleCue]
+        let folder: URL
+
+        func remove(from context: ModelContext) {
+            cues.forEach(context.delete)
+            context.delete(job)
+            try? context.save()
+            try? FileManager.default.removeItem(at: folder)
+        }
     }
 
     /// 17c: the main window must take every size while Theater QC is open inside it, from code and by its corner.
@@ -439,6 +541,61 @@ enum Snapshot {
                 )
             }
         }
+        model.setTheaterQCLayout(.bands)
+        window.setFrame(original, display: true)
+        try? await Task.sleep(for: .seconds(0.4))
+    }
+
+    /// 17d: the close, minimize and full-screen buttons must stay on top of the bar that shares their row.
+    private static func checkWindowButtons(in window: NSWindow, title: CGFloat?, name: String) {
+        let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        let covered = kinds.filter { kind in
+            guard let button = window.standardWindowButton(kind), let frame = window.contentView?.superview else { return true }
+            let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            guard let hit = frame.superview?.hitTest(center) ?? frame.hitTest(frame.convert(center, from: nil)) else { return true }
+            return !(hit === button || hit.isDescendant(of: button))
+        }
+        let height = window.contentView?.safeAreaInsets.top ?? 0
+        let end = window.standardWindowButton(.zoomButton).map { $0.convert($0.bounds, to: nil).maxX } ?? 0
+        report(
+            name, covered.isEmpty && window.titlebarAppearsTransparent && (title ?? 0) > end,
+            "covered \(covered.map(\.rawValue)), title bar \(height), title at \(title ?? 0) after buttons ending at \(end)"
+        )
+    }
+
+    /// 17d: during playback the picture must grow into the space of the bars once they hide, and shrink back on pause.
+    /// The window ignores the real pointer meanwhile, so one resting over a bar never decides the result.
+    private static func checkVideoGrows(model: AppModel, window: NSWindow, dir: String) async {
+        guard let session = model.theaterQC else { return }
+        let original = window.frame
+        model.theaterQCPlayer.pause()
+        try? await Task.sleep(for: .seconds(0.3))
+        TheaterQCControls.hidesInSnapshots = true
+        window.ignoresMouseEvents = true
+        for size in [NSSize(width: 880, height: 560), NSSize(width: 1160, height: 760)] {
+            for layout in [TheaterQCSubtitleLayout.bands, .overlay] {
+                window.setFrame(NSRect(origin: NSPoint(x: 40, y: 40), size: size), display: true)
+                model.setTheaterQCLayout(layout)
+                model.seekTheaterQC(toMs: 1_000)
+                try? await Task.sleep(for: .seconds(1))
+                let shown = session.renderedVideoSize
+                model.theaterQCPlayer.play()
+                // 2.5 s of rest, then the animation.
+                try? await Task.sleep(for: .seconds(3.8))
+                let hidden = session.renderedVideoSize
+                let name = "theater-qc-hidden-\(layout.rawValue)-\(Int(size.width))x\(Int(size.height))"
+                capture(to: "\(dir)/\(name).png", window: window)
+                model.theaterQCPlayer.pause()
+                try? await Task.sleep(for: .seconds(1))
+                let back = session.renderedVideoSize
+                // Overlay already fills the window under the floating bars, so there it must only stay the same.
+                let grew = layout == .bands ? hidden.height > shown.height + 40 : hidden == shown && shown.width > 0
+                print("SNAPSHOT measure \(name): video \(Int(shown.width))x\(Int(shown.height)) to \(Int(hidden.width))x\(Int(hidden.height)) pt, window content \(Int(window.frame.height)) pt")
+                report(name, grew && abs(back.height - shown.height) < 1, "\(shown) to \(hidden), back to \(back)")
+            }
+        }
+        window.ignoresMouseEvents = false
+        TheaterQCControls.hidesInSnapshots = false
         model.setTheaterQCLayout(.bands)
         window.setFrame(original, display: true)
         try? await Task.sleep(for: .seconds(0.4))
@@ -483,6 +640,7 @@ enum Snapshot {
             report("theater-qc-popout-open-before-\(close)", opened, "mode \(String(describing: model.popOutMonitorMode))")
             guard let window = monitor() else { return }
             try? await Task.sleep(for: .seconds(0.5))
+            checkWindowButtons(in: window, title: model.theaterQC?.titleLeading, name: "theater-qc-popout-buttons-before-\(close)")
             if close == "red-button" {
                 window.performClose(nil)
             } else {
@@ -503,10 +661,10 @@ enum Snapshot {
 
     /// **Done** sits at the end of the top bar. A click reaches it while another app has the keyboard; Esc would not.
     private static func clickDone(in window: NSWindow) async {
-        guard let content = window.contentView else { return }
-        let inset = Space.lg * 2 + Space.md
-        let top = window.frame.height - window.contentLayoutRect.maxY
-        let point = NSPoint(x: content.bounds.width - inset, y: window.frame.height - top - inset)
+        guard let zoom = window.standardWindowButton(.zoomButton) else { return }
+        // It shares its row with the window's buttons.
+        let row = zoom.convert(NSPoint(x: zoom.bounds.midX, y: zoom.bounds.midY), to: nil).y
+        let point = NSPoint(x: window.frame.width - Space.lg - Space.md, y: row)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             guard let event = NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -524,7 +682,7 @@ enum Snapshot {
 
     private static func makeTheaterQCClip(ffmpeg: String) async -> URL? {
         let folder = FileManager.default.temporaryDirectory
-            .appending(path: "MultiLockOnSystem-theater-preview", directoryHint: .isDirectory)
+            .appending(path: "MultiLockOnSystem-theater-preview-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let still = folder.appending(path: "still.png"), clip = folder.appending(path: "Sample Episode 01.mkv")
         guard let rep = NSBitmapImageRep(

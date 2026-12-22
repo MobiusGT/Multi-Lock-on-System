@@ -75,7 +75,9 @@ struct EnginesSettings: View {
         Stage1Card()
         Stage15Card()
         Stage2Card()
+            .id("engines-stage2")
         Stage25Card()
+            .id("engines-stage25")
         Stage35Card()
             .id("engines-bottom")
     }
@@ -1507,6 +1509,15 @@ private struct ModelSelectorRow: View {
                         .font(.callout.monospaced())
                         .help("Enter any custom preview model ID or Hugging Face repo slug")
                 }
+            }
+            // The picker shows a short name, so the full repository ID stays readable below it.
+            if optionLabel != nil, !isCustomMode, recommended.contains(selection) {
+                Text(selection)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .help("Hugging Face repository: \(selection)")
             }
         }
     }

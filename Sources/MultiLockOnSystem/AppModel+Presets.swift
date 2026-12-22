@@ -61,6 +61,7 @@ extension AppModel {
         let snapshotExportFilenameTemplate = preset.exportFilenameTemplate
         let snapshotTranslationMemoryJSON = preset.translationMemoryJSON
         let snapshotOCRCorrectionMemoryJSON = preset.ocrCorrectionMemoryJSON
+        let snapshotSeasonSongMarksJSON = preset.seasonSongMarksJSON
         preset.portableStyles = [:]
         preset.characterSheet = .empty
         let snapshotName = preset.name
@@ -105,6 +106,7 @@ extension AppModel {
             restored.exportFilenameTemplate = snapshotExportFilenameTemplate
             restored.translationMemoryJSON = snapshotTranslationMemoryJSON
             restored.ocrCorrectionMemoryJSON = snapshotOCRCorrectionMemoryJSON
+            restored.seasonSongMarksJSON = snapshotSeasonSongMarksJSON
             restored.honorificsPolicy = honorificsPolicy
             restored.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
             restored.openingTemplateASSPath = openingTemplateASSPath
@@ -185,6 +187,7 @@ extension AppModel {
         duplicate.exportFilenameTemplate = source.exportFilenameTemplate
         duplicate.translationMemoryJSON = source.translationMemoryJSON
         duplicate.ocrCorrectionMemoryJSON = source.ocrCorrectionMemoryJSON
+        duplicate.seasonSongMarksJSON = source.seasonSongMarksJSON
         container.mainContext.insert(duplicate)
         try? container.mainContext.save()
         selectedPresetUID = copyUID
@@ -338,6 +341,23 @@ extension AppModel {
 
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             model.updatePresetTranslationMemory(previous, for: presetUID, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
+    }
+
+    /// Saves the season's marked OP and ED ranges as one undoable step. Never invalidates extraction caches.
+    func updatePresetSongMarks(
+        _ newMarks: SeasonSongMarks, for presetUID: UUID, actionName: String, undoManager: UndoManager?
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.seasonSongMarks
+        guard previous != newMarks else { return }
+        preset.seasonSongMarks = newMarks
+        try? container.mainContext.save()
+        seasonMemoryRevision &+= 1
+
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.updatePresetSongMarks(previous, for: presetUID, actionName: actionName, undoManager: undoManager)
         }
         undoManager?.setActionName(actionName)
     }
@@ -1127,13 +1147,15 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
     var translationMemory: SeasonTranslationMemory? = nil
     /// 12-20a-2 scoped OCR Correction Memory. Omitted from JSON when nil/empty.
     var ocrCorrectionMemory: OCRCorrectionMemory? = nil
+    /// 17d marked OP and ED ranges. Omitted from JSON when nil/empty.
+    var seasonSongMarks: SeasonSongMarks? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, name, sourceLanguage, hasTopZone, bottomZone, topZone, exclusionMasks
         case timingRules, assStyle, glossaryEntries, honorificsPolicy, skipOPEDChaptersInOCR
         case ignoredSignStyles, openingStyles, endingStyles, characterVoiceNotes, customHonorifics
         case assStyleProfile, characterSheet, staffCredits, exportFilenameTemplate
-        case translationMemory, ocrCorrectionMemory
+        case translationMemory, ocrCorrectionMemory, seasonSongMarks
     }
 
     init(
@@ -1159,7 +1181,8 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         staffCredits: ShowStaffCredits? = nil,
         exportFilenameTemplate: String? = nil,
         translationMemory: SeasonTranslationMemory? = nil,
-        ocrCorrectionMemory: OCRCorrectionMemory? = nil
+        ocrCorrectionMemory: OCRCorrectionMemory? = nil,
+        seasonSongMarks: SeasonSongMarks? = nil
     ) {
         self.version = version
         self.name = name
@@ -1185,6 +1208,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         self.exportFilenameTemplate = (trimmedTemplate?.isEmpty == false) ? trimmedTemplate : nil
         self.translationMemory = (translationMemory?.isEmpty == true) ? nil : translationMemory
         self.ocrCorrectionMemory = (ocrCorrectionMemory?.isEmpty == true) ? nil : ocrCorrectionMemory
+        self.seasonSongMarks = (seasonSongMarks?.isEmpty == true) ? nil : seasonSongMarks
     }
 
     init(from decoder: Decoder) throws {
@@ -1217,6 +1241,8 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         translationMemory = (decodedTM?.isEmpty == true) ? nil : decodedTM
         let decodedOCR = try c.decodeIfPresent(OCRCorrectionMemory.self, forKey: .ocrCorrectionMemory)
         ocrCorrectionMemory = (decodedOCR?.isEmpty == true) ? nil : decodedOCR
+        let decodedSongs = try c.decodeIfPresent(SeasonSongMarks.self, forKey: .seasonSongMarks)
+        seasonSongMarks = (decodedSongs?.isEmpty == true) ? nil : decodedSongs
     }
 
     nonisolated enum BundleError: LocalizedError {
@@ -1298,6 +1324,10 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
                 strings += [entry.sourceText, entry.translatedText, entry.episodeTitle]
                 strings += [entry.speakerLabel, entry.prevSourceContext, entry.nextSourceContext].compactMap { $0 }
             }
+        }
+        if let seasonSongMarks {
+            guard Set(seasonSongMarks.marks.map(\.id)).count == seasonSongMarks.marks.count else { throw BundleError.invalid }
+            for mark in seasonSongMarks.marks { strings += [mark.episodeTitle] + mark.lines.map(\.text) }
         }
         if let ocrCorrectionMemory {
             guard Set(ocrCorrectionMemory.rules.map(\.id)).count == ocrCorrectionMemory.rules.count else {
@@ -1414,7 +1444,8 @@ extension ShowPreset {
             staffCredits: credits.isEmpty ? nil : credits,
             exportFilenameTemplate: exportFilenameTemplate,
             translationMemory: translationMemory.isEmpty ? nil : translationMemory,
-            ocrCorrectionMemory: ocrCorrectionMemory.isEmpty ? nil : ocrCorrectionMemory
+            ocrCorrectionMemory: ocrCorrectionMemory.isEmpty ? nil : ocrCorrectionMemory,
+            seasonSongMarks: seasonSongMarks.isEmpty ? nil : seasonSongMarks
         )
     }
 }
@@ -1450,6 +1481,7 @@ extension AppModel {
         if let ocr = bundle.ocrCorrectionMemory, !ocr.isEmpty {
             preset.ocrCorrectionMemory = ocr
         }
+        if let songs = bundle.seasonSongMarks, !songs.isEmpty { preset.seasonSongMarks = songs }
         let context = container.mainContext
         context.insert(preset)
         do { try context.save() } catch {

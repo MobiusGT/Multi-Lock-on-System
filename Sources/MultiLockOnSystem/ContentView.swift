@@ -36,6 +36,7 @@ struct ContentView: View {
                     sidebar
                 } detail: {
                     detailWorkspace
+                        .overlay(alignment: .bottom) { SeasonSongNotice() }
                 }
                 .inspector(isPresented: $model.showInspector) {
                     InspectorPanel()

@@ -896,8 +896,8 @@ private struct LocalModelCacheRow: View {
                     Text(status.spec.linkedLocalPath ?? status.spec.repoID)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                         .help(status.spec.note.isEmpty ? status.spec.repoID : "\(status.spec.repoID) — \(status.spec.note)")
                 }
 

@@ -2135,6 +2135,7 @@ private struct SubCompareRowCard: View {
                     model.combineSubCompareLines(at: row.id, undoManager: undoManager)
                 }
                 .disabled(combineIssue != nil)
+                MarkSongButtons { model.markSelectionAsSong($0, at: row.id, undoManager: undoManager) }
                 Divider()
                 Button("Delete Row", role: .destructive) {
                     model.deleteSubCompareRow(rowID: row.id, undoManager: undoManager)

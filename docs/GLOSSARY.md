@@ -46,6 +46,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Onion-Skin Verify | A translucent overlay of a reference frame or subtitle band on the video player for checking placement | ghost, overlay compare |
 | Bands | The Theater QC layout that shrinks the video slightly and shows subtitles in dark bands above and below it, clear of burned-in text | letterbox mode, black bars |
 | Overlay | The Theater QC layout that draws subtitles on the full-frame video as players do | normal mode, burned view |
+| Season OP / ED | An opening or ending range marked in one episode and saved with its Show Preset, with its lyric lines, for the rest of the season | song cluster, intro marker |
 | Source: eng / Source: enm | Which English track is true to burned-in or bitmap subtitles: `enm` when the source keeps honorifics, `eng` when it has none | honorifics match, accuracy |
 | Light Scan / Deep Scan | Auto-Detect Zones on one frame every 10 s, or on every frame. **Default Scan** reads one frame per second | quick scan, full scan |
 | `mls-cli` | The command-line tool inside the app bundle for offline QC, export, archive checks and the CC0 sample. It never calls AI | CLI app, terminal mode |
@@ -66,6 +67,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Combine with Next | Keep the selected cue's text, extend its end time through the next cue in its zone, and remove that next cue. In Sub Compare it joins the text of both Master rows | Join, Merge |
 | Combine Selected Lines | Join every cue picked with `⇧`-click or `⌘`-click | Join Lines, Merge Cues |
 | Combine Near-Duplicates | Combine every group of Near-Duplicates in one `⌘Z` step | Deduplicate, Clean Up |
+| Mark Selected as OP / ED | Save the selected cues' range and text as the season's opening or ending | Tag Intro, Set Song |
+| Apply Season OP / ED | Put the season's marked opening or ending into another episode: its chapter and lyrics, never a locked cue | Sync Song, Copy Intro |
 | Copy to Editor | Replace the cue's editable OCR text with the STT Translation (logging rationale if QA tracking is on) | Use Translation, Apply STT |
 | Insert Below | Append the STT Translation below the current OCR text | Append Translation |
 | Test Engine | Run a 1-second connectivity/load sanity check on one stage engine | Ping, Probe, Validate |

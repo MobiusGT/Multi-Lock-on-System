@@ -125,6 +125,8 @@ struct SeasonConsistencyPanel: View {
             }
 
             content(report: model.seasonConsistencyReport)
+
+            SeasonSongsSection(jobs: seasonJobs(model.seasonConsistencyReport))
         }
     }
 
@@ -222,6 +224,13 @@ struct SeasonConsistencyPanel: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// The audited season's episodes, or the whole queue before its first audit.
+    private func seasonJobs(_ report: SeasonConsistencyReport?) -> [ExtractionJob] {
+        guard let report, !report.episodes.isEmpty else { return jobs }
+        let ids = Set(report.episodes.map(\.id))
+        return jobs.filter { ids.contains($0.uid) }
     }
 
     // MARK: Episode overview

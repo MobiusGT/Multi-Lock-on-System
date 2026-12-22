@@ -36,6 +36,9 @@ enum LayoutMetric {
     /// Theater QC letterbox bands hold two lines at the minimum window size.
     static let theaterBandMinHeight: CGFloat = 52
     static let theaterBandMaxHeight: CGFloat = 96
+    /// First row of the Theater QC top bar when the window has no buttons to line up with.
+    static let theaterTitleRowHeight: CGFloat = 32
+    static let theaterBarButtonHeight: CGFloat = 28
     static let videoCanvasMaxHeight: CGFloat = 312
     /// Sub Compare keeps this much height for its rows, enough for one full row of track candidates.
     static let subCompareRowsMinHeight: CGFloat = 200

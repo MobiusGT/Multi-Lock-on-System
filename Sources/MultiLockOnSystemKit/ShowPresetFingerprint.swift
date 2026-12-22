@@ -136,6 +136,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
     /// 12-20a-2 per-show scoped OCR Correction Memory. Deliberately excluded from `presetHash`,
     /// every Stage 1–3.5 cache fingerprint, and `MasteringFingerprint`.
     public var ocrCorrectionMemory: OCRCorrectionMemory?
+    /// 17d marked OP and ED ranges. Deliberately excluded from `presetHash` and every Stage 1–3.5 cache fingerprint.
+    public var seasonSongMarks: SeasonSongMarks?
 
     public init(
         sourceLanguage: String,
@@ -154,7 +156,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         staffCredits: ShowStaffCredits? = nil,
         exportFilenameTemplate: String? = nil,
         translationMemory: SeasonTranslationMemory? = nil,
-        ocrCorrectionMemory: OCRCorrectionMemory? = nil
+        ocrCorrectionMemory: OCRCorrectionMemory? = nil,
+        seasonSongMarks: SeasonSongMarks? = nil
     ) {
         self.sourceLanguage = sourceLanguage
         self.bottomZone = bottomZone
@@ -174,6 +177,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         self.exportFilenameTemplate = (trimmedTemplate?.isEmpty == false) ? trimmedTemplate : nil
         self.translationMemory = (translationMemory?.isEmpty == true) ? nil : translationMemory
         self.ocrCorrectionMemory = (ocrCorrectionMemory?.isEmpty == true) ? nil : ocrCorrectionMemory
+        self.seasonSongMarks = (seasonSongMarks?.isEmpty == true) ? nil : seasonSongMarks
     }
 
     public init(from decoder: Decoder) throws {
@@ -200,6 +204,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         translationMemory = (decodedTM?.isEmpty == true) ? nil : decodedTM
         let decodedOCR = try c.decodeIfPresent(OCRCorrectionMemory.self, forKey: .ocrCorrectionMemory)
         ocrCorrectionMemory = (decodedOCR?.isEmpty == true) ? nil : decodedOCR
+        let decodedSongs = try c.decodeIfPresent(SeasonSongMarks.self, forKey: .seasonSongMarks)
+        seasonSongMarks = (decodedSongs?.isEmpty == true) ? nil : decodedSongs
     }
 }
 

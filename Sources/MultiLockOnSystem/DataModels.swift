@@ -670,6 +670,8 @@ final class ShowPreset {
     /// 12-20a-2 JSON `OCRCorrectionMemory`. Optional with nil default for transparent SwiftData migration;
     /// excluded from Stage 1–3.5 extraction caches and `MasteringFingerprint`.
     var ocrCorrectionMemoryJSON: String? = nil
+    /// 17d JSON `SeasonSongMarks`. Optional with nil default for transparent SwiftData migration.
+    var seasonSongMarksJSON: String? = nil
     var createdAt: Date = Date.now
 
     var bottomZone: NormalizedRect {
@@ -957,11 +959,33 @@ final class ShowPreset {
         }
     }
 
+    /// 17d OP and ED ranges marked in the season's episodes. Never invalidates Stage 1–3.5 caches.
+    var seasonSongMarks: SeasonSongMarks {
+        get {
+            guard let data = seasonSongMarksJSON?.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(SeasonSongMarks.self, from: data)
+            else { return .empty }
+            return decoded
+        }
+        set {
+            if newValue.isEmpty {
+                seasonSongMarksJSON = nil
+            } else {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                if let data = try? encoder.encode(newValue), let json = String(data: data, encoding: .utf8) {
+                    seasonSongMarksJSON = json
+                }
+            }
+        }
+    }
+
     var snapshot: ShowPresetSnapshot {
         let portableSheet = characterSheet.strippingLocalThumbnailFilenames()
         let credits = staffCredits
         let tm = translationMemory
         let ocr = ocrCorrectionMemory
+        let songs = seasonSongMarks
         return ShowPresetSnapshot(
             sourceLanguage: sourceLanguage,
             bottomZone: bottomZone,
@@ -979,7 +1003,8 @@ final class ShowPreset {
             staffCredits: credits.isEmpty ? nil : credits,
             exportFilenameTemplate: exportFilenameTemplate,
             translationMemory: tm.isEmpty ? nil : tm,
-            ocrCorrectionMemory: ocr.isEmpty ? nil : ocr
+            ocrCorrectionMemory: ocr.isEmpty ? nil : ocr,
+            seasonSongMarks: songs.isEmpty ? nil : songs
         )
     }
 
