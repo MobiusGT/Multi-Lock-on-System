@@ -502,7 +502,7 @@ public enum KeyboardShortcutsCatalog {
         ),
         ShortcutEntry(
             id: "cue.combine", title: "Combine with Next",
-            detail: "Combine the selected line with the next one, or every line you picked with ⇧-click or ⌘-click. A repeated line is kept once.",
+            detail: "Keep the selected cue's text and extend it through the next cue, or combine every line you picked with ⇧-click or ⌘-click.",
             keyCaps: ["⌥", "⌘", "M"], category: .editingAndTools, scopes: [.flaggedReview, .sttCompare, .subCompare]
         ),
         ShortcutEntry(

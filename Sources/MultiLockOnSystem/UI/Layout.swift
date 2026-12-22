@@ -28,6 +28,9 @@ enum LayoutMetric {
     static let sheetRegular: CGFloat = 480
     static let sheetWide: CGFloat = 640
 
+    /// Click target of an icon-only button in a row.
+    static let rowActionSize: CGFloat = 32
+
     static let previewWellHeight: CGFloat = 152
     static let previewSidebarWidth: CGFloat = 128
     /// Theater QC letterbox bands hold two lines at the minimum window size.

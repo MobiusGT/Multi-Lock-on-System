@@ -44,6 +44,35 @@ struct LocalLLMSupportTests {
         #expect(LocalLLMSupport.supports(preset.translatorModel))
     }
 
+    @Test("The JP→EN translators are offered for translation and for local sign OCR, and never picked by themselves", arguments: [
+        ("mobiusNT/Qwen3.8-27B-JP-EN-Translator-MLX-6bit", "qwen3_5", 48.0),
+        ("mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-6bit", "gemma4", 48.0),
+        ("mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-5bit", "gemma4", 36.0),
+    ])
+    func japaneseTranslators(repoID: String, modelType: String, macGB: Double) throws {
+        let spec = try #require(LocalModelSpec.visionCatalog.first { $0.repoID == repoID })
+        #expect(spec.isJapaneseTranslator && spec.requiredExtra == .mlxVLM)
+        #expect(spec.displayName.contains("JP→EN Translator") && spec.note.contains("temperature 0.3 with thinking off"))
+        #expect(LocalLLMSupport.catalogModelTypes[repoID] == modelType && LocalLLMSupport.replacement(for: repoID) == nil)
+        #expect(TranslatorEngine.localLLM.recommendedModels.contains(repoID))
+        #expect(Stage2VisionEngine.mlxVLM.recommendedModels.contains(repoID))
+
+        // They need more memory than a 32 GB Mac may use, so no budget picks them automatically.
+        #expect(MemoryBudgetPolicy.fitRating(for: spec, budgetGB: 24) == .exceedsBudget)
+        #expect(MemoryBudgetPolicy.fitRating(for: spec, budgetGB: MemoryBudgetPolicy.safeBudgetGB(totalMemoryGB: macGB)) != .exceedsBudget)
+        #expect(!stride(from: 4.0, through: 96, by: 2).contains {
+            MemoryBudgetPolicy.recommendedLocalLLMModelID(forBudgetGB: $0) == repoID
+                || MemoryBudgetPolicy.recommendedVisionModelID(forBudgetGB: $0) == repoID
+        })
+
+        var saved = EngineConfiguration()
+        saved.stage2Engine = .mlxVLM
+        saved.translatorEngine = .localLLM
+        (saved.stage2Model, saved.translatorModel) = (repoID, repoID)
+        let loaded = try JSONDecoder().decode(EngineConfiguration.self, from: JSONEncoder().encode(saved))
+        #expect(loaded.stage2Model == repoID && loaded.translatorModel == repoID && loaded.lastModelMigrationNotice == nil)
+    }
+
     @Test("Custom repositories are kept unless their family cannot load", arguments: [
         ("mlx-community/Qwen4-35B-A3B-oQ4e-mtp", false),
         ("someone/qwen-4-35b-mlx", false),

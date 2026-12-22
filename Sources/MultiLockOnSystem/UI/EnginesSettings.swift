@@ -1093,6 +1093,14 @@ private struct Stage25Card: View {
                     }
                 }
 
+                if translator == .localLLM, let spec = model.modelCache.spec(forRepoID: engines.configuration.translatorModel),
+                   spec.isJapaneseTranslator {
+                    Label(spec.note, systemImage: "star.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 if let account = translator.apiKeyAccount {
                     KeychainKeyRow(account: translator == .cloudLLM ? engines.configuration.translatorKeyAccount : account)
                 }

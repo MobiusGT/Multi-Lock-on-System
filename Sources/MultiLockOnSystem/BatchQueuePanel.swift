@@ -52,7 +52,7 @@ struct BatchQueueSectionView: View {
     // MARK: - Batch Header Bar
 
     private var batchHeaderBar: some View {
-        HStack(spacing: Space.sm) {
+        WrappingRow(spacing: Space.sm) {
             Text("Batch Queue")
                 .font(.headline)
 
@@ -66,7 +66,8 @@ struct BatchQueueSectionView: View {
                 message: "Processes queued episodes one at a time to protect Apple Silicon unified memory, releasing MLX/Metal buffers between stages and reusing valid per-stage caches.\n\nIf Gemini reaches a daily quota mid-batch, all finished episodes and completed contact sheets stay checkpointed on disk so Resume Batch picks up cleanly."
             )
 
-            Spacer(minLength: Space.sm)
+            clearQueueButton
+                .rowTrailing()
 
             if model.isBatchRunning {
                 Button(
@@ -79,6 +80,7 @@ struct BatchQueueSectionView: View {
                 .controlSize(.small)
                 .disabled(model.isBatchPausedAfterCurrent)
                 .help("Finish the active episode cleanly and pause before starting the next queued job")
+                .rowTrailing()
 
                 Button("Stop Batch", systemImage: "stop.fill") {
                     model.stopBatchQueue()
@@ -86,6 +88,7 @@ struct BatchQueueSectionView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help("Stop the active job and batch queue immediately (Command-Period)")
+                .rowTrailing()
             } else {
                 if model.isBatchPausedRateLimited {
                     Button("Resume Batch", systemImage: "play.circle.fill") {
@@ -122,6 +125,20 @@ struct BatchQueueSectionView: View {
                 .fixedSize()
                 .help("Remove completed or pending jobs from the Queue")
             }
+        }
+    }
+
+    private var clearQueueButton: some View {
+        let isBusy = model.isBatchRunning || model.isExtracting
+        // The panel can list a search result. The button always empties the whole Queue.
+        let count = model.fetchJobs().count
+        return ClearContentsButton(
+            "Clear Queue", isDisabled: isBusy || count == 0,
+            help: isBusy ? "Stop the extraction before you clear the Queue" : "Remove every episode from the Queue",
+            message: "This removes \(count == 1 ? "the episode" : "all \(count) episodes") with subtitles, edits, QC notes and caches. "
+                + "Source videos and exported files stay. You can’t undo this."
+        ) {
+            model.clearQueue()
         }
     }
 

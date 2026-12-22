@@ -91,29 +91,50 @@ public enum FFmpegStage1Pipeline: Sendable {
     }
 
     /// Builds `ffmpeg` arguments that decode the whole video once, in order and without seeking, and stream every
-    /// frame of the masked crop as 8-bit brightness. Frame `n` belongs to `n / fps` seconds.
+    /// decoded frame of the masked crop as 8-bit brightness. No frame is dropped or repeated, so files with a
+    /// variable frame rate keep their own times.
     ///
-    /// `frames` limits the output to those frame numbers. They must be in ascending order and apart. The video is
-    /// still decoded from the start, so the numbers stay exact.
+    /// For each frame, ffmpeg first prints its time and how much the full picture changed to standard error, in the
+    /// form that `LumaFrameInfoParser` reads.
+    ///
+    /// `ranges` limits the output to those times in milliseconds. They must be in ascending order and apart. The video
+    /// is still decoded from the start, so the times stay exact.
     public static func lumaStreamArguments(
         videoPath: String, zone: NormalizedRect, exclusionMasks: [NormalizedRect], codedWidth: Int, codedHeight: Int,
-        sampleAspectRatio: String = "1:1", fps: Double, frames: [ClosedRange<Int>] = [], useVideoToolbox: Bool = true
+        sampleAspectRatio: String = "1:1", frameRate: Double, ranges: [ClosedRange<Int>] = [], useVideoToolbox: Bool = true
     ) -> [String] {
         let size = lumaDimensions(for: zone, codedWidth: codedWidth, codedHeight: codedHeight, sampleAspectRatio: sampleAspectRatio)
-        let rate = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), fps)
         let crop = CropFilterBuilder.filterGraph(
             zone: zone, exclusionMasks: exclusionMasks, codedWidth: codedWidth, codedHeight: codedHeight,
             sampleAspectRatio: sampleAspectRatio
         )
-        // New timestamps close the gaps, or ffmpeg would fill them with repeated frames.
-        let selection = frames.isEmpty ? "" : "select='"
-            + frames.map { "between(n,\($0.lowerBound),\($0.upperBound))" }.joined(separator: "+")
-            + "',setpts=N/(\(rate)*TB),"
-        return ["-hide_banner", "-loglevel", "error"] + (useVideoToolbox ? ["-hwaccel", "videotoolbox"] : []) + [
+        func seconds(_ ms: Int) -> String { String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), Double(ms) / 1_000) }
+        // Asking for `scene` also makes the filter measure every frame it sees, including those it does not pass on.
+        var conditions = ["gte(scene,0)"]
+        if !ranges.isEmpty {
+            conditions.append(anyOf(ranges.map { "between(t,\(seconds($0.lowerBound)),\(seconds($0.upperBound)))" }))
+        }
+        if frameRate > timingFPS(for: frameRate) + 0.5 {
+            // Above 60 frames per second, more frames only cost time.
+            conditions.append("(isnan(prev_selected_t)+gte(t-prev_selected_t,0.0155))")
+        }
+        return ["-hide_banner", "-loglevel", "quiet"] + (useVideoToolbox ? ["-hwaccel", "videotoolbox"] : []) + [
             "-nostdin", "-protocol_whitelist", "file,pipe", "-i", videoPath, "-an", "-sn", "-dn",
-            "-vf", "fps=\(rate):round=near:start_time=0,\(selection)\(crop),scale=\(size.width):\(size.height):flags=area,format=gray",
-            "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
+            "-vf", (ranges.last.map { "trim=end=\(seconds($0.upperBound + 1))," } ?? "")
+                + "select='\(conditions.joined(separator: "*"))',settb=1/1000000,"
+                + "metadata=mode=print:key=lavfi.scene_score:file=pipe\\\\:2:direct=1,"
+                + "\(crop),scale=\(size.width):\(size.height):flags=area,format=gray",
+            "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
         ]
+    }
+
+    /// An ffmpeg expression that is true when any of `terms` is. ffmpeg rejects a flat sum of more than 100 terms.
+    public static func anyOf(_ terms: [String]) -> String {
+        var groups = terms
+        repeat {
+            groups = stride(from: 0, to: groups.count, by: 16).map { "(" + groups[$0..<min($0 + 16, groups.count)].joined(separator: "+") + ")" }
+        } while groups.count > 1
+        return groups.first ?? "0"
     }
 
     /// Builds `ffmpeg` fast-seek arguments (`-ss` before `-i`) to extract a single masked, cropped

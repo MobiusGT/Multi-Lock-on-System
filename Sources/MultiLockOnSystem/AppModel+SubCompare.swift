@@ -480,26 +480,105 @@ extension AppModel {
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             guard model.subCompareSessionID == sessionID, model.subCompareUndoEpoch == epoch else { return }
             model.registerAlignmentUndo(model.alignmentSnapshot, undoManager: undoManager)
-            model.subCompareAlignmentTask?.cancel()
-            model.subCompareAlignmentTask = nil
-            model.cancelRealignmentWork()
-            model.subCompareTracks = snapshot.tracks
-            model.subCompareAnchorSlot = snapshot.anchor
-            model.subCompareAlignmentMode = snapshot.mode
-            model.subCompareRows = snapshot.rows
-            model.subCompareSelectedRowID = snapshot.selected
-            model.subCompareTrackScores = snapshot.scores
-            model.subCompareRecommendedSlot = snapshot.recommended
-            model.subCompareVerdicts = snapshot.verdicts
-            model.subCompareRealignmentSummary = snapshot.summary
-            model.subCompareJPCCReport = snapshot.report
-            model.subCompareJPCCUnpairedCues = snapshot.unpaired
-            model.subCompareJPCCRetimedCues = snapshot.retimed
-            if snapshot.pairing { model.alignSubCompareReference(keepVerdicts: true) }
-            model.refreshSubCompareLiveSubtitles()
-            model.notifySubCompareMutated()
+            model.install(snapshot)
         }
         undoManager?.setActionName("Realign Sub Compare")
+    }
+
+    private func install(_ snapshot: AlignmentSnapshot) {
+        subCompareAlignmentTask?.cancel()
+        subCompareAlignmentTask = nil
+        cancelRealignmentWork()
+        subCompareTracks = snapshot.tracks
+        subCompareAnchorSlot = snapshot.anchor
+        subCompareAlignmentMode = snapshot.mode
+        subCompareRows = snapshot.rows
+        subCompareSelectedRowID = snapshot.selected
+        subCompareTrackScores = snapshot.scores
+        subCompareRecommendedSlot = snapshot.recommended
+        subCompareVerdicts = snapshot.verdicts
+        subCompareRealignmentSummary = snapshot.summary
+        subCompareJPCCReport = snapshot.report
+        subCompareJPCCUnpairedCues = snapshot.unpaired
+        subCompareJPCCRetimedCues = snapshot.retimed
+        if snapshot.pairing { alignSubCompareReference(keepVerdicts: true) }
+        refreshSubCompareLiveSubtitles()
+        notifySubCompareMutated()
+    }
+
+    private struct ComparisonSnapshot {
+        let alignment: AlignmentSnapshot
+        let timingMode: SubCompareMasterTimingMode
+        let pinnedSlot: Int?
+        let ccLabel: String?
+        let cc: [SubCompareCue]
+        let ccIsTranscript: Bool
+        let ccNudgeMs: Int
+    }
+
+    private var comparisonSnapshot: ComparisonSnapshot {
+        ComparisonSnapshot(
+            alignment: alignmentSnapshot, timingMode: subCompareTimingMode, pinnedSlot: subComparePinnedTimingSlot,
+            ccLabel: subCompareOriginalCCSourceLabel, cc: subCompareOriginalCCCues,
+            ccIsTranscript: subCompareOriginalCCIsTranscript, ccNudgeMs: subCompareJPCCNudgeMs
+        )
+    }
+
+    var canClearSubComparison: Bool {
+        !isSubCompareBusy && subComparePolishTask == nil
+            && (subCompareTracks.count > 1 || !subCompareOriginalCCCues.isEmpty)
+    }
+
+    /// Unloads every track but the anchor, plus the original-language reference, and lists the anchor's own
+    /// lines again. Locked lines keep their Master text and timing. Jobs, files and the video are not touched.
+    @discardableResult
+    func clearSubComparison(undoManager: UndoManager?) -> Bool {
+        guard canClearSubComparison,
+              let anchor = subCompareTracks.first(where: { $0.slotIndex == subCompareAnchorSlot }) ?? subCompareTracks.first
+        else { return false }
+        cancelSubCompareImports()
+        subCompareAlignmentTask?.cancel()
+        subCompareAlignmentTask = nil
+        stopSubCompareSectionPlayback()
+        let before = comparisonSnapshot
+        let locked = subCompareRows.filter { !$0.cueLocks.isEmpty }
+        subCompareOriginalCCSourceLabel = nil
+        subCompareOriginalCCCues = []
+        subCompareOriginalCCIsTranscript = false
+        subCompareJPCCNudgeMs = 0
+        subCompareJPCCReport = nil
+        subCompareJPCCUnpairedCues = []
+        subCompareJPCCRetimedCues = []
+        if subComparePinnedTimingSlot != anchor.slotIndex { subComparePinnedTimingSlot = nil }
+        subCompareAnchorSlot = anchor.slotIndex
+        subCompareRows = locked
+        installAlignment(
+            SubCompareAligner.align(
+                tracks: [anchor], anchorSlotIndex: anchor.slotIndex, mode: subCompareAlignmentMode, autoEstimateOffsets: false
+            ),
+            preserveMasterEdits: true
+        )
+        subCompareRealignmentSummary = nil
+        lastBatchSkippedLockedCount = locked.count
+        registerComparisonUndo(before, undoManager: undoManager)
+        return true
+    }
+
+    private func registerComparisonUndo(_ snapshot: ComparisonSnapshot, undoManager: UndoManager?) {
+        let epoch = subCompareUndoEpoch
+        let sessionID = subCompareSessionID
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            guard model.subCompareSessionID == sessionID, model.subCompareUndoEpoch == epoch else { return }
+            model.registerComparisonUndo(model.comparisonSnapshot, undoManager: undoManager)
+            model.subCompareOriginalCCSourceLabel = snapshot.ccLabel
+            model.subCompareOriginalCCCues = snapshot.cc
+            model.subCompareOriginalCCIsTranscript = snapshot.ccIsTranscript
+            model.subCompareJPCCNudgeMs = snapshot.ccNudgeMs
+            model.subCompareTimingMode = snapshot.timingMode
+            model.subComparePinnedTimingSlot = snapshot.pinnedSlot
+            model.install(snapshot.alignment)
+        }
+        undoManager?.setActionName("Clear Comparison")
     }
 
     func setSubCompareAnchor(slot: Int, undoManager: UndoManager? = nil) {

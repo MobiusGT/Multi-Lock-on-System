@@ -39,8 +39,10 @@ struct PopOutPlayerWindowView: View {
         .onAppear {
             model.isPopOutMonitorOpen = true
         }
+        // The red button and ⌘W land here. After Done this has already run, and by now the monitor may be
+        // opening again, so a second cleanup would leave the new window blank.
         .onDisappear {
-            model.handlePopOutMonitorWindowClosed()
+            if model.isPopOutMonitorOpen { model.handlePopOutMonitorWindowClosed() }
         }
     }
 

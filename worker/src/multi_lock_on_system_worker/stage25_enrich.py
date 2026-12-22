@@ -16,6 +16,12 @@ from multi_lock_on_system_worker.credentials import optional_base_url, resolve_a
 from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn, romanize_japanese
 from multi_lock_on_system_worker.honorifics import annotate_segments, parse_honorifics_options
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.mlx_lm_session import (
+    generate_text,
+    load_text_model,
+    translation_batch_lines,
+    translation_temperature,
+)
 from multi_lock_on_system_worker.rate_limit import (
     BatchCheckpointStore,
     DailyQuotaExhaustedError,
@@ -82,11 +88,13 @@ def build_text_batches(
     requested_batch_size: int | None = None,
     context_window_tokens: int | None = None,
     text_keys: Sequence[str] = ("text", "ocrText", "sttOriginal", "sttEnglish"),
+    max_lines: int | None = None,
 ) -> list[list[dict[str, Any]]]:
     """Packs an entire episode (up to 500 lines / ~12K input tokens) into 1 single API call for >= 32K context models.
 
     Automatically chunks long movies (> 500 lines or > 48K chars), DeepL batches, small-context local models,
     or explicit small `requested_batch_size` overrides (< 20, used in multi-batch checkpoint tests).
+    `max_lines` caps a batch when the answer grows with every line and the model has a small output limit.
     """
     ordered = list(items)
     if not ordered:
@@ -94,13 +102,14 @@ def build_text_batches(
 
     explicit_small = requested_batch_size is not None and 0 < int(requested_batch_size) < 20
     if not explicit_small and supports_large_context(engine, model, context_window_tokens):
+        line_limit = min(SINGLE_SHOT_MAX_LINES, max_lines or SINGLE_SHOT_MAX_LINES)
         batches: list[list[dict[str, Any]]] = []
         current: list[dict[str, Any]] = []
         current_chars = 0
         for item in ordered:
             item_chars = sum(len(str(item.get(k) or "")) for k in text_keys) + 24
             if current and (
-                len(current) >= SINGLE_SHOT_MAX_LINES
+                len(current) >= line_limit
                 or current_chars + item_chars > SINGLE_SHOT_MAX_CHARS
             ):
                 batches.append(current)
@@ -348,7 +357,7 @@ def _call_local_mlx_or_ollama(
             usage=usage,
         )
     try:
-        from mlx_lm import generate, load  # type: ignore[import-not-found]
+        import mlx_lm  # type: ignore[import-not-found]  # noqa: F401
     except ImportError:
         return _call_openai_compatible_chat(
             prompt,
@@ -362,15 +371,10 @@ def _call_local_mlx_or_ollama(
     if local_models is None:
         local_models = {}
     if model not in local_models:
-        local_models[model] = load(model)
+        local_models[model] = load_text_model(model)
     mlx_model, tokenizer = local_models[model]
     try:
-        messages = [{"role": "user", "content": prompt}]
-        if hasattr(tokenizer, "apply_chat_template"):
-            formatted = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        else:
-            formatted = prompt
-        text = str(generate(mlx_model, tokenizer, prompt=formatted, max_tokens=4096))
+        text = generate_text(mlx_model, tokenizer, prompt, temperature=temperature)
         if usage is not None:
             usage.record_request(requests=1)
         return text
@@ -555,6 +559,7 @@ def run_stage25_enrich(
         requested_batch_size=requested_batch_size,
         context_window_tokens=context_window_tokens,
         text_keys=("text",),
+        max_lines=translation_batch_lines(active_engine),
     )
     batch_offsets: list[int] = []
     running_offset = 0
@@ -614,9 +619,10 @@ def run_stage25_enrich(
             usage.record_request(requests=1)
             return raw
 
+        batch_temperature = translation_temperature(cur_model, temperature)
         if cur_engine == "cloudLLM":
             if cur_model.lower().startswith("gemini"):
-                raw = _call_gemini_text(prompt, model=cur_model, temperature=temperature, usage=usage,
+                raw = _call_gemini_text(prompt, model=cur_model, temperature=batch_temperature, usage=usage,
                                         role=active_role, base_url=cur_base_url)
             else:
                 api_key = resolve_api_key("openai", cur_base_url, active_role)
@@ -627,7 +633,7 @@ def run_stage25_enrich(
                     model=cur_model,
                     base_url=cur_base_url or "https://api.openai.com/v1",
                     api_key=api_key,
-                    temperature=temperature,
+                    temperature=batch_temperature,
                     usage=usage,
                 )
             return raw
@@ -640,7 +646,7 @@ def run_stage25_enrich(
                 model=cur_model,
                 base_url=cur_base_url,
                 api_key=resolve_api_key("remoteLAN", cur_base_url, active_role),
-                temperature=temperature,
+                temperature=batch_temperature,
                 usage=usage,
             )
             return raw
@@ -650,7 +656,7 @@ def run_stage25_enrich(
                 prompt, local_models=local_models,
                 model=cur_model,
                 base_url=cur_base_url,
-                temperature=temperature,
+                temperature=batch_temperature,
                 usage=usage,
             )
             return raw

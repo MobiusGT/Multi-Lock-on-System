@@ -10,6 +10,7 @@ from multi_lock_on_system_worker.credentials import resolve_api_key, validate_ba
 from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn
 from multi_lock_on_system_worker.line_polish import validate_english_romaji_only
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.mlx_lm_session import generate_text, load_text_model
 from multi_lock_on_system_worker.provider_http import gemini_client, post
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent, execute_with_rate_limit_guard
 from multi_lock_on_system_worker.safety import bounded_json, prompt_field, strip_json_fences
@@ -119,19 +120,15 @@ def _generate(prompt: str, engine: str, model: str, base: str | None, models: di
 
     if engine == "localLLM" and not base:
         try:
-            from mlx_lm import generate, load
+            import mlx_lm  # noqa: F401
         except ImportError:
             base = "http://127.0.0.1:11434/v1"
         else:
             if model not in models:
-                models[model] = load(model)
+                models[model] = load_text_model(model)
             network, tokenizer = models[model]
             try:
-                if getattr(tokenizer, "chat_template", None):
-                    prompt = tokenizer.apply_chat_template(
-                        [{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True
-                    )
-                return "text", generate(network, tokenizer, prompt=prompt, max_tokens=12288)
+                return "text", generate_text(network, tokenizer, prompt, temperature=0.0, max_tokens=12288)
             finally:
                 del network, tokenizer
 

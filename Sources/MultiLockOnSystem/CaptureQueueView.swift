@@ -455,6 +455,7 @@ struct CaptureQueuePage: View {
                                     model.setSpotlightIndexingEnabled(enabled, for: job.uid, undoManager: undoManager)
                                 }
                             )
+                            .tracksHonorificsSource(of: job.uid)
                             .gridProbe("metadata", area: "page")
                         }
 
@@ -871,6 +872,7 @@ private struct SelectedJobMetadataCard: View {
                             .fixedSize()
                             .help(job.mediaSourceDescriptor?.displayLabel ?? playlistLabel)
                     }
+                    HonorificsSourceBadge(jobUID: job.uid)
                     Spacer()
                     TheaterQCLaunchButton(scope: .job(job.uid))
                         .labelStyle(.iconOnly)

@@ -318,6 +318,19 @@ struct TimingFixerPage: View {
                 .help("Show or hide the Magnetic Timeline lane under the waveform")
                 .rowTrailing()
 
+                ClearContentsButton(
+                    "Clear Timing Queue", isDisabled: model.timingFixerCues.isEmpty,
+                    help: "Unload these lines, their timing suggestions and the video",
+                    message: "This unloads \(model.timingFixerCues.count) lines, their timing suggestions and the attached video. "
+                        + (model.timingFixerSourceJobUID == nil
+                            ? "Timing changes you haven’t exported go too. The subtitle file stays."
+                            : "The episode’s cues stay as they are.")
+                        + " ⌘Z loads them again."
+                ) {
+                    model.clearTimingFixerQueue(undoManager: undoManager)
+                }
+                .rowTrailing()
+
                 InfoPopoverButton(
                     title: "Timing Fixer Shortcuts",
                     message: ReviewKey.timingFixerLegend

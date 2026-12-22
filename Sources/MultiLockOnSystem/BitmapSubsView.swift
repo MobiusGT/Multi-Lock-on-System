@@ -166,6 +166,29 @@ struct BitmapSubsPage: View {
         }
     }
 
+    private func clearSessionButton(for job: ExtractionJob) -> some View {
+        let cues = allCues.filter { $0.jobUID == job.uid }
+        let locked = cues.count { !$0.cueLocks.permits(structural: true) }
+        let isBusy = model.isExtracting && model.extractionJobUID == job.uid
+        let kept = locked == 0 ? "" : " \(locked) locked \(locked == 1 ? "cue stays" : "cues stay")."
+        return ClearContentsButton(
+            title: "Clear Bitmap Session", isDisabled: isBusy,
+            help: isBusy ? "Stop the decode before you clear this session" : "Clear this source’s decoded cues, or remove the source too",
+            message: "Clear Decoded Cues deletes \(cues.count - locked) decoded \(cues.count - locked == 1 ? "cue" : "cues") and keeps the source ready to decode again.\(kept) ⌘Z brings them back.\n\nRemove Source also takes “\(job.title)” out of the Queue, including locked cues. You can’t undo that. The subtitle file stays on disk."
+        ) {
+            if cues.count > locked {
+                Button("Clear Decoded Cues", role: .destructive) {
+                    selectedPreviewCueUID = nil
+                    model.clearCues(for: job.uid, name: "Clear Bitmap Session", undoManager: undoManager)
+                }
+            }
+            Button("Remove Source", role: .destructive) {
+                selectedPreviewCueUID = nil
+                model.deleteJobAndCues(uid: job.uid)
+            }
+        }
+    }
+
     // MARK: - 1. Source & Track Header
 
     @ViewBuilder
@@ -218,6 +241,8 @@ struct BitmapSubsPage: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Import Blu-ray PGS (.sup), VobSub (.idx/.sub), DVD VOB+IFO, VIDEO_TS, or MKV/M2TS files")
+
+                    clearSessionButton(for: job)
                 }
 
                 Text(job.sourcePath)

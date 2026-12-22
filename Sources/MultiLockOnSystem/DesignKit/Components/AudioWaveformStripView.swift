@@ -1024,7 +1024,7 @@ struct WaveformPlayhead: View {
                 liveMs = nil
                 return
             }
-            for await time in clock.times(every: .milliseconds(33)) {
+            for await time in clock.ticks(every: .milliseconds(33)) {
                 if time.seconds.isFinite, time.seconds >= 0 {
                     liveMs = Int((time.seconds * 1000.0).rounded())
                 }

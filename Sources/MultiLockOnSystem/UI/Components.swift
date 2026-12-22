@@ -214,6 +214,38 @@ extension View {
     func rowTrailing() -> some View { layoutValue(key: WrappingRow.Trailing.self, value: true) }
 }
 
+/// A workspace's Clear button. It always asks first, so the alert must say what goes and what stays.
+struct ClearContentsButton<Actions: View>: View {
+    let title: String
+    let isDisabled: Bool
+    let help: String
+    let message: String
+    @ViewBuilder let actions: Actions
+    @State private var isConfirming = false
+
+    var body: some View {
+        Button(title, systemImage: "trash") { isConfirming = true }
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(isDisabled)
+            .help(help)
+            .alert("\(title)?", isPresented: $isConfirming) {
+                actions
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(message)
+            }
+    }
+}
+
+extension ClearContentsButton where Actions == Button<Text> {
+    init(_ title: String, isDisabled: Bool, help: String, message: String, action: @escaping @MainActor () -> Void) {
+        self.init(title: title, isDisabled: isDisabled, help: help, message: message) {
+            Button(title, role: .destructive, action: action)
+        }
+    }
+}
+
 /// A control row that wraps on narrow pages. Views keep their identity, so shortcuts and popovers exist once.
 /// Leave out any `Spacer` while `wraps` is true.
 struct AdaptiveRow<Content: View>: View {

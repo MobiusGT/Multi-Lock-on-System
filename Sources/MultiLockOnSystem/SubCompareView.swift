@@ -550,6 +550,9 @@ struct SubComparePage: View {
 
                 originalReferenceStrip
                     .rowTrailing()
+
+                clearComparisonButton
+                    .rowTrailing()
             }
 
             // Row 2: Alignment, Timing Mode, Recommended Timing Score, Layers, Player toggle
@@ -856,6 +859,20 @@ struct SubComparePage: View {
         }
         .buttonStyle(.plain)
         .help("Load a subtitle file (.srt, .ass, .ssa, .vtt) into Track \(slot + 1)")
+    }
+
+    private var clearComparisonButton: some View {
+        let anchor = model.subCompareTracks.first { $0.slotIndex == model.subCompareAnchorSlot } ?? model.subCompareTracks.first
+        let locked = model.subCompareRows.count { !$0.cueLocks.isEmpty }
+        let kept = locked == 0 ? "" : " \(locked) locked \(locked == 1 ? "line keeps its" : "lines keep their") Master text and timing."
+        let isBusy = model.isSubCompareBusy || model.subComparePolishingRowID != nil
+        return ClearContentsButton(
+            "Clear Comparison", isDisabled: anchor == nil || !model.canClearSubComparison,
+            help: isBusy ? "Wait for the current AI step to finish" : "Unload every track except the anchor and start the comparison over",
+            message: "This unloads every track except “\(anchor?.label ?? "")”, the original-language reference and your Master Track edits.\(kept) The files, their cues and the video stay. ⌘Z brings the comparison back."
+        ) {
+            model.clearSubComparison(undoManager: undoManager)
+        }
     }
 
     private var originalReferenceStrip: some View {
@@ -2352,7 +2369,7 @@ private struct SubCompareRowCard: View {
                 .controlSize(.mini)
                 .help("Toggle top-screen alignment (\\an8) on this Master Track line")
 
-                CombineLinesButton(selectedCount: combineCount, issue: combineIssue) {
+                CombineLinesButton(selectedCount: combineCount, issue: combineIssue, keepsFirst: false) {
                     model.combineSubCompareLines(at: row.id, undoManager: undoManager)
                 }
                 .buttonStyle(.bordered)

@@ -131,14 +131,18 @@ struct PresetsGlossaryPage: View {
                         }
                     }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        Button("New Show Preset", systemImage: "plus") {
-                            model.addPreset(undoManager: undoManager)
+                        VStack(spacing: Space.sm) {
+                            Button("New Show Preset", systemImage: "plus") {
+                                model.addPreset(undoManager: undoManager)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, Space.md)
+                            .padding(.vertical, Space.sm)
+                            .kitGlassPill()
+                            .help("Create a reusable Show Preset")
+
+                            clearCustomEntriesButton
                         }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, Space.md)
-                        .padding(.vertical, Space.sm)
-                        .kitGlassPill()
-                        .help("Create a reusable Show Preset")
                         .padding(.vertical, Space.sm)
                     }
                     .frame(width: LayoutMetric.presetListWidth)
@@ -215,6 +219,31 @@ struct PresetsGlossaryPage: View {
                     model.addPreset(undoManager: undoManager)
                 }
                 .help("Create a reusable Show Preset")
+            }
+        }
+    }
+}
+
+extension PresetsGlossaryPage {
+    fileprivate var clearCustomEntriesButton: some View {
+        let preset = selectedPreset
+        let terms = preset?.glossaryEntries.count ?? 0
+        let count = presets.count
+        let all = count == 1 ? "the Show Preset" : "all \(count) Show Presets"
+        return ClearContentsButton(
+            title: "Clear Custom Entries", isDisabled: presets.isEmpty,
+            help: "Clear this show’s glossary terms, or every Show Preset you made",
+            message: "Clear Glossary Terms removes the \(terms) \(terms == 1 ? "term" : "terms") in “\(preset?.name ?? "")”.\n\n"
+                + "Delete Show Presets removes \(all) with zones, styles and terms.\n\n"
+                + "Built-in pipeline presets and default styles always stay. ⌘Z brings everything back."
+        ) {
+            if let preset, terms > 0 {
+                Button("Clear Glossary Terms", role: .destructive) {
+                    model.clearCustomEntries(glossaryOf: preset.uid, undoManager: undoManager)
+                }
+            }
+            Button("Delete Show Presets", role: .destructive) {
+                model.clearCustomEntries(glossaryOf: nil, undoManager: undoManager)
             }
         }
     }

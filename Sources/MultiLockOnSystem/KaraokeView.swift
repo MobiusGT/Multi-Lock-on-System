@@ -107,7 +107,7 @@ struct KaraokePage: View {
         let lyricCount = AppModel.karaokeLyricInputs(lyrics: model.karaokeLyricsText, translations: "").count
 
         return VStack(alignment: .leading, spacing: Space.sm) {
-            HStack(spacing: Space.md) {
+            WrappingRow(spacing: Space.md) {
                 AdaptiveOptionPicker(
                     "Media",
                     options: options,
@@ -124,7 +124,15 @@ struct KaraokePage: View {
                 StatusBadge(title: "No AI", symbol: "lock.shield", tone: .ready)
                     .help("Karaoke alignment runs locally with no cloud AI and no credentials")
 
-                Spacer(minLength: Space.sm)
+                ClearContentsButton(
+                    "Clear Karaoke", isDisabled: model.karaokeDocument == nil || model.karaokeIsAligning,
+                    help: "Remove the synthesized lines and syllable timing",
+                    message: "This removes the synthesized lines with their syllable timing and your edits to them. Your lyrics, translation and song span stay. ⌘Z brings the karaoke back."
+                ) {
+                    focusedField = nil
+                    model.clearKaraoke(undoManager: undoManager)
+                }
+                .rowTrailing()
 
                 if model.karaokeIsAligning {
                     Button("Stop", systemImage: "stop.fill", role: .destructive) {
@@ -133,6 +141,7 @@ struct KaraokePage: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Stop the karaoke alignment")
+                    .rowTrailing()
                 } else {
                     Button {
                         focusedField = nil
@@ -145,6 +154,7 @@ struct KaraokePage: View {
                     .keyboardShortcut(.return, modifiers: [.command])
                     .disabled(lyricCount == 0)
                     .help("Detect TV or Full lyrics, anchor lines to the transcript and synthesize \\k or \\kf karaoke (⌘Return)")
+                    .rowTrailing()
                 }
             }
 
@@ -659,12 +669,6 @@ struct KaraokePage: View {
                 .help("Reading source for ASCII Modified Hepburn Romaji")
             }
             Spacer(minLength: Space.sm)
-            Button("Clear", systemImage: "xmark.circle") {
-                model.clearKaraokeDocument()
-            }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
-            .help("Remove the synthesized karaoke. Your lyrics stay in the editors.")
         }
     }
 

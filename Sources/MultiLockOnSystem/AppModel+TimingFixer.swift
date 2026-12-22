@@ -286,6 +286,72 @@ extension AppModel {
         isTimingFixerBusy = false
     }
 
+    private struct TimingFixerQueue {
+        let sourceLabel: String
+        let subtitleURL: URL?
+        let jobUID: UUID?
+        let videoURL: URL?
+        let cues: [TimingFixerCueState]
+        let selection: UUID?
+        let offsetMs: Int
+        let fpsPreset: TimingFixerFPSPreset
+        let fpsScale: Double?
+    }
+
+    /// Unloads the loaded lines, their audit and the attached video. The subtitle file and the job stay as they are.
+    func clearTimingFixerQueue(undoManager: UndoManager?) {
+        guard !timingFixerCues.isEmpty else { return }
+        installTimingFixerQueue(
+            TimingFixerQueue(
+                sourceLabel: "", subtitleURL: nil, jobUID: nil, videoURL: nil, cues: [], selection: nil,
+                offsetMs: 0, fpsPreset: .none, fpsScale: nil
+            ),
+            undoManager: undoManager
+        )
+    }
+
+    private func installTimingFixerQueue(_ queue: TimingFixerQueue, undoManager: UndoManager?) {
+        let previous = TimingFixerQueue(
+            sourceLabel: timingFixerSourceLabel, subtitleURL: timingFixerSubtitleURL, jobUID: timingFixerSourceJobUID,
+            videoURL: timingFixerVideoURL, cues: timingFixerCues, selection: timingFixerSelectedCueID,
+            offsetMs: timingFixerGlobalOffsetMs, fpsPreset: timingFixerFPSPreset, fpsScale: timingFixerCustomFPSScale
+        )
+        cancelTimingFixerBackgroundWork()
+        timingFixerSessionID = UUID()
+        timingFixerSourceLabel = queue.sourceLabel
+        timingFixerSubtitleURL = queue.subtitleURL
+        timingFixerSourceJobUID = queue.jobUID
+        timingFixerCues = queue.cues
+        timingFixerSelectedCueID = queue.selection
+        timingFixerGlobalOffsetMs = queue.offsetMs
+        timingFixerFPSPreset = queue.fpsPreset
+        timingFixerCustomFPSScale = queue.fpsScale
+        timingFixerAuditResults = []
+        timingFixerDetectedDrift = nil
+        timingFixerPreviewSlot = .original
+        timingFixerStatusMessage = nil
+        timingFixerErrorMessage = nil
+        if let videoURL = queue.videoURL {
+            attachVideoToTimingFixer(url: videoURL)
+        } else {
+            timingFixerVideoURL = nil
+            timingFixerVideoInfo = nil
+            timingFixerSceneBoundaries = []
+            timingFixerSpeechIntervals = []
+            let player = timingFixerPlayer
+            Task { await player.teardown() }
+        }
+        // The job may have changed since its lines were cleared.
+        if queue.jobUID != nil { reloadTimingFixerFromLinkedJob() } else if !queue.cues.isEmpty { runTimingFixerAudit() }
+
+        let epoch = timingFixerUndoEpoch
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            guard model.timingFixerUndoEpoch == epoch else { return }
+            model.installTimingFixerQueue(previous, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Clear Timing Queue")
+    }
+
     // MARK: - Loading Subtitle Script / Active Job & Attaching Single Video
 
     func loadTimingFixerSession(subtitleURL: URL, videoURL: URL? = nil) {

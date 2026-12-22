@@ -442,48 +442,70 @@ private struct FlaggedReviewWorkspace: View {
     // MARK: - Filter Header Bar
 
     private var filterHeaderBar: some View {
-        HStack(spacing: Space.sm) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Space.xs) {
-                    ForEach(ReviewFilter.allCases) { filter in
-                        let count = index.buckets[filter, default: 0]
-                        let isSelected = model.reviewFilter == filter
-                        Button {
-                            model.reviewFilter = filter
-                        } label: {
-                            HStack(spacing: Space.xs) {
-                                Text(filter.title)
-                                    .font(.callout.weight(isSelected ? .semibold : .regular))
-                                Text("\(count)")
-                                    .font(.caption.weight(.medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(isSelected ? Palette.accentText : .secondary)
-                            }
-                            .padding(.horizontal, Space.md)
-                            .padding(.vertical, Space.xs)
-                            .background(
-                                isSelected ? Palette.accentSoft : Surface.card,
-                                in: Capsule()
-                            )
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    isSelected ? Palette.accent : Surface.hairline,
-                                    lineWidth: 1
-                                )
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .kitMotion(.snappy, value: isSelected)
-                        .help("Show \(filter.title.lowercased()) cues (\(count))")
+        WrappingRow(spacing: Space.xs) {
+            ForEach(ReviewFilter.allCases) { filter in
+                let count = index.buckets[filter, default: 0]
+                let isSelected = model.reviewFilter == filter
+                Button {
+                    model.reviewFilter = filter
+                } label: {
+                    HStack(spacing: Space.xs) {
+                        Text(filter.title)
+                            .font(.callout.weight(isSelected ? .semibold : .regular))
+                        Text("\(count)")
+                            .font(.caption.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(isSelected ? Palette.accentText : .secondary)
                     }
+                    .padding(.horizontal, Space.md)
+                    .padding(.vertical, Space.xs)
+                    .background(
+                        isSelected ? Palette.accentSoft : Surface.card,
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            isSelected ? Palette.accent : Surface.hairline,
+                            lineWidth: 1
+                        )
+                    )
                 }
+                .buttonStyle(.plain)
+                .kitMotion(.snappy, value: isSelected)
+                .help("Show \(filter.title.lowercased()) cues (\(count))")
             }
 
-            Spacer(minLength: Space.sm)
+            HonorificsSourceBadge(jobUID: rewrapJobUID)
+                .rowTrailing()
+
+            clearCuesButton
+                .rowTrailing()
         }
+        .tracksHonorificsSource(of: rewrapJobUID)
         .gridProbe("review-filter", area: "page")
         .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.md)
+    }
+
+    private var clearCuesButton: some View {
+        let jobUID = rewrapJobUID
+        let cues = activeJobCues.filter { $0.jobUID == jobUID }
+        let locked = cues.count { !$0.cueLocks.permits(structural: true) }
+        let isBusy = model.isExtracting && model.extractionJobUID == jobUID
+        let kept = locked == 0 ? "" : " \(locked) locked \(locked == 1 ? "cue stays" : "cues stay"). Unlock \(locked == 1 ? "it" : "them") first to clear everything."
+        let help = if isBusy {
+            "Wait for this episode’s extraction to finish"
+        } else if !cues.isEmpty && locked == cues.count {
+            "Every cue is locked. Unlock the cues you want to clear."
+        } else {
+            "Delete this episode’s cues (⌘Z to undo)"
+        }
+        return ClearContentsButton(
+            "Clear Cues", isDisabled: isBusy || locked == cues.count, help: help,
+            message: "This deletes \(cues.count - locked) of this episode’s \(cues.count) cues, with their edits and approvals.\(kept) The video and the episode stay in the Queue. ⌘Z brings the cues back."
+        ) {
+            if let jobUID { model.clearCues(for: jobUID, undoManager: undoManager) }
+        }
     }
 
     // MARK: - Left Cue List

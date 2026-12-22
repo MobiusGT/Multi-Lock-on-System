@@ -451,6 +451,39 @@ extension AppModel {
         karaokeStatusMessage = "Synthesized \(document.lines.count) karaoke lines (\(document.resolvedCutMode.title), \(anchors) ASR-anchored)."
     }
 
+    private struct KaraokeResult {
+        var document: KaraokeDocument?
+        var mediaPath: String?
+        var warnings: [String] = []
+        var selectedLine: Int?
+    }
+
+    /// Removes the episode's synthesized lines and syllable timing. The pasted lyrics and song span stay.
+    func clearKaraoke(undoManager: UndoManager?) {
+        guard karaokeDocument != nil, !karaokeIsAligning else { return }
+        installKaraoke(KaraokeResult(), undoManager: undoManager)
+    }
+
+    /// Keeps the epoch, so undoing a clear also keeps the earlier line edits undoable.
+    private func installKaraoke(_ result: KaraokeResult, undoManager: UndoManager?) {
+        let previous = KaraokeResult(
+            document: karaokeDocument, mediaPath: karaokeDocumentMediaPath, warnings: karaokeWarnings,
+            selectedLine: karaokeSelectedLineIndex
+        )
+        karaokeDocument = result.document
+        karaokeDocumentMediaPath = result.mediaPath
+        karaokeWarnings = result.warnings
+        karaokeSelectedLineIndex = result.selectedLine
+        karaokeStatusMessage = nil
+
+        let epoch = karaokeUndoEpoch
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            guard model.karaokeUndoEpoch == epoch else { return }
+            model.installKaraoke(previous, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Clear Karaoke")
+    }
+
     func clearKaraokeDocument() {
         karaokeUndoEpoch &+= 1
         karaokeDocument = nil

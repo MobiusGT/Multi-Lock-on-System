@@ -827,7 +827,7 @@ Status: done
 
 ---
 
-## Milestone 12 — `v1.2.0` (`S-060`–`S-091`)
+## Milestone 12 — `v1.2.0` (`S-060`–`S-093`)
 
 > Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
@@ -1132,6 +1132,21 @@ Acceptance:
 - [unit] `TheaterQCInlineEditTests`, `PsychoFramePlayerTests`: **Bands** and **Overlay** defaults, one-step undo, locks, volume, mute and speed.
 - [unit] `ClearSTTResultsTests`: **Clear STT Results** keeps text, timing and locks, also after a reload.
 - [snap] `tools/check-layout.swift` fails when a label is cut short. All pages and Theater QC pass at 880×560 and 1160×760.
+Status: done
+
+### S-093 Translator models, frame-exact timing & Clear actions
+As the user, I translate with the `mobiusNT` JP→EN models, get cue times that sit on real frames, resize the window while Theater QC is open, and clear any workspace safely.
+Checkpoint: `17c`
+Screens: capture-queue, bitmap-subs, flagged-review, stt-compare, presets-glossary, sub-compare, timing-fixer, ai-drafts, karaoke, theater-qc, export, settings
+Depends: S-083, S-091, S-092
+Acceptance:
+- [unit] `PreM5UpgradesTests`, `LocalLLMSupportTests`, `test_mlx_lm_session.py`: all three models resolve for translation and sign OCR with the right settings.
+- [unit] `SubtitleTimingRefinerTests`, `Stage1TimingAccuracyTests`: variable frame rates, fades and scene cuts.
+- [unit] `CombineLinesTests`: **Combine with Next** keeps the first line's text and extends it to the end of the next line, with one-step undo and locks.
+- [unit] `HonorificsSourceMatchEngineTests`: `Source: eng` or `Source: enm` for burned-in and bitmap subtitles only.
+- [unit] `ClearContentsTests`: each Clear action removes only its own contents and undoes in one step where cues or document data change.
+- [unit] `TheaterQCWindowTests`: auto-hiding bars, pop-out close and reopen, playback ticks on every player.
+- [snap] With Theater QC open, the window takes 880×560, 1160×760 and 1440×900 and follows a corner drag in **Bands** and **Overlay**. **Done** and the red button close the pop-out window.
 Status: done
 
 ---

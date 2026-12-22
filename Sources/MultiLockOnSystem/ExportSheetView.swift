@@ -747,7 +747,9 @@ struct ExportSheetView: View {
                 }
             }
             Spacer()
+            if !isSubCompareExport { HonorificsSourceBadge(jobUID: model.activeExportJob()?.uid) }
         }
+        .tracksHonorificsSource(of: isSubCompareExport ? nil : model.activeExportJob()?.uid)
         .padding(.horizontal, Space.xl)
         .padding(.vertical, Space.lg)
     }
@@ -3269,7 +3271,7 @@ private struct ChapterPreviewTimecodeLeaf: View {
             .foregroundStyle(.secondary)
             .task(id: ObjectIdentifier(clock)) {
                 currentMs = startMs
-                for await time in clock.times(every: .milliseconds(50)) {
+                for await time in clock.ticks(every: .milliseconds(50)) {
                     let sec = time.seconds
                     if sec.isFinite, sec >= 0 {
                         currentMs = Int((sec * 1_000).rounded())

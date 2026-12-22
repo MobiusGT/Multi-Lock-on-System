@@ -4,15 +4,71 @@ import Foundation
 /// Brightness of one decoded Crop Zone frame.
 public struct SubtitleLumaFrame: Sendable {
     public let timestampMs: Int
+    /// When the next frame of the video replaces this one. Nil when that is not known, as for the last frame.
+    public let endMs: Int?
+    /// True for the first frame after a major shot cut in the full picture.
+    public let startsShot: Bool
     public let width: Int
     public let height: Int
     public let luma: [UInt8]
 
-    public init(timestampMs: Int, width: Int, height: Int, luma: [UInt8]) {
+    public init(timestampMs: Int, endMs: Int? = nil, startsShot: Bool = false, width: Int, height: Int, luma: [UInt8]) {
         self.timestampMs = timestampMs
+        self.endMs = endMs
+        self.startsShot = startsShot
         self.width = width
         self.height = height
         self.luma = luma
+    }
+}
+
+/// Reads what ffmpeg prints about each frame for `FFmpegStage1Pipeline.lumaStreamArguments`: its presentation time and
+/// how much the full picture changed since the frame before it.
+public struct LumaFrameInfoParser: Sendable {
+    public struct Info: Equatable, Sendable {
+        /// Nil when the file gives this frame no time.
+        public let timestampMs: Int?
+        public let sceneScore: Double
+        /// Timing Fixer calls a change of this size a major cut, too.
+        public var startsShot: Bool { sceneScore >= 0.30 }
+
+        public init(timestampMs: Int?, sceneScore: Double) {
+            (self.timestampMs, self.sceneScore) = (timestampMs, sceneScore)
+        }
+    }
+
+    private var line: [UInt8] = []
+    private var microseconds: Int?
+    private var ready: [Info] = []
+
+    public init() {}
+
+    public mutating func append(_ bytes: some Sequence<UInt8>) {
+        for byte in bytes {
+            guard byte == UInt8(ascii: "\n") else {
+                line.append(byte)
+                // Something other than a frame note, which is far shorter. Its end may still hold the next note.
+                if line.count > 65_536 { line.removeFirst(line.count - 1_024) }
+                continue
+            }
+            read(String(decoding: line, as: UTF8.self))
+            line.removeAll(keepingCapacity: true)
+        }
+    }
+
+    /// The oldest frame that was not taken yet.
+    public mutating func next() -> Info? { ready.isEmpty ? nil : ready.removeFirst() }
+
+    private mutating func read(_ text: String) {
+        if let note = text.range(of: "frame:") {
+            // `pts` counts microseconds. `pts_time` is rounded to six digits, which is too coarse for a long video.
+            microseconds = text[note.lowerBound...].split(separator: " ").first { $0.hasPrefix("pts:") }.flatMap { Int($0.dropFirst(4)) }
+        } else if text.hasPrefix("lavfi.scene_score=") {
+            ready.append(Info(
+                timestampMs: microseconds.map { Int((Double($0) / 1_000).rounded()) }, sceneScore: Double(text.dropFirst(18)) ?? 0
+            ))
+            microseconds = nil
+        }
     }
 }
 
@@ -64,6 +120,15 @@ public struct SubtitleStrokeTemplate: Sendable {
             weakest = min(weakest, scores[0])
         }
         return Visibility(presence: presence, weakest: weakest)
+    }
+
+    /// Contrast of all strokes together, about 0 when the subtitle is gone. Single letters are too noisy to show the
+    /// faint first and last frames of a fade. Their sum is not.
+    public func strength(in frame: SubtitleLumaFrame) -> Double {
+        guard frame.luma.count == pixelCount else { return 0 }
+        return rows.map { cells in
+            cells.reduce(0) { $0 + Self.contrast(of: $1, in: frame) } / cells.reduce(0) { $0 + $1.contrast }
+        }.min() ?? 0
     }
 
     /// Typical visibility over several frames.

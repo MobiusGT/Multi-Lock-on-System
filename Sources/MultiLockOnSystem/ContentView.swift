@@ -7,17 +7,10 @@ struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.undoManager) private var undoManager
     @SceneStorage("sidebar.selection") private var storedSidebarRaw: String = SidebarItem.captureQueue.rawValue
-    /// 12-15a Theater QC fills the window, inset by one section margin.
     @State private var windowSize: CGSize = .zero
-
-    private var theaterQCSize: CGSize {
-        CGSize(
-            width: max(LayoutMetric.windowMinWidth, windowSize.width) - Space.section * 2,
-            height: max(LayoutMetric.windowMinHeight, windowSize.height) - Space.section * 2
-        )
-    }
 
     /// 12-19a Checkpoints & Diff scales with the window, inset by two section margins on each side.
     private var checkpointsSheetSize: CGSize {
@@ -109,7 +102,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: model.exportTriggerCount) { _, _ in
-            guard !model.isCommandPalettePresented, model.workspaceSheet == nil,
+            guard !model.isCommandPalettePresented, model.workspaceSheet == nil, !model.isTheaterQCEmbedded,
                   (model.sidebar == .subCompare && !model.subCompareRows.isEmpty) || model.activeExportJob() != nil
             else { return }
             model.workspaceSheet = .export(renderedQC: false)
@@ -147,7 +140,24 @@ struct ContentView: View {
 
     var body: some View {
         @Bindable var model = model
+        let showsTheaterQC = model.isTheaterQCEmbedded
         workspace
+        // Theater QC covers the workspace inside the window. A sheet would keep its own fixed size and stop the
+        // window from resizing with it.
+        .disabled(showsTheaterQC)
+        .accessibilityHidden(showsTheaterQC)
+        // Hides only the toolbar: the window keeps its close, minimize and full-screen buttons.
+        .background { WindowToolbarHider(isHidden: showsTheaterQC) }
+        .toolbar(removing: showsTheaterQC ? .title : nil)
+        .overlay {
+            if showsTheaterQC {
+                TheaterQCView(undoManager: undoManager)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    // The pop-out monitor takes the video over at once, so the outgoing view must not linger.
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+            }
+        }
+        .kitMotion(.smooth, value: showsTheaterQC)
         .sheet(
             item: Binding(
                 get: { model.zgmfxImportSession },
@@ -170,19 +180,6 @@ struct ContentView: View {
         ) {
             DialoguePolisherSheet()
                 .environment(model)
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { model.theaterQC != nil && model.popOutMonitorMode != .theaterQC },
-                set: { presented in
-                    if !presented && model.popOutMonitorMode != .theaterQC { model.closeTheaterQC() }
-                }
-            )
-        ) {
-            TheaterQCView(undoManager: undoManager)
-                .environment(model)
-                .frame(width: theaterQCSize.width, height: theaterQCSize.height)
-                .presentationSizing(.fitted)
         }
         .sheet(
             item: Binding(
@@ -301,7 +298,7 @@ struct ContentView: View {
             await model.dependencies.probeAll()
             await model.modelCache.refreshAsync()
             SelfTest.runIfRequested(model: model, openSettings: openSettings)
-            Snapshot.runIfRequested(model: model, openSettings: openSettings)
+            Snapshot.runIfRequested(model: model, openSettings: openSettings, openWindow: openWindow)
         }
     }
 

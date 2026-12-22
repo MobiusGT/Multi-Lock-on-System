@@ -5,13 +5,16 @@ import SwiftUI
 
 // MARK: - 12-15a Distraction-Free Theater QC Mode
 
-/// Full-window Theater QC sheet: full-bleed video with floating Liquid Glass HUDs, dual live `.ass`
+/// Theater QC over the whole main window or in the pop-out monitor: full-bleed video with floating Liquid Glass HUDs, dual live `.ass`
 /// slot flipping, `N` timestamped QC notes with frame grabs and a trailing QC Notes drawer.
 struct TheaterQCView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismissWindow) private var dismissWindow
     /// The main window's undo manager, so Theater edits share one `⌘Z` history with the workspaces.
     let undoManager: UndoManager?
     var isPoppedOut: Bool = false
+    /// The session this view shows, so a late `onDisappear` never closes one that was opened since.
+    @State private var shown: TheaterQCSession?
 
     var body: some View {
         Group {
@@ -20,7 +23,8 @@ struct TheaterQCView: View {
                     session: session,
                     player: model.theaterQCPlayer,
                     undoManager: undoManager,
-                    isPoppedOut: isPoppedOut
+                    isPoppedOut: isPoppedOut,
+                    close: close
                 )
             } else {
                 Surface.videoCanvas
@@ -29,16 +33,22 @@ struct TheaterQCView: View {
         .environment(\.colorScheme, .dark)
         .noInitialFocus()
         .onAppear {
+            shown = model.theaterQC
             model.theaterQC?.undoManager = undoManager
             model.startTheaterQCGameController(undoManager: undoManager)
         }
         .onDisappear {
-            model.theaterGameController.stop()
-            // When moving from sheet → Pop-Out Monitor window, keep Theater QC alive.
-            if isPoppedOut || model.popOutMonitorMode != .theaterQC {
-                model.closeTheaterQC()
-            }
+            // Moving from the main window to the pop-out monitor keeps the session.
+            guard let shown, shown === model.theaterQC, isPoppedOut || model.popOutMonitorMode != .theaterQC else { return }
+            model.closeTheaterQC()
         }
+    }
+
+    /// **Done** and Esc. The pop-out monitor has nothing left to show, so its window closes as well.
+    private func close() {
+        guard isPoppedOut else { return model.closeTheaterQC() }
+        model.handlePopOutMonitorWindowClosed()
+        dismissWindow(id: AppWindowID.popOutMonitor)
     }
 }
 
@@ -68,61 +78,72 @@ private struct TheaterQCStage: View {
     let player: PsychoFramePlayerController
     let undoManager: UndoManager?
     let isPoppedOut: Bool
+    let close: () -> Void
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var insets = TheaterQCBandInsets()
     @State private var stageHeight: CGFloat = 0
+    @State private var controls = TheaterQCControls()
 
     /// Pills and toasts float over the picture, so they never cover a band.
     private var bandClearance: CGFloat {
         session.showsBands ? TheaterQCBandedStage<EmptyView>.bandHeight(stageHeight: stageHeight) : 0
     }
 
+    private var canHideControls: Bool {
+        player.isPlaying && !session.isComposing && !session.showsDrawer && !voiceOverEnabled && !GridProbes.enabled
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             ZStack {
-                TheaterQCCanvas(session: session, player: player, insets: insets)
+                TheaterQCCanvas(session: session, player: player, insets: insets, isPoppedOut: isPoppedOut)
 
                 VStack(spacing: Space.md) {
-                    TheaterQCTopHUD(session: session, player: player, isPoppedOut: isPoppedOut)
+                    // The bars fade over the space the bands leave for them, so hiding them never moves a subtitle.
+                    TheaterQCTopHUD(session: session, player: player, isPoppedOut: isPoppedOut, close: close)
+                        .modifier(TheaterQCAutoHide(controls: controls, bar: .top))
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { insets.top = $0 + Space.lg }
 
-                    if let message = session.statusMessage ?? player.statusNote {
-                        Label(message, systemImage: "exclamationmark.triangle")
-                            .font(.callout)
-                            .foregroundStyle(Surface.warning)
-                            .padding(.horizontal, Space.md)
-                            .padding(.vertical, Space.sm)
-                            .kitGlassPill(overMedia: true)
-                            .kitGlassTransition()
-                            .padding(.top, bandClearance)
-                    }
+                    VStack(spacing: Space.md) {
+                        if let message = session.statusMessage ?? player.statusNote {
+                            Label(message, systemImage: "exclamationmark.triangle")
+                                .font(.callout)
+                                .foregroundStyle(Surface.warning)
+                                .padding(.horizontal, Space.md)
+                                .padding(.vertical, Space.sm)
+                                .kitGlassPill(overMedia: true)
+                                .kitGlassTransition()
+                                .padding(.top, bandClearance)
+                        }
 
-                    Spacer(minLength: 0)
+                        Spacer(minLength: 0)
 
-                    if let pill = session.transientPill
-                        ?? (session.inlineEdit == nil ? nil : "Return saves  ·  ⇧Return adds a line  ·  Esc cancels") {
-                        Text(pill)
-                            .font(.title3.weight(.semibold))
-                            .padding(.horizontal, Space.lg)
-                            .padding(.vertical, Space.sm)
-                            .kitGlassPill(overMedia: true)
-                            .kitGlassTransition()
-                            .transition(.opacity)
-                            .accessibilityAddTraits(.updatesFrequently)
-                            .padding(.bottom, session.draft == nil ? bandClearance : 0)
-                    }
+                        if let pill = session.transientPill
+                            ?? (session.inlineEdit == nil ? nil : "Return saves  ·  ⇧Return adds a line  ·  Esc cancels") {
+                            Text(pill)
+                                .font(.title3.weight(.semibold))
+                                .padding(.horizontal, Space.lg)
+                                .padding(.vertical, Space.sm)
+                                .kitGlassPill(overMedia: true)
+                                .kitGlassTransition()
+                                .transition(.opacity)
+                                .accessibilityAddTraits(.updatesFrequently)
+                                .padding(.bottom, session.draft == nil ? bandClearance : 0)
+                        }
 
-                    if session.draft != nil {
-                        TheaterQCComposer(session: session, undoManager: undoManager)
-                            .kitGlassTransition()
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        if session.draft != nil {
+                            TheaterQCComposer(session: session, undoManager: undoManager)
+                                .kitGlassTransition()
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
+                    .kitGlassContainer(spacing: Space.sm)
 
                     TheaterQCTransportHUD(session: session, player: player, undoManager: undoManager)
+                        .modifier(TheaterQCAutoHide(controls: controls, bar: .bottom))
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { insets.bottom = $0 + Space.lg }
                 }
                 .padding(Space.lg)
-                // One sampling region for every floating HUD, pill and toast over the video.
-                .kitGlassContainer(spacing: Space.sm)
                 .kitMotion(.snappy, value: session.transientPill)
                 .kitMotion(.smooth, value: session.draft != nil)
             }
@@ -137,7 +158,11 @@ private struct TheaterQCStage: View {
         }
         .background(Surface.videoCanvas)
         .kitMotion(.smooth, value: session.showsDrawer)
+        .kitMotion(.smooth, value: controls.isVisible)
+        .onContinuousHover { if case .active = $0 { controls.pointerMoved() } }
+        .task(id: [canHideControls, controls.isVisible]) { await controls.run(canHide: canHideControls) }
         .background { TheaterQCKeyMonitor(handle: handle) }
+        .tracksHonorificsSource(of: session.scope.jobUID)
         .onChange(of: player.isLoadingMedia, initial: true) { model.installTheaterQCSlotsIfReady() }
         .onChange(of: player.isFileLoaded) { model.installTheaterQCSlotsIfReady() }
     }
@@ -147,7 +172,7 @@ private struct TheaterQCStage: View {
         let composing = session.isComposing
         switch key {
         case .escape:
-            if session.inlineEdit != nil { model.cancelTheaterQCInlineEdit() } else if composing { model.cancelTheaterQCNote() } else { model.closeTheaterQC() }
+            if session.inlineEdit != nil { model.cancelTheaterQCInlineEdit() } else if composing { model.cancelTheaterQCNote() } else { close() }
             return true
         case .undo:
             guard session.inlineEdit == nil, let undoManager, undoManager.canUndo else { return false }
@@ -193,19 +218,81 @@ private struct TheaterQCStage: View {
     }
 }
 
+/// Whether the two bars show. They fade once the pointer has rested for a moment during playback.
+@MainActor
+@Observable
+final class TheaterQCControls {
+    static let idleDelay: Duration = .seconds(2.5)
+
+    private(set) var isVisible = true
+    @ObservationIgnored private var lastActivity = ContinuousClock.now
+    @ObservationIgnored private var hoveredBars: Set<VerticalEdge> = []
+
+    /// The pointer moves far more often than the bars change, so only a change redraws them.
+    func pointerMoved(at now: ContinuousClock.Instant = .now) {
+        lastActivity = now
+        if !isVisible { isVisible = true }
+    }
+
+    func hover(_ bar: VerticalEdge, inside: Bool, at now: ContinuousClock.Instant = .now) {
+        if inside { hoveredBars.insert(bar) } else { hoveredBars.remove(bar) }
+        pointerMoved(at: now)
+    }
+
+    /// Hides the bars after a rest and returns nil, or returns the time left until then.
+    func hideWhenIdle(at now: ContinuousClock.Instant = .now) -> Duration? {
+        guard hoveredBars.isEmpty else { return Self.idleDelay }
+        let left = lastActivity + Self.idleDelay - now
+        if left > .zero { return left }
+        isVisible = false
+        return nil
+    }
+
+    /// Waits for the next rest while the bars may hide, and brings them back when they may not.
+    func run(canHide: Bool) async {
+        guard canHide else { return pointerMoved() }
+        guard isVisible else { return }
+        lastActivity = .now
+        while !Task.isCancelled, let left = hideWhenIdle() {
+            try? await Task.sleep(for: left)
+        }
+    }
+}
+
+private struct TheaterQCAutoHide: ViewModifier {
+    let controls: TheaterQCControls
+    let bar: VerticalEdge
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { controls.hover(bar, inside: $0) }
+            // Glass inside a container ignores opacity, so the container itself fades.
+            .kitGlassContainer(spacing: Space.sm)
+            .opacity(controls.isVisible ? 1 : 0)
+            .allowsHitTesting(controls.isVisible)
+    }
+}
+
 private struct TheaterQCCanvas: View {
     @Environment(AppModel.self) private var model
     let session: TheaterQCSession
     let player: PsychoFramePlayerController
     let insets: TheaterQCBandInsets
+    let isPoppedOut: Bool
 
     @State private var videoContentRect: CGRect = .zero
+
+    /// One engine draws in one viewport. Two mounted at once take it from each other without end, so only
+    /// the window that holds the session shows the video.
+    private var hostsVideo: Bool {
+        isPoppedOut == (model.popOutMonitorMode == .theaterQC)
+    }
 
     var body: some View {
         ZStack {
             Surface.videoCanvas
 
-            if player.loadedVideoURL != nil, !session.mediaMissing {
+            if hostsVideo, player.loadedVideoURL != nil, !session.mediaMissing {
                 if session.isSideBySideCompareEnabled {
                     HStack(spacing: Space.sm) {
                         ZStack(alignment: .topLeading) {
@@ -318,6 +405,7 @@ private struct TheaterQCTopHUD: View {
     let session: TheaterQCSession
     let player: PsychoFramePlayerController
     let isPoppedOut: Bool
+    let close: () -> Void
 
     private var noteCountTitle: String {
         switch session.notes.count {
@@ -348,6 +436,7 @@ private struct TheaterQCTopHUD: View {
 
             WrappingRow(spacing: Space.sm) {
                 trackSwitcher
+                HonorificsSourceBadge(jobUID: session.scope.jobUID)
                 layoutSwitcher
                 reviewControls
                 viewingStatus
@@ -404,10 +493,8 @@ private struct TheaterQCTopHUD: View {
             .help(session.showsDrawer ? "Hide QC Notes" : "Show \(noteCountTitle)")
             .accessibilityLabel(session.showsDrawer ? "Hide QC Notes" : "Show QC Notes")
 
-            Button("Done") {
-                model.closeTheaterQC()
-            }
-            .help("Close Theater QC Mode (Esc)")
+            Button("Done", action: close)
+                .help("Close Theater QC Mode (Esc)")
         }
         .fixedSize()
     }
@@ -583,7 +670,6 @@ private struct TheaterQCTransportHUD: View {
                 tickMs: session.notes.map(\.timestampMs),
                 highlightedRanges: session.reviewMode == .entireEpisode ? [] : session.reviewPlaylist.ranges,
                 isPlaying: player.isPlaying,
-                isLoaded: loaded,
                 isEnabled: loaded && !composing,
                 onTick: { ms, playing in model.handleTheaterQCPlaybackTick(currentMs: ms, isPlaying: playing) },
                 onScrub: { player.seekCoalesced(toSeconds: Double($0) / 1_000, exact: false) },
@@ -751,7 +837,6 @@ private struct TheaterQCScrubber: View {
     let tickMs: [Int]
     let highlightedRanges: [TheaterPlaybackRange]
     let isPlaying: Bool
-    let isLoaded: Bool
     let isEnabled: Bool
     let onTick: (Int, Bool) -> Void
     let onScrub: (Int) -> Void
@@ -833,10 +918,8 @@ private struct TheaterQCScrubber: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        // The clock's stream ends for good when no media is open, so start it once the file has loaded.
-        .task(id: isLoaded ? ObjectIdentifier(clock) : nil) {
-            guard isLoaded else { return }
-            for await time in clock.times(every: .milliseconds(33)) {
+        .task(id: ObjectIdentifier(clock)) {
+            for await time in clock.ticks(every: .milliseconds(33)) {
                 if dragMs == nil, time.seconds.isFinite {
                     let ms = max(0, Int((time.seconds * 1_000).rounded()))
                     currentMs = ms
@@ -986,6 +1069,15 @@ private struct TheaterQCNotesDrawer: View {
                 }
                 .scrollIndicators(.automatic)
             }
+
+            ClearContentsButton(
+                "Clear QC Notes", isDisabled: session.notes.isEmpty,
+                help: "Delete every QC note for this episode",
+                message: "This deletes \(session.notes.count == 1 ? "the QC note" : "all \(session.notes.count) QC notes") for this episode, with frame grabs. Subtitles stay. ⌘Z brings the notes back."
+            ) {
+                model.clearTheaterQCNotes(undoManager: undoManager)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(Space.md)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -1216,7 +1308,7 @@ enum TheaterQCKey: Equatable {
     }
 }
 
-/// Theater-scoped key monitor. Same guards as `ReviewKeyMonitor`, but it lives in the sheet window.
+/// Theater-scoped key monitor with the same guards as `ReviewKeyMonitor`, which waits while Theater QC is open.
 private struct TheaterQCKeyMonitor: NSViewRepresentable {
     let handle: @MainActor (TheaterQCKey) -> Bool
 
@@ -1235,7 +1327,9 @@ private struct TheaterQCKeyMonitor: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stop()
-            guard window != nil else { return }
+            guard let window else { return }
+            // An editor in the workspace behind Theater QC must not keep the keyboard.
+            window.makeFirstResponder(nil)
             token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 let number = event.windowNumber
                 let code = event.keyCode

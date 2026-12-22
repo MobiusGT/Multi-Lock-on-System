@@ -12,10 +12,12 @@ enum TheaterQCScope: Hashable, Sendable {
     case job(UUID)
     case subCompareSession(UUID)
 
-    var isJob: Bool {
-        if case .job = self { return true }
-        return false
+    var jobUID: UUID? {
+        if case .job(let uid) = self { return uid }
+        return nil
     }
+
+    var isJob: Bool { jobUID != nil }
 
     /// Where **Jump to Edit** lands.
     var editWorkspace: SidebarItem {
@@ -288,6 +290,8 @@ extension AppModel {
         theaterQCProgressTask?.cancel()
         theaterQCBaselineTask?.cancel()
         theaterQC = nil
+        // Without a session the pop-out monitor has nothing to show.
+        if popOutMonitorMode == .theaterQC { popOutMonitorMode = nil }
         let player = theaterQCPlayer
         let previous = theaterQCTeardownTask
         theaterQCTeardownTask = Task {
@@ -1183,6 +1187,17 @@ extension AppModel {
         guard let session = theaterQC else { return }
         removeTheaterQCNote(note, scope: session.scope, store: session.store, undoManager: undoManager)
         undoManager?.setActionName("Delete QC Note")
+    }
+
+    /// Deletes every QC note of the open episode as one undo step.
+    func clearTheaterQCNotes(undoManager: UndoManager?) {
+        guard let session = theaterQC, !session.notes.isEmpty else { return }
+        undoManager?.beginUndoGrouping()
+        for note in session.notes {
+            removeTheaterQCNote(note, scope: session.scope, store: session.store, undoManager: undoManager)
+        }
+        undoManager?.endUndoGrouping()
+        undoManager?.setActionName("Clear QC Notes")
     }
 
     func setTheaterQCNoteResolved(_ resolved: Bool, noteID: UUID, undoManager: UndoManager?) {

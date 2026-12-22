@@ -17,6 +17,7 @@ from multi_lock_on_system_worker.line_polish import (
     validate_english_romaji_only,
 )
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.mlx_lm_session import translation_batch_lines, translation_temperature
 from multi_lock_on_system_worker.rate_limit import (
     RateLimitError,
     RateLimitEvent,
@@ -241,6 +242,7 @@ def run_generate_ai_draft(
     model = str(payload.get("model") or "gemini-4-hydrogen")
     base_url = optional_base_url(payload.get("baseURL"))
     temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.25)
+    temperature = translation_temperature(model, temperature)
     source_language = canonical_iso639_2(str(payload.get("sourceLanguage") or "jpn"))
     honorifics_policy = str(payload.get("honorificsPolicy") or "flag_mismatches")
     glossary = list(payload.get("glossary") or [])
@@ -253,6 +255,7 @@ def run_generate_ai_draft(
         engine=engine,
         model=model,
         text_keys=("text",),
+        max_lines=translation_batch_lines(engine),
     )
     total_batches = max(1, len(batches))
     usage = TokenUsageAccumulator()

@@ -31,13 +31,16 @@ enum CombineLinesCopy {
         count > 1 ? "Combine Selected Lines" : "Combine with Next"
     }
 
-    static func help(selected count: Int, issue: CueCoalescingEngine.CombineIssue? = nil) -> String {
+    /// `keepsFirst` is false where combining two lines joins their text, as in Sub Compare.
+    static func help(selected count: Int, issue: CueCoalescingEngine.CombineIssue? = nil, keepsFirst: Bool = true) -> String {
         switch issue {
         case .apart: "Select lines that follow each other in the same zone to combine them"
         case .locked: "Unlock every selected line to combine them"
         case nil:
             count > 1
                 ? "Combine the \(count) selected lines into one. A repeated line is kept once (⌥⌘M, undo with ⌘Z)"
+                : keepsFirst
+                ? "Keep this line's text and extend its end time through the next line"
                 : "Combine this line with the next one in its zone. A repeated line is kept once (⌥⌘M, undo with ⌘Z). ⇧-click or ⌘-click lines to combine several"
         }
     }
@@ -53,20 +56,35 @@ extension SubtitleCue {
 
     var isSign: Bool { isTypeset || isTypesetSweepProbe }
 
+    /// Speech belongs to a time range, so the parts of one line often repeat it.
+    fileprivate static func speech(_ text: KeyPath<SubtitleCue, String>, in parts: [SubtitleCue]) -> String {
+        parts.map { $0[keyPath: text] }
+            .reduce(into: [String]()) { if !$1.isEmpty, !$0.contains($1) { $0.append($1) } }
+            .joined(separator: " ")
+    }
+
+    /// Keeps the subtitle of this cue as it is and stays on screen until `next` ends.
+    fileprivate func extend(through next: SubtitleCue) {
+        let parts = [self, next]
+        let original = Self.speech(\.sttOriginal, in: parts), romanized = Self.speech(\.sttRomanized, in: parts)
+        let english = Self.speech(\.sttEnglish, in: parts)
+        endMs = max(endMs, next.endMs)
+        sttOriginal = original
+        sttRomanized = romanized
+        sttEnglish = english
+        isBookmarked = isBookmarked || next.isBookmarked
+        userModifiedTiming = true
+    }
+
     /// Turns this cue, the first of `parts`, into their combination.
     fileprivate func combine(_ parts: [SubtitleCue], into combination: CueCombination, byHand: Bool) {
         let sources = combination.sourceIDs.compactMap { id in parts.first { $0.uid == id } }
         func lines(_ text: KeyPath<SubtitleCue, String>) -> String {
             sources.map { $0[keyPath: text] }.filter { !$0.isEmpty }.joined(separator: "\n")
         }
-        // Speech belongs to a time range, so the parts of one line often repeat it.
-        func speech(_ text: KeyPath<SubtitleCue, String>) -> String {
-            parts.map { $0[keyPath: text] }
-                .reduce(into: [String]()) { if !$1.isEmpty, !$0.contains($1) { $0.append($1) } }
-                .joined(separator: " ")
-        }
         let engineA = lines(\.engineAText), engineB = lines(\.engineBText)
-        let original = speech(\.sttOriginal), romanized = speech(\.sttRomanized), english = speech(\.sttEnglish)
+        let original = Self.speech(\.sttOriginal, in: parts), romanized = Self.speech(\.sttRomanized, in: parts)
+        let english = Self.speech(\.sttEnglish, in: parts)
         let reasons = sources.flatMap(\.flagReasons).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
 
         if sources.count == 1, let source = sources.first, source !== self {
@@ -181,14 +199,25 @@ extension AppModel {
 
     // MARK: - Cues
 
-    /// Combines `uid` with the next cue in its zone, with one `⌘Z` step.
+    /// Extends the cue through the next one in its zone and removes that one, with one `⌘Z` step. The text of the
+    /// cue stays as it is. Refused while its times are locked, or while the next cue has any lock.
     func combineCueWithNext(uid: UUID, undoManager: UndoManager? = nil) {
         lastBatchSkippedLockedCount = 0
-        guard flushPendingCueEdits(), let cue = fetchCue(uid: uid) else { return }
-        guard let next = CueCoalescingEngine.next(
-            after: uid, in: Self.lines(fetchCues(for: cue.jobUID), selected: [uid])
-        ) else { return }
-        combineCues([uid, next], undoManager: undoManager)
+        guard flushPendingCueEdits(), let cue = fetchCue(uid: uid), let job = fetchJob(uid: cue.jobUID) else { return }
+        let cues = fetchCues(for: job.uid)
+        guard let nextUID = CueCoalescingEngine.next(after: uid, in: Self.lines(cues, selected: [uid])),
+              let next = cues.first(where: { $0.uid == nextUID }) else { return }
+        guard cue.cueLocks.canMutateTiming, next.cueLocks.permits(structural: true) else {
+            lastBatchSkippedLockedCount = 1
+            return
+        }
+        let previous = CueBatchState(job, cues: cues, selection: selectedCueUID)
+        cue.extend(through: next)
+        container.mainContext.delete(next)
+        if selectedCueUID == nextUID { selectedCueUID = uid }
+        reindexCues(for: job.uid)
+        lineSelection = LineSelection()
+        finishCueBatch(previous, name: "Combine Lines", manager: undoManager)
     }
 
     /// Combines consecutive cues into the first one, with one `⌘Z` step. Locked cues are never changed.

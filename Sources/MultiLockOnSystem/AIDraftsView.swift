@@ -139,10 +139,24 @@ struct AIDraftsPage: View {
             .accessibilityLabel("AI Drafts Workspace Mode")
 
             Spacer(minLength: 0)
+
+            clearDraftsButton
         }
         .padding(.vertical, Space.sm)
         .gridProbe("ai-drafts-mode-switcher", area: "page")
         .padding(.horizontal, Space.margin)
+    }
+
+    private var clearDraftsButton: some View {
+        let isBusy = model.aiDraftsIsGenerating || model.relayIsTranslating
+        let count = model.aiDraftsWorkspaceMode == .episodeDraft ? model.aiDraftsRows.count : model.relayDraftItems.count
+        return ClearContentsButton(
+            "Clear Drafts", isDisabled: isBusy || !model.canClearDrafts,
+            help: isBusy ? "Stop the AI Draft before you clear it" : "Clear the drafts in this mode and keep their source cues",
+            message: "This clears \(count) draft \(count == 1 ? "cue" : "cues") with your edits and approvals. The source cues stay. ⌘Z brings the drafts back."
+        ) {
+            model.clearDrafts(undoManager: undoManager)
+        }
     }
 
     private var episodeDraftBody: some View {

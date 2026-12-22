@@ -268,6 +268,9 @@ final class AppModel {
         ]
     }
 
+    /// Theater QC covers the main window. The pop-out monitor shows it otherwise.
+    var isTheaterQCEmbedded: Bool { theaterQC != nil && popOutMonitorMode != .theaterQC }
+
     /// Prepares the multi-monitor Pop-Out Video Monitor for a job or Sub Compare session, pausing all inline players.
     func preparePopOutVideoPlayer(
         title: String,
@@ -299,7 +302,7 @@ final class AppModel {
 
     /// Teardown always runs, even if a later request supersedes the pending open.
     private func transitionPopOut(to mode: PopOutMonitorMode?, open: @escaping (AppModel) -> Void) {
-        if mode == .theaterQC, popOutMonitorMode == .theaterQC { return }
+        if mode == .theaterQC, popOutMonitorMode == .theaterQC, theaterQC != nil { return }
         let token = UUID()
         popOutGeneration = token
         let prior = popOutTeardownTask
@@ -327,7 +330,7 @@ final class AppModel {
         }
     }
 
-    /// Tears down `popOutPlayer` cleanly when the pop-out window closes (or returns Theater QC cleanly).
+    /// Ends whatever the pop-out monitor shows. **Done**, Esc, the close button and quitting all come here.
     func handlePopOutMonitorWindowClosed() {
         isPopOutMonitorOpen = false
         transitionPopOut(to: nil) { _ in }
@@ -917,6 +920,8 @@ final class AppModel {
 
     // MARK: - 12-11 Native PGS / Standalone `.sup` Bitmap Probing (`AppModel+BitmapSources.swift`)
     var nativeBitmapProbeByJobUID: [UUID: NativeBitmapSubtitleTrackProbe] = [:]
+    /// 17c which English track repeats each hardsub or bitmap episode's on-screen subtitles.
+    var honorificsSourceMatches: [UUID: HonorificsSourceMatch] = [:]
     var isProbingNativeBitmap: Bool = false
     @ObservationIgnored var nativeBitmapProbeTask: Task<Void, Never>? = nil
     var isBatchRunning: Bool = false {

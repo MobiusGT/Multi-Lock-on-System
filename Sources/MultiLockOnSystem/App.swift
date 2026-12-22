@@ -19,6 +19,7 @@ struct MultiLockOnSystemApp: App {
     @State private var model = AppModel(container: Store.makeContainer())
     @ObservedObject private var menuState = MenuState.shared
     @AppStorage(AppAppearanceMode.storageKey) private var appearance: AppAppearanceMode = .system
+    @State private var titleBarHeight: CGFloat = 0
 
     // Only the light/dark capture runner drives NSApp.appearance itself.
     private let capturesBothSchemes = ProcessInfo.processInfo.environment["APP_SNAPSHOT"]?.isEmpty == false
@@ -37,7 +38,9 @@ struct MultiLockOnSystemApp: App {
                 .themed()
                 .preferredColorScheme(preferredScheme)
                 .overlay { if GridOverlay.enabled { GridOverlay() } }
-                .frame(minWidth: LayoutMetric.windowMinWidth, minHeight: LayoutMetric.windowMinHeight)
+                // The title bar counts toward the minimum, so the whole window goes down to 880×560.
+                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { titleBarHeight = $0 }
+                .frame(minWidth: LayoutMetric.windowMinWidth, minHeight: LayoutMetric.windowMinHeight - titleBarHeight)
                 .noInitialFocus()
                 .onAppear {
                     let activeModel = model

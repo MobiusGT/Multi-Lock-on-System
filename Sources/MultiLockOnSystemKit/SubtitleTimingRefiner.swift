@@ -5,7 +5,7 @@ import Foundation
 /// Each cue is followed by its own strokes (`SubtitleStrokeTemplate`), so a moving background, a scene cut or a
 /// camera pan behind a still subtitle never moves its times or splits it. Readings of one subtitle that OCR
 /// spelled differently show the same strokes and become one cue. No seeking takes place, so files with sparse
-/// keyframes keep their real frame times.
+/// keyframes keep their real frame times, and each frame brings its own time, so a variable frame rate does too.
 ///
 /// Pass every decoded frame of one Crop Zone to `consume` in order, then call `finish`.
 public struct SubtitleTimingRefiner {
@@ -17,6 +17,10 @@ public struct SubtitleTimingRefiner {
     private static let longestReachMs = 15_000
     /// Contrast above this means the subtitle is on screen.
     private static let visible = 0.6
+    /// A fade can be followed this many frames past the last clear one.
+    private static let fadeFrames = 4
+    /// An edge this close to a major shot cut belongs on the cut, unless the strokes say otherwise.
+    private static let cutToleranceMs = 120
 
     private struct Pending {
         var cue: ClusteredCue
@@ -68,7 +72,7 @@ public struct SubtitleTimingRefiner {
     }
 
     public mutating func consume(_ frame: SubtitleLumaFrame) {
-        if isNeeded(frame.timestampMs) { frames.append(frame) }
+        if isNeeded(frame) { frames.append(frame) }
         while let next = pending.first, frame.timestampMs >= next.limitMs, resolveNext(atEnd: false) {}
     }
 
@@ -101,19 +105,25 @@ public struct SubtitleTimingRefiner {
         return (0..<count).map { values[$0 * (values.count - 1) / (count - 1)] }
     }
 
-    private func isNeeded(_ time: Int) -> Bool {
+    private func isNeeded(_ frame: SubtitleLumaFrame) -> Bool {
         for item in pending {
-            if item.firstMs - Self.reachMs > time { return false }
-            if isNeeded(time, by: item) { return true }
+            if item.firstMs - Self.reachMs > lastMs(of: frame) { return false }
+            if isNeeded(frame, by: item) { return true }
         }
         return false
     }
 
     /// The middle of a long cue is only needed at its reference times.
-    private func isNeeded(_ time: Int, by item: Pending) -> Bool {
-        guard time >= item.firstMs - Self.reachMs, time <= item.limitMs else { return false }
-        return time <= item.firstMs + 400 || time >= item.lastMs - 400
-            || item.referenceTimes.contains { abs($0 - time) <= Int(frameMs) }
+    private func isNeeded(_ frame: SubtitleLumaFrame, by item: Pending) -> Bool {
+        let from = frame.timestampMs, to = lastMs(of: frame)
+        guard to >= item.firstMs - Self.reachMs, from <= item.limitMs else { return false }
+        return from <= item.firstMs + 400 || to >= item.lastMs - 400
+            || item.referenceTimes.contains { $0 >= from - Int(frameMs) && $0 <= to + Int(frameMs) }
+    }
+
+    /// The last millisecond that shows the frame. A file without repeated frames can hold one for seconds.
+    private func lastMs(of frame: SubtitleLumaFrame) -> Int {
+        max(frame.timestampMs, (frame.endMs ?? frame.timestampMs) - 1)
     }
 
     /// Index of the frame on screen at `time`.
@@ -126,7 +136,7 @@ public struct SubtitleTimingRefiner {
     /// Returns false when the cue is still visible at the end of its window and needs more frames.
     private mutating func resolveNext(atEnd: Bool) -> Bool {
         let item = pending[0]
-        let window = frames.filter { isNeeded($0.timestampMs, by: item) }
+        let window = frames.filter { isNeeded($0, by: item) }
         var track = Track(cue: item.cue)
 
         if let (template, references, span) = follow(item, in: window) {
@@ -136,7 +146,8 @@ public struct SubtitleTimingRefiner {
             }
             track.template = template
             track.references = references
-            track.cue.setExactTimes(window[span.lowerBound].timestampMs, endTime(of: span.upperBound, in: window))
+            let exact = onShotCuts(withFades(span, template, in: window), template, in: window)
+            track.cue.setExactTimes(window[exact.lowerBound].timestampMs, endTime(of: exact.upperBound, in: window))
         } else if let span = search(item, in: window) {
             track.cue.setExactTimes(window[span.lowerBound].timestampMs, endTime(of: span.upperBound, in: window))
         }
@@ -145,11 +156,12 @@ public struct SubtitleTimingRefiner {
         pending.removeFirst()
         resolvedCount += 1
         onResolve(resolvedCount)
-        frames = frames.filter { isNeeded($0.timestampMs) }
+        frames = frames.filter { isNeeded($0) }
         return true
     }
 
     private func endTime(of index: Int, in window: [SubtitleLumaFrame]) -> Int {
+        if let end = window[index].endMs { return end }
         let time = Double(window[index].timestampMs) + frameMs
         guard index + 1 < window.count, Double(window[index + 1].timestampMs) < time + frameMs / 2 else { return Int(time.rounded()) }
         return window[index + 1].timestampMs
@@ -183,7 +195,7 @@ public struct SubtitleTimingRefiner {
         let scores = window.map { template.visibility(in: $0).presence }
         let slack = Int(frameMs) + 1
         let sampled = window.indices.filter {
-            window[$0].timestampMs >= item.firstMs - slack && window[$0].timestampMs <= item.lastMs + slack && scores[$0] >= Self.visible
+            lastMs(of: window[$0]) >= item.firstMs - slack && window[$0].timestampMs <= item.lastMs + slack && scores[$0] >= Self.visible
         }
         guard let first = sampled.first, let last = sampled.last else { return nil }
         return Self.edge(from: first, step: -1, scores)...Self.edge(from: last, step: 1, scores)
@@ -206,6 +218,59 @@ public struct SubtitleTimingRefiner {
             probe += step
         }
         return edge
+    }
+
+    /// Adds the first and last frames of a fade, which are too faint for `edge` to see letter by letter.
+    ///
+    /// All strokes of the subtitle's own template together must stand out from the frames beyond the fade and lose
+    /// strength step by step. A cut loses it at once. The walk stays inside the shot, because the level of another
+    /// background says nothing.
+    private func withFades(
+        _ span: ClosedRange<Int>, _ template: SubtitleStrokeTemplate, in window: [SubtitleLumaFrame]
+    ) -> ClosedRange<Int> {
+        func walk(from start: Int, step: Int) -> Int {
+            var strengths: [Double] = []
+            var index = start
+            while strengths.count <= Self.fadeFrames + 5, window.indices.contains(index) {
+                strengths.append(template.strength(in: window[index]))
+                // Going back, the first frame of a shot is the last one of interest. Going on, it is the first of no interest.
+                if step < 0, window[index].startsShot { break }
+                index += step
+                if step > 0, window.indices.contains(index), window[index].startsShot { break }
+            }
+            let beyond = strengths.dropFirst(Self.fadeFrames + 1).sorted()
+            guard beyond.count >= 3 else { return start }
+            let floor = beyond[beyond.count / 2], needed = max(0.05, beyond[beyond.count - 1] - beyond[0])
+            var edge = 0
+            while edge < Self.fadeFrames {
+                let last = strengths[edge] - floor, next = strengths[edge + 1] - floor
+                guard next > needed, next >= 0.35 * last, last - next > 0.02 else { break }
+                edge += 1
+            }
+            return start + step * edge
+        }
+        return walk(from: span.lowerBound, step: -1)...walk(from: span.upperBound, step: 1)
+    }
+
+    /// Moves an edge onto a major shot cut nearby when the frames in between do not contradict it. Compression blurs
+    /// the first frames of a shot, and a new background can look like faint strokes, so both can shift an edge.
+    private func onShotCuts(
+        _ span: ClosedRange<Int>, _ template: SubtitleStrokeTemplate, in window: [SubtitleLumaFrame]
+    ) -> ClosedRange<Int> {
+        /// `boundary` is the first frame of what follows: of the subtitle at its start, of the empty screen at its end.
+        func snapped(_ boundary: Int, isStart: Bool) -> Int {
+            let time = window[boundary].timestampMs
+            let nearby = window.indices.filter { window[$0].startsShot && abs(window[$0].timestampMs - time) <= Self.cutToleranceMs }
+            guard let cut = nearby.min(by: { abs(window[$0].timestampMs - time) < abs(window[$1].timestampMs - time) }),
+                  cut != boundary else { return boundary }
+            let between = (min(cut, boundary)..<max(cut, boundary)).map { template.strength(in: window[$0]) }
+            let losesFrames = isStart == (cut > boundary)
+            // Clear strokes stay, and frames without any trace of the subtitle are not added.
+            return between.allSatisfy { losesFrames ? $0 < 0.35 : $0 >= 0.2 } ? cut : boundary
+        }
+        let start = snapped(span.lowerBound, isStart: true)
+        let end = span.upperBound + 1 < window.count ? snapped(span.upperBound + 1, isStart: false) - 1 : span.upperBound
+        return start <= end ? start...end : span
     }
 
     /// Reads the frames between the samples around each end when there are no steady strokes to follow.

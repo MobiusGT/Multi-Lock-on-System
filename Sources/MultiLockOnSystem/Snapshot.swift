@@ -23,7 +23,7 @@ enum Snapshot {
         func updateNSView(_ view: Probe, context: Context) {}
     }
 
-    static func runIfRequested(model: AppModel, openSettings: OpenSettingsAction) {
+    static func runIfRequested(model: AppModel, openSettings: OpenSettingsAction, openWindow: OpenWindowAction) {
         let env = ProcessInfo.processInfo.environment
         guard let dir = env["APP_SNAPSHOT"], !dir.isEmpty else { return }
         guard Store.isOverridden else {
@@ -158,7 +158,7 @@ enum Snapshot {
                 if only == nil || only?.contains("theater-qc") == true {
                     model.sidebar = .captureQueue
                     resize()
-                    await captureTheaterQC(model: model, dir: dir, mode: mode)
+                    await captureTheaterQC(model: model, dir: dir, mode: mode, openWindow: openWindow)
                 }
                 if only == nil || only?.contains("sheets") == true {
                     resize()
@@ -335,7 +335,9 @@ enum Snapshot {
     // MARK: Theater QC
 
     /// Opens a short generated clip with a burned-in line, and captures Bands and Overlay.
-    private static func captureTheaterQC(model: AppModel, dir: String, mode: String) async {
+    private static func captureTheaterQC(
+        model: AppModel, dir: String, mode: String, openWindow: OpenWindowAction
+    ) async {
         guard let ffmpeg = model.dependencies.probes[.ffmpeg]?.executablePath,
               let clip = await makeTheaterQCClip(ffmpeg: ffmpeg) else {
             print("SNAPSHOT missing theater-qc: FFmpeg could not make the test clip")
@@ -375,14 +377,17 @@ enum Snapshot {
             model.setTheaterQCLayout(layout)
             try? await Task.sleep(for: .seconds(1.2))
             let main = NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
-            guard let sheet = main?.attachedSheet else {
-                print("SNAPSHOT missing \(name) sheet")
-                continue
-            }
-            capture(to: "\(dir)/\(name)-\(mode).png", window: sheet)
+            capture(to: "\(dir)/\(name)-\(mode).png", window: main)
         }
-        // The pop-out monitor at its minimum size. The sheet closes while it is open.
         model.setTheaterQCLayout(.bands)
+        model.quickMarkTheaterQCNote(undoManager: nil)
+        model.theaterQC?.showsDrawer = true
+        try? await Task.sleep(for: .seconds(1.2))
+        capture(to: "\(dir)/theater-qc-notes-\(mode).png")
+        model.theaterQC?.showsDrawer = false
+        if mode == "light" { await checkTheaterQCResize(model: model, dir: dir) }
+
+        // The pop-out monitor at its minimum size. The main window shows its workspace while it is open.
         model.popOutMonitorMode = .theaterQC
         let monitor = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 640, height: 400),
                                styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -397,13 +402,124 @@ enum Snapshot {
         model.closeTheaterQC()
         monitor.contentView = nil
         monitor.close()
-        model.popOutMonitorMode = nil
         try? await Task.sleep(for: .seconds(0.6))
         await model.theaterQCTeardownTask?.value
+        if mode == "light" { await checkPopOutWindow(model: model, scope: .job(job.uid), openWindow: openWindow) }
         cues.forEach(context.delete)
         context.delete(job)
         try? context.save()
         try? FileManager.default.removeItem(at: clip.deletingLastPathComponent())
+    }
+
+    /// 17c: the main window must take every size while Theater QC is open inside it, from code and by its corner.
+    private static func checkTheaterQCResize(model: AppModel, dir: String) async {
+        guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else { return }
+        let original = window.frame
+        for layout in [TheaterQCSubtitleLayout.bands, .overlay] {
+            model.setTheaterQCLayout(layout)
+            for size in [NSSize(width: 880, height: 560), NSSize(width: 1160, height: 760), NSSize(width: 1440, height: 900)] {
+                window.setFrame(NSRect(origin: .zero, size: size), display: true)
+                try? await Task.sleep(for: .seconds(0.8))
+                let name = "theater-qc-resize-\(layout.rawValue)-\(Int(size.width))x\(Int(size.height))"
+                // A Mac's screen can be shorter than the largest size.
+                let limit = window.screen?.visibleFrame.size ?? size
+                let expected = NSSize(width: min(size.width, limit.width), height: min(size.height, limit.height))
+                report(name, window.frame.size == size || window.frame.size == expected, "\(window.frame.size)")
+                capture(to: "\(dir)/\(name).png", window: window)
+            }
+            window.setFrame(NSRect(x: 40, y: 200, width: 1000, height: 640), display: true)
+            for change in [NSSize(width: -120, height: -80), NSSize(width: 160, height: 60)] {
+                let before = window.frame.size
+                await dragCorner(of: window, by: change)
+                let after = window.frame.size
+                let expected = NSSize(width: before.width + change.width, height: before.height + change.height)
+                report(
+                    "theater-qc-drag-\(layout.rawValue)",
+                    abs(after.width - expected.width) <= 4 && abs(after.height - expected.height) <= 4, "\(before) to \(after)"
+                )
+            }
+        }
+        model.setTheaterQCLayout(.bands)
+        window.setFrame(original, display: true)
+        try? await Task.sleep(for: .seconds(0.4))
+    }
+
+    /// Posts the drag to this process only, so the pointer on screen stays where it is.
+    private static func dragCorner(of window: NSWindow, by change: NSSize) async {
+        let start = NSPoint(x: window.frame.width - 2, y: 2)
+        func post(_ type: NSEvent.EventType, at fraction: CGFloat) {
+            let point = NSPoint(x: start.x + change.width * fraction, y: start.y - change.height * fraction)
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { return }
+            NSApp.postEvent(event, atStart: false)
+        }
+        post(.leftMouseDown, at: 0)
+        // The window measures from the first move, so a tiny one comes first.
+        post(.leftMouseDragged, at: 0.01)
+        for step in 1...8 { post(.leftMouseDragged, at: CGFloat(step) / 8) }
+        post(.leftMouseUp, at: 1)
+        try? await Task.sleep(for: .seconds(1))
+    }
+
+    /// 17c: **Done** and the red button must both close the real pop-out window and leave nothing behind,
+    /// and the window must show Theater QC again each time it opens.
+    private static func checkPopOutWindow(model: AppModel, scope: TheaterQCScope, openWindow: OpenWindowAction) async {
+        func monitor() -> NSWindow? {
+            NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.hasPrefix(AppWindowID.popOutMonitor) == true }
+        }
+        func wait(_ condition: () -> Bool) async -> Bool {
+            for _ in 0..<50 where !condition() { try? await Task.sleep(for: .seconds(0.1)) }
+            return condition()
+        }
+        for close in ["done", "red-button", "done-again"] {
+            model.preparePopOutTheaterQC(scope: scope)
+            openWindow(id: AppWindowID.popOutMonitor)
+            let opened = await wait {
+                monitor() != nil && model.isPopOutMonitorOpen && model.popOutMonitorMode == .theaterQC
+                    && model.theaterQC != nil && model.theaterQCPlayer.isFileLoaded
+            }
+            report("theater-qc-popout-open-before-\(close)", opened, "mode \(String(describing: model.popOutMonitorMode))")
+            guard let window = monitor() else { return }
+            try? await Task.sleep(for: .seconds(0.5))
+            if close == "red-button" {
+                window.performClose(nil)
+            } else {
+                await clickDone(in: window)
+            }
+            let closed = await wait {
+                monitor() == nil && !model.isPopOutMonitorOpen && model.popOutMonitorMode == nil && model.theaterQC == nil
+            }
+            await model.popOutTeardownTask?.value
+            await model.theaterQCTeardownTask?.value
+            report(
+                "theater-qc-popout-\(close)", closed && model.theaterQCPlayer.loadedVideoURL == nil,
+                "window \(monitor() != nil), mode \(String(describing: model.popOutMonitorMode)), session \(model.theaterQC != nil)"
+            )
+            if !closed { window.close() }
+        }
+    }
+
+    /// **Done** sits at the end of the top bar. A click reaches it while another app has the keyboard; Esc would not.
+    private static func clickDone(in window: NSWindow) async {
+        guard let content = window.contentView else { return }
+        let inset = Space.lg * 2 + Space.md
+        let top = window.frame.height - window.contentLayoutRect.maxY
+        let point = NSPoint(x: content.bounds.width - inset, y: window.frame.height - top - inset)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: type == .leftMouseDown ? 1 : 0
+            ) else { return }
+            NSApp.postEvent(event, atStart: false)
+            try? await Task.sleep(for: .seconds(0.1))
+        }
+    }
+
+    private static func report(_ name: String, _ passed: Bool, _ detail: String) {
+        print(passed ? "SNAPSHOT check \(name): PASS" : "SNAPSHOT missing \(name): \(detail)")
     }
 
     private static func makeTheaterQCClip(ffmpeg: String) async -> URL? {

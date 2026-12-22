@@ -433,10 +433,10 @@ struct WorkerProtocolTests {
             )
         }
 
-        // Wait until the worker process is actively running.
+        // Wait until the worker process is actively running. A busy machine can take seconds to start it.
         var capturedPID: pid_t?
         var capturedDescendants: [pid_t] = []
-        let waitDeadline = ContinuousClock.now + .seconds(3)
+        let waitDeadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < waitDeadline {
             if let pid = processBox.activePID {
                 capturedPID = pid

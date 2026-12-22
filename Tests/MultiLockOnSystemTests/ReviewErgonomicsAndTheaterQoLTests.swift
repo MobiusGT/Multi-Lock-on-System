@@ -631,7 +631,7 @@ struct ReviewErgonomicsAndTheaterQoLTests {
             }
         }
         verify(!locks.isEmpty) { _ = model.splitCue(uid: id, undoManager: $0) }
-        verify(!locks.isEmpty) { model.combineCueWithNext(uid: id, undoManager: $0) }
+        verify(!locks.canMutateTiming) { model.combineCueWithNext(uid: id, undoManager: $0) }
         verify(!locks.isEmpty) { model.deleteCue(uid: id, undoManager: $0) }
     }
 

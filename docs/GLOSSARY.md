@@ -46,6 +46,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Onion-Skin Verify | A translucent overlay of a reference frame or subtitle band on the video player for checking placement | ghost, overlay compare |
 | Bands | The Theater QC layout that shrinks the video slightly and shows subtitles in dark bands above and below it, clear of burned-in text | letterbox mode, black bars |
 | Overlay | The Theater QC layout that draws subtitles on the full-frame video as players do | normal mode, burned view |
+| Source: eng / Source: enm | Which English track is true to burned-in or bitmap subtitles: `enm` when the source keeps honorifics, `eng` when it has none | honorifics match, accuracy |
 | Light Scan / Deep Scan | Auto-Detect Zones on one frame every 10 s, or on every frame. **Default Scan** reads one frame per second | quick scan, full scan |
 | `mls-cli` | The command-line tool inside the app bundle for offline QC, export, archive checks and the CC0 sample. It never calls AI | CLI app, terminal mode |
 | Dependency | An external binary, Python environment, or local model managed under Settings > Dependencies | requirement, tool, runtime |
@@ -62,13 +63,14 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Verify | Mark a cue reviewed and accepted (`Return` in Flagged Review, `⌘Return` in STT Compare) | Approve, Accept, Check, Confirm |
 | Mark as Noise | Exclude a false detection or baked-in source sign from exported subtitles | Ignore, Suppress, Trash |
 | Split Cue | Divide one cue into two sequential cues at the midpoint | Break, Cut Cue |
-| Combine with Next | Turn the selected cue and the next one in its zone into one cue. A repeated line is kept once | Join, Merge |
-| Combine Selected Lines | Do the same with every cue picked with `⇧`-click or `⌘`-click | Join Lines, Merge Cues |
+| Combine with Next | Keep the selected cue's text, extend its end time through the next cue in its zone, and remove that next cue. In Sub Compare it joins the text of both Master rows | Join, Merge |
+| Combine Selected Lines | Join every cue picked with `⇧`-click or `⌘`-click | Join Lines, Merge Cues |
 | Combine Near-Duplicates | Combine every group of Near-Duplicates in one `⌘Z` step | Deduplicate, Clean Up |
 | Copy to Editor | Replace the cue's editable OCR text with the STT Translation (logging rationale if QA tracking is on) | Use Translation, Apply STT |
 | Insert Below | Append the STT Translation below the current OCR text | Append Translation |
 | Test Engine | Run a 1-second connectivity/load sanity check on one stage engine | Ping, Probe, Validate |
 | Install / Update | Install or upgrade a dependency (`uv`, `ffmpeg`, worker `.venv`, or local model) | Setup, Download Tool, Fetch |
 | Locate… | Choose a custom binary path for `uv` or `ffmpeg` | Browse, Pick Binary |
+| Clear … | Empty one workspace after a confirmation: **Clear Queue**, **Clear Bitmap Session**, **Clear Cues**, **Clear STT Results**, **Clear Drafts**, **Clear Comparison**, **Clear Timing Queue**, **Clear Karaoke**, **Clear Custom Entries**, **Clear QC Notes**. The button always names what it clears | Reset, Wipe, Empty |
 | Export… | Write `.srt`, styled `.ass`, and optional `_release_notes.md` beside the source video or chosen folder | Save As, Generate Subs |
 | Delete | Permanently remove a cue, preset, or cached model (undoable for cues/presets; confirmed for cached files) | Erase, Clear, Remove |

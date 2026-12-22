@@ -76,3 +76,29 @@ private struct WindowHook: NSViewRepresentable {
         }
     }
 }
+
+/// Hides the window's toolbar and keeps its title bar buttons, which `toolbarVisibility` would hide too.
+struct WindowToolbarHider: NSViewRepresentable {
+    let isHidden: Bool
+
+    func makeNSView(context: Context) -> Host { Host() }
+    func updateNSView(_ view: Host, context: Context) { view.isToolbarHidden = isHidden }
+    static func dismantleNSView(_ view: Host, coordinator: ()) { view.isToolbarHidden = false }
+
+    final class Host: NSView {
+        var isToolbarHidden = false {
+            didSet { if isToolbarHidden != oldValue { apply() } }
+        }
+
+        private func apply() {
+            window?.toolbar?.isVisible = !isToolbarHidden
+            // The page underneath would still paint its title bar across the view that replaces it.
+            window?.titlebarAppearsTransparent = isToolbarHidden
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if isToolbarHidden { apply() }
+        }
+    }
+}

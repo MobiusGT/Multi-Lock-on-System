@@ -235,6 +235,23 @@ enum PsychoFrameWaveformSlicer {
     }
 }
 
+extension PlaybackClock {
+    /// Times for a leaf view, for as long as the view exists. `times(every:)` ends for good when no media is open,
+    /// so a view that appears before its video, or outlives it, would never move again.
+    func ticks(every interval: Duration) -> AsyncStream<CMTime> {
+        AsyncStream(unfolding: { [weak self] in
+            while !Task.isCancelled {
+                guard let isOpen = await self?.isOpen else { return nil }
+                do { try await Task.sleep(for: isOpen ? interval : .milliseconds(200)) } catch { return nil }
+                if await self?.isOpen == true { return await self?.currentTime }
+            }
+            return nil
+        })
+    }
+
+    private var isOpen: Bool { mediaTime != nil }
+}
+
 @MainActor
 protocol AudioTransport: AnyObject {
     func relinquishAudio() -> Task<Void, Never>?
@@ -259,6 +276,11 @@ final class PlaybackAudioOwnership {
         }
         owner = next
         return handoff
+    }
+
+    /// Call once `transport` is silent for good. A later owner keeps the audio.
+    func release(_ transport: any AudioTransport) {
+        if owner === transport { owner = nil }
     }
 }
 
@@ -766,6 +788,7 @@ final class PsychoFramePlayerController: AudioTransport {
         await transport?.value
         await loading?.value
         await engine.teardown()
+        audioOwnership?.release(self)
         previewIsPlaying = false
         isPreviewMode = false
         isFileLoaded = false

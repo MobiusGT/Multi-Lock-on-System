@@ -48,7 +48,7 @@ struct ReviewKeyMonitor: NSViewRepresentable {
 
     func updateNSView(_ view: Host, context: Context) {
         view.handle = { [model, tab, handle] key in
-            model.sidebar == tab && !model.showKitGallery && handle(key)
+            model.sidebar == tab && !model.showKitGallery && !model.isTheaterQCEmbedded && handle(key)
         }
     }
 
@@ -119,6 +119,7 @@ struct ReviewSignTag: View {
 struct CombineLinesButton: View {
     let selectedCount: Int
     let issue: CueCoalescingEngine.CombineIssue?
+    var keepsFirst = true
     let action: () -> Void
 
     var body: some View {
@@ -129,7 +130,7 @@ struct CombineLinesButton: View {
         .controlSize(.small)
         .fixedSize()
         .disabled(issue != nil)
-        .help(CombineLinesCopy.help(selected: selectedCount, issue: issue))
+        .help(CombineLinesCopy.help(selected: selectedCount, issue: issue, keepsFirst: keepsFirst))
     }
 }
 

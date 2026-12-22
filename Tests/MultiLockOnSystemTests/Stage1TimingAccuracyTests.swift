@@ -92,9 +92,10 @@ enum HardsubFixture {
         }
     }
 
-    /// Writes the clip and returns the container time of every frame in milliseconds.
+    /// Writes the clip and returns the container time of every frame in milliseconds. With `keeping`, the file leaves
+    /// the other frames out, which gives it a variable frame rate. They get the time of the next frame that is kept.
     static func write(
-        to url: URL, frames: Int, lines: [Line], sceneCuts: [Int] = [], pan: Double = 6, codec: [String],
+        to url: URL, frames: Int, lines: [Line], sceneCuts: [Int] = [], pan: Double = 6, codec: [String], keeping: [Int]? = nil,
         paint: (@Sendable (Int, CGContext) -> Void)? = nil
     ) throws -> [Int] {
         let ffmpeg = try #require(ffmpeg), ffprobe = try #require(ffprobe)
@@ -104,7 +105,8 @@ enum HardsubFixture {
         process.arguments = [
             "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "\(Int(size.width))x\(Int(size.height))",
             "-r", "24000/1001", "-i", "pipe:0",
-        ] + codec + [url.path]
+        ] + (keeping.map { ["-vf", "select='\(FFmpegStage1Pipeline.anyOf($0.map { "eq(n,\($0))" }))'", "-fps_mode", "passthrough"] } ?? [])
+            + codec + [url.path]
         process.standardInput = input
         try process.run()
         let bytesPerRow = Int(size.width) * 4
@@ -143,8 +145,9 @@ enum HardsubFixture {
             let seconds = Double(field.split(separator: ",").first ?? "") ?? Double(times.last ?? 0) / 1_000 + 1 / fps
             times.append(Int((seconds * 1_000).rounded()))
         }
-        try #require(times.count == frames)
-        return times
+        let kept = keeping ?? Array(0..<frames)
+        try #require(times.count == kept.count)
+        return (0..<frames).map { frame in times[min(kept.count - 1, kept.firstIndex { $0 >= frame } ?? kept.count - 1)] }
     }
 
     static func runStage1(
@@ -165,12 +168,16 @@ enum HardsubFixture {
     }
 }
 
-@Suite("Stage 1 timing on burned-in subtitles", .enabled(if: HardsubFixture.ffmpeg != nil && HardsubFixture.ffprobe != nil))
+// One clip at a time. ffmpeg and Vision fill every core, and other suites check wall-clock deadlines meanwhile.
+@Suite(
+    "Stage 1 timing on burned-in subtitles", .serialized,
+    .enabled(if: HardsubFixture.ffmpeg != nil && HardsubFixture.ffprobe != nil)
+)
 struct Stage1TimingAccuracyTests {
     /// Extracts the clip and checks that every line came back once, at its own frames.
     private func check(
         _ lines: [HardsubFixture.Line], frames: Int, sceneCuts: [Int] = [], pan: Double = 6, container: String = "avi",
-        topZone: Bool = false, toleranceMs: Int = 50, paint: (@Sendable (Int, CGContext) -> Void)? = nil
+        topZone: Bool = false, toleranceMs: Int = 50, keeping: [Int]? = nil, paint: (@Sendable (Int, CGContext) -> Void)? = nil
     ) async throws -> [CachedStage1Cue] {
         let root = FileManager.default.temporaryDirectory.appending(path: "timing-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -180,7 +187,7 @@ struct Stage1TimingAccuracyTests {
         let (times, cues) = try await Task.detached(executorPreference: MediaScanExecutor.shared) {
             let times = try HardsubFixture.write(
                 to: url, frames: frames, lines: lines, sceneCuts: sceneCuts, pan: pan,
-                codec: container == "avi" ? HardsubFixture.xvidAVI : HardsubFixture.h264MKV, paint: paint
+                codec: container == "avi" ? HardsubFixture.xvidAVI : HardsubFixture.h264MKV, keeping: keeping, paint: paint
             )
             return (times, try await HardsubFixture.runStage1(url, frames: frames, root: root, topZone: topZone))
         }.value
@@ -201,6 +208,38 @@ struct Stage1TimingAccuracyTests {
             .init("Look over there", 123..<135), .init("Run to the gate", 135..<147), .init("Do not stop now", 147..<158),
             .init("The store room is empty\nand nobody told us", 176..<262), .init("Hey.", 275..<291),
         ], frames: 310, sceneCuts: [62, 215], container: container)
+    }
+
+    @Test("NTSC film rate gives the container's own frame times, to the millisecond", arguments: ["avi", "mkv"])
+    func ntscFrameTimes(container: String) async throws {
+        _ = try await check([
+            .init("Everything is ready for tonight", 31..<86), .init("Look over there", 101..<119),
+            .init("They changed the lock again", 240..<283),
+        ], frames: 300, container: container, toleranceMs: 1)
+    }
+
+    @Test("A variable frame rate gives the container's own frame times, to the millisecond")
+    func variableFrameTimes() async throws {
+        // A still picture lets the file drop frames, so one frame stays on screen for up to a second.
+        let keeping = (0..<300).filter { ($0 % 5 != 2 && !(50..<74).contains($0) && !(130..<150).contains($0)) || [31, 86, 101, 160].contains($0) }
+        _ = try await check([
+            .init("Everything is ready for tonight", 31..<86), .init("They changed the lock again", 101..<160),
+        ], frames: 300, pan: 0, container: "mkv", toleranceMs: 1, keeping: keeping)
+    }
+
+    @Test("Lines that start and end on hard scene changes stay on them", arguments: ["avi", "mkv"])
+    func sceneChanges(container: String) async throws {
+        _ = try await check([
+            .init("They changed the lock again", 40..<96), .init("Where is everybody", 96..<130),
+        ], frames: 170, sceneCuts: [40, 96, 130], container: container, toleranceMs: 1)
+    }
+
+    @Test("Three-frame fades keep their first and last visible frame", arguments: [0.0, 4.0])
+    func shortFades(pan: Double) async throws {
+        // The fixture draws the first frame of a fade fully transparent, so the first visible one follows it.
+        _ = try await check([
+            .init("The night is almost over", 20..<80, fade: 4), .init("Wait for me", 95..<140, fade: 4),
+        ], frames: 170, pan: pan, container: "mkv", toleranceMs: 42)
     }
 
     @Test("Fades belong to the line")

@@ -22,6 +22,10 @@ private struct LumaClip {
     let count: Int
     var pan = 6
     var sceneCuts: [Int] = []
+    /// How clearly the subtitle shows in single frames, such as the blurry first frames of a shot.
+    var clarity: [Int: Double] = [:]
+    /// Frames that the file leaves out. The one before them stays on screen, as in a variable frame rate.
+    var dropped: Set<Int> = []
 
     static func ms(_ frame: Int) -> Int { Int((Double(frame) * 1_000 / fps).rounded()) }
 
@@ -108,7 +112,7 @@ private struct LumaClip {
         }
         let cues = CueClusterer.cluster(samples: samples, splitsOnAnyChange: true)
         var refiner = SubtitleTimingRefiner(cues: cues, fps: Self.fps, reader: reader)
-        for frame in 0..<count where !refiner.isComplete {
+        for frame in 0..<count where !refiner.isComplete && !dropped.contains(frame) {
             let scene = scenes[sceneCuts.count { $0 <= frame }]
             let offset = frame * pan % 640
             var luma: [UInt8] = []
@@ -116,13 +120,17 @@ private struct LumaClip {
             for y in 0..<Self.height { luma += scene[y * 1_280 + offset..<y * 1_280 + offset + Self.width] }
             for (index, line) in lines.enumerated() where line.frames.contains(frame) {
                 let edge = min(frame - line.frames.lowerBound + 1, line.frames.upperBound - frame)
-                let alpha = line.fade > 0 ? min(1, Double(edge) / Double(line.fade + 1)) : 1
+                let alpha = (line.fade > 0 ? min(1, Double(edge) / Double(line.fade + 1)) : 1) * (clarity[frame] ?? 1)
                 for pixel in drawings[index].pixels {
                     let cover = pixel.cover * alpha
                     luma[pixel.index] = UInt8(Double(luma[pixel.index]) * (1 - cover) + pixel.fill * cover)
                 }
             }
-            refiner.consume(SubtitleLumaFrame(timestampMs: Self.ms(frame), width: Self.width, height: Self.height, luma: luma))
+            let next = (frame + 1..<count).first { !dropped.contains($0) }
+            refiner.consume(SubtitleLumaFrame(
+                timestampMs: Self.ms(frame), endMs: next.map(Self.ms), startsShot: sceneCuts.contains(frame),
+                width: Self.width, height: Self.height, luma: luma
+            ))
         }
         return refiner.finish()
     }
@@ -179,6 +187,97 @@ struct SubtitleTimingRefinerTests {
             .init("The night is almost over", 20..<80, fade: 6), .init("Wait for me", 80..<120, fade: 5),
         ], count: 150)
         clip.check(clip.refined(), tolerance: 2)
+    }
+
+    @Test("Short fades are followed to their first and last visible frame", arguments: [0, 2, 6], [2, 3, 4])
+    func shortFades(pan: Int, fade: Int) {
+        let clip = LumaClip(lines: [
+            .init("The night is almost over", 21..<80, fade: fade), .init("Wait for me", 95..<140, fade: fade),
+        ], count: 170, pan: pan)
+        clip.check(clip.refined(), tolerance: 0)
+    }
+
+    @Test("A line on a shot cut starts and ends on the cut although the frames around it are blurry", arguments: [1, 2])
+    func blurryShotCuts(blurry: Int) {
+        // The line shows through two whole shots. Its first frames are smeared, and so is what follows it.
+        var clip = LumaClip(lines: [.init("They changed the lock again", 40..<96)], count: 150, sceneCuts: [40, 96])
+        for frame in 40..<40 + blurry { clip.clarity[frame] = 0.3 }
+        for frame in 96 - blurry..<96 { clip.clarity[frame] = 0.3 }
+        clip.check(clip.refined(), tolerance: 0)
+    }
+
+    @Test("A cut nearby does not move an edge that the strokes show clearly", arguments: [-2, 2])
+    func edgesNearShotCuts(offset: Int) {
+        let clip = LumaClip(lines: [.init("They changed the lock again", 40..<96)], count: 150, sceneCuts: [40 + offset, 96 + offset])
+        clip.check(clip.refined(), tolerance: 0)
+    }
+
+    @Test("Frames that a variable frame rate leaves out do not shift or shorten a line")
+    func variableFrameRate() {
+        // Repeated frames are gone: long holds inside the lines and before the second one, and every fifth frame.
+        let kept: Set = [30, 90, 140]
+        let clip = LumaClip(lines: [
+            .init("Follow the river to the bridge", 30..<90), .init("Then turn left", 100..<140),
+        ], count: 190, pan: 0, dropped: Set((40..<70).map(\.self) + (91..<100) + stride(from: 5, to: 185, by: 5)).subtracting(kept).subtracting([100]))
+        clip.check(clip.refined(), tolerance: 0)
+    }
+
+    @Test("ffmpeg's frame notes give the exact time and shot cuts, however they are split")
+    func frameInfo() {
+        let notes = """
+        frame:0    pts:41708   pts_time:0.041708
+        lavfi.scene_score=0.000000
+        frame:1    pts:1441440000 pts_time:1441.44
+        lavfi.scene_score=0.300000
+        frame:2    pts:NOPTS   pts_time:NOPTS
+        lavfi.scene_score=0.299999
+
+        """
+        for size in [1, 7, 4_096] {
+            var parser = LumaFrameInfoParser(), infos: [LumaFrameInfoParser.Info] = []
+            var bytes = Array(notes.utf8)[...]
+            while !bytes.isEmpty {
+                parser.append(bytes.prefix(size))
+                bytes = bytes.dropFirst(size)
+                while let info = parser.next() { infos.append(info) }
+            }
+            #expect(infos.map(\.timestampMs) == [42, 1_441_440, nil])
+            #expect(infos.map(\.startsShot) == [false, true, false])
+        }
+    }
+
+    @Test("Other output around a frame note does not hide it")
+    func frameNotesAmongNoise() {
+        var parser = LumaFrameInfoParser()
+        parser.append([UInt8](repeating: 0, count: 524_288))
+        parser.append("frame:0    pts:41708   pts_time:0.041708\nlavfi.scene_score=0.5\nerror while decoding MB 3 7\n".utf8)
+        parser.append("lavfi.scene_score=0.1\n".utf8)
+        #expect(parser.next() == .init(timestampMs: 42, sceneScore: 0.5))
+        #expect(parser.next() == .init(timestampMs: nil, sceneScore: 0.1), "A note without its first line has no time")
+    }
+
+    @Test("The timing stream keeps every frame and its own time")
+    func streamArguments() throws {
+        func filter(_ rate: Double, _ ranges: [ClosedRange<Int>] = []) throws -> String {
+            let arguments = FFmpegStage1Pipeline.lumaStreamArguments(
+                videoPath: "/a.mkv", zone: .defaultBottomZone, exclusionMasks: [], codedWidth: 1_920, codedHeight: 1_080,
+                frameRate: rate, ranges: ranges
+            )
+            #expect(arguments.contains("passthrough"))
+            return arguments[try #require(arguments.firstIndex(of: "-vf")) + 1]
+        }
+        let whole = try filter(24_000.0 / 1_001)
+        #expect(whole.hasPrefix("select='gte(scene,0)',settb=1/1000000,metadata=mode=print:key=lavfi.scene_score:file=pipe\\\\:2:direct=1,crop="))
+        #expect(!whole.contains("fps="), "A fixed rate would move the frames of a variable one")
+        #expect(try filter(120).contains("prev_selected_t"), "Rates above 60 are thinned out")
+        let parts = try filter(24, [1_000...2_500, 60_000...61_000])
+        #expect(parts.hasPrefix("trim=end=61.001,select='gte(scene,0)*(between(t,1.000,2.500)+between(t,60.000,61.000))'"))
+
+        // ffmpeg fails on a sum of more than 100 terms, which an episode with many signs would reach.
+        let many = FFmpegStage1Pipeline.anyOf((0..<700).map { "t\($0)" })
+        #expect(many.count { $0 == "t" } == 700)
+        #expect(many.count { $0 == "(" } == many.count { $0 == ")" } && many.contains(")+("))
+        #expect(many.components(separatedBy: CharacterSet(charactersIn: "()")).allSatisfy { $0.count { $0 == "+" } < 16 })
     }
 
     @Test("A line that OCR misses at first still starts on its first frame")

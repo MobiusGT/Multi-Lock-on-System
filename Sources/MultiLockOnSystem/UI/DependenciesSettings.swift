@@ -851,10 +851,10 @@ private struct LocalModelCacheRow: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             HStack(alignment: .center, spacing: Space.sm) {
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: Space.xs) {
+                    // Wraps instead of cutting the name: the end tells 5-bit and 6-bit builds apart.
+                    WrappingRow(spacing: Space.xs) {
                         Text(status.spec.displayName)
                             .font(.headline)
-                            .lineLimit(1)
                         if status.spec.kind != .speakerStitching {
                             StatusBadge(title: fitRating.rawValue, symbol: fitRating.symbol, tone: fitTone)
                         }

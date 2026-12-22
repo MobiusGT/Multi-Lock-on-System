@@ -222,6 +222,9 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
 
     /// Newest current local model families only:
     /// Audio STT (Japanese-first anime/general ASR catalog) + Vision OCR & JP->EN (PaddleOCR-VL 1.8, Qwen 3.5, Gemma 4, Qwen 3.8, Qwen 4).
+    private static let jpEnTranslatorNote =
+        "Specialized uncensored JP→EN anime translator. Runs at temperature 0.3 with thinking off"
+
     public static let catalog: [LocalModelSpec] = [
         // Audio STT — Japanese-First Recommendations & Specialized Anime/Galgame ASR
         LocalModelSpec(
@@ -395,6 +398,39 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
+            id: "qwen38-27b-jp-en-6bit",
+            repoID: "mobiusNT/Qwen3.8-27B-JP-EN-Translator-MLX-6bit",
+            displayName: "Qwen 3.8 27B JP→EN Translator (6-bit)",
+            kind: .visionLLM,
+            approximateDownloadSize: "~22.8 GB Storage",
+            peakRAMGB: 27.2,
+            estimatedStorageGB: 22.8,
+            note: "\(jpEnTranslatorNote) (48 GB Macs)",
+            requiredExtra: .mlxVLM
+        ),
+        LocalModelSpec(
+            id: "gemma-4-31b-jp-en-6bit",
+            repoID: "mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-6bit",
+            displayName: "Gemma 4 31B JP→EN Translator (6-bit)",
+            kind: .visionLLM,
+            approximateDownloadSize: "~26.1 GB Storage",
+            peakRAMGB: 29.8,
+            estimatedStorageGB: 26.1,
+            note: "\(jpEnTranslatorNote) (48 GB Macs)",
+            requiredExtra: .mlxVLM
+        ),
+        LocalModelSpec(
+            id: "gemma-4-31b-jp-en-5bit",
+            repoID: "mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-5bit",
+            displayName: "Gemma 4 31B JP→EN Translator (5-bit)",
+            kind: .visionLLM,
+            approximateDownloadSize: "~22.3 GB Storage",
+            peakRAMGB: 26.0,
+            estimatedStorageGB: 22.3,
+            note: "\(jpEnTranslatorNote) (36 GB Macs)",
+            requiredExtra: .mlxVLM
+        ),
+        LocalModelSpec(
             id: "qwen4-35b-a3b-oq3e",
             repoID: "mlx-community/Qwen4-35B-A3B-oQ3e-mtp",
             displayName: "Qwen 4 35B-A3B (oQ3e)",
@@ -428,6 +464,9 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
     public static var audioCatalog: [LocalModelSpec] {
         catalog.filter { $0.kind == .audioSTT }
     }
+
+    /// Fine-tuned for one job: translating Japanese dialogue and signs into English.
+    public var isJapaneseTranslator: Bool { repoID.contains("JP-EN-Translator") }
 
     public static var visionCatalog: [LocalModelSpec] {
         catalog.filter { $0.kind == .visionLLM }

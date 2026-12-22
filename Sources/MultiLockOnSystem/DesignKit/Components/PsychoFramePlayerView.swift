@@ -810,7 +810,7 @@ private struct PsychoFrameTimelineScrubber: View {
         }
         .task(id: ObjectIdentifier(clock)) {
             guard !isPreviewMode else { return }
-            for await time in clock.times(every: .milliseconds(33)) {
+            for await time in clock.ticks(every: .milliseconds(33)) {
                 if !isDragging, time.seconds.isFinite {
                     currentSeconds = max(0, time.seconds)
                 }

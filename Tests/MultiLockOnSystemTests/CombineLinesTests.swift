@@ -162,21 +162,75 @@ struct CombineLinesTests {
         #expect(CombineLinesCopy.title(selected: model.lineSelection.ids.count) == "Combine with Next")
     }
 
-    @Test("Combine with Next keeps a repeated line once and joins distinct lines, with one undo step each")
+    @Test("Combine with Next keeps the first line's text and extends it through the next line, with one undo step")
     func combineWithNext() throws {
-        let before = try insert(["Hello", "Hello", "Who are you?"], gap: 900)
-        let first = before[0].uid, ends = before.map(\.endMs)
-        before[1].sttEnglish = "Hello"
-        checkUndo("Combine Lines", { states }) { model.combineCueWithNext(uid: first, undoManager: $0) }
-        #expect(texts == ["Hello", "Who are you?"] && cues.map(\.index) == [1, 2] && job.cueCount == 2)
-        #expect(cues[0].uid == first && cues[0].startMs == 1_000 && cues[0].endMs == ends[1])
-        #expect(cues[0].sttEnglish == "Hello")
-
+        let context = model.container.mainContext
+        for (index, text) in ["hello", "hello1", "Who are you?"].enumerated() {
+            context.insert(SubtitleCue(
+                jobUID: job.uid, index: index + 1, startMs: 1_000 * (index + 1), endMs: 1_000 * (index + 2),
+                engineAText: text, engineBText: text, editedText: text
+            ))
+        }
+        try context.save()
+        let first = cues[0].uid, third = states[2]
+        cues[1].sttEnglish = "Hello."
         model.selectedCueUID = cues[1].uid
+        checkUndo("Combine Lines", { states }) { model.combineCueWithNext(uid: first, undoManager: $0) }
+
+        #expect(cues.count == 2 && job.cueCount == 2 && cues.map(\.index) == [1, 2])
+        #expect(cues[0].uid == first && cues[0].startMs == 1_000 && cues[0].endMs == 3_000)
+        #expect(cues[0].editedText == "hello" && cues[0].engineAText == "hello" && cues[0].engineBText == "hello")
+        #expect(cues[0].sttEnglish == "Hello." && cues[0].userModifiedTiming && !cues[0].userModifiedText)
+        #expect(cues[1].uid == third.record.uid && texts[1] == "Who are you?" && model.selectedCueUID == first)
+
+        // Different words are not joined either.
         checkUndo("Combine Lines", { states }) { model.combineLines(at: first, undoManager: $0) }
-        #expect(texts == ["Hello\nWho are you?"] && cues[0].endMs == ends[2] && model.selectedCueUID == first)
+        #expect(texts == ["hello"] && cues[0].endMs == 4_000)
         model.combineCueWithNext(uid: first)
         #expect(cues.count == 1, "Nothing follows the last cue")
+        #expect(CombineLinesCopy.help(selected: 0) == "Keep this line's text and extend its end time through the next line")
+    }
+
+    @Test("Combine with Next exports the first line's own wording in the eng and the enm track")
+    func combineWithNextKeepsHonorifics() throws {
+        let first = try insert(["Good morning, Tanaka-san.", "Good morning, Tanaka-san!!"])[0].uid
+        func exported() throws -> [String: String] {
+            let line = ExportableSubtitleCue(index: 1, startMs: cues[0].startMs, endMs: cues[0].endMs, text: cues[0].editedText)
+            let tracks = try HonorificsExportEngine().analyze([HonorificsExportCue(line)]).tracks
+            return Dictionary(uniqueKeysWithValues: tracks.map { ($0.languageCode, $0.cues[0].text) })
+        }
+        let before = try exported()
+        model.combineCueWithNext(uid: first)
+        #expect(cues.count == 1 && before == ["eng": "Good morning, Tanaka.", "enm": "Good morning, Tanaka-san."])
+        #expect(try exported() == before)
+    }
+
+    @Test("Combine with Next never keeps a shorter end time or crosses into another zone")
+    func combineWithNextTimesAndZones() throws {
+        let cues = try insert(["Long line", "Sign text", "Short echo"])
+        cues[0].endMs = 9_000
+        cues[1].zoneRaw = ZoneKind.top.rawValue
+        model.combineCueWithNext(uid: cues[0].uid)
+        #expect(texts == ["Long line", "Sign text"] && self.cues[0].endMs == 9_000)
+    }
+
+    @Test("Combine with Next refuses a cue with locked times and a next cue with any lock", arguments: 1...7)
+    func combineWithNextLocks(_ mask: Int) throws {
+        let cues = try insert(["One.", "Two."]), locks = CueLockFlags(intRawValue: mask), undo = UndoManager()
+        cues[1].cueLocks = locks
+        var before = states
+        model.combineCueWithNext(uid: cues[0].uid, undoManager: undo)
+        #expect(states == before && !undo.canUndo && model.lastBatchSkippedLockedCount == 1)
+
+        cues[1].cueLocks = []
+        cues[0].cueLocks = locks
+        before = states
+        model.combineCueWithNext(uid: cues[0].uid, undoManager: undo)
+        if locks == .text {
+            #expect(texts == ["One."] && self.cues[0].cueLocks == .text, "The text of a text-locked cue stays as it is")
+        } else {
+            #expect(states == before && !undo.canUndo && model.lastBatchSkippedLockedCount == 1)
+        }
     }
 
     @Test("Combining refuses locked and separated lines and changes nothing", arguments: 1...7)

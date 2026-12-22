@@ -178,7 +178,9 @@ struct STTCompareCard: View {
 
                     Button(role: .destructive, action: onDelete) {
                         Image(systemName: "trash")
-                            .font(.caption)
+                            .font(.title3)
+                            .frame(width: LayoutMetric.rowActionSize, height: LayoutMetric.rowActionSize)
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Delete cue #\(index)")
