@@ -44,7 +44,9 @@ struct MultiLockOnSystemApp: App {
                 .noInitialFocus()
                 .onAppear {
                     let activeModel = model
+                    activeModel.allowWiredLimitLeases()
                     delegate.onTerminate = { [weak activeModel] in
+                        activeModel?.savePresetDrafts()
                         activeModel?.cancelSubCompareBackgroundWork()
                         activeModel?.cancelTimingFixerBackgroundWork()
                         activeModel?.cancelAIDraftsBackgroundWork()
@@ -147,6 +149,12 @@ struct AppCommandSet: Commands {
             }
 
             Divider()
+
+            Button("Save Show Preset") {
+                model.saveShowPreset()
+            }
+            .keyboardShortcut("s", modifiers: [.command])
+            .disabled(model.isCommandPalettePresented || !menuState.isPresetsActive)
 
             Button("Export…") {
                 model.exportTriggerCount += 1

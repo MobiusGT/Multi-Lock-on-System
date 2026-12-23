@@ -190,6 +190,17 @@ enum Stage2Runner {
         return try role.environment(provider: provider, baseURL: baseURL, key: key)
     }
 
+    /// `run`, with one GPU memory limit for its OCR, re-crops and escalation, which are separate workers.
+    nonisolated static func keepingWiredLimit(
+        request: Stage2RunRequest,
+        processBox: WorkerProcessBox,
+        onProgress: @escaping @Sendable (Stage2ProgressUpdate) -> Void
+    ) async throws -> Stage2RunOutcome {
+        try await MetalWiredLimitLeaseManager.keepingLimit {
+            try await run(request: request, processBox: processBox, onProgress: onProgress)
+        }
+    }
+
     nonisolated static func run(
         request: Stage2RunRequest,
         processBox: WorkerProcessBox,

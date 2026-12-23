@@ -223,6 +223,10 @@ enum Snapshot {
                     SeasonConsistencyPanel.opensMatrixInSnapshots = false
                     try? await Task.sleep(for: .seconds(0.4))
                 }
+                if only?.contains("preset-saving") == true {
+                    resize()
+                    await capturePresetSaving(model: model, dir: dir, mode: mode)
+                }
                 if only?.contains("series") == true {
                     resize()
                     await captureSeries(model: model, dir: dir, mode: mode)
@@ -281,8 +285,11 @@ enum Snapshot {
 
             if only == nil || only?.contains("settings") == true {
                 openSettings()
-                // The longest model names, for both jobs a local translator does.
+                // The longest model names, for both jobs a local translator does. The pickers offer only installed models.
                 let engines = model.engines.configuration
+                let translators = LocalModelSpec.catalog.filter(\.isJapaneseTranslator).map(\.id)
+                install(translators, in: model.modelCache)
+                defer { uninstall(translators, in: model.modelCache) }
                 @MainActor func useTranslators(_ family: String) {
                     func translator(_ bits: String) -> String? {
                         LocalModelSpec.visionCatalog.first {
@@ -340,6 +347,9 @@ enum Snapshot {
 
             if only?.contains("settings-dependencies") == true {
                 await captureDependencies(model: model, dir: dir, modes: modes, openSettings: openSettings)
+            }
+            if only?.contains("settings-engine-models") == true {
+                await captureEngineModels(model: model, dir: dir, modes: modes, openSettings: openSettings)
             }
             if only?.contains("settings-engine-hints") == true {
                 await captureEngineHints(model: model, dir: dir, modes: modes, openSettings: openSettings)

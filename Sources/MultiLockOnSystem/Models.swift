@@ -905,6 +905,9 @@ final class AppModel {
     var isFindReplacePresented = false
     /// 17e: the open **Import from AniList / MAL…** sheet.
     var animeCastImport: AnimeCastImportSession?
+    @ObservationIgnored let presetDrafts = PresetDrafts()
+    /// The New Preset… and Rename… sheet on Presets & Glossary.
+    var presetNameRequest: PresetNameRequest?
     /// 18e: the open **New Series** sheet.
     var seriesSetup: SeriesSetupSession?
     /// 18e: files that were just added together and may be a season.
@@ -1103,6 +1106,17 @@ final class AppModel {
     }
     var settingsScrollTarget: String? = nil
 
+    /// Opens Settings → Dependencies at one of its rows or sections. The window itself must be open or opened by the caller.
+    func showDependencies(at target: String) {
+        settingsScrollTarget = target
+        settingsTab = .dependencies
+        Task {
+            // The page has read it by now. A later visit to the tab starts at the top.
+            try? await Task.sleep(for: .seconds(1))
+            if settingsScrollTarget == target { settingsScrollTarget = nil }
+        }
+    }
+
     static func makePacketIndexCache(in layout: ProjectStorageLayout) -> PacketIndexCache? {
         guard let dir = try? layout.packetIndexCacheDirectory(create: true) else { return nil }
         return try? PacketIndexCache(directory: dir)
@@ -1224,6 +1238,15 @@ final class AppModel {
         }
         syncMenuState()
         retryPendingSpotlightDeletions()
+    }
+
+    /// Only the app itself calls this, and only with the user's own store. Tests, snapshots and the self-test have no
+    /// policy, so they can never ask for an administrator.
+    func allowWiredLimitLeases() {
+        guard !Store.isOverridden else { return }
+        Task { [modelCache] in
+            await MetalWiredLimitLeaseManager.shared.setPolicy { [weak modelCache] in await modelCache?.wiredLimitPolicy }
+        }
     }
 
     isolated deinit {
@@ -1490,6 +1513,7 @@ final class AppModel {
             hasSubCompareRows: !subCompareRows.isEmpty,
             isSubCompareActive: sidebar == .subCompare,
             isSTTCompareActive: sidebar == .sttCompare,
+            isPresetsActive: sidebar == .presetsGlossary,
             canPolishLine: canPolish,
             selectedLineCount: lineSelection.ids.count,
             isExtracting: isExtracting,

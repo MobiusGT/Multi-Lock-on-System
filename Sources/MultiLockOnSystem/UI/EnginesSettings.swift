@@ -74,6 +74,7 @@ struct EnginesSettings: View {
 
         Stage1Card()
         Stage15Card()
+            .id("engines-stage15")
         Stage2Card()
             .id("engines-stage2")
         Stage25Card()
@@ -319,7 +320,10 @@ private struct Stage15Card: View {
                                     $0.stage15Model = firstModel
                                 }
                             } else if let first = value.recommendedModels.first {
-                                $0.stage15Model = first
+                                $0.stage15Model = [.mlxWhisper, .fasterWhisper].contains(value)
+                                    ? model.modelCache.startingModel(
+                                        for: .speechToText, recommended: first, needsCTranslate: value == .fasterWhisper
+                                    ) : first
                             }
                         }
                     }
@@ -356,8 +360,8 @@ private struct Stage15Card: View {
                     local: !activeEngine.requiresAPIKey,
                     recommended: availableModels,
                     allowCustomInput: true,
-                    helpText: "Select an Audio STT checkpoint or enter a custom model identifier",
-                    optionLabel: activeEngine == .mlxWhisper ? { model.modelCache.pickerLabel(forRepoID: $0) } : nil,
+                    helpText: "Select an Audio STT model",
+                    choices: engines.stage15Choices(modelCache: model.modelCache),
                     selection: Binding(
                         get: { engines.configuration.stage15Model },
                         set: { value in
@@ -593,7 +597,7 @@ private struct Stage2Card: View {
                         engines.update(actionName: "Change Stage 2 Engine", undoManager: undoManager) {
                             $0.stage2Engine = value
                             if value == .mlxVLM {
-                                $0.stage2Model = model.modelCache.recommendedVisionModelID
+                                $0.stage2Model = model.modelCache.startingModel(for: .visionOCR, recommended: model.modelCache.recommendedVisionModelID)
                             } else if value == .geminiAPI {
                                 $0.stage2Model = engines.preferredGeminiModel
                             } else if value == .remoteLAN {
@@ -638,7 +642,7 @@ private struct Stage2Card: View {
                     recommended: availableModels,
                     allowCustomInput: activeEngine != .paddleOCR,
                     helpText: "Select the Vision OCR model or choose Custom Model ID for brand-new preview slugs",
-                    optionLabel: activeEngine == .mlxVLM ? { model.modelCache.pickerLabel(forRepoID: $0) } : nil,
+                    choices: engines.stage2Choices(modelCache: model.modelCache),
                     selection: Binding(
                         get: { engines.configuration.stage2Model },
                         set: { value in
@@ -668,7 +672,14 @@ private struct Stage2Card: View {
                     .foregroundStyle(.secondary)
             }
 
-            if let budgetWarning = engines.stage2BudgetWarning(modelCache: model.modelCache) {
+            if activeEngine == .mlxVLM {
+                Text("Translate Raw JP Signs uses this model too.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if engines.stage2Choices(modelCache: model.modelCache)?.state == .ready,
+               let budgetWarning = engines.stage2BudgetWarning(modelCache: model.modelCache) {
                 HStack(alignment: .top, spacing: Space.sm) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(Surface.warning)
@@ -747,7 +758,7 @@ private struct Stage2Card: View {
                                 engines.update(actionName: "Change Escalation Provider", undoManager: undoManager) {
                                     $0.stage2EscalationProvider = value
                                     if value == .mlxVLM {
-                                        $0.stage2EscalationModel = model.modelCache.recommendedVisionModelID
+                                        $0.stage2EscalationModel = model.modelCache.startingModel(for: .visionOCR, recommended: model.modelCache.recommendedVisionModelID)
                                     } else if value == .geminiAPI {
                                         $0.stage2EscalationModel = engines.preferredGeminiModel
                                     } else if value == .remoteLAN {
@@ -791,7 +802,7 @@ private struct Stage2Card: View {
                         recommended: escModels,
                         allowCustomInput: escProvider != .paddleOCR,
                         helpText: "Select the stronger fallback model used to re-verify weak cues",
-                        optionLabel: escProvider == .mlxVLM ? { model.modelCache.pickerLabel(forRepoID: $0) } : nil,
+                        choices: engines.escalationChoices(modelCache: model.modelCache),
                         selection: Binding(
                             get: { engines.configuration.stage2EscalationModel },
                             set: { value in
@@ -1066,7 +1077,9 @@ private struct Stage25Card: View {
                             if value == .cloudLLM {
                                 $0.translatorModel = engines.preferredGeminiModel
                             } else if value == .localLLM {
-                                $0.translatorModel = model.modelCache.recommendedLocalLLMModelID
+                                $0.translatorModel = model.modelCache.startingModel(
+                                    for: .textAndTranslation, recommended: model.modelCache.recommendedLocalLLMModelID
+                                )
                             } else if value == .remoteLAN {
                                 let server = engines.remoteServer(id: $0.stage25RemoteServerID)
                                 $0.stage25RemoteServerID = server?.id
@@ -1114,7 +1127,7 @@ private struct Stage25Card: View {
                         recommended: translatorModels,
                         allowCustomInput: true,
                         helpText: "Select the translator model or enter a custom model slug",
-                        optionLabel: translator == .localLLM ? { model.modelCache.pickerLabel(forRepoID: $0) } : nil,
+                        choices: engines.translatorChoices(modelCache: model.modelCache),
                         selection: Binding(
                             get: { engines.configuration.translatorModel },
                             set: { value in
@@ -1205,7 +1218,9 @@ private struct Stage35Card: View {
                                     for: $0.stage35Model
                                 )
                             } else if value == .localLLM {
-                                $0.stage35Model = model.modelCache.recommendedLocalLLMModelID
+                                $0.stage35Model = model.modelCache.startingModel(
+                                    for: .textAndTranslation, recommended: model.modelCache.recommendedLocalLLMModelID
+                                )
                             } else if value == .remoteLAN {
                                 let server = engines.remoteServer(id: $0.stage35RemoteServerID)
                                 $0.stage35RemoteServerID = server?.id
@@ -1252,7 +1267,7 @@ private struct Stage35Card: View {
                         recommended: qaModels,
                         allowCustomInput: true,
                         helpText: "Select the QA review model or enter a custom model slug",
-                        optionLabel: qaEngine == .localLLM ? { model.modelCache.pickerLabel(forRepoID: $0) } : nil,
+                        choices: engines.qaChoices(modelCache: model.modelCache),
                         selection: Binding(
                             get: { engines.configuration.stage35Model },
                             set: { value in
@@ -1484,30 +1499,16 @@ private struct ModelSelectorRow: View {
     let recommended: [String]
     let allowCustomInput: Bool
     let helpText: String
-    var optionLabel: ((String) -> String)? = nil
+    /// 18g: only the models on this Mac, for an engine that loads them itself. Nil for a server or a cloud provider.
+    var choices: LocalModelChoices? = nil
     @Binding var selection: String
-    @Environment(AppModel.self) private var model
     @State private var isCustomMode: Bool = false
 
     private static let customTag = "__custom__"
     private static let customTitle = "Custom Model ID…"
 
-    /// The closed picker has room for a local model's name. Its sizes are in the open menu and below the picker.
-    private var closedLabel: ((String) -> String)? {
-        guard optionLabel != nil else { return nil }
-        return { id in
-            id == Self.customTag ? Self.customTitle : model.modelCache.spec(forRepoID: id)?.pickerTitle ?? id
-        }
-    }
-
-    private var sizing: String {
-        guard let spec = model.modelCache.spec(forRepoID: selection) else { return "" }
-        return spec.pickerSizing(actualDiskBytes: model.modelCache.status(for: spec.id)?.sizeBytes)
-    }
-
     private func label(for modelID: String) -> String {
-        let name = optionLabel?(modelID) ?? modelID
-        return local ? name : "\(name) · \(HostedModelDescriptor(id: modelID).pricingTier.badgeTitle)"
+        local ? modelID : "\(modelID) · \(HostedModelDescriptor(id: modelID).pricingTier.badgeTitle)"
     }
 
     var body: some View {
@@ -1529,14 +1530,10 @@ private struct ModelSelectorRow: View {
                     )
                 }
             }
-            if !allowCustomInput {
-                AdaptiveOptionPicker(
-                    title,
-                    options: recommended,
-                    selection: $selection,
-                    help: helpText,
-                    currentValueLabel: closedLabel
-                ) { label(for: $0) }
+            if let choices {
+                InstalledModelPicker(title: title, choices: choices, helpText: helpText, selection: $selection)
+            } else if !allowCustomInput {
+                AdaptiveOptionPicker(title, options: recommended, selection: $selection, help: helpText) { label(for: $0) }
             } else {
                 AdaptiveOptionPicker(
                     title,
@@ -1557,8 +1554,7 @@ private struct ModelSelectorRow: View {
                             }
                         }
                     ),
-                    help: helpText,
-                    currentValueLabel: closedLabel
+                    help: helpText
                 ) { id in
                     id == Self.customTag ? Self.customTitle : label(for: id)
                 }
@@ -1570,22 +1566,92 @@ private struct ModelSelectorRow: View {
                         .help("Enter any custom preview model ID or Hugging Face repo slug")
                 }
             }
-            // The closed picker shows a short name, so the sizes and the full repository ID stay readable below it.
-            if optionLabel != nil, !isCustomMode, recommended.contains(selection) {
-                if !sizing.isEmpty {
-                    Text(sizing)
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// 18g: the installed models for one job. Without any it says so and leads to Dependencies. A saved model whose files are
+/// gone keeps its place, with a warning beside the models that are there.
+private struct InstalledModelPicker: View {
+    let title: String
+    let choices: LocalModelChoices
+    let helpText: String
+    @Binding var selection: String
+    @Environment(AppModel.self) private var model
+
+    private func label(_ id: String) -> String { model.modelCache.pickerLabel(forRepoID: id) }
+
+    var body: some View {
+        switch choices.state {
+        case .checking:
+            LabeledContent(title) {
+                HStack(spacing: Space.xs) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking installed models…").foregroundStyle(.secondary)
                 }
-                Text(selection)
-                    .font(.caption.monospaced())
+            }
+        case .noneInstalled:
+            LabeledContent(title) {
+                Button("Install Models…", action: openDependencies)
+                    .controlSize(.small)
+                    .help("Open Settings > Dependencies at the models for this stage")
+                    .accessibilityLabel("Install Models. \(choices.emptyTitle)")
+            }
+            Label(choices.emptyTitle, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(Surface.warning)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Your choice stays: \(choices.savedName)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        case .savedIsMissing:
+            LabeledContent(title) {
+                Menu("Choose Installed Model") {
+                    ForEach(choices.installedIDs, id: \.self) { id in
+                        Button(label(id)) { selection = id }
+                    }
+                }
+                .fixedSize()
+                .help(helpText)
+            }
+            WrappingRow(spacing: Space.sm) {
+                StatusBadge(title: choices.missingTitle, symbol: "exclamationmark.triangle.fill", tone: .warning)
+                    .help("This model is still your choice, but its files are not on this Mac. Install it again or choose an installed one.")
+                Button("Open Dependencies…", action: openDependencies)
+                    .buttonStyle(.link)
+                    .controlSize(.small)
+                    .help("Open Settings > Dependencies to install \(choices.savedName)")
+            }
+        case .ready:
+            AdaptiveOptionPicker(
+                title, options: choices.installedIDs, selection: Binding(get: { choices.savedID }, set: { selection = $0 }), help: helpText,
+                currentValueLabel: { model.modelCache.spec(forRepoID: $0)?.pickerTitle ?? $0 }
+            ) { choices.installed.count == 1 ? model.modelCache.spec(forRepoID: $0)?.pickerTitle ?? $0 : label($0) }
+            // The closed picker shows a short name, so the sizes and the full repository ID stay readable below it.
+            if let status = choices.installed.first(where: { $0.spec.repoID == choices.savedID }) {
+                Text(status.spec.pickerSizing(actualDiskBytes: status.sizeBytes))
+                    .font(.caption)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .help("Hugging Face repository: \(selection)")
             }
+            Text(choices.savedID)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .help("Hugging Face repository: \(choices.savedID)")
+        }
+    }
+
+    private func openDependencies() {
+        let cache = model.modelCache
+        let sections = LocalModelSections(cache.statuses, budgetGB: cache.effectiveBudgetGB)
+        if let target = choices.dependenciesTarget(in: sections) {
+            model.showDependencies(at: target)
+        } else {
+            model.settingsTab = .dependencies
         }
     }
 }
@@ -1601,10 +1667,10 @@ private struct KeychainKeyRow: View {
             SecureField(
                 account.label,
                 text: $draftKey,
-                prompt: Text(isStored ? "Saved in Keychain — enter to replace" : "Paste API key (stored in Keychain)")
+                prompt: Text(isStored ? "Saved in Keychain" : "Paste API key")
             )
             .textFieldStyle(.roundedBorder)
-            .help("Stored securely in macOS Keychain under \(AppConstants.keychainService), never in UserDefaults")
+            .help("\(isStored ? "Enter a new key to replace the saved one. " : "")Stored securely in macOS Keychain under \(AppConstants.keychainService), never in UserDefaults")
             .accessibilityHint("Stored securely in macOS Keychain under \(AppConstants.keychainService)")
             .onSubmit { saveKey() }
 

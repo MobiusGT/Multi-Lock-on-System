@@ -26,10 +26,12 @@ struct LocalModelSectionsTests {
         #expect(fitting.count + result.overBudget.count == LocalModelSpec.catalog.count)
         #expect(fitting.allSatisfy { MemoryBudgetPolicy.fitRating(for: $0.spec, budgetGB: budget) != .exceedsBudget })
         #expect(result.overBudget.allSatisfy { MemoryBudgetPolicy.fitRating(for: $0.spec, budgetGB: budget) == .exceedsBudget })
-        // The order of the catalog, every time.
-        let order = LocalModelSpec.catalog.map(\.id)
-        #expect(result.overBudget.map(\.id) == order.filter { id in result.overBudget.contains { $0.id == id } })
-        #expect(result == sections(ramGB: ramGB))
+        // 18g: the least RAM first in every list, whatever order the models come in.
+        for list in result.groups.map(\.models) + [result.overBudget] {
+            let keys = list.map { ($0.spec.peakRAMGB, $0.spec.quantizationBits ?? .max) }
+            #expect(zip(keys, keys.dropFirst()).allSatisfy { $0 <= $1 }, "\(list.map(\.spec.displayName))")
+        }
+        #expect(result == LocalModelSections(statuses().reversed(), budgetGB: budget))
         #expect(result.overBudgetTitle.hasSuffix("(\(result.overBudget.count))"))
     }
 
@@ -59,5 +61,33 @@ struct LocalModelSectionsTests {
         #expect(result.overBudget.contains { $0.id == "gemma-4-31b-jp-en-6bit" && $0.presence == .verified })
         #expect(result.overBudgetOnDisk?.hasPrefix("1 on disk, ") == true)
         #expect(sections(ramGB: 16).overBudgetOnDisk == nil)
+    }
+
+    @Test("Same RAM: fewer bits first, then the name. A model without a RAM estimate comes last")
+    func ties() {
+        func spec(_ name: String, _ ram: Double) -> LocalModelSpec {
+            .customHuggingFace(repoID: "org/\(name)", kind: .visionLLM, peakRAMGB: ram)
+        }
+        let sorted = ["zeta-4bit": 12.0, "Alpha-6bit": 12, "beta-4bit": 12, "tiny-8bit": 3, "unknown-2bit": 0, "plain": 12]
+            .map { spec($0.key, $0.value) }.sorted(by: LocalModelSpec.precedes)
+        #expect(sorted.map(\.displayName) == ["tiny-8bit", "beta-4bit", "zeta-4bit", "Alpha-6bit", "plain", "unknown-2bit"])
+        let bits = Dictionary(uniqueKeysWithValues: LocalModelSpec.catalog.map { ($0.id, $0.quantizationBits) })
+        #expect(bits["qwen38-27b-jp-en-5bit"] == 5 && bits["gemma-4-31b-4bit"] == 4 && bits["kotoba-whisper-v22"] == .some(nil))
+        #expect(Set(LocalModelSpec.catalog.filter { $0.repoID.contains("oQ") }.map(\.quantizationBits)) == [3, 6])
+    }
+
+    @Test("18g: the six Heretic models read images and write text, and are listed once")
+    func heretic() {
+        let heretic = LocalModelSpec.catalog.filter { $0.repoID.hasPrefix("mobiusNT/") }
+        #expect(heretic.count == 6 && heretic.allSatisfy { $0.capabilities == [.visionOCR, .textAndTranslation] && $0.isVisionAndText })
+        #expect(Set(heretic.map(\.quantizationBits)) == [4, 5, 6])
+        #expect(heretic.allSatisfy { LocalModelSpec.visionCatalog.contains($0) && LocalModelSpec.localLLMCatalog.contains($0) })
+        let listed = sections(ramGB: 128).groups.flatMap(\.models).filter { $0.spec.repoID.hasPrefix("mobiusNT/") }
+        #expect(listed.count == 6)
+        // Speech models and vision models that `mlx-lm` cannot load have no badge.
+        let without = LocalModelSpec.catalog.filter { !$0.isVisionAndText }
+        #expect(without.contains { $0.repoID.contains("PaddleOCR") } && without.contains { $0.repoID.contains("Qwen4") })
+        #expect(LocalModelSpec.audioCatalog.allSatisfy { $0.capabilities == [.speechToText] })
+        #expect(!LocalModelSpec.customHuggingFace(repoID: "org/any-vlm", kind: .visionLLM).isVisionAndText)
     }
 }

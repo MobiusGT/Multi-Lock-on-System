@@ -17,6 +17,7 @@ struct DependenciesSettings: View {
     @State private var cacheErrors: [String: String] = [:]
     @State private var showsOverBudgetModels = false
     static let overBudgetModelsID = "over-budget-models"
+    static let sectionIDs = Set(LocalModelRole.allCases.map(\.sectionID) + [WiredLimitPanel.id])
 
     var body: some View {
         @Bindable var deps = model.dependencies
@@ -226,11 +227,13 @@ struct DependenciesSettings: View {
                 }
             }
 
-            if modelCache.isAboveSafeCap {
+            if modelCache.budgetMode == .experimental {
+                WiredLimitPanel()
+            } else if modelCache.isAboveSafeCap {
                 HStack(alignment: .top, spacing: Space.sm) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(Surface.warning)
-                    Text("Experimental Mode runs close to macOS's Metal wired memory limit and works best with other heavy apps closed.")
+                    Text("This budget is close to macOS's Metal wired memory limit and works best with other heavy apps closed.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -240,7 +243,7 @@ struct DependenciesSettings: View {
                 Text("Local Model RAM Budget")
                 InfoPopoverButton(
                     title: "Local Model RAM Budget & Experimental Mode",
-                    message: "Safe Auto reserves 75% of unified memory (24 GB on a 32 GB Mac) to prevent macOS Metal memory pressure.\n\nExperimental Mode raises the ceiling to 26 GB on 32 GB Macs (40 GB on 48 GB, 54 GB on 64 GB) so models that need more memory can run with other heavy apps closed (or after raising iogpu.wired_limit_mb via sysctl).\n\nFor Qwen 4 35B-A3B (oQ3e), enabling SSD N-gram Offload in oMLX lets it run in ~18.1 GB RAM on 32 GB Macs."
+                    message: "Safe Auto reserves 75% of unified memory (24 GB on a 32 GB Mac) to prevent macOS Metal memory pressure.\n\nExperimental Mode raises the ceiling to 26 GB on 32 GB Macs (40 GB on 48 GB, 54 GB on 64 GB) so models that need more memory can run with other heavy apps closed. While a job runs with a model over the safe budget, Multi Lock-on System raises the GPU wired cap of macOS (iogpu.wired_limit_mb) after one administrator prompt, and sets it back when the job ends.\n\nFor Qwen 4 35B-A3B (oQ3e), enabling SSD N-gram Offload in oMLX lets it run in ~18.1 GB RAM on 32 GB Macs."
                 )
             }
         } footer: {
@@ -367,6 +370,7 @@ struct DependenciesSettings: View {
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
+                .id(group.role.sectionID)
             } footer: {
                 if let footer = footer(for: group.role) { Text(footer) }
             }
@@ -384,7 +388,7 @@ struct DependenciesSettings: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .onChange(of: model.settingsScrollTarget) {
+                .onChange(of: model.settingsScrollTarget, initial: true) {
                     // A jump to one of its rows opens the list, and a jump to the list itself closes it.
                     if model.settingsScrollTarget == Self.overBudgetModelsID { showsOverBudgetModels = false }
                     if sections.overBudget.contains(where: { $0.id == model.settingsScrollTarget }) { showsOverBudgetModels = true }
@@ -490,8 +494,8 @@ struct DependenciesSettings: View {
     private func footer(for role: LocalModelRole) -> String? {
         switch role {
         case .speechToText: nil
-        case .visionOCR: "Qwen reads small, dense subtitles more reliably than Gemma 4. All of these except Qwen 4 and PaddleOCR-VL also work as a Local LLM."
-        case .textAndTranslation: "Made for Japanese to English anime dialogue."
+        case .visionOCR: "Qwen reads small, dense subtitles more reliably than Gemma 4. Models with Vision + Text also work as a Local LLM."
+        case .textAndTranslation: "Made for Japanese to English anime dialogue. They also read images, for Vision OCR and Raw JP Sign OCR."
         }
     }
 
@@ -914,6 +918,10 @@ private struct LocalModelCacheRow: View {
                             .font(.headline)
                         if status.spec.kind != .speakerStitching {
                             StatusBadge(title: fitRating.rawValue, symbol: fitRating.symbol, tone: fitTone)
+                        }
+                        if status.spec.isVisionAndText {
+                            StatusBadge(title: "Vision + Text", symbol: "text.below.photo", tone: .neutral)
+                                .help("Reads subtitles and Japanese signs, and also translates and checks text as a Local LLM")
                         }
                         if status.spec.kind == .audioSTT {
                             let caps = ASRModelCapabilities.resolve(forModelID: status.spec.repoID)

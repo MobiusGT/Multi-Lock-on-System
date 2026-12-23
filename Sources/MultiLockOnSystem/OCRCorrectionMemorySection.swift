@@ -11,15 +11,22 @@ struct OCRCorrectionMemorySection: View {
     let preset: ShowPreset
 
     @State private var isExpanded = false
-    @State private var newPattern = ""
-    @State private var newReplacement = ""
-    @State private var newKind: OCRCorrectionKind = .singleWord
-    @State private var newReleaseTag = ""
-    @State private var newStyleTag = ""
-    @State private var newEngine = ""
-    @State private var newLanguage = ""
+    @State private var new = NewRule()
     @State private var editingScopeRuleID: UUID? = nil
     @State private var showApplySheet = false
+
+    private struct NewRule: Equatable {
+        var pattern = ""
+        var replacement = ""
+        var kind: OCRCorrectionKind = .singleWord
+        var releaseTag = ""
+        var styleTag = ""
+        var engine = ""
+        var language = ""
+        var isComplete: Bool { !pattern.isEmpty && pattern != replacement }
+    }
+
+    private var newRuleKey: PresetDrafts.Key { .init(presetUID: preset.uid, field: "new-ocr-rule") }
 
     private var memory: OCRCorrectionMemory {
         _ = model.seasonMemoryRevision
@@ -60,6 +67,7 @@ struct OCRCorrectionMemorySection: View {
                 .padding(.top, Space.xs)
             }
         }
+        .presetDraft(newRuleKey, new, isUnsaved: new.isComplete, commit: addManualRule)
         .sheet(isPresented: $showApplySheet) {
             if let job = activeJob {
                 OCRCorrectionApplySheet(preset: preset, job: job)
@@ -172,7 +180,7 @@ struct OCRCorrectionMemorySection: View {
                 .foregroundStyle(.secondary)
 
             if editingScopeRuleID == rule.id {
-                OCRRuleScopeEditor(scope: rule.scope) { updatedScope in
+                OCRRuleScopeEditor(scope: rule.scope, draftKey: .init(presetUID: preset.uid, field: "ocr-scope-\(rule.id)")) { updatedScope in
                     updateRule(rule.id, actionName: "Edit OCR Rule Scope") { $0.scope = updatedScope }
                     editingScopeRuleID = nil
                 } onCancel: {
@@ -194,57 +202,54 @@ struct OCRCorrectionMemorySection: View {
                 .foregroundStyle(.secondary)
 
             HStack(spacing: Space.sm) {
-                TextField("OCR Pattern (e.g. rn)", text: $newPattern)
+                TextField("OCR Pattern (e.g. rn)", text: $new.pattern)
                     .textFieldStyle(.roundedBorder)
                     .help("Visible OCR text pattern to replace")
-                TextField("Replacement (e.g. m)", text: $newReplacement)
+                TextField("Replacement (e.g. m)", text: $new.replacement)
                     .textFieldStyle(.roundedBorder)
                     .help("Replacement visible text")
                 AdaptiveOptionPicker(
                     "Kind",
                     options: OCRCorrectionKind.allCases,
-                    selection: $newKind,
+                    selection: $new.kind,
                     help: "Single Word matches whole words; Glyph Confusion and Repeated Phrase match exact visible text runs outside ASS tags"
                 ) { $0.title }
                 .labelsHidden()
                 .fixedSize()
-                Button("Add Rule", systemImage: "plus") {
-                    addManualRule()
-                }
+                Button("Add Rule", systemImage: "plus") { model.savePresetDraft(newRuleKey) }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(newPattern.isEmpty || newPattern == newReplacement)
+                .disabled(!new.isComplete)
                 .help("Add a scoped OCR correction rule to this Show Preset (⌘Z to undo)")
             }
 
             HStack(spacing: Space.sm) {
-                TextField("Release Tag (optional)", text: $newReleaseTag)
+                TextField("Release Tag (optional)", text: $new.releaseTag)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
-                TextField("Style Tag (optional)", text: $newStyleTag)
+                TextField("Style Tag (optional)", text: $new.styleTag)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
-                TextField("OCR Engine (optional)", text: $newEngine)
+                TextField("OCR Engine (optional)", text: $new.engine)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
-                TextField("Language (optional)", text: $newLanguage)
+                TextField("Language (optional)", text: $new.language)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
             }
         }
     }
 
-    private func addManualRule() {
-        guard !newPattern.isEmpty, newPattern != newReplacement else { return }
+    private func addManualRule(_ typed: NewRule) {
         let rule = OCRCorrectionRule(
-            pattern: newPattern,
-            replacement: newReplacement,
-            kind: newKind,
+            pattern: typed.pattern,
+            replacement: typed.replacement,
+            kind: typed.kind,
             scope: OCRCorrectionScope(
-                sourceReleaseTag: newReleaseTag,
-                visualStyleTag: newStyleTag,
-                ocrEngine: newEngine,
-                languageCode: newLanguage
+                sourceReleaseTag: typed.releaseTag,
+                visualStyleTag: typed.styleTag,
+                ocrEngine: typed.engine,
+                languageCode: typed.language
             ),
             observationCount: 1,
             isEnabled: true,
@@ -258,8 +263,8 @@ struct OCRCorrectionMemorySection: View {
             actionName: "Add OCR Correction Rule",
             undoManager: undoManager
         )
-        newPattern = ""
-        newReplacement = ""
+        new.pattern = ""
+        new.replacement = ""
     }
 
     private func updateRule(
@@ -291,6 +296,10 @@ struct OCRCorrectionMemorySection: View {
 }
 
 private struct OCRRuleScopeEditor: View {
+    @Environment(AppModel.self) private var model
+
+    let scope: OCRCorrectionScope
+    let draftKey: PresetDrafts.Key
     @State private var releaseTag: String
     @State private var styleTag: String
     @State private var ocrEngine: String
@@ -300,6 +309,7 @@ private struct OCRRuleScopeEditor: View {
 
     init(
         scope: OCRCorrectionScope,
+        draftKey: PresetDrafts.Key,
         onSave: @escaping (OCRCorrectionScope) -> Void,
         onCancel: @escaping () -> Void
     ) {
@@ -307,8 +317,14 @@ private struct OCRRuleScopeEditor: View {
         _styleTag = State(initialValue: scope.visualStyleTag ?? "")
         _ocrEngine = State(initialValue: scope.ocrEngine ?? "")
         _languageCode = State(initialValue: scope.languageCode ?? "")
+        self.scope = scope
+        self.draftKey = draftKey
         self.onSave = onSave
         self.onCancel = onCancel
+    }
+
+    private var edited: OCRCorrectionScope {
+        OCRCorrectionScope(sourceReleaseTag: releaseTag, visualStyleTag: styleTag, ocrEngine: ocrEngine, languageCode: languageCode)
     }
 
     var body: some View {
@@ -329,22 +345,20 @@ private struct OCRRuleScopeEditor: View {
             }
             HStack(spacing: Space.sm) {
                 Spacer(minLength: 0)
-                Button("Cancel", action: onCancel)
+                Button("Cancel") {
+                    model.presetDrafts.drop(draftKey)
+                    onCancel()
+                }
                     .controlSize(.small)
                 Button("Save Scope") {
-                    onSave(
-                        OCRCorrectionScope(
-                            sourceReleaseTag: releaseTag,
-                            visualStyleTag: styleTag,
-                            ocrEngine: ocrEngine,
-                            languageCode: languageCode
-                        )
-                    )
+                    model.presetDrafts.drop(draftKey)
+                    onSave(edited)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }
         }
+        .presetDraft(draftKey, edited, isUnsaved: edited != scope, commit: onSave)
     }
 }
 

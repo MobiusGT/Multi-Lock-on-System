@@ -242,6 +242,52 @@ def test_a_read_that_loops_is_read_once_more_with_the_cards_sampling(
     assert settings == [{"temperature": 0.0, "max_tokens": 1024}, {**sampling, "max_tokens": 1024}, {"temperature": 0.0, "max_tokens": 1024}]
 
 
+HERETIC_GEMMA = "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-{}bit"
+HERETIC_QWEN = "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-{}bit"
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["repository", "folder"])
+@pytest.mark.parametrize("bits", [4, 5, 6])
+@pytest.mark.parametrize(("name", "model_type"), [(HERETIC_GEMMA, "gemma4"), (HERETIC_QWEN, "qwen3_5")])
+def test_heretic_translators_read_subtitles_and_signs_with_the_settings_of_their_family(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, model_type: str, bits: int, installed: bool
+) -> None:
+    """18g: they keep their vision encoder. The app names an installed model by its folder, `owner--name`."""
+    from io import BytesIO
+
+    from multi_lock_on_system_worker.raw_sign_ocr import (
+        MLXVLMRawSignProvider, NormalizedBBox, RawSignCropSpec, RawSignProviderConfig,
+    )
+
+    model = name.format(bits)
+    if installed:
+        model = str(tmp_path / "models" / model.replace("/", "--"))
+    gemma = model_type == "gemma4"
+    assert is_gemma4(model) is gemma
+    assert reads_one_cue_per_image("mlxVLM", model)
+
+    # The second read loops, so it is read once more with the sampling of the model card.
+    fake = FakeVLM(monkeypatch, model_type, reply=lambda prompt: (
+        ('{"cues": [{"id": "#001", "text": "go go go', "length") if len(fake.generations) == 2 else FakeVLM._numbered_reply(prompt)
+    ))
+    result = run_stage2_ocr(_payload(tmp_path, 3, model, size=(420, 56)))
+    assert [row["text"] for row in result["cues"]] == _expected_texts(3)
+    assert fake.loads == [model]
+    assert fake.layouts == [["image", "text"]] * 3, "the second try sends the same prompt"
+    assert fake.budgets == [1120 if gemma else None] * 4
+    assert all(template["enable_thinking"] is False and template["num_images"] == 1 for template in fake.templates)
+    assert [call["temperature"] for call in fake.generations] == [0.0, 0.0, 1.0 if gemma else 0.7, 0.0]
+
+    signs = FakeVLM(monkeypatch, model_type, reply=lambda _prompt: '{"signs": []}')
+    buffer = BytesIO()
+    Image.new("RGB", (320, 120)).save(buffer, format="PNG")
+    crops = [(RawSignCropSpec(f"s{i}", "", NormalizedBBox(0, 0, 1, 1), 0, 1000), buffer.getvalue()) for i in range(2)]
+    assert MLXVLMRawSignProvider().recognize_and_translate(crops, "Read", RawSignProviderConfig("mlxVLM", model)) == '{"signs": []}'
+    assert signs.layouts == [["image", "image", "text"]]
+    assert signs.budgets == [1120 if gemma else None]
+    assert signs.templates[0]["enable_thinking"] is False
+
+
 def test_paddleocr_vl_gets_its_fixed_prompt_and_answers_in_plain_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     lines = iter(["Fight! I'll handle room 03.", "第12話「紅葉」", *[""] * 3])
     fake = FakeVLM(monkeypatch, "paddleocr_vl", reply=lambda _prompt: next(lines), certainty=0.8)

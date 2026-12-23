@@ -13,6 +13,7 @@ final class ModelCacheManager {
     private static let customRootDirKey = "models.customRootDirectory"
 
     let memorySnapshot: SystemMemorySnapshot
+    @ObservationIgnored private let wiredLimitAtLaunchMB = MetalWiredLimitPlanner.currentLimitMB() ?? 0
 
     var budgetMode: MemoryBudgetMode {
         didSet {
@@ -212,8 +213,48 @@ final class ModelCacheManager {
         allModelSpecs.first { $0.repoID == repoID }
     }
 
-    func customModelIDs(for kind: LocalModelKind) -> [String] {
-        customModels.filter { $0.kind == kind }.map(\.repoID)
+    /// 18g: the installed models for one job. A model whose download is still running is not one of them.
+    func choices(for role: LocalModelRole, saved: String, needsCTranslate: Bool = false) -> LocalModelChoices {
+        let statuses = statuses.map { status in
+            guard status.id == downloadingModelID else { return status }
+            var copy = status
+            copy.presence = .incomplete
+            return copy
+        }
+        return LocalModelChoices(role: role, saved: saved, statuses: statuses, needsCTranslate: needsCTranslate)
+    }
+
+    /// The model after a change to a local engine.
+    func startingModel(for role: LocalModelRole, recommended: String, needsCTranslate: Bool = false) -> String {
+        choices(for: role, saved: "", needsCTranslate: needsCTranslate).model(recommended: recommended, budgetGB: effectiveBudgetGB)
+    }
+
+    /// 18g: what decides at the start of a job whether it needs a higher GPU memory limit.
+    var wiredLimitPolicy: MetalWiredLimitPolicy {
+        var sizes: [String: Double] = [:]
+        for status in statuses {
+            // Without an estimate the weights on disk are the least that the model needs.
+            let size = status.spec.peakRAMGB > 0 ? status.spec.peakRAMGB : Double(status.sizeBytes) / 1_073_741_824
+            sizes[status.spec.repoID] = size
+            sizes[status.directoryURL.path] = size
+        }
+        return MetalWiredLimitPolicy(
+            mode: budgetMode, safeBudgetGB: safeBudgetGB, physicalMB: installedMB, defaultLimitMB: defaultWiredLimitMB, modelRAMGB: sizes
+        )
+    }
+
+    var installedMB: Int { MetalWiredLimitPlanner.megabytes(memorySnapshot.physicalMemoryBytes) }
+
+    /// The Metal value of `memorySnapshot` is from the start of the app, and so is the limit that it belongs to.
+    var defaultWiredLimitMB: Int {
+        MetalWiredLimitPlanner.defaultLimitMB(
+            physicalMB: installedMB, metalWorkingSetMB: memorySnapshot.metalRecommendedWorkingSetBytes.map(MetalWiredLimitPlanner.megabytes),
+            currentLimitMB: wiredLimitAtLaunchMB
+        )
+    }
+
+    var experimentalWiredLimitMB: Int {
+        MetalWiredLimitPlanner.experimentalLimitMB(physicalMB: installedMB, defaultLimitMB: defaultWiredLimitMB)
     }
 
     func refresh() {

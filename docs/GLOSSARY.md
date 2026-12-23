@@ -22,6 +22,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Exclusion Mask | A red hatched region blacked out before OCR so clocks, logos, or watermarks are ignored | ignore box, mask rect, blackout |
 | Style Sample | A captured reference frame of target fansub styling used by Stage 2 to reject source hardsubs or signs | style ref, template shot, swatch |
 | Show Preset | A reusable configuration bundle: source language, zones, exclusion masks, style samples, glossary, and timing rules | profile, template, config preset |
+| All changes saved / Unsaved changes | Whether every edit of the open Show Preset is stored on this Mac. A field with a new value is unsaved until Return, a click elsewhere or **Save Preset** | Synced, Dirty, Draft |
 | Show Glossary | A per-show list of canonical character names, places, and terms used by OCR, translation, and cleanup | dictionary, wordlist, names list |
 | Audio Track | One audio stream inside a video file (language, codec, channels) selected for speech-to-text | audio stream, channel, track ID |
 | Stage | One discrete step in the extraction pipeline (Stage 1, 1.5, 2, 2.5, 3, 3.5) with its own cached output | phase, step, pass, job stage |
@@ -56,6 +57,9 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Light Scan / Deep Scan | Auto-Detect Zones on one frame every 10 s, or on every frame. **Default Scan** reads one frame per second | quick scan, full scan |
 | `mls-cli` | The command-line tool inside the app bundle for offline QC, export, archive checks and the CC0 sample. It never calls AI | CLI app, terminal mode |
 | Dependency | An external binary, Python environment, or local model managed under Settings > Dependencies | requirement, tool, runtime |
+| Vision + Text | A local model that reads subtitle pictures and also works as a Local LLM. It is listed once, with this badge | Multimodal, VLM |
+| (Not Installed) | A saved local model that is no longer on this Mac. The choice stays until another model is picked | Missing, Invalid |
+| GPU Wired Cap | How much memory macOS lets the GPU keep in use (`iogpu.wired_limit_mb`, 0 is the macOS default). Experimental Mode raises it only while a job needs it | VRAM limit, Metal hack |
 
 ## Actions
 
@@ -65,6 +69,11 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Extract | Run the extraction pipeline for the selected job (reusing valid cached stages) | Run, Start, Process, OCR |
 | Re-run from Stage… | Invalidate one stage and downstream caches, then re-run from that stage | Retry Stage, Rebuild Cache |
 | Stop | Cancel the active extraction stage cleanly | Abort, Kill, Halt |
+| New Preset… / Rename… | Name a new Show Preset, or give one a new name. The name field above the editor renames it too | Add Profile, Edit Title |
+| Save Preset | Store every open edit of the Show Preset at once (`⌘S`). The button reads **Saved** when nothing is open | Apply, Commit |
+| Install Models… / Open Dependencies… | Go to Settings > Dependencies, to the models for this role | Get Models, Download |
+| Copy Command | Copy the Terminal command that sets the GPU Wired Cap by hand | Run in Terminal |
+| Reset to Default (0) | Give the GPU Wired Cap back to macOS. Asks for an administrator | Undo, Turn Off |
 | Capture Style Sample | Save the current cropped subtitle frame as a Target Style Sample on the active Show Preset | Snapshot Style, Grab Ref |
 | Verify | Mark a cue reviewed and accepted (`Return` in Flagged Review, `⌘Return` in STT Compare) | Approve, Accept, Check, Confirm |
 | Mark as Noise | Exclude a false detection or baked-in source sign from exported subtitles | Ignore, Suppress, Trash |

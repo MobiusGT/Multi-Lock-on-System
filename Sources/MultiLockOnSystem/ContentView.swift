@@ -84,6 +84,7 @@ struct ContentView: View {
         .onDisappear {
             // Registry teardown covers every controller, including the chapter preview player.
             let activeModel = model
+            activeModel.savePresetDrafts()
             Task { await activeModel.teardownAllPlaybackControllers() }
         }
         .dropDestination(for: URL.self) { items, _ in

@@ -205,7 +205,8 @@ extension Snapshot {
         let sections = LocalModelSections(cache.statuses, budgetGB: cache.effectiveBudgetGB)
         for mode in modes {
             NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
-            var targets = sections.groups.compactMap { group in group.models.last.map { ($0.id, "\(group.role)") } }
+            var targets = sections.groups.map { ($0.role.sectionID, "\($0.role)-first") }
+            targets += sections.groups.compactMap { group in group.models.last.map { ($0.id, "\(group.role)") } }
             targets.append((DependenciesSettings.overBudgetModelsID, "over-budget-closed"))
             if let first = sections.overBudget.first { targets.append((first.id, "over-budget-open")) }
             if let last = sections.overBudget.last { targets.append((last.id, "over-budget-end")) }
@@ -221,6 +222,7 @@ extension Snapshot {
                 capture(to: "\(dir)/settings-dependencies-\(page)-\(mode).png", window: settings)
             }
             model.settingsScrollTarget = nil
+            await captureWiredLimit(model: model, dir: dir, mode: mode)
         }
         if let folder { try? FileManager.default.removeItem(at: folder) }
         cache.refresh()

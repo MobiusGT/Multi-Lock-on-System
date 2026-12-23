@@ -78,7 +78,7 @@ Menu bar order: **Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window,
 | **Flagged Review (no job)** | No Cues to Review | Extract a video in Capture & Queue to review flagged subtitles here. | `Go to Capture & Queue` |
 | **Flagged Review (all verified)** | All Flagged Cues Verified | Every flagged cue has been reviewed. Switch to All Cues or export your subtitles. | `Export…` |
 | **STT Compare** | No Transcript Loaded | Enable an Audio STT engine and extract a job to compare spoken transcripts beside OCR cues. | `Go to Capture & Queue` |
-| **Presets & Glossary** | No Show Presets | Save crop zones, exclusion masks, style samples, and glossary terms once to reuse across episodes. | `New Show Preset` |
+| **Presets & Glossary** | No Show Presets | Save crop zones, exclusion masks, style samples, and glossary terms once to reuse across episodes. | `New Preset…` |
 
 ## 5. Feeling
 **Precision studio instrument — calm, tactile, trustworthy.**

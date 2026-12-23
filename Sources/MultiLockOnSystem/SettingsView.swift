@@ -41,13 +41,15 @@ struct SettingsView: View {
             .fitsContent()
             .frame(width: LayoutMetric.settingsWidth)
             .gridProbe("settings-form", area: "settings")
-            .onChange(of: model.settingsScrollTarget) { _, target in
-                guard let target else { return }
-                proxy.scrollTo(target, anchor: .bottom)
+            .onChange(of: model.settingsScrollTarget, initial: true) { _, target in
+                guard let target, model.settingsTab == tab else { return }
+                // A section starts at the top, so its first models are there to choose from.
+                let anchor: UnitPoint = DependenciesSettings.sectionIDs.contains(target) ? .top : .bottom
+                proxy.scrollTo(target, anchor: anchor)
                 // A row inside a closed list exists only once the list has opened for it.
                 Task {
                     try? await Task.sleep(for: .milliseconds(100))
-                    proxy.scrollTo(target, anchor: .bottom)
+                    proxy.scrollTo(target, anchor: anchor)
                 }
             }
         }

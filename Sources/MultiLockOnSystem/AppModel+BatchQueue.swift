@@ -422,6 +422,11 @@ extension AppModel {
     }
 
     private func runSequentialBatchLoop() async {
+        // 18g: a GPU memory limit that one episode needs stays for the next ones, so a queue asks for the password once.
+        await MetalWiredLimitLeaseManager.keepingLimit { await runBatchJobs() }
+    }
+
+    private func runBatchJobs() async {
         defer {
             // A stopped batch may already have been replaced while the old task unwinds.
             if !Task.isCancelled {

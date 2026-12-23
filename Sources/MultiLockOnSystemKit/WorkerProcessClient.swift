@@ -287,6 +287,7 @@ public final class WorkerProcessBox: Sendable {
         var id: UUID?
         var process: Process?
         var isCancelled = false
+        var stopped: [pid_t: UInt64] = [:]
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -324,6 +325,8 @@ public final class WorkerProcessBox: Sendable {
     }
 
     fileprivate var isCancelled: Bool { state.withLock { $0.isCancelled } }
+    /// The children that ran when Stop was pressed, with their birth times.
+    fileprivate var stopped: [pid_t: UInt64] { state.withLock { $0.stopped } }
 
     public var activePID: pid_t? {
         state.withLock {
@@ -339,6 +342,8 @@ public final class WorkerProcessBox: Sendable {
             return current.process
         }
         guard let proc, proc.isRunning, proc.processIdentifier > 0 else { return }
+        let children = WorkerProcessClient.births(of: WorkerProcessClient.descendantPIDs(of: proc.processIdentifier))
+        state.withLock { $0.stopped = children }
         WorkerProcessClient.terminateProcessTree(rootPID: proc.processIdentifier, rootProcess: proc)
     }
 }
@@ -378,6 +383,7 @@ public enum WorkerProcessClient: Sendable {
         launch: WorkerLaunchConfiguration,
         processBox: WorkerProcessBox = WorkerProcessBox(),
         deadline: DispatchTime? = nil,
+        wiredLimit: MetalWiredLimitLeaseManager = .shared,
         onEvent: (@Sendable (WorkerEvent) -> Void)? = nil
     ) async throws -> WorkerExecutionResponse {
         _ = ignoreBrokenPipe
@@ -386,19 +392,25 @@ public enum WorkerProcessClient: Sendable {
         let id = try processBox.begin()
         defer { processBox.finish(id) }
         return try await withTaskCancellationHandler {
-            let response: WorkerExecutionResponse = try await withCheckedThrowingContinuation { continuation in
+            // 18g: MLX reads the GPU memory limit once when its process starts, so a model over the safe budget raises it
+            // before the launch and gives it back after the process and its children have ended.
+            let lease = try await wiredLimit.acquire(for: request) { processBox.isCancelled }
+            let result: Result<WorkerExecutionResponse, any Error> = await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(with: Result {
+                    continuation.resume(returning: Result {
                         guard !processBox.isCancelled else { throw CancellationError() }
                         return try withStagedInputs(for: request) { preparedRequest in
                             guard !processBox.isCancelled else { throw CancellationError() }
                             let requestData = try WorkerProtocol.encodeNDJSONLine(preparedRequest)
                             return try runBlocking(requestData: requestData, request: preparedRequest, launch: launch, id: id,
-                                                   processBox: processBox, deadline: deadline, onEvent: onEvent)
+                                                   processBox: processBox, deadline: deadline, waitsForChildren: lease != nil,
+                                                   onEvent: onEvent)
                         }
                     })
                 }
             }
+            await wiredLimit.release(lease)
+            let response = try result.get()
             try Task.checkCancellation()
             return response
         } onCancel: {
@@ -805,11 +817,15 @@ public enum WorkerProcessClient: Sendable {
     }
 
     // Verify process birth times on escalation so recycled PIDs are never targeted.
-    private static func birthTime(_ pid: pid_t) -> UInt64? {
+    static func birthTime(_ pid: pid_t) -> UInt64? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, Int32(PROC_PIDTBSDINFO), 0, &info, size) == size else { return nil }
         return info.pbi_start_tvsec &* 1_000_000 &+ info.pbi_start_tvusec
+    }
+
+    fileprivate static func births(of pids: [pid_t]) -> [pid_t: UInt64] {
+        Dictionary(pids.compactMap { pid in birthTime(pid).map { (pid, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
     public static func terminateProcessTree(rootPID: pid_t, graceMilliseconds: Int = 250) {
@@ -844,7 +860,7 @@ public enum WorkerProcessClient: Sendable {
 
     private static func runBlocking(
         requestData: Data, request: WorkerRequest, launch: WorkerLaunchConfiguration, id: UUID,
-        processBox: WorkerProcessBox, deadline: DispatchTime?, onEvent: (@Sendable (WorkerEvent) -> Void)?
+        processBox: WorkerProcessBox, deadline: DispatchTime?, waitsForChildren: Bool, onEvent: (@Sendable (WorkerEvent) -> Void)?
     ) throws -> WorkerExecutionResponse {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: launch.executablePath)
@@ -891,12 +907,17 @@ public enum WorkerProcessClient: Sendable {
         }
         let rootPID = process.processIdentifier
         let handles = [output.fileHandleForReading, errors.fileHandleForReading, input.fileHandleForWriting]
+        var births: [pid_t: UInt64] = [:]
         defer {
             for handle in handles { try? handle.close() }
             if process.isRunning {
                 processBox.terminateTreeAndClear()
                 process.waitUntilExit()
             }
+            // `uv` can end before Python does, and Python holds the model.
+            if waitsForChildren { births.merge(processBox.stopped) { first, _ in first } }
+            let limit = DispatchTime.now() + .seconds(3)
+            while births.contains(where: { birthTime($0.key) == $0.value }), DispatchTime.now() < limit { usleep(20_000) }
         }
 
         var events: [WorkerEvent] = []
@@ -943,7 +964,9 @@ public enum WorkerProcessClient: Sendable {
             let now = DispatchTime.now()
             if let deadline, now >= deadline { throw URLError(.timedOut) }
             if now >= nextSample, process.isRunning {
-                observed.formUnion(descendantPIDs(of: rootPID))
+                let children = descendantPIDs(of: rootPID)
+                observed.formUnion(children)
+                if waitsForChildren { births.merge(Self.births(of: children)) { first, _ in first } }
                 nextSample = now + .seconds(1)
             }
             let ready = Darwin.poll(&fds, 3, 100)

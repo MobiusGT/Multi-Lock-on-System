@@ -59,7 +59,8 @@ struct ASSStyleEditorSection: View {
     @State private var savedJSON: String?
     @State private var session: EditSession?
     @State private var saveTask: Task<Void, Never>?
-    @State private var fontNameDraft = ""
+    @State private var fontNameDraft: String?
+    @FocusState private var isFontNameFocused: Bool
     @State private var fontStatus: ASSFontStatus = .checking
     @State private var previewSource: ASSStylePreviewSource?
     @State private var activeEyedropperTarget: StyleColorTarget? = nil
@@ -68,6 +69,8 @@ struct ASSStyleEditorSection: View {
     @State private var eyedropperError: String? = nil
 
     private var style: ASSStyleDefinition { draft[role] }
+    private var stylesKey: PresetDrafts.Key { .init(presetUID: preset.uid, field: "ass-styles") }
+    private var fontNameKey: PresetDrafts.Key { .init(presetUID: preset.uid, field: "ass-style-font") }
     private var hasSavedProfile: Bool { savedJSON != nil }
 
     private var styleSetName: String {
@@ -139,9 +142,13 @@ struct ASSStyleEditorSection: View {
         .onChange(of: preset.assStyleOptions) { _, _ in
             if !hasSavedProfile { resync() }
         }
-        .onChange(of: role) { _, _ in
+        .onChange(of: role) { previous, _ in
             endSession()
-            fontNameDraft = style.fontName
+            if let typed = fontNameDraft { commitFontName(typed, for: previous) }
+        }
+        .presetDraft(stylesKey, draft, isUnsaved: session?.hasUnsavedTicks == true) { _ in saveUnsavedTicks() }
+        .presetDraft(fontNameKey, fontNameDraft, isUnsaved: fontNameDraft != nil) { [role] typed in
+            commitFontName(typed ?? "", for: role)
         }
         .onChange(of: isExpanded) { _, expanded in
             if !expanded {
@@ -333,15 +340,18 @@ struct ASSStyleEditorSection: View {
 
     private var fontRow: some View {
         HStack(spacing: Space.sm) {
-            TextField("Font family", text: $fontNameDraft)
+            TextField("Font family", text: $fontNameDraft.editing(style.fontName))
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: LayoutMetric.styleSampleThumbWidth)
-                .onSubmit(commitFontName)
+                .focused($isFontNameFocused)
+                .onSubmit { model.savePresetDraft(fontNameKey) }
+                .onChange(of: isFontNameFocused) { _, focused in
+                    if !focused { model.savePresetDraft(fontNameKey) }
+                }
                 .accessibilityLabel("\(role.styleName) font family")
                 .help("Fontname for this style. Press Return to apply (⌘Z to undo).")
             InstalledFontMenu(families: FontFamilyCatalog.shared.families) { family in
-                fontNameDraft = family
-                commitFontName()
+                commitFontName(family, for: role)
             }
             .equatable()
             fontStatusBadge
@@ -505,24 +515,24 @@ struct ASSStyleEditorSection: View {
 
     // MARK: Edits & Coalesced Undo
 
-    private func commitFontName() {
-        let trimmed = fontNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            fontNameDraft = style.fontName
-            return
-        }
-        edit("fontName", action: "Change Font", coalesce: false) { $0.fontName = trimmed }
-        fontNameDraft = style.fontName
+    /// A blank name keeps the old font.
+    private func commitFontName(_ typed: String, for role: ASSStyleRole) {
+        fontNameDraft = nil
+        let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        edit("fontName", in: role, action: "Change Font", coalesce: false) { $0.fontName = trimmed }
     }
 
     /// Applies `change` to the selected role. The first tick of an edit saves with one undo step; ticks
     /// within `coalesceWindow` on the same control update the preview at once and save without new steps.
     private func edit(
         _ key: String,
+        in editedRole: ASSStyleRole? = nil,
         action: String,
         coalesce: Bool = true,
         _ change: (inout ASSStyleDefinition) -> Void
     ) {
+        let role = editedRole ?? role
         let sessionKey = "\(role.rawValue).\(key)"
         let now = ContinuousClock.now
         let continuing = coalesce && session.map { $0.key == sessionKey && now - $0.lastChange < Self.coalesceWindow } == true
@@ -589,7 +599,6 @@ struct ASSStyleEditorSection: View {
         session = nil
         draft = preset.effectiveASSStyleProfile
         savedJSON = preset.assStyleProfileJSON
-        fontNameDraft = draft[role].fontName
     }
 }
 

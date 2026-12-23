@@ -267,10 +267,20 @@ enum SelfTest {
                 "100% Local Offline auto-binds to RAM-recommended flagship Vision model",
                 model.engines.configuration.stage2Model == model.modelCache.recommendedVisionModelID
             )
-            check(
-                "Custom local model appears in Stage 2 model picker",
-                model.engines.modelsForStage2(modelCache: model.modelCache).contains(customRepo)
-            )
+            // 18g: the picker lists only what is on disk.
+            let offeredBefore = model.engines.modelsForStage2(modelCache: model.modelCache).contains(customRepo)
+            if let addedCustom {
+                let folder = model.modelCache.rootDirectory.appending(path: addedCustom.directoryName, directoryHint: .isDirectory)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? Data("{}".utf8).write(to: folder.appending(path: "config.json"))
+                try? Data(repeating: 1, count: 131_072).write(to: folder.appending(path: "weights.safetensors"))
+                model.modelCache.refresh()
+                check(
+                    "Custom local model appears in Stage 2 model picker once it is installed",
+                    !offeredBefore && model.engines.modelsForStage2(modelCache: model.modelCache).contains(customRepo)
+                )
+                try? FileManager.default.removeItem(at: folder)
+            }
             if let addedCustom {
                 model.modelCache.removeCustomModel(id: addedCustom.id)
             }

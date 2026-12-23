@@ -275,7 +275,8 @@ extension AppModel {
         let payload = WorkerRawSignOCRPayload(
             jobID: scopeID.uuidString,
             engine: cfg.stage2Engine.rawValue,
-            model: cfg.stage2Model,
+            // The worker does not find an installed MLX model by its ID and would download it again.
+            model: cfg.stage2Engine == .mlxVLM ? modelCache.localReference(cfg.stage2Model) : cfg.stage2Model,
             targetLanguage: targetLanguage,
             sourceLanguage: preset?.sourceLanguage ?? "jpn",
             mediaResolution: cfg.stage2MediaResolution.rawValue,

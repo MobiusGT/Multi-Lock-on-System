@@ -522,13 +522,42 @@ final class EngineManager {
             }
             return Stage15STTEngine.remoteLAN.recommendedModels
         }
-        var list = configuration.stage15Engine.recommendedModels
-        if configuration.stage15Engine == .mlxWhisper {
-            for custom in modelCache.customModelIDs(for: .audioSTT) where !list.contains(custom) {
-                list.append(custom)
-            }
-        }
-        return list
+        // whisper.cpp takes the path of a file, so the names of its models are no choice.
+        if configuration.stage15Engine == .whisperCpp { return [] }
+        return stage15Choices(modelCache: modelCache)?.installedIDs ?? configuration.stage15Engine.recommendedModels
+    }
+
+    // MARK: 18g installed models
+
+    /// The local models that Stage 1.5 can run now. Nil for an engine that does not take its models from the models folder.
+    func stage15Choices(modelCache: ModelCacheManager) -> LocalModelChoices? {
+        guard [.mlxWhisper, .fasterWhisper].contains(configuration.stage15Engine) else { return nil }
+        let saved = configuration.stage15Model.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Without a choice the runner picks a model by language.
+        let isAutomatic = saved.isEmpty || saved.lowercased() == "auto"
+        return modelCache.choices(
+            for: .speechToText, saved: isAutomatic ? AudioTrackExtractor.recommendedMLXWhisperModel(for: "jpn") : saved,
+            needsCTranslate: configuration.stage15Engine == .fasterWhisper
+        )
+    }
+
+    func stage2Choices(modelCache: ModelCacheManager) -> LocalModelChoices? {
+        configuration.stage2Engine == .mlxVLM ? modelCache.choices(for: .visionOCR, saved: configuration.stage2Model) : nil
+    }
+
+    func escalationChoices(modelCache: ModelCacheManager) -> LocalModelChoices? {
+        configuration.stage2EscalationProvider == .mlxVLM
+            ? modelCache.choices(for: .visionOCR, saved: configuration.stage2EscalationModel) : nil
+    }
+
+    func translatorChoices(modelCache: ModelCacheManager) -> LocalModelChoices? {
+        configuration.translatorEngine == .localLLM
+            ? modelCache.choices(for: .textAndTranslation, saved: configuration.translatorModel) : nil
+    }
+
+    func qaChoices(modelCache: ModelCacheManager) -> LocalModelChoices? {
+        configuration.stage35Engine == .localLLM
+            ? modelCache.choices(for: .textAndTranslation, saved: configuration.stage35Model) : nil
     }
 
     func modelsForStage2(modelCache: ModelCacheManager) -> [String] {
@@ -548,11 +577,7 @@ final class EngineManager {
         case .geminiAPI:
             return cachedGeminiModels
         case .mlxVLM:
-            var list = LocalModelSpec.visionCatalog.map(\.repoID)
-            for custom in modelCache.customModelIDs(for: .visionLLM) where !list.contains(custom) {
-                list.append(custom)
-            }
-            return list
+            return modelCache.choices(for: .visionOCR, saved: "").installedIDs
         case .remoteLAN:
             if let server = remoteServer(id: remoteServerID), !server.discoveredModels.isEmpty {
                 return server.discoveredModels
@@ -563,13 +588,9 @@ final class EngineManager {
         }
     }
 
-    /// Built-in and user-added models that the locked `mlx-lm` can load.
+    /// Installed built-in and user-added models that the locked `mlx-lm` can load.
     private func localLLMModels(modelCache: ModelCacheManager) -> [String] {
-        var list = LocalModelSpec.localLLMCatalog.map(\.repoID)
-        for custom in modelCache.customModelIDs(for: .visionLLM) where !list.contains(custom) && LocalLLMSupport.supports(custom) {
-            list.append(custom)
-        }
-        return list
+        modelCache.choices(for: .textAndTranslation, saved: "").installedIDs
     }
 
     func modelsForStage25Translator(modelCache: ModelCacheManager) -> [String] {

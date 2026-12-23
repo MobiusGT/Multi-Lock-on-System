@@ -18,6 +18,7 @@ struct PresetsGlossaryPage: View {
 
     private func transferBundle(_ preset: ShowPreset? = nil) {
         guard bundleTask == nil else { return }
+        model.savePresetDrafts()
         bundleTask = Task {
             defer { bundleTask = nil }
             do {
@@ -90,9 +91,7 @@ struct PresetsGlossaryPage: View {
                     } description: {
                         Text("Save crop zones, exclusion masks, target style samples, timing rules, and glossary terms once to reuse across episodes.")
                     } actions: {
-                        Button("New Show Preset") {
-                            model.addPreset(undoManager: undoManager)
-                        }
+                        Button("New Preset…") { model.presetNameRequest = PresetNameRequest() }
                         .buttonStyle(.borderedProminent)
                         .help("Create a new reusable Show Preset (⌘Z to undo)")
                         AnimeCastImportButton(presetUID: nil)
@@ -112,16 +111,14 @@ struct PresetsGlossaryPage: View {
                                 PresetListRowCard(
                                     preset: preset,
                                     isSelected: activeID == preset.uid,
-                                    onSelect: { model.selectedPresetUID = preset.uid }
+                                    onSelect: { model.selectedPresetUID = preset.uid },
+                                    onRename: { rename(preset) }
                                 )
                                 .contextMenu {
-                                    Button("Duplicate") {
-                                        model.duplicatePreset(uid: preset.uid, undoManager: undoManager)
-                                    }
+                                    Button("Rename…") { rename(preset) }
+                                    Button("Duplicate") { duplicate(preset) }
                                     if selectedJob != nil {
-                                        Button("Apply to Selected Job") {
-                                            model.applyPresetToSelectedJob(preset, undoManager: undoManager)
-                                        }
+                                        Button("Apply to Selected Job") { apply(preset) }
                                     }
                                     Divider()
                                     Button("Delete", role: .destructive) {
@@ -133,9 +130,7 @@ struct PresetsGlossaryPage: View {
                     }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         VStack(spacing: Space.sm) {
-                            Button("New Show Preset", systemImage: "plus") {
-                                model.addPreset(undoManager: undoManager)
-                            }
+                            Button("New Preset…", systemImage: "plus") { model.presetNameRequest = PresetNameRequest() }
                             .buttonStyle(.plain)
                             .padding(.horizontal, Space.md)
                             .padding(.vertical, Space.sm)
@@ -151,28 +146,30 @@ struct PresetsGlossaryPage: View {
 
                     // Right column: Selected Show Preset editor + inline Show Glossary table
                     if let preset = selectedPreset {
-                        ScrollView {
-                            PresetDetailEditor(
+                        VStack(alignment: .leading, spacing: Space.lg) {
+                            PresetHeaderCard(
                                 preset: preset,
                                 selectedJobTitle: selectedJob?.title,
-                                onApplyToJob: selectedJob == nil ? nil : {
-                                    model.applyPresetToSelectedJob(preset, undoManager: undoManager)
-                                },
-                                onDuplicate: {
-                                    model.duplicatePreset(uid: preset.uid, undoManager: undoManager)
-                                },
+                                onApplyToJob: selectedJob == nil ? nil : { apply(preset) },
+                                onDuplicate: { duplicate(preset) },
                                 onDelete: {
                                     model.deletePreset(uid: preset.uid, undoManager: undoManager)
-                                },
-                                onEditZonesInCapture: {
-                                    if let job = selectedJob {
-                                        model.assignPreset(preset, to: job.uid, undoManager: undoManager)
-                                    }
-                                    model.sidebar = .captureQueue
                                 }
                             )
-                            .id(preset.uid)
+                            .gridProbe("header", area: "page", edge: "editor")
+                            ScrollView {
+                                PresetDetailEditor(
+                                    preset: preset,
+                                    onEditZonesInCapture: {
+                                        if let job = selectedJob {
+                                            model.assignPreset(preset, to: job.uid, undoManager: undoManager)
+                                        }
+                                        model.sidebar = .captureQueue
+                                    }
+                                )
+                            }
                         }
+                        .id(preset.uid)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
                 }
@@ -181,7 +178,9 @@ struct PresetsGlossaryPage: View {
                 .gridArea("page")
             }
         }
+        .onChange(of: activeID) { model.savePresetDrafts() }
         .onDisappear {
+            model.savePresetDrafts()
             bundleTask?.cancel()
             // Stop audio previews when leaving; `teardownAllPlaybackControllers()` releases media on close and quit.
             model.activeGlossarySnippetTimestampMs = nil
@@ -196,6 +195,10 @@ struct PresetsGlossaryPage: View {
             Text(bundleError ?? "")
         }
         .kitMotion(.smooth, value: activeID)
+        .sheet(item: Bindable(model).presetNameRequest) { request in
+            PresetNameSheetView(request: request, undoManager: undoManager)
+                .environment(model)
+        }
         .sheet(item: Bindable(model).animeCastImport) { session in
             AnimeCastImportSheetView(session: session, undoManager: undoManager)
                 .environment(model)
@@ -215,14 +218,10 @@ struct PresetsGlossaryPage: View {
                     Button("Export JSON…", systemImage: "square.and.arrow.up") { transferBundle(preset) }
                         .disabled(bundleTask != nil)
                         .help("Share settings, styles, and Show Glossary without credentials, local files, or media paths")
-                    Button("Duplicate", systemImage: "plus.square.on.square") {
-                        model.duplicatePreset(uid: preset.uid, undoManager: undoManager)
-                    }
+                    Button("Duplicate", systemImage: "plus.square.on.square") { duplicate(preset) }
                     .help("Duplicate the selected Show Preset including zones, masks, style samples, and glossary")
                 }
-                Button("New Show Preset", systemImage: "plus") {
-                    model.addPreset(undoManager: undoManager)
-                }
+                Button("New Preset…", systemImage: "plus") { model.presetNameRequest = PresetNameRequest() }
                 .help("Create a reusable Show Preset")
             }
         }
@@ -230,6 +229,21 @@ struct PresetsGlossaryPage: View {
 }
 
 extension PresetsGlossaryPage {
+    private func rename(_ preset: ShowPreset) {
+        model.savePresetDrafts()
+        model.presetNameRequest = PresetNameRequest(presetUID: preset.uid, name: preset.name)
+    }
+
+    private func duplicate(_ preset: ShowPreset) {
+        model.savePresetDrafts()
+        model.duplicatePreset(uid: preset.uid, undoManager: undoManager)
+    }
+
+    private func apply(_ preset: ShowPreset) {
+        model.savePresetDrafts()
+        model.applyPresetToSelectedJob(preset, undoManager: undoManager)
+    }
+
     fileprivate var clearCustomEntriesButton: some View {
         let preset = selectedPreset
         let terms = preset?.glossaryEntries.count ?? 0
@@ -260,6 +274,16 @@ private struct PresetListRowCard: View {
     let preset: ShowPreset
     let isSelected: Bool
     let onSelect: () -> Void
+    let onRename: () -> Void
+
+    private var renameButton: some View {
+        Button("Rename…", systemImage: "pencil", action: onRename)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .fixedSize()
+            .accessibilityLabel("Rename \(preset.name)…")
+            .help("Give this Show Preset another name")
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
@@ -273,7 +297,8 @@ private struct PresetListRowCard: View {
                     Text(preset.name)
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                     Spacer(minLength: Space.xs)
                     StatusBadge(
                         title: preset.sourceLanguage.uppercased(),
@@ -283,11 +308,16 @@ private struct PresetListRowCard: View {
                     .fixedSize()
                 }
 
-                Text(summaryLine)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(2)
+                HStack(alignment: .bottom, spacing: Space.sm) {
+                    Text(summaryLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    // Keeps the place of the button, which lies above the card.
+                    renameButton.hidden()
+                }
             }
             .padding(Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -295,6 +325,7 @@ private struct PresetListRowCard: View {
             .overlay(shape.strokeBorder(border, lineWidth: isSelected ? 2 : 1))
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .bottomTrailing) { renameButton.padding(Space.md) }
         .help("Select \(preset.name) to inspect or edit its zones, style samples, timing rules, and glossary")
     }
 
@@ -303,7 +334,7 @@ private struct PresetListRowCard: View {
         let masks = "\(preset.exclusionMaskCount) \(preset.exclusionMaskCount == 1 ? "mask" : "masks")"
         let samples = "\(preset.styleSamples.count) \(preset.styleSamples.count == 1 ? "sample" : "samples")"
         let terms = "\(preset.glossaryEntries.count) \(preset.glossaryEntries.count == 1 ? "term" : "terms")"
-        return "\(zones) • \(masks) • \(samples) • \(terms)"
+        return "\(zones) • \(masks)\n\(samples) • \(terms)"
     }
 }
 
@@ -312,21 +343,25 @@ private struct PresetDetailEditor: View {
     @Environment(\.undoManager) private var undoManager
 
     let preset: ShowPreset
-    let selectedJobTitle: String?
-    let onApplyToJob: (() -> Void)?
-    let onDuplicate: () -> Void
-    let onDelete: () -> Void
     let onEditZonesInCapture: () -> Void
 
-    @State private var nameDraft: String = ""
     @State private var showTimingRules: Bool = true
     @State private var showASSStyling: Bool = false
     @State private var showOPEDAutomation: Bool = false
-    @State private var assFontDraft: String = "Arial"
-    @State private var newTerm: String = ""
-    @State private var newReading: String = ""
-    @State private var newCategory: String = "Name"
+    @State private var assFontDraft: String?
+    @State private var newTerm = NewTerm()
+    @FocusState private var isASSFontFocused: Bool
     @State private var showAutoExtractGlossary: Bool = false
+
+    private struct NewTerm: Equatable {
+        var term = ""
+        var reading = ""
+        var category = "Name"
+        var isBlank: Bool { term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    private var assFontKey: PresetDrafts.Key { .init(presetUID: preset.uid, field: "ass-font") }
+    private var newTermKey: PresetDrafts.Key { .init(presetUID: preset.uid, field: "new-term") }
 
     private var languageCodes: [String] {
         ISO639Language.commonOptions.map(\.code)
@@ -357,68 +392,28 @@ private struct PresetDetailEditor: View {
             CustomHonorificsCard(preset: preset)
                 .gridProbe("custom-honorifics", area: "page", edge: "editor")
         }
-        .onAppear {
-            nameDraft = preset.name
-            assFontDraft = preset.assStyleOptions.assFontName
+        .presetDraft(assFontKey, assFontDraft, isUnsaved: assFontDraft != nil) { [model, undoManager] typed in
+            let font = (typed ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var updated = preset.assStyleOptions
+            updated.assFontName = font.isEmpty ? "Arial" : font
+            model.updatePresetASSStyle(updated, for: preset.uid, undoManager: undoManager)
+            assFontDraft = nil
         }
-        .onChange(of: preset.name) { _, updated in
-            if nameDraft != updated {
-                nameDraft = updated
-            }
-        }
-        .onChange(of: preset.assFontName) { _, updated in
-            if assFontDraft != updated {
-                assFontDraft = updated
-            }
+        .presetDraft(newTermKey, newTerm, isUnsaved: !newTerm.isBlank) { [model, undoManager] typed in
+            model.addGlossaryEntry(
+                term: typed.term,
+                readingOrAlias: typed.reading,
+                category: typed.category,
+                to: preset.uid,
+                undoManager: undoManager
+            )
+            newTerm = NewTerm(category: typed.category)
         }
     }
 
     private var identityAndZonesCard: some View {
         SectionCard {
             VStack(alignment: .leading, spacing: Space.md) {
-                WrappingRow(spacing: Space.sm) {
-                    TextField("Show Preset Name", text: $nameDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.headline)
-                        .frame(idealWidth: LayoutMetric.sheetCompact)
-                        .onSubmit {
-                            model.renamePreset(nameDraft, for: preset.uid, undoManager: undoManager)
-                        }
-                        .accessibilityLabel("Show Preset Name")
-                        .help("Press Return to rename this Show Preset (⌘Z to undo)")
-
-                    if let onApplyToJob, let jobTitle = selectedJobTitle {
-                        Button("Apply to Selected Job") {
-                            onApplyToJob()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .rowTrailing()
-                        .help("Assign this Show Preset to \(jobTitle)")
-                    }
-
-                    Button {
-                        onDuplicate()
-                    } label: {
-                        Label("Duplicate", systemImage: "plus.square.on.square")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Create a copy of this Show Preset with its zones, masks, style samples, and glossary")
-
-                    Button(role: .destructive) {
-                        onDelete()
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityLabel("Delete Show Preset")
-                    .help("Delete this Show Preset (⌘Z to undo)")
-                }
-
-                Divider()
-
                 Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
                     GridRow {
                         Text("Source Language")
@@ -483,6 +478,7 @@ private struct PresetDetailEditor: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -639,25 +635,21 @@ private struct PresetDetailEditor: View {
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                             HStack(spacing: Space.sm) {
-                                TextField("Arial", text: $assFontDraft)
+                                TextField("Arial", text: $assFontDraft.editing(style.assFontName))
                                     .textFieldStyle(.roundedBorder)
                                     .frame(maxWidth: 224)
-                                    .onSubmit {
-                                        var updated = preset.assStyleOptions
-                                        updated.assFontName = assFontDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Arial" : assFontDraft
-                                        model.updatePresetASSStyle(updated, for: preset.uid, undoManager: undoManager)
+                                    .focused($isASSFontFocused)
+                                    .onSubmit { model.savePresetDraft(assFontKey) }
+                                    .onChange(of: isASSFontFocused) { _, focused in
+                                        if !focused { model.savePresetDraft(assFontKey) }
                                     }
                                     .accessibilityLabel("ASS Font Name")
                                     .help("Font family written to ASS v4+ Style definitions (press Return to save)")
 
-                                Button("Apply") {
-                                    var updated = preset.assStyleOptions
-                                    updated.assFontName = assFontDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Arial" : assFontDraft
-                                    model.updatePresetASSStyle(updated, for: preset.uid, undoManager: undoManager)
-                                }
+                                Button("Apply") { model.savePresetDraft(assFontKey) }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
-                                .disabled(assFontDraft.trimmingCharacters(in: .whitespacesAndNewlines) == style.assFontName)
+                                .disabled(assFontDraft == nil)
                                 .help("Save ASS font name to this Show Preset")
                             }
                         }
@@ -977,13 +969,13 @@ private struct PresetDetailEditor: View {
 
                 // Inline Add Term row
                 HStack(spacing: Space.sm) {
-                    TextField("Canonical term…", text: $newTerm)
+                    TextField("Canonical term…", text: $newTerm.term)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(commitNewTerm)
                         .accessibilityLabel("New glossary term")
                         .help("Enter canonical proper noun or show-specific spelling")
 
-                    TextField("Reading or alias (optional)", text: $newReading)
+                    TextField("Reading or alias (optional)", text: $newTerm.reading)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(commitNewTerm)
                         .accessibilityLabel("New glossary reading or alias")
@@ -992,7 +984,7 @@ private struct PresetDetailEditor: View {
                     AdaptiveOptionPicker(
                         "Category",
                         options: ShowGlossaryEntry.categories,
-                        selection: $newCategory,
+                        selection: $newTerm.category,
                         help: "Choose a category for the new glossary entry"
                     ) { $0 }
                     .labelsHidden()
@@ -1004,7 +996,7 @@ private struct PresetDetailEditor: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .fixedSize()
-                    .disabled(newTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(newTerm.isBlank)
                     .help("Add term to Show Glossary and invalidate downstream Stage 2/2.5/3.5 caches (⌘Z to undo)")
                 }
 
@@ -1032,6 +1024,7 @@ private struct PresetDetailEditor: View {
                         ForEach(entries) { entry in
                             GlossaryEntryRow(
                                 entry: entry,
+                                draftKey: .init(presetUID: preset.uid, field: "term-\(entry.id)"),
                                 onCommit: { edited in
                                     model.updateGlossaryEntry(edited, in: preset.uid, undoManager: undoManager)
                                 },
@@ -1047,17 +1040,7 @@ private struct PresetDetailEditor: View {
     }
 
     private func commitNewTerm() {
-        let trimmed = newTerm.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        model.addGlossaryEntry(
-            term: trimmed,
-            readingOrAlias: newReading,
-            category: newCategory,
-            to: preset.uid,
-            undoManager: undoManager
-        )
-        newTerm = ""
-        newReading = ""
+        model.savePresetDraft(newTermKey)
     }
 
     private var zonesSummary: String {
@@ -1320,27 +1303,38 @@ private struct ExtractedGlossaryCandidateRow: View {
 }
 
 private struct GlossaryEntryRow: View {
+    @Environment(AppModel.self) private var model
+
     let entry: ShowGlossaryEntry
+    let draftKey: PresetDrafts.Key
     let onCommit: (ShowGlossaryEntry) -> Void
     let onDelete: () -> Void
 
-    @State private var termDraft: String = ""
-    @State private var readingDraft: String = ""
+    @State private var termDraft: String?
+    @State private var readingDraft: String?
     @FocusState private var isFieldFocused: Bool
+
+    /// The entry as typed. A blank term keeps the old one.
+    private var edited: ShowGlossaryEntry {
+        var updated = entry
+        if let term = termDraft?.trimmingCharacters(in: .whitespacesAndNewlines), !term.isEmpty { updated.term = term }
+        if let reading = readingDraft { updated.readingOrAlias = reading.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return updated
+    }
 
     var body: some View {
         HStack(spacing: Space.sm) {
-            TextField("Term", text: $termDraft)
+            TextField("Term", text: $termDraft.editing(entry.term))
                 .textFieldStyle(.roundedBorder)
                 .focused($isFieldFocused)
-                .onSubmit(commitTextEdits)
+                .onSubmit { model.savePresetDraft(draftKey) }
                 .accessibilityLabel("Glossary term \(entry.term)")
                 .help("Edit canonical term and press Return (⌘Z to undo)")
 
-            TextField("Reading / Alias", text: $readingDraft)
+            TextField("Reading / Alias", text: $readingDraft.editing(entry.readingOrAlias))
                 .textFieldStyle(.roundedBorder)
                 .focused($isFieldFocused)
-                .onSubmit(commitTextEdits)
+                .onSubmit { model.savePresetDraft(draftKey) }
                 .accessibilityLabel("Reading or alias for \(entry.term)")
                 .help("Edit source-language reading or alias and press Return")
 
@@ -1352,11 +1346,9 @@ private struct GlossaryEntryRow: View {
                         ShowGlossaryEntry.categories.contains(entry.category) ? entry.category : "Term"
                     },
                     set: { nextCat in
-                        var updated = entry
-                        updated.term = termDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? entry.term : termDraft
-                        updated.readingOrAlias = readingDraft
+                        var updated = edited
                         updated.category = nextCat
-                        onCommit(updated)
+                        store(updated)
                     }
                 ),
                 help: "Change category for \(entry.term)"
@@ -1374,33 +1366,16 @@ private struct GlossaryEntryRow: View {
             .accessibilityLabel("Delete glossary term \(entry.term)")
             .help("Remove \(entry.term) from Show Glossary (⌘Z to undo)")
         }
-        .onAppear {
-            termDraft = entry.term
-            readingDraft = entry.readingOrAlias
-        }
-        .onChange(of: entry) { _, updated in
-            if termDraft != updated.term { termDraft = updated.term }
-            if readingDraft != updated.readingOrAlias { readingDraft = updated.readingOrAlias }
-        }
         .onChange(of: isFieldFocused) { _, focused in
-            if !focused {
-                commitTextEdits()
-            }
+            if !focused { model.savePresetDraft(draftKey) }
         }
+        .presetDraft(draftKey, edited, isUnsaved: termDraft != nil || readingDraft != nil, commit: store)
     }
 
-    private func commitTextEdits() {
-        let trimmedTerm = termDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTerm.isEmpty else {
-            termDraft = entry.term
-            return
-        }
-        let trimmedReading = readingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmedTerm != entry.term || trimmedReading != entry.readingOrAlias else { return }
-        var updated = entry
-        updated.term = trimmedTerm
-        updated.readingOrAlias = trimmedReading
+    private func store(_ updated: ShowGlossaryEntry) {
         onCommit(updated)
+        termDraft = nil
+        readingDraft = nil
     }
 }
 
@@ -1424,12 +1399,18 @@ private struct CustomHonorificsCard: View {
     let preset: ShowPreset
 
     @State private var isExpanded = false
-    @State private var newSuffix = ""
-    @State private var newAction: CustomHonorificAction = .strip
-    @State private var newReplacement = ""
+    @State private var new = NewHonorific()
+
+    private struct NewHonorific: Equatable {
+        var suffix = ""
+        var action: CustomHonorificAction = .strip
+        var replacement = ""
+    }
+
+    private var newKey: PresetDrafts.Key { .init(presetUID: preset.uid, field: "new-honorific") }
 
     private var normalizedNewSuffix: String {
-        CustomHonorificRule.normalizedSuffix(newSuffix)
+        CustomHonorificRule.normalizedSuffix(new.suffix)
     }
 
     private var isDuplicate: Bool {
@@ -1473,6 +1454,7 @@ private struct CustomHonorificsCard: View {
                             ForEach(rules) { rule in
                                 CustomHonorificRow(
                                     rule: rule,
+                                    draftKey: .init(presetUID: preset.uid, field: "honorific-\(rule.id)"),
                                     onCommit: { update($0) },
                                     onDelete: { delete(rule) }
                                 )
@@ -1485,8 +1467,24 @@ private struct CustomHonorificsCard: View {
     }
 
     private var addRow: some View {
+        addFields
+            .presetDraft(newKey, new, isUnsaved: !normalizedNewSuffix.isEmpty && !isDuplicate) { [model, undoManager] typed in
+                let rule = CustomHonorificRule(
+                    suffix: CustomHonorificRule.normalizedSuffix(typed.suffix),
+                    action: typed.action,
+                    replacement: typed.action == .replaceWith ? typed.replacement : ""
+                )
+                model.replaceCustomHonorifics(
+                    preset.customHonorifics + [rule], for: preset.uid,
+                    actionName: "Add Custom Honorific", undoManager: undoManager
+                )
+                new = NewHonorific(action: typed.action)
+            }
+    }
+
+    private var addFields: some View {
         HStack(spacing: Space.sm) {
-            TextField("Suffix", text: $newSuffix, prompt: Text("-paisen"))
+            TextField("Suffix", text: $new.suffix, prompt: Text("-paisen"))
                 .textFieldStyle(.roundedBorder)
                 .frame(width: LayoutMetric.glossaryCategoryWidth)
                 .onSubmit(add)
@@ -1496,18 +1494,18 @@ private struct CustomHonorificsCard: View {
             AdaptiveOptionPicker(
                 "Action",
                 options: CustomHonorificAction.allCases,
-                selection: $newAction,
+                selection: $new.action,
                 help: "Choose whether export strips, keeps or replaces this suffix"
             ) { $0.title }
             .labelsHidden()
             .frame(width: LayoutMetric.glossaryCategoryWidth)
 
-            TextField("Replacement", text: $newReplacement, prompt: Text("Replacement, e.g. Lord"))
+            TextField("Replacement", text: $new.replacement, prompt: Text("Replacement, e.g. Lord"))
                 .textFieldStyle(.roundedBorder)
-                .disabled(newAction != .replaceWith)
+                .disabled(new.action != .replaceWith)
                 .onSubmit(add)
                 .accessibilityLabel("Replacement for the new honorific")
-                .help(newAction == .replaceWith ? "Wording that replaces the suffix in the English track" : "Choose Replace With to enter a replacement")
+                .help(new.action == .replaceWith ? "Wording that replaces the suffix in the English track" : "Choose Replace With to enter a replacement")
 
             Button("Add Honorific", action: add)
                 .controlSize(.small)
@@ -1536,19 +1534,7 @@ private struct CustomHonorificsCard: View {
     }
 
     private func add() {
-        let suffix = normalizedNewSuffix
-        guard !suffix.isEmpty, !isDuplicate else { return }
-        let rule = CustomHonorificRule(
-            suffix: suffix,
-            action: newAction,
-            replacement: newAction == .replaceWith ? newReplacement : ""
-        )
-        model.replaceCustomHonorifics(
-            preset.customHonorifics + [rule], for: preset.uid,
-            actionName: "Add Custom Honorific", undoManager: undoManager
-        )
-        newSuffix = ""
-        newReplacement = ""
+        model.savePresetDraft(newKey)
     }
 
     private func update(_ rule: CustomHonorificRule) {
@@ -1563,13 +1549,23 @@ private struct CustomHonorificsCard: View {
 }
 
 private struct CustomHonorificRow: View {
+    @Environment(AppModel.self) private var model
+
     let rule: CustomHonorificRule
+    let draftKey: PresetDrafts.Key
     let onCommit: (CustomHonorificRule) -> Void
     let onDelete: () -> Void
 
-    @State private var replacementDraft = ""
-    @State private var notesDraft = ""
+    @State private var replacementDraft: String?
+    @State private var notesDraft: String?
     @FocusState private var isFieldFocused: Bool
+
+    private var edited: CustomHonorificRule {
+        var updated = rule
+        if let replacementDraft { updated.replacement = replacementDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let notesDraft { updated.notes = notesDraft.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return updated
+    }
 
     var body: some View {
         HStack(spacing: Space.sm) {
@@ -1587,12 +1583,9 @@ private struct CustomHonorificRow: View {
                 selection: Binding(
                     get: { rule.action },
                     set: { action in
-                        var updated = rule
+                        var updated = edited
                         updated.action = action
-                        updated.replacement = action == .replaceWith
-                            ? replacementDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                            : rule.replacement
-                        onCommit(updated)
+                        store(updated)
                     }
                 ),
                 help: "Change how export handles -\(rule.suffix) (⌘Z to undo)"
@@ -1600,20 +1593,20 @@ private struct CustomHonorificRow: View {
             .labelsHidden()
             .frame(width: LayoutMetric.glossaryCategoryWidth)
 
-            TextField("Replacement", text: $replacementDraft, prompt: Text("Replacement"))
+            TextField("Replacement", text: $replacementDraft.editing(rule.replacement), prompt: Text("Replacement"))
                 .textFieldStyle(.roundedBorder)
                 .focused($isFieldFocused)
                 .disabled(rule.action != .replaceWith)
-                .onSubmit(commitTextEdits)
+                .onSubmit { model.savePresetDraft(draftKey) }
                 .accessibilityLabel("Replacement for -\(rule.suffix)")
                 .help(rule.action == .replaceWith
                     ? "Edit the wording that replaces -\(rule.suffix) and press Return (⌘Z to undo)"
                     : "Choose Replace With to enter a replacement")
 
-            TextField("Notes", text: $notesDraft, prompt: Text("Notes (optional)"))
+            TextField("Notes", text: $notesDraft.editing(rule.notes), prompt: Text("Notes (optional)"))
                 .textFieldStyle(.roundedBorder)
                 .focused($isFieldFocused)
-                .onSubmit(commitTextEdits)
+                .onSubmit { model.savePresetDraft(draftKey) }
                 .accessibilityLabel("Notes for -\(rule.suffix)")
                 .help("Optional note on who uses -\(rule.suffix) or why. Press Return to save.")
 
@@ -1625,27 +1618,16 @@ private struct CustomHonorificRow: View {
             .accessibilityLabel("Delete honorific -\(rule.suffix)")
             .help("Remove -\(rule.suffix) from this show's custom honorifics (⌘Z to undo)")
         }
-        .onAppear {
-            replacementDraft = rule.replacement
-            notesDraft = rule.notes
-        }
-        .onChange(of: rule) { _, updated in
-            if replacementDraft != updated.replacement { replacementDraft = updated.replacement }
-            if notesDraft != updated.notes { notesDraft = updated.notes }
-        }
         .onChange(of: isFieldFocused) { _, focused in
-            if !focused { commitTextEdits() }
+            if !focused { model.savePresetDraft(draftKey) }
         }
+        .presetDraft(draftKey, edited, isUnsaved: replacementDraft != nil || notesDraft != nil, commit: store)
     }
 
-    private func commitTextEdits() {
-        let replacement = replacementDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let notes = notesDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard replacement != rule.replacement || notes != rule.notes else { return }
-        var updated = rule
-        updated.replacement = replacement
-        updated.notes = notes
+    private func store(_ updated: CustomHonorificRule) {
         onCommit(updated)
+        replacementDraft = nil
+        notesDraft = nil
     }
 }
 
@@ -1688,12 +1670,39 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
     let preset: ShowPreset
 
     @State private var isExpanded = false
-    @State private var groupNameDraft = ""
-    @State private var translationDraft = ""
-    @State private var editingDraft = ""
-    @State private var timingDraft = ""
-    @State private var qcDraft = ""
-    @State private var templateDraft = ""
+    @State private var draft = Draft()
+    @FocusState private var isFieldFocused: Bool
+
+    /// `nil` for a field that shows what is stored.
+    private struct Draft: Equatable {
+        var groupName: String?
+        var translation: String?
+        var editing: String?
+        var timing: String?
+        var qc: String?
+        var template: String?
+    }
+
+    private struct Edited: Equatable {
+        var credits: ShowStaffCredits
+        var template: String
+    }
+
+    private var draftKey: PresetDrafts.Key { .init(presetUID: preset.uid, field: "staff-credits") }
+
+    private var edited: Edited {
+        let stored = preset.staffCredits
+        return Edited(
+            credits: ShowStaffCredits(
+                translation: draft.translation ?? stored.translation,
+                editing: draft.editing ?? stored.editing,
+                timing: draft.timing ?? stored.timing,
+                qc: draft.qc ?? stored.qc,
+                groupName: draft.groupName ?? stored.groupName
+            ),
+            template: draft.template ?? preset.exportFilenameTemplate ?? ""
+        )
+    }
 
     private var summaryBadge: String {
         let hasCredits = !preset.staffCredits.isEmpty
@@ -1707,12 +1716,13 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
     }
 
     private var liveSamplePreview: String {
-        let template = ExportFilenameTemplate(pattern: templateDraft)
+        let edited = edited
+        let template = ExportFilenameTemplate(pattern: edited.template)
         let show = preset.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let context = ExportFilenameContext(
             show: show.isEmpty ? "Show Title" : show,
             episodeNumber: 1,
-            group: groupNameDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+            group: (edited.credits.groupName ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             lang: "eng",
             track: "English (No Honorifics)",
             stem: "\(show.isEmpty ? "Episode" : show) - 01",
@@ -1721,20 +1731,8 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
         return template.resolve(context: context, requiresLanguageDisambiguation: true)
     }
 
-    private var hasUnsavedChanges: Bool {
-        let draftCredits = ShowStaffCredits(
-            translation: translationDraft,
-            editing: editingDraft,
-            timing: timingDraft,
-            qc: qcDraft,
-            groupName: groupNameDraft
-        )
-        let trimmedTemplate = templateDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedTemplate = trimmedTemplate.isEmpty ? nil : trimmedTemplate
-        return draftCredits != preset.staffCredits || normalizedTemplate != preset.exportFilenameTemplate
-    }
-
     var body: some View {
+        let credits = preset.staffCredits
         SectionCard {
             FullRowDisclosure(
                 "Staff Credits & Filename Template",
@@ -1759,9 +1757,10 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
                             Text("Group Name")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
-                            TextField("Optional fansub / release group ({group})", text: $groupNameDraft)
+                            TextField("Optional fansub / release group ({group})", text: $draft.groupName.editing(credits.groupName ?? ""))
                                 .textFieldStyle(.roundedBorder)
-                                .onSubmit(commitChanges)
+                                .focused($isFieldFocused)
+                                .onSubmit { model.savePresetDraft(draftKey) }
                                 .accessibilityLabel("Staff Group Name")
                                 .help("Used for the {group} token in export filename templates")
                         }
@@ -1770,9 +1769,10 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
                             Text("Translation")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
-                            TextField("Original Translation", text: $translationDraft)
+                            TextField("Original Translation", text: $draft.translation.editing(credits.translation ?? ""))
                                 .textFieldStyle(.roundedBorder)
-                                .onSubmit(commitChanges)
+                                .focused($isFieldFocused)
+                                .onSubmit { model.savePresetDraft(draftKey) }
                                 .accessibilityLabel("Original Translation Credit")
                                 .help("Written as Original Translation in ASS [Script Info]")
                         }
@@ -1781,9 +1781,10 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
                             Text("Editing")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
-                            TextField("Original Editing", text: $editingDraft)
+                            TextField("Original Editing", text: $draft.editing.editing(credits.editing ?? ""))
                                 .textFieldStyle(.roundedBorder)
-                                .onSubmit(commitChanges)
+                                .focused($isFieldFocused)
+                                .onSubmit { model.savePresetDraft(draftKey) }
                                 .accessibilityLabel("Original Editing Credit")
                                 .help("Written as Original Editing in ASS [Script Info]")
                         }
@@ -1792,9 +1793,10 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
                             Text("Timing")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
-                            TextField("Original Timing", text: $timingDraft)
+                            TextField("Original Timing", text: $draft.timing.editing(credits.timing ?? ""))
                                 .textFieldStyle(.roundedBorder)
-                                .onSubmit(commitChanges)
+                                .focused($isFieldFocused)
+                                .onSubmit { model.savePresetDraft(draftKey) }
                                 .accessibilityLabel("Original Timing Credit")
                                 .help("Written as Original Timing in ASS [Script Info]")
                         }
@@ -1803,9 +1805,10 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
                             Text("QC")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
-                            TextField("Script Updated By", text: $qcDraft)
+                            TextField("Script Updated By", text: $draft.qc.editing(credits.qc ?? ""))
                                 .textFieldStyle(.roundedBorder)
-                                .onSubmit(commitChanges)
+                                .focused($isFieldFocused)
+                                .onSubmit { model.savePresetDraft(draftKey) }
                                 .accessibilityLabel("QC Credit")
                                 .help("Written as Script Updated By in ASS [Script Info]")
                         }
@@ -1815,10 +1818,11 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                             VStack(alignment: .leading, spacing: Space.xs) {
-                                TextField(ExportFilenameTemplate.samplePattern, text: $templateDraft)
+                                TextField(ExportFilenameTemplate.samplePattern, text: $draft.template.editing(preset.exportFilenameTemplate ?? ""))
                                     .textFieldStyle(.roundedBorder)
                                     .font(.callout.monospaced())
-                                    .onSubmit(commitChanges)
+                                    .focused($isFieldFocused)
+                                    .onSubmit { model.savePresetDraft(draftKey) }
                                     .accessibilityLabel("Export Filename Template")
                                     .help("Leave blank to use default MLS filenames. Press Return or click Save to apply.")
                                 Text("Tokens: \(ExportFilenameTemplate.supportedTokensSummary)")
@@ -1841,17 +1845,15 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
                     }
 
                     HStack(spacing: Space.sm) {
-                        Button("Save Credits & Template") {
-                            commitChanges()
-                        }
+                        Button("Save Credits & Template") { model.savePresetDraft(draftKey) }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-                        .disabled(!hasUnsavedChanges)
+                        .disabled(draft == Draft())
                         .help("Save staff credits and filename template to this Show Preset (⌘Z to undo)")
 
-                        if !templateDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || preset.exportFilenameTemplate != nil {
+                        if !edited.template.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || preset.exportFilenameTemplate != nil {
                             Button("Use Default Filenames") {
-                                templateDraft = ""
+                                draft.template = nil
                                 model.updatePresetExportFilenameTemplate(nil, for: preset.uid, undoManager: undoManager)
                             }
                             .buttonStyle(.bordered)
@@ -1859,13 +1861,9 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
                             .help("Clear custom filename template and fall back to default MLS filenames")
                         }
 
-                        if !preset.staffCredits.isEmpty {
+                        if !credits.isEmpty {
                             Button("Clear Credits") {
-                                groupNameDraft = ""
-                                translationDraft = ""
-                                editingDraft = ""
-                                timingDraft = ""
-                                qcDraft = ""
+                                draft = Draft(template: draft.template)
                                 model.updatePresetStaffCredits(.empty, for: preset.uid, undoManager: undoManager)
                             }
                             .buttonStyle(.borderless)
@@ -1879,30 +1877,13 @@ private struct StaffCreditsAndFilenameTemplateCard: View {
                 }
             }
         }
-        .onAppear(perform: syncFromPreset)
-        .onChange(of: preset.staffCreditsJSON) { _, _ in syncFromPreset() }
-        .onChange(of: preset.exportFilenameTemplate) { _, _ in syncFromPreset() }
-    }
-
-    private func syncFromPreset() {
-        let credits = preset.staffCredits
-        groupNameDraft = credits.groupName ?? ""
-        translationDraft = credits.translation ?? ""
-        editingDraft = credits.editing ?? ""
-        timingDraft = credits.timing ?? ""
-        qcDraft = credits.qc ?? ""
-        templateDraft = preset.exportFilenameTemplate ?? ""
-    }
-
-    private func commitChanges() {
-        let updatedCredits = ShowStaffCredits(
-            translation: translationDraft,
-            editing: editingDraft,
-            timing: timingDraft,
-            qc: qcDraft,
-            groupName: groupNameDraft
-        )
-        model.updatePresetStaffCredits(updatedCredits, for: preset.uid, undoManager: undoManager)
-        model.updatePresetExportFilenameTemplate(templateDraft, for: preset.uid, undoManager: undoManager)
+        .onChange(of: isFieldFocused) { _, focused in
+            if !focused { model.savePresetDraft(draftKey) }
+        }
+        .presetDraft(draftKey, edited, isUnsaved: draft != Draft()) { [model, undoManager, uid = preset.uid] typed in
+            model.updatePresetStaffCredits(typed.credits, for: uid, undoManager: undoManager)
+            model.updatePresetExportFilenameTemplate(typed.template, for: uid, undoManager: undoManager)
+            draft = Draft()
+        }
     }
 }

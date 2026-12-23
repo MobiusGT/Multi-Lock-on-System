@@ -195,7 +195,7 @@ extension AppModel {
             guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
                 let detached = Task.detached(executorPreference: MediaScanExecutor.shared, priority: .userInitiated) {
-                    let result = try await Stage2Runner.run(
+                    let result = try await Stage2Runner.keepingWiredLimit(
                         request: request,
                         processBox: processBox,
                         onProgress: progressHandler

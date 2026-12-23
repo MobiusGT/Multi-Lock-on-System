@@ -433,6 +433,22 @@ final class Page {
     final class KeyWindow: NSWindow {
         override var isKeyWindow: Bool { true }
         override var canBecomeKey: Bool { true }
+
+        /// 18g: a sheet that a page asked for. It stays off the screen, because its animation would stop the loop of the tests.
+        private(set) var shownSheet: NSWindow?
+        private var sheetEnded: ((NSApplication.ModalResponse) -> Void)?
+
+        override func beginSheet(_ sheet: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
+            (shownSheet, sheetEnded) = (sheet, handler)
+        }
+
+        override func endSheet(_ sheet: NSWindow, returnCode: NSApplication.ModalResponse) {
+            let ended = sheetEnded
+            (shownSheet, sheetEnded) = (nil, nil)
+            ended?(returnCode)
+        }
+
+        override func endSheet(_ sheet: NSWindow) { endSheet(sheet, returnCode: .stop) }
     }
 
     enum Key: CaseIterable {
@@ -591,12 +607,12 @@ final class Page {
         return window.contentView.map(all) ?? []
     }
 
-    /// Whether an element of the page has this description.
+    /// Whether an element of the page has this description, or is a text with these words.
     func describes(_ text: String) -> Bool {
         isDescribed = true
         func isThere(in node: NSObject) -> Bool {
             _ = node.ask("accessibilityRole")
-            return node.ask("accessibilityLabel") as? String == text
+            return ["accessibilityLabel", "accessibilityValue"].contains { node.ask($0) as? String == text }
                 || (node.ask("accessibilityChildren") as? [NSObject] ?? []).contains(where: isThere)
         }
         return window.contentView.map(isThere) ?? false

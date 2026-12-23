@@ -249,6 +249,11 @@ public enum KeyboardShortcutsCatalog {
             keyCaps: ["⌘", "E"], category: .pipelineAndFiles
         ),
         ShortcutEntry(
+            id: "file.save-preset", title: "Save Show Preset",
+            detail: "Save the name, the Show Glossary and every other edit of the Show Preset.",
+            keyCaps: ["⌘", "S"], category: .pipelineAndFiles, scopes: [.presetsGlossary]
+        ),
+        ShortcutEntry(
             id: "file.checkpoints", title: "Checkpoints & Diff…",
             detail: "Save, compare and selectively restore Episode Checkpoints.",
             keyCaps: ["⌥", "⌘", "K"], category: .pipelineAndFiles

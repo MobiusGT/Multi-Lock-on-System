@@ -9,6 +9,9 @@
 #                                                      opening and names in STT Compare
 #        APP_SNAPSHOT_PAGES=season-matrix,settings-engine-hints tools/snap.sh  the Season Progress Matrix, and the sign scan rate
 #                                                      hint and the Romanizer in Engines
+#        APP_SNAPSHOT_PAGES=preset-saving,settings-dependencies,settings-engine-models tools/snap.sh  the save status, names and
+#                                                      sheets of Show Presets, the model lists with the GPU memory limit, and the
+#                                                      local model pickers with installed, deleted and no models and the API keys
 #        APP_SNAPSHOT_SIZE=880x560 tools/snap.sh   main window size in points
 #        APP_SNAPSHOT_MODE=dark tools/snap.sh      one of light and dark
 #        tools/snap.sh -AppleShowScrollBars Always

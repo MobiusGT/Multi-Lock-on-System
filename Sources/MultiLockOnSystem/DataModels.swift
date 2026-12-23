@@ -1214,6 +1214,7 @@ final class MenuState: ObservableObject {
     @Published private(set) var hasSubCompareRows: Bool = false
     @Published private(set) var isSubCompareActive: Bool = false
     @Published private(set) var isSTTCompareActive = false
+    @Published private(set) var isPresetsActive = false
     @Published private(set) var canPolishLine: Bool = false
     /// Lines picked together with ⌘-click or ⇧-click. Zero while only the active line is selected.
     @Published private(set) var selectedLineCount = 0
@@ -1228,6 +1229,7 @@ final class MenuState: ObservableObject {
         hasSubCompareRows: Bool,
         isSubCompareActive: Bool,
         isSTTCompareActive: Bool = false,
+        isPresetsActive: Bool = false,
         canPolishLine: Bool = false,
         selectedLineCount: Int = 0,
         isExtracting: Bool,
@@ -1240,6 +1242,7 @@ final class MenuState: ObservableObject {
         if self.hasSubCompareRows != hasSubCompareRows { self.hasSubCompareRows = hasSubCompareRows }
         if self.isSubCompareActive != isSubCompareActive { self.isSubCompareActive = isSubCompareActive }
         if self.isSTTCompareActive != isSTTCompareActive { self.isSTTCompareActive = isSTTCompareActive }
+        if self.isPresetsActive != isPresetsActive { self.isPresetsActive = isPresetsActive }
         if self.canPolishLine != canPolishLine { self.canPolishLine = canPolishLine }
         if self.selectedLineCount != selectedLineCount { self.selectedLineCount = selectedLineCount }
         if self.isExtracting != isExtracting { self.isExtracting = isExtracting }

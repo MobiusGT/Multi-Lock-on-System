@@ -20,6 +20,17 @@ struct CharacterSheetSection: View {
     @State private var newRelAddresseeID: UUID? = nil
     @State private var newRelPreferredForm: String = ""
     @State private var newRelNote: String = ""
+
+    /// 18g: a rule that was typed but not added yet, with the two characters picked for it.
+    private struct NewRelationship: Equatable {
+        var speakerID: UUID
+        var addresseeID: UUID
+        var form: String
+        var note: String
+    }
+
+    private var newCharacterKey: PresetDrafts.Key { .init(presetUID: preset.uid, field: "new-character") }
+    private var newRelationshipKey: PresetDrafts.Key { .init(presetUID: preset.uid, field: "new-relationship") }
     private struct CharacterColorPickerSession: Identifiable {
         let id = UUID()
         let characterID: UUID
@@ -85,6 +96,7 @@ struct CharacterSheetSection: View {
                             ForEach(sheet.characters) { entry in
                                 CharacterSheetCardRow(
                                     entry: entry,
+                                    draftKey: .init(presetUID: preset.uid, field: "character-\(entry.id)"),
                                     presetUID: preset.uid,
                                     hasOnlineMedia: hasOnlineMedia,
                                     isCapturingThumbnail: capturingCharacterID == entry.id,
@@ -194,19 +206,22 @@ struct CharacterSheetSection: View {
             HStack(spacing: Space.sm) {
                 TextField("New character canonical name…", text: $newCharacterName)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit(addCharacter)
+                    .onSubmit { model.savePresetDraft(newCharacterKey) }
                     .accessibilityLabel("New character canonical name")
                     .help("Enter a character's canonical name (press Return to add; ⌘Z to undo)")
 
-                Button("Add Character", systemImage: "person.badge.plus") {
-                    addCharacter()
-                }
+                Button("Add Character", systemImage: "person.badge.plus") { model.savePresetDraft(newCharacterKey) }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(newCharacterName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .fixedSize()
                 .help("Add a new character card to this Show Preset (⌘Z to undo)")
             }
+            .presetDraft(
+                newCharacterKey, newCharacterName,
+                isUnsaved: !newCharacterName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                commit: addCharacter
+            )
             AnimeCastImportButton(presetUID: preset.uid)
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -236,6 +251,7 @@ struct CharacterSheetSection: View {
                         ForEach(sheet.relationships) { rule in
                             RelationshipRuleRow(
                                 rule: rule,
+                                draftKey: .init(presetUID: preset.uid, field: "relationship-\(rule.id)"),
                                 characters: sheet.characters,
                                 onUpdate: { updated in
                                     updateRelationship(updated)
@@ -311,24 +327,31 @@ struct CharacterSheetSection: View {
 
             TextField("Preferred form (e.g. Aki-chan)", text: $newRelPreferredForm)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit { addRelationship(speakerID: activeSpeakerID, addresseeID: addresseeBinding.wrappedValue) }
+                .onSubmit { model.savePresetDraft(newRelationshipKey) }
                 .accessibilityLabel("Preferred address form")
                 .help("Preferred name or honorific form used when addressing this character")
 
             TextField("Note (optional)", text: $newRelNote)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit { addRelationship(speakerID: activeSpeakerID, addresseeID: addresseeBinding.wrappedValue) }
+                .onSubmit { model.savePresetDraft(newRelationshipKey) }
                 .accessibilityLabel("Relationship honorific note")
                 .help("Optional context such as childhood friend, superior, or younger sibling")
 
-            Button("Add Rule") {
-                addRelationship(speakerID: activeSpeakerID, addresseeID: addresseeBinding.wrappedValue)
-            }
+            Button("Add Rule") { model.savePresetDraft(newRelationshipKey) }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(newRelPreferredForm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || addressees.isEmpty)
             .help("Add relationship-aware honorific rule (⌘Z to undo)")
         }
+        .presetDraft(
+            newRelationshipKey,
+            NewRelationship(
+                speakerID: activeSpeakerID, addresseeID: addresseeBinding.wrappedValue,
+                form: newRelPreferredForm, note: newRelNote
+            ),
+            isUnsaved: !newRelPreferredForm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !addressees.isEmpty,
+            commit: addRelationship
+        )
     }
 
     private func errorNoticeRow(_ message: String) -> some View {
@@ -354,8 +377,8 @@ struct CharacterSheetSection: View {
 
     // MARK: - Actions (⌘Z Undoable, Zero Stage-Cache Churn)
 
-    private func addCharacter() {
-        let trimmed = newCharacterName.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func addCharacter(_ typed: String) {
+        let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         var updated = sheet
         if let existing = updated.character(matchingName: trimmed) {
@@ -461,15 +484,16 @@ struct CharacterSheetSection: View {
         }
     }
 
-    private func addRelationship(speakerID: UUID, addresseeID: UUID) {
-        let form = newRelPreferredForm.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func addRelationship(_ typed: NewRelationship) {
+        let (speakerID, addresseeID) = (typed.speakerID, typed.addresseeID)
+        let form = typed.form.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !form.isEmpty, speakerID != addresseeID else { return }
         var updated = sheet
         let rule = CharacterRelationshipRule(
             speakerCharacterID: speakerID,
             addresseeCharacterID: addresseeID,
             preferredAddressForm: form,
-            honorificNote: newRelNote
+            honorificNote: typed.note
         )
         if let existingIdx = updated.relationships.firstIndex(where: {
             $0.speakerCharacterID == speakerID && $0.addresseeCharacterID == addresseeID
@@ -535,6 +559,7 @@ private struct CharacterSheetCardRow: View {
     @Environment(AppModel.self) private var model
 
     let entry: CharacterSheetEntry
+    let draftKey: PresetDrafts.Key
     let presetUID: UUID
     let hasOnlineMedia: Bool
     let isCapturingThumbnail: Bool
@@ -550,14 +575,20 @@ private struct CharacterSheetCardRow: View {
     let canPickColorFromVideo: Bool
     let onPickColorFromVideo: (Bool) -> Void
 
-    @State private var nameDraft: String = ""
-    @State private var aliasesDraft: String = ""
-    @State private var jpNameDraft: String = ""
-    @State private var jpReadingDraft: String = ""
-    @State private var honorificDraft: String = ""
-    @State private var pronounDraft: String = ""
-    @State private var voiceNoteDraft: String = ""
-    @State private var styleFontDraft: String = ""
+    @State private var draft = Draft()
+    @FocusState private var isFieldFocused: Bool
+
+    /// `nil` for a field that shows what is stored, so that a change of the entry keeps what was typed elsewhere.
+    private struct Draft: Equatable {
+        var name: String?
+        var aliases: String?
+        var japaneseName: String?
+        var japaneseReading: String?
+        var honorific: String?
+        var pronoun: String?
+        var voiceNote: String?
+        var styleFont: String?
+    }
 
     private var thumbnailImage: NSImage? {
         guard let filename = entry.faceThumbnailFilename,
@@ -605,8 +636,10 @@ private struct CharacterSheetCardRow: View {
         .padding(.vertical, Space.sm)
         .background(Surface.card, in: shape)
         .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
-        .onAppear(perform: loadDrafts)
-        .onChange(of: entry) { _, _ in loadDrafts() }
+        .onChange(of: isFieldFocused) { _, focused in
+            if !focused { model.savePresetDraft(draftKey) }
+        }
+        .presetDraft(draftKey, buildUpdatedEntry(), isUnsaved: draft != Draft(), commit: store)
         .task(id: isStyleExpanded) {
             guard isStyleExpanded else { return }
             FontFamilyCatalog.shared.loadIfNeeded()
@@ -702,9 +735,10 @@ private struct CharacterSheetCardRow: View {
                 Text("Canonical Name")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("Canonical name", text: $nameDraft)
+                TextField("Canonical name", text: $draft.name.editing(entry.canonicalName))
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit(commitDrafts)
+                    .focused($isFieldFocused)
+                    .onSubmit { model.savePresetDraft(draftKey) }
                     .accessibilityLabel("Canonical character name")
                     .help("Canonical English spelling written into ASS Name (Actor) column")
             }
@@ -713,9 +747,10 @@ private struct CharacterSheetCardRow: View {
                 Text("Aliases")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("Nicknames or alternate spellings (comma-separated)", text: $aliasesDraft)
+                TextField("Nicknames or alternate spellings (comma-separated)", text: $draft.aliases.editing(entry.aliases.joined(separator: ", ")))
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit(commitDrafts)
+                    .focused($isFieldFocused)
+                    .onSubmit { model.savePresetDraft(draftKey) }
                     .accessibilityLabel("Character aliases")
                     .help("Comma-separated nicknames or alternate spellings")
             }
@@ -725,13 +760,15 @@ private struct CharacterSheetCardRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: Space.sm) {
-                    TextField("JP Name (e.g. 三笠)", text: $jpNameDraft)
+                    TextField("JP Name (e.g. 三笠)", text: $draft.japaneseName.editing(entry.japaneseName ?? ""))
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit(commitDrafts)
+                        .focused($isFieldFocused)
+                        .onSubmit { model.savePresetDraft(draftKey) }
                         .accessibilityLabel("Japanese character name")
-                    TextField("Reading (e.g. Mikasa)", text: $jpReadingDraft)
+                    TextField("Reading (e.g. Mikasa)", text: $draft.japaneseReading.editing(entry.japaneseReading ?? ""))
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit(commitDrafts)
+                        .focused($isFieldFocused)
+                        .onSubmit { model.savePresetDraft(draftKey) }
                         .accessibilityLabel("Japanese reading")
                 }
             }
@@ -741,13 +778,15 @@ private struct CharacterSheetCardRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: Space.sm) {
-                    TextField("1st-person (e.g. ore / watashi)", text: $pronounDraft)
+                    TextField("1st-person (e.g. ore / watashi)", text: $draft.pronoun.editing(entry.firstPersonPronoun ?? ""))
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit(commitDrafts)
+                        .focused($isFieldFocused)
+                        .onSubmit { model.savePresetDraft(draftKey) }
                         .accessibilityLabel("First-person pronoun")
-                    TextField("Honorific preference (e.g. -san / formal)", text: $honorificDraft)
+                    TextField("Honorific preference (e.g. -san / formal)", text: $draft.honorific.editing(entry.honorificPreference ?? ""))
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit(commitDrafts)
+                        .focused($isFieldFocused)
+                        .onSubmit { model.savePresetDraft(draftKey) }
                         .accessibilityLabel("Honorific preference")
                 }
             }
@@ -758,12 +797,13 @@ private struct CharacterSheetCardRow: View {
                     .foregroundStyle(.secondary)
                 TextField(
                     "Speaking register, tone, and S-059 Dialogue Polisher voice note…",
-                    text: $voiceNoteDraft,
+                    text: $draft.voiceNote.editing(entry.speechRegisterAndMannerisms),
                     axis: .vertical
                 )
                 .lineLimit(2...4)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit(commitDrafts)
+                .focused($isFieldFocused)
+                .onSubmit { model.savePresetDraft(draftKey) }
                 .accessibilityLabel("Speech register and mannerisms")
                 .help("Used by S-059 Dialogue Polisher and opt-in Stage 3.5 Translation QA")
             }
@@ -773,12 +813,10 @@ private struct CharacterSheetCardRow: View {
                     .frame(width: 1, height: 1)
                 HStack(spacing: Space.sm) {
                     Spacer(minLength: 0)
-                    Button("Save Character Details") {
-                        commitDrafts()
-                    }
+                    Button("Save Character Details") { model.savePresetDraft(draftKey) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(!hasUnsavedDraftChanges)
+                    .disabled(draft == Draft())
                     .help("Commit edits to this character card (⌘Z to undo)")
                 }
             }
@@ -948,16 +986,14 @@ private struct CharacterSheetCardRow: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack(spacing: Space.sm) {
-                            TextField("Inherit show default font", text: $styleFontDraft)
+                            TextField("Inherit show default font", text: $draft.styleFont.editing(entry.dialogueStyleOverride?.fontName ?? ""))
                                 .textFieldStyle(.roundedBorder)
-                                .onSubmit {
-                                    updateDialogueStyleOverride { $0.fontName = CharacterDialogueStyleOverride.sanitizedFontName(styleFontDraft) }
-                                }
+                                .focused($isFieldFocused)
+                                .onSubmit { model.savePresetDraft(draftKey) }
                                 .accessibilityLabel("\(entry.canonicalName) dialogue font override")
                                 .help("Optional ASS font family override for \(entry.canonicalName). Press Return to apply (⌘Z to undo).")
 
                             InstalledFontMenu(families: FontFamilyCatalog.shared.families) { family in
-                                styleFontDraft = family
                                 updateDialogueStyleOverride { $0.fontName = CharacterDialogueStyleOverride.sanitizedFontName(family) }
                             }
                             .equatable()
@@ -1008,10 +1044,9 @@ private struct CharacterSheetCardRow: View {
                         .foregroundStyle(.secondary)
                     Spacer(minLength: Space.xs)
                     Button("Clear Override") {
-                        styleFontDraft = ""
                         var updated = buildUpdatedEntry()
                         updated.dialogueStyleOverride = nil
-                        onCommitEntry(updated)
+                        store(updated)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -1024,11 +1059,11 @@ private struct CharacterSheetCardRow: View {
     }
 
     private func updateDialogueStyleOverride(_ mutate: (inout CharacterDialogueStyleOverride) -> Void) {
-        var next = entry.dialogueStyleOverride ?? CharacterDialogueStyleOverride()
-        mutate(&next)
         var updated = buildUpdatedEntry()
+        var next = updated.dialogueStyleOverride ?? CharacterDialogueStyleOverride()
+        mutate(&next)
         updated.dialogueStyleOverride = next.isEmpty ? nil : next
-        onCommitEntry(updated)
+        store(updated)
     }
 
     private var voiceProfilesSection: some View {
@@ -1121,61 +1156,63 @@ private struct CharacterSheetCardRow: View {
         }
     }
 
-    private var hasUnsavedDraftChanges: Bool {
-        let built = buildUpdatedEntry()
-        return built != entry && !built.canonicalName.isEmpty
-    }
-
-    private func loadDrafts() {
-        nameDraft = entry.canonicalName
-        aliasesDraft = entry.aliases.joined(separator: ", ")
-        jpNameDraft = entry.japaneseName ?? ""
-        jpReadingDraft = entry.japaneseReading ?? ""
-        honorificDraft = entry.honorificPreference ?? ""
-        pronounDraft = entry.firstPersonPronoun ?? ""
-        voiceNoteDraft = entry.speechRegisterAndMannerisms
-        styleFontDraft = entry.dialogueStyleOverride?.fontName ?? ""
-    }
-
+    /// The entry with everything typed so far. A blank name keeps the old one.
     private func buildUpdatedEntry() -> CharacterSheetEntry {
-        let cleanName = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsedAliases = aliasesDraft
+        let cleanName = (draft.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let aliases = draft.aliases?
             .split(separator: ",")
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+        var style = entry.dialogueStyleOverride ?? CharacterDialogueStyleOverride()
+        if let font = draft.styleFont { style.fontName = CharacterDialogueStyleOverride.sanitizedFontName(font) }
         return CharacterSheetEntry(
             id: entry.id,
             canonicalName: cleanName.isEmpty ? entry.canonicalName : cleanName,
-            aliases: parsedAliases,
-            japaneseName: jpNameDraft,
-            japaneseReading: jpReadingDraft,
+            aliases: aliases ?? entry.aliases,
+            japaneseName: draft.japaneseName ?? entry.japaneseName,
+            japaneseReading: draft.japaneseReading ?? entry.japaneseReading,
             faceThumbnailFilename: entry.faceThumbnailFilename,
-            honorificPreference: honorificDraft,
-            firstPersonPronoun: pronounDraft,
-            speechRegisterAndMannerisms: voiceNoteDraft,
+            honorificPreference: draft.honorific ?? entry.honorificPreference,
+            firstPersonPronoun: draft.pronoun ?? entry.firstPersonPronoun,
+            speechRegisterAndMannerisms: draft.voiceNote ?? entry.speechRegisterAndMannerisms,
             firstAppearanceEpisode: entry.firstAppearanceEpisode,
             firstAppearanceMs: entry.firstAppearanceMs,
             voiceProfiles: entry.voiceProfiles,
-            dialogueStyleOverride: entry.dialogueStyleOverride
+            dialogueStyleOverride: style.isEmpty ? nil : style
         )
     }
 
-    private func commitDrafts() {
-        let updated = buildUpdatedEntry()
-        guard !updated.canonicalName.isEmpty else { return }
+    private func store(_ updated: CharacterSheetEntry) {
         onCommitEntry(updated)
+        draft = Draft()
     }
 }
 
 // MARK: - Relationship Row
 
 private struct RelationshipRuleRow: View {
+    @Environment(AppModel.self) private var model
+
     let rule: CharacterRelationshipRule
+    let draftKey: PresetDrafts.Key
     let characters: [CharacterSheetEntry]
     let onUpdate: (CharacterRelationshipRule) -> Void
     let onDelete: () -> Void
 
-    @State private var formDraft: String = ""
-    @State private var noteDraft: String = ""
+    @State private var formDraft: String?
+    @State private var noteDraft: String?
+    @FocusState private var isFieldFocused: Bool
+
+    /// The rule as typed. A blank form keeps the old one.
+    private var edited: CharacterRelationshipRule {
+        let form = (formDraft ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return CharacterRelationshipRule(
+            id: rule.id,
+            speakerCharacterID: rule.speakerCharacterID,
+            addresseeCharacterID: rule.addresseeCharacterID,
+            preferredAddressForm: form.isEmpty ? rule.preferredAddressForm : form,
+            honorificNote: noteDraft ?? rule.honorificNote
+        )
+    }
 
     private var speakerName: String {
         characters.first(where: { $0.id == rule.speakerCharacterID })?.canonicalName ?? "Unknown"
@@ -1194,19 +1231,21 @@ private struct RelationshipRuleRow: View {
                 .accessibilityHidden(true)
             StatusBadge(title: addresseeName, symbol: "person", tone: .neutral)
 
-            TextField("Preferred form", text: $formDraft)
+            TextField("Preferred form", text: $formDraft.editing(rule.preferredAddressForm))
                 .textFieldStyle(.roundedBorder)
-                .onSubmit(commit)
+                .focused($isFieldFocused)
+                .onSubmit { model.savePresetDraft(draftKey) }
                 .frame(width: 144)
                 .accessibilityLabel("Preferred form when \(speakerName) addresses \(addresseeName)")
 
-            TextField("Note (optional)", text: $noteDraft)
+            TextField("Note (optional)", text: $noteDraft.editing(rule.honorificNote ?? ""))
                 .textFieldStyle(.roundedBorder)
-                .onSubmit(commit)
+                .focused($isFieldFocused)
+                .onSubmit { model.savePresetDraft(draftKey) }
                 .accessibilityLabel("Honorific note for \(speakerName) addressing \(addresseeName)")
 
-            if hasChanges {
-                Button("Save", action: commit)
+            if formDraft != nil || noteDraft != nil {
+                Button("Save") { model.savePresetDraft(draftKey) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Save updated address form (⌘Z to undo)")
@@ -1220,34 +1259,14 @@ private struct RelationshipRuleRow: View {
             .accessibilityLabel("Delete relationship rule \(speakerName) to \(addresseeName)")
             .help("Remove this relationship rule (⌘Z to undo)")
         }
-        .onAppear(perform: syncDrafts)
-        .onChange(of: rule) { _, _ in syncDrafts() }
-    }
-
-    private var hasChanges: Bool {
-        let form = formDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let note = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let origNote = rule.honorificNote ?? ""
-        return !form.isEmpty && (form != rule.preferredAddressForm || note != origNote)
-    }
-
-    private func syncDrafts() {
-        formDraft = rule.preferredAddressForm
-        noteDraft = rule.honorificNote ?? ""
-    }
-
-    private func commit() {
-        let form = formDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !form.isEmpty else { return }
-        onUpdate(
-            CharacterRelationshipRule(
-                id: rule.id,
-                speakerCharacterID: rule.speakerCharacterID,
-                addresseeCharacterID: rule.addresseeCharacterID,
-                preferredAddressForm: form,
-                honorificNote: noteDraft
-            )
-        )
+        .onChange(of: isFieldFocused) { _, focused in
+            if !focused { model.savePresetDraft(draftKey) }
+        }
+        .presetDraft(draftKey, edited, isUnsaved: formDraft != nil || noteDraft != nil) { typed in
+            onUpdate(typed)
+            formDraft = nil
+            noteDraft = nil
+        }
     }
 }
 

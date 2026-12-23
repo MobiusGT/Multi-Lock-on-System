@@ -52,6 +52,7 @@ extension AppModel {
     }
 
     func deletePreset(uid: UUID, undoManager: UndoManager? = nil) {
+        savePresetDrafts(beforeDeleting: uid, undoManager: undoManager)
         guard let preset = fetchPresets().first(where: { $0.uid == uid }) else { return }
         let portableStyles = preset.portableStyles
         let snapshotCharacterSheet = preset.characterSheet
@@ -203,24 +204,26 @@ extension AppModel {
         return copyUID
     }
 
-    func renamePreset(_ newName: String, for presetUID: UUID, undoManager: UndoManager? = nil) {
+    /// `false` for a blank name, which keeps the old one. Jobs that know the preset only by its name follow it.
+    @discardableResult
+    func renamePreset(_ newName: String, for presetUID: UUID, undoManager: UndoManager? = nil) -> Bool {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let preset = fetchPresets().first(where: { $0.uid == presetUID }),
-              preset.name != trimmed
-        else { return }
+        guard !trimmed.isEmpty else { return false }
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }), preset.name != trimmed else { return true }
         let previous = preset.name
         preset.name = trimmed
-        for job in fetchJobs() where job.presetUID == presetUID {
+        for job in fetchJobs() where job.presetUID == presetUID || (job.presetUID == nil && job.presetName == previous) {
             job.presetName = trimmed
         }
         try? container.mainContext.save()
+        invalidateExportContext()
 
         undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
             guard let model = self else { return }
             model.renamePreset(previous, for: presetUID, undoManager: undoManager)
         }
         undoManager?.setActionName("Rename Show Preset")
+        return true
     }
 
     func updatePresetTimingRules(

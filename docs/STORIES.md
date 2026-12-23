@@ -208,8 +208,8 @@ UX:
 - Name: `Presets & Glossary` (two-column Show Preset manager and inline Show Glossary table).
 - Flow: User picks or creates a Show Preset in the left list (or duplicates/deletes/applies it to the active job), edits its name, source language, timing/cleanup defaults, and Style Samples inline on the right, and adds/edits/removes Show Glossary entries (term, optional reading/alias, category). Every mutation registers a `⌘Z` undo action; glossary edits mark Stage 2, Stage 2.5, and Stage 3.5 caches stale on jobs using that preset.
 - Where: Full workspace in the `Presets & Glossary` sidebar page (no modal dialogs; `FullRowDisclosure` for Timing & Cleanup defaults; `InfoPopoverButton` beside Glossary and Stage Cache hashes).
-- States: Empty state with `New Show Preset` primary button; populated master-detail view with inline editable rows, deterministic SHA-256 fingerprint summary, and stale-cache awareness.
-- Words: "Show Presets", "New Show Preset", "Duplicate", "Apply to Selected Job", "Source Language", "Timing & Cleanup Defaults", "Show Glossary", "Add Term", "Term", "Reading / Alias", "Category".
+- States: Empty state with `New Preset…` primary button; populated master-detail view with inline editable rows, deterministic SHA-256 fingerprint summary, and stale-cache awareness.
+- Words: "Show Presets", "New Preset…", "Rename…", "Save Preset", "Duplicate", "Apply to Selected Job", "Source Language", "Timing & Cleanup Defaults", "Show Glossary", "Add Term", "Term", "Reading / Alias", "Category".
 - Access: Every editable field, picker, disclosure row (`FullRowDisclosure`), and row action has VoiceOver labels and `.help(...)` tooltips; `AdaptiveOptionPicker` used for all option pickers; respects Reduce Motion.
 Status: done
 
@@ -827,7 +827,7 @@ Status: done
 
 ---
 
-## Milestone 12 — `v1.2.0` (`S-060`–`S-102`)
+## Milestone 12 — `v1.2.0` (`S-060`–`S-103`)
 
 > Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
@@ -1286,6 +1286,20 @@ Acceptance:
 - [unit] `PreReleasePolishTests`: a sign scan below 2 fps shows a hint until **Use 2 fps** or **Dismiss**, also after a restart. The saved rate never changes by itself.
 - [unit] `SubComparePDFDiffTests`: the Diff PDF marks the same characters as the cards, in dialogue and times, and no highlight covers another one.
 - [unit] `STTCompareInteractionTests`: without its video, the full frame shows **Media Offline** with the file name, and the line can be edited, undone, tagged and left. A locked line with badges, a warning and a long transcript fits the Gallery at 880×560.
+Status: done
+
+### S-103 Installed models, GPU memory limit & saved Show Presets
+As the user, I choose only among the local models on this Mac, run a large one without changing macOS for good, and always see whether my Show Preset is saved.
+Checkpoint: `18g`
+Screens: settings-dependencies, settings-engines, presets-glossary
+Depends: S-097, S-099, S-101
+Acceptance:
+- [unit] `LocalModelSectionsTests`: every group of models in Dependencies, also the closed one over the memory budget, goes from the least RAM to the most, then from fewer bits to more, then by name. The six translators based on Gemma 4 31B and Qwen 3.8 27B count as **Vision + Text** and are listed once.
+- [unit] `test_gemma4_ocr.py`: these six read subtitles and signs with the settings of their family, also from a folder on this Mac.
+- [unit] `LocalModelChoicesTests`, `ModelPickerTests`: the pickers for STT, Vision OCR, Raw JP Sign OCR and local text models list only installed models. Without one they show **No local … models installed** and **Install Models…**. A saved model that was deleted stays saved and shows **(Not Installed)** with **Open Dependencies…**.
+- [unit] `MetalWiredLimitTests`: Experimental Mode raises `iogpu.wired_limit_mb` only for a job whose local model is over the safe budget, before the worker starts, with one question per job or queue. The old value comes back after the last worker process ended, failed or was stopped, and also after a crash of the app. A higher limit set by hand is never touched. Tests never call `sudo` and never open the administrator prompt.
+- [unit] `PresetSavingTests`: a new name from the header or **Rename…** is stored, survives a restart and shows in every picker. A blank name is refused. Return, leaving a field, **Save Preset**, `⌘S`, another preset and closing the window all keep every edit.
+- [snap] `preset-saving`, `settings-dependencies` and `settings-engine-models` in Light and Dark at 880×560 and 1160×760: no label is cut off.
 Status: done
 
 ---
