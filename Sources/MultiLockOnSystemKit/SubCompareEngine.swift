@@ -556,7 +556,7 @@ public struct SubCompareTrackCell: Equatable, Codable, Sendable {
     public var confidence: Double?
     public var wordDiff: [SubCompareDiffSegment]?
 
-    /// `wordDiff` with every changed word in one piece, for readers that do not show single characters.
+    /// `wordDiff` with every changed word in one piece, for `diffSpans`, which has no single characters.
     var wholeWordDiff: [SubCompareDiffSegment] {
         (wordDiff ?? []).reduce(into: []) { words, segment in
             if let last = words.last, last.kind == segment.kind {

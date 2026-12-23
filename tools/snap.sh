@@ -7,6 +7,8 @@
 #        APP_SNAPSHOT_PAGES=stt-editing tools/snap.sh  STT Compare with underlined words, song tags, a selection and a drag
 #        APP_SNAPSHOT_PAGES=series tools/snap.sh       New Series, the files of a series in Capture & Queue, and the season's
 #                                                      opening and names in STT Compare
+#        APP_SNAPSHOT_PAGES=season-matrix,settings-engine-hints tools/snap.sh  the Season Progress Matrix, and the sign scan rate
+#                                                      hint and the Romanizer in Engines
 #        APP_SNAPSHOT_SIZE=880x560 tools/snap.sh   main window size in points
 #        APP_SNAPSHOT_MODE=dark tools/snap.sh      one of light and dark
 #        tools/snap.sh -AppleShowScrollBars Always

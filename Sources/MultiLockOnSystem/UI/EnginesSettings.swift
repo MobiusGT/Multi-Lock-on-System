@@ -85,15 +85,18 @@ struct EnginesSettings: View {
 
 // MARK: - Stage 1
 
-private struct Stage1Card: View {
+struct Stage1Card: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @State private var showAdvanced = false
+    /// Opens the parameters in the snapshots of the sign scan rate hint.
+    static var opensInSnapshots = false
 
     var body: some View {
         let engines = model.engines
         Section {
             StageCardHeader(stage: .stage1CueDetection)
+                .onAppear { if Self.opensInSnapshots { showAdvanced = true } }
 
             AdaptiveOptionPicker(
                 "Engine",
@@ -241,6 +244,27 @@ private struct Stage1Card: View {
                         step: 0.5
                     )
                     .help("Frames checked for signs per second (default 2.0). A higher rate finds shorter signs and takes longer.")
+
+                    if engines.showsSignScanRateHint {
+                        WrappingRow(spacing: Space.sm) {
+                            Label("New installs default to 2 fps to catch brief signs", systemImage: "info.circle")
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("Use 2 fps") {
+                                engines.update(actionName: "Change Typeset Sweep FPS", undoManager: undoManager) {
+                                    $0.stage1TypesetSweepFPS = EngineConfiguration.defaultTypesetSweepFPS
+                                }
+                            }
+                            .buttonStyle(.link)
+                            .help("Look for signs twice per second (undo with ⌘Z)")
+                            Button("Dismiss") { engines.dismissSignScanRateHint() }
+                                .buttonStyle(.link)
+                                .help("Keep this rate and hide the hint")
+                                .accessibilityLabel("Dismiss sign scan rate hint")
+                        }
+                        .font(.caption)
+                        .id("engines-sign-scan")
+                    }
 
                     AdaptiveOptionPicker(
                         "Script filter",
@@ -1004,8 +1028,8 @@ private struct Stage25Card: View {
             Text(romanizer.explanation)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .help(romanizer.explanation)
+                .fixedSize(horizontal: false, vertical: true)
+                .id("engines-romanizer")
 
             if romanizer == .llm {
                 let check = engines.readinessContext(model.modelCache).llmCheck(config: engines.configuration)

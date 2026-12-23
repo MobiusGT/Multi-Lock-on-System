@@ -46,6 +46,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Onion-Skin Verify | A translucent overlay of a reference frame or subtitle band on the video player for checking placement | ghost, overlay compare |
 | Bands | The Theater QC layout that shrinks the video slightly and shows subtitles in dark bands above and below it, clear of burned-in text | letterbox mode, black bars |
 | Overlay | The Theater QC layout that draws subtitles on the full-frame video as players do | normal mode, burned view |
+| Media Offline | Shown in place of a frame when the source video of an episode is not where it was. The line can still be edited | missing file, broken link |
 | Gallery | The STT Compare view with the video at one line, its text to edit and a filmstrip of every cue. **List** shows all cues as cards or a table | carousel, slideshow, viewer |
 | Sign | On-screen text, found by the extraction or tagged with **Mark as Sign** | caption, typeset line |
 | Season OP / ED | An opening or ending range marked in one episode and saved with its Show Preset, with its lyric lines, for the rest of the season | song cluster, intro marker |

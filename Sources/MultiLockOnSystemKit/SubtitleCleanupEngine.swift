@@ -578,43 +578,25 @@ public enum SubtitleCleanupEngine: Sendable {
         )
     }
 
+    /// Names and words that neither the glossary nor `isKnownWord` knows. Contractions such as “couldn't” stay whole, because
+    /// the dictionary does not know their halves, and a name is also known as a possessive.
     public static func detectUnknownTerms(
         in text: String,
         glossary: [ShowGlossaryEntry],
         isKnownWord: (String) -> Bool
     ) -> [String] {
         guard !text.isEmpty else { return [] }
-        var glossaryWords: Set<String> = []
-        for entry in glossary {
-            for part in entry.term.components(separatedBy: CharacterSet.alphanumerics.inverted) where !part.isEmpty {
-                glossaryWords.insert(part.lowercased())
-            }
-            for part in entry.readingOrAlias.components(separatedBy: CharacterSet.alphanumerics.inverted) where !part.isEmpty {
-                glossaryWords.insert(part.lowercased())
-            }
-        }
-
+        let names = SpellingVocabulary(glossary: glossary)
         var seen: Set<String> = []
-        var unknowns: [String] = []
-        let rawWords = text.components(separatedBy: CharacterSet.letters.inverted)
-        for word in rawWords {
-            let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
+        return GlossarySpellcheckSupport.words(in: text).map(\.text).filter { word in
             // Focus on Latin alphabetic words >= 4 chars (skip acronyms like "OK", "GN", "TV")
-            guard trimmed.count >= 4,
-                  trimmed.unicodeScalars.allSatisfy({ ($0.value >= 0x41 && $0.value <= 0x5A) || ($0.value >= 0x61 && $0.value <= 0x7A) }),
-                  trimmed != trimmed.uppercased()
-            else { continue }
-
-            let lower = trimmed.lowercased()
-            if glossaryWords.contains(lower) || seen.contains(lower) {
-                continue
-            }
-            if !isKnownWord(trimmed) && !isKnownWord(lower) {
-                seen.insert(lower)
-                unknowns.append(trimmed)
-            }
+            guard word.count >= 4, word != word.uppercased(),
+                  word.allSatisfy({ ($0.isASCII && $0.isLetter) || SpellingVocabulary.isApostrophe($0) })
+            else { return false }
+            let lower = word.lowercased()
+            guard !seen.contains(lower), !names.contains(word), !isKnownWord(word), !isKnownWord(lower) else { return false }
+            return seen.insert(lower).inserted
         }
-        return unknowns
     }
 
     public static func normalizeForABComparison(_ text: String) -> String {

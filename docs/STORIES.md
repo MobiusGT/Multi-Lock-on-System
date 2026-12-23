@@ -827,7 +827,7 @@ Status: done
 
 ---
 
-## Milestone 12 — `v1.2.0` (`S-060`–`S-101`)
+## Milestone 12 — `v1.2.0` (`S-060`–`S-102`)
 
 > Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
@@ -1272,6 +1272,20 @@ Acceptance:
 - [unit] `test_mlx_lm_session.py`, `SubtitleRelayTranslatorTests`: 75 cues in three batches load the local model once, with progress after each batch, and its memory is free after the end, an error or Cancel.
 - [unit] `QuietKeysTests`: keys without a use are silent in sheets, in the text box of a line and while no window has the keyboard. Typing, selecting and `⌘Z` work as before.
 - [snap] `series` in Light and Dark at 880×560 and 1160×760: the sheet empty, with results and filled in, the series card and offer in Capture & Queue, both banners in STT Compare and **Apply Season OP/ED**, with no cut-off labels.
+Status: done
+
+### S-102 Pre-release polish
+As the user, I always find **Run Cleanup** and **Export…** in Flagged Review, see only true warnings and pictures, and read the same exact differences in a Diff PDF as on screen.
+Checkpoint: `18f`
+Screens: flagged-review, capture-queue, settings, sub-compare, stt-compare
+Depends: S-097, S-099, S-100
+Acceptance:
+- [snap] `flagged-review` in Light and Dark at 880×560 and 1160×760: **More Tools**, **Run Cleanup** and **Export…** are always in the toolbar, which never needs the overflow button of macOS.
+- [unit] `PreReleasePolishTests`, `SubtitleCleanupEngineTests`: **Unknown Term** checks the language that the lines are written in, also when the show is spoken in Spanish, Korean, French or Japanese. Contractions, and names of the Glossary and the Character Sheet, are never flagged, also as possessives.
+- [unit] `TheaterQCRangesAndProgressTests`: the Season Progress Matrix and the Season Release Report say nothing about what was watched. `Verified` and `Outdated` stay, and so do the stored fields.
+- [unit] `PreReleasePolishTests`: a sign scan below 2 fps shows a hint until **Use 2 fps** or **Dismiss**, also after a restart. The saved rate never changes by itself.
+- [unit] `SubComparePDFDiffTests`: the Diff PDF marks the same characters as the cards, in dialogue and times, and no highlight covers another one.
+- [unit] `STTCompareInteractionTests`: without its video, the full frame shows **Media Offline** with the file name, and the line can be edited, undone, tagged and left. A locked line with badges, a warning and a long transcript fits the Gallery at 880×560.
 Status: done
 
 ---

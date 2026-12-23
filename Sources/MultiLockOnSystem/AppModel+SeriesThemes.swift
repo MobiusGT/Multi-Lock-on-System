@@ -80,9 +80,14 @@ extension AppModel {
     private func durationMs(of job: ExtractionJob) -> Int { Int((job.durationSeconds * 1_000).rounded()) }
 
     /// Asks macOS for a word in the language that the lines are written in.
-    func dictionaryCheck(for lines: [String]) -> (String) -> Bool {
+    func dictionaryCheck(for lines: [String]) -> (String) -> Bool { dictionaryCheck(language: writtenLanguage(of: lines)) }
+
+    func writtenLanguage(of lines: [String]) -> String {
+        GlossarySpellcheckSupport.language(of: lines, among: NSSpellChecker.shared.availableLanguages)
+    }
+
+    func dictionaryCheck(language: String) -> (String) -> Bool {
         let checker = NSSpellChecker.shared
-        let language = GlossarySpellcheckSupport.language(of: lines, among: checker.availableLanguages)
         return { word in
             checker.checkSpelling(of: word, startingAt: 0, language: language, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
                 .location == NSNotFound

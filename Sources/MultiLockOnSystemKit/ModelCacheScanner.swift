@@ -89,6 +89,12 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             (kind == .audioSTT && ASRModelCapabilities.resolve(forModelID: repoID).requiresTrustRemoteCode))
     }
 
+    /// 18f: what to know before choosing the model. Settings shows it under the name.
+    public var limitation: String? {
+        LocalLLMSupport.isPaddleOCRVL(repoID)
+            ? "Fits Macs with little memory, but puts a hardsub of two stacked lines on one line." : nil
+    }
+
     /// Deterministic directory slug under the active model cache directory.
     public var directoryName: String {
         (usesHubCache ? "models--" : "") + repoID.replacingOccurrences(of: "/", with: "--")

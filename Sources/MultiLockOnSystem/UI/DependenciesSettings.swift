@@ -86,7 +86,7 @@ struct DependenciesSettings: View {
                 Text(worker.activeExtrasSummary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 if case .syncing = worker.state {
                     ProgressView()
@@ -959,6 +959,13 @@ private struct LocalModelCacheRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .help(status.spec.note.isEmpty ? status.spec.repoID : "\(status.spec.repoID) — \(status.spec.note)")
+
+                    if let limitation = status.spec.limitation {
+                        Text(limitation)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 Spacer(minLength: Space.sm)

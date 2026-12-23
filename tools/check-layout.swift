@@ -111,6 +111,14 @@ func starts(_ label: String, with text: String) -> Bool {
     return match(label[...], text[...])
 }
 
+func hasLine(_ line: String, in label: String) -> Bool {
+    label.ranges(of: line).contains { range in
+        guard range.lowerBound > label.startIndex else { return true }
+        let before = label[label.index(before: range.lowerBound)]
+        return !before.isLetter && !before.isNumber
+    }
+}
+
 /// The label `line` was cut from, or nil when it is complete or is not interface copy.
 func truncatedLabel(_ line: String) -> String? {
     let text = fold(line)
@@ -124,8 +132,9 @@ func truncatedLabel(_ line: String) -> String? {
         if text.contains(" · ") || text.contains(" • ") { return "a longer status line" }
     }
     let stem = String(text.dropLast()).trimmingCharacters(in: .whitespaces)
-    // The last visible line of a longer sentence.
-    if stem.count >= 16, let label = labels.first(where: { $0.contains(stem) && !$0.contains(text) }) { return label }
+    // The last visible line of a longer sentence. A line starts with a word, so "e release report", an icon read as "E"
+    // before a whole label, is not the end of "save release report".
+    if stem.count >= 16, let label = labels.first(where: { hasLine(stem, in: $0) && !$0.contains(text) }) { return label }
     // An icon can be read as a stray character or two, alone ("-O-") or before the label.
     guard stem.count(where: { $0.isLetter || $0.isNumber }) >= 2, stem.contains(where: \.isLetter) else { return nil }
     let words = stem.split(separator: " ")

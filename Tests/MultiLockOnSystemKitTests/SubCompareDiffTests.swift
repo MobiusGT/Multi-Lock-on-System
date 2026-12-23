@@ -177,7 +177,7 @@ struct SubCompareDiffTests {
         #expect(restored == row)
     }
 
-    @Test("The PDF report still gets each changed word in one piece")
+    @Test("The older diff spans still get each changed word in one piece")
     func wholeWordDiff() {
         var cell = SubCompareTrackCell(trackID: UUID(), slotIndex: 1, cueIndices: [1], startMs: 0, endMs: 1_000, text: "Glass 1")
         cell.wordDiff = SubCompareWordDiff.compare([0: "Class 1", 1: cell.text], anchorSlot: 0)[1]

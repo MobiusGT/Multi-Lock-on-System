@@ -49,16 +49,89 @@ extension Snapshot {
                 let behind = window.contentView?.bounds.size ?? .zero, size = CueFrameSheet.size(in: behind, aspectRatio: aspect)
                 report("stt-lightbox-size-\(shape)-\(mode)", abs(sheet.frame.width - size.width) < 1 && abs(sheet.frame.height - size.height) < 1,
                        "\(sheet.frame.size) instead of \(size)")
-                press("\u{1B}", 53, in: sheet)
-                report("stt-lightbox-esc-\(shape)-\(mode)", await wait { window.attachedSheet == nil }, "Esc leaves the sheet open")
+                await closeFullFrame(sheet, of: window, name: "\(shape)-\(mode)")
             } else {
                 print("SNAPSHOT missing stt-stage-lightbox-\(shape)-\(mode)")
             }
+            if shape == "16x9" { await captureOffline(model: model, sample: sample, window: window, dir: dir, mode: mode) }
             await model.waitForCacheWrites()
             sample.remove(from: model.container.mainContext)
             model.selectedJobUID = previous
             try? await Task.sleep(for: .seconds(0.4))
         }
+    }
+
+    /// Esc closes the sheet. Without the keyboard, as behind a locked screen, that check fails and a click on Done closes it,
+    /// so that the sheet does not cover the pages after it.
+    private static func closeFullFrame(_ sheet: NSWindow, of window: NSWindow, name: String) async {
+        press("\u{1B}", 53, in: sheet)
+        let isClosed = await wait { window.attachedSheet == nil }
+        report("stt-lightbox-esc-\(name)", isClosed, sheet.isKeyWindow ? "Esc leaves the sheet open" : "another app keeps the focus")
+        guard !isClosed else { return }
+        await click(at: NSPoint(x: sheet.frame.width - Space.xl - Space.xxl, y: sheet.frame.height - Space.xl - Space.xxl / 2), in: sheet)
+        report("stt-lightbox-done-\(name)", await wait { window.attachedSheet == nil }, "Done leaves the sheet open")
+    }
+
+    /// 18f: the gallery for a locked line with every badge, and what stands in for a video on a drive that is away.
+    private static func captureOffline(model: AppModel, sample: ClipSample, window: NSWindow, dir: String, mode: String) async {
+        let cue = sample.cues[1], path = sample.job.sourcePath
+        (cue.cueLocks, cue.isVerified, cue.flagReasonsRaw) = ([.text], true, CueFlagReason.sttMeaningDivergence.rawValue)
+        cue.sttEnglish = "Akari, wait for me before the gate closes!"
+        model.sttCompareMode = .gallery
+        model.goToCue(cue.uid)
+        _ = await wait { model.isGalleryVideoReady }
+        try? await Task.sleep(for: .seconds(0.8))
+        capture(to: "\(dir)/stt-stage-gallery-full-\(mode).png")
+
+        AppModel.drawsSampleFrames = false
+        sample.job.sourcePath = "/Volumes/Archive/Sample Show/Sample Show - 02 (1080p).mkv"
+        _ = await wait { model.galleryVideo?.state == .missing }
+        try? await Task.sleep(for: .seconds(0.8))
+        capture(to: "\(dir)/stt-stage-gallery-offline-\(mode).png")
+        model.sttCompareMode = .list
+        try? await Task.sleep(for: .seconds(1))
+        if let handle = views(RowHandle.HandleView.self, in: window.contentView).first(where: { $0.rowID == cue.uid }) {
+            let frame = handle.convert(handle.bounds, to: nil)
+            await click(at: NSPoint(x: frame.maxX + Space.section, y: frame.midY), in: window)
+        }
+        if await wait({ window.attachedSheet != nil }), let sheet = window.attachedSheet {
+            try? await Task.sleep(for: .seconds(1.2))
+            capture(to: "\(dir)/stt-stage-lightbox-offline-\(mode).png", window: sheet, area: "frame-sheet")
+            await closeFullFrame(sheet, of: window, name: "offline-\(mode)")
+        } else {
+            print("SNAPSHOT missing stt-stage-lightbox-offline-\(mode)")
+        }
+        sample.job.sourcePath = path
+        AppModel.drawsSampleFrames = true
+    }
+
+    /// 18f: the sign scan rate of an old install with its hint, and the Romanizer with its caption.
+    static func captureEngineHints(model: AppModel, dir: String, modes: [String], openSettings: OpenSettingsAction) async {
+        let engines = model.engines.configuration
+        model.engines.update(actionName: "Snapshot", undoManager: nil) { $0.stage1TypesetSweepFPS = 1 }
+        Stage1Card.opensInSnapshots = true
+        openSettings()
+        for mode in modes {
+            NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
+            model.settingsTab = .dependencies
+            try? await Task.sleep(for: .seconds(0.4))
+            model.settingsTab = .engines
+            try? await Task.sleep(for: .seconds(0.8))
+            for (target, page) in [("engines-sign-scan", "sign-scan"), ("engines-romanizer", "romanizer")] {
+                model.settingsScrollTarget = nil
+                try? await Task.sleep(for: .seconds(0.1))
+                model.settingsScrollTarget = target
+                try? await Task.sleep(for: .seconds(0.8))
+                guard let settings = settingsWindow, settings.isVisible else {
+                    print("SNAPSHOT missing Settings window for \(page)")
+                    continue
+                }
+                capture(to: "\(dir)/settings-engines-\(page)-\(mode).png", window: settings)
+            }
+        }
+        model.settingsScrollTarget = nil
+        Stage1Card.opensInSnapshots = false
+        model.engines.update(actionName: "Snapshot", undoManager: nil) { $0 = engines }
     }
 
     /// The picture has the shape of its video to within half a point, so no black bar can stand beside it.

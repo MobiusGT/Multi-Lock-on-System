@@ -43,20 +43,33 @@ extension AppModel {
         )
         if let image = await CropImageCache.shared.image(for: saved) { return Task.isCancelled ? nil : image }
         // The synthetic frame shows sample dialogue, so it stands in for a real cue only in test stores.
-        guard !Task.isCancelled, Store.isOverridden,
+        guard !Task.isCancelled, Self.drawsSampleFrames,
               let preview = await syntheticStill(for: descriptor), !Task.isCancelled else { return nil }
         return part.cut(from: preview, for: descriptor) ?? preview
     }
 
-    /// Full video frame at the middle of the cue, or a synthetic preview when the source video cannot be read.
+    /// Test stores have no real videos, so a synthetic frame stands in for them. A capture of **Media Offline** turns it off.
+    static var drawsSampleFrames = Store.isOverridden
+
+    /// Full video frame at the middle of the cue, or nil when the source video cannot be read.
     func loadFullFrame(for cue: SubtitleCue) async -> CGImage? {
         let descriptor = stillDescriptor(for: cue)
         let frame = await cueStills.still(for: descriptor, ffmpeg: dependencies.probes[.ffmpeg]?.executablePath)
         guard !Task.isCancelled else { return nil }
-        if let frame { return frame }
+        if frame != nil || !Self.drawsSampleFrames { return frame }
         let preview = await syntheticStill(for: descriptor)
         return Task.isCancelled ? nil : preview
     }
+
+    /// 18f: why there is no frame to show for a cue.
+    func missingFrame(for cue: SubtitleCue) async -> MissingFrame {
+        let path = fetchJob(uid: cue.jobUID)?.sourcePath ?? ""
+        return MissingFrame(path: path, isOffline: await Self.isOffline(path))
+    }
+
+    /// Off the main actor, because a network drive that is gone can take seconds to answer.
+    @concurrent
+    private nonisolated static func isOffline(_ path: String) async -> Bool { !FileManager.default.fileExists(atPath: path) }
 
     private func syntheticStill(for descriptor: CueStillDescriptor) async -> CGImage? {
         let job = fetchJob(uid: descriptor.jobID)
@@ -381,20 +394,9 @@ extension AppModel {
 
         // Clear Unknown Term flag on cues whose text already contains the exact canonical term
         let jobCues = fetchCues(for: jobUID)
-        let updatedGlossary = preset.glossaryEntries
-        let checker = NSSpellChecker.shared
-        let spellcheckLanguage = SpellcheckLanguageResolver.resolve(
-            preset.sourceLanguage,
-            availableLanguages: checker.availableLanguages
-        )
+        let isKnownWord = knownWordCheck(for: jobUID, lines: jobCues.filter { !$0.isNoise }.map(\.editedText))
         for cue in jobCues where cue.flagReasons.contains(CueFlagReason.unknownTerm.rawValue) {
-            let remaining = SubtitleCleanupEngine.detectUnknownTerms(
-                in: cue.editedText,
-                glossary: updatedGlossary
-            ) { word in
-                checker.checkSpelling(of: word, startingAt: 0, language: spellcheckLanguage, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
-            }
-            if remaining.isEmpty {
+            if SubtitleCleanupEngine.detectUnknownTerms(in: cue.editedText, glossary: [], isKnownWord: isKnownWord).isEmpty {
                 cue.flagReasonsRaw = cue.flagReasons
                     .filter { $0 != CueFlagReason.unknownTerm.rawValue }
                     .joined(separator: "|")
@@ -663,23 +665,6 @@ extension AppModel {
         pendingGlossaryApplySourceTerm = nil
         pendingGlossaryApplyJobUID = nil
         pendingGlossaryApplyCount = 0
-    }
-
-    func unknownTermsForCue(_ cue: SubtitleCue) -> [String] {
-        guard let job = fetchJob(uid: cue.jobUID) else { return [] }
-        let preset = resolvedPreset(for: job)
-        let glossary = preset?.glossaryEntries ?? []
-        let checker = NSSpellChecker.shared
-        let spellcheckLanguage = SpellcheckLanguageResolver.resolve(
-            preset?.sourceLanguage,
-            availableLanguages: checker.availableLanguages
-        )
-        return SubtitleCleanupEngine.detectUnknownTerms(
-            in: cue.editedText,
-            glossary: glossary
-        ) { word in
-            checker.checkSpelling(of: word, startingAt: 0, language: spellcheckLanguage, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
-        }
     }
 
     func updateFlaggedCount(for jobUID: UUID) {

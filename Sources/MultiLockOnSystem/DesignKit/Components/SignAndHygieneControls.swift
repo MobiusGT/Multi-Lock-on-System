@@ -100,6 +100,7 @@ struct HygieneCallout: View {
     /// The line after **Fix**. Nil when only a person can fix it.
     let suggestion: String?
     let isLocked: Bool
+    var isTight = false
     let fix: @MainActor () -> Void
     let dismiss: @MainActor () -> Void
 
@@ -135,7 +136,7 @@ struct HygieneCallout: View {
         .controlSize(.small)
         .padding(.leading, Space.sm)
         .padding(.trailing, Space.xs)
-        .padding(.vertical, Space.xs)
+        .padding(.vertical, isTight ? Space.xs / 2 : Space.xs)
         .background(Surface.warningFill, in: shape)
         .overlay(shape.strokeBorder(Surface.warning.opacity(0.45), lineWidth: 1))
         .accessibilityElement(children: .contain)
@@ -144,12 +145,12 @@ struct HygieneCallout: View {
 
 extension HygieneCallout {
     /// Nil when there is nothing to show for the line.
-    init?(_ findings: [SubtitleHygieneFinding], of cue: SubtitleCue, model: AppModel, undoManager: UndoManager?) {
+    init?(_ findings: [SubtitleHygieneFinding], of cue: SubtitleCue, model: AppModel, undoManager: UndoManager?, isTight: Bool = false) {
         guard !findings.isEmpty else { return nil }
         let uid = cue.uid
         self.init(
             findings: findings, suggestion: SubtitleHygieneEngine.fix(for: SubtitleQCCueInput(record: cue))?.updatedText,
-            isLocked: !cue.cueLocks.canMutateText,
+            isLocked: !cue.cueLocks.canMutateText, isTight: isTight,
             fix: { model.fixHygiene(uid: uid, undoManager: undoManager) },
             dismiss: { model.dismissHygiene(uid: uid, undoManager: undoManager) }
         )

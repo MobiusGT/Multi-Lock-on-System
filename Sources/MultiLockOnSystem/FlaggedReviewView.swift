@@ -77,6 +77,7 @@ private struct FlaggedReviewWorkspace: View {
     }
 
     @State private var fullFrameImage: CGImage? = nil
+    @State private var missingFullFrame: MissingFrame?
     @State private var fullFrameCue: SubtitleCue?
     @FocusState private var isEditorFocused: Bool
 
@@ -250,100 +251,21 @@ private struct FlaggedReviewWorkspace: View {
                 PipelinePresetToolbarMenu()
             }
             ToolbarSpacer(.flexible)
+            // 18f: only as many items as fit. macOS draws its own overflow button without an arrow here, and it hid Run Cleanup
+            // and Export.
             ToolbarItemGroup {
-                SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
-                    guard let jobUID = rewrapJobUID else { return }
-                    model.openRewrap(for: .job(jobUID))
-                }
-
-                Button {
-                    model.showReviewContextRail.toggle()
+                if !isNarrow { frequentTools }
+                Menu {
+                    if isNarrow {
+                        frequentTools
+                        Divider()
+                    }
+                    moreTools
                 } label: {
-                    Label("Context Rail", systemImage: "list.bullet.indent")
+                    Label("More Tools", systemImage: "ellipsis.circle")
                 }
                 .disabled(activeJobCues.isEmpty)
-                .help("Show or hide the surrounding-cue Context Rail (2 previous + active + 2 next lines)")
-
-                if let jobUID = rewrapJobUID,
-                   let mediaSource = model.theaterQCMediaSource(for: .job(jobUID))
-                {
-                    Button("Pop Out Monitor", systemImage: "display") {
-                        let jobTitle = model.fetchJob(uid: jobUID)?.title ?? SidebarItem.flaggedReview.title
-                        model.preparePopOutVideoPlayer(
-                            title: jobTitle,
-                            source: mediaSource,
-                            initialSeekMs: selectedCue?.startMs,
-                            activeCueText: selectedCue?.editedText
-                        )
-                        openWindow(id: AppWindowID.popOutMonitor)
-                    }
-                    .help("Open the Multi-Monitor Pop-Out Video Player on a second display")
-                }
-
-                if qcFixableCount > 0, let jobUID = rewrapJobUID {
-                    QCFixItToolbarButton(fixableCount: qcFixableCount) {
-                        model.openQCFixes(for: .job(jobUID))
-                    }
-                }
-
-                if let jobUID = rewrapJobUID, model.hasDiarizedSpeakers(for: jobUID) {
-                    EpisodeSpeakersToolbarButton(isDisabled: activeJobCues.isEmpty) {
-                        model.flushPendingCueEdits()
-                        speakerAssignmentRequest = EpisodeSpeakerAssignmentRequest(jobUID: jobUID)
-                    }
-                }
-
-                if let jobUID = rewrapJobUID {
-                    RawSignTranslateToolbarButton(isDisabled: activeJobCues.isEmpty) {
-                        model.openRawSigns(for: .job(jobUID), playhead: selectedCue?.startMs)
-                    }
-
-                    Button("Coverage & SDH…", systemImage: "chart.bar.doc.horizontal") {
-                        model.openCoverage(for: .job(jobUID))
-                    }
-                    .disabled(activeJobCues.isEmpty)
-                    .help("Inspect synchronized 7-lane subtitle coverage, Timing Heatmap, Broadcast CC (.scc / ARIB), and on-device SoundAnalysis SDH")
-                    .accessibilityLabel("Coverage and SDH Inspector")
-
-                    Button("Re-Extract Selection…", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") {
-                        let cue = selectedCue ?? filteredCues.first ?? activeJobCues.first
-                        model.openReextraction(jobUID: jobUID, cue: cue)
-                    }
-                    .disabled(activeJobCues.isEmpty)
-                    .help("Re-run targeted OCR, frame recapture, temporal median, audio slice STT, or QA on selected cues with Before → After preview and atomic ⌘Z apply")
-                    .accessibilityLabel("Re-Extract Selection")
-
-                    Button("Engine Shootout…", systemImage: "gauge.with.dots.needle.67percent") {
-                        model.openShootout(jobUID: jobUID, cue: selectedCue)
-                    }
-                    .disabled(activeJobCues.isEmpty)
-                    .help("Compare 2+ OCR or STT engines side-by-side with exact WER, CER, normalized CER, and latency scorecards")
-                    .accessibilityLabel("Engine Shootout Benchmark")
-                }
-
-                TheaterQCLaunchButton(scope: rewrapJobUID.map(TheaterQCScope.job), isDisabled: activeJobCues.isEmpty)
-
-                EpisodeCheckpointsButton(scope: rewrapJobUID.map(CheckpointScope.job), isDisabled: activeJobCues.isEmpty)
-
-                if let jobUID = rewrapJobUID {
-                    Menu {
-                        Button("Export Spreadsheet (.xlsx)…", systemImage: "tablecells.badge.ellipsis") {
-                            model.presentExportSpreadsheetPanel(scope: .job(jobUID), format: .xlsx)
-                        }
-                        Button("Export Spreadsheet (.csv)…", systemImage: "doc.plaintext") {
-                            model.presentExportSpreadsheetPanel(scope: .job(jobUID), format: .csv)
-                        }
-                        Divider()
-                        Button("Import Spreadsheet (.csv / .xlsx)…", systemImage: "square.and.arrow.down") {
-                            model.presentImportSpreadsheetPanel(scope: .job(jobUID))
-                        }
-                    } label: {
-                        Label("Spreadsheet", systemImage: "tablecells")
-                    }
-                    .disabled(activeJobCues.isEmpty)
-                    .help("Export or re-import .csv / .xlsx spreadsheets with stale-translation conflict resolution and atomic ⌘Z diff apply")
-                    .accessibilityLabel("Spreadsheet round-trip menu")
-                }
+                .help("Show the other tools for this episode, such as Coverage & SDH, Re-Extract Selection and Spreadsheet")
 
                 if let jobUID = selectedCue?.jobUID ?? model.selectedJobUID {
                     Button {
@@ -412,12 +334,112 @@ private struct FlaggedReviewWorkspace: View {
                     let job = cue.jobUID
                     let start = cue.startMs
                     let end = cue.endMs
-                    fullFrameImage = nil
-                    guard let image = await model.loadFullFrame(for: cue), !Task.isCancelled,
-                          job == cue.jobUID, start == cue.startMs, end == cue.endMs,
+                    (fullFrameImage, missingFullFrame) = (nil, nil)
+                    let image = await model.loadFullFrame(for: cue)
+                    let missing = image == nil ? await model.missingFrame(for: cue) : nil
+                    guard !Task.isCancelled, job == cue.jobUID, start == cue.startMs, end == cue.endMs,
                           fullFrameCue?.uid == uid else { return }
-                    fullFrameImage = image
+                    (fullFrameImage, missingFullFrame) = (image, missing)
                 }
+        }
+    }
+
+    // MARK: - Toolbar
+
+    /// The tools with a toolbar button of their own while the page is wide. A narrow page has them in **More Tools**.
+    @ViewBuilder
+    private var frequentTools: some View {
+        SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
+            guard let jobUID = rewrapJobUID else { return }
+            model.openRewrap(for: .job(jobUID))
+        }
+
+        Button {
+            model.showReviewContextRail.toggle()
+        } label: {
+            Label("Context Rail", systemImage: "list.bullet.indent")
+        }
+        .disabled(activeJobCues.isEmpty)
+        .help("Show or hide the surrounding-cue Context Rail (2 previous + active + 2 next lines)")
+
+        if let jobUID = rewrapJobUID,
+           let mediaSource = model.theaterQCMediaSource(for: .job(jobUID))
+        {
+            Button("Pop Out Monitor", systemImage: "display") {
+                let jobTitle = model.fetchJob(uid: jobUID)?.title ?? SidebarItem.flaggedReview.title
+                model.preparePopOutVideoPlayer(
+                    title: jobTitle,
+                    source: mediaSource,
+                    initialSeekMs: selectedCue?.startMs,
+                    activeCueText: selectedCue?.editedText
+                )
+                openWindow(id: AppWindowID.popOutMonitor)
+            }
+            .help("Open the Multi-Monitor Pop-Out Video Player on a second display")
+        }
+
+        if qcFixableCount > 0, let jobUID = rewrapJobUID {
+            QCFixItToolbarButton(fixableCount: qcFixableCount) {
+                model.openQCFixes(for: .job(jobUID))
+            }
+        }
+
+        TheaterQCLaunchButton(scope: rewrapJobUID.map(TheaterQCScope.job), isDisabled: activeJobCues.isEmpty)
+
+        EpisodeCheckpointsButton(scope: rewrapJobUID.map(CheckpointScope.job), isDisabled: activeJobCues.isEmpty)
+    }
+
+    @ViewBuilder
+    private var moreTools: some View {
+        if let jobUID = rewrapJobUID, model.hasDiarizedSpeakers(for: jobUID) {
+            EpisodeSpeakersToolbarButton(isDisabled: activeJobCues.isEmpty) {
+                model.flushPendingCueEdits()
+                speakerAssignmentRequest = EpisodeSpeakerAssignmentRequest(jobUID: jobUID)
+            }
+        }
+
+        if let jobUID = rewrapJobUID {
+            RawSignTranslateToolbarButton(isDisabled: activeJobCues.isEmpty) {
+                model.openRawSigns(for: .job(jobUID), playhead: selectedCue?.startMs)
+            }
+
+            Button("Coverage & SDH…", systemImage: "chart.bar.doc.horizontal") {
+                model.openCoverage(for: .job(jobUID))
+            }
+            .disabled(activeJobCues.isEmpty)
+            .help("Inspect synchronized 7-lane subtitle coverage, Timing Heatmap, Broadcast CC (.scc / ARIB), and on-device SoundAnalysis SDH")
+            .accessibilityLabel("Coverage and SDH Inspector")
+
+            Button("Re-Extract Selection…", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") {
+                let cue = selectedCue ?? filteredCues.first ?? activeJobCues.first
+                model.openReextraction(jobUID: jobUID, cue: cue)
+            }
+            .disabled(activeJobCues.isEmpty)
+            .help("Re-run targeted OCR, frame recapture, temporal median, audio slice STT, or QA on selected cues with Before → After preview and atomic ⌘Z apply")
+            .accessibilityLabel("Re-Extract Selection")
+
+            Button("Engine Shootout…", systemImage: "gauge.with.dots.needle.67percent") {
+                model.openShootout(jobUID: jobUID, cue: selectedCue)
+            }
+            .disabled(activeJobCues.isEmpty)
+            .help("Compare 2+ OCR or STT engines side-by-side with exact WER, CER, normalized CER, and latency scorecards")
+            .accessibilityLabel("Engine Shootout Benchmark")
+
+            Menu("Spreadsheet", systemImage: "tablecells") {
+                Button("Export Spreadsheet (.xlsx)…", systemImage: "tablecells.badge.ellipsis") {
+                    model.presentExportSpreadsheetPanel(scope: .job(jobUID), format: .xlsx)
+                }
+                Button("Export Spreadsheet (.csv)…", systemImage: "doc.plaintext") {
+                    model.presentExportSpreadsheetPanel(scope: .job(jobUID), format: .csv)
+                }
+                Divider()
+                Button("Import Spreadsheet (.csv / .xlsx)…", systemImage: "square.and.arrow.down") {
+                    model.presentImportSpreadsheetPanel(scope: .job(jobUID))
+                }
+            }
+            .disabled(activeJobCues.isEmpty)
+            .help("Export or re-import .csv / .xlsx spreadsheets with stale-translation conflict resolution and atomic ⌘Z diff apply")
+            .accessibilityLabel("Spreadsheet round-trip menu")
         }
     }
 
@@ -1043,6 +1065,10 @@ private struct FlaggedReviewWorkspace: View {
                     Image(decorative: fullFrameImage, scale: 1.0)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
+                } else if let missingFullFrame {
+                    MissingFramePanel(frame: missingFullFrame)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(missingFullFrame.summary)
                 } else {
                     ProgressView("Loading full frame…")
                 }
@@ -1112,7 +1138,7 @@ private struct FlaggedReviewWorkspace: View {
     }
 
     private func openFullFramePreview(for cue: SubtitleCue) {
-        fullFrameImage = nil
+        (fullFrameImage, missingFullFrame) = (nil, nil)
         fullFrameCue = cue
     }
 }

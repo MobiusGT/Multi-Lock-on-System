@@ -291,7 +291,93 @@ struct STTCompareInteractionTests {
         #expect(page.cues.map(\.isTaggedSign) == [true, false, false, false])
     }
 
+    @Test("Without its video, the full frame says so, and its line can still be edited, tagged and stepped through")
+    func offlineFullFrame() async throws {
+        let page = try Page(lines: 3, layout: .cards, video: URL(filePath: "/Volumes/Away/Sample Show - 01.mkv"))
+        defer { page.close() }
+        _ = try await page.list()
+        page.cues[1].cueLocks = [.text]
+        let index = CueReviewIndex(followsListOrder: true)
+        index.rebuild(page.cues)
+        index.refresh(filter: nil, search: "", chip: nil)
+        page.show(CueFrameSheet(
+            index: index, hygiene: CueHygieneIndex(), spelling: SpellcheckIndex(), layers: STTLayerVisibility(), window: CGSize(width: 880, height: 560),
+            track: .constant(.enm)
+        ))
+        let offline = "Media Offline. Source video unavailable. Sample Show - 01.mkv"
+        let field = try await page.field("Line 1")
+        try await page.wait("The panel instead of a picture") { page.describes(offline) }
+        #expect(await page.model.loadFullFrame(for: page.cues[0]) == nil, "No sample picture stands in for a real video")
+
+        try await page.settle()
+        page.window.makeFirstResponder(field)
+        try #require(page.editor).insertText("Now ", replacementRange: NSRange(location: 0, length: 0))
+        try await page.wait("The cue has the new text") { page.cues[0].editedText == "Now Line 1" }
+        page.window.makeFirstResponder(nil)
+        page.window.undoManager?.undo()
+        try await page.wait("The typing is undone") { page.cues[0].editedText == "Line 1" }
+        try await page.press("Mark as Sign") { page.cues[0].isTaggedSign }
+
+        page.press(.right)
+        #expect(page.model.selectedCueUID == page.cues[1].uid)
+        let locked = try await page.field("Line 2")
+        #expect(!locked.isEnabled || !locked.isEditable)
+        try await page.wait("The panel for the next line") { page.describes(offline) }
+        page.press(.right)
+        #expect(try await page.field("Line 3").isEditable)
+    }
+
+    @Test("A source that is there but has no picture is not called offline")
+    func unreadableFrame() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "mls-18f-\(UUID().uuidString).sup")
+        try Data("PG".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let page = try Page(lines: 1, layout: .cards, video: file)
+        defer { page.close() }
+        let frame = await page.model.missingFrame(for: page.cues[0])
+        #expect(!frame.isOffline && frame.title == "No Frame" && frame.filename == file.lastPathComponent)
+
+        let empty = try Page(lines: 1, layout: .cards)
+        defer { empty.close() }
+        let none = await empty.model.missingFrame(for: empty.cues[0])
+        #expect(none.isOffline && none.folder == nil && none.filename == "No source file is set for this episode")
+    }
+
     // MARK: - Layout
+
+    /// The parts of a line that take room in the narrow column beside a 16:9 video.
+    struct FullLine: CustomTestStringConvertible, Sendable {
+        let testDescription: String
+        var isTop = false, isVerified = false
+        var text = "The key is under the lamp.."
+        let english: String
+    }
+
+    @Test("In the smallest window, a locked line with a badge, a warning and transcripts fits beside a 16:9 video", arguments: [
+        FullLine(testDescription: "one badge", english: "The key is already gone."),
+        FullLine(testDescription: "wrapped transcript", english: "The key is already gone, and so is the lamp."),
+        FullLine(testDescription: "two badges", isVerified: true, english: "The key is already gone, and so is the lamp."),
+        FullLine(testDescription: "three badges", isTop: true, isVerified: true, english: "The key is already gone, and so is the lamp."),
+        FullLine(
+            testDescription: "three badges and two tracks", isTop: true, isVerified: true, text: "Akari-san ,  wait for me!!",
+            english: "Akari, wait for me before the gate closes!"
+        ),
+    ])
+    func fitsLockedGallery(line: FullLine) async throws {
+        let page = try Page(lines: 3, layout: .cards), cue = page.cues[0]
+        defer { page.close() }
+        (cue.editedText, cue.cueLocks, cue.isVerified) = (line.text, [.text], line.isVerified)
+        cue.flagReasonsRaw = CueFlagReason.sttMeaningDivergence.rawValue
+        if line.isTop { cue.zoneRaw = "top" }
+        (cue.sttOriginal, cue.sttRomanized, cue.sttEnglish) = ("鍵はもう無い。", "Kagi wa mou nai.", line.english)
+        page.model.sttCompareMode = .gallery
+        page.show(STTComparePage(), size: CGSize(width: 660, height: 508))
+        let list = try #require(try await page.field(cue.editedText).enclosingScrollView)
+        try await page.wait("The warning and the transcripts") { !page.buttons("Fix").isEmpty && !page.buttons("Copy to Editor").isEmpty }
+        try await page.settle()
+        let height = try #require(list.documentView).frame.height, room = list.contentView.bounds.height
+        #expect(height <= room, "\(height) in \(room)")
+    }
 
     @Test("In the smallest window, the gallery shows a line with its warning and transcripts without cutting anything off")
     func fitsGallery() async throws {
@@ -493,16 +579,27 @@ final class Page {
         }
     }
 
-    /// The buttons with this name, in the order of the page. They are found and pressed as VoiceOver does it.
+    /// The buttons and link buttons with this name, in the order of the page. They are found and pressed as VoiceOver does it.
     func buttons(_ name: String) -> [NSObject] {
         isDescribed = true
         // The role comes first. SwiftUI looks it up to answer for the name, and for some elements that never ends otherwise.
         func all(in node: NSObject) -> [NSObject] {
-            let isMatch = node.ask("accessibilityRole") as? String == NSAccessibility.Role.button.rawValue
+            let isMatch = [NSAccessibility.Role.button, .link].contains { node.ask("accessibilityRole") as? String == $0.rawValue }
                 && ["accessibilityLabel", "accessibilityTitle"].contains { node.ask($0) as? String == name }
             return (isMatch ? [node] : []) + (node.ask("accessibilityChildren") as? [NSObject] ?? []).flatMap(all)
         }
         return window.contentView.map(all) ?? []
+    }
+
+    /// Whether an element of the page has this description.
+    func describes(_ text: String) -> Bool {
+        isDescribed = true
+        func isThere(in node: NSObject) -> Bool {
+            _ = node.ask("accessibilityRole")
+            return node.ask("accessibilityLabel") as? String == text
+                || (node.ask("accessibilityChildren") as? [NSObject] ?? []).contains(where: isThere)
+        }
+        return window.contentView.map(isThere) ?? false
     }
 
     /// Presses the first button with this name once it is there, and waits for what it does. Not for **Previous Line** and

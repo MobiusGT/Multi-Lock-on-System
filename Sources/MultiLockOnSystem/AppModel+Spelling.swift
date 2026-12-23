@@ -11,6 +11,32 @@ extension AppModel {
         return SpellingVocabulary(glossary: preset.glossaryEntries, characters: preset.characterSheet.characters)
     }
 
+    /// 18f: what **Unknown Term** accepts in Flagged Review: the names of the Show Preset, and the words of the language that
+    /// the lines are written in.
+    func knownWordCheck(for jobUID: UUID, lines: [String]) -> (String) -> Bool {
+        knownWordCheck(for: jobUID, language: writtenLanguage(of: lines))
+    }
+
+    private func knownWordCheck(for jobUID: UUID, language: String) -> (String) -> Bool {
+        let names = spellingVocabulary(for: jobUID), isWord = dictionaryCheck(language: language)
+        return { names.contains($0) || isWord($0) }
+    }
+
+    /// The unknown words of a line, which Flagged Review offers to add to the glossary. It asks on every redraw, so the
+    /// language of the episode is found once for each change of its lines.
+    func unknownTermsForCue(_ cue: SubtitleCue) -> [String] {
+        let jobUID = cue.jobUID
+        guard fetchJob(uid: jobUID) != nil else { return [] }
+        if writtenLanguageCache?.jobUID != jobUID || writtenLanguageCache?.revision != exportRevision {
+            let lines = fetchCues(for: jobUID).filter { !$0.isNoise }.map(\.editedText)
+            writtenLanguageCache = (jobUID, exportRevision, writtenLanguage(of: lines))
+        }
+        return SubtitleCleanupEngine.detectUnknownTerms(
+            in: cue.editedText, glossary: [],
+            isKnownWord: knownWordCheck(for: jobUID, language: writtenLanguageCache?.language ?? SpellcheckLanguageResolver.defaultLanguage)
+        )
+    }
+
     /// Stores a corrected line. What was typed before it stays an undo step of its own. With `eng`, the text is that of the
     /// `eng` track, so the honorifics it hides are kept.
     @discardableResult

@@ -117,6 +117,19 @@ struct SubtitleCleanupEngineTests {
         #expect(withGlossary.unknownTerms.isEmpty)
     }
 
+    @Test("Unknown Term keeps contractions and possessives whole, and reads no tags")
+    func unknownTermWords() {
+        // As in the dictionary of macOS, which knows a contraction but not its half.
+        let known: Set<String> = ["couldn't", "find", "the", "station", "they", "weren't", "there", "said"]
+        let glossary = [ShowGlossaryEntry(term: "Ptolemaios", readingOrAlias: "Ptolemy", category: "Ship")]
+        func unknown(_ text: String) -> [String] {
+            SubtitleCleanupEngine.detectUnknownTerms(in: text, glossary: glossary) { known.contains($0.lowercased().replacing("’", with: "'")) }
+        }
+        #expect(unknown("Couldn't find the Ptolemaios's station") == [])
+        #expect(unknown("They weren’t there, Ptolemy’s station said") == [])
+        #expect(unknown(#"{\fnZxyfont\pos(10,20)}They said <i>Zxyvortex</i>, zxyvortex's station, NASA and Zxy"#) == ["Zxyvortex"])
+    }
+
     @Test("Inline diff generator produces character-level spans for I/l glyph edits and word-level spans for word changes")
     func inlineDiffSpansForOCRDiffStrip() {
         // Character-level diff for single-glyph substitution inside a word

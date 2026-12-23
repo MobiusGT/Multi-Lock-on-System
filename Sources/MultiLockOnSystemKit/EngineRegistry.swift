@@ -455,7 +455,10 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public var stage1EdgeClipMargin: Double = 0.025
     public var stage1MaxAutoExpandSteps: Int = 2
     public var stage1TypesetSweepEnabled: Bool = true
-    public var stage1TypesetSweepFPS: Double = 2.0
+    public static let defaultTypesetSweepFPS = 2.0
+    public var stage1TypesetSweepFPS: Double = defaultTypesetSweepFPS
+    /// Whether signs are looked for less often than in a new install. The default was 1 fps before `17b`.
+    public var hasSlowSignScan: Bool { stage1TypesetSweepEnabled && stage1TypesetSweepFPS < Self.defaultTypesetSweepFPS }
     public var stage1TypesetScriptFilter: TypesetScriptFilter = .latinOnly
 
     // Stage 1.5
@@ -561,7 +564,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage1EdgeClipMargin = try c.decodeIfPresent(Double.self, forKey: .stage1EdgeClipMargin) ?? 0.025
         stage1MaxAutoExpandSteps = try c.decodeIfPresent(Int.self, forKey: .stage1MaxAutoExpandSteps) ?? 2
         stage1TypesetSweepEnabled = try c.decodeIfPresent(Bool.self, forKey: .stage1TypesetSweepEnabled) ?? true
-        stage1TypesetSweepFPS = try c.decodeIfPresent(Double.self, forKey: .stage1TypesetSweepFPS) ?? 2.0
+        stage1TypesetSweepFPS = try c.decodeIfPresent(Double.self, forKey: .stage1TypesetSweepFPS) ?? Self.defaultTypesetSweepFPS
         stage1TypesetScriptFilter = try c.decodeIfPresent(TypesetScriptFilter.self, forKey: .stage1TypesetScriptFilter) ?? .latinOnly
 
         // Keep pre-engine local snapshots offline. Recognize older model-only cloud selections.

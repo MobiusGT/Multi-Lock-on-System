@@ -69,6 +69,53 @@ struct CueLineActions {
     let delete: @MainActor () -> Void
 }
 
+/// 18f: a source video that gives no frame, because its file is away or because it cannot be read.
+struct MissingFrame: Equatable {
+    let path: String
+    let isOffline: Bool
+
+    var title: String { isOffline ? "Media Offline" : "No Frame" }
+    var detail: String { isOffline ? "Source video unavailable" : "No picture could be read from this source" }
+    var filename: String { path.isEmpty ? "No source file is set for this episode" : URL(filePath: path).lastPathComponent }
+    var summary: String { "\(title). \(detail). \(filename)" }
+    var folder: String? { path.isEmpty ? nil : (path as NSString).deletingLastPathComponent }
+}
+
+/// Stands in for the picture of a line. The text, its tags and the steps to the other lines work as usual.
+struct MissingFramePanel: View {
+    let frame: MissingFrame
+
+    var body: some View {
+        VStack(spacing: Space.xs) {
+            Image(systemName: frame.isOffline ? "externaldrive.badge.xmark" : "photo.badge.exclamationmark")
+                .font(.title2)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, Space.xs)
+            Text(frame.title)
+                .font(.headline)
+            Text(frame.detail)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Text(frame.filename)
+                .font(.callout)
+                .padding(.top, Space.xs)
+            if let folder = frame.folder {
+                Text("Expected in \(folder)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(2)
+        .truncationMode(.middle)
+        .multilineTextAlignment(.center)
+        .padding(Space.lg)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Surface.videoCanvas)
+        .environment(\.colorScheme, .dark)
+        .help(frame.path)
+    }
+}
+
 /// The still frame at the middle of a cue. It comes from the loader that also cuts the pictures of the rows, so they always
 /// show the same moment. The caller gives it the shape of the video.
 struct CueStillFrame: View {
@@ -78,6 +125,7 @@ struct CueStillFrame: View {
     /// Width divided by height of the loaded frame. A file that was never probed has no other source for it.
     let onAspectRatio: @MainActor (Double) -> Void
     @State private var loaded: (request: ReviewFrameRequest, image: CGImage)?
+    @State private var missing: (request: ReviewFrameRequest, frame: MissingFrame)?
 
     var body: some View {
         let request = ReviewFrameRequest(cue)
@@ -87,6 +135,8 @@ struct CueStillFrame: View {
                 Image(decorative: loaded.image, scale: 1)
                     .resizable()
                     .interpolation(.high)
+            } else if let missing, missing.request == request {
+                MissingFramePanel(frame: missing.frame)
             } else {
                 Surface.videoCanvas
                 ProgressView("Loading full frame…")
@@ -95,11 +145,16 @@ struct CueStillFrame: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Video frame of line \(cue.index)")
+        .accessibilityLabel(missing?.request == request ? missing?.frame.summary ?? "" : "Video frame of line \(cue.index)")
         .task(id: request) {
             // Lines that only pass by while an arrow key is held never start a decode.
             do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-            guard let image = await model.loadFullFrame(for: cue), !Task.isCancelled else { return }
+            guard let image = await model.loadFullFrame(for: cue) else {
+                let frame = await model.missingFrame(for: cue)
+                if !Task.isCancelled { missing = (request, frame) }
+                return
+            }
+            guard !Task.isCancelled else { return }
             if image.height > 0 { onAspectRatio(Double(image.width) / Double(image.height)) }
             loaded = (request, image)
             // Reads the next frame ahead, so stepping forward shows it at once.
@@ -121,6 +176,7 @@ private struct CueSpeech: View {
     @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
     let layers: STTLayerVisibility
+    var isTight = false
 
     static func isEmpty(_ cue: SubtitleCue, _ layers: STTLayerVisibility) -> Bool {
         (!layers.showOriginal || cue.sttOriginal.isEmpty) && (!layers.showRomanized || cue.sttRomanized.isEmpty)
@@ -128,7 +184,7 @@ private struct CueSpeech: View {
     }
 
     var body: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Space.sm, verticalSpacing: isTight ? Space.xs / 2 : Space.xs) {
             if layers.showOriginal { row("Original STT", cue.sttOriginal) }
             if layers.showRomanized { row("Romanized", cue.sttRomanized) }
             if layers.showEnglish {
@@ -144,7 +200,8 @@ private struct CueSpeech: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Space.sm)
+        .padding(.horizontal, Space.sm)
+        .padding(.vertical, isTight ? Space.xs / 2 : Space.sm)
     }
 
     @ViewBuilder
@@ -157,7 +214,7 @@ private struct CueSpeech: View {
                     .fixedSize()
                 HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
                     Text(text)
-                        .font(.callout)
+                        .font(isTight ? .subheadline : .callout)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -272,10 +329,10 @@ private struct CueStageEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: isTight ? Space.xs : Space.sm) {
                     if hasHeading { header(sign) } else { badges(sign) }
-                    CueStageText(cue: cue, track: $track, focus: $focus, spelling: spelling)
-                    HygieneCallout(findings, of: cue, model: model, undoManager: undoManager)
+                    CueStageText(cue: cue, track: $track, focus: $focus, spelling: spelling, isTight: isTight)
+                    HygieneCallout(findings, of: cue, model: model, undoManager: undoManager, isTight: isTight)
                     if !CueSpeech.isEmpty(cue, layers) {
-                        CueSpeech(cue: cue, layers: layers)
+                        CueSpeech(cue: cue, layers: layers, isTight: isTight)
                             .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
                     }
                 }
@@ -362,6 +419,7 @@ private struct CueStageText: View {
     @Binding var track: HonorificTrack
     @Binding var focus: UUID?
     let spelling: SpellcheckIndex
+    let isTight: Bool
     @State private var draft = ""
     /// The draft that was saved last, and the text it became. Any other stored text came from outside, such as ⌘Z or **Fix**.
     @State private var saved = ""
@@ -371,8 +429,9 @@ private struct CueStageText: View {
 
     var body: some View {
         let isLocked = !cue.cueLocks.canMutateText
-        VStack(alignment: .leading, spacing: Space.sm) {
-            WrappingRow(spacing: Space.sm) {
+        VStack(alignment: .leading, spacing: isTight ? Space.xs : Space.sm) {
+            // The tracks, the lock badge and the lock buttons share one row in the narrowest editor.
+            WrappingRow(spacing: isTight ? Space.xs : Space.sm) {
                 if line != nil {
                     Picker("Track", selection: $track) {
                         ForEach([HonorificTrack.enm, .eng], id: \.self) { Text($0.rawValue).tag($0) }
@@ -397,7 +456,7 @@ private struct CueStageText: View {
             .controlSize(.small)
 
             SpelledTextField(
-                title: "Subtitle text", text: $draft, cue: cue, spelling: spelling, style: .title3, lines: 2...5, focus: $focus,
+                title: "Subtitle text", text: $draft, cue: cue, spelling: spelling, style: .title3, lines: isTight && isLocked ? 1...5 : 2...5, focus: $focus,
                 eng: track == .eng ? line : nil
             )
                 .disabled(isLocked)

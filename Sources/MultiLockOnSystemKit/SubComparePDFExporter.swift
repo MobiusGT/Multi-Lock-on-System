@@ -143,7 +143,7 @@ public struct SubComparePDFExporter: Sendable {
         return abs(largest) >= 350 ? largest : nil
     }
 
-    private enum ReportError: LocalizedError {
+    fileprivate enum ReportError: LocalizedError {
         case empty, render
         var errorDescription: String? {
             switch self {
@@ -195,34 +195,56 @@ public struct SubComparePDFExporter: Sendable {
     }
 }
 
-private extension SubComparePDFExporter {
-    /// Device-independent report inks mirror DesignKit's semantic diff and confidence roles.
-    struct Inks {
-        let paper, card, text, muted, rule, green, red, amber: CGColor
-        init(dark: Bool) {
-            func color(_ rgb: Int) -> CGColor {
-                CGColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
-                        blue: CGFloat(rgb & 255) / 255, alpha: 1)
-            }
-            paper = color(dark ? 0x101116 : 0xFFFFFF)
-            card = color(dark ? 0x1D2028 : 0xFAFBFC)
-            text = color(dark ? 0xF5F6F8 : 0x171A21)
-            muted = color(dark ? 0xBDC4D1 : 0x475569)
-            rule = color(dark ? 0x414652 : 0xCBD5E1)
-            green = color(dark ? 0x4ADE80 : 0x147036)
-            red = color(dark ? 0xF87171 : 0xB91C1C)
-            amber = color(dark ? 0xFBBF24 : 0x995600)
+extension SubComparePDFExporter {
+    /// 18f: text as the report draws it, in the same two tiers as the Sub Compare cards.
+    struct DiffRun: Equatable, Sendable {
+        enum Tier: Sendable {
+            /// The text matches, or it is a space between changed words.
+            case plain
+            /// The matching letters of a changed word, on a light tint.
+            case shared
+            /// The letters that differ, in bold red with a bar.
+            case exact
         }
+
+        var text: String
+        var tier: Tier
+    }
+
+    static func runs(for segments: [SubCompareDiffSegment]) -> [DiffRun] {
+        var runs: [DiffRun] = []
+        func add(_ text: String, _ tier: DiffRun.Tier) {
+            if runs.last?.tier == tier { runs[runs.count - 1].text += text } else { runs.append(DiffRun(text: text, tier: tier)) }
+        }
+        for segment in segments {
+            var rest = segment.text[...]
+            while let first = rest.first {
+                let piece = rest.prefix { $0.isWhitespace == first.isWhitespace }
+                let isPlain = segment.kind == .unchanged || (first.isWhitespace && segment.isExact != true)
+                add(String(piece), isPlain ? .plain : segment.isExact == false ? .shared : .exact)
+                rest = rest[piece.endIndex...]
+            }
+        }
+        return runs
     }
 
     /// Positions use top-down distances. Core Text draws in the unflipped PDF coordinate space.
     struct Block {
+        struct Mark {
+            var rect: CGRect
+            var tier: DiffRun.Tier
+            var color: CGColor
+        }
+
+        /// The bar under the letters that differ, in page points. The tint ends above it.
+        static let barHeight: CGFloat = 1.25
+
         var lines: [(line: CTLine, x: CGFloat, baseline: CGFloat)] = []
-        var pills: [(rect: CGRect, color: CGColor)] = []
+        var marks: [Mark] = []
         var height: CGFloat = 0
 
         mutating func append(_ text: NSAttributedString, x: CGFloat, top: CGFloat, width: CGFloat,
-                             highlights: [(NSRange, CGColor)] = []) throws -> CGFloat {
+                             highlights: [(range: NSRange, tier: DiffRun.Tier, color: CGColor)] = []) throws -> CGFloat {
             guard text.length > 0 else { return top }
             let framesetter = CTFramesetterCreateWithAttributedString(text)
             let typesetter = CTFramesetterGetTypesetter(framesetter)
@@ -237,12 +259,19 @@ private extension SubComparePDFExporter {
                 _ = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
                 let lineHeight = ceil(ascent + descent + max(leading, 2))
                 lines.append((line, x, y + ascent + 1))
-                for (range, ink) in highlights {
+                for (range, tier, color) in highlights {
                     let part = NSIntersectionRange(range, NSRange(location: index, length: count))
                     guard part.length > 0 else { continue }
                     let a = CTLineGetOffsetForStringIndex(line, part.location, nil)
                     let b = CTLineGetOffsetForStringIndex(line, NSMaxRange(part), nil)
-                    pills.append((CGRect(x: x + min(a, b) - 1, y: y, width: abs(b - a) + 2, height: lineHeight), ink))
+                    // Exactly as wide as its letters, so it never reaches a neighbor. A space that hangs over the edge has none.
+                    let left = min(a, b), right = min(max(a, b), width)
+                    guard right > left else { continue }
+                    let bar = y + lineHeight - Self.barHeight
+                    let rect = tier == .exact
+                        ? CGRect(x: x + left, y: bar, width: right - left, height: Self.barHeight)
+                        : CGRect(x: x + left, y: y, width: right - left, height: bar - y)
+                    marks.append(Mark(rect: rect, tier: tier, color: color))
                 }
                 y += lineHeight
                 index += count
@@ -255,10 +284,11 @@ private extension SubComparePDFExporter {
             context.saveGState()
             context.translateBy(x: 0, y: top)
             context.scaleBy(x: scale, y: scale)
-            for (rect, color) in pills {
-                context.setFillColor(color)
-                let box = CGRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height)
-                context.addPath(CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: nil)) // grid: ok PDF diff-pill radius in page points
+            for mark in marks {
+                context.setFillColor(mark.color)
+                let box = CGRect(x: mark.rect.minX, y: -mark.rect.maxY, width: mark.rect.width, height: mark.rect.height)
+                let radius = mark.tier == .exact ? 0 : min(2, box.width / 2) // grid: ok PDF tint radius in page points
+                context.addPath(CGPath(roundedRect: box, cornerWidth: radius, cornerHeight: radius, transform: nil)) // grid: ok PDF tint radius
                 context.fillPath()
             }
             for item in lines {
@@ -266,6 +296,28 @@ private extension SubComparePDFExporter {
                 CTLineDraw(item.line, context)
             }
             context.restoreGState()
+        }
+    }
+}
+
+private extension SubComparePDFExporter {
+    /// Device-independent report inks mirror DesignKit's semantic diff and confidence roles.
+    struct Inks {
+        let paper, card, text, muted, rule, green, red, tint, amber: CGColor
+        init(dark: Bool) {
+            func color(_ rgb: Int) -> CGColor {
+                CGColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                        blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            }
+            paper = color(dark ? 0x101116 : 0xFFFFFF)
+            card = color(dark ? 0x1D2028 : 0xFAFBFC)
+            text = color(dark ? 0xF5F6F8 : 0x171A21)
+            muted = color(dark ? 0xBDC4D1 : 0x475569)
+            rule = color(dark ? 0x414652 : 0xCBD5E1)
+            green = color(dark ? 0x4ADE80 : 0x147036)
+            red = color(dark ? 0xF87171 : 0xB91C1C)
+            tint = red.copy(alpha: dark ? 0.24 : 0.14) ?? red
+            amber = color(dark ? 0xFBBF24 : 0x995600)
         }
     }
 
@@ -289,18 +341,19 @@ private extension SubComparePDFExporter {
             self.snapshot = snapshot
             self.sources = sources
             self.options = options
-            let cascade = ["Hiragino Sans", "Apple Symbols"].map { family in
-                CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute as String: family] as CFDictionary)
-            }
-            func baseFont(_ name: String) -> CTFont {
+            func baseFont(_ name: String, japanese: String) -> CTFont {
+                let cascade = [
+                    CTFontDescriptorCreateWithAttributes([kCTFontNameAttribute as String: japanese] as CFDictionary),
+                    CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute as String: "Apple Symbols"] as CFDictionary)
+                ]
                 let descriptor = CTFontDescriptorCreateWithAttributes([
                     kCTFontNameAttribute as String: name,
                     kCTFontCascadeListAttribute as String: cascade
                 ] as CFDictionary)
                 return CTFontCreateWithFontDescriptor(descriptor, 10, nil)
             }
-            regular = baseFont("Helvetica")
-            boldFace = baseFont("Helvetica-Bold")
+            regular = baseFont("Helvetica", japanese: "HiraginoSans-W3")
+            boldFace = baseFont("Helvetica-Bold", japanese: "HiraginoSans-W6")
             ink = Inks(dark: options.palette == .dark)
             var titles = snapshot.tracks.map { "T\($0.slotIndex + 1) · \(String($0.label.prefix(48)))" }
             if options.includeAITranslation { titles.append("AI Translation") }
@@ -353,18 +406,46 @@ private extension SubComparePDFExporter {
             return fields.filter { seen.insert($0).inserted }.joined(separator: " · ")
         }
 
-        func times(_ cell: SubCompareTrackCell, row: SubCompareRow) -> NSAttributedString {
+        func times(_ cell: SubCompareTrackCell, row: SubCompareRow) -> MarkedText {
             let anchor = row.cells[snapshot.anchor] ?? row.cells.values.min { $0.slotIndex < $1.slotIndex }
             let peers = row.cells.values.filter {
                 $0.slotIndex != cell.slotIndex && (cell.slotIndex == anchor?.slotIndex || $0.slotIndex == anchor?.slotIndex)
             }
             let matches = peers.map { SubCompareTimestampMatch(cell: cell, baseline: $0) }
-            func color(_ ok: Bool) -> CGColor { matches.isEmpty ? ink.muted : (ok ? ink.green : ink.red) }
             func stamp(_ ms: Int) -> String { SRTExporter.formatTimestamp(ms).replacingOccurrences(of: ",", with: ".") }
-            let result = NSMutableAttributedString(attributedString: text(stamp(cell.startMs), 8, color(matches.allSatisfy(\.startMatches))))
-            result.append(text(" → ", 8, ink.muted))
-            result.append(text(stamp(cell.endMs), 8, color(matches.allSatisfy(\.endMatches))))
-            return result
+            var line = MarkedText()
+            func add(_ ms: Int, differsFrom others: [Int]) {
+                if others.isEmpty {
+                    line.append(text(stamp(ms), 8, matches.isEmpty ? ink.muted : ink.green))
+                } else {
+                    append(SubCompareWordDiff.compareTime(stamp(ms), to: others.map(stamp)), 8, ink.muted, to: &line)
+                }
+            }
+            add(cell.startMs, differsFrom: matches.filter { !$0.startMatches }.map(\.baselineStartMs))
+            line.append(text(" → ", 8, ink.muted))
+            add(cell.endMs, differsFrom: matches.filter { !$0.endMatches }.map(\.baselineEndMs))
+            return line
+        }
+
+        /// A line with the places of its highlights.
+        struct MarkedText {
+            var string = NSMutableAttributedString(string: "")
+            var highlights: [(range: NSRange, tier: DiffRun.Tier, color: CGColor)] = []
+
+            mutating func append(_ part: NSAttributedString, tier: DiffRun.Tier = .plain, color: CGColor? = nil) {
+                if let color { highlights.append((NSRange(location: string.length, length: part.length), tier, color)) }
+                string.append(part)
+            }
+        }
+
+        func append(_ segments: [SubCompareDiffSegment], _ size: CGFloat, _ color: CGColor, to line: inout MarkedText) {
+            for run in SubComparePDFExporter.runs(for: segments) {
+                switch run.tier {
+                case .plain: line.append(text(run.text, size, color))
+                case .shared: line.append(text(run.text, size, color), tier: .shared, color: ink.tint)
+                case .exact: line.append(text(run.text, size, ink.red, bold: true), tier: .exact, color: ink.red)
+                }
+            }
         }
 
         func block(for card: Card) throws -> Block {
@@ -387,24 +468,16 @@ private extension SubComparePDFExporter {
                     _ = try block.append(text("—", 10, ink.muted), x: x, top: top, width: maxWidth)
                     continue
                 }
-                let words = NSMutableAttributedString(string: "")
-                var highlights: [(NSRange, CGColor)] = []
-                for span in cell.wholeWordDiff {
-                    let start = words.length
-                    words.append(text(span.text, full ? 11 : 10, ink.text))
-                    if span.kind != .unchanged {
-                        let color = span.kind == .removed ? ink.red : ink.green
-                        let fill = color.copy(alpha: options.palette == .dark ? 0.32 : 0.18) ?? color
-                        highlights.append((NSRange(location: start, length: words.length - start), fill))
-                    }
-                }
-                var y = try block.append(words, x: x, top: top, width: maxWidth, highlights: highlights)
+                var words = MarkedText()
+                append(cell.wordDiff ?? [.init(kind: .unchanged, text: cell.text)], full ? 11 : 10, ink.text, to: &words)
+                var y = try block.append(words.string, x: x, top: top, width: maxWidth, highlights: words.highlights)
                 if full && card.frames < 2 {
                     let details = metadata(cell)
                     if !details.isEmpty {
                         y = try block.append(text(details, 9, ink.muted), x: x, top: y + 4, width: maxWidth)
                     }
-                    _ = try block.append(times(cell, row: row), x: x, top: y + 4, width: maxWidth)
+                    let times = times(cell, row: row)
+                    _ = try block.append(times.string, x: x, top: y + 4, width: maxWidth, highlights: times.highlights)
                 }
             }
             var references = [String]()

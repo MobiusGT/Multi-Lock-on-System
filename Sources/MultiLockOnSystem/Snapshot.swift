@@ -211,6 +211,18 @@ enum Snapshot {
                     resize()
                     await captureSTTEditing(model: model, dir: dir, mode: mode)
                 }
+                if only?.contains("season-matrix") == true {
+                    resize()
+                    model.sidebar = .captureQueue
+                    model.showInspector = false
+                    SeasonConsistencyPanel.opensMatrixInSnapshots = true
+                    model.showSeasonConsistency = true
+                    try? await Task.sleep(for: .seconds(2.5))
+                    capture(to: "\(dir)/season-matrix-\(mode).png")
+                    model.showSeasonConsistency = false
+                    SeasonConsistencyPanel.opensMatrixInSnapshots = false
+                    try? await Task.sleep(for: .seconds(0.4))
+                }
                 if only?.contains("series") == true {
                     resize()
                     await captureSeries(model: model, dir: dir, mode: mode)
@@ -328,6 +340,9 @@ enum Snapshot {
 
             if only?.contains("settings-dependencies") == true {
                 await captureDependencies(model: model, dir: dir, modes: modes, openSettings: openSettings)
+            }
+            if only?.contains("settings-engine-hints") == true {
+                await captureEngineHints(model: model, dir: dir, modes: modes, openSettings: openSettings)
             }
 
             print("SNAPSHOT done \(dir)")

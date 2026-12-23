@@ -484,22 +484,13 @@ extension AppModel {
         let polished = polishesTiming ? SubtitleCleanupEngine.polishTimings(windows, rules: rules) : []
         let polishedByID = Dictionary(polished.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
-        // 2. Clean text & run multi-signal A/B cross-check using macOS NSSpellChecker + Show Glossary.
-        let spellChecker = NSSpellChecker.shared
-        let spellcheckLanguage = SpellcheckLanguageResolver.resolve(
-            preset?.sourceLanguage,
-            availableLanguages: spellChecker.availableLanguages
-        )
-        let wordValidator: ((String) -> Bool)? = checkUnknownTerms
-            ? { word in
-                let range = spellChecker.checkSpelling(of: word, startingAt: 0, language: spellcheckLanguage, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
-                return range.location == NSNotFound
-            }
-            : nil
+        // 2. Clean text & run multi-signal A/B cross-check using macOS NSSpellChecker + the names of the Show Preset.
+        let lines = cues.filter { !$0.isNoise }.map(\.editedText)
+        let wordValidator = checkUnknownTerms ? knownWordCheck(for: jobUID, lines: lines) : nil
 
         // 18e: garbled names are corrected first, so that they raise no flag. Two valid spellings of a name wait for a person.
         let names = preset.map(nameResolver) ?? GlossaryRomanizationResolver(vocabulary: SpellingVocabulary())
-        let isWord = names.isEmpty && glossary.isEmpty ? { _ in true } : dictionaryCheck(for: cues.map(\.editedText))
+        let isWord = names.isEmpty && glossary.isEmpty ? { _ in true } : dictionaryCheck(for: lines)
         func named(_ text: String) -> String { names.corrected(text, isKnownWord: isWord) ?? text }
         var nameFixes: [NameFix] = []
 

@@ -15,6 +15,8 @@ final class EngineManager {
     private static let customSnapshotKey = "engines.lastCustomConfiguration"
     private static let cachedGeminiModelsKey = "engines.cachedGeminiModels"
     private static let remoteServersKey = "engines.remoteServers"
+    private static let signScanRateHintKey = "engines.signScanRateHintDismissed"
+    @ObservationIgnored private let defaults: UserDefaults
 
     var configuration: EngineConfiguration {
         didSet {
@@ -32,7 +34,17 @@ final class EngineManager {
 
     func dismissModelMigrationNotice() {
         lastModelMigrationNotice = nil
-        if !Store.isOverridden { UserDefaults.standard.removeObject(forKey: Self.migrationNoticeKey) }
+        if !Store.isOverridden { defaults.removeObject(forKey: Self.migrationNoticeKey) }
+    }
+
+    private var isSignScanRateHintDismissed: Bool
+
+    /// 18f: an install from before `17b` keeps its slower sign scan. Settings says so once and changes nothing by itself.
+    var showsSignScanRateHint: Bool { configuration.hasSlowSignScan && !isSignScanRateHintDismissed }
+
+    func dismissSignScanRateHint() {
+        isSignScanRateHintDismissed = true
+        if !Store.isOverridden { defaults.set(true, forKey: Self.signScanRateHintKey) }
     }
 
     private var savedCustomConfiguration: EngineConfiguration?
@@ -74,7 +86,9 @@ final class EngineManager {
         EngineRegistry.matchingPreset(for: configuration)
     }
 
-    init(secretStore: (any SecretStoring)? = nil) {
+    init(secretStore: (any SecretStoring)? = nil, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        isSignScanRateHintDismissed = !Store.isOverridden && defaults.bool(forKey: Self.signScanRateHintKey)
         if let secretStore {
             self.secretStore = secretStore
         } else {
@@ -82,7 +96,7 @@ final class EngineManager {
         }
 
         if !Store.isOverridden,
-           let savedGemini = UserDefaults.standard.stringArray(forKey: Self.cachedGeminiModelsKey),
+           let savedGemini = defaults.stringArray(forKey: Self.cachedGeminiModelsKey),
            !savedGemini.isEmpty
         {
             let active = Self.validGeminiIDs(savedGemini)
@@ -90,7 +104,7 @@ final class EngineManager {
         }
 
         if !Store.isOverridden,
-           let data = UserDefaults.standard.data(forKey: Self.configDefaultsKey),
+           let data = defaults.data(forKey: Self.configDefaultsKey),
            let decoded = try? JSONDecoder().decode(EngineConfiguration.self, from: data)
         {
             self.configuration = decoded
@@ -99,14 +113,14 @@ final class EngineManager {
         }
 
         if !Store.isOverridden,
-           let data = UserDefaults.standard.data(forKey: Self.customSnapshotKey),
+           let data = defaults.data(forKey: Self.customSnapshotKey),
            let decoded = try? JSONDecoder().decode(EngineConfiguration.self, from: data)
         {
             self.savedCustomConfiguration = decoded
         }
 
         if !Store.isOverridden,
-           let data = UserDefaults.standard.data(forKey: Self.remoteServersKey),
+           let data = defaults.data(forKey: Self.remoteServersKey),
            let decoded = try? JSONDecoder().decode([RemoteServerProfile].self, from: data)
         {
             self.remoteServers = decoded
@@ -125,9 +139,9 @@ final class EngineManager {
                 persistCustomSnapshot()
             }
             if !notices.isEmpty {
-                UserDefaults.standard.set(notices.joined(separator: "\n"), forKey: Self.migrationNoticeKey)
+                defaults.set(notices.joined(separator: "\n"), forKey: Self.migrationNoticeKey)
             }
-            lastModelMigrationNotice = UserDefaults.standard.string(forKey: Self.migrationNoticeKey)
+            lastModelMigrationNotice = defaults.string(forKey: Self.migrationNoticeKey)
         }
         refreshKeyPresence()
     }
@@ -354,7 +368,7 @@ final class EngineManager {
     private func persistRemoteServers() {
         guard !Store.isOverridden else { return }
         if let data = try? JSONEncoder().encode(remoteServers) {
-            UserDefaults.standard.set(data, forKey: Self.remoteServersKey)
+            defaults.set(data, forKey: Self.remoteServersKey)
         }
     }
 
@@ -459,7 +473,7 @@ final class EngineManager {
             if !ids.isEmpty {
                 cachedGeminiModels = ids
                 if !Store.isOverridden {
-                    UserDefaults.standard.set(ids, forKey: Self.cachedGeminiModelsKey)
+                    defaults.set(ids, forKey: Self.cachedGeminiModelsKey)
                 }
                 geminiRefreshNote = "Loaded \(ids.count) Gemini models from your key."
             } else {
@@ -490,7 +504,7 @@ final class EngineManager {
         guard !ids.isEmpty else { return }
         cachedGeminiModels = ids
         if !Store.isOverridden {
-            UserDefaults.standard.set(ids, forKey: Self.cachedGeminiModelsKey)
+            defaults.set(ids, forKey: Self.cachedGeminiModelsKey)
         }
     }
 
@@ -829,14 +843,14 @@ final class EngineManager {
     private func persistConfiguration() {
         guard !Store.isOverridden else { return }
         if let data = try? JSONEncoder().encode(configuration) {
-            UserDefaults.standard.set(data, forKey: Self.configDefaultsKey)
+            defaults.set(data, forKey: Self.configDefaultsKey)
         }
     }
 
     private func persistCustomSnapshot() {
         guard !Store.isOverridden, let savedCustomConfiguration else { return }
         if let data = try? JSONEncoder().encode(savedCustomConfiguration) {
-            UserDefaults.standard.set(data, forKey: Self.customSnapshotKey)
+            defaults.set(data, forKey: Self.customSnapshotKey)
         }
     }
 }

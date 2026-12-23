@@ -185,8 +185,8 @@ struct TheaterQCRangesAndProgressTests {
 
     // MARK: - Season Progress Matrix Readiness Distinction
 
-    @Test("SeasonProgressMatrixEngine distinguishes 0 open notes (not fully watched) from Full viewing completed")
-    func seasonProgressMatrixTheaterViewingDistinction() {
+    @Test("The Season Progress Matrix and the release report never say what was watched, and keep Verified and Outdated")
+    func seasonReportsHideViewing() throws {
         let cachedStages: [PipelineStage: StageCacheState] = [
             .stage1CueDetection: .cached,
             .stage15AudioSTT: .cached,
@@ -209,7 +209,7 @@ struct TheaterQCRangesAndProgressTests {
         #expect(unwatchedRow.theaterQC.state == .done)
         #expect(unwatchedRow.theaterQC.isSatisfied)
         #expect(!unwatchedRow.hasCompletedTheaterViewing)
-        #expect(unwatchedRow.theaterQC.detail.contains("0 open notes (not fully watched"))
+        #expect(unwatchedRow.theaterQC.detail == "No open QC notes.")
 
         var watchedInput = unwatchedInput
         watchedInput.hasCompletedFullViewing = true
@@ -218,6 +218,41 @@ struct TheaterQCRangesAndProgressTests {
         #expect(watchedRow.theaterQC.state == .done)
         #expect(watchedRow.theaterQC.isSatisfied)
         #expect(watchedRow.hasCompletedTheaterViewing)
-        #expect(watchedRow.theaterQC.detail.contains("Full viewing completed"))
+        #expect(watchedRow.theaterQC == unwatchedRow.theaterQC)
+
+        // Every stage of the notes, watched or not, with a master that is verified, outdated or not there yet.
+        let verified = EpisodeExportRecord(
+            format: .mkv, destinationPaths: ["/tmp/E01.mkv"], subtitleRevision: 7, verificationStatus: .verified
+        )
+        var inputs: [EpisodeProgressInput] = []
+        for (isWatched, fraction) in [(false, 0), (false, 0.42), (true, 0.98)] {
+            for (open, resolved) in [(0, 0), (0, 3), (2, 1)] {
+                for revision in [nil, 7, 8] as [Int?] {
+                    var input = EpisodeProgressInput(
+                        episodeTitle: "E\(inputs.count + 1)", phase: .completed, stageStates: cachedStages, cueCount: 100,
+                        openTheaterQCNotes: open, resolvedTheaterQCNotes: resolved,
+                        hasCompletedFullViewing: isWatched, watchedFraction: fraction
+                    )
+                    if let revision { (input.latestExportRecord, input.currentSubtitleRevision) = (verified, revision) }
+                    inputs.append(input)
+                }
+            }
+        }
+        inputs.append(EpisodeProgressInput(episodeTitle: "Queued", hasCompletedFullViewing: true, watchedFraction: 1))
+        let summary = SeasonProgressMatrixEngine.evaluate(inputs: inputs)
+        #expect(Set(summary.rows.map(\.exportReadiness)).isSuperset(of: [.verified, .outdated]))
+        #expect(summary.rows.contains { $0.theaterQC.detail == "All 3 QC notes resolved." })
+
+        let report = SeasonReleaseReportGenerator.buildReport(
+            seasonTitle: "Sample Show", from: summary,
+            effectiveRecordsByJob: Dictionary(uniqueKeysWithValues: summary.rows.map { ($0.jobID, verified) })
+        )
+        let markdown = SeasonReleaseReportGenerator.renderMarkdown(report)
+        let json = String(decoding: try SeasonReleaseReportGenerator.renderJSONData(report), as: UTF8.self)
+        #expect(markdown.contains("Verified") && markdown.contains("Outdated"))
+        let cells = summary.rows.flatMap { $0.cells.map(\.helpText) + [$0.nextAction.title, $0.nextAction.detail] }
+        for text in cells + [markdown, json] {
+            #expect(!text.localizedCaseInsensitiveContains("watched") && !text.localizedCaseInsensitiveContains("viewing"), "\(text)")
+        }
     }
 }

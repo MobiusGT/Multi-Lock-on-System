@@ -126,7 +126,7 @@ private struct GalleryVideoView: View {
     private var problem: String? {
         guard let video = model.galleryVideo else { return nil }
         if video.state == .missing {
-            return video.source == nil ? "Still frame. This source has no video to play." : "Still frame. Video not found."
+            return video.source == nil ? "This source has no video to play." : "Video not found."
         }
         let player = model.galleryPlayer
         return video.state == .opened && !player.isFileLoaded && !player.isLoadingMedia ? player.statusNote : nil

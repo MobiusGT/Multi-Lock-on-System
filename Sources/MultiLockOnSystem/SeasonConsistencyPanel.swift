@@ -25,7 +25,8 @@ struct SeasonConsistencyPanel: View {
     let jobs: [ExtractionJob]
     let presets: [ShowPreset]
 
-    @State private var mode: SeasonPanelMode = .consistencyDrift
+    @State private var mode: SeasonPanelMode = opensMatrixInSnapshots ? .progressMatrix : .consistencyDrift
+    static var opensMatrixInSnapshots = false
     @State private var showFixGroups = true
     @State private var collapsedCategories: Set<SeasonFindingCategory> = []
     @State private var showSemanticSearch = false
