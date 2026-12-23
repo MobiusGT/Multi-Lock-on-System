@@ -41,15 +41,19 @@ struct STTCompareCard: View {
     var reviewControls: KitCueReviewControls? = nil
     var handle: RowHandle? = nil
     var sign: SignTag? = nil
+    var song = SongTag()
+    var tags: LineTagButtons? = nil
     var hygiene: HygieneCallout? = nil
     let layers: STTLayerVisibility
     var isNearDuplicate = false
     let isSelected: Bool
     let isPlayingAudio: Bool
-    let isEditorFocused: FocusState<UUID?>.Binding?
-    let focusID: UUID?
+    /// The line being edited, and what is misspelled. Samples in the Component Gallery have neither.
+    var focus: Binding<UUID?>? = nil
+    var spelling: SpellcheckIndex? = nil
 
-    let onSelect: () -> Void
+    /// A click on the card, with the keys that were held.
+    let onSelect: @MainActor (NSEvent.ModifierFlags) -> Void
     let onInspectFrame: () -> Void
     let onToggleAudio: () -> Void
     let onNudgeStart: (Int) -> Void
@@ -172,6 +176,7 @@ struct STTCompareCard: View {
 
                 WrappingRow(spacing: Space.xs) {
                     if let sign { SignTagButton(tag: sign) }
+                    if let tags { SongTagPicker(tags: tags) }
                     compactTogglePill("Italic", symbol: "italic", active: isItalic, help: "Toggle italic (⌘I)", action: onToggleItalic)
                     compactTogglePill("Top (\\an8)", symbol: "arrow.up.to.line", active: isTopZone, help: "Toggle Top \\an8 zone", action: onToggleTopZone)
                     compactTogglePill("Dual", symbol: "person.2", active: isDualSpeaker, help: "Toggle Dual Speaker", action: onToggleDualSpeaker)
@@ -252,7 +257,7 @@ struct STTCompareCard: View {
         .overlay(shape.strokeBorder(borderColor, lineWidth: effectiveSelected ? 2 : 1))
         .opacity(forcedState == .disabled ? 0.55 : 1.0)
         .contentShape(shape)
-        .onTapGesture(perform: onSelect)
+        .onTapGesture { onSelect(NSEvent.modifierFlags) }
     }
 
     // MARK: Header Parts
@@ -320,7 +325,8 @@ struct STTCompareCard: View {
     }
 
     private var hasBadges: Bool {
-        isNearDuplicate || isVerified || !speakerLabel.isEmpty || isTopZone || sign?.isSign == true || !shownReasons.isEmpty
+        isNearDuplicate || isVerified || !speakerLabel.isEmpty || isTopZone || sign?.isSign == true || !song.isEmpty
+            || !shownReasons.isEmpty
     }
 
     @ViewBuilder private var badges: some View {
@@ -336,6 +342,7 @@ struct STTCompareCard: View {
             StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)
         }
         if let sign, sign.isSign { SignBadge(comment: sign.comment) }
+        SongBadge(song: song)
         ForEach(shownReasons.prefix(3), id: \.self) { rawReason in
             let parsed = CueFlagReason(rawValue: rawReason)
             StatusBadge(
@@ -383,17 +390,16 @@ struct STTCompareCard: View {
 
     @ViewBuilder
     private var editorField: some View {
-        let base = TextField("Edit subtitle text", text: $editedText, axis: .vertical)
-            .textFieldStyle(.roundedBorder)
-            .font(isItalic ? .body.italic() : .body)
-            .lineLimit(1...4)
-            .help("Edit OCR subtitle text directly inline (⌘↓ / ⌘↑ move between cue editors; ⌥Space plays audio)")
-
-        if let isEditorFocused, let focusID {
-            base.focused(isEditorFocused, equals: focusID)
-        } else {
-            base
+        Group {
+            if let sourceCue, let spelling, let focus {
+                SpelledTextField(
+                    title: "Edit subtitle text", text: $editedText, cue: sourceCue, spelling: spelling, focus: focus, onClick: onSelect
+                )
+            } else {
+                SubtitleTextField(title: "Edit subtitle text", text: $editedText, isItalic: isItalic)
+            }
         }
+        .help("Edit OCR subtitle text directly inline (⌘↓ / ⌘↑ move between cue editors; ⌥Space plays audio)")
     }
 
     private func timingNudgeGroup(

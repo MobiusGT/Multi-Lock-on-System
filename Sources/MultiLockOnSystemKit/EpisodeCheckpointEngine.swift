@@ -42,6 +42,8 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
     /// 18b: tagged as a sign, and the note that goes with the tag.
     public var isSign: Bool
     public var signComment: String?
+    /// 18d: the opening, ending or karaoke tag. Nil without one.
+    public var song: SongTag?
 
     public init(
         id: UUID = UUID(),
@@ -61,7 +63,8 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         textModified: Bool = false,
         timingModified: Bool = false,
         isSign: Bool = false,
-        signComment: String? = nil
+        signComment: String? = nil,
+        song: SongTag? = nil
     ) {
         self.id = id
         self.index = index
@@ -81,11 +84,12 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         self.timingModified = timingModified
         self.isSign = isSign
         self.signComment = Self.nonEmpty(signComment)
+        self.song = song?.isEmpty == false ? song : nil
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, index, startMs, endMs, text, secondaryText, isItalic, zone, isTypeset, isNoise, isVerified
-        case textApproved, timingApproved, speakerLabel, textModified, timingModified, isSign, signComment
+        case textApproved, timingApproved, speakerLabel, textModified, timingModified, isSign, signComment, song
     }
 
     /// Tolerates checkpoints written by newer builds: unknown zones read as `.bottom`, missing flags as off.
@@ -109,7 +113,8 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
             textModified: try c.decodeIfPresent(Bool.self, forKey: .textModified) ?? false,
             timingModified: try c.decodeIfPresent(Bool.self, forKey: .timingModified) ?? false,
             isSign: try c.decodeIfPresent(Bool.self, forKey: .isSign) ?? false,
-            signComment: try c.decodeIfPresent(String.self, forKey: .signComment)
+            signComment: try c.decodeIfPresent(String.self, forKey: .signComment),
+            song: try? c.decodeIfPresent(SongTag.self, forKey: .song)
         )
     }
 
@@ -143,6 +148,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         if isItalic != baseline.isItalic { changes.append(.italic) }
         if zone != baseline.zone { changes.append(.zone) }
         if isTypeset != baseline.isTypeset || isSign != baseline.isSign || signComment != baseline.signComment { changes.append(.typeset) }
+        if song != baseline.song { changes.append(.song) }
         if isNoise != baseline.isNoise { changes.append(.noise) }
         return changes
     }
@@ -158,6 +164,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         copy.isTypeset = baseline.isTypeset
         copy.isSign = baseline.isSign
         copy.signComment = baseline.signComment
+        copy.song = baseline.song
         copy.isNoise = baseline.isNoise
         copy.isVerified = baseline.isVerified
         copy.textApproved = baseline.textApproved
@@ -177,7 +184,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
     }
 
     /// Clears fields the destination can't hold, so they never show up as unrestorable differences.
-    /// Sub Compare Master rows have no secondary line, sign or noise flag.
+    /// Sub Compare Master rows have no secondary line, sign, song or noise flag.
     public func representable(in kind: CheckpointSourceKind) -> Self {
         guard kind == .subCompareSession else { return self }
         var copy = self
@@ -185,6 +192,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         copy.isTypeset = false
         copy.isSign = false
         copy.signComment = nil
+        copy.song = nil
         copy.isNoise = false
         return copy
     }
@@ -196,6 +204,7 @@ public enum CheckpointAttributeChange: String, CaseIterable, Codable, Identifiab
     case italic
     case zone
     case typeset
+    case song
     case noise
 
     public var id: String { rawValue }
@@ -206,6 +215,7 @@ public enum CheckpointAttributeChange: String, CaseIterable, Codable, Identifiab
         case .italic: "Italic"
         case .zone: "Zone"
         case .typeset: "Sign"
+        case .song: "Song Tag"
         case .noise: "Noise"
         }
     }

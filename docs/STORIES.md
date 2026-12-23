@@ -827,7 +827,7 @@ Status: done
 
 ---
 
-## Milestone 12 — `v1.2.0` (`S-060`–`S-098`)
+## Milestone 12 — `v1.2.0` (`S-060`–`S-100`)
 
 > Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
@@ -1242,6 +1242,21 @@ Acceptance:
 - [unit] `LocalModelSectionsTests`, `DependencyModelsTests`: models are listed by role. The ones over the memory budget are in a list that starts closed and says when one of them is on disk.
 - [unit] `STTCompareStudioTests`: a page that draws while the list gets shorter does not crash.
 - [snap] `stt-stage` and `settings-dependencies` in Light and Dark at 880×560 and 1160×760: no bars, no gaps, no cut-off labels.
+Status: done
+
+### S-100 Spelling, song tags, multi-select & lifted cards in STT Compare
+As the user, I see misspelled words and wrong punctuation in every line without the names of the show being marked, tag openings, endings and karaoke, change several lines at once, and watch the cards make room while I drag.
+Checkpoint: `18d`
+Screens: stt-compare, export
+Depends: S-098, S-099
+Acceptance:
+- [unit] `GlossarySpellcheckSupportTests`: words of the Glossary and the Character Sheet are never underlined, also as possessives. Close names come first in the menu. **Replace All** needs two or more lines. The dictionary follows the language of the lines, not the spoken one of the Show Preset.
+- [unit] `SubtitleHygieneEngineTests`, `GlossarySpellcheckSupportTests`: spaces around punctuation are marked where the rules are certain, and valid dialogue, numbers and abbreviations are left alone.
+- [unit] `STTCompareEditingTests`: a correction, **Replace All** and **Add to Glossary** are one undo step each and skip locked text. The word loses its underline in every line at once.
+- [unit] `SongTagTests`, `STTCompareEditingTests`: **OP** and **ED** exclude each other, and **Karaoke** goes with either or none. Tags survive undo, checkpoints, archives and a store written by `18c`. `.ass` without tags stays byte-identical.
+- [unit] `LineSelectionTests`, `STTCompareEditingTests`: `⇧`-click and `⌘`-click select as in Finder. Tags, **Combine Selected** and a drag change all selected lines in one undo step, respect locks and leave the lines between alone. Moving changes no time.
+- [unit] `STTCompareEditingScreenTests`, `STTCompareInteractionTests`: on the real page, a right-click on an underlined word opens its menu, `Esc` clears a selection without a sound, and the lifted cards land in the slot that the others left open.
+- [snap] `stt-editing` in Light and Dark at 880×560 and 1160×760: underlines, five song badges, the selection bar, a card and a deck in mid-drag, Gallery and full frame, with no cut-off labels.
 Status: done
 
 ---

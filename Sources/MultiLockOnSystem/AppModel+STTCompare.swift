@@ -52,6 +52,56 @@ struct HygieneFixResult: Equatable {
     }
 }
 
+/// 18d: what a tag on several lines did.
+struct LineTagResult: Equatable {
+    var changed = 0
+    var skippedLocked = 0
+
+    /// Nil when every line was changed, because the badges show that already.
+    var message: String? {
+        guard skippedLocked > 0 else { return nil }
+        return "\(skippedLocked) locked \(skippedLocked == 1 ? "line" : "lines") skipped"
+    }
+}
+
+/// 18d: a tag that the selection bar puts on every selected line, or takes away when they all have it.
+enum LineTag: Hashable, CaseIterable {
+    case op, ed, karaoke, sign
+
+    var section: SongSection? {
+        switch self {
+        case .op: .op
+        case .ed: .ed
+        case .karaoke, .sign: nil
+        }
+    }
+
+    func isOn(_ cue: SubtitleCue) -> Bool {
+        switch self {
+        case .op, .ed: cue.song.section == section
+        case .karaoke: cue.song.isKaraoke
+        case .sign: cue.isTaggedSign
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .op, .ed: section?.shortTitle ?? ""
+        case .karaoke: "Karaoke"
+        case .sign: "Sign"
+        }
+    }
+
+    /// The same in full, for help and VoiceOver.
+    var name: String {
+        switch self {
+        case .op: "Opening"
+        case .ed: "Ending"
+        case .karaoke, .sign: title
+        }
+    }
+}
+
 /// 18b: starting over, jumps, sign tags, the order of the rows and hygiene warnings in STT Compare.
 extension AppModel {
     // MARK: - New Project
@@ -147,16 +197,18 @@ extension AppModel {
     /// Tags a cue as a sign, with a note, or removes the tag and the note. Refused while the text is locked.
     @discardableResult
     func setCueSign(_ isSign: Bool, uid: UUID, undoManager: UndoManager? = nil) -> Bool {
-        changeCue(uid, name: isSign ? "Mark as Sign" : "Remove Sign Tag", undoManager: undoManager) { cue in
-            guard isSign != cue.isTaggedSign else { return }
-            cue.isSignMarked = isSign
-            cue.signComment = isSign ? Self.defaultSignComment : ""
-            if cue.isTypesetSweepProbe {
-                // Dynamic Auto-Signs also made it typeset. Now it is dialogue.
-                cue.isTypesetSweepProbe = false
-                cue.isTypeset = false
-                cue.flagReasonsRaw = cue.flagReasons.filter { $0 != CueFlagReason.typeset.rawValue }.joined(separator: "|")
-            }
+        setTag(.sign, isSign, on: [uid], undoManager: undoManager).changed > 0
+    }
+
+    private static func setSign(_ isSign: Bool, on cue: SubtitleCue) {
+        guard isSign != cue.isTaggedSign else { return }
+        cue.isSignMarked = isSign
+        cue.signComment = isSign ? defaultSignComment : ""
+        if cue.isTypesetSweepProbe {
+            // Dynamic Auto-Signs also made it typeset. Now it is dialogue.
+            cue.isTypesetSweepProbe = false
+            cue.isTypeset = false
+            cue.flagReasonsRaw = cue.flagReasons.filter { $0 != CueFlagReason.typeset.rawValue }.joined(separator: "|")
         }
     }
 
@@ -165,6 +217,32 @@ extension AppModel {
     func setSignComment(_ comment: String, uid: UUID, undoManager: UndoManager? = nil) -> Bool {
         changeCue(uid, name: "Edit Sign Comment", undoManager: undoManager) { cue in
             if cue.isTaggedSign { cue.signComment = comment.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+    }
+
+    // MARK: - 18d Tags on One or Several Lines
+
+    /// Puts a tag on lines that lack it, or takes it off when every line that can change has it. **OP** and **ED** replace each
+    /// other. One `⌘Z` step. Lines with locked text stay as they are and are counted.
+    @discardableResult
+    func toggleTag(_ tag: LineTag, on uids: Set<UUID>, undoManager: UndoManager? = nil) -> LineTagResult {
+        let open = uids.compactMap { fetchCue(uid: $0) }.filter(\.cueLocks.canMutateText)
+        return setTag(tag, !open.allSatisfy(tag.isOn), on: uids, undoManager: undoManager)
+    }
+
+    @discardableResult
+    func setTag(_ tag: LineTag, _ isOn: Bool, on uids: Set<UUID>, undoManager: UndoManager? = nil) -> LineTagResult {
+        let name = switch tag {
+        case .sign: isOn ? "Mark as Sign" : "Remove Sign Tag"
+        case .op, .ed, .karaoke: isOn ? "Mark as \(tag.title)" : "Remove \(tag.title) Tag"
+        }
+        return changeCues(uids, name: name, undoManager: undoManager) { cue in
+            guard tag.isOn(cue) != isOn else { return }
+            switch tag {
+            case .op, .ed: cue.song.section = isOn ? tag.section ?? .none : .none
+            case .karaoke: cue.song.isKaraoke = isOn
+            case .sign: Self.setSign(isOn, on: cue)
+            }
         }
     }
 
@@ -268,13 +346,13 @@ extension AppModel {
         return HygieneFixResult(fixed: fixed, skippedLocked: batch.skippedLockedCount)
     }
 
-    /// Hides the warnings a line shows now, here and in Pre-Export Subtitle QC. The text stays as it is, so this also works
+    /// Hides the warnings a line shows now, or only those of one rule, here and in Pre-Export Subtitle QC. The text stays as it is, so this also works
     /// on a locked line.
     @discardableResult
-    func dismissHygiene(uid: UUID, undoManager: UndoManager? = nil) -> Bool {
+    func dismissHygiene(uid: UUID, rule: SubtitleHygieneRule? = nil, undoManager: UndoManager? = nil) -> Bool {
         changeCue(uid, name: "Dismiss Warning", respectsTextLock: false, undoManager: undoManager) { cue in
             cue.dismissedHygieneRuleIDs.formUnion(
-                SubtitleHygieneEngine.findings(for: SubtitleQCCueInput(record: cue)).map(\.ruleID)
+                rule.map { [$0.rawValue] } ?? SubtitleHygieneEngine.findings(for: SubtitleQCCueInput(record: cue)).map(\.ruleID)
             )
         }
     }
@@ -309,39 +387,60 @@ extension AppModel {
         return true
     }
 
-    // MARK: - One Cue, One Undo Step
+    // MARK: - One Undo Step
 
     /// Changes one cue as one `⌘Z` step, with redo. Nothing is saved or registered when `change` leaves the cue as it was.
     private func changeCue(
         _ uid: UUID, name: String, respectsTextLock: Bool = true, undoManager: UndoManager?, _ change: (SubtitleCue) -> Void
     ) -> Bool {
-        lastBatchSkippedLockedCount = 0
-        guard flushPendingCueEdits(), let cue = fetchCue(uid: uid) else { return false }
-        guard !respectsTextLock || cue.cueLocks.canMutateText else {
-            lastBatchSkippedLockedCount = 1
-            return false
-        }
-        let before = CueEditState(cue)
-        change(cue)
-        guard CueEditState(cue) != before, saveCueChanges(flagsOf: cue.jobUID) else { return false }
-        registerCueState(before, name: name, undoManager: undoManager)
-        return true
+        changeCues([uid], name: name, respectsTextLock: respectsTextLock, undoManager: undoManager, change).changed > 0
     }
 
-    private func registerCueState(_ state: CueEditState, name: String, undoManager: UndoManager?) {
+    /// The same for any number of cues. Those with locked text are left out and counted.
+    private func changeCues(
+        _ uids: Set<UUID>, name: String, respectsTextLock: Bool = true, undoManager: UndoManager?, _ change: (SubtitleCue) -> Void
+    ) -> LineTagResult {
+        lastBatchSkippedLockedCount = 0
+        guard flushPendingCueEdits() else { return LineTagResult() }
+        let cues = uids.compactMap { fetchCue(uid: $0) }
+        let open = cues.filter { !respectsTextLock || $0.cueLocks.canMutateText }
+        var before: [CueEditState] = [], jobs: Set<UUID> = []
+        for cue in open {
+            let state = CueEditState(cue)
+            change(cue)
+            guard CueEditState(cue) != state else { continue }
+            before.append(state)
+            jobs.insert(cue.jobUID)
+        }
+        var result = LineTagResult(skippedLocked: cues.count - open.count)
+        if !before.isEmpty {
+            guard saveCueChanges(flagsOf: jobs) else { return LineTagResult() }
+            registerCueStates(before, name: name, undoManager: undoManager)
+            result.changed = before.count
+        }
+        lastBatchSkippedLockedCount = result.skippedLocked
+        return result
+    }
+
+    private func registerCueStates(_ states: [CueEditState], name: String, undoManager: UndoManager?) {
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
-            guard model.flushPendingCueEdits(), let cue = model.fetchCue(uid: state.uid) else { return }
-            let current = CueEditState(cue)
-            state.install(on: cue)
-            guard model.saveCueChanges(flagsOf: cue.jobUID) else { return }
-            model.registerCueState(current, name: name, undoManager: undoManager)
+            guard model.flushPendingCueEdits() else { return }
+            var current: [CueEditState] = [], jobs: Set<UUID> = []
+            for state in states {
+                guard let cue = model.fetchCue(uid: state.uid) else { continue }
+                current.append(CueEditState(cue))
+                state.install(on: cue)
+                jobs.insert(cue.jobUID)
+            }
+            guard !current.isEmpty, model.saveCueChanges(flagsOf: jobs) else { return }
+            model.registerCueStates(current, name: name, undoManager: undoManager)
         }
         undoManager?.setActionName(name)
     }
 
     /// Saves, or takes the change back and shows why. Everything that reads the cues for an export starts over.
-    private func saveCueChanges(flagsOf jobUID: UUID? = nil) -> Bool {
-        if let jobUID { updateFlaggedCount(for: jobUID) }
+    private func saveCueChanges(flagsOf jobs: Set<UUID> = []) -> Bool {
+        for jobUID in jobs { updateFlaggedCount(for: jobUID) }
         do { try saveEditedModels() }
         catch {
             container.mainContext.rollback()
@@ -360,10 +459,11 @@ extension SubtitleCue {
     /// `#007`, as every row of STT Compare shows it.
     var numberLabel: String { "#\(String(format: "%03d", index))" }
 
-    /// The second half of a split stays below the first one in the list, and the parts of a split sign are both signs in
-    /// the same place on screen.
+    /// The second half of a split stays below the first one in the list, and has its song tag. The parts of a split sign are
+    /// both signs in the same place on screen.
     func follow(_ cue: SubtitleCue) {
         listOrder = cue.listOrder
+        song = cue.song
         guard cue.isTaggedSign else { return }
         isSignMarked = cue.isSignMarked
         signComment = cue.signComment

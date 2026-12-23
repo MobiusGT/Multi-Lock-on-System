@@ -30,13 +30,15 @@ enum LayoutMetric {
 
     /// Click target of an icon-only button in a row.
     static let rowActionSize: CGFloat = 32
+    /// As tall as the row of filters that the bar for several selected lines covers.
+    static let selectionBarHeight: CGFloat = 32
     /// A dragged row scrolls the list while the pointer is this close to its top or bottom edge.
     static let dragScrollEdge: CGFloat = 48
 
     /// STT Compare's gallery and frame sheet: the editor beside or below the frame, and the pictures of the filmstrip.
     static let stageEditorMinWidth: CGFloat = 264
     static let stageEditorMaxWidth: CGFloat = 400
-    static let stageEditorHeight: CGFloat = 248
+    static let stageEditorHeight: CGFloat = 272
     static let filmstripPictureHeight: CGFloat = 56
     /// The pictures with the numbers below them.
     static let filmstripHeight: CGFloat = 80

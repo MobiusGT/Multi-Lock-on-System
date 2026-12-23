@@ -131,6 +131,25 @@ enum Surface {
     static let sign = track4Ink
     static let signFill = track4Fill
 
+    /// 18d: lines of an opening, an ending or karaoke.
+    static let song = Color(
+        light: 0xBE185D,
+        dark: 0xF472B6,
+        highContrastLight: 0x831843,
+        highContrastDark: 0xFBCFE8
+    )
+
+    static let songFill = Color(
+        light: 0xDB2777,
+        dark: 0xEC4899,
+        highContrastLight: 0xBE185D,
+        highContrastDark: 0xF472B6,
+        lightAlpha: 0.12,
+        darkAlpha: 0.18,
+        highContrastLightAlpha: 0.22,
+        highContrastDarkAlpha: 0.28
+    )
+
     // Sub Compare Track 1..4 identity inks & soft fills (four-appearance adaptive).
     static let track1Ink = info
     static let track2Ink = success

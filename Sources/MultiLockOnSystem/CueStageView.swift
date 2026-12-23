@@ -11,7 +11,8 @@ struct CueStageView<Picture: View>: View {
     let layers: STTLayerVisibility
     let findings: [SubtitleHygieneFinding]
     @Binding var track: HonorificTrack
-    let focus: FocusState<UUID?>.Binding
+    @Binding var focus: UUID?
+    let spelling: SpellcheckIndex
     let step: @MainActor (Int) -> Void
     /// The gallery also combines and deletes lines.
     var lineActions: CueLineActions? = nil
@@ -39,7 +40,8 @@ struct CueStageView<Picture: View>: View {
             .frame(width: size.pictureWidth)
             CueStageEditor(
                 cue: cue, rows: rows, layers: size.panelHeight > 0 ? .none : layers, findings: findings, track: $track,
-                focus: focus, step: step, hasHeading: !size.hasCaption, lineActions: lineActions
+                focus: $focus, spelling: spelling, step: step, hasHeading: !size.hasCaption,
+                isTight: size.editor.height < LayoutMetric.stageEditorHeight + Space.md, lineActions: lineActions
             )
             // A new line starts with its own text. Nothing typed over the last one can reach it.
             .id(cue.uid)
@@ -256,18 +258,21 @@ private struct CueStageEditor: View {
     let layers: STTLayerVisibility
     let findings: [SubtitleHygieneFinding]
     @Binding var track: HonorificTrack
-    let focus: FocusState<UUID?>.Binding
+    @Binding var focus: UUID?
+    let spelling: SpellcheckIndex
     let step: @MainActor (Int) -> Void
     let hasHeading: Bool
+    /// The smallest window: the parts move closer together, so a line with a warning and transcripts still shows whole.
+    let isTight: Bool
     let lineActions: CueLineActions?
 
     var body: some View {
         let sign = SignTag(cue, model: model, undoManager: undoManager)
         VStack(alignment: .leading, spacing: Space.xs) {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.sm) {
+                VStack(alignment: .leading, spacing: isTight ? Space.xs : Space.sm) {
                     if hasHeading { header(sign) } else { badges(sign) }
-                    CueStageText(cue: cue, track: $track, focus: focus)
+                    CueStageText(cue: cue, track: $track, focus: $focus, spelling: spelling)
                     HygieneCallout(findings, of: cue, model: model, undoManager: undoManager)
                     if !CueSpeech.isEmpty(cue, layers) {
                         CueSpeech(cue: cue, layers: layers)
@@ -283,6 +288,7 @@ private struct CueStageEditor: View {
                 if sign.isSign { SignCommentField(tag: sign) }
                 WrappingRow(spacing: Space.xs) {
                     SignTagButton(tag: sign)
+                    SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager))
                     if let lineActions { buttons(lineActions).rowTrailing() }
                 }
             }
@@ -313,10 +319,11 @@ private struct CueStageEditor: View {
     @ViewBuilder
     private func badges(_ sign: SignTag) -> some View {
         let isTop = cue.zoneRaw == ZoneKind.top.rawValue
-        if isTop || sign.isSign || cue.isVerified || cue.hasSTTMismatch || !cue.sttSpeakerLabel.isEmpty {
+        if isTop || sign.isSign || !cue.song.isEmpty || cue.isVerified || cue.hasSTTMismatch || !cue.sttSpeakerLabel.isEmpty {
             WrappingRow(spacing: Space.xs) {
                 if isTop { StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info) }
                 if sign.isSign { SignBadge(comment: sign.comment) }
+                SongBadge(song: cue.song)
                 if cue.isVerified { StatusBadge(title: "Verified", symbol: "checkmark.circle.fill", tone: .ready) }
                 if cue.hasSTTMismatch {
                     StatusBadge(title: CueFlagReason.sttMeaningDivergence.rawValue, symbol: CueFlagReason.sttMeaningDivergence.symbol, tone: .warning)
@@ -353,7 +360,8 @@ private struct CueStageText: View {
     @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
     @Binding var track: HonorificTrack
-    let focus: FocusState<UUID?>.Binding
+    @Binding var focus: UUID?
+    let spelling: SpellcheckIndex
     @State private var draft = ""
     /// The draft that was saved last, and the text it became. Any other stored text came from outside, such as ⌘Z or **Fix**.
     @State private var saved = ""
@@ -388,17 +396,16 @@ private struct CueStageText: View {
             }
             .controlSize(.small)
 
-            TextField("Subtitle text", text: $draft, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .font(cue.isItalic ? .title3.italic() : .title3)
-                .lineLimit(2...5)
-                .focused(focus, equals: cue.uid)
+            SpelledTextField(
+                title: "Subtitle text", text: $draft, cue: cue, spelling: spelling, style: .title3, lines: 2...5, focus: $focus,
+                eng: track == .eng ? line : nil
+            )
                 .disabled(isLocked)
                 .help(isLocked ? "Text is locked. Unlock it to edit this line" : "Edit the subtitle while looking at its frame (undo with ⌘Z)")
         }
         .onChange(of: cue.editedText, initial: true) { if cue.editedText != stored { load() } }
         .onChange(of: track) { load() }
-        .onChange(of: focus.wrappedValue) { if focus.wrappedValue != cue.uid { load() } }
+        .onChange(of: focus) { if focus != cue.uid { load() } }
         .onChange(of: draft) { save() }
     }
 

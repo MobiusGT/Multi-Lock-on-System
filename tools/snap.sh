@@ -4,6 +4,7 @@
 #        APP_SNAPSHOT_PAGES=capture-queue,settings tools/snap.sh
 #        APP_SNAPSHOT_PAGES=stt-stage,settings-dependencies tools/snap.sh   only STT Compare's list, gallery and lightbox,
 #                                                                           and only the Dependencies tab
+#        APP_SNAPSHOT_PAGES=stt-editing tools/snap.sh  STT Compare with underlined words, song tags, a selection and a drag
 #        APP_SNAPSHOT_SIZE=880x560 tools/snap.sh   main window size in points
 #        APP_SNAPSHOT_MODE=dark tools/snap.sh      one of light and dark
 #        tools/snap.sh -AppleShowScrollBars Always

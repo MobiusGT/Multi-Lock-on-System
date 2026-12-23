@@ -1,0 +1,160 @@
+import MultiLockOnSystemKit
+import SwiftUI
+
+// MARK: - 18d Openings, endings and karaoke
+
+/// Names the song tag of a line. Pink, so it never reads as the blue **Top** badge or the violet **Sign** badge.
+struct SongBadge: View {
+    let song: SongTag
+
+    var body: some View {
+        if let label = song.label {
+            StatusBadge(title: label, symbol: song.isKaraoke ? "music.mic" : "music.note", tone: .song)
+                .fixedSize()
+                .help("In .ass this line uses the “\(label)” style. It belongs to the Signs & Songs track")
+        }
+    }
+}
+
+/// The tags of one line, or of every selected line, with what a click does.
+struct LineTagButtons {
+    /// The tags that every line has.
+    let active: Set<LineTag>
+    let isLocked: Bool
+    /// How many lines a click changes, for the help.
+    var count = 1
+    let toggle: @MainActor (LineTag) -> Void
+
+    static let song: [LineTag] = [.op, .ed, .karaoke]
+}
+
+extension LineTagButtons {
+    init(_ cue: SubtitleCue, model: AppModel, undoManager: UndoManager?) {
+        let uid = cue.uid
+        self.init(
+            active: Set(LineTag.allCases.filter { $0.isOn(cue) }), isLocked: !cue.cueLocks.canMutateText,
+            toggle: { model.toggleTag($0, on: [uid], undoManager: undoManager) }
+        )
+    }
+}
+
+/// **OP**, **ED** and **Karaoke**. Karaoke goes with either one, and with none.
+struct SongTagPicker: View {
+    let tags: LineTagButtons
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(LineTagButtons.song, id: \.self) { LineTagButton(tag: $0, tags: tags) }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Song")
+    }
+}
+
+struct LineTagButton: View {
+    let tag: LineTag
+    let tags: LineTagButtons
+
+    var body: some View {
+        let isOn = tags.active.contains(tag), ink = tag == .sign ? Surface.sign : Surface.song
+        Button { tags.toggle(tag) } label: {
+            Text(tag.title)
+                .font(.caption2.weight(isOn ? .semibold : .regular))
+                .foregroundStyle(isOn ? ink : .secondary)
+                .padding(.horizontal, Space.sm)
+                .padding(.vertical, 2)
+                .background(isOn ? (tag == .sign ? Surface.signFill : Surface.songFill) : .clear, in: Capsule())
+                .overlay(Capsule().strokeBorder(isOn ? ink : Surface.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(tags.isLocked)
+        .accessibilityLabel(tag.name)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .help(help(isOn))
+    }
+
+    private func help(_ isOn: Bool) -> String {
+        if tags.isLocked { return "Unlock the text to change its tags" }
+        let lines = tags.count == 1 ? "this line" : "every selected line"
+        return switch tag {
+        case .op, .ed:
+            isOn ? "Take \(lines) out of the \(tag.name.lowercased())"
+                : "Mark \(lines) as part of the \(tag.name.lowercased()). With Karaoke it is the sung text, and without it the translation"
+        case .karaoke: isOn ? "Remove the karaoke tag from \(lines)" : "Mark \(lines) as karaoke, alone or with OP or ED"
+        case .sign: isOn ? "Remove the sign tag and its comment from \(lines)" : "Tag \(lines) as on-screen text"
+        }
+    }
+}
+
+/// The tags in the context menu of a row. They go to the whole selection when the row is part of it.
+struct LineTagMenuItems: View {
+    let cue: SubtitleCue
+    let targets: Set<UUID>
+    let toggle: @MainActor (LineTag, Set<UUID>) -> Void
+
+    var body: some View {
+        // A selection can have open lines while this one is locked.
+        let isDisabled = targets.count < 2 && !cue.cueLocks.canMutateText
+        Menu("Song Tag", systemImage: "music.note") {
+            ForEach(LineTagButtons.song, id: \.self) { tag in
+                Toggle(tag.name, isOn: Binding(get: { tag.isOn(cue) }, set: { _ in toggle(tag, targets) }))
+            }
+        }
+        .disabled(isDisabled)
+        Button(cue.isTaggedSign ? "Remove Sign Tag" : "Mark as Sign", systemImage: "signpost.right") { toggle(.sign, targets) }
+            .disabled(isDisabled)
+    }
+}
+
+// MARK: - 18d Several selected lines
+
+/// What to do with the selected lines of STT Compare. It takes the place of the buttons above the list while there are some, so
+/// the rows never move.
+struct LineSelectionBar: View {
+    let count: Int
+    let tags: LineTagButtons
+    let combineIssue: CueCoalescingEngine.CombineIssue?
+    /// What the last tag left out.
+    let note: String?
+    let combine: @MainActor () -> Void
+    let clear: @MainActor () -> Void
+
+    var body: some View {
+        WrappingRow(spacing: Space.sm) {
+            Text("\(count) lines selected")
+                .font(.callout.weight(.semibold))
+                .monospacedDigit()
+                .fixedSize()
+                .accessibilityAddTraits(.updatesFrequently)
+            HStack(spacing: Space.xs) {
+                SongTagPicker(tags: tags)
+                LineTagButton(tag: .sign, tags: tags)
+            }
+            if let note {
+                Label(note, systemImage: "lock.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            HStack(spacing: Space.sm) {
+                Button("Combine Selected", systemImage: "arrow.triangle.merge", action: combine)
+                    .disabled(combineIssue != nil)
+                    .help(CombineLinesCopy.help(selected: count, issue: combineIssue, next: ""))
+                Button("Clear Selection", action: clear)
+                    .help("Select only one line again (Esc)")
+            }
+            .fixedSize()
+            .rowTrailing()
+        }
+        .controlSize(.small)
+        .padding(.horizontal, Space.md)
+        .padding(.vertical, Space.xs)
+        .frame(minHeight: LayoutMetric.selectionBarHeight)
+        .background(Palette.accentSoft, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous).strokeBorder(Palette.accent, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Selected lines")
+    }
+}

@@ -106,8 +106,10 @@ private struct STTCompareWorkspace: View {
     @Environment(\.undoManager) private var undoManager
     @Environment(\.openWindow) private var openWindow
     @Query private var activeJobCues: [SubtitleCue]
+    @Query private var presets: [ShowPreset]
     @State private var index = CueReviewIndex(followsListOrder: true)
     @State private var hygiene = CueHygieneIndex()
+    @State private var spelling = SpellcheckIndex()
     @State private var reorder = RowReorder()
     @State private var track = HonorificTrack.enm
     @State private var chip: ReviewChip?
@@ -130,7 +132,23 @@ private struct STTCompareWorkspace: View {
         let revision: Int
     }
 
-    @FocusState private var focusedCueUID: UUID?
+    /// What decides which words are correct. A new term clears its underlines in every row at once.
+    private struct PresetTerms: Equatable {
+        let glossaries: [String]
+        let characters: [String?]
+        let languages: [String]
+
+        init(_ presets: [ShowPreset]) {
+            glossaries = presets.map(\.glossaryEntriesJSON)
+            characters = presets.map(\.characterSheetJSON)
+            languages = presets.map(\.sourceLanguage)
+        }
+    }
+
+    /// The line that is being typed in.
+    @State private var focusedCueUID: UUID?
+    /// How many locked lines the last tag on the selection left out.
+    @State private var tagNote: String?
     @State private var showsFrame = false
     /// The line whose picture opened the sheet.
     @State private var frameCueUID: UUID?
@@ -171,13 +189,19 @@ private struct STTCompareWorkspace: View {
 
             if !activeJobCues.isEmpty {
                 // Probed on the grid: 20 pt below the controls and 16 pt above the first card or table row.
+                let picked = model.lineSelection.ids
                 CueReviewToolbar(
                     counts: index.counts, selection: $chip, showWaveform: $showWaveform, probe: "stt-review",
                     legend: ReviewKey.sttCompareLegend
                 ) {
                     model.isFindReplacePresented = true
                 }
-                    .padding(.top, Space.xs)
+                .opacity(picked.isEmpty ? 1 : 0)
+                .allowsHitTesting(picked.isEmpty)
+                .accessibilityHidden(!picked.isEmpty)
+                // Over the filters, so the rows never move under the pointer while lines are picked.
+                .overlay { if !picked.isEmpty { selectionBar(picked) } }
+                .padding(.top, Space.xs)
                 if showWaveform, let cue = selectedCue {
                     CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [])
                         .padding(.horizontal, Space.margin)
@@ -254,7 +278,7 @@ private struct STTCompareWorkspace: View {
                 RevealingList(positions: index.positions) {
                     if model.sttCompareLayout == .cards { cardsScrollView } else { compactSplitTableView }
                 }
-                .reorderPointer(reorder)
+                .liftsRows(of: reorder, radius: model.sttCompareLayout == .cards ? Radius.md : Radius.sm)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -266,7 +290,9 @@ private struct STTCompareWorkspace: View {
         .kitMotion(.smooth, value: showWaveform)
         .background { ReviewKeyMonitor(tab: .sttCompare, handle: triage) }
         .onChange(of: activeJobCues, initial: true) { refresh(rebuild: true) }
-        .onChange(of: index.revision) { refresh(rebuild: true) }
+        .onChange(of: index.revision) { reorder.whileLanding { refresh(rebuild: true) } }
+        .onChange(of: PresetTerms(presets), initial: true) { spelling.readPresets(of: Set(index.cuesByEpisode.keys), model: model) }
+        .onChange(of: model.lineSelection) { tagNote = nil }
         .onChange(of: chip) { refresh() }
         .onChange(of: model.sttCompareMode) {
             focusedCueUID = nil
@@ -279,6 +305,7 @@ private struct STTCompareWorkspace: View {
                 do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
             }
             await hygiene.refresh(activeJobCues)
+            await spelling.refresh(activeJobCues, model: model)
         }
         .onGeometryChange(for: CGSize.self) { proxy in
             let frame = proxy.frame(in: .global)
@@ -410,7 +437,7 @@ private struct STTCompareWorkspace: View {
             // The list follows only when the sheet went to another line.
             if model.selectedCueUID != frameCueUID { model.goToCue(model.selectedCueUID) }
         } content: {
-            CueFrameSheet(index: index, hygiene: hygiene, layers: layerVisibility, window: windowSize, track: $track)
+            CueFrameSheet(index: index, hygiene: hygiene, spelling: spelling, layers: layerVisibility, window: windowSize, track: $track)
         }
     }
 
@@ -537,16 +564,16 @@ private struct STTCompareWorkspace: View {
                         reviewControls: reviewControls(for: cue),
                         handle: handle(for: cue),
                         sign: SignTag(cue, model: model, undoManager: undoManager),
+                        song: cue.song,
+                        tags: LineTagButtons(cue, model: model, undoManager: undoManager),
                         hygiene: HygieneCallout(hygiene.findings(for: cue), of: cue, model: model, undoManager: undoManager),
                         layers: layerVisibility,
                         isNearDuplicate: index.nearDuplicateIDs.contains(cue.uid),
                         isSelected: (focusedCueUID ?? model.selectedCueUID) == cue.uid || picked.contains(cue.uid),
                         isPlayingAudio: model.audioClipPlayer.playingCueUID == cue.uid && model.audioClipPlayer.isPlaying,
-                        isEditorFocused: $focusedCueUID,
-                        focusID: cue.uid,
-                        onSelect: {
-                            model.clickCue(cue.uid, in: alignedCues.map(\.uid))
-                        },
+                        focus: $focusedCueUID,
+                        spelling: spelling,
+                        onSelect: { click(cue.uid, $0) },
                         onInspectFrame: {
                             openFrameSheet(for: cue)
                         },
@@ -624,7 +651,7 @@ private struct STTCompareWorkspace: View {
                             model.toggleCueTimingLock(uid: cue.uid, undoManager: undoManager)
                         }
                     )
-                    .reorderRow(cue.uid, in: reorder, spacing: Space.md)
+                    .reorderRow(cue.uid, in: reorder)
                     .contextMenu { rowMenu(for: cue) }
                     .id(cue.uid)
                 }
@@ -639,13 +666,39 @@ private struct STTCompareWorkspace: View {
 
     // MARK: - Actions of a Row
 
+    /// A click selects one line, ⇧ every line up to it, and ⌘ adds or removes it. Picking lines ends the typing.
+    private func click(_ uid: UUID, _ modifiers: NSEvent.ModifierFlags) {
+        if focusedCueUID != uid || !modifiers.isDisjoint(with: [.shift, .command]) { focusedCueUID = nil }
+        model.clickCue(uid, in: alignedCues.map(\.uid), modifiers: modifiers)
+    }
+
+    /// Actions on every selected line.
+    private func selectionBar(_ picked: Set<UUID>) -> some View {
+        let open = alignedCues.filter { picked.contains($0.uid) && $0.cueLocks.canMutateText }
+        return LineSelectionBar(
+            count: picked.count,
+            tags: LineTagButtons(
+                active: Set(LineTag.allCases.filter { tag in !open.isEmpty && open.allSatisfy(tag.isOn) }), isLocked: open.isEmpty,
+                count: picked.count
+            ) { tag in
+                tagNote = model.toggleTag(tag, on: picked, undoManager: undoManager).message
+            },
+            combineIssue: model.combineIssue(in: episodeCues), note: tagNote,
+            combine: { if let uid = picked.first { model.combineLines(at: uid, undoManager: undoManager) } },
+            clear: { model.lineSelection = LineSelection() }
+        )
+        .gridProbe("stt-selection", area: "", edge: "=stt-selection")
+        .padding(.horizontal, Space.margin)
+    }
+
     private func handle(for cue: SubtitleCue) -> RowHandle {
         let uid = cue.uid
         return RowHandle(
-            id: uid, label: "Move line \(cue.index)", title: "\(cue.numberLabel) \(cue.editedText)", reorder: reorder,
+            id: uid, label: "Move line \(cue.index)", reorder: reorder,
+            spacing: model.sttCompareLayout == .cards ? Space.md : Space.xs,
             moving: { model.lineTargets(uid) },
             rows: { model.sttCompareRows(inEpisodeOf: uid) },
-            select: { model.clickCue(uid, in: alignedCues.map(\.uid), modifiers: $0) },
+            select: { click(uid, $0) },
             move: { model.moveCues($0, to: $1, undoManager: undoManager) },
             step: { model.moveCue(uid, by: $0, undoManager: undoManager) }
         )
@@ -678,10 +731,9 @@ private struct STTCompareWorkspace: View {
             model.combineLines(at: uid, undoManager: undoManager)
         }
         .disabled(count < 2 && isLast)
-        Button(cue.isTaggedSign ? "Remove Sign Tag" : "Mark as Sign", systemImage: "signpost.right") {
-            model.setCueSign(!cue.isTaggedSign, uid: uid, undoManager: undoManager)
+        LineTagMenuItems(cue: cue, targets: model.lineTargets(uid)) { tag, targets in
+            tagNote = model.toggleTag(tag, on: targets, undoManager: undoManager).message
         }
-        .disabled(!cue.cueLocks.canMutateText)
         if !cue.dismissedHygieneRaw.isEmpty {
             Button("Restore Dismissed Warnings", systemImage: "arrow.uturn.backward") {
                 model.restoreDismissedHygiene(for: cue.jobUID, uid: uid, undoManager: undoManager)
@@ -702,7 +754,7 @@ private struct STTCompareWorkspace: View {
             let picked = model.lineSelection.ids
             STTCompareGallery(
                 cue: cue, rows: alignedCues, layers: layerVisibility, findings: hygiene.findings(for: cue), track: $track,
-                focus: $focusedCueUID,
+                focus: $focusedCueUID, spelling: spelling,
                 select: { uid in
                     focusedCueUID = nil
                     model.selectedCueUID = uid
@@ -751,7 +803,7 @@ private struct STTCompareWorkspace: View {
                 LazyVStack(alignment: .leading, spacing: Space.xs) {
                     ForEach(alignedCues, id: \.uid) { cue in
                         compactSplitRow(for: cue)
-                            .reorderRow(cue.uid, in: reorder, spacing: Space.xs)
+                            .reorderRow(cue.uid, in: reorder)
                             .contextMenu { rowMenu(for: cue) }
                             .id(cue.uid)
                     }
@@ -799,6 +851,7 @@ private struct STTCompareWorkspace: View {
                                 .help("Shown at the top of the picture (\\an8)")
                         }
                         if sign.isSign { SignBadge(comment: sign.comment) }
+                        SongBadge(song: cue.song)
                         if !cue.sttSpeakerLabel.isEmpty {
                             StatusBadge(title: cue.sttSpeakerLabel, symbol: "person.wave.2", tone: .info)
                                 .help(cue.sttReconciliationTooltip.isEmpty ? "Speaker \(cue.sttSpeakerLabel)" : cue.sttReconciliationTooltip)
@@ -853,8 +906,8 @@ private struct STTCompareWorkspace: View {
             // Column 2: Inline Editable OCR
             VStack(alignment: .leading, spacing: Space.xs) {
                 let review = reviewControls(for: cue)
-                TextField(
-                    "Subtitle text",
+                SpelledTextField(
+                    title: "Subtitle text",
                     text: Binding(
                         get: { cue.editedText },
                         set: { newValue in
@@ -867,12 +920,9 @@ private struct STTCompareWorkspace: View {
                             )
                         }
                     ),
-                    axis: .vertical
+                    cue: cue, spelling: spelling, style: .callout, lines: 1...3, focus: $focusedCueUID,
+                    onClick: { click(cue.uid, $0) }
                 )
-                .textFieldStyle(.roundedBorder)
-                .font(cue.isItalic ? .callout.italic() : .callout)
-                .lineLimit(1...3)
-                .focused($focusedCueUID, equals: cue.uid)
                 .kitConfidenceOutline(review.confidence, radius: Radius.xs)
                 .help("Edit the OCR subtitle text for this cue.")
 
@@ -880,6 +930,7 @@ private struct STTCompareWorkspace: View {
                 WrappingRow(spacing: Space.xs) {
                     review
                     SignTagButton(tag: sign)
+                    SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager))
                 }
                 if sign.isSign { SignCommentField(tag: sign) }
             }
@@ -925,9 +976,7 @@ private struct STTCompareWorkspace: View {
         .background(isSelected ? Palette.accentSoft : Surface.card, in: shape)
         .overlay(shape.strokeBorder(isSelected ? Palette.accent : Surface.hairline, lineWidth: isSelected ? 1.5 : 1))
         .contentShape(shape)
-        .onTapGesture {
-            model.clickCue(cue.uid, in: alignedCues.map(\.uid))
-        }
+        .onTapGesture { click(cue.uid, NSEvent.modifierFlags) }
     }
 
     // MARK: - Empty State
@@ -952,6 +1001,9 @@ private struct STTCompareWorkspace: View {
     private func triage(_ key: ReviewKey) -> Bool {
         guard let cue = selectedCue else { return false }
         switch key {
+        case .clearSelection:
+            guard !model.lineSelection.ids.isEmpty else { return false }
+            model.lineSelection = LineSelection()
         case .step(let delta): step(delta)
         case .side(let delta):
             // Finder's gallery steps with these keys too. In the list they do nothing.

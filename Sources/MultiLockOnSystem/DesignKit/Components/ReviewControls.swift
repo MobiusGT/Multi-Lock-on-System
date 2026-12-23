@@ -9,9 +9,11 @@ enum ReviewKey {
     case side(Int)
     /// Comma and period: one video frame back or forward in the gallery.
     case frame(Int)
+    /// Escape, which ends a selection of several lines in STT Compare.
+    case clearSelection
 
     static let legend = "J/K next or previous · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. Shortcuts pause while typing."
-    static let sttCompareLegend = "J/K next or previous · ⌥⌘↓/↑ next or previous mismatch · ⌥⌘[/] move the line up or down · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. In Gallery: ←/→ next or previous line · Space play or pause the video · ,/. one frame back or forward. Shortcuts pause while typing."
+    static let sttCompareLegend = "J/K next or previous · ⌥⌘↓/↑ next or previous mismatch · ⌥⌘[/] move the line up or down · ⇧-click or ⌘-click select several lines · Esc select one line again · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. In Gallery: ←/→ next or previous line · Space play or pause the video · ,/. one frame back or forward. Shortcuts pause while typing."
     static let subCompareLegend = "J/K next or previous · Space play audio clip · ⇧Space play audio & video section · T approve text · M approve timing · B bookmark · 1–4 pick a track · Return edit. Shortcuts pause while typing."
     static let timingFixerLegend = "J/K next or previous issue · Space preview with 1.5 s pre-roll · A toggle Original/Suggested A/B · M approve timing · B bookmark. Shortcuts pause while typing."
 
@@ -29,6 +31,7 @@ enum ReviewKey {
         if let digit = Int(key), (1...4).contains(digit) { self = .track(digit); return }
         if code == 49 { self = .play; return }
         guard flags.isEmpty else { return nil }
+        if code == 53 { self = .clearSelection; return }
         if code == 123 || code == 124 { self = .side(code == 124 ? 1 : -1); return }
         switch key {
         case "j": self = .step(1)

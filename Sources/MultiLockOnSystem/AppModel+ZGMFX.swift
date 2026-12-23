@@ -537,7 +537,7 @@ extension ZGMFXCue {
             isTypeset: cue.isTypeset, typesetCategory: cue.typesetCategory, flagReasons: cue.flagReasons,
             isVerified: cue.isVerified, isBookmarked: cue.isBookmarked,
             userApprovedText: cue.userApprovedText, userApprovedTiming: cue.userApprovedTiming,
-            isSign: cue.isTaggedSign, signComment: cue.signComment
+            isSign: cue.isTaggedSign, signComment: cue.signComment, song: cue.song
         )
     }
 }
@@ -554,6 +554,7 @@ extension SubtitleCue {
         isTypeset = cue.isTypeset
         isSignMarked = cue.isSign ?? false
         signComment = cue.signComment ?? ""
+        song = cue.song ?? SongTag()
         typesetCategory = cue.typesetCategory
         isBookmarked = cue.isBookmarked
         userApprovedText = cue.userApprovedText

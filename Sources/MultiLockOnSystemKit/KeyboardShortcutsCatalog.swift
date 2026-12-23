@@ -572,7 +572,7 @@ public enum KeyboardShortcutsCatalog {
             keyCaps: ["⌘", "Return"], category: .editingAndTools, scopes: [.karaoke]
         ),
         ShortcutEntry(
-            id: "review.close-frame", title: "Close Full-Frame Preview", detail: "Close the full-frame preview sheet.",
+            id: "review.close-frame", title: "Close Full-Frame Preview", detail: "Close the full-frame preview sheet, or clear a selection of several lines in STT Compare.",
             keyCaps: ["Esc"], category: .editingAndTools, scopes: cueTabs
         ),
     ]

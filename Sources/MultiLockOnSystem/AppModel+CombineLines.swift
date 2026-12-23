@@ -3,25 +3,10 @@ import Foundation
 import MultiLockOnSystemKit
 import SwiftData
 
-/// Lines picked together with ⌘-click or ⇧-click. Empty while only the active line is selected.
-struct LineSelection: Equatable {
-    private(set) var ids: Set<UUID> = []
-
-    /// Applies a click on `id` and returns the line that is active afterwards. `order` lists the visible lines.
-    mutating func click(_ id: UUID, active: UUID?, order: [UUID], modifiers: NSEvent.ModifierFlags = []) -> UUID {
-        if modifiers.contains(.shift), let active, active != id,
-           let from = order.firstIndex(of: active), let to = order.firstIndex(of: id) {
-            ids = Set(order[min(from, to)...max(from, to)])
-            return active
-        }
-        if modifiers.contains(.command), let active {
-            var picked = ids.isEmpty ? [active] : ids
-            if picked.remove(id) == nil { picked.insert(id) }
-            ids = picked.count > 1 ? picked : []
-            return picked.contains(id) ? id : picked.contains(active) ? active : order.first(where: picked.contains) ?? id
-        }
-        ids = []
-        return id
+extension LineSelection {
+    /// A click with the keys that were held. ⇧ wins over ⌘, as in Finder.
+    mutating func click(_ id: UUID, active: UUID?, order: [UUID], modifiers: NSEvent.ModifierFlags) -> UUID {
+        click(id, active: active, order: order, modifier: modifiers.contains(.shift) ? .range : modifiers.contains(.command) ? .toggle : .none)
     }
 }
 
@@ -36,7 +21,15 @@ enum CombineLinesCopy {
     static func help(
         selected count: Int, issue: CueCoalescingEngine.CombineIssue? = nil, keepsFirst: Bool = true, next: String? = nil
     ) -> String {
-        switch issue {
+        // 18d: in STT Compare the lines need not follow each other.
+        if count > 1, next != nil {
+            return switch issue {
+            case .apart: "Select lines of one episode to combine them"
+            case .locked: "Unlock the times of the first selected line, and the other lines, to combine them"
+            case nil: "Keep the text of the first selected line, cover the time of all \(count) and remove the others (⌥⌘M, undo with ⌘Z). Lines between them stay as they are"
+            }
+        }
+        return switch issue {
         case .apart: "Select lines that follow each other in the same zone to combine them"
         case .locked: "Unlock every selected line to combine them"
         case nil:
@@ -182,7 +175,9 @@ extension AppModel {
     /// whatever its zone and time, because rows can be put in an order of their own there.
     func combineLines(at uid: UUID, undoManager: UndoManager? = nil) {
         let targets = lineTargets(uid)
-        if targets.count > 1 {
+        if targets.count > 1, sidebar == .sttCompare {
+            combineSelectedCues(targets, undoManager: undoManager)
+        } else if targets.count > 1 {
             combineCues(targets, undoManager: undoManager)
         } else if sidebar == .sttCompare {
             guard let next = sttCompareRow(after: uid) else { return }
@@ -204,6 +199,7 @@ extension AppModel {
     /// Why the selected cues cannot be combined, or nil.
     func combineIssue(in cues: [SubtitleCue]) -> CueCoalescingEngine.CombineIssue? {
         guard lineSelection.ids.count > 1 else { return nil }
+        if sidebar == .sttCompare { return keepingFirstIssue(lineSelection.ids, in: cues) }
         return CueCoalescingEngine.issue(combining: lineSelection.ids, in: Self.lines(cues, selected: lineSelection.ids))
     }
 
@@ -228,6 +224,45 @@ extension AppModel {
         reindexCues(for: job.uid)
         lineSelection = LineSelection()
         finishCueBatch(previous, name: "Combine Lines", manager: undoManager)
+    }
+
+    /// 18d: **Combine Selected** in STT Compare. The first selected row keeps its text and covers the time of every selected one.
+    /// The others are removed, and rows between them that are not selected stay as they are. One `⌘Z` step. Refused while the
+    /// times of the first row are locked, or while another one has any lock.
+    @discardableResult
+    func combineSelectedCues(_ uids: Set<UUID>, undoManager: UndoManager? = nil) -> Bool {
+        lastBatchSkippedLockedCount = 0
+        guard uids.count > 1, flushPendingCueEdits(), let jobUID = uids.lazy.compactMap({ self.fetchCue(uid: $0) }).first?.jobUID,
+              let job = fetchJob(uid: jobUID) else { return false }
+        let cues = fetchCues(for: jobUID), parts = Self.listed(uids, in: cues)
+        guard parts.count == uids.count, let kept = parts.first else { return false }
+        guard keepingFirstIssue(uids, in: cues) == nil else {
+            lastBatchSkippedLockedCount = parts.dropFirst().count { !$0.cueLocks.permits(structural: true) }
+                + (kept.cueLocks.canMutateTiming ? 0 : 1)
+            return false
+        }
+        let previous = CueBatchState(job, cues: cues, selection: selectedCueUID)
+        for part in parts.dropFirst() {
+            kept.extend(through: part)
+            container.mainContext.delete(part)
+        }
+        selectedCueUID = kept.uid
+        reindexCues(for: job.uid)
+        lineSelection = LineSelection()
+        return finishCueBatch(previous, name: "Combine Selected Lines", manager: undoManager)
+    }
+
+    /// Why **Combine Selected** cannot run, or nil. `cues` holds the whole episode.
+    private func keepingFirstIssue(_ uids: Set<UUID>, in cues: [SubtitleCue]) -> CueCoalescingEngine.CombineIssue? {
+        let parts = Self.listed(uids, in: cues)
+        guard let kept = parts.first, parts.count == uids.count, parts.allSatisfy({ $0.jobUID == kept.jobUID }) else { return .apart }
+        return kept.cueLocks.canMutateTiming && parts.dropFirst().allSatisfy { $0.cueLocks.permits(structural: true) } ? nil : .locked
+    }
+
+    /// The selected cues in the order of STT Compare's rows.
+    private static func listed(_ uids: Set<UUID>, in cues: [SubtitleCue]) -> [SubtitleCue] {
+        let byID = Dictionary(cues.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        return CueListOrderEngine.ordered(cues.map(\.listItem)).filter(uids.contains).compactMap { byID[$0] }
     }
 
     /// Combines consecutive cues into the first one, with one `⌘Z` step. Locked cues are never changed.

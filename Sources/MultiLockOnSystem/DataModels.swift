@@ -471,6 +471,9 @@ nonisolated final class SubtitleCue {
     var isSignMarked: Bool = false
     /// 18b: `Sign: store plaque`. It goes above the sign in `.ass` exports.
     var signComment: String = ""
+    /// 18d: `SongSection`, empty for none. A store from before 18d opens with no tags.
+    var songSectionRaw: String = ""
+    var isKaraoke: Bool = false
     /// 18b: the place in STT Compare's list after a drag, starting at 1. 0 follows the cue number.
     var listOrder: Int = 0
     /// 18b: the `SubtitleHygieneRule` IDs someone dismissed, joined with `|`.
@@ -486,6 +489,15 @@ nonisolated final class SubtitleCue {
 
     /// Tagged as a sign, by hand or by Dynamic Auto-Signs. It shows the Sign badge and exports in the `sign` style.
     var isTaggedSign: Bool { isSignMarked || isTypesetSweepProbe }
+
+    /// 18d: the opening, ending or karaoke tag.
+    var song: SongTag {
+        get { SongTag(sectionRaw: songSectionRaw, isKaraoke: isKaraoke) }
+        set {
+            songSectionRaw = newValue.section == .none ? "" : newValue.section.rawValue
+            isKaraoke = newValue.isKaraoke
+        }
+    }
 
     /// On-screen text such as a sign, not dialogue. Dialogue checks and steps skip it.
     var isSign: Bool { isTypeset || isTaggedSign }

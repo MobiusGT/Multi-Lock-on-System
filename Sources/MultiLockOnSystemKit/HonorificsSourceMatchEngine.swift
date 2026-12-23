@@ -76,7 +76,7 @@ public struct HonorificsSourceMatchEngine: Sendable {
     }
 
     /// Family and rank words count only when they follow a name, as in "Rin-nee".
-    private static let standard: Set<String> = [
+    static let standard: Set<String> = [
         "san", "kun", "chan", "sama", "sensei", "senpai", "sempai", "dono", "tan", "kouhai", "kohai", "chin", "tono",
         "nii", "nee", "niisan", "neesan", "niichan", "neechan", "niisama", "neesama", "aniki", "aneki", "hime",
         "ojisan", "obasan", "jiisan", "baasan", "taichou", "taicho", "buchou", "bucho", "shishou", "shisho", "sensee",

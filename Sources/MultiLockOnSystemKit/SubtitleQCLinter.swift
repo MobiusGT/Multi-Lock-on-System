@@ -125,7 +125,7 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
         self.text = exportable.text
         self.isTypeset = exportable.isTypeset
         self.isNoise = exportable.isNoise
-        self.styleName = exportable.isSign ? ASSExporter.signStyleName : nil
+        self.styleName = exportable.isSign ? ASSExporter.signStyleName : exportable.songStyleName
         self.locks = locks
         self.dismissedRuleIDs = dismissedRuleIDs
     }

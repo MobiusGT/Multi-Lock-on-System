@@ -207,6 +207,10 @@ enum Snapshot {
                     resize()
                     await captureSTTStage(model: model, dir: dir, mode: mode)
                 }
+                if only?.contains("stt-editing") == true {
+                    resize()
+                    await captureSTTEditing(model: model, dir: dir, mode: mode)
+                }
                 // The page loop shows Sub Compare with its video. This page shows the rows with differences, from the first one.
                 if only == nil || only?.contains("sub-compare-diff") == true {
                     resize()
@@ -725,11 +729,11 @@ enum Snapshot {
             report("stt-click-keeps-scroll-\(mode)", false, "no text box in sight")
         }
 
-        // Down from the first row to the gap below the second, with a picture on the way.
+        // The first row goes below the second, with a picture on the way.
         let order = model.sttCompareRows, before = times(), undo = window.undoManager
-        if let start = handle(order[0]), let second = handle(order[1]), let third = handle(order[2]) {
-            // Handles sit at the top of their rows, so halfway to the next one is past the middle of the second row.
-            let end = (second.midY + third.midY) / 2
+        if let start = handle(order[0]), let second = handle(order[1]) {
+            // Most of the way to the second row, so the lifted one covers more than half of it.
+            let end = start.midY - (start.midY - second.midY) * 0.7
             func post(_ type: NSEvent.EventType, _ part: CGFloat) async {
                 let event = NSEvent.mouseEvent(
                     with: type, location: NSPoint(x: start.midX, y: start.midY + (end - start.midY) * part), modifierFlags: [],
@@ -743,10 +747,11 @@ enum Snapshot {
             for step in 1...10 { await post(.leftMouseDragged, CGFloat(step) / 10) }
             try? await Task.sleep(for: .seconds(0.4))
             capture(to: "\(path)-drag-\(mode).png")
-            let label = GridProbes.shared.probes["probe:drag-label"]
-            let pointer = CGPoint(x: start.midX, y: (window.contentView?.bounds.height ?? 0) - end)
-            let isBeside = label.map { hypot($0.x - pointer.x - Space.lg, $0.y - pointer.y - Space.sm) < 2 } == true
-            report("stt-drag-label-\(mode)", isBeside, "at \(label.map { "\($0.x), \($0.y)" } ?? "nowhere"), pointer at \(pointer)")
+            // The lifted row covers the pointer, and the room for it is where the second row was.
+            let card = GridProbes.shared.probes["probe:drag-card"], slot = GridProbes.shared.probes["probe:drag-slot"]
+            let pointer = (window.contentView?.bounds.height ?? 0) - end
+            let isLifted = card.map { ($0.y...$0.y + $0.height).contains(pointer) } == true && slot.map { $0.y > (card?.y ?? 0) } == true
+            report("stt-drag-card-\(mode)", isLifted, "card at \(card?.y ?? -1), room at \(slot?.y ?? -1), pointer at \(pointer)")
             await post(.leftMouseUp, 1)
         }
         let moved = await wait { model.sttCompareRows == [order[1], order[0]] + order.dropFirst(2) }

@@ -341,7 +341,7 @@ public enum SubtitleTrackBuilderEngine: Sendable {
 
     /// True when the cue represents an OP/ED song or karaoke line.
     public static func isSongOrKaraoke(_ input: TrackBuilderCueInput) -> Bool {
-        if input.isSongOrKaraoke { return true }
+        if input.isSongOrKaraoke || !input.cue.song.isEmpty { return true }
         if matchesToken(in: input.cue.typesetCategory, against: songKeywords) { return true }
         if let style = input.styleName, matchesToken(in: style, against: songKeywords) { return true }
         let raw = input.cue.text

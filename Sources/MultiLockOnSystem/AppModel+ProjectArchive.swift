@@ -506,7 +506,8 @@ extension ArchivedSubtitleCue {
             isSignMarked: cue.isSignMarked,
             signComment: cue.signComment,
             listOrder: cue.listOrder,
-            dismissedHygieneRaw: cue.dismissedHygieneRaw
+            dismissedHygieneRaw: cue.dismissedHygieneRaw,
+            song: cue.song
         )
     }
 }
@@ -573,6 +574,7 @@ extension SubtitleCue {
         signComment = cue.signComment ?? ""
         listOrder = cue.listOrder ?? 0
         dismissedHygieneRaw = cue.dismissedHygieneRaw ?? ""
+        song = cue.song ?? SongTag()
     }
 }
 

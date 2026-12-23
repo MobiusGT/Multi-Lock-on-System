@@ -11,6 +11,7 @@ public enum SubtitleQCFixKind: String, CaseIterable, Identifiable, Codable, Send
     case repairQuotes = "repair_quotes"
     case removeSpacesBeforePunctuation = "remove_spaces_before_punctuation"
     case collapseSpaces = "collapse_spaces"
+    case addMissingSpaces = "add_missing_spaces"
     case moveToTopZone = "move_to_top_zone"
 
     public var id: String { rawValue }
@@ -24,6 +25,7 @@ public enum SubtitleQCFixKind: String, CaseIterable, Identifiable, Codable, Send
         case .repairQuotes: "Repair Quotes"
         case .removeSpacesBeforePunctuation: "Remove Spaces Before Punctuation"
         case .collapseSpaces: "Collapse Double Spaces"
+        case .addMissingSpaces: "Add Missing Spaces"
         case .moveToTopZone: "Flip to Top (\\an8)"
         }
     }
@@ -37,6 +39,7 @@ public enum SubtitleQCFixKind: String, CaseIterable, Identifiable, Codable, Send
         case .repairQuotes: "quote.closing"
         case .removeSpacesBeforePunctuation: "arrow.left.to.line"
         case .collapseSpaces: "arrow.left.and.right"
+        case .addMissingSpaces: "space"
         case .moveToTopZone: "arrow.up.to.line"
         }
     }
@@ -57,6 +60,8 @@ public enum SubtitleQCFixKind: String, CaseIterable, Identifiable, Codable, Send
             "Removes the space before , . ! ? ; and : at the end of a word. Numbers like .45, smileys and ellipses are kept."
         case .collapseSpaces:
             "Collapses repeated spaces in visible text to one and removes them at the start or end of a line. Tags and \\h hard spaces are kept."
+        case .addMissingSpaces:
+            "Adds the space after a comma between two words, and after a sentence that runs into the next one. Numbers, web addresses and abbreviations are kept."
         case .moveToTopZone:
             "Moves the shorter of two stacked Bottom cues to the Top zone (\\an8) while the Top zone is free."
         }

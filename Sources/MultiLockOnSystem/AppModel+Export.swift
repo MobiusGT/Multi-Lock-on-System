@@ -35,7 +35,7 @@ extension ExportableSubtitleCue {
             hasLowTimingConfidence: cue.hasLowTimingConfidence, timingWarningReason: cue.timingWarningReason,
             userModifiedText: cue.userModifiedText, userModifiedTiming: cue.userModifiedTiming,
             userApprovedText: cue.userApprovedText, userApprovedTiming: cue.userApprovedTiming,
-            isSign: cue.isTaggedSign, signComment: cue.signComment
+            isSign: cue.isTaggedSign, signComment: cue.signComment, song: cue.song
         )
     }
 }
@@ -150,7 +150,8 @@ nonisolated struct ExportCueTable: Sendable {
                     textModified: cue.userModifiedText,
                     timingModified: cue.userModifiedTiming,
                     isSign: cue.isTaggedSign,
-                    signComment: cue.signComment
+                    signComment: cue.signComment,
+                    song: cue.song
                 )
             )
             if cue.isNoise { noise += 1; continue }

@@ -8,6 +8,7 @@ enum StatusTone: Equatable {
     case error
     case info
     case sign
+    case song
 
     var foreground: Color {
         switch self {
@@ -17,6 +18,7 @@ enum StatusTone: Equatable {
         case .error: Surface.danger
         case .info: Surface.info
         case .sign: Surface.sign
+        case .song: Surface.song
         }
     }
 
@@ -28,6 +30,7 @@ enum StatusTone: Equatable {
         case .error: Surface.dangerFill
         case .info: Surface.infoFill
         case .sign: Surface.signFill
+        case .song: Surface.songFill
         }
     }
 }
@@ -155,14 +158,24 @@ nonisolated struct WrappingRow: Layout {
 
     struct Trailing: LayoutValueKey { static let defaultValue = false }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    /// 18d: the lines for one width. SwiftUI asks for the same width several times, and a row can hold another one.
+    struct Cache {
+        fileprivate var ideal: [CGSize]?
+        fileprivate var lines: [CGFloat: [Line]] = [:]
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = Cache() }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         // SwiftUI asks for the smallest size with a zero width. One item per line would answer with a
         // height that no page can give, so report a single line.
         if proposal.width == 0 {
             let sizes = subviews.map { $0.sizeThatFits(.zero) }
             return CGSize(width: sizes.map(\.width).max() ?? 0, height: sizes.map(\.height).max() ?? 0)
         }
-        let lines = lines(for: subviews, width: proposal.width ?? .infinity)
+        let lines = lines(for: subviews, width: proposal.width ?? .infinity, cache: &cache)
         // A trailing view needs the whole row, once the row has a width to offer.
         let fills = subviews.contains { $0[Trailing.self] }
         let widest = lines.map(\.width).max() ?? 0
@@ -174,9 +187,9 @@ nonisolated struct WrappingRow: Layout {
         )
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         var y = bounds.minY
-        for line in lines(for: subviews, width: bounds.width) {
+        for line in lines(for: subviews, width: bounds.width, cache: &cache) {
             var x = bounds.minX
             for (index, size) in line.items {
                 if subviews[index][Trailing.self] { x = max(x, bounds.maxX - line.width(from: index, spacing: spacing)) }
@@ -187,7 +200,7 @@ nonisolated struct WrappingRow: Layout {
         }
     }
 
-    private struct Line {
+    fileprivate struct Line {
         var items: [(index: Int, size: CGSize)] = []
         var width: CGFloat = 0
         var height: CGFloat = 0
@@ -198,10 +211,13 @@ nonisolated struct WrappingRow: Layout {
         }
     }
 
-    private func lines(for subviews: Subviews, width: CGFloat) -> [Line] {
+    private func lines(for subviews: Subviews, width: CGFloat, cache: inout Cache) -> [Line] {
+        if let known = cache.lines[width] { return known }
+        let ideal = cache.ideal ?? subviews.map { $0.sizeThatFits(.unspecified) }
+        cache.ideal = ideal
         var lines: [Line] = []
         for index in subviews.indices {
-            var size = subviews[index].sizeThatFits(.unspecified)
+            var size = ideal[index]
             if size.width > width { size = subviews[index].sizeThatFits(.init(width: width, height: nil)) }
             // Layout rounds widths, so a line that fits exactly may measure a hair wider here.
             if let last = lines.last, last.width + spacing + size.width <= width + 0.5 {
@@ -212,6 +228,7 @@ nonisolated struct WrappingRow: Layout {
             lines[lines.count - 1].items.append((index, size))
             lines[lines.count - 1].height = max(lines[lines.count - 1].height, size.height)
         }
+        cache.lines[width] = lines
         return lines
     }
 }

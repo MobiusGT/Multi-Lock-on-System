@@ -13,6 +13,8 @@ public enum SubtitleHygieneRule: String, CaseIterable, Codable, Identifiable, Se
     case quotes
     case spaceBeforePunctuation = "space-before-punctuation"
     case extraSpaces = "extra-spaces"
+    /// 18d.
+    case missingSpace = "missing-space"
 
     public var id: String { rawValue }
 
@@ -21,7 +23,7 @@ public enum SubtitleHygieneRule: String, CaseIterable, Codable, Identifiable, Se
     public var severity: SubtitleQCSeverity {
         switch self {
         case .emptyText, .unclosedItalics, .japanesePunctuation: .error
-        case .repeatedPunctuation, .ellipsis, .quotes, .spaceBeforePunctuation, .extraSpaces: .warning
+        case .repeatedPunctuation, .ellipsis, .quotes, .spaceBeforePunctuation, .extraSpaces, .missingSpace: .warning
         }
     }
 
@@ -36,6 +38,7 @@ public enum SubtitleHygieneRule: String, CaseIterable, Codable, Identifiable, Se
         case .quotes: .repairQuotes
         case .spaceBeforePunctuation: .removeSpacesBeforePunctuation
         case .extraSpaces: .collapseSpaces
+        case .missingSpace: .addMissingSpaces
         }
     }
 
@@ -86,6 +89,18 @@ public struct SubtitleHygieneBatch: Equatable, Sendable {
     public var fixes: [SubtitleQCFixResolution] = []
     /// Cues with a problem that stays because their text is locked.
     public var skippedLockedCount = 0
+}
+
+/// 18d: a punctuation mistake at one place in a line, to underline there and to fix alone.
+public struct SubtitlePunctuationSpan: Equatable, Sendable {
+    public var rule: SubtitleHygieneRule
+    /// The part to underline, in the raw text.
+    public var range: NSRange
+    /// What the mark looks like once it is fixed: `, `.
+    public var replacement: String
+    public var message: String
+    /// The whole line after this one fix.
+    public var fixedText: String
 }
 
 /// The punctuation and spacing checks behind the warnings in STT Compare, Pre-Export Subtitle QC and **Auto-Fix Hygiene**.
@@ -157,6 +172,24 @@ public enum SubtitleHygieneEngine {
         return SubtitleQCFixResolution(cueID: cue.id, originalText: original, updatedText: cue.text, moveToTopZone: false, kinds: kinds)
     }
 
+    /// 18d: where a space is missing or too many around a punctuation mark. Nothing else is underlined: the other rules are
+    /// about more than one place, or need a look at the whole line.
+    public static func punctuationSpans(in text: String) -> [SubtitlePunctuationSpan] {
+        let visible = VisibleText(text)
+        return [SubtitleHygieneRule.spaceBeforePunctuation, .missingSpace].flatMap { rule in
+            edits(for: rule, in: visible).map { edit in
+                // `Hello , world` is wrong from the space before the comma to the one after it.
+                let hasSpaceAfter = visible[edit.range.upperBound] == " "
+                let end = edit.range.upperBound + (hasSpaceAfter || rule == .missingSpace ? 1 : 0)
+                return SubtitlePunctuationSpan(
+                    rule: rule, range: visible.rawRange(edit.range.lowerBound..<end),
+                    replacement: edit.replacement + (hasSpaceAfter ? " " : ""), message: edit.message,
+                    fixedText: visible.applying([edit])
+                )
+            }
+        }.sorted { $0.range.location < $1.range.location }
+    }
+
     /// The text after one rule's fix. Text without that problem comes back unchanged.
     public static func applying(_ rule: SubtitleHygieneRule, to text: String) -> String {
         switch rule {
@@ -166,7 +199,7 @@ public enum SubtitleHygieneEngine {
             return SubtitleQCFixEngine.closingItalics(in: text)
         case .japanesePunctuation:
             return SubtitleQCFixEngine.normalizingJapanesePunctuation(in: text)
-        case .repeatedPunctuation, .ellipsis, .quotes, .spaceBeforePunctuation, .extraSpaces:
+        case .repeatedPunctuation, .ellipsis, .quotes, .spaceBeforePunctuation, .extraSpaces, .missingSpace:
             // One fix can uncover another of the same kind, like the space inside a doubled quote.
             var text = text
             for _ in 0..<4 {
@@ -194,7 +227,7 @@ public enum SubtitleHygieneEngine {
                 "Full-width Japanese punctuation in English dialogue",
                 leaked.map { $0 == "\u{3000}" ? "ideographic space" : String($0) }.joined(separator: " ")
             )
-        case .repeatedPunctuation, .ellipsis, .quotes, .spaceBeforePunctuation, .extraSpaces:
+        case .repeatedPunctuation, .ellipsis, .quotes, .spaceBeforePunctuation, .extraSpaces, .missingSpace:
             return edits(for: rule, in: visible).first.map { ($0.message, $0.excerpt) }
         }
     }
@@ -216,6 +249,7 @@ public enum SubtitleHygieneEngine {
         case .quotes: quotes(in: text)
         case .spaceBeforePunctuation: spacesBeforePunctuation(in: text)
         case .extraSpaces: extraSpaces(in: text)
+        case .missingSpace: missingSpaces(in: text)
         }
         return edits.filter { $0.range.allSatisfy(text.isEditable) }
     }
@@ -416,6 +450,25 @@ public enum SubtitleHygieneEngine {
         }
     }
 
+    /// 18d: `Well,yes` becomes `Well, yes` and `Stop.Now` becomes `Stop. Now`. Only where nothing else can be meant: a comma
+    /// between two letters, or the end of a sentence before a capitalized word. `Ph.D`, `1,000`, `U.S.A` and addresses stay.
+    private static func missingSpaces(in text: VisibleText) -> [Edit] {
+        (0..<text.count).compactMap { index in
+            guard let mark = text[index], ",;.!?".contains(mark), let before = text[index - 1], let after = text[index + 1],
+                  before.isLetter, after.isLetter, text.isEnglish(at: index), !text.isInAddress(at: index) else { return nil }
+            if ".!?".contains(mark) {
+                guard before.isLowercase, text[index - 2]?.isLetter == true, after.isUppercase else { return nil }
+                // `I` and `A` are words of one letter.
+                let next = text[index + 2]
+                guard next?.isLowercase == true || ("IA".contains(after) && next.map { " '’".contains($0) } == true) else { return nil }
+            }
+            return Edit(
+                range: index..<(index + 1), replacement: "\(mark) ", message: "Missing space after “\(mark)”",
+                excerpt: text.string((index - 1)..<(index + 2))
+            )
+        }
+    }
+
     /// Two or more spaces become one, and none at the start or end of a line.
     private static func extraSpaces(in text: VisibleText) -> [Edit] {
         var edits: [Edit] = []
@@ -511,6 +564,23 @@ private struct VisibleText {
         var index = index
         while self[index] == " " { index += 1 }
         return self[index]
+    }
+
+    /// The place of visible characters in the raw text, with the tags between them.
+    func rawRange(_ range: Range<Int>) -> NSRange {
+        let first = positions[range.lowerBound], last = positions[range.upperBound - 1]
+        let start = pieces[..<first].reduce(0) { $0 + $1.utf16.count }
+        return NSRange(location: start, length: pieces[first...last].reduce(0) { $0 + $1.utf16.count })
+    }
+
+    /// `www.Example.Com`, `a/b.Txt` and `me@site`: whatever is between two spaces and looks like an address or a file.
+    func isInAddress(at index: Int) -> Bool {
+        var start = index, end = index + 1
+        while let character = self[start - 1], character != " " { start -= 1 }
+        while let character = self[end], character != " " { end += 1 }
+        let token = string(start..<end).lowercased()
+        return token.contains { "/@\\_".contains($0) } || token.contains("www.")
+            || token.firstMatch(of: /\.(?:com|net|org|tv|jp|io)\b/) != nil
     }
 
     /// Nothing, a space or an opening bracket or dash is before it.

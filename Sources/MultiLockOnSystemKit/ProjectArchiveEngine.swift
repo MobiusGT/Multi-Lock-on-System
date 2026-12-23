@@ -311,6 +311,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
     /// The place in STT Compare's list after a drag.
     public var listOrder: Int?
     public var dismissedHygieneRaw: String?
+    /// 18d: the opening, ending or karaoke tag. Nil without one.
+    public var song: SongTag?
 
     public var cueLocks: CueLockFlags {
         CueLockFlags(intRawValue: cueLocksRawValue)
@@ -372,7 +374,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         isSignMarked: Bool = false,
         signComment: String = "",
         listOrder: Int = 0,
-        dismissedHygieneRaw: String = ""
+        dismissedHygieneRaw: String = "",
+        song: SongTag = SongTag()
     ) {
         self.uid = uid
         self.jobUID = jobUID
@@ -430,6 +433,7 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         self.signComment = signComment.isEmpty ? nil : signComment
         self.listOrder = listOrder == 0 ? nil : listOrder
         self.dismissedHygieneRaw = dismissedHygieneRaw.isEmpty ? nil : dismissedHygieneRaw
+        self.song = song.isEmpty ? nil : song
     }
 }
 

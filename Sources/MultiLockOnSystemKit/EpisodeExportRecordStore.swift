@@ -259,8 +259,9 @@ public struct EpisodeExportRecord: Codable, Equatable, Identifiable, Sendable {
                 cue.isNoise ? "1" : "0",
                 cue.speakerLabel ?? "",
             ]
-            // Only signs add a field, so records from before sign tags still match their cues.
+            // Only signs and songs add a field, so records from before their tags still match their cues.
             if cue.isSign { fields.append("sign:\(cue.signComment ?? "")") }
+            if let song = cue.song?.label { fields.append("song:\(song)") }
             hasher.update(data: Data((fields.joined(separator: "\u{1F}") + "\u{1E}").utf8))
         }
         let digest = hasher.finalize()

@@ -303,7 +303,7 @@ private struct QCFixProposalRow: View {
         case .moveToTopZone: .info
         case .normalizeJapanesePunctuation: .error
         case .repairItalics, .collapseSpaces, .removeRepeatedPunctuation, .repairEllipses, .repairQuotes,
-             .removeSpacesBeforePunctuation: .warning
+             .removeSpacesBeforePunctuation, .addMissingSpaces: .warning
         }
     }
 

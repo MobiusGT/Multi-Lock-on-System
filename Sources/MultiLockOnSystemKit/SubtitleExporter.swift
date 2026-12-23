@@ -29,6 +29,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
     public var isSign: Bool
     /// 18b: `Sign: store plaque`, written as an `.ass` `Comment:` line above the sign.
     public var signComment: String
+    /// 18d: an opening, ending or karaoke line. In `.ass` it gets a style with the name of its tag.
+    public var song: SongTag
 
     /// The ASS Actor column shares storage with the existing diarization label.
     public var speakerName: String? {
@@ -62,7 +64,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         romajiComment: String? = nil,
         speakerName: String? = nil,
         isSign: Bool = false,
-        signComment: String = ""
+        signComment: String = "",
+        song: SongTag = SongTag()
     ) {
         self.index = index
         self.startMs = max(0, startMs)
@@ -89,7 +92,13 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         self.romajiComment = romajiComment
         self.isSign = isSign
         self.signComment = signComment
+        self.song = song
     }
+}
+
+extension ExportableSubtitleCue {
+    /// The `.ass` style of a tagged song line. A sign stays a sign, also when it shows lyrics.
+    var songStyleName: String? { isSign ? nil : song.label }
 }
 
 /// Customizable ASS v4+ styling & global timing offset options saved on `ShowPreset`
@@ -516,6 +525,14 @@ public enum ASSExporter: Sendable {
     /// 18b: the style of cues tagged as signs. It looks like `Default`, so signs can be selected and styled in Aegisub.
     public static let signStyleName = "sign"
 
+    /// 18d: the styles of the song tags in use, in a fixed order. They look like `Default` until someone styles them.
+    static func songStyleNames(in cues: [ExportableSubtitleCue]) -> [String] {
+        let used = Set(cues.compactMap(\.songStyleName))
+        return SongSection.allCases.flatMap { section in
+            [true, false].compactMap { SongTag(section: section, isKaraoke: $0).label }
+        }.filter(used.contains)
+    }
+
     public static func formatTimestamp(_ ms: Int) -> String {
         let clamped = max(0, SubtitleTime.clamp(ms))
         // Round to nearest centisecond cleanly so 996ms becomes +1s.00 instead of .100.
@@ -576,7 +593,7 @@ public enum ASSExporter: Sendable {
             baseStyle: options.assStyleProfile?.defaultStyle ?? ShowPresetASSStyleProfile.mlsDefault(from: styleCfg).defaultStyle,
             playResY: playResY
         )
-        let hasSigns = valid.contains(where: \.isSign)
+        let taggedStyles = (valid.contains(where: \.isSign) ? [signStyleName] : []) + songStyleNames(in: valid)
 
         // `LayoutResX/Y` always mirror `PlayResX/Y` so libass 0.17+ scales the master and every merged
         // `assStyleMerge` / `extraASSBundles` package (which leave `[Script Info]` untouched) identically.
@@ -616,10 +633,10 @@ public enum ASSExporter: Sendable {
                 "Style: Secondary,\(safeFontName),\(defaultFontSize),&H00E8F4FF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(secondaryMarginV),1",
             ]
         }
-        if hasSigns {
+        for name in taggedStyles {
             lines.append(
-                profile?.defaultStyle.styleLine(name: signStyleName, scale: ShowPresetASSStyleProfile.scale(forPlayResY: playResY))
-                    ?? "Style: \(signStyleName),\(plainStyle)"
+                profile?.defaultStyle.styleLine(name: name, scale: ShowPresetASSStyleProfile.scale(forPlayResY: playResY))
+                    ?? "Style: \(name),\(plainStyle)"
             )
         }
         if !resolvedSpeakers.styleLines.isEmpty {
@@ -650,6 +667,8 @@ public enum ASSExporter: Sendable {
 
             let style: String = if cue.isSign {
                 signStyleName
+            } else if let song = cue.songStyleName {
+                song
             } else if cue.isTypeset {
                 "Typeset"
             } else if cue.zone == .top {
@@ -838,7 +857,7 @@ public enum ASSExporter: Sendable {
         var matchedKeyByOffset: [Int: String] = [:]
         var usedKeys: [String: CharacterDialogueStyleOverride] = [:]
         for (offset, cue) in cues.enumerated() {
-            guard !cue.isTypeset, cue.zone != .top else { continue }
+            guard !cue.isTypeset, cue.zone != .top, cue.songStyleName == nil else { continue }
             let actor = cue.speakerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !actor.isEmpty else { continue }
             if let hit = exactLookup[actor] ?? lowerLookup[actor.lowercased()] {
@@ -855,6 +874,7 @@ public enum ASSExporter: Sendable {
         var assignedNameByKey: [String: String] = [:]
         var reservedNames: Set<String> = ["default", "top", "typeset", "secondary"]
         if cues.contains(where: \.isSign) { reservedNames.insert(signStyleName) }
+        reservedNames.formUnion(songStyleNames(in: cues).map { $0.lowercased() })
         for key in sortedUsedKeys {
             let baseName = CharacterDialogueStyleOverride.sanitizedASSStyleName(forCharacterName: key)
             var candidate = baseName

@@ -14,7 +14,8 @@ struct STTCompareGallery: View {
     let layers: STTLayerVisibility
     let findings: [SubtitleHygieneFinding]
     @Binding var track: HonorificTrack
-    let focus: FocusState<UUID?>.Binding
+    @Binding var focus: UUID?
+    let spelling: SpellcheckIndex
     let select: @MainActor (UUID) -> Void
     let step: @MainActor (Int) -> Void
     let lineActions: CueLineActions
@@ -50,7 +51,7 @@ struct STTCompareGallery: View {
             let aspectRatio = aspectRatio, layout = Self.layout(in: proxy.size, aspectRatio: aspectRatio)
             VStack(alignment: .leading, spacing: Space.md) {
                 CueStageView(
-                    cue: cue, rows: rows, layers: layers, findings: findings, track: $track, focus: focus, step: step,
+                    cue: cue, rows: rows, layers: layers, findings: findings, track: $track, focus: $focus, spelling: spelling, step: step,
                     lineActions: lineActions,
                     size: CueStageSize(
                         placement: layout.placement, pictureWidth: layout.media.width, editor: layout.editor,
@@ -66,7 +67,7 @@ struct STTCompareGallery: View {
             }
         }
         .padding(.horizontal, Space.margin)
-        .padding(.vertical, Space.md)
+        .padding(.vertical, Space.sm)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: Shown(line: cue.uid, source: model.theaterQCMediaSource(for: .job(cue.jobUID))), initial: true) {
             model.showGalleryVideo(for: cue, owner: owner)
@@ -237,6 +238,9 @@ private struct FilmstripPicture: View {
                     if cue.isTaggedSign {
                         Image(systemName: "signpost.right.fill").foregroundStyle(Surface.sign)
                     }
+                    if !cue.song.isEmpty {
+                        Image(systemName: cue.song.isKaraoke ? "music.mic" : "music.note").foregroundStyle(Surface.song)
+                    }
                 }
                 .font(.caption2.weight(isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? Palette.accentText : .secondary)
@@ -244,7 +248,7 @@ private struct FilmstripPicture: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Line \(cue.index)\(cue.isTaggedSign ? ", sign" : ""): \(cue.editedText)")
+        .accessibilityLabel("Line \(cue.index)\(cue.isTaggedSign ? ", sign" : "")\(cue.song.label.map { ", \($0)" } ?? ""): \(cue.editedText)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(cue.editedText.isEmpty ? "Show line \(cue.index)" : cue.editedText)
     }
@@ -259,11 +263,12 @@ struct CueFrameSheet: View {
     @Environment(\.dismiss) private var dismiss
     let index: CueReviewIndex
     let hygiene: CueHygieneIndex
+    let spelling: SpellcheckIndex
     let layers: STTLayerVisibility
     /// The window behind the sheet, which stays visible around it.
     let window: CGSize
     @Binding var track: HonorificTrack
-    @FocusState private var focus: UUID?
+    @State private var focus: UUID?
     @State private var stillAspect: Double?
 
     var body: some View {
@@ -285,7 +290,7 @@ struct CueFrameSheet: View {
             if let cue {
                 CueStageView(
                     cue: cue, rows: index.visible, layers: layers, findings: hygiene.findings(for: cue), track: $track,
-                    focus: $focus, step: step,
+                    focus: $focus, spelling: spelling, step: step,
                     size: CueStageSize(
                         placement: layout.placement, pictureWidth: layout.media.width, editor: layout.editor, spacing: Space.lg
                     )
@@ -345,6 +350,8 @@ struct CueFrameSheet: View {
         switch key {
         case .step(let delta), .side(let delta): step(delta)
         case .edit: focus = index.selected(model.selectedCueUID)?.uid
+        // Escape closes the sheet.
+        case .clearSelection: return false
         default: break
         }
         return true

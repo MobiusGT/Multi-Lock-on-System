@@ -56,13 +56,13 @@ struct STTCompareInteractionTests {
         let list = try await page.list(), uids = page.cues.map(\.uid), times = page.times
         #expect(page.model.sttCompareRows == uids)
 
-        // Below the middle of the second row, so between the second and the third.
-        try page.drag(from: list.handle(uids[0]), to: list.handle(uids[2]).top)
+        // The lifted row covers the second one, so it takes that place.
+        try page.drag(from: list.handle(uids[0]), to: list.handle(uids[1]).middle)
         try await page.wait("Line 1 is below line 2") { page.model.sttCompareRows == [uids[1], uids[0], uids[2], uids[3], uids[4]] }
         #expect(page.times == times && page.window.undoManager?.undoActionName == "Move Line")
 
         try await page.settle()
-        try page.drag(from: list.handle(uids[4]), to: list.handle(uids[1]).top)
+        try page.drag(from: list.handle(uids[4]), to: list.handle(uids[1]).middle)
         try await page.wait("Line 5 is on top") { page.model.sttCompareRows == [uids[4], uids[1], uids[0], uids[2], uids[3]] }
         page.window.undoManager?.undo()
         try await page.wait("Only the last move is undone") { page.model.sttCompareRows == [uids[1], uids[0], uids[2], uids[3], uids[4]] }
@@ -79,12 +79,12 @@ struct STTCompareInteractionTests {
         let list = try await page.list(), uids = page.model.sttCompareRows
         let one = page.cues.prefix(3).map(\.uid), two = page.cues.suffix(3).map(\.uid)
         #expect(page.model.selectedJobUID == nil && [one + two, two + one].contains(uids))
-        try page.drag(from: list.handle(uids[0]), to: list.handle(uids[5]).top)
+        try page.drag(from: list.handle(uids[0]), to: list.handle(uids[5]).middle)
         try await page.wait("The first line is the last one of its episode") {
             page.model.sttCompareRows == [uids[1], uids[2], uids[0], uids[3], uids[4], uids[5]]
         }
         try await page.settle()
-        try page.drag(from: list.handle(uids[5]), to: list.handle(uids[1]).top)
+        try page.drag(from: list.handle(uids[5]), to: list.handle(uids[1]).middle)
         try await page.wait("The last line is the first one of its episode") {
             page.model.sttCompareRows == [uids[1], uids[2], uids[0], uids[5], uids[3], uids[4]]
         }
@@ -105,8 +105,10 @@ struct STTCompareInteractionTests {
         try page.drag(from: list.handle(uids[2]), to: nil, flags: .command)
         #expect(page.model.lineSelection.ids == [uids[1], uids[3]])
         try page.drag(from: list.handle(uids[3]), to: nil)
-        try page.drag(from: list.handle(uids[0]), to: list.handle(uids[3]).top, escape: true)
-        try page.drag(from: list.handle(uids[1]), to: list.handle(uids[2]).top)
+        try page.drag(from: list.handle(uids[0]), to: list.handle(uids[3]).middle, escape: true)
+        // Less than half of the next row.
+        let handle = try list.handle(uids[1])
+        page.drag(from: handle, to: CGPoint(x: handle.middle.x, y: handle.middle.y - 16))
         #expect(page.model.sttCompareRows == uids && page.cues.allSatisfy { $0.listOrder == 0 })
         #expect(page.window.undoManager?.canUndo == false)
     }
@@ -261,7 +263,7 @@ struct STTCompareInteractionTests {
         index.rebuild(page.cues)
         index.refresh(filter: nil, search: "", chip: nil)
         page.show(CueFrameSheet(
-            index: index, hygiene: CueHygieneIndex(), layers: STTLayerVisibility(), window: CGSize(width: 1_160, height: 760),
+            index: index, hygiene: CueHygieneIndex(), spelling: SpellcheckIndex(), layers: STTLayerVisibility(), window: CGSize(width: 1_160, height: 760),
             track: .constant(.enm)
         ))
         let field = try await page.field("Line 1")
@@ -303,7 +305,8 @@ struct STTCompareInteractionTests {
         let list = try #require(try await page.field(cue.editedText).enclosingScrollView)
         try await page.wait("The warning and the transcripts") { !page.buttons("Fix").isEmpty && !page.buttons("Copy to Editor").isEmpty }
         try await page.settle()
-        #expect(try #require(list.documentView).frame.height <= list.contentView.bounds.height)
+        let height = try #require(list.documentView).frame.height, room = list.contentView.bounds.height
+        #expect(height <= room)
         try await page.press("Copy to Editor") { cue.editedText == "Akari, wait!" }
     }
 
@@ -531,13 +534,15 @@ final class Page {
     func press(_ key: Key, isRepeat: Bool = false) { NSApplication.shared.sendEvent(event(key, isRepeat: isRepeat)) }
 
     /// Presses the handle, moves to a point and releases, or presses Escape instead. Without a point it is a click.
-    /// `ticks` are the timer events that a real drag gets 60 times a second.
+    /// `ticks` are the timer events that a real drag gets 60 times a second. `held` runs before the release, once every row
+    /// has slid to its place.
     /// The events go to the handle directly. AppKit's event loop must not run here: it ends by stopping the run loop of the
     /// tests, and the run would end early without a failure.
     func drag(
-        from handle: RowHandle.HandleView, to point: CGPoint?, ticks: Int = 0, escape: Bool = false, flags: NSEvent.ModifierFlags = []
+        from handle: RowHandle.HandleView, to point: CGPoint?, ticks: Int = 0, escape: Bool = false, flags: NSEvent.ModifierFlags = [],
+        held: (() -> Void)? = nil
     ) {
-        let start = handle.convert(CGPoint(x: handle.bounds.midX, y: handle.bounds.midY), to: nil), end = point ?? start
+        let start = handle.middle, end = point ?? start
         var events: [NSEvent] = []
         if point != nil {
             events = (1...10).map { step in
@@ -552,10 +557,16 @@ final class Page {
             )!
         }
         events.append(escape ? key(53, "\u{1B}") : mouse(.leftMouseUp, end))
-        var next = events.makeIterator()
+        var next = events.makeIterator(), left = events.count
         handle.events = {
             // The page draws between two events, as it does in a real drag.
             RunLoop.main.run(mode: .eventTracking, before: .now + 0.002)
+            left -= 1
+            if left == 0, let held {
+                let settled = Date.now + 0.5
+                while Date.now < settled { RunLoop.main.run(mode: .eventTracking, before: .now + 0.01) }
+                held()
+            }
             return next.next()
         }
         handle.mouseDown(with: mouse(.leftMouseDown, start, flags))
@@ -594,16 +605,14 @@ private extension NSObject {
     }
 }
 
-private extension NSView {
+extension NSView {
+    /// The middle in window coordinates.
+    @MainActor var middle: CGPoint { convert(CGPoint(x: bounds.midX, y: bounds.midY), to: nil) }
+
     /// The middle of a view, measured down from the top of the list.
     @MainActor func midY(in list: Page.List) -> CGFloat {
         let point = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: list.scrollView)
         return list.scrollView.isFlipped ? point.y : list.scrollView.bounds.height - point.y
     }
 
-    /// Just above the top edge, in window coordinates.
-    @MainActor var top: CGPoint {
-        let frame = convert(bounds, to: nil)
-        return CGPoint(x: frame.midX, y: frame.maxY + 4)
-    }
 }

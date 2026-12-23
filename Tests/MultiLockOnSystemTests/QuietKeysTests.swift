@@ -68,7 +68,7 @@ struct QuietKeysTests {
         }
         page.window.makeFirstResponder(nil)
         #expect(monitor.receives(KeyDown(page.event(.j))) && monitor.receives(KeyDown(page.event(.t, isRepeat: true))))
-        #expect(!monitor.receives(KeyDown(page.event(.escape))) && !monitor.receives(KeyDown(page.event(.x))))
+        #expect(!monitor.receives(KeyDown(page.event(.up))) && !monitor.receives(KeyDown(page.event(.x))))
         monitor.isActive = { false }
         #expect(!monitor.receives(KeyDown(page.event(.t, isRepeat: true))), "A page behind Theater QC leaves the keys alone")
     }

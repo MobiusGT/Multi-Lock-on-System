@@ -69,10 +69,13 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Combine with Next | Keep the selected cue's text, extend its end time through the next cue in its zone, and remove that next cue. In STT Compare the next cue is the row below. In Sub Compare it joins the text of both Master rows | Join, Merge |
 | Move Up / Move Down | Change a line's place in the STT Compare list, like dragging its handle. Times never change. **Sort by Time** puts every line back | Reorder, Shift |
 | Mark as Sign | Tag a cue as on-screen text with a **Sign Comment**. It shows a violet **Sign** badge and exports with a plain `sign` style in `.ass`. **Top** only says where a line sits | Typeset Tag, Label |
+| OP / ED / Karaoke | Tag a line of STT Compare as part of the opening or ending, and as sung text. The pink badge reads **Opening Karaoke**, **Opening Translation**, **Ending Karaoke**, **Ending Translation** or **Karaoke**. The lines join the Signs & Songs track | Song Line, Lyrics Tag |
 | Fix / Auto-Fix Hygiene | Correct punctuation and spacing in one line, or in every line with an open warning. Words never change, and locked text stays | Clean Up, Normalize |
 | Dismiss warning | Hide a punctuation warning in STT Compare and Pre-Export Subtitle QC. **Restore … Dismissed** shows it again | Ignore, Mute |
+| Add “…” to Glossary | Save an underlined word in the Show Glossary of the active Show Preset, so it is never underlined again | Learn Spelling, Ignore Word |
+| Replace All “…” (N lines) | Correct one misspelling in every unlocked line of the episode in one `⌘Z` step. Shown when it is in two or more lines | Fix Everywhere |
 | Next Mismatch | Jump to the next line whose speech means something else (`⌥⌘↓`) | Next Conflict, Next Error |
-| Combine Selected Lines | Join every cue picked with `⇧`-click or `⌘`-click | Join Lines, Merge Cues |
+| Combine Selected Lines | Join every cue picked with `⇧`-click or `⌘`-click. In STT Compare the button above the list is **Combine Selected**. It keeps the first line's text, lasts to the end of the last one, and leaves the lines between alone | Join Lines, Merge Cues |
 | Combine Near-Duplicates | Combine every group of Near-Duplicates in one `⌘Z` step | Deduplicate, Clean Up |
 | Mark Selected as OP / ED | Save the selected cues' range and text as the season's opening or ending | Tag Intro, Set Song |
 | Apply Season OP / ED | Put the season's marked opening or ending into another episode: its chapter and lyrics, never a locked cue | Sync Song, Copy Intro |

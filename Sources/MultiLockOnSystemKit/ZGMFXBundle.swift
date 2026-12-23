@@ -198,6 +198,8 @@ public struct ZGMFXCue: Identifiable, Codable, Hashable, Sendable {
     /// 18b: nil unless the cue is tagged as a sign, so bundles without signs look as they did before.
     public var isSign: Bool?
     public var signComment: String?
+    /// 18d: nil unless the cue has an opening, ending or karaoke tag.
+    public var song: SongTag?
 
     public init(
         id: UUID = UUID(),
@@ -219,7 +221,8 @@ public struct ZGMFXCue: Identifiable, Codable, Hashable, Sendable {
         userApprovedText: Bool = false,
         userApprovedTiming: Bool = false,
         isSign: Bool = false,
-        signComment: String = ""
+        signComment: String = "",
+        song: SongTag = SongTag()
     ) {
         self.id = id
         self.index = index
@@ -241,6 +244,7 @@ public struct ZGMFXCue: Identifiable, Codable, Hashable, Sendable {
         self.userApprovedTiming = userApprovedTiming
         self.isSign = isSign ? true : nil
         self.signComment = isSign && !signComment.isEmpty ? signComment : nil
+        self.song = song.isEmpty ? nil : song
     }
 }
 

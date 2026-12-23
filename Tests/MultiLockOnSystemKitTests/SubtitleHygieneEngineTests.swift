@@ -54,6 +54,9 @@ struct SubtitleHygieneEngineTests {
         ("Don`t go", .quotes, "Don't go"),
         ("<i>Open italics", .unclosedItalics, "<i>Open italics</i>"),
         ("Wait「here」。", .japanesePunctuation, "Wait\"here\"."),
+        ("Well,yes", .missingSpace, "Well, yes"),
+        ("Stop!Now", .missingSpace, "Stop! Now"),
+        ("It is done.I'm sure", .missingSpace, "It is done. I'm sure"),
     ])
     func findings(text: String, rule: SubtitleHygieneRule, expected: String) throws {
         let found = SubtitleHygieneEngine.findings(for: cue(text))
@@ -72,7 +75,7 @@ struct SubtitleHygieneEngineTests {
         "\"Hello,\" he said, \"world.\"", "Hello\" he said, \"World", "\"She said \"hi\"\"", "\"An open quote", "and it closes here.\"",
         "“It's 5\" long", "a 5\" x 7\" photo", "- What?\n- Nothing.", "- ...\n- ?", "- !", "♪ la la ♪", "Well— no.", "[ DOOR OPENS ]",
         "( sighs )", "Hello \nworld", "Hello ", "待って……", "「はい」。", "待って。\nOkay.", "……", #"{\an8\pos(1,2)}Fine"#, "<i>Fine</i>",
-        #"What\h?"#, #"Two\h\hhard spaces"#, "C'est la vie", "Yahoo!, I guess", "Tom, Dick, and Harry", "K-ON!",
+        #"What\h?"#, #"Two\h\hhard spaces"#, "C'est la vie", "Yahoo!, I guess", "a Ph.D student", "a Ph.D", "Node.JS", "1,000 yen", "www.Example.Com", "at Example.Com", "say \"yes,\"she", "Tom, Dick, and Harry", "K-ON!",
     ])
     func correctText(text: String) {
         #expect(rules(text).isEmpty)
@@ -152,7 +155,7 @@ struct SubtitleHygieneEngineTests {
     func stableIDs() {
         #expect(SubtitleHygieneRule.allCases.map(\.rawValue) == [
             "empty-text", "unclosed-italics", "japanese-punctuation", "repeated-punctuation", "ellipsis", "quotes",
-            "space-before-punctuation", "extra-spaces",
+            "space-before-punctuation", "extra-spaces", "missing-space",
         ])
         #expect(SubtitleHygieneRule.allCases.allSatisfy { !$0.rawValue.contains("|") })
     }

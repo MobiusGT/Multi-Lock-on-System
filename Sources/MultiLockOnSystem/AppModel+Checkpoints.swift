@@ -397,7 +397,8 @@ extension AppModel {
                     isTypeset: snap.isTypeset,
                     speakerLabel: snap.speakerLabel ?? "",
                     isSign: snap.isSign,
-                    signComment: snap.signComment ?? ""
+                    signComment: snap.signComment ?? "",
+                    song: snap.song ?? SongTag()
                 )
             }
         }
@@ -836,7 +837,7 @@ extension CheckpointCueSnapshot {
             isTypeset: cue.isTypeset, isNoise: cue.isNoise, isVerified: cue.isVerified,
             textApproved: cue.userApprovedText, timingApproved: cue.userApprovedTiming, speakerLabel: cue.sttSpeakerLabel,
             textModified: cue.userModifiedText, timingModified: cue.userModifiedTiming, isSign: cue.isTaggedSign,
-            signComment: cue.signComment
+            signComment: cue.signComment, song: cue.song
         )
     }
 
@@ -862,6 +863,7 @@ extension SubtitleCue {
         isTypeset = cue.isTypeset
         isSignMarked = cue.isSign
         signComment = cue.signComment ?? ""
+        song = cue.song ?? SongTag()
         sttSpeakerLabel = cue.speakerLabel ?? ""
         userApprovedText = cue.textApproved
         userApprovedTiming = cue.timingApproved
@@ -881,6 +883,7 @@ extension SubtitleCue {
             // Checkpoints from before sign tags say only `isTypeset` for an auto sign, which stays tagged.
             if !snapshot.isSign, !snapshot.isTypeset { isTypesetSweepProbe = false }
             signComment = snapshot.signComment ?? ""
+            song = snapshot.song ?? SongTag()
             isNoise = snapshot.isNoise
             isVerified = snapshot.isVerified
             userApprovedText = snapshot.textApproved
