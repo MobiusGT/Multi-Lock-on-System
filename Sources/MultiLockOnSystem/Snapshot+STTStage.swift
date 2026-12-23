@@ -15,7 +15,11 @@ extension Snapshot {
             // No jump, which would scroll the list to the line.
             model.selectedCueUID = uids[1]
             try? await Task.sleep(for: .seconds(1))
-            if shape == "16x9" { capture(to: "\(dir)/stt-stage-list-\(mode).png") }
+            if shape == "16x9" {
+                capture(to: "\(dir)/stt-stage-list-\(mode).png")
+                await captureKaraoke(model: model, sample: sample, window: window, dir: dir, mode: mode)
+                model.goToCue(uids[1])
+            }
 
             model.sttCompareMode = .gallery
             let isOpen = await wait { model.isGalleryVideoReady }
@@ -31,6 +35,11 @@ extension Snapshot {
                 try? await Task.sleep(for: .seconds(0.8))
                 capture(to: "\(dir)/stt-stage-gallery-\(shape)-\(name)-\(mode).png")
             }
+            fill(sample.cues[1])
+            model.goToCue(uids[1])
+            try? await Task.sleep(for: .seconds(0.8))
+            capture(to: "\(dir)/stt-stage-gallery-\(shape)-full-\(mode).png")
+            checkOverflow(window, name: "stt-gallery-whole-\(shape)-\(mode)")
 
             model.sttCompareMode = .list
             model.goToCue(uids[1])
@@ -45,6 +54,7 @@ extension Snapshot {
                 try? await Task.sleep(for: .seconds(1.2))
                 capture(to: "\(dir)/stt-stage-lightbox-\(shape)-\(mode).png", window: sheet, area: "frame-sheet")
                 checkShape("frame-picture", aspect, name: "stt-lightbox-shape-\(shape)-\(mode)")
+                checkOverflow(sheet, name: "stt-lightbox-whole-\(shape)-\(mode)")
                 // The shape is known only after the sheet has opened, and the sheet has to follow it.
                 let behind = window.contentView?.bounds.size ?? .zero, size = CueFrameSheet.size(in: behind, aspectRatio: aspect)
                 report("stt-lightbox-size-\(shape)-\(mode)", abs(sheet.frame.width - size.width) < 1 && abs(sheet.frame.height - size.height) < 1,
@@ -64,25 +74,63 @@ extension Snapshot {
     /// Esc closes the sheet. Without the keyboard, as behind a locked screen, that check fails and a click on Done closes it,
     /// so that the sheet does not cover the pages after it.
     private static func closeFullFrame(_ sheet: NSWindow, of window: NSWindow, name: String) async {
+        let hasKeys = await makeKey(sheet)
         press("\u{1B}", 53, in: sheet)
         let isClosed = await wait { window.attachedSheet == nil }
-        report("stt-lightbox-esc-\(name)", isClosed, sheet.isKeyWindow ? "Esc leaves the sheet open" : "another app keeps the focus")
+        report("stt-lightbox-esc-\(name)", isClosed, hasKeys ? "Esc leaves the sheet open, active \(NSApp.isActive)" : "another app keeps the focus")
         guard !isClosed else { return }
         await click(at: NSPoint(x: sheet.frame.width - Space.xl - Space.xxl, y: sheet.frame.height - Space.xl - Space.xxl / 2), in: sheet)
         report("stt-lightbox-done-\(name)", await wait { window.attachedSheet == nil }, "Done leaves the sheet open")
     }
 
-    /// 18f: the gallery for a locked line with every badge, and what stands in for a video on a drive that is away.
-    private static func captureOffline(model: AppModel, sample: ClipSample, window: NSWindow, dir: String, mode: String) async {
-        let cue = sample.cues[1], path = sample.job.sourcePath
+    /// 18h: a line with everything it can have: three badges, a lock, a warning, two tracks and three transcripts.
+    private static func fill(_ cue: SubtitleCue) {
         (cue.cueLocks, cue.isVerified, cue.flagReasonsRaw) = ([.text], true, CueFlagReason.sttMeaningDivergence.rawValue)
         cue.sttEnglish = "Akari, wait for me before the gate closes!"
+    }
+
+    /// 18h: nothing in a window or sheet has to be scrolled down to see all of it.
+    private static func checkOverflow(_ window: NSWindow, name: String) {
+        func all(in view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+        let wrong = (window.contentView.map(all) ?? []).filter { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 0.5 }
+            // The sidebar and other lists that are longer than the window.
+            .filter { $0.frame.width > LayoutMetric.stageEditorMinWidth - Space.sm }
+        report(name, wrong.isEmpty, wrong.map { "\($0.documentView?.frame.size ?? .zero) in \($0.contentView.bounds.size)" }.joined(separator: ", "))
+    }
+
+    /// 18h: a romanized song without red underlines, between lines that keep theirs. The tag takes them off and brings them back
+    /// while the list is open.
+    private static func captureKaraoke(model: AppModel, sample: ClipSample, window: NSWindow, dir: String, mode: String) async {
+        let song = sample.cues[8], other = sample.cues[9]
+        (song.editedText, other.editedText) = ("Hoshi o tsukamu , yume no naka e", "Ychko nevver came back.")
+        song.song = SongTag(section: .op, isKaraoke: true)
+        try? model.container.mainContext.save()
+        func marks(_ cue: SubtitleCue) -> [String] {
+            guard let text = views(SubtitleField.self, in: window.contentView).first(where: { $0.stringValue == cue.editedText })?.attributedStringValue
+            else { return ["no text box"] }
+            var found: [String] = []
+            text.enumerateAttribute(.underlineStyle, in: NSRange(location: 0, length: text.length)) { style, range, _ in
+                if style != nil { found.append((text.string as NSString).substring(with: range)) }
+            }
+            return found
+        }
+        model.goToCue(song.uid)
+        let isRight = await wait { marks(song) == [" , "] && marks(other) == ["Ychko", "nevver"] }
+        report("stt-karaoke-marks-\(mode)", isRight, "\(marks(song)) and \(marks(other))")
+        try? await Task.sleep(for: .seconds(0.6))
+        capture(to: "\(dir)/stt-stage-list-karaoke-\(mode).png", probes: false)
+        model.setTag(.karaoke, false, on: [song.uid])
+        report("stt-karaoke-off-\(mode)", await wait { marks(song).contains("tsukamu") && marks(song).contains(" , ") }, "\(marks(song))")
+        model.setTag(.karaoke, true, on: [song.uid])
+        report("stt-karaoke-on-\(mode)", await wait { marks(song) == [" , "] }, "\(marks(song))")
+    }
+
+    /// 18f: what stands in for a video on a drive that is away.
+    private static func captureOffline(model: AppModel, sample: ClipSample, window: NSWindow, dir: String, mode: String) async {
+        let cue = sample.cues[1], path = sample.job.sourcePath
         model.sttCompareMode = .gallery
         model.goToCue(cue.uid)
         _ = await wait { model.isGalleryVideoReady }
-        try? await Task.sleep(for: .seconds(0.8))
-        capture(to: "\(dir)/stt-stage-gallery-full-\(mode).png")
-
         AppModel.drawsSampleFrames = false
         sample.job.sourcePath = "/Volumes/Archive/Sample Show/Sample Show - 02 (1080p).mkv"
         _ = await wait { model.galleryVideo?.state == .missing }
@@ -143,7 +191,7 @@ extension Snapshot {
 
     /// Real key presses in the running app. Every one of them has a use or none at all, and none may make macOS beep.
     private static func checkGalleryKeys(model: AppModel, window: NSWindow, uids: [UUID], dir: String, mode: String) async {
-        guard await makeKey(window) else { return report("stt-gallery-keys-\(mode)", false, "another app keeps the focus") }
+        guard await makeKey(window, seconds: 20) else { return report("stt-gallery-keys-\(mode)", false, "another app keeps the focus") }
         let player = model.galleryPlayer, rows = model.sttCompareRows
         func start(_ uid: UUID) -> Int { model.fetchCue(uid: uid)?.startMs ?? -1 }
         func waits(at uid: UUID) async -> Bool {

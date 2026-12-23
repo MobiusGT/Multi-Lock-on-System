@@ -206,11 +206,12 @@ public enum GlossarySpellcheckSupport {
     // MARK: Underlines
 
     /// What to underline in one line. `misspelled` holds the words that the dictionary does not know. A dismissed rule, and
-    /// the punctuation of a sign, are left alone.
+    /// the punctuation of a sign, are left alone. 18h: so are the words of a karaoke line, which are Romaji or cut into syllables.
     public static func squiggles(
-        in text: String, misspelled: Set<String>, vocabulary: SpellingVocabulary, dismissedRuleIDs: Set<String> = [], isSign: Bool = false
+        in text: String, misspelled: Set<String>, vocabulary: SpellingVocabulary, dismissedRuleIDs: Set<String> = [], isSign: Bool = false,
+        isKaraoke: Bool = false
     ) -> [SubtitleSquiggle] {
-        var found = words(in: text).filter { misspelled.contains($0.text) && !vocabulary.contains($0.text) }
+        var found = isKaraoke ? [] : words(in: text).filter { misspelled.contains($0.text) && !vocabulary.contains($0.text) }
             .map { SubtitleSquiggle(range: $0.range, kind: .spelling(word: $0.text)) }
         if !isSign {
             found += SubtitleHygieneEngine.punctuationSpans(in: text).filter { !dismissedRuleIDs.contains($0.rule.rawValue) }

@@ -404,7 +404,8 @@ struct STTCompareInteractionTests {
             let sheet = CueFrameSheet.size(in: window, aspectRatio: aspect)
             #expect(sheet.width <= most.width && sheet.height <= most.height)
             #expect(layout.media.width * layout.media.height > layout.editor.width * layout.editor.height * 0.9)
-            #expect(layout.editor.width >= LayoutMetric.stageEditorMinWidth && layout.editor.height >= LayoutMetric.stageEditorHeight)
+            #expect(layout.editor.width >= LayoutMetric.stageEditorMinWidth)
+            #expect(layout.fits && layout.editor.height >= FrameStageLayout.usualHeight(layout.placement))
         }
     }
 }
@@ -486,6 +487,22 @@ final class Page {
             case .b: "b"
             }
         }
+    }
+
+    /// Where the buttons with this name are in the window, from its top.
+    func frames(_ name: String) -> [CGRect] {
+        buttons(name).compactMap { button in
+            let frame: NSRect? = (button as AnyObject).accessibilityFrame?()
+            guard let inWindow = frame.map(window.convertFromScreen) else { return nil }
+            return CGRect(x: inWindow.minX, y: window.contentLayoutRect.height - inWindow.maxY, width: inWindow.width, height: inWindow.height)
+        }
+    }
+
+    /// The areas that someone would have to scroll down in.
+    func overflows() -> [NSScrollView] {
+        window.contentView?.layoutSubtreeIfNeeded()
+        func all(in view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+        return (window.contentView.map(all) ?? []).filter { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 0.5 }
     }
 
     struct Failure: Error, CustomStringConvertible { let description: String }

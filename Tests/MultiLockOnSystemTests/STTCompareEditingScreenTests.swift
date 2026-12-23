@@ -152,6 +152,7 @@ struct STTCompareEditingScreenTests {
         model.clickCue(uids[0], in: uids, modifiers: [])
         model.clickCue(uids[2], in: uids, modifiers: .command)
         page.cues[2].cueLocks = [.text]
+        try await page.wait("The bar") { !page.buttons("Clear Selection").isEmpty }
         // The first button with this name is the one in the bar.
         try await page.press("Opening") { page.cues[0].song == SongTag(section: .op) }
         #expect(page.cues.map(\.song.section) == [.op, .none, .none, .none] && undo.undoActionName == "Mark as OP")

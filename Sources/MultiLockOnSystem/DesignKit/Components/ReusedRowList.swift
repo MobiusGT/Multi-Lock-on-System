@@ -1,0 +1,812 @@
+import AppKit
+import MultiLockOnSystemKit
+import SwiftUI
+
+// MARK: - 18h A long list that scrolls at 120 Hz
+
+/// The rows of STT Compare, in an AppKit scroll view.
+///
+/// SwiftUI needs 40 ms and more to build a card with its 25 buttons, which is five frames at 120 Hz, but only a few milliseconds to
+/// show another line in a card that is there already. So this list builds the rows that fit into the window with some above and
+/// below, and from then on moves the ones that scrolled out to the other end. They never leave the window, because that would make
+/// SwiftUI start over. A row goes on to its next line before it comes into sight, with one `RowPart` in each frame.
+///
+/// It is not an `NSTableView`, which would take the clicks, the focus and the arrow keys that belong to the rows and the page.
+///
+/// A row looks up everything but its line by itself, in objects that it observes. A change of the page never redraws the rows.
+struct ReusedRowList<Row: View, Header: View>: View {
+    let lines: [SubtitleCue]
+    let spacing: CGFloat
+    /// The height of a row that was not measured yet.
+    let estimatedHeight: CGFloat
+    /// For the layout check of the snapshots.
+    let probe: String
+    /// The line to bring into view, once.
+    let reveal: CueReveal?
+    let didReveal: @MainActor (CueReveal) -> Void
+    /// Which parts a line has. A row goes on to a line with the same ones if it can.
+    let shape: @MainActor (SubtitleCue) -> RowShape
+    @ViewBuilder let header: Header
+    @ViewBuilder let row: @MainActor (SubtitleCue) -> Row
+    @State private var place = ReusedRowPlace()
+
+    /// A line that a filter hides stays where it is asked for until the list has it.
+    private var target: CueReveal? { reveal.flatMap { reveal in lines.contains { $0.uid == reveal.uid } ? reveal : nil } }
+
+    var body: some View {
+        // A row that changes tells every view around it to measure itself again. What is in an overlay never decides the size of
+        // the page, so the page stays out of it.
+        Color.clear.overlay { ReusedRowArea(list: self, place: place) }
+            .onChange(of: target, initial: true) {
+                guard let target else { return }
+                place.rows?.reveal(target)
+                didReveal(target)
+            }
+    }
+}
+
+/// The rows of a list, for the view around them.
+private final class ReusedRowPlace { weak var rows: ReusedRows? }
+
+private struct ReusedRowArea<Row: View, Header: View>: NSViewRepresentable {
+    let list: ReusedRowList<Row, Header>
+    let place: ReusedRowPlace
+
+    func makeNSView(context: Context) -> ReusedRowScrollView {
+        let hasHeader = Header.self != EmptyView.self
+        let rows = ReusedRows(
+            spacing: list.spacing, estimatedHeight: list.estimatedHeight, probe: list.probe,
+            header: hasHeader ? NSHostingController(rootView: list.header) : nil, shape: list.shape
+        ) { [row = list.row] in HostedRow(line: $0, width: $1, content: row) }
+        place.rows = rows
+        return ReusedRowScrollView(rows: rows)
+    }
+
+    func updateNSView(_ view: ReusedRowScrollView, context: Context) {
+        view.rows.show(list.lines, animates: context.transaction.animation != nil)
+    }
+
+    /// Always the room it is offered.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ReusedRowScrollView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
+/// A part of a row that is drawn again only when its value changes, so most buttons of a row do not notice that it went on to
+/// another line. `content` must use nothing but its arguments, because it is not compared. `actions` always knows the line.
+struct SteadyPart<Value: Equatable, Content: View>: View {
+    private let part: Part
+
+    init(_ value: Value, _ actions: LineActions, @ViewBuilder content: @escaping @MainActor (Value, LineActions) -> Content) {
+        part = Part(value: value, actions: actions, content: content)
+    }
+
+    var body: some View { part.equatable() }
+
+    private struct Part: View, Equatable {
+        let value: Value
+        let actions: LineActions
+        let content: @MainActor (Value, LineActions) -> Content
+
+        static func == (one: Self, other: Self) -> Bool { one.value == other.value && one.actions === other.actions }
+
+        var body: some View { content(value, actions) }
+    }
+}
+
+/// Which parts of a row have gone on to its line. A row that is not in sight takes one step in each frame, because all of it at once
+/// takes longer than a frame, above all when the Mac saves power while little happens. The first step is the row itself.
+@Observable
+final class RowSteps {
+    static let count = 9
+    fileprivate(set) var done = count
+}
+
+/// What a part of a row showed last. Changing it draws nothing.
+private final class LastShown<Value> {
+    var value: Value?
+    var version = 0
+}
+
+/// A part of a row that keeps showing the line before until its step comes.
+struct RowPart<Content: View>: View {
+    @Environment(RowSteps.self) private var steps: RowSteps?
+    let step: Int
+    @ViewBuilder let content: Content
+    @State private var last = LastShown<Content>()
+
+    private struct Version: View, Equatable {
+        let version: Int
+        let content: Content
+
+        static func == (one: Self, other: Self) -> Bool { one.version == other.version }
+
+        var body: some View { content }
+    }
+
+    var body: some View {
+        if last.value == nil || steps.map({ $0.done >= step }) ?? true {
+            last.value = content
+            last.version += 1
+        }
+        return Version(version: last.version, content: last.value ?? content).equatable()
+    }
+}
+
+/// A part of a row that some lines have and others do not. It is built for the first line that has it. After that it stays while the
+/// row shows a line without it, far beside the list, where the scroll view cuts it off: SwiftUI needs longer to build a badge or a
+/// warning than to show the rest of the row, and throws away what has no opacity. Belongs in a `KeptStack` or a `WrappingRow`,
+/// which leave no gap for it.
+struct KeptPart<Value: Equatable, Content: View>: View {
+    private let value: Value?
+    private let actions: LineActions
+    private let content: @MainActor (Value, LineActions) -> Content
+    @State private var last = LastShown<Value>()
+
+    init(_ value: Value?, _ actions: LineActions, @ViewBuilder content: @escaping @MainActor (Value, LineActions) -> Content) {
+        (self.value, self.actions, self.content) = (value, actions, content)
+    }
+
+    var body: some View {
+        let isAbsent = value == nil
+        let _ = value.map { last.value = $0 }
+        if let shown = last.value {
+            Place(isAbsent: isAbsent) {
+                SteadyPart(shown, actions, content: content)
+                    .disabled(isAbsent)
+                    .allowsHitTesting(!isAbsent)
+                    .accessibilityHidden(isAbsent)
+            }
+        }
+    }
+
+    /// Takes no room for a line without the part. The part itself keeps its size, so there is nothing to do when it comes back.
+    ///
+    /// The size says so, and not a layout value for the stack around it: SwiftUI arranges a stack again only for a new size.
+    private nonisolated struct Place: Layout {
+        let isAbsent: Bool
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            isAbsent ? .zero : subviews.first?.sizeThatFits(proposal) ?? .zero
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            if isAbsent { subviews.first?.placeOutOfSight(proposal) } else { subviews.first?.place(at: bounds.origin, proposal: proposal) }
+        }
+    }
+}
+
+nonisolated extension LayoutSubview {
+    /// Far beside everything that can be seen.
+    func placeOutOfSight(_ proposal: ProposedViewSize) { place(at: CGPoint(x: -10_000, y: 0), proposal: proposal) }
+}
+
+/// A `VStack` with a leading edge that has no gap for a view without a height, such as a `KeptPart` without a value.
+nonisolated struct KeptStack: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.init(width: proposal.width, height: nil)) }.filter { $0.height > 0 }
+        return CGSize(
+            width: sizes.map(\.width).max() ?? 0,
+            height: sizes.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, sizes.count - 1))
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        let width = ProposedViewSize(width: bounds.width, height: nil)
+        for subview in subviews {
+            subview.place(at: CGPoint(x: bounds.minX, y: y), proposal: width)
+            let height = subview.sizeThatFits(width).height
+            if height > 0 { y += height + spacing }
+        }
+    }
+}
+
+/// Rounds the height of a row up to whole points, so a row that makes room for a dragged one moves exactly as far as the next row
+/// is away.
+nonisolated struct WholeHeight: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews.first?.sizeThatFits(proposal) ?? .zero
+        return CGSize(width: size.width, height: size.height.rounded(.up))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: .init(width: bounds.width, height: proposal.height))
+    }
+}
+
+/// The parts of a row that SwiftUI has to build or to throw away when the row goes on to a line that differs in them.
+nonisolated struct RowShape: OptionSet {
+    let rawValue: Int
+
+    static let warning = RowShape(rawValue: 1 << 0)
+    static let review = RowShape(rawValue: 1 << 1)
+    static let sign = RowShape(rawValue: 1 << 2)
+    static let transcripts = RowShape(rawValue: 1 << 3)
+    static let song = RowShape(rawValue: 1 << 4)
+    static let top = RowShape(rawValue: 1 << 5)
+    static let verified = RowShape(rawValue: 1 << 6)
+    static let reasons = RowShape(rawValue: 1 << 7)
+    static let speaker = RowShape(rawValue: 1 << 8)
+
+    private static let large: RowShape = [.warning, .review, .sign, .transcripts]
+
+    /// How much work it is to turn one into the other. The large parts have buttons.
+    func distance(to other: RowShape) -> Int {
+        let changes = symmetricDifference(other)
+        return changes.rawValue.nonzeroBitCount + 3 * changes.intersection(Self.large).rawValue.nonzeroBitCount
+    }
+}
+
+/// One row that can show any line.
+protocol ReusedRow: AnyObject {
+    var view: NSView { get }
+    var line: SubtitleCue { get }
+    /// How tall the line is at the width it was shown with.
+    var height: CGFloat { get }
+    /// Called with the new height when the row grows or shrinks by itself, as when someone types.
+    var resized: ((CGFloat) -> Void)? { get set }
+    /// Shows a line, or only the first step of it.
+    func show(_ line: SubtitleCue, width: CGFloat, inSteps: Bool)
+    /// Takes the next step and returns whether it was the last one.
+    func takeStep() -> Bool
+}
+
+private final class HostedRow<Content: View>: ReusedRow {
+    private struct Line: View {
+        let line: SubtitleCue
+        let width: CGFloat
+        let steps: RowSteps
+        let content: @MainActor (SubtitleCue) -> Content
+        let resized: @MainActor (CGFloat) -> Void
+
+        var body: some View {
+            content(line)
+                .environment(steps)
+                // Another line is not a change to animate.
+                .transaction(value: line.uid) {
+                    $0.animation = nil
+                    $0.disablesAnimations = true
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { resized($0) }
+                .frame(width: width)
+                .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    private(set) var line: SubtitleCue
+    var resized: ((CGFloat) -> Void)?
+    private let host: NSHostingView<Line>
+    private let steps = RowSteps()
+    private let content: @MainActor (SubtitleCue) -> Content
+    private var report: @MainActor (CGFloat) -> Void = { _ in }
+
+    init(line: SubtitleCue, width: CGFloat, content: @escaping @MainActor (SubtitleCue) -> Content) {
+        (self.line, self.content) = (line, content)
+        host = NSHostingView(rootView: Line(line: line, width: width, steps: steps, content: content, resized: { _ in }))
+        host.sizingOptions = .intrinsicContentSize
+        // A row under the toolbar has no use for its insets.
+        host.safeAreaRegions = []
+        report = { [weak self] in self?.resized?($0) }
+        show(line, width: width, inSteps: false)
+    }
+
+    var view: NSView { host }
+    var height: CGFloat { host.intrinsicContentSize.height.rounded(.up) }
+
+    func show(_ line: SubtitleCue, width: CGFloat, inSteps: Bool) {
+        self.line = line
+        let first = inSteps ? 1 : RowSteps.count
+        if steps.done != first { steps.done = first }
+        host.rootView = Line(line: line, width: width, steps: steps, content: content, resized: report)
+    }
+
+    func takeStep() -> Bool {
+        if steps.done < RowSteps.count { steps.done += 1 }
+        return steps.done == RowSteps.count
+    }
+}
+
+final class ReusedRowScrollView: NSScrollView {
+    let rows: ReusedRows
+
+    init(rows: ReusedRows) {
+        self.rows = rows
+        super.init(frame: .zero)
+        drawsBackground = false
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        horizontalScrollElasticity = .none
+        // The controls above the list are part of the page, so nothing covers its top.
+        automaticallyAdjustsContentInsets = false
+        contentView.postsBoundsChangedNotifications = true
+        documentView = rows
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func tile() {
+        super.tile()
+        if documentView === rows { rows.clipResized() }
+    }
+}
+
+/// The document of the list. It decides which rows exist and where they are.
+final class ReusedRows: NSView {
+    private let makeRow: (SubtitleCue, CGFloat) -> any ReusedRow
+    private let shape: (SubtitleCue) -> RowShape
+    private let header: NSViewController?
+    private let probe: String
+    private let spacing: CGFloat
+    private let estimatedHeight: CGFloat
+
+    private var lines: [SubtitleCue] = []
+    private var places: [UUID: Int] = [:]
+    private var stack = RowStackLayout()
+    private var shown: [UUID: any ReusedRow] = [:]
+    /// What the rows were built for or changed to last.
+    private var shapes: [ObjectIdentifier: RowShape] = [:]
+    /// Rows without a line, only while the list changes.
+    private var spare: [any ReusedRow] = []
+    /// Shown rows that were measured for another width.
+    private var stale: Set<UUID> = []
+    private var rowWidth: CGFloat = 0
+    private var headerHeight: CGFloat = 0
+    private var pending: CueReveal?
+    /// The row that is on its way to its next line.
+    private var changing: (any ReusedRow)?
+    private var isBusy = false
+    private var lastOffset: CGFloat = 0
+    private var isScrollingUp = false
+    private var lastScroll = ContinuousClock.now
+    private var preparing: Task<Void, Never>?
+    private var observer: (any NSObjectProtocol)?
+    private let owner = UUID()
+
+    /// How many rows were built since the list opened. The rest of the time it uses them again.
+    private(set) var builtCount = 0
+
+    init(
+        spacing: CGFloat, estimatedHeight: CGFloat, probe: String, header: NSViewController?,
+        shape: @escaping (SubtitleCue) -> RowShape, makeRow: @escaping (SubtitleCue, CGFloat) -> any ReusedRow
+    ) {
+        (self.spacing, self.estimatedHeight, self.probe, self.header) = (spacing, estimatedHeight, probe, header)
+        (self.shape, self.makeRow) = (shape, makeRow)
+        super.init(frame: .zero)
+        if let header { addSubview(header.view) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override class var isCompatibleWithResponsiveScrolling: Bool { true }
+    private var clip: NSClipView? { enclosingScrollView?.contentView }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard observer == nil, let clip else { return }
+        observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scrolled() }
+        }
+    }
+
+    override func removeFromSuperview() {
+        super.removeFromSuperview()
+        close()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil { close() }
+    }
+
+    private func close() {
+        preparing?.cancel()
+        preparing = nil
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        GridProbes.shared.remove(kind: .probe, name: probe, owner: owner)
+    }
+
+    /// Rows are used again in any order, and VoiceOver reads them from the top.
+    override func accessibilityChildren() -> [Any]? {
+        NSAccessibility.unignoredChildren(from: subviews.sorted { $0.frame.minY < $1.frame.minY })
+    }
+
+    // MARK: The lines
+
+    /// Shows a list with lines that came, went or moved. The scroll position stays.
+    func show(_ next: [SubtitleCue], animates: Bool) {
+        guard next.count != lines.count || zip(next, lines).contains(where: { $0 !== $1 }) else { return }
+        if let changing { finish(changing) }
+        let heights = Dictionary(zip(lines, stack.heights).map { ($0.uid, $1) }, uniquingKeysWith: { first, _ in first })
+        let before = shown.mapValues(\.view.frame.minY)
+        lines = next
+        places = Dictionary(next.enumerated().map { ($1.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        let estimate = heights.isEmpty ? estimatedHeight : (heights.values.reduce(0, +) / CGFloat(heights.count)).rounded()
+        stack = RowStackLayout(heights: next.map { heights[$0.uid] ?? estimate }, margin: Space.md + headerHeight, spacing: spacing)
+        // After an undo, a line can be a new object with the same ID.
+        for (uid, row) in shown {
+            guard let place = places[uid] else {
+                shown[uid] = nil
+                stale.remove(uid)
+                spare.append(row)
+                continue
+            }
+            guard row.line !== next[place] else { continue }
+            row.show(next[place], width: rowWidth, inSteps: false)
+            stale.insert(uid)
+        }
+        arrange()
+        settleOffset()
+        fill()
+        // A row must not hold on to a line that was deleted.
+        for row in spare {
+            row.view.removeFromSuperview()
+            shapes[ObjectIdentifier(row)] = nil
+        }
+        spare = []
+        guard animates else { return }
+        for (uid, row) in shown {
+            if let old = before[uid], old != row.view.frame.minY { Self.slide(row.view, by: old - row.view.frame.minY) }
+        }
+    }
+
+    /// Lets a row that has a new place slide there, like `KitMotion.snappy`.
+    private static func slide(_ view: NSView, by distance: CGFloat) {
+        let slide = CASpringAnimation(perceptualDuration: 0.3, bounce: 0.15)
+        slide.keyPath = "position.y"
+        slide.isAdditive = true
+        slide.fromValue = distance
+        slide.toValue = 0
+        slide.duration = slide.settlingDuration
+        view.layer?.add(slide, forKey: "slide")
+    }
+
+    // MARK: Scrolling
+
+    private func scrolled() {
+        guard let clip else { return }
+        let offset = clip.bounds.minY, distance = abs(offset - lastOffset)
+        if distance > 0 { isScrollingUp = offset < lastOffset }
+        lastOffset = offset
+        lastScroll = .now
+        guard !isBusy else { return }
+        if !fill() { prepareRows(for: distance) }
+        prepareLater()
+    }
+
+    /// Shows every row in sight and returns whether one was missing. The rows that are in sight already stay where they are on the
+    /// screen, also when one above them turns out to be taller than expected.
+    @discardableResult
+    private func fill() -> Bool {
+        guard !isBusy, rowWidth > 0, !lines.isEmpty, let clip else { return false }
+        isBusy = true
+        defer { isBusy = false }
+        var hasShown = false
+        // Rows that are smaller than expected bring more of them into sight.
+        for _ in 0..<8 {
+            let sight = clip.bounds, rows = stack.rows(from: sight.minY, to: sight.maxY)
+            if let changing, rows.contains(where: { lines[$0].uid == changing.line.uid }) {
+                finish(changing)
+                hasShown = true
+            }
+            let missing = rows.filter { isMissing($0) }
+            if missing.isEmpty { break }
+            hasShown = true
+            keepInPlace(rows.first { !isMissing($0) } ?? rows.lowerBound) {
+                for place in missing { show(place) }
+            }
+        }
+        return hasShown
+    }
+
+    private func isMissing(_ place: Int) -> Bool {
+        let uid = lines[place].uid
+        return shown[uid] == nil || stale.contains(uid)
+    }
+
+    /// Takes as few steps in this frame as the speed of the scrolling allows.
+    private func prepareRows(for distance: CGFloat) {
+        let needed = max(1, Int((distance / averageHeight * CGFloat(RowSteps.count)).rounded(.up)))
+        // A flick slows down soon, so the rows that are ready bridge it if they can.
+        let steps = hasLead ? min(needed, 2) : needed
+        if steps <= 3 {
+            for _ in 0..<steps where !prepareRow() { break }
+        } else if let changing {
+            finish(changing) // Many steps cost more than all of them at once.
+        } else {
+            prepareRow(inSteps: false)
+        }
+    }
+
+    /// Whether the rows for the next half of a page are ready.
+    private var hasLead: Bool {
+        guard let sight = clip?.bounds else { return false }
+        let rows = isScrollingUp ? stack.rows(from: sight.minY - sight.height / 2, to: sight.minY)
+            : stack.rows(from: sight.maxY, to: sight.maxY + sight.height / 2)
+        return rows.allSatisfy { !isMissing($0) && lines[$0].uid != changing?.line.uid }
+    }
+
+    /// The usual distance from one row to the next.
+    private var averageHeight: CGFloat { lines.isEmpty ? estimatedHeight : stack.end / CGFloat(lines.count) }
+
+    /// Enough rows for everything that stays ready, and some more to choose one with the right parts from. They are built before
+    /// the scrolling starts, because that takes longer than a frame.
+    private var wantedCount: Int {
+        min(lines.count, Int(((clip?.bounds.height ?? 0) * 2.75 / averageHeight).rounded(.up)) + 5)
+    }
+
+    /// The rows around the ones in sight that stay ready.
+    private var reach: Range<Int> {
+        guard let sight = clip?.bounds else { return 0..<0 }
+        let ahead = sight.height * 1.25, behind = sight.height * 0.5
+        return stack.rows(from: sight.minY - (isScrollingUp ? ahead : behind), to: sight.maxY + (isScrollingUp ? behind : ahead))
+    }
+
+    /// Takes all the steps that are left.
+    private func finish(_ row: any ReusedRow) {
+        while !row.takeStep() {}
+        hasFinished(row)
+    }
+
+    private func hasFinished(_ row: any ReusedRow) {
+        if changing === row { changing = nil }
+        guard let place = places[row.line.uid], let sight = clip?.bounds else { return }
+        let wasBusy = isBusy
+        isBusy = true
+        keepInPlace(min(stack.rows(from: sight.minY, to: sight.maxY).lowerBound, lines.count - 1)) { stack.setHeight(row.height, of: place) }
+        isBusy = wasBusy
+    }
+
+    /// Takes the next step to get a row ready that is not in sight yet, on the side that the list scrolls to. Returns false when
+    /// all of them are.
+    @discardableResult
+    private func prepareRow(inSteps: Bool = true) -> Bool {
+        if let changing {
+            if changing.takeStep() { hasFinished(changing) }
+            return true
+        }
+        guard !isBusy, rowWidth > 0, !lines.isEmpty, let sight = clip?.bounds else { return false }
+        let rows = stack.rows(from: sight.minY, to: sight.maxY), reach = reach
+        let below = (rows.upperBound..<max(rows.upperBound, reach.upperBound)).first { isMissing($0) }
+        let above = (min(reach.lowerBound, rows.lowerBound)..<rows.lowerBound).last { isMissing($0) }
+        // Without a row to use again, a new one has to wait until nothing scrolls.
+        guard let next = isScrollingUp ? above ?? below : below ?? above, !isScrolling || freeRow(for: lines[next]) != nil else { return false }
+        isBusy = true
+        defer { isBusy = false }
+        keepInPlace(min(rows.lowerBound, lines.count - 1)) {
+            show(next, inSteps: inSteps)
+        }
+        return true
+    }
+
+    /// Prepares the other rows while nothing scrolls.
+    private func prepareLater() {
+        guard preparing == nil else { return }
+        preparing = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(10))
+                guard let self, !Task.isCancelled else { return }
+                if isScrolling { continue }
+                guard prepareRow() || buildRow() else { break }
+            }
+            self?.preparing = nil
+        }
+    }
+
+    private var isScrolling: Bool { ContinuousClock.now - lastScroll < .milliseconds(60) }
+
+    /// Builds one more row, for a line near the ones that are ready. Returns false when there are enough.
+    private func buildRow() -> Bool {
+        guard !isBusy, rowWidth > 0, shown.count < wantedCount, let sight = clip?.bounds else { return false }
+        let reach = reach
+        guard let next = (reach.upperBound..<lines.count).first(where: { isMissing($0) }) ?? (0..<reach.lowerBound).last(where: { isMissing($0) }) else { return false }
+        isBusy = true
+        defer { isBusy = false }
+        keepInPlace(min(stack.rows(from: sight.minY, to: sight.maxY).lowerBound, lines.count - 1)) {
+            let row = makeRow(for: lines[next])
+            shown[lines[next].uid] = row
+            stack.setHeight(row.height, of: next)
+        }
+        return true
+    }
+
+    /// Runs changes to the heights of rows. The row at `place` stays where it is on the screen.
+    private func keepInPlace(_ place: Int, _ change: () -> Void) {
+        let before = stack.top(of: place)
+        change()
+        arrange()
+        settleOffset(by: stack.top(of: place) - before)
+    }
+
+    /// Puts a line into a row and measures it. A row far from the ones in sight is used again before a new one is built.
+    private func show(_ place: Int, inSteps: Bool = false) {
+        let line = lines[place]
+        let row: any ReusedRow
+        if let known = shown[line.uid] {
+            row = known
+            // The window has another width.
+            if stale.contains(line.uid) { row.show(line, width: rowWidth, inSteps: false) }
+            if changing === row { changing = nil }
+        } else {
+            row = takeRow(for: line, inSteps: inSteps)
+        }
+        shown[line.uid] = row
+        shapes[ObjectIdentifier(row)] = shape(line)
+        stale.remove(line.uid)
+        // Halfway to its line, a row still has parts of another height.
+        if changing !== row { stack.setHeight(row.height, of: place) }
+    }
+
+    private func takeRow(for line: SubtitleCue, inSteps: Bool) -> any ReusedRow {
+        // For a hole in sight, one that waits for the scrolling to come back is still better than a new one.
+        if let row = spare.popLast() ?? freeRow(for: line) ?? (isScrolling ? freeRow(for: line, isUrgent: true) : nil) {
+            stale.remove(row.line.uid)
+            if shown[row.line.uid] === row { shown[row.line.uid] = nil }
+            // The row takes its text box along, so the typing in it ends here.
+            if let editor = window?.firstResponder as? NSView, editor.isDescendant(of: row.view) { window?.makeFirstResponder(nil) }
+            row.show(line, width: rowWidth, inSteps: inSteps)
+            if inSteps { changing = row } else if changing === row { changing = nil }
+            return row
+        }
+        return makeRow(for: line)
+    }
+
+    private func makeRow(for line: SubtitleCue) -> any ReusedRow {
+        let row = makeRow(line, rowWidth)
+        builtCount += 1
+        shapes[ObjectIdentifier(row)] = shape(line)
+        row.resized = { [weak self, weak row] height in
+            guard let self, let row else { return }
+            resize(row, to: height.rounded(.up))
+        }
+        addSubview(row.view)
+        return row
+    }
+
+    /// The row that needs the least work to show a line, and of those the farthest from the ones in sight. Rows that stay ready are
+    /// not free, unless it is urgent.
+    private func freeRow(for line: SubtitleCue, isUrgent: Bool = false) -> (any ReusedRow)? {
+        guard let sight = clip?.bounds else { return nil }
+        let kept = isUrgent ? stack.rows(from: sight.minY, to: sight.maxY) : reach, wanted = shape(line)
+        var best: (row: any ReusedRow, work: Int, distance: Int)?
+        for (uid, row) in shown {
+            let distance = places[uid].map { $0 < kept.lowerBound ? kept.lowerBound - $0 : $0 >= kept.upperBound ? $0 - kept.upperBound + 1 : 0 } ?? .max
+            guard distance > 0 else { continue }
+            let work = shapes[ObjectIdentifier(row)]?.distance(to: wanted) ?? .max
+            if let best, (best.work, -best.distance) <= (work, -distance) { continue }
+            best = (row, work, distance)
+        }
+        return best?.row
+    }
+
+    // MARK: Places
+
+    /// A row that grew while someone typed in it, or that lost its warning.
+    private func resize(_ row: any ReusedRow, to height: CGFloat) {
+        guard !isBusy, changing !== row, shown[row.line.uid] === row, let place = places[row.line.uid], abs(stack.heights[place] - height) > 0.5,
+              let sight = clip?.bounds else { return }
+        isBusy = true
+        let first = min(stack.rows(from: sight.minY, to: sight.maxY).lowerBound, lines.count - 1)
+        keepInPlace(first) { stack.setHeight(height, of: place) }
+        isBusy = false
+        fill()
+        prepareLater()
+    }
+
+    private func arrange() {
+        guard let clip else { return }
+        let size = CGSize(width: clip.bounds.width, height: max(stack.end + Space.margin, 1))
+        if frame.size != size { setFrameSize(size) }
+        header?.view.frame = CGRect(x: Space.margin, y: Space.md, width: rowWidth, height: max(0, headerHeight - spacing))
+        for (uid, row) in shown {
+            guard let place = places[uid] else { continue }
+            let frame = CGRect(x: Space.margin, y: stack.top(of: place), width: rowWidth, height: stack.heights[place])
+            if row.view.frame != frame { row.view.frame = frame }
+        }
+        if GridProbes.enabled { updateProbe() }
+    }
+
+    /// Moves the list along with rows that changed their height, and keeps it inside of its ends.
+    private func settleOffset(by distance: CGFloat = 0) {
+        guard let clip else { return }
+        let offset = min(max(0, clip.bounds.minY + distance), max(0, frame.height - clip.bounds.height))
+        // Past an end the list springs back by itself.
+        if distance != 0 || clip.bounds.minY > offset, offset != clip.bounds.minY { scroll(toOffset: offset) }
+    }
+
+    private func scroll(toOffset offset: CGFloat) {
+        guard let scrollView = enclosingScrollView else { return }
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: offset))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    /// The window or the scroll bar changed the width of the rows, or how many of them fit.
+    func clipResized() {
+        guard let clip, clip.bounds.width > 0, clip.bounds.height > 0, !isBusy else { return }
+        let width = max(1, clip.bounds.width - 2 * Space.margin)
+        if width != rowWidth {
+            isBusy = true
+            let hadWidth = rowWidth > 0, sight = clip.bounds
+            rowWidth = width
+            if let header {
+                let size = header.view.fittingSize(forWidth: width)
+                headerHeight = size.height.rounded(.up) + spacing
+                stack = RowStackLayout(heights: stack.heights, margin: Space.md + headerHeight, spacing: spacing)
+            }
+            stale = Set(shown.keys)
+            if hadWidth, !lines.isEmpty {
+                let rows = stack.rows(from: sight.minY, to: sight.maxY)
+                keepInPlace(min(rows.lowerBound, lines.count - 1)) {
+                    for place in rows where shown[lines[place].uid] != nil { show(place) }
+                }
+            } else {
+                arrange()
+            }
+            isBusy = false
+        }
+        fill()
+        revealPending()
+        prepareLater()
+    }
+
+    // MARK: Jumps
+
+    /// Brings a line into view, as soon as the list has a size.
+    func reveal(_ target: CueReveal) {
+        pending = target
+        revealPending()
+    }
+
+    private func revealPending() {
+        guard rowWidth > 0, let clip, clip.bounds.height > 0, let target = pending, let place = places[target.uid] else { return }
+        pending = nil
+        // The rows around it get their true heights on the way, so the first answer can be a little off.
+        for _ in 0..<4 {
+            if isMissing(place) {
+                isBusy = true
+                show(place)
+                arrange()
+                isBusy = false
+            }
+            let sight = clip.bounds, top = stack.top(of: place), bottom = stack.bottom(of: place)
+            let wanted = if target.isCentered {
+                (top + bottom - sight.height) / 2
+            } else {
+                top < sight.minY ? top : bottom > sight.maxY ? min(top, bottom - sight.height) : sight.minY
+            }
+            let offset = min(max(0, wanted), max(0, frame.height - sight.height)).rounded()
+            if abs(offset - sight.minY) < 1 { break }
+            scroll(toOffset: offset)
+        }
+    }
+
+    // MARK: Checks
+
+    private func updateProbe() {
+        guard let window, let height = window.contentView?.bounds.height else { return }
+        let area = convert(CGRect(x: Space.margin, y: Space.md, width: rowWidth, height: max(0, stack.end - Space.md)), to: nil)
+        GridProbes.shared.update(
+            .init(
+                kind: .probe, name: probe, area: "page", edge: "lead", inset: 0, x: area.minX, y: height - area.maxY, width: area.width,
+                height: area.height, scrolls: false
+            ),
+            owner: owner
+        )
+    }
+}
+
+private extension NSView {
+    /// How tall a SwiftUI view is at a width.
+    func fittingSize(forWidth width: CGFloat) -> CGSize {
+        setFrameSize(CGSize(width: width, height: frame.height))
+        layoutSubtreeIfNeeded()
+        return fittingSize
+    }
+}

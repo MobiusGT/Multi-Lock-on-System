@@ -485,7 +485,7 @@ extension AppModel {
         let polishedByID = Dictionary(polished.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         // 2. Clean text & run multi-signal A/B cross-check using macOS NSSpellChecker + the names of the Show Preset.
-        let lines = cues.filter { !$0.isNoise }.map(\.editedText)
+        let lines = cues.filter { !$0.isNoise && !$0.song.isKaraoke }.map(\.editedText)
         let wordValidator = checkUnknownTerms ? knownWordCheck(for: jobUID, lines: lines) : nil
 
         // 18e: garbled names are corrected first, so that they raise no flag. Two valid spellings of a name wait for a person.
@@ -532,7 +532,8 @@ extension AppModel {
             }
             func classified(_ input: CueClassificationInput) -> CueClassificationResult {
                 SubtitleCleanupEngine.classifyCue(
-                    input, rules: rules, glossary: glossary, isKnownWord: wordValidator, isDictionaryWord: isWord
+                    input, rules: rules, glossary: glossary, isKnownWord: cue.song.isKaraoke ? nil : wordValidator,
+                    isDictionaryWord: isWord
                 )
             }
             let asRead = input

@@ -30,20 +30,28 @@ struct SpellingDictionary {
 
 /// What is misspelled in the lines of STT Compare.
 ///
-/// Each word is looked up once, a few at a time between two frames, so a long episode never holds up scrolling. Finding the
-/// underlines of one line is quick, so that happens for the rows in sight only.
+/// Each word is looked up once, a few at a time between two frames, so a long episode never holds up scrolling. 18h: the
+/// underlines of every line are found in the background too and kept, so a row that scrolls into sight only reads them.
 @Observable
 final class SpellcheckIndex {
-    private struct Episode: Equatable {
+    private nonisolated struct Episode: Equatable {
         var language: String
         var vocabulary: SpellingVocabulary
     }
 
-    private struct Line: Equatable {
+    /// Everything that decides what is underlined in a line.
+    private nonisolated struct Line: Equatable {
         let text: String
         let dismissed: String
         let isSign: Bool
+        let isKaraoke: Bool
         let version: Int
+    }
+
+    private nonisolated struct Unmarked {
+        let uid: UUID
+        let line: Line
+        let dismissedRuleIDs: Set<String>
     }
 
     /// Goes up with every new misspelled word and every change of a glossary, so the rows look again.
@@ -54,6 +62,8 @@ final class SpellcheckIndex {
     @ObservationIgnored private var checked: [String: Set<String>] = [:]
     @ObservationIgnored private var known: [UUID: (line: Line, squiggles: [SubtitleSquiggle])] = [:]
     @ObservationIgnored private let dictionary: SpellingDictionary
+    /// How many lines were looked at while a row was drawn. Scrolling adds none once `refresh` is done.
+    @ObservationIgnored private(set) var drawnLineCount = 0
 
     init(dictionary: SpellingDictionary = .system) { self.dictionary = dictionary }
 
@@ -72,9 +82,15 @@ final class SpellcheckIndex {
 
     /// Looks up the words that are new since the last time. A cancelled run keeps what it found.
     func refresh(_ cues: [SubtitleCue], model: AppModel) async {
-        let lines = Dictionary(grouping: cues.lazy.filter { !$0.isNoise }, by: \.jobUID).mapValues { $0.map(\.editedText) }
+        let shown = Dictionary(grouping: cues.lazy.filter { !$0.isNoise }, by: \.jobUID), lines = shown.mapValues { $0.map(\.editedText) }
         if Set(lines.keys) != Set(episodes.keys) { readPresets(of: Set(lines.keys), model: model) }
-        for (uid, language) in await Self.languages(of: lines, among: dictionary.languages()) {
+        // Karaoke is often Romaji, which says nothing about the language of the dialogue. Its words are looked up all the same, so
+        // the underlines are back at once when someone removes the tag.
+        let dialogue = shown.compactMapValues { cues in
+            let texts = cues.filter { !$0.isKaraoke }.map(\.editedText)
+            return texts.isEmpty ? nil : texts
+        }
+        for (uid, language) in await Self.languages(of: dialogue, among: dictionary.languages()) {
             guard let episode = episodes[uid], episode.language != language else { continue }
             episodes[uid]?.language = language
             version += 1
@@ -93,6 +109,45 @@ final class SpellcheckIndex {
             misspelled[language, default: []].formUnion(found)
             version += 1
         }
+        await mark(shown)
+    }
+
+    /// Finds the underlines of every line that has none yet, away from the main thread.
+    private func mark(_ shown: [UUID: [SubtitleCue]]) async {
+        let stamp = version
+        for (uid, cues) in shown {
+            guard let episode = episodes[uid] else { continue }
+            let lines = cues.compactMap { cue -> Unmarked? in
+                let line = line(of: cue)
+                return known[cue.uid]?.line == line ? nil : Unmarked(uid: cue.uid, line: line, dismissedRuleIDs: cue.dismissedHygieneRuleIDs)
+            }
+            guard !lines.isEmpty else { continue }
+            let found = await Self.squiggles(in: lines, misspelled: misspelled[episode.language] ?? [], vocabulary: episode.vocabulary)
+            guard !Task.isCancelled, stamp == version else { return }
+            for (line, squiggles) in zip(lines, found) { known[line.uid] = (line.line, squiggles) }
+        }
+    }
+
+    @concurrent
+    nonisolated private static func squiggles(
+        in lines: [Unmarked], misspelled: Set<String>, vocabulary: SpellingVocabulary
+    ) async -> [[SubtitleSquiggle]] {
+        lines.map { squiggles(in: $0.line, dismissedRuleIDs: $0.dismissedRuleIDs, misspelled: misspelled, vocabulary: vocabulary) }
+    }
+
+    nonisolated private static func squiggles(
+        in line: Line, dismissedRuleIDs: Set<String>, misspelled: Set<String>, vocabulary: SpellingVocabulary
+    ) -> [SubtitleSquiggle] {
+        GlossarySpellcheckSupport.squiggles(
+            in: line.text, misspelled: misspelled, vocabulary: vocabulary, dismissedRuleIDs: dismissedRuleIDs, isSign: line.isSign,
+            isKaraoke: line.isKaraoke
+        )
+    }
+
+    private func line(of cue: SubtitleCue, text: String? = nil) -> Line {
+        Line(
+            text: text ?? cue.editedText, dismissed: cue.dismissedHygieneRaw, isSign: cue.isSign, isKaraoke: cue.isKaraoke, version: version
+        )
     }
 
     @concurrent
@@ -112,13 +167,14 @@ final class SpellcheckIndex {
             _ = version
             return []
         }
-        let line = Line(text: text ?? cue.editedText, dismissed: cue.dismissedHygieneRaw, isSign: cue.isSign, version: version)
+        let line = line(of: cue, text: text)
         if let known = known[cue.uid], known.line == line { return known.squiggles }
-        let squiggles = GlossarySpellcheckSupport.squiggles(
-            in: line.text, misspelled: misspelled[episode.language] ?? [], vocabulary: episode.vocabulary,
-            dismissedRuleIDs: cue.dismissedHygieneRuleIDs, isSign: line.isSign
+        let squiggles = Self.squiggles(
+            in: line, dismissedRuleIDs: cue.dismissedHygieneRuleIDs, misspelled: misspelled[episode.language] ?? [],
+            vocabulary: episode.vocabulary
         )
         known[cue.uid] = (line, squiggles)
+        drawnLineCount += 1
         return squiggles
     }
 
@@ -148,7 +204,9 @@ struct SpelledTextField: View {
     var onClick: (@MainActor (NSEvent.ModifierFlags) -> Void)? = nil
 
     var body: some View {
-        SubtitleTextField(
+        // The text box takes or gives back the focus only when it is updated, and the page of a row does not update it.
+        _ = focus.wrappedValue
+        return SubtitleTextField(
             title: title, text: $text, style: style, isItalic: cue.isItalic, lines: lines,
             squiggles: spelling.squiggles(in: text, of: cue), focus: focus, id: cue.uid, onClick: onClick
         ) { [text] squiggle in

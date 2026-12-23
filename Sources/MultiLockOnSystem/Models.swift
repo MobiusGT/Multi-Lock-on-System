@@ -430,6 +430,9 @@ final class AppModel {
     var showSTTEnglish: Bool = true
 
     @ObservationIgnored var cueStills = CueStillLoader()
+    @ObservationIgnored var stillJob: ExtractionJob?
+    /// What STT Compare looks words up in. Tests count how often it is asked.
+    @ObservationIgnored var spellingDictionary = SpellingDictionary.system
 
     var subCompareAlignmentTask: Task<Void, Never>?
     var subCompareRealignmentSummary: SubCompareRealignmentSummary?

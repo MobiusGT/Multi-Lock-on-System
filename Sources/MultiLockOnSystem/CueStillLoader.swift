@@ -11,7 +11,8 @@ actor CueStillLoader {
 
     private let decode: Decoder
     private let stills = NSCache<NSString, CGImage>()
-    private let crops = NSCache<NSString, CGImage>()
+    /// Thread-safe by itself. A row that comes back into sight reads its picture without waiting for the actor.
+    private nonisolated(unsafe) let crops = NSCache<NSString, CGImage>()
     private let maxRowDecodes = 2
     private var rowDecodes = 0
     private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -20,7 +21,7 @@ actor CueStillLoader {
     init(decode: @escaping Decoder = CueStillLoader.decodeStill) {
         self.decode = decode
         stills.countLimit = 8
-        crops.countLimit = 160
+        crops.countLimit = 400
         crops.totalCostLimit = 48 * 1024 * 1024
     }
 
@@ -39,23 +40,55 @@ actor CueStillLoader {
     }
 
     /// What a small image shows of its still.
-    enum Part: Sendable {
-        /// The cue's zone, for a row of STT Compare.
+    nonisolated enum Part: Hashable, Sendable {
+        /// The cue's zone, as large as it is in the still.
         case zone
+        /// 18h: the cue's zone with the pixels that a row of STT Compare has for it, so no frame has to scale it down.
+        case row(scale: CGFloat)
         /// The whole frame, for the filmstrip of the gallery.
         case frame
+
+        /// How large a row shows its picture.
+        static let rowSize = CGSize(width: 144, height: 48)
 
         func cut(from still: CGImage, for descriptor: CueStillDescriptor) -> CGImage? {
             switch self {
             case .zone: CueStillLoader.crop(still, to: descriptor.zone)
+            case .row: CueStillLoader.crop(still, to: descriptor.zone).flatMap(fitted)
             case .frame: CueStillLoader.thumbnail(still)
+            }
+        }
+
+        /// A picture that was cut already, no larger than this part needs it.
+        func fitted(_ image: CGImage) -> CGImage? {
+            guard case .row(let scale) = self else { return image }
+            return CueStillLoader.fitted(image, in: CGSize(width: Self.rowSize.width * scale, height: Self.rowSize.height * scale))
+        }
+
+        fileprivate func key(for descriptor: CueStillDescriptor) -> NSString {
+            switch self {
+            case .zone: descriptor.cropCacheKey as NSString
+            case .row(let scale): "row@\(scale)|\(descriptor.cropCacheKey)" as NSString
+            case .frame: "frame|\(descriptor.cacheKey)" as NSString
             }
         }
     }
 
+    /// A picture that is ready to draw, at once.
+    nonisolated func cached(_ part: Part, for descriptor: CueStillDescriptor) -> CGImage? {
+        crops.object(forKey: part.key(for: descriptor))
+    }
+
+    /// Keeps a picture from another source, such as the saved crop of a line whose video is away.
+    func keep(_ image: CGImage, as part: Part, for descriptor: CueStillDescriptor) -> CGImage {
+        let image = part.fitted(image) ?? image
+        crops.setObject(image, forKey: part.key(for: descriptor), cost: image.bytesPerRow * image.height)
+        return image
+    }
+
     /// The cue's zone, or a small copy of the whole frame, from the same still.
     func crop(_ part: Part = .zone, for descriptor: CueStillDescriptor, ffmpeg: String?) async -> CGImage? {
-        let key = (part == .zone ? descriptor.cropCacheKey : "frame|\(descriptor.cacheKey)") as NSString
+        let key = part.key(for: descriptor)
         if let cached = crops.object(forKey: key) { return cached }
         await beginRowDecode()
         defer { endRowDecode() }
@@ -103,6 +136,13 @@ actor CueStillLoader {
     nonisolated static func thumbnail(_ image: CGImage) -> CGImage? {
         let scale = min(1, 256 / Double(max(1, image.width)))
         return copy(image, width: max(1, Int(Double(image.width) * scale)), height: max(1, Int(Double(image.height) * scale)))
+    }
+
+    /// The whole picture inside of a box of pixels, decoded and ready to draw. A smaller one stays as it is.
+    nonisolated static func fitted(_ image: CGImage, in box: CGSize) -> CGImage? {
+        let scale = min(box.width / Double(max(1, image.width)), box.height / Double(max(1, image.height)))
+        guard scale < 1 else { return image }
+        return copy(image, width: max(1, Int((Double(image.width) * scale).rounded())), height: max(1, Int((Double(image.height) * scale).rounded())))
     }
 
     private nonisolated static func copy(_ image: CGImage, width: Int, height: Int) -> CGImage? {

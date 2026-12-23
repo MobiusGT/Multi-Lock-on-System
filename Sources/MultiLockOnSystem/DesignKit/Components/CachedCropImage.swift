@@ -96,11 +96,16 @@ struct CueStillImage<Placeholder: View>: View {
     @ViewBuilder let placeholder: () -> Placeholder
     @State private var loaded: (descriptor: CueStillDescriptor, image: CGImage)?
 
+    /// A reused row never shows the previous cue's image, even before its task restarts.
+    private var image: CGImage? {
+        if let loaded, loaded.descriptor == descriptor { return loaded.image }
+        return model.cueStills.cached(part, for: descriptor)
+    }
+
     var body: some View {
         Group {
-            // A reused row never shows the previous cue's image, even before its task restarts.
-            if let loaded, loaded.descriptor == descriptor {
-                Image(decorative: loaded.image, scale: 1)
+            if let image {
+                Image(decorative: image, scale: 1)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
@@ -109,7 +114,7 @@ struct CueStillImage<Placeholder: View>: View {
             }
         }
         .task(id: descriptor) {
-            loaded = nil
+            guard image == nil else { return }
             // Rows that only pass by during a fast scroll never start a decode.
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
             guard let image = await model.loadStillCrop(part, for: descriptor), !Task.isCancelled else { return }

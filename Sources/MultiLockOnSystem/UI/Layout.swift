@@ -39,15 +39,26 @@ enum LayoutMetric {
     /// A dragged row scrolls the list while the pointer is this close to its top or bottom edge.
     static let dragScrollEdge: CGFloat = 48
 
+    /// 18h: a typical card and table row of STT Compare. A line that was never in sight counts with it, until its height is known.
+    static let compareCardHeight: CGFloat = 272
+    static let compareRowHeight: CGFloat = 104
+
     /// STT Compare's gallery and frame sheet: the editor beside or below the frame, and the pictures of the filmstrip.
     static let stageEditorMinWidth: CGFloat = 264
     static let stageEditorMaxWidth: CGFloat = 400
     static let stageEditorHeight: CGFloat = 272
+    /// 18h: with less than this, the parts of the editor move closer together. A full line needs that much with the usual spaces.
+    static let stageEditorRoomyHeight: CGFloat = 328
+    /// 18h: the editor in the frame sheet for a line with everything it can have, beside the frame and as a strip below it.
+    /// Lines that need less keep this much, so the frame has the same size from one line to the next.
+    nonisolated static let frameEditorHeight: CGFloat = 272
+    nonisolated static let frameStripHeight: CGFloat = 140
     static let filmstripPictureHeight: CGFloat = 56
     /// The pictures with the numbers below them.
     static let filmstripHeight: CGFloat = 80
-    /// The pictures grow this much when the video leaves room below it.
-    static let filmstripMaxGrowth: CGFloat = 72
+    /// The pictures grow this much when the video leaves room below it. That is the least height of the transcripts with the space
+    /// above them, so either of the two always fills the room.
+    static let filmstripMaxGrowth: CGFloat = 84
     /// The controls under the gallery's video with the space above them.
     static let galleryTransportHeight: CGFloat = Space.sm + Space.xxl
     /// The number and times of the line under the video with the space above them.

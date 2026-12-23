@@ -26,9 +26,9 @@ extension AppModel {
     /// language of the episode is found once for each change of its lines.
     func unknownTermsForCue(_ cue: SubtitleCue) -> [String] {
         let jobUID = cue.jobUID
-        guard fetchJob(uid: jobUID) != nil else { return [] }
+        guard !cue.song.isKaraoke, fetchJob(uid: jobUID) != nil else { return [] }
         if writtenLanguageCache?.jobUID != jobUID || writtenLanguageCache?.revision != exportRevision {
-            let lines = fetchCues(for: jobUID).filter { !$0.isNoise }.map(\.editedText)
+            let lines = fetchCues(for: jobUID).filter { !$0.isNoise && !$0.song.isKaraoke }.map(\.editedText)
             writtenLanguageCache = (jobUID, exportRevision, writtenLanguage(of: lines))
         }
         return SubtitleCleanupEngine.detectUnknownTerms(

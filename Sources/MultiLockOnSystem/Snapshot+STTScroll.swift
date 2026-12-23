@@ -1,0 +1,167 @@
+import AppKit
+import MultiLockOnSystemKit
+import SwiftUI
+
+/// 18h: how long the main thread is busy for each frame while STT Compare scrolls. `APP_SNAPSHOT_PAGES=stt-scroll` prints it and
+/// takes no pictures.
+extension Snapshot {
+    static let measuresScrolling = ProcessInfo.processInfo.environment["APP_SNAPSHOT_PAGES"] == "stt-scroll"
+
+    static func measureSTTScroll(model: AppModel) async {
+        let previous = model.selectedJobUID, context = model.container.mainContext
+        guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }), let screen = window.screen ?? .main,
+              let sample = await openScrollSample(model: model) else { return print("SNAPSHOT missing stt-scroll") }
+        print("SNAPSHOT scroll \(sample.cues.count) lines, \(Int(window.frame.width))×\(Int(window.frame.height)), "
+            + "\(screen.maximumFramesPerSecond) Hz")
+        for (layout, name) in [(STTCompareLayoutMode.cards, "cards"), (.splitTable, "table")] {
+            model.sttCompareLayout = layout
+            try? await Task.sleep(for: .seconds(1))
+            let list = views(RowHandle.HandleView.self, in: window.contentView).lazy.compactMap(\.enclosingScrollView).first
+            guard let list else { return print("SNAPSHOT missing stt-scroll-\(name)") }
+            // 24 points a frame is a brisk scroll at 120 Hz, and 80 a hard flick. The way back passes rows that were there before.
+            for (step, pass) in [(24, "scroll"), (80, "flick"), (-80, "flick back"), (-24, "scroll back")] as [(CGFloat, String)] {
+                let frames = await ScrollMeter(list: list, screen: screen, step: step).run(frames: abs(step) > 24 ? 240 : 420)
+                print("SNAPSHOT scroll \(name) \(pass): \(frames)")
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+        }
+        model.sttCompareLayout = .cards
+        await model.waitForCacheWrites()
+        sample.remove(from: context)
+        model.selectedJobUID = previous
+    }
+
+    /// An episode of 460 lines with everything a row can show: real pictures, badges, warnings, misspelled words and transcripts.
+    private static func openScrollSample(model: AppModel) async -> ClipSample? {
+        guard let ffmpeg = model.dependencies.probes[.ffmpeg]?.executablePath, let clip = await makeTheaterQCClip(ffmpeg: ffmpeg) else { return nil }
+        let context = model.container.mainContext
+        let preset = ShowPreset(name: "Sample Show", glossaryEntries: [
+            ShowGlossaryEntry(term: "Yohko"), ShowGlossaryEntry(term: "Kagariya", category: "Place"),
+        ])
+        context.insert(preset)
+        let job = ExtractionJob(title: "Sample Episode 03", sourcePath: clip.path, status: .completed)
+        job.presetUID = preset.uid
+        context.insert(job)
+        let openings = ["The lantern", "Every ship", "Our captain", "That harbor", "A quiet road", "The old gate", "Someone"]
+        let middles = ["is waiting", "was burning", "has already left", "keeps turning", "will never return", "cannot be seen"]
+        let endings = ["before the morning bell", "behind the northern hills", "with Yohko and the others", "while Ychko sleeps", "at Kagariya", "on the othr side", "after the storm", "for one more night"]
+        let cues = (0..<460).map { place in
+            var text = "\(openings[place % 7]) \(middles[place % 6]) \(endings[place % 8])\(place % 9 == 4 ? " , you know.." : ".")"
+            if place % 4 == 1 { text += "\nAnd nobody told us  about number \(place)." }
+            let start = 200 + place * 20 // The clip is ten seconds long.
+            let cue = SubtitleCue(
+                jobUID: job.uid, index: place + 1, startMs: start, endMs: start + 18 + place % 5, engineAText: text, engineBText: text,
+                editedText: text, sttOriginal: "北の丘の向こうで、\(place)番目の灯りがまだ燃えている。",
+                sttRomanized: "Kita no oka no mukou de, \(place)-banme no akari ga mada moete iru.",
+                sttEnglish: "Beyond the northern hills, light number \(place) is still burning."
+            )
+            if place % 5 == 2 { cue.isVerified = true }
+            if place % 6 == 3 { cue.flagReasonsRaw = CueFlagReason.sttMeaningDivergence.rawValue }
+            if place % 11 == 5 { cue.zoneRaw = "top" }
+            if place % 13 == 6 { cue.song = SongTag(section: .op, isKaraoke: place % 2 == 0) }
+            if place % 17 == 8 { (cue.isSignMarked, cue.signComment) = (true, "Sign: store plaque") }
+            if place % 19 == 9 { cue.cueLocks = [.text] }
+            cue.stage2Confidence = [0.98, 0.7, 0.4][place % 3]
+            return cue
+        }
+        cues.forEach(context.insert)
+        try? context.save()
+        model.sidebar = .sttCompare
+        (model.sttCompareMode, model.sttCompareLayout) = (.list, .cards)
+        model.selectedJobUID = job.uid
+        guard await wait({ model.sttCompareRows.count == cues.count }) else { return nil }
+        // The checks of every line are done before the scrolling starts, as when a person opens the page.
+        try? await Task.sleep(for: .seconds(4))
+        return ClipSample(job: job, cues: cues, folder: clip.deletingLastPathComponent())
+    }
+}
+
+/// Scrolls a list a little for every frame of the display and adds up how long the main thread works until the next one. That
+/// covers everything: new rows, layout, drawing, the commit to the window server and pictures that arrive in between. The CPU time
+/// of the main thread leaves out what it waits for, which other apps on a busy Mac decide.
+private final class ScrollMeter: NSObject {
+    private let list: NSScrollView
+    private let screen: NSScreen
+    private let step: CGFloat
+    private var link: CADisplayLink?
+    private var busy: [Double] = []
+    private var cpu: [Double] = []
+    private var ticks: [CFTimeInterval] = []
+    private var worked = 0.0
+    private var woke = CACurrentMediaTime()
+    private var cpuStart = 0.0
+    private var frames = 0
+    private var done: CheckedContinuation<Void, Never>?
+
+    init(list: NSScrollView, screen: NSScreen, step: CGFloat) {
+        (self.list, self.screen, self.step) = (list, screen, step)
+    }
+
+    struct Frames: CustomStringConvertible {
+        let busy: [Double]
+        let cpu: [Double]
+        let late: Int
+        let distance: CGFloat
+
+        private func percentile(_ part: Double, of times: [Double]) -> Double {
+            times.isEmpty ? 0 : times.sorted()[min(times.count - 1, Int((Double(times.count) * part).rounded(.up)) - 1)]
+        }
+
+        var description: String {
+            let over = busy.count { $0 > 1_000 / 120 }
+            return String(
+                format: "p50 %.2f ms, p95 %.2f ms, p99 %.2f ms, max %.2f ms, %d of %d frames over 8.33 ms, %d frames late, %.0f pt; "
+                    + "CPU p50 %.2f ms, p95 %.2f ms, p99 %.2f ms",
+                percentile(0.5, of: busy), percentile(0.95, of: busy), percentile(0.99, of: busy), busy.max() ?? 0, over, busy.count,
+                late, distance, percentile(0.5, of: cpu), percentile(0.95, of: cpu), percentile(0.99, of: cpu)
+            )
+        }
+    }
+
+    func run(frames: Int) async -> Frames {
+        self.frames = frames
+        let start = list.contentView.bounds.minY
+        // The last things a pass of the run loop does and the first thing after its sleep.
+        let sleeps = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, .max) { [unowned self] _, _ in
+            MainActor.assumeIsolated { self.worked += CACurrentMediaTime() - self.woke }
+        }
+        let wakes = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue, true, .min) { [unowned self] _, _ in
+            MainActor.assumeIsolated { self.woke = CACurrentMediaTime() }
+        }
+        for observer in [sleeps, wakes] { CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        let link = screen.displayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
+        self.link = link
+        await withCheckedContinuation { continuation in
+            done = continuation
+            link.add(to: .main, forMode: .common)
+        }
+        for observer in [sleeps, wakes] { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        let period = 1.0 / Double(max(60, screen.maximumFramesPerSecond))
+        let late = zip(ticks.dropFirst(), ticks).count { $0 - $1 > period * 1.5 }
+        return Frames(busy: busy.map { $0 * 1_000 }, cpu: cpu.map { $0 * 1_000 }, late: late, distance: abs(list.contentView.bounds.minY - start))
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let now = CACurrentMediaTime(), cpuNow = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9
+        // What came before the first frame is not part of the scrolling.
+        if !ticks.isEmpty {
+            busy.append(worked + now - woke)
+            cpu.append(cpuNow - cpuStart)
+        }
+        ticks.append(now)
+        (worked, woke, cpuStart) = (0, now, cpuNow)
+        guard busy.count < frames else {
+            link.invalidate()
+            self.link = nil
+            done?.resume()
+            done = nil
+            return
+        }
+        let clip = list.contentView
+        var bounds = clip.bounds
+        bounds.origin.y += step
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        list.reflectScrolledClipView(clip)
+    }
+}

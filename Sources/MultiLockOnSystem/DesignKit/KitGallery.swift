@@ -163,39 +163,19 @@ struct KitGalleryView: View {
                         }
 
                         STTCompareCard(
-                            index: 7,
-                            startMs: 56_800,
-                            endMs: 60_950,
-                            cropImage: sampleFrame,
-                            editedText: $sampleCompareText,
-                            isItalic: true,
-                            isTopZone: false,
-                            isDualSpeaker: false,
-                            isTypeset: false,
-                            isVerified: false,
-                            flagReasons: ["STT Meaning Divergence", "Translation QA"],
-                            sttOriginal: "今回は絶対に退かない。",
-                            sttRomanized: "Konkai wa zettai ni hikanai.",
-                            sttEnglish: "This time we will never back down.",
-                            qaSuggestion: "This time, we will never back down.",
+                            line: CompareLine(
+                                index: 7,
+                                startMs: 56_800,
+                                endMs: 60_950,
+                                isItalic: true,
+                                reasons: ["STT Meaning Divergence", "Translation QA"],
+                                original: "今回は絶対に退かない。",
+                                romanized: "Konkai wa zettai ni hikanai.",
+                                english: "This time we will never back down."
+                            ),
+                            text: $sampleCompareText,
                             layers: STTLayerVisibility(),
-                            isSelected: true,
-                            isPlayingAudio: false,
-                            onSelect: { _ in },
-                            onInspectFrame: {},
-                            onToggleAudio: {},
-                            onNudgeStart: { _ in },
-                            onNudgeEnd: { _ in },
-                            onVerify: {},
-                            onToggleItalic: {},
-                            onToggleTopZone: {},
-                            onToggleDualSpeaker: {},
-                            onToggleTypeset: {},
-                            onSplit: {},
-                            onCombine: {},
-                            onDelete: {},
-                            onCopySTTToEditor: { _ in },
-                            onInsertSTTBelow: { _ in }
+                            sample: sampleFrame
                         )
                     }
                 }

@@ -1,0 +1,186 @@
+import AppKit
+import MultiLockOnSystemKit
+import SwiftData
+import Testing
+@testable import MultiLockOnSystem
+
+/// The list of STT Compare with a few rows that show one line after another.
+@Suite("18h STT Compare on screen: a long list", .serialized, .onScreen)
+@MainActor
+struct STTCompareScrollTests {
+    /// Counts what is looked up in the dictionary of macOS.
+    @MainActor
+    private final class Dictionary {
+        private(set) var words = 0
+
+        var counted: SpellingDictionary {
+            SpellingDictionary(
+                unknown: { words, _ in
+                    self.words += words.count
+                    return words.filter { $0.hasPrefix("Ych") }
+                },
+                guesses: { _, _ in [] }, languages: { ["en"] }
+            )
+        }
+    }
+
+    /// Lines that differ in everything a row can show.
+    private func page(_ dictionary: Dictionary, layout: STTCompareLayoutMode, lines: Int = 300) throws -> Page {
+        let page = try Page(lines: lines, layout: layout)
+        for (place, cue) in page.cues.enumerated() {
+            var text = "Line \(place + 1) \(place % 4 == 1 ? "Ychko , wait" : "for the harbor")"
+            if place % 5 == 2 { text += "\nand a second row" }
+            cue.editedText = text
+            if place % 3 == 0 { cue.isVerified = true }
+            if place % 6 == 3 { cue.flagReasonsRaw = CueFlagReason.sttMeaningDivergence.rawValue }
+            cue.sttEnglish = place % 9 == 4 ? "Transcript \(place + 1), which is long enough to wrap in both layouts of the page" : "Transcript"
+            if place % 7 == 5 { (cue.isSignMarked, cue.signComment) = (true, "Sign: note \(place + 1)") }
+        }
+        try page.container.mainContext.save()
+        page.model.spellingDictionary = dictionary.counted
+        page.show(STTComparePage())
+        return page
+    }
+
+    /// The rows in sight from the top: their lines and the texts in their boxes.
+    private func rows(_ list: Page.List, _ page: Page) -> [(line: Int, texts: [String], frame: CGRect)] {
+        page.window.contentView?.layoutSubtreeIfNeeded()
+        guard let document = list.scrollView.documentView else { return [] }
+        return document.subviews.compactMap { row in
+            guard row.frame.intersects(list.scrollView.contentView.bounds),
+                  let handle = page.views(RowHandle.HandleView.self, in: row).first,
+                  let line = page.cues.firstIndex(where: { $0.uid == handle.rowID }) else { return nil }
+            // Parts that a line does not have are far beside the list.
+            let texts = page.views(NSTextField.self, in: row).filter { row.convert($0.bounds, from: $0).minX >= 0 }.map(\.stringValue)
+            return (line, texts, row.frame)
+        }
+        .sorted { $0.frame.minY < $1.frame.minY }
+    }
+
+    private func scroll(_ list: Page.List, to offset: CGFloat) {
+        let clip = list.scrollView.contentView
+        clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: CGPoint(x: 0, y: offset), size: clip.bounds.size)).origin)
+        list.scrollView.reflectScrolledClipView(clip)
+    }
+
+    @Test("Scrolling shows every line whole and in order, builds no row and asks the dictionary for nothing", arguments: STTCompareLayoutMode.allCases)
+    func scrolls(_ layout: STTCompareLayoutMode) async throws {
+        let dictionary = Dictionary(), page = try page(dictionary, layout: layout)
+        defer { page.close() }
+        let list = try await page.list(), reused = try #require((list.scrollView as? ReusedRowScrollView)?.rows)
+        try await page.wait("Every line was checked") { dictionary.words > 0 }
+        try await page.settle()
+        try await page.settle()
+        let looked = dictionary.words, built = reused.builtCount
+        #expect(built < 40, "\(built) rows for \(page.cues.count) lines")
+
+        var seen: Set<Int> = []
+        // Slow, fast, and jumps of several pages, down and up again.
+        for (step, count) in [(24, 60), (90, 60), (700, 12), (2_600, 100), (-90, 40), (-1_900, 100)] as [(CGFloat, Int)] {
+            for number in 0..<count {
+                let before = list.offset
+                scroll(list, to: before + step)
+                // Other tests share the main thread.
+                try await Task.sleep(for: .milliseconds(number % 4 == 0 ? 4 : 1))
+                let rows = rows(list, page), sight = list.scrollView.contentView.bounds
+                try #require(!rows.isEmpty)
+                #expect(rows.map(\.line) == Array(rows[0].line..<rows[0].line + rows.count), "No line is missing or twice")
+                #expect(rows.allSatisfy { $0.texts.first == page.cues[$0.line].editedText }, "A row in sight shows its own text")
+                #expect(rows.allSatisfy { row in
+                    row.texts.dropFirst().filter { $0.hasPrefix("Sign:") } == (page.cues[row.line].isSignMarked ? [page.cues[row.line].signComment] : [])
+                }, "And its own note")
+                #expect(rows[0].line == 0 || rows[0].frame.minY <= sight.minY + 12)
+                #expect(rows.last!.line == page.cues.count - 1 || rows.last!.frame.maxY >= sight.maxY - 12)
+                seen.formUnion(rows.map(\.line))
+                if list.offset == before { break }
+            }
+        }
+        #expect(seen.contains(0) && seen.contains(page.cues.count - 1))
+        #expect(dictionary.words == looked, "Lines that were checked are never checked again")
+        #expect(reused.builtCount - built <= 6, "Rows are used again: \(built), then \(reused.builtCount)")
+
+        // A line that changed is.
+        page.model.updateCueText(uid: page.cues[0].uid, newText: "Ychle for the harbor", undoManager: nil)
+        try await page.wait("The new word was checked") { dictionary.words == looked + 1 }
+    }
+
+    @Test("Rows that were used again drag, select, tag and open their menu for the line they show", arguments: STTCompareLayoutMode.allCases)
+    func usesReusedRows(_ layout: STTCompareLayoutMode) async throws {
+        let page = try page(Dictionary(), layout: layout, lines: 80), uids = page.cues.map(\.uid), model = page.model
+        defer { page.close() }
+        let list = try await page.list()
+        for _ in 0..<30 { scroll(list, to: list.offset + 200) }
+        model.goToCue(uids[40])
+        try await page.wait("The jump arrives") { rows(list, page).contains { $0.line == 40 } }
+        try await page.settle()
+
+        page.drag(from: try list.handle(uids[40]), to: nil)
+        #expect(model.selectedCueUID == uids[40])
+        page.drag(from: try list.handle(uids[41]), to: nil, flags: .shift)
+        #expect(model.lineSelection.ids == [uids[40], uids[41]])
+
+        let row = try #require(list.scrollView.documentView?.subviews.first { page.views(RowHandle.HandleView.self, in: $0).first?.rowID == uids[40] })
+        let click = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: try list.handle(uids[40]).middle, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: page.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        let titles = row.menu(for: click)?.items.map(\.title) ?? []
+        #expect(titles.contains("Move Up") && titles.contains("Combine Selected Lines") && titles.contains("Delete Line"), "\(titles)")
+
+        model.clickCue(uids[40], in: uids, modifiers: [])
+        page.drag(from: try list.handle(uids[40]), to: try list.handle(uids[41]).middle)
+        var next = uids
+        next.swapAt(40, 41)
+        try await page.wait("The line is one further down") { model.sttCompareRows == next }
+        try await page.settle()
+        #expect(rows(list, page).allSatisfy { $0.texts.first == model.fetchCue(uid: next[$0.line])?.editedText || $0.line == 40 || $0.line == 41 })
+    }
+
+    @Test("Parts that a line does not have leave no gap, whether the row had them before or not")
+    func leavesNoGaps() async throws {
+        let page = try Page(lines: 40, layout: .cards)
+        defer { page.close() }
+        for (place, cue) in page.cues.enumerated() { (cue.editedText, cue.sttEnglish) = (place % 2 == 0 ? "Plain" : "Wait , now", "Transcript") }
+        page.show(STTComparePage())
+        let list = try await page.list()
+        func heights() -> [Int: CGFloat] {
+            rows(list, page).reduce(into: [:]) { $0[$1.line] = $1.frame.height }
+        }
+        let fresh = try #require(heights()[0])
+        for _ in 0..<20 { scroll(list, to: list.offset + 400); try await Task.sleep(for: .milliseconds(8)) }
+        scroll(list, to: 0)
+        try await page.settle()
+        #expect(heights()[0] == fresh, "A row that showed a warning before is as tall as a new one")
+
+        // Nor is a line that loses its warning taller than one that never had any.
+        page.model.dismissHygiene(uid: page.cues[1].uid)
+        try await page.wait("The warning takes no room any more") { heights()[1] == fresh }
+        page.model.restoreDismissedHygiene(for: page.cues[1].jobUID)
+        try await page.wait("It is back with its room") { heights()[1].map { $0 > fresh + 20 } == true }
+
+        // Several badges, and none again.
+        page.cues[0].isVerified = true
+        page.cues[0].flagReasonsRaw = CueFlagReason.sttMeaningDivergence.rawValue
+        try await page.settle()
+        page.cues[0].isVerified = false
+        page.cues[0].flagReasonsRaw = ""
+        try await page.wait("The badges take no room any more") { heights()[0] == fresh }
+    }
+
+    @Test("The squiggles of a line are made once, and again only when it changes")
+    func keepsSquiggles() async throws {
+        let dictionary = Dictionary(), page = try page(dictionary, layout: .cards, lines: 40), index = SpellcheckIndex(dictionary: dictionary.counted)
+        defer { page.close() }
+        let job = page.cues[0].jobUID
+        index.readPresets(of: [job], model: page.model)
+        await index.refresh(page.cues, model: page.model)
+        let made = index.drawnLineCount, looked = dictionary.words
+        for _ in 0..<5 {
+            #expect(index.squiggles(in: page.cues[1].editedText, of: page.cues[1]).count == 2)
+            for cue in page.cues { _ = index.squiggles(in: cue.editedText, of: cue) }
+        }
+        #expect(index.drawnLineCount == made && dictionary.words == looked)
+        page.cues[1].editedText = "Ychko is here"
+        #expect(index.squiggles(in: page.cues[1].editedText, of: page.cues[1]).count == 1 && index.drawnLineCount == made + 1)
+    }
+}

@@ -50,8 +50,8 @@ public struct GalleryLayoutSolver: Equatable, Sendable {
         self.spacing = spacing
     }
 
-    /// Two lines of transcripts.
-    static let minPanelHeight: CGFloat = 60
+    /// 18h: the original, its romanization and two lines of English, close together. With less room, the editor shows them.
+    static let minPanelHeight: CGFloat = 72
 
     /// What the video, its controls and the editor share while the filmstrip has its smallest size.
     private var stageHeight: CGFloat { max(0, containerSize.height - filmstripHeight - spacing) }

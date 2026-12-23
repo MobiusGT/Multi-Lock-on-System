@@ -20,7 +20,9 @@ extension AppModel {
 
     /// The still for one cue. The STT Compare row and the sheet it opens both start here.
     func stillDescriptor(for cue: SubtitleCue) -> CueStillDescriptor {
-        let job = fetchJob(uid: cue.jobUID)
+        // Every row of a list asks, and they are nearly always about the same episode.
+        if stillJob?.modelContext == nil || stillJob?.isDeleted == true || stillJob?.uid != cue.jobUID { stillJob = fetchJob(uid: cue.jobUID) }
+        let job = stillJob
         return CueStillDescriptor(
             jobID: cue.jobUID, cueID: cue.uid, sourcePath: job?.sourcePath ?? "",
             startMs: cue.startMs, endMs: cue.endMs, cropFilename: cue.cropFilename,
@@ -41,7 +43,11 @@ extension AppModel {
             directory: stageCache.stage1CropsDirectory(for: descriptor.jobID), filename: descriptor.cropFilename,
             revision: descriptor.revision, cueID: descriptor.cueID, timestamp: descriptor.timestampMs, zone: "", rect: ""
         )
-        if let image = await CropImageCache.shared.image(for: saved) { return Task.isCancelled ? nil : image }
+        if let image = await CropImageCache.shared.image(for: saved) {
+            guard case .row = part else { return Task.isCancelled ? nil : image }
+            let row = await cueStills.keep(image, as: part, for: descriptor)
+            return Task.isCancelled ? nil : row
+        }
         // The synthetic frame shows sample dialogue, so it stands in for a real cue only in test stores.
         guard !Task.isCancelled, Self.drawsSampleFrames,
               let preview = await syntheticStill(for: descriptor), !Task.isCancelled else { return nil }
@@ -198,18 +204,22 @@ extension AppModel {
     func renderedWidthReport(for cue: SubtitleCue) -> RenderedCueWidthReport? {
         guard !cue.isNoise, !cue.isSign,
               !cue.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let job = fetchJob(uid: cue.jobUID),
-              let preset = resolvedPreset(for: job)
+              let style = renderedWidthStyle(for: cue.jobUID)
         else { return nil }
-        let profile = preset.effectiveASSStyleProfile
         let role: ASSStyleRole = cue.zoneRaw == "top" ? .top : .default
         return RenderedWidthMeasureEngine.measureCue(
             cue.editedText,
-            profile: profile,
+            profile: style.profile,
             role: role,
-            playResX: max(320, job.videoWidth),
-            playResY: max(240, job.videoHeight)
+            playResX: style.width,
+            playResY: style.height
         )
+    }
+
+    /// The style and the size of the picture that the lines of an episode are measured with. Nil without a Show Preset.
+    func renderedWidthStyle(for jobUID: UUID) -> RenderedWidthIndex.Style? {
+        guard let job = fetchJob(uid: jobUID), let preset = resolvedPreset(for: job) else { return nil }
+        return .init(profile: preset.effectiveASSStyleProfile, width: max(320, job.videoWidth), height: max(240, job.videoHeight))
     }
 
     /// 12-21b Applies an approved `CueSplitPreview` from `IntelligentCueSplitEngine` in one atomic `⌘Z` step.
@@ -394,8 +404,8 @@ extension AppModel {
 
         // Clear Unknown Term flag on cues whose text already contains the exact canonical term
         let jobCues = fetchCues(for: jobUID)
-        let isKnownWord = knownWordCheck(for: jobUID, lines: jobCues.filter { !$0.isNoise }.map(\.editedText))
-        for cue in jobCues where cue.flagReasons.contains(CueFlagReason.unknownTerm.rawValue) {
+        let isKnownWord = knownWordCheck(for: jobUID, lines: jobCues.filter { !$0.isNoise && !$0.song.isKaraoke }.map(\.editedText))
+        for cue in jobCues where cue.flagReasonsRaw.contains(CueFlagReason.unknownTerm.rawValue) {
             if SubtitleCleanupEngine.detectUnknownTerms(in: cue.editedText, glossary: [], isKnownWord: isKnownWord).isEmpty {
                 cue.flagReasonsRaw = cue.flagReasons
                     .filter { $0 != CueFlagReason.unknownTerm.rawValue }
@@ -671,13 +681,17 @@ extension AppModel {
         guard let job = fetchJob(uid: jobUID) else { return }
         let all = FetchDescriptor<SubtitleCue>(predicate: #Predicate { $0.jobUID == jobUID })
         // Match SubtitleCue.isFlagged using only persisted fields for the count query.
+        let unknownTerm = CueFlagReason.unknownTerm.rawValue
         let flagged = FetchDescriptor<SubtitleCue>(predicate: #Predicate {
             $0.jobUID == jobUID && !$0.isVerified && !$0.isNoise
-                && ($0.flagReasonsRaw != "" || $0.isMissingLineProbe || $0.qaNote != "")
+                && (($0.flagReasonsRaw != "" && !($0.isKaraoke && $0.flagReasonsRaw == unknownTerm))
+                    || $0.isMissingLineProbe || $0.qaNote != "")
         })
         if let count = try? container.mainContext.fetchCount(all) { job.cueCount = count }
         if let count = try? container.mainContext.fetchCount(flagged) { job.flaggedCount = count }
     }
+
+    func isPlayingAudioClip(of uid: UUID) -> Bool { audioClipPlayer.playingCueUID == uid && audioClipPlayer.isPlaying }
 
     func toggleAudioClip(for cue: SubtitleCue, window: ClosedRange<Int>? = nil) {
         let job = fetchJob(uid: cue.jobUID)

@@ -12,7 +12,7 @@ struct STTCompareGallery: View {
     let cue: SubtitleCue
     let rows: [SubtitleCue]
     let layers: STTLayerVisibility
-    let findings: [SubtitleHygieneFinding]
+    let warning: CueHygieneIndex.Warning?
     @Binding var track: HonorificTrack
     @Binding var focus: UUID?
     let spelling: SpellcheckIndex
@@ -51,7 +51,7 @@ struct STTCompareGallery: View {
             let aspectRatio = aspectRatio, layout = Self.layout(in: proxy.size, aspectRatio: aspectRatio)
             VStack(alignment: .leading, spacing: Space.md) {
                 CueStageView(
-                    cue: cue, rows: rows, layers: layers, findings: findings, track: $track, focus: $focus, spelling: spelling, step: step,
+                    cue: cue, rows: rows, layers: layers, warning: warning, track: $track, focus: $focus, spelling: spelling, step: step,
                     lineActions: lineActions,
                     size: CueStageSize(
                         placement: layout.placement, pictureWidth: layout.media.width, editor: layout.editor,
@@ -251,109 +251,5 @@ private struct FilmstripPicture: View {
         .accessibilityLabel("Line \(cue.index)\(cue.isTaggedSign ? ", sign" : "")\(cue.song.label.map { ", \($0)" } ?? ""): \(cue.editedText)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(cue.editedText.isEmpty ? "Show line \(cue.index)" : cue.editedText)
-    }
-}
-
-// MARK: - 18b Full frame
-
-/// The sheet behind a row's thumbnail: the full frame, its line to edit, and the lines before and after it. The editor goes
-/// where the frame gets larger, and the sheet is only as large as the two of them.
-struct CueFrameSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    let index: CueReviewIndex
-    let hygiene: CueHygieneIndex
-    let spelling: SpellcheckIndex
-    let layers: STTLayerVisibility
-    /// The window behind the sheet, which stays visible around it.
-    let window: CGSize
-    @Binding var track: HonorificTrack
-    @State private var focus: UUID?
-    @State private var stillAspect: Double?
-
-    var body: some View {
-        let cue = index.selected(model.selectedCueUID)
-        let probed = cue.flatMap { model.fetchJob(uid: $0.jobUID) }?.probedMediaInfo.displayAspectRatioValue
-        let layout = Self.layout(in: window, aspectRatio: stillAspect ?? probed ?? 16 / 9)
-        VStack(alignment: .leading, spacing: Space.md) {
-            HStack {
-                Text("Frame & Subtitle")
-                    .font(.headline)
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .controlSize(.small)
-                    .help("Close the full frame (Esc)")
-            }
-            .frame(height: Space.xxl)
-            .gridProbe("frame-header", area: "frame-sheet")
-            if let cue {
-                CueStageView(
-                    cue: cue, rows: index.visible, layers: layers, findings: hygiene.findings(for: cue), track: $track,
-                    focus: $focus, spelling: spelling, step: step,
-                    size: CueStageSize(
-                        placement: layout.placement, pictureWidth: layout.media.width, editor: layout.editor, spacing: Space.lg
-                    )
-                ) {
-                    CueStillFrame(cue: cue, next: index.visible.element(after: cue)) { stillAspect = $0 }
-                        .frame(width: layout.media.width, height: layout.media.height)
-                        .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-                        .gridProbe("frame-picture", area: "frame-sheet", edge: "=frame-picture")
-                }
-                .gridProbe("frame-stage", area: "frame-sheet")
-            } else {
-                ContentUnavailableView("No Line", systemImage: "photo", description: Text("Every line was removed."))
-            }
-        }
-        .frame(width: layout.content.width, height: layout.content.height + Self.headerHeight, alignment: .top)
-        .padding(Space.xl)
-        // The sheet follows this size when the shape of the video turns out to be another one. `presentationSizing(.fitted)`
-        // would keep the size it opened with.
-        .gridArea("frame-sheet")
-        .noInitialFocus()
-        .background { ReviewKeyMonitor(tab: .sttCompare, handle: handle) }
-        .onChange(of: focus) { if focus == nil { model.flushPendingCueEdits() } }
-    }
-
-    private static let headerHeight = Space.xxl + Space.md
-
-    static func layout(in window: CGSize, aspectRatio: Double) -> FrameLightboxLayoutSolver.Layout {
-        let most = fitting(window)
-        return FrameLightboxLayoutSolver(
-            containerSize: CGSize(width: most.width - 2 * Space.xl, height: most.height - 2 * Space.xl - headerHeight),
-            mediaAspectRatio: aspectRatio, minEditorHeight: LayoutMetric.stageEditorHeight,
-            minEditorWidth: LayoutMetric.stageEditorMinWidth, maxEditorWidth: LayoutMetric.stageEditorMaxWidth, spacing: Space.lg
-        ).layout
-    }
-
-    /// The whole sheet with its header and margins.
-    static func size(in window: CGSize, aspectRatio: Double) -> CGSize {
-        let content = layout(in: window, aspectRatio: aspectRatio).content
-        return CGSize(width: content.width + 2 * Space.xl, height: content.height + headerHeight + 2 * Space.xl)
-    }
-
-    /// As large as the window allows with some of it left to see.
-    static func fitting(_ window: CGSize) -> CGSize {
-        func side(_ length: CGFloat, _ range: ClosedRange<CGFloat>) -> CGFloat {
-            (min(max(length - 2 * Space.section, range.lowerBound), range.upperBound) / 4).rounded(.down) * 4
-        }
-        return CGSize(width: side(window.width, 720...1280), height: side(window.height, 440...860))
-    }
-
-    private func step(_ delta: Int) {
-        focus = nil
-        model.goToCue(index.step(from: index.selected(model.selectedCueUID)?.uid, by: delta))
-    }
-
-    /// The sheet has no sound and no approvals, so it takes the other review keys without a use for them.
-    private func handle(_ key: ReviewKey) -> Bool {
-        switch key {
-        case .step(let delta), .side(let delta): step(delta)
-        case .edit: focus = index.selected(model.selectedCueUID)?.uid
-        // Escape closes the sheet.
-        case .clearSelection: return false
-        default: break
-        }
-        return true
     }
 }

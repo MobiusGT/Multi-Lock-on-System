@@ -12,6 +12,7 @@
 #        APP_SNAPSHOT_PAGES=preset-saving,settings-dependencies,settings-engine-models tools/snap.sh  the save status, names and
 #                                                      sheets of Show Presets, the model lists with the GPU memory limit, and the
 #                                                      local model pickers with installed, deleted and no models and the API keys
+#        APP_SNAPSHOT_PAGES=stt-scroll tools/snap.sh   how long the frames of STT Compare take while a list of 460 lines scrolls
 #        APP_SNAPSHOT_SIZE=880x560 tools/snap.sh   main window size in points
 #        APP_SNAPSHOT_MODE=dark tools/snap.sh      one of light and dark
 #        tools/snap.sh -AppleShowScrollBars Always

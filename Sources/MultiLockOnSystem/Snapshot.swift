@@ -211,6 +211,10 @@ enum Snapshot {
                     resize()
                     await captureSTTEditing(model: model, dir: dir, mode: mode)
                 }
+                if measuresScrolling, mode == modes.first {
+                    resize()
+                    await measureSTTScroll(model: model)
+                }
                 if only?.contains("season-matrix") == true {
                     resize()
                     model.sidebar = .captureQueue
@@ -1243,8 +1247,8 @@ enum Snapshot {
     }
 
     /// macOS may hold the focus back while another app is in use.
-    static func makeKey(_ window: NSWindow) async -> Bool {
-        for _ in 0..<25 where !window.isKeyWindow {
+    static func makeKey(_ window: NSWindow, seconds: Int = 5) async -> Bool {
+        for _ in 0..<(5 * seconds) where !window.isKeyWindow {
             NSRunningApplication.current.activate(options: [.activateAllWindows])
             NSApp.activate()
             window.makeKeyAndOrderFront(nil)

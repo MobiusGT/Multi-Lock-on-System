@@ -152,7 +152,7 @@ struct SectionCard<Content: View>: View {
 }
 
 /// Lays views out left to right at their ideal width and starts a new line when the next one does not fit.
-/// `.rowTrailing()` pushes a view, and what follows it, to the right end of its line.
+/// `.rowTrailing()` pushes a view, and what follows it, to the right end of its line. A view without a size leaves no gap.
 nonisolated struct WrappingRow: Layout {
     let spacing: CGFloat
 
@@ -188,8 +188,10 @@ nonisolated struct WrappingRow: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let lines = lines(for: subviews, width: bounds.width, cache: &cache)
+        for (subview, size) in zip(subviews, cache.ideal ?? []) where size == .zero { subview.place(at: bounds.origin, proposal: .unspecified) }
         var y = bounds.minY
-        for line in lines(for: subviews, width: bounds.width, cache: &cache) {
+        for line in lines {
             var x = bounds.minX
             for (index, size) in line.items {
                 if subviews[index][Trailing.self] { x = max(x, bounds.maxX - line.width(from: index, spacing: spacing)) }
@@ -216,7 +218,7 @@ nonisolated struct WrappingRow: Layout {
         let ideal = cache.ideal ?? subviews.map { $0.sizeThatFits(.unspecified) }
         cache.ideal = ideal
         var lines: [Line] = []
-        for index in subviews.indices {
+        for index in subviews.indices where ideal[index] != .zero {
             var size = ideal[index]
             if size.width > width { size = subviews[index].sizeThatFits(.init(width: width, height: nil)) }
             // Layout rounds widths, so a line that fits exactly may measure a hair wider here.

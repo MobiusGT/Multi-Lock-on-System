@@ -33,7 +33,7 @@ struct STTComparePage: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        STTCompareWorkspace(jobID: model.selectedJobUID)
+        STTCompareWorkspace(jobID: model.selectedJobUID, dictionary: model.spellingDictionary)
             .id(Workspace(jobUID: model.selectedJobUID, session: model.sttCompareSession))
     }
 
@@ -107,10 +107,7 @@ private struct STTCompareWorkspace: View {
     @Environment(\.openWindow) private var openWindow
     @Query private var activeJobCues: [SubtitleCue]
     @Query private var presets: [ShowPreset]
-    @State private var index = CueReviewIndex(followsListOrder: true)
-    @State private var hygiene = CueHygieneIndex()
-    @State private var spelling = SpellcheckIndex()
-    @State private var reorder = RowReorder()
+    @State private var list: STTCompareList
     @State private var track = HonorificTrack.enm
     @State private var chip: ReviewChip?
     @State private var showWaveform = false
@@ -118,7 +115,8 @@ private struct STTCompareWorkspace: View {
     @State private var qcFixableCount = 0
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
 
-    init(jobID: UUID?) {
+    init(jobID: UUID?, dictionary: SpellingDictionary) {
+        _list = State(initialValue: STTCompareList(dictionary: dictionary))
         if let jobID {
             _activeJobCues = Query(filter: #Predicate<SubtitleCue> { $0.jobUID == jobID }, sort: \.index)
         } else {
@@ -132,48 +130,37 @@ private struct STTCompareWorkspace: View {
         let revision: Int
     }
 
-    /// What decides which words are correct. A new term clears its underlines in every row at once.
+    /// What decides which words are correct and how wide a line is. A new term clears its underlines in every row at once.
     private struct PresetTerms: Equatable {
         let glossaries: [String]
         let characters: [String?]
         let languages: [String]
+        let styles: [String?]
+        let fonts: [ASSStyleOptions]
 
         init(_ presets: [ShowPreset]) {
             glossaries = presets.map(\.glossaryEntriesJSON)
             characters = presets.map(\.characterSheetJSON)
             languages = presets.map(\.sourceLanguage)
+            styles = presets.map(\.assStyleProfileJSON)
+            fonts = presets.map(\.assStyleOptions)
         }
     }
 
-    /// The line that is being typed in.
-    @State private var focusedCueUID: UUID?
-    /// How many locked lines the last tag on the selection left out.
-    @State private var tagNote: String?
-    @State private var showsFrame = false
-    /// The line whose picture opened the sheet.
-    @State private var frameCueUID: UUID?
     @State private var windowSize = CGSize.zero
 
+    private var index: CueReviewIndex { list.index }
     private var alignedCues: [SubtitleCue] { index.visible }
     private var selectedCue: SubtitleCue? { index.selected(model.selectedCueUID) }
-    /// The episode that the buttons and counts of this page are about. Without a selected one, the list shows every episode, and
-    /// this is the one of the selected line.
-    private var rewrapJobUID: UUID? { model.selectedJobUID ?? index.selectedEpisode(model.selectedCueUID) }
-    private var episodeCues: [SubtitleCue] { rewrapJobUID.flatMap { index.cuesByEpisode[$0] } ?? [] }
+    private var rewrapJobUID: UUID? { list.episode(model) }
+    private var episodeCues: [SubtitleCue] { list.episodeCues(model) }
 
     private func refresh(rebuild: Bool = false) {
         if rebuild { index.rebuild(activeJobCues) }
         index.refresh(filter: nil, search: search, chip: chip)
+        list.forgetValues()
         model.sttCompareRows = index.visible.map(\.uid)
         if model.selectedCueUID != selectedCue?.uid { model.selectedCueUID = selectedCue?.uid }
-    }
-
-    private var layerVisibility: STTLayerVisibility {
-        STTLayerVisibility(
-            showOriginal: model.showSTTOriginal,
-            showRomanized: model.showSTTRomanized,
-            showEnglish: model.showSTTEnglish
-        )
     }
 
     private var subtitleText: String {
@@ -279,10 +266,7 @@ private struct STTCompareWorkspace: View {
             } else if model.sttCompareMode == .gallery {
                 gallery
             } else {
-                RevealingList(positions: index.positions) {
-                    if model.sttCompareLayout == .cards { cardsScrollView } else { compactSplitTableView }
-                }
-                .liftsRows(of: reorder, radius: model.sttCompareLayout == .cards ? Radius.md : Radius.sm)
+                STTCompareRowList(list: list)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -294,22 +278,27 @@ private struct STTCompareWorkspace: View {
         .kitMotion(.smooth, value: showWaveform)
         .background { ReviewKeyMonitor(tab: .sttCompare, handle: triage) }
         .onChange(of: activeJobCues, initial: true) { refresh(rebuild: true) }
-        .onChange(of: index.revision) { reorder.whileLanding { refresh(rebuild: true) } }
-        .onChange(of: PresetTerms(presets), initial: true) { spelling.readPresets(of: Set(index.cuesByEpisode.keys), model: model) }
-        .onChange(of: model.lineSelection) { tagNote = nil }
+        .onChange(of: index.revision) { list.reorder.whileLanding { refresh(rebuild: true) } }
+        .onChange(of: PresetTerms(presets), initial: true) {
+            list.spelling.readPresets(of: Set(index.cuesByEpisode.keys), model: model)
+            list.widths.readStyles(of: Set(index.cuesByEpisode.keys), model: model)
+        }
+        .onChange(of: model.lineSelection) { list.tagNote = nil }
         .onChange(of: chip) { refresh() }
         .onChange(of: model.sttCompareMode) {
-            focusedCueUID = nil
+            list.focusedCueUID = nil
             // The list comes back at the line that the gallery showed last.
             if model.sttCompareMode == .list { model.goToCue(model.selectedCueUID) }
         }
         .task(id: HygieneKey(cues: activeJobCues, revision: index.revision)) {
             // While someone types, a new warning waits for a pause. Anything else shows at once.
-            if focusedCueUID != nil {
+            if list.focusedCueUID != nil {
                 do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
             }
-            await hygiene.refresh(activeJobCues)
-            await spelling.refresh(activeJobCues, model: model)
+            list.widths.readStyles(of: Set(index.cuesByEpisode.keys), model: model)
+            await list.hygiene.refresh(activeJobCues)
+            await list.widths.refresh(activeJobCues)
+            await list.spelling.refresh(activeJobCues, model: model)
         }
         .onGeometryChange(for: CGSize.self) { proxy in
             let frame = proxy.frame(in: .global)
@@ -416,7 +405,7 @@ private struct STTCompareWorkspace: View {
             model.audioClipPlayer.stop()
             model.voiceClipAudition.stop()
         }
-        .onChange(of: focusedCueUID) { _, newValue in
+        .onChange(of: list.focusedCueUID) { _, newValue in
             if let newValue { model.selectedCueUID = newValue }
             else { model.flushPendingCueEdits() }
         }
@@ -446,11 +435,14 @@ private struct STTCompareWorkspace: View {
             if index.nearDuplicates.isEmpty, chip == .nearDuplicate { chip = nil }
             refresh()
         }
-        .sheet(isPresented: $showsFrame) {
+        .sheet(isPresented: $list.showsFrame) {
             // The list follows only when the sheet went to another line.
-            if model.selectedCueUID != frameCueUID { model.goToCue(model.selectedCueUID) }
+            if model.selectedCueUID != list.frameCueUID { model.goToCue(model.selectedCueUID) }
         } content: {
-            CueFrameSheet(index: index, hygiene: hygiene, spelling: spelling, layers: layerVisibility, window: windowSize, track: $track)
+            CueFrameSheet(
+                index: index, hygiene: list.hygiene, spelling: list.spelling, layers: STTLayerVisibility(model), window: windowSize,
+                track: $track
+            )
         }
     }
 
@@ -499,7 +491,7 @@ private struct STTCompareWorkspace: View {
             }
 
             if let jobUID = rewrapJobUID, !activeJobCues.isEmpty {
-                HygieneFixControls(report: hygiene.report(for: jobUID)) {
+                HygieneFixControls(report: list.hygiene.report(for: jobUID)) {
                     model.autoFixHygiene(in: .job(jobUID), undoManager: undoManager)
                 } restore: {
                     model.restoreDismissedHygiene(for: jobUID, undoManager: undoManager)
@@ -535,155 +527,7 @@ private struct STTCompareWorkspace: View {
         .help(help)
     }
 
-    // MARK: - 4-Layer Card List View
-
-    private var cardsScrollView: some View {
-        let picked = model.lineSelection.ids
-        let combineIssue = model.combineIssue(in: episodeCues)
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: Space.md) {
-                ForEach(alignedCues, id: \.uid) { cue in
-                    STTCompareCard(
-                        index: cue.index,
-                        startMs: cue.startMs,
-                        endMs: cue.endMs,
-                        cropImage: nil,
-                        sourceCue: cue,
-                        onBookmark: { model.toggleCueBookmark(uid: cue.uid, undoManager: undoManager) },
-                        editedText: Binding(
-                            get: { cue.editedText },
-                            set: { newValue in
-                                model.updateCueText(
-                                    uid: cue.uid,
-                                    newText: newValue,
-                                    logReleaseNoteIfTracked: true,
-                                    rationale: "Inline STT Compare edit",
-                                    undoManager: undoManager
-                                )
-                            }
-                        ),
-                        isItalic: cue.isItalic,
-                        isTopZone: cue.zoneRaw == "top",
-                        isDualSpeaker: cue.isDualSpeaker,
-                        isTypeset: cue.isTypeset,
-                        isVerified: cue.isVerified,
-                        flagReasons: cue.flagReasons,
-                        sttOriginal: cue.sttOriginal,
-                        sttRomanized: cue.sttRomanized,
-                        sttEnglish: cue.sttEnglish,
-                        qaSuggestion: cue.qaSuggestion,
-                        speakerLabel: cue.sttSpeakerLabel,
-                        reconciliationTooltip: cue.sttReconciliationTooltip,
-                        reviewControls: reviewControls(for: cue),
-                        handle: handle(for: cue),
-                        sign: SignTag(cue, model: model, undoManager: undoManager),
-                        song: cue.song,
-                        tags: LineTagButtons(cue, model: model, undoManager: undoManager),
-                        hygiene: HygieneCallout(hygiene.findings(for: cue), of: cue, model: model, undoManager: undoManager),
-                        layers: layerVisibility,
-                        isNearDuplicate: index.nearDuplicateIDs.contains(cue.uid),
-                        isSelected: (focusedCueUID ?? model.selectedCueUID) == cue.uid || picked.contains(cue.uid),
-                        isPlayingAudio: model.audioClipPlayer.playingCueUID == cue.uid && model.audioClipPlayer.isPlaying,
-                        focus: $focusedCueUID,
-                        spelling: spelling,
-                        onSelect: { click(cue.uid, $0) },
-                        onInspectFrame: {
-                            openFrameSheet(for: cue)
-                        },
-                        onToggleAudio: {
-                            model.selectedCueUID = cue.uid
-                            model.toggleAudioClip(for: cue)
-                        },
-                        onNudgeStart: { delta in
-                            model.nudgeCueTiming(uid: cue.uid, deltaStartMs: delta, deltaEndMs: 0, undoManager: undoManager)
-                        },
-                        onNudgeEnd: { delta in
-                            model.nudgeCueTiming(uid: cue.uid, deltaStartMs: 0, deltaEndMs: delta, undoManager: undoManager)
-                        },
-                        onVerify: {
-                            verifyAndJumpNext(cue: cue)
-                        },
-                        onToggleItalic: {
-                            model.selectedCueUID = cue.uid
-                            model.toggleSelectedCueItalic(undoManager: undoManager)
-                        },
-                        onToggleTopZone: {
-                            model.selectedCueUID = cue.uid
-                            model.toggleSelectedCueTopZone(undoManager: undoManager)
-                        },
-                        onToggleDualSpeaker: {
-                            model.selectedCueUID = cue.uid
-                            model.toggleSelectedCueDualSpeaker(undoManager: undoManager)
-                        },
-                        onToggleTypeset: {
-                            model.toggleCueTypeset(uid: cue.uid, undoManager: undoManager)
-                        },
-                        onSplit: {
-                            model.openSplit(cue)
-                        },
-                        combineCount: picked.contains(cue.uid) ? picked.count : 1,
-                        combineIssue: picked.contains(cue.uid) ? combineIssue : nil,
-                        combineNext: nextLine(after: cue),
-                        onCombine: {
-                            model.combineLines(at: cue.uid, undoManager: undoManager)
-                        },
-                        onDelete: {
-                            model.deleteCue(uid: cue.uid, undoManager: undoManager)
-                        },
-                        onCopySTTToEditor: { sttText in
-                            model.updateCueText(
-                                uid: cue.uid,
-                                newText: sttText,
-                                logReleaseNoteIfTracked: true,
-                                rationale: "Copied aligned English STT translation into editor",
-                                undoManager: undoManager
-                            )
-                        },
-                        onInsertSTTBelow: { sttText in
-                            let combined = cue.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? sttText
-                                : "\(cue.editedText)\n\(sttText)"
-                            model.updateCueText(
-                                uid: cue.uid,
-                                newText: combined,
-                                logReleaseNoteIfTracked: true,
-                                rationale: "Inserted aligned English STT line below OCR text",
-                                undoManager: undoManager
-                            )
-                        },
-                        isPolishDisabled: model.isCueVectorDrawing(cue),
-                        onPolishLine: {
-                            model.openDialoguePolisher(forCueUID: cue.uid)
-                        },
-                        locks: cue.cueLocks,
-                        renderedWidthReport: model.renderedWidthReport(for: cue),
-                        onToggleTextLock: {
-                            model.toggleCueTextLock(uid: cue.uid, undoManager: undoManager)
-                        },
-                        onToggleTimingLock: {
-                            model.toggleCueTimingLock(uid: cue.uid, undoManager: undoManager)
-                        }
-                    )
-                    .reorderRow(cue.uid, in: reorder)
-                    .contextMenu { rowMenu(for: cue) }
-                    .id(cue.uid)
-                }
-            }
-            .gridProbe("stt-cards", area: "page")
-            .padding(.horizontal, Space.margin)
-            .padding(.top, Space.md)
-            .padding(.bottom, Space.margin)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-    }
-
-    // MARK: - Actions of a Row
-
-    /// A click selects one line, ⇧ every line up to it, and ⌘ adds or removes it. Picking lines ends the typing.
-    private func click(_ uid: UUID, _ modifiers: NSEvent.ModifierFlags) {
-        if focusedCueUID != uid || !modifiers.isDisjoint(with: [.shift, .command]) { focusedCueUID = nil }
-        model.clickCue(uid, in: alignedCues.map(\.uid), modifiers: modifiers)
-    }
+    // MARK: - Selection
 
     /// Actions on every selected line.
     private func selectionBar(_ picked: Set<UUID>) -> some View {
@@ -694,69 +538,14 @@ private struct STTCompareWorkspace: View {
                 active: Set(LineTag.allCases.filter { tag in !open.isEmpty && open.allSatisfy(tag.isOn) }), isLocked: open.isEmpty,
                 count: picked.count
             ) { tag in
-                tagNote = model.toggleTag(tag, on: picked, undoManager: undoManager).message
+                list.tagNote = model.toggleTag(tag, on: picked, undoManager: undoManager).message
             },
-            combineIssue: model.combineIssue(in: episodeCues), note: tagNote,
+            combineIssue: model.combineIssue(in: episodeCues), note: list.tagNote,
             combine: { if let uid = picked.first { model.combineLines(at: uid, undoManager: undoManager) } },
             clear: { model.lineSelection = LineSelection() }
         )
         .gridProbe("stt-selection", area: "", edge: "=stt-selection")
         .padding(.horizontal, Space.margin)
-    }
-
-    private func handle(for cue: SubtitleCue) -> RowHandle {
-        let uid = cue.uid
-        return RowHandle(
-            id: uid, label: "Move line \(cue.index)", reorder: reorder,
-            spacing: model.sttCompareLayout == .cards ? Space.md : Space.xs,
-            moving: { model.lineTargets(uid) },
-            rows: { model.sttCompareRows(inEpisodeOf: uid) },
-            select: { click(uid, $0) },
-            move: { model.moveCues($0, to: $1, undoManager: undoManager) },
-            step: { model.moveCue(uid, by: $0, undoManager: undoManager) }
-        )
-    }
-
-    /// The row above (-1) or below (1) a line. Nil at the end of its episode.
-    private func row(_ step: Int, from cue: SubtitleCue) -> SubtitleCue? {
-        guard let place = index.positions[cue.uid], alignedCues.indices.contains(place + step) else { return nil }
-        let row = alignedCues[place + step]
-        return row.jobUID == cue.jobUID ? row : nil
-    }
-
-    /// Names the row below for **Combine with Next**. Empty for the last row.
-    private func nextLine(after cue: SubtitleCue) -> String {
-        row(1, from: cue).map { "line \($0.index)" } ?? ""
-    }
-
-    /// Everything that needs no pointer: moving a line, combining it, tagging it and deleting it.
-    @ViewBuilder
-    private func rowMenu(for cue: SubtitleCue) -> some View {
-        let uid = cue.uid, picked = model.lineSelection.ids
-        let count = picked.contains(uid) ? picked.count : 1
-        let isLast = row(1, from: cue) == nil
-        Button("Move Up", systemImage: "arrow.up") { model.moveCue(uid, by: -1, undoManager: undoManager) }
-            .disabled(row(-1, from: cue) == nil)
-        Button("Move Down", systemImage: "arrow.down") { model.moveCue(uid, by: 1, undoManager: undoManager) }
-            .disabled(isLast)
-        Divider()
-        Button(CombineLinesCopy.title(selected: count), systemImage: "arrow.triangle.merge") {
-            model.combineLines(at: uid, undoManager: undoManager)
-        }
-        .disabled(count < 2 && isLast)
-        LineTagMenuItems(cue: cue, targets: model.lineTargets(uid)) { tag, targets in
-            tagNote = model.toggleTag(tag, on: targets, undoManager: undoManager).message
-        }
-        if !cue.dismissedHygieneRaw.isEmpty {
-            Button("Restore Dismissed Warnings", systemImage: "arrow.uturn.backward") {
-                model.restoreDismissedHygiene(for: cue.jobUID, uid: uid, undoManager: undoManager)
-            }
-        }
-        Divider()
-        MarkSongButtons { model.markSelectionAsSong($0, at: uid, undoManager: undoManager) }
-        Divider()
-        Button("Delete Line", systemImage: "trash", role: .destructive) { model.deleteCue(uid: uid, undoManager: undoManager) }
-            .disabled(!cue.cueLocks.permits(structural: true))
     }
 
     // MARK: - Gallery
@@ -766,15 +555,15 @@ private struct STTCompareWorkspace: View {
         if let cue = selectedCue {
             let picked = model.lineSelection.ids
             STTCompareGallery(
-                cue: cue, rows: alignedCues, layers: layerVisibility, findings: hygiene.findings(for: cue), track: $track,
-                focus: $focusedCueUID, spelling: spelling,
+                cue: cue, rows: alignedCues, layers: STTLayerVisibility(model), warning: list.hygiene.warning(for: cue), track: $track,
+                focus: $list.focusedCueUID, spelling: list.spelling,
                 select: { uid in
-                    focusedCueUID = nil
+                    list.focusedCueUID = nil
                     model.selectedCueUID = uid
                 },
                 step: step,
                 lineActions: .init(
-                    next: nextLine(after: cue), combineCount: max(1, picked.count),
+                    next: list.nextLine(after: cue), combineCount: max(1, picked.count),
                     combineIssue: model.combineIssue(in: episodeCues),
                     combine: { model.combineLines(at: cue.uid, undoManager: undoManager) },
                     delete: { model.deleteCue(uid: cue.uid, undoManager: undoManager) }
@@ -784,212 +573,8 @@ private struct STTCompareWorkspace: View {
     }
 
     private func step(_ delta: Int) {
-        if model.sttCompareMode == .gallery { focusedCueUID = nil }
+        if model.sttCompareMode == .gallery { list.focusedCueUID = nil }
         model.goToCue(index.step(from: selectedCue?.uid, by: delta))
-    }
-
-    private func reviewControls(for cue: SubtitleCue) -> KitCueReviewControls {
-        KitCueReviewControls(reviewing: cue, model: model, undoManager: undoManager)
-    }
-
-    // MARK: - Compact Split-Table View
-
-    private var compactSplitTableView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                // Column Headers
-                HStack(spacing: Space.md) {
-                    Text("Cue / Time")
-                        .frame(width: 180, alignment: .leading)
-                    Text("Editable OCR Subtitle")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("Aligned Audio STT Layers")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, Space.md)
-                .padding(.vertical, Space.xs)
-
-                Divider()
-
-                LazyVStack(alignment: .leading, spacing: Space.xs) {
-                    ForEach(alignedCues, id: \.uid) { cue in
-                        compactSplitRow(for: cue)
-                            .reorderRow(cue.uid, in: reorder)
-                            .contextMenu { rowMenu(for: cue) }
-                            .id(cue.uid)
-                    }
-                }
-            }
-            .gridProbe("stt-table", area: "page")
-            .padding(.horizontal, Space.margin)
-            .padding(.top, Space.md)
-            .padding(.bottom, Space.margin)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-    }
-
-    private func compactSplitRow(for cue: SubtitleCue) -> some View {
-        let isSelected = (focusedCueUID ?? model.selectedCueUID) == cue.uid || model.lineSelection.ids.contains(cue.uid)
-        let hasDivergence = cue.hasSTTMismatch
-        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-        let sign = SignTag(cue, model: model, undoManager: undoManager)
-
-        return HStack(alignment: .top, spacing: Space.md) {
-            // Column 1: Handle, Index, Time, Zone and Sign, Audio Play, Verify
-            HStack(alignment: .top, spacing: Space.sm) {
-                handle(for: cue)
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    HStack(spacing: Space.xs) {
-                        Text(cue.numberLabel)
-                            .font(.caption.weight(.semibold))
-                            .monospacedDigit()
-                        ReviewBookmarkButton(marked: cue.isBookmarked) {
-                            model.toggleCueBookmark(uid: cue.uid, undoManager: undoManager)
-                        }
-                        if index.nearDuplicateIDs.contains(cue.uid) { NearDuplicateMark() }
-                        if cue.isVerified {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(Surface.success)
-                        }
-                    }
-                    Text(SubtitleCue.formatMs(cue.startMs))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    WrappingRow(spacing: Space.xs) {
-                        if cue.zoneRaw == ZoneKind.top.rawValue {
-                            StatusBadge(title: "Top", symbol: "arrow.up.to.line", tone: .info)
-                                .help("Shown at the top of the picture (\\an8)")
-                        }
-                        if sign.isSign { SignBadge(comment: sign.comment) }
-                        SongBadge(song: cue.song)
-                        if !cue.sttSpeakerLabel.isEmpty {
-                            StatusBadge(title: cue.sttSpeakerLabel, symbol: "person.wave.2", tone: .info)
-                                .help(cue.sttReconciliationTooltip.isEmpty ? "Speaker \(cue.sttSpeakerLabel)" : cue.sttReconciliationTooltip)
-                        }
-                    }
-                    HStack(spacing: Space.xs) {
-                        let playing = model.audioClipPlayer.playingCueUID == cue.uid && model.audioClipPlayer.isPlaying
-                        Button {
-                            model.selectedCueUID = cue.uid
-                            model.toggleAudioClip(for: cue)
-                        } label: {
-                            Image(systemName: playing ? "stop.fill" : "play.fill")
-                                .font(.caption2)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .accessibilityLabel(playing ? "Stop audio clip for cue #\(cue.index)" : "Play audio clip for cue #\(cue.index)")
-                        .help("Play audio clip (⌥Space)")
-
-                        Button {
-                            verifyAndJumpNext(cue: cue)
-                        } label: {
-                            Image(systemName: "checkmark")
-                                .font(.caption2)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .accessibilityLabel("Verify cue #\(cue.index) and advance")
-                        .help("Verify & advance (⌘Return)")
-
-                        let isDrawing = model.isCueVectorDrawing(cue)
-                        Button {
-                            model.openDialoguePolisher(forCueUID: cue.uid)
-                        } label: {
-                            Image(systemName: "sparkles")
-                                .font(.caption2)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .disabled(isDrawing)
-                        .accessibilityLabel("Polish cue #\(cue.index)")
-                        .help(
-                            isDrawing
-                                ? "Disabled for \\p[1-9] vector drawing cues"
-                                : "Open Single-Line AI Dialogue Polisher (⇧⌘P)"
-                        )
-                    }
-                }
-            }
-            .frame(width: 180, alignment: .leading)
-
-            // Column 2: Inline Editable OCR
-            VStack(alignment: .leading, spacing: Space.xs) {
-                let review = reviewControls(for: cue)
-                SpelledTextField(
-                    title: "Subtitle text",
-                    text: Binding(
-                        get: { cue.editedText },
-                        set: { newValue in
-                            model.updateCueText(
-                                uid: cue.uid,
-                                newText: newValue,
-                                logReleaseNoteIfTracked: true,
-                                rationale: "Inline STT table edit",
-                                undoManager: undoManager
-                            )
-                        }
-                    ),
-                    cue: cue, spelling: spelling, style: .callout, lines: 1...3, focus: $focusedCueUID,
-                    onClick: { click(cue.uid, $0) }
-                )
-                .kitConfidenceOutline(review.confidence, radius: Radius.xs)
-                .help("Edit the OCR subtitle text for this cue.")
-
-                HygieneCallout(hygiene.findings(for: cue), of: cue, model: model, undoManager: undoManager)
-                WrappingRow(spacing: Space.xs) {
-                    review
-                    SignTagButton(tag: sign)
-                    SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager))
-                }
-                if sign.isSign { SignCommentField(tag: sign) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            // Column 3: Synchronized STT tracks + Copy button
-            VStack(alignment: .leading, spacing: 2) {
-                if layerVisibility.showOriginal && !cue.sttOriginal.isEmpty {
-                    Text(cue.sttOriginal)
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                }
-                if layerVisibility.showRomanized && !cue.sttRomanized.isEmpty {
-                    Text(cue.sttRomanized)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                if layerVisibility.showEnglish && !cue.sttEnglish.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                        Text(cue.sttEnglish)
-                            .font(.caption)
-                            .foregroundStyle(hasDivergence ? Surface.warning : Palette.accentText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Copy") {
-                            model.updateCueText(
-                                uid: cue.uid,
-                                newText: cue.sttEnglish,
-                                logReleaseNoteIfTracked: true,
-                                rationale: "Copied English STT from Split Table",
-                                undoManager: undoManager
-                            )
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .help("Copy English STT translation into OCR editor")
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, Space.md)
-        .padding(.vertical, Space.sm)
-        .background(isSelected ? Palette.accentSoft : Surface.card, in: shape)
-        .overlay(shape.strokeBorder(isSelected ? Palette.accent : Surface.hairline, lineWidth: isSelected ? 1.5 : 1))
-        .contentShape(shape)
-        .onTapGesture { click(cue.uid, NSEvent.modifierFlags) }
     }
 
     // MARK: - Empty State
@@ -1036,8 +621,8 @@ private struct STTCompareWorkspace: View {
         case .timing:
             if !cue.userApprovedTiming { model.toggleCueTimingApproval(uid: cue.uid, undoManager: undoManager) }
         case .bookmark: model.toggleCueBookmark(uid: cue.uid, undoManager: undoManager)
-        case .edit: focusedCueUID = cue.uid
-        case .verify: verifyAndJumpNext(cue: cue)
+        case .edit: list.focusedCueUID = cue.uid
+        case .verify: list.verifyAndJumpNext(cue, model, undoManager)
         default: return false
         }
         return true
@@ -1048,45 +633,4 @@ private struct STTCompareWorkspace: View {
         model.sttCompareMode == .gallery && model.galleryVideo != nil && model.galleryVideo?.state != .missing
     }
 
-    private func verifyAndJumpNext(cue: SubtitleCue) {
-        let ids = alignedCues.map(\.uid)
-        model.verifyCueAndAdvance(uid: cue.uid, visibleCueUIDs: ids, undoManager: undoManager)
-        model.goToCue(model.selectedCueUID)
-        if let nextUID = model.selectedCueUID {
-            focusedCueUID = nextUID
-        }
-    }
-
-    private func openFrameSheet(for cue: SubtitleCue) {
-        focusedCueUID = nil
-        model.selectedCueUID = cue.uid
-        frameCueUID = cue.uid
-        showsFrame = true
-    }
-}
-
-/// Scrolls to a line only when a jump asks for it. Selecting a line, or typing in it, leaves the list where it is.
-private struct RevealingList<Content: View>: View {
-    @Environment(AppModel.self) private var model
-    let positions: [UUID: Int]
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            content
-                .onChange(of: model.cueToReveal, initial: true) { reveal(with: proxy) }
-                // The line of a jump can be missing until the list has loaded, or until its filter is off.
-                .onChange(of: positions.count) { reveal(with: proxy) }
-        }
-    }
-
-    private func reveal(with proxy: ScrollViewProxy) {
-        guard let target = model.cueToReveal, positions[target.uid] != nil else { return }
-        model.cueToReveal = nil
-        // The rows of a list that has just appeared, or changed its order, have no place yet.
-        Task {
-            await Task.yield()
-            proxy.scrollTo(target.uid, anchor: target.isCentered ? .center : nil)
-        }
-    }
 }

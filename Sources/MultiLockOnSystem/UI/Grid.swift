@@ -3,7 +3,7 @@ import SwiftUI
 /// The spacing scale. Every padding, spacing, and size sits on a 4 pt grid.
 ///   APP_GRID=1 MultiLockOnSystem     draw the grid, margins, and probes over the window
 /// Snapshot mode also writes <page>-<mode>-layout.json, checked by tools/check-layout.swift.
-enum Space {
+nonisolated enum Space {
     static let xs: CGFloat = 4
     static let sm: CGFloat = 8
     static let md: CGFloat = 12
@@ -34,7 +34,8 @@ extension View {
 @Observable
 final class GridProbes {
     static let shared = GridProbes()
-    static let enabled = ProcessInfo.processInfo.environment["APP_SNAPSHOT"] != nil
+    /// Off while scrolling is measured, because a probe in the list would work on every frame.
+    static let enabled = (ProcessInfo.processInfo.environment["APP_SNAPSHOT"] != nil && !Snapshot.measuresScrolling)
         || GridOverlay.enabled
 
     enum Kind: String, Codable { case area, probe }

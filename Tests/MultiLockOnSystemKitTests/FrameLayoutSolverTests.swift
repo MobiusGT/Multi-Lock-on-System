@@ -4,61 +4,109 @@ import Testing
 
 @Suite("18c Frame and gallery layout")
 struct FrameLayoutSolverTests {
-    private func lightbox(_ width: CGFloat, _ height: CGFloat, _ aspect: Double) -> FrameLightboxLayoutSolver {
-        FrameLightboxLayoutSolver(
-            containerSize: CGSize(width: width, height: height), mediaAspectRatio: aspect, minEditorHeight: 248, minEditorWidth: 264,
-            maxEditorWidth: 400
-        )
+    private typealias Lightbox = FrameLightboxLayoutSolver
+
+    private func lightbox(_ width: CGFloat, _ height: CGFloat, _ aspect: Double) -> Lightbox {
+        Lightbox(containerSize: CGSize(width: width, height: height), mediaAspectRatio: aspect, minEditorWidth: 264, maxEditorWidth: 400)
+    }
+
+    /// A line with everything it can have. The text of a wider editor wraps less.
+    private static func fullLine(_ placement: Lightbox.Placement, _ width: CGFloat) -> CGFloat {
+        switch placement {
+        case .trailing: width < 320 ? 272 : 240
+        case .below: width < 640 ? 168 : 140
+        }
     }
 
     // MARK: Lightbox
 
-    @Test("A wide frame in a tall or square window has its editor below", arguments: [16.0 / 9, 2.39])
-    func wideFramesStack(aspect: Double) {
-        #expect(lightbox(1_000, 1_000, aspect).placement == .below)
-        #expect(lightbox(900, 1_200, aspect).placement == .below)
-        // The whole width is the frame's.
-        #expect(lightbox(1_000, 1_000, aspect).layout.media.width == 1_000)
+    /// The room of the frame sheet in windows of 880×560 and 1160×760.
+    private static let small = CGSize(width: 776, height: 420), regular = CGSize(width: 1_056, height: 620)
+
+    @Test("18h: at 1160×760, a 16:9 frame has its editor below, where it is larger and nothing scrolls")
+    func regularWindow() {
+        let layout = lightbox(Self.regular.width, Self.regular.height, 16.0 / 9).layout(editorHeight: Self.fullLine)
+        #expect(layout.placement == .below && layout.fits)
+        #expect(layout.media == CGSize(width: 824, height: 463.5) && layout.editor == CGSize(width: 824, height: 140.5))
+        #expect(layout.content == CGSize(width: 824, height: 620), "As wide as the frame, so nothing stands beside it")
+        // Beside the editor it would be 776 wide.
+        let beside = lightbox(Self.regular.width, Self.regular.height, 16.0 / 9).layout { placement, _ in placement == .below ? 400 : 272 }
+        #expect(beside.placement == .trailing && beside.media.width == 776)
     }
 
-    @Test("A 4:3 frame in a wide window has its editor on the right", arguments: [CGSize(width: 1_280, height: 720), CGSize(width: 1_600, height: 900)])
-    func standardFramesGoBeside(size: CGSize) {
-        let layout = lightbox(size.width, size.height, 4.0 / 3).layout
-        #expect(layout.placement == .trailing)
-        // As tall as the window allows, to within one step of the grid.
-        #expect(layout.media.height > size.height - 4 && layout.editor.width >= 264)
-    }
-
-    @Test("In the smallest window the editor goes to the right, where the frame is more than twice as large")
+    @Test("18h: at 880×560, a 16:9 frame is larger beside its editor, and nothing scrolls there either")
     func smallestWindow() {
-        // 880×560 less the margins of the sheet and its title.
-        let solver = lightbox(776, 420, 16.0 / 9)
-        #expect(solver.placement == .trailing)
-        #expect(solver.mediaSize(.trailing).height > 1.5 * solver.mediaSize(.below).height)
-        #expect(solver.layout.editor.width >= 264 && solver.layout.editor.height >= 248)
+        let solver = lightbox(Self.small.width, Self.small.height, 16.0 / 9), layout = solver.layout(editorHeight: Self.fullLine)
+        #expect(layout.placement == .trailing && layout.fits)
+        #expect(layout.media == CGSize(width: 496, height: 279) && layout.editor == CGSize(width: 264, height: 280))
+        // Above the lowest strip there is, the frame would be 468 wide, which is also too narrow for two columns.
+        #expect(solver.layout { placement, _ in placement == .below ? 140 : 272 }.placement == .trailing)
     }
 
-    @Test("Every size: the larger frame wins, keeps its exact shape, and nothing is cut off or padded")
+    @Test("A 4:3 frame has its editor on the right in both windows and in larger ones", arguments: [
+        small, regular, CGSize(width: 1_280, height: 720), CGSize(width: 1_600, height: 900),
+    ])
+    func standardFramesGoBeside(size: CGSize) {
+        let layout = lightbox(size.width, size.height, 4.0 / 3).layout(editorHeight: Self.fullLine)
+        #expect(layout.placement == .trailing && layout.fits)
+        #expect(layout.media.width == min(size.width - 280, (size.height * 4 / 3 / 4).rounded(.down) * 4))
+        #expect(layout.editor.width >= 264 && layout.editor.height >= 272)
+    }
+
+    @Test("An ultrawide window has room for the editor on the right, and a tall one below", arguments: [16.0 / 9, 1.85])
+    func otherWindows(aspect: Double) {
+        let ultrawide = lightbox(1_816, 660, aspect).layout(editorHeight: Self.fullLine)
+        #expect(ultrawide.placement == .trailing && ultrawide.fits && ultrawide.media.height > 656 && ultrawide.editor.width == 400)
+        for size in [CGSize(width: 1_000, height: 1_000), CGSize(width: 900, height: 1_200)] {
+            let tall = lightbox(size.width, size.height, aspect).layout(editorHeight: Self.fullLine)
+            #expect(tall.placement == .below && tall.fits && tall.media.width == size.width)
+        }
+    }
+
+    @Test("18h: a place without scrolling wins over a larger frame")
+    func neverScrolls() {
+        let solver = lightbox(Self.regular.width, Self.regular.height, 4.0 / 3)
+        // Beside the editor the frame is larger, but the line would scroll there at every width.
+        let below = solver.layout { placement, _ in placement == .below ? 160 : 700 }
+        #expect(below.placement == .below && below.fits && below.media.width < solver.layout(editorHeight: Self.fullLine).media.width)
+        // A wider column is enough for a line that is a little too long.
+        let wider = lightbox(Self.small.width, Self.small.height, 4.0 / 3).layout { $0 == .below ? 400 : $1 < 300 ? 440 : 400 }
+        #expect(wider.placement == .trailing && wider.fits && wider.editor.width == 304)
+        // A line that fits nowhere scrolls beside the frame, which stays as large as it was.
+        let long = solver.layout { _, _ in 900 }
+        #expect(!long.fits && long.placement == .trailing && long.media.width == 776 && long.content.height <= Self.regular.height)
+    }
+
+    @Test("18h: a strip that needs more height when it is narrower still shows everything")
+    func stripWraps() {
+        let need: (Lightbox.Placement, CGFloat) -> CGFloat = { $0 == .below ? 160 + max(0, 900 - $1) / 4 : 900 }
+        let layout = lightbox(Self.regular.width, Self.regular.height, 16.0 / 9).layout(editorHeight: need)
+        #expect(layout.placement == .below && layout.fits)
+        #expect(layout.editor.height >= need(.below, layout.editor.width) && layout.editor.width == layout.media.width)
+    }
+
+    @Test("Every size: nothing scrolls, the larger frame wins, keeps its exact shape, and nothing is cut off or padded")
     func everyLightbox() {
         for aspect in [4.0 / 3, 1.5, 16.0 / 9, 1.85, 2.39, 0.75] {
             for width in stride(from: 640.0, through: 1_600, by: 37) {
                 for height in stride(from: 360.0, through: 1_100, by: 41) {
-                    let solver = lightbox(width, height, aspect), layout = solver.layout
-                    let other = solver.mediaSize(layout.placement == .below ? .trailing : .below)
-                    #expect(layout.media.width >= other.width)
+                    let solver = lightbox(width, height, aspect), layout = solver.layout(editorHeight: Self.fullLine)
+                    let other = solver.layout { ($0 == layout.placement ? 10_000 : 0) + Self.fullLine($0, $1) }
+                    #expect(layout.fits && layout.editor.height >= Self.fullLine(layout.placement, layout.editor.width))
+                    #expect(!other.fits || layout.media.width >= other.media.width)
                     // No letterbox: the picture's own height, not a box around it.
                     #expect(abs(layout.media.width / aspect - layout.media.height) < 0.001)
                     #expect(layout.content.width <= width && layout.content.height <= height)
-                    #expect(layout.editor.width >= 264 && layout.editor.height >= min(248, height) - 4)
                     #expect(layout.media.width.truncatingRemainder(dividingBy: 4) == 0)
                     switch layout.placement {
                     case .below:
                         // The sheet is as wide as the frame, so no pillars stand beside it.
-                        #expect(layout.content.width == max(layout.media.width, 264))
+                        #expect(layout.content.width == layout.media.width && layout.editor.width >= 544)
                         #expect(abs(layout.media.height + 16 + layout.editor.height - layout.content.height) < 0.001)
                     case .trailing:
-                        #expect(layout.media.width + 16 + layout.editor.width == layout.content.width)
-                        #expect(layout.content.height - layout.media.height < 4 || layout.content.height <= 248)
+                        #expect(layout.editor.width >= 264 && layout.media.width + 16 + layout.editor.width == layout.content.width)
+                        // As tall as the frame, or as the line when that needs more.
+                        #expect(layout.content.height - layout.media.height < 4 || layout.content.height == 272 || layout.content.height == 240)
                     }
                 }
             }
@@ -67,7 +115,7 @@ struct FrameLayoutSolverTests {
 
     @Test("A broken shape counts as 16:9", arguments: [0, -1, .nan, .infinity])
     func brokenShape(aspect: Double) {
-        #expect(lightbox(1_000, 700, aspect).layout == lightbox(1_000, 700, 16.0 / 9).layout)
+        #expect(lightbox(1_000, 700, aspect).layout(editorHeight: Self.fullLine) == lightbox(1_000, 700, 16.0 / 9).layout(editorHeight: Self.fullLine))
     }
 
     // MARK: Gallery
@@ -75,7 +123,7 @@ struct FrameLayoutSolverTests {
     private func gallery(_ size: CGSize, _ aspect: Double) -> GalleryLayoutSolver {
         GalleryLayoutSolver(
             containerSize: size, mediaAspectRatio: aspect, minEditorWidth: 264, minEditorHeight: 248, transportHeight: 32,
-            captionHeight: 32, filmstripHeight: 80, maxFilmstripGrowth: 72, spacing: 12
+            captionHeight: 32, filmstripHeight: 80, maxFilmstripGrowth: 84, spacing: 12
         )
     }
 
@@ -110,7 +158,7 @@ struct FrameLayoutSolverTests {
         let standard = gallery(wide, 4.0 / 3).layout, film = gallery(wide, 16.0 / 9).layout
         #expect(standard.placement == .trailing && standard.editor.width > film.editor.width && standard.editor.width > 700)
         let tall = gallery(CGSize(width: 900, height: 1_100), 16.0 / 9).layout
-        #expect(tall.placement == .below && tall.media.width == 900 && tall.editor.width == 900 && tall.filmstripGrowth == 72)
+        #expect(tall.placement == .below && tall.media.width == 900 && tall.editor.width == 900 && tall.filmstripGrowth == 84)
     }
 
     @Test("Every size: the video keeps its shape and all of the room is used")
@@ -124,8 +172,8 @@ struct FrameLayoutSolverTests {
                     let most: CGFloat = width >= 700 ? 4 : aspect > 2 ? 20 : 8
                     #expect(gutters.width == 0 && (-0.001..<most).contains(gutters.height), "\(aspect) in \(size): \(layout)")
                     #expect(abs(layout.media.width / aspect - layout.media.height) < 0.001)
-                    #expect(layout.editor.width >= 264 && (0...72).contains(layout.filmstripGrowth))
-                    #expect(layout.panelHeight == 0 || layout.panelHeight >= 60)
+                    #expect(layout.editor.width >= 264 && (0...84).contains(layout.filmstripGrowth))
+                    #expect(layout.panelHeight == 0 || layout.panelHeight >= 72)
                 }
             }
         }

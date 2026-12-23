@@ -65,8 +65,21 @@ struct SignTagButton: View {
 /// The note of a tagged sign. It is saved when the typing ends, as one undo step.
 struct SignCommentField: View {
     let tag: SignTag
-    @State private var draft = ""
+    /// The line that the note belongs to, where the same box shows one line after another.
+    var line: UUID? = nil
+    /// What was typed, and for which line.
+    @State private var draft: Draft?
     @FocusState private var isEditing: Bool
+
+    private struct Draft {
+        let line: UUID?
+        let tag: SignTag
+        var text: String
+    }
+
+    private var text: String {
+        if let draft, draft.line == line { draft.text } else { tag.comment }
+    }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
@@ -74,21 +87,25 @@ struct SignCommentField: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Surface.sign)
                 .fixedSize()
-            TextField("Sign: store plaque", text: $draft)
+            // A text box also reports the text that it was given.
+            TextField("Sign: store plaque", text: Binding { text } set: { if $0 != text { draft = Draft(line: line, tag: tag, text: $0) } })
                 .textFieldStyle(.roundedBorder)
                 .font(.callout)
                 .focused($isEditing)
                 .disabled(tag.isLocked)
                 .help("A note for the typesetter. It goes into .ass as a Comment line above the sign")
         }
-        .onChange(of: tag.comment, initial: true) { draft = tag.comment }
+        .onChange(of: tag.comment) { if draft?.line == line { draft = nil } }
+        .onChange(of: line) { save() }
         .onSubmit(save)
         .onChange(of: isEditing) { if !isEditing { save() } }
         .onDisappear(perform: save)
     }
 
     private func save() {
-        if draft != tag.comment { tag.setComment(draft) }
+        guard let draft else { return }
+        self.draft = nil
+        if draft.text != draft.tag.comment { draft.tag.setComment(draft.text) }
     }
 }
 
@@ -145,11 +162,11 @@ struct HygieneCallout: View {
 
 extension HygieneCallout {
     /// Nil when there is nothing to show for the line.
-    init?(_ findings: [SubtitleHygieneFinding], of cue: SubtitleCue, model: AppModel, undoManager: UndoManager?, isTight: Bool = false) {
-        guard !findings.isEmpty else { return nil }
+    init?(_ warning: CueHygieneIndex.Warning?, of cue: SubtitleCue, model: AppModel, undoManager: UndoManager?, isTight: Bool = false) {
+        guard let warning, !warning.findings.isEmpty else { return nil }
         let uid = cue.uid
         self.init(
-            findings: findings, suggestion: SubtitleHygieneEngine.fix(for: SubtitleQCCueInput(record: cue))?.updatedText,
+            findings: warning.findings, suggestion: warning.suggestion,
             isLocked: !cue.cueLocks.canMutateText, isTight: isTight,
             fix: { model.fixHygiene(uid: uid, undoManager: undoManager) },
             dismiss: { model.dismissHygiene(uid: uid, undoManager: undoManager) }
@@ -206,14 +223,34 @@ struct HygieneFixControls: View {
     }
 }
 
-/// The hygiene warnings of STT Compare. Checking every line happens off the main actor.
+/// The hygiene warnings of STT Compare. Checking every line happens off the main actor, and a row only reads the result.
 @Observable
 final class CueHygieneIndex {
+    /// What is wrong with a line, and the line after **Fix**. That one is nil when only a person can fix it.
+    nonisolated struct Warning: Equatable {
+        let findings: [SubtitleHygieneFinding]
+        let suggestion: String?
+
+        init(_ cue: SubtitleQCCueInput) {
+            findings = SubtitleHygieneEngine.findings(for: cue)
+            suggestion = findings.isEmpty ? nil : SubtitleHygieneEngine.fix(for: cue)?.updatedText
+        }
+
+        fileprivate init(findings: [SubtitleHygieneFinding], suggestion: String?) {
+            (self.findings, self.suggestion) = (findings, suggestion)
+        }
+    }
+
     private var reports: [UUID: SubtitleHygieneReport] = [:]
+    /// The warnings of a line as it was when it was checked.
+    @ObservationIgnored private var known: [UUID: (cue: SubtitleQCCueInput, warning: Warning)] = [:]
 
     func refresh(_ cues: [SubtitleCue]) async {
-        let next = await Self.reports(for: Dictionary(grouping: cues, by: \.jobUID).mapValues { $0.map(SubtitleQCCueInput.init(record:)) })
-        if !Task.isCancelled, next != reports { reports = next }
+        let episodes = Dictionary(grouping: cues, by: \.jobUID).mapValues { $0.map(SubtitleQCCueInput.init(record:)) }
+        let (next, warnings) = await Self.reports(for: episodes)
+        guard !Task.isCancelled else { return }
+        for cue in episodes.values.joined() { known[cue.id] = warnings[cue.id].map { (cue, $0) } }
+        if next != reports { reports = next }
     }
 
     /// What **Auto-Fix Hygiene** can do in one episode.
@@ -223,14 +260,25 @@ final class CueHygieneIndex {
 
     /// The warnings to show for a line. A new one waits for the next `refresh`, so nothing flickers while someone types.
     /// One that was fixed or dismissed is gone at once.
-    func findings(for cue: SubtitleCue) -> [SubtitleHygieneFinding] {
-        guard let known = reports[cue.jobUID]?.findings[cue.uid] else { return [] }
-        return SubtitleHygieneEngine.findings(for: SubtitleQCCueInput(record: cue))
-            .filter { finding in known.contains { $0.rule == finding.rule } }
+    func warning(for cue: SubtitleCue) -> Warning? {
+        guard let reported = reports[cue.jobUID]?.findings[cue.uid] else { return nil }
+        let input = SubtitleQCCueInput(record: cue)
+        if known[cue.uid]?.cue != input { known[cue.uid] = (input, Warning(input)) }
+        guard let warning = known[cue.uid]?.warning, warning.findings != reported else { return known[cue.uid]?.warning }
+        let findings = warning.findings.filter { finding in reported.contains { $0.rule == finding.rule } }
+        return findings.isEmpty ? nil : Warning(findings: findings, suggestion: warning.suggestion)
     }
 
+    func findings(for cue: SubtitleCue) -> [SubtitleHygieneFinding] { warning(for: cue)?.findings ?? [] }
+
     @concurrent
-    nonisolated private static func reports(for episodes: [UUID: [SubtitleQCCueInput]]) async -> [UUID: SubtitleHygieneReport] {
-        episodes.mapValues(SubtitleHygieneEngine.report)
+    nonisolated private static func reports(
+        for episodes: [UUID: [SubtitleQCCueInput]]
+    ) async -> ([UUID: SubtitleHygieneReport], [UUID: Warning]) {
+        let reports = episodes.mapValues(SubtitleHygieneEngine.report)
+        let warnings = episodes.flatMap { uid, cues in
+            cues.filter { reports[uid]?.findings[$0.id] != nil }.map { ($0.id, Warning($0)) }
+        }
+        return (reports, Dictionary(warnings, uniquingKeysWith: { first, _ in first }))
     }
 }

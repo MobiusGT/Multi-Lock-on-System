@@ -9,7 +9,7 @@ struct CueStageView<Picture: View>: View {
     let cue: SubtitleCue
     let rows: [SubtitleCue]
     let layers: STTLayerVisibility
-    let findings: [SubtitleHygieneFinding]
+    let warning: CueHygieneIndex.Warning?
     @Binding var track: HonorificTrack
     @Binding var focus: UUID?
     let spelling: SpellcheckIndex
@@ -39,9 +39,9 @@ struct CueStageView<Picture: View>: View {
             }
             .frame(width: size.pictureWidth)
             CueStageEditor(
-                cue: cue, rows: rows, layers: size.panelHeight > 0 ? .none : layers, findings: findings, track: $track,
+                cue: cue, rows: rows, layers: size.panelHeight > 0 ? .none : layers, warning: warning, track: $track,
                 focus: $focus, spelling: spelling, step: step, hasHeading: !size.hasCaption,
-                isTight: size.editor.height < LayoutMetric.stageEditorHeight + Space.md, lineActions: lineActions
+                isTight: size.editor.height < LayoutMetric.stageEditorRoomyHeight, lineActions: lineActions
             )
             // A new line starts with its own text. Nothing typed over the last one can reach it.
             .id(cue.uid)
@@ -171,13 +171,14 @@ extension [SubtitleCue] {
 }
 
 /// What was said, one row for each layer that is on.
-private struct CueSpeech: View {
+struct CueSpeech: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
     let layers: STTLayerVisibility
     var isTight = false
 
+    /// Whether there is nothing to show with the layers that are on.
     static func isEmpty(_ cue: SubtitleCue, _ layers: STTLayerVisibility) -> Bool {
         (!layers.showOriginal || cue.sttOriginal.isEmpty) && (!layers.showRomanized || cue.sttRomanized.isEmpty)
             && (!layers.showEnglish || cue.sttEnglish.isEmpty)
@@ -225,47 +226,58 @@ private struct CueSpeech: View {
     }
 }
 
-/// The transcripts in the room under the video. It keeps its place for a line without any, so the page does not jump.
-private struct CueSpeechPanel: View {
+/// The transcripts in a place of their own. It keeps its place for a line without any, so the page does not jump.
+///
+/// 18h: rows that do not fit move closer together before anything has to scroll, so **Copy** in the last one is never cut off.
+struct CueSpeechPanel: View {
     let cue: SubtitleCue
     let layers: STTLayerVisibility
 
     var body: some View {
-        ScrollView {
+        ViewThatFits(in: .vertical) {
             if CueSpeech.isEmpty(cue, layers) {
                 Text("No audio transcript for this line.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Space.sm)
             } else {
                 CueSpeech(cue: cue, layers: layers)
+                CueSpeech(cue: cue, layers: layers, isTight: true)
+                ScrollView { CueSpeech(cue: cue, layers: layers, isTight: true) }
             }
         }
-        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
         .id(cue.uid)
     }
 }
 
-/// Which line this is, with the buttons to the lines around it.
+/// Which line this is, with the buttons to the lines around it. One row at every width: a narrow one has smaller times and leaves
+/// the count to the tooltip of the buttons.
 private struct CueLineHeading: View {
     let cue: SubtitleCue
     let rows: [SubtitleCue]
     let step: @MainActor (Int) -> Void
 
     var body: some View {
-        HStack(spacing: Space.sm) {
-            CueLineTimes(cue: cue)
-            Spacer(minLength: 0)
-            CueLineSteps(cue: cue, rows: rows, step: step)
+        ViewThatFits(in: .horizontal) {
+            row(isCompact: false)
+            row(isCompact: true)
         }
-        .controlSize(.small)
+    }
+
+    private func row(isCompact: Bool) -> some View {
+        HStack(spacing: Space.sm) {
+            CueLineTimes(cue: cue, isCompact: isCompact)
+            Spacer(minLength: 0)
+            CueLineSteps(cue: cue, rows: rows, isCompact: isCompact, step: step)
+        }
     }
 }
 
-private struct CueLineTimes: View {
+struct CueLineTimes: View {
     let cue: SubtitleCue
+    var isCompact = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
@@ -273,7 +285,7 @@ private struct CueLineTimes: View {
                 .font(.headline)
                 .monospacedDigit()
             Text("\(SubtitleCue.formatMs(cue.startMs)) → \(SubtitleCue.formatMs(cue.endMs))")
-                .font(.callout.monospacedDigit())
+                .font((isCompact ? Font.caption : .callout).monospacedDigit())
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
         }
@@ -281,56 +293,56 @@ private struct CueLineTimes: View {
     }
 }
 
-private struct CueLineSteps: View {
+struct CueLineSteps: View {
     let cue: SubtitleCue
     let rows: [SubtitleCue]
+    var isCompact = false
     let step: @MainActor (Int) -> Void
 
     var body: some View {
-        let place = rows.firstIndex { $0.uid == cue.uid } ?? 0
+        let place = rows.firstIndex { $0.uid == cue.uid } ?? 0, count = "\(place + 1) of \(rows.count)"
         HStack(spacing: Space.xs) {
-            Text("\(place + 1) of \(rows.count)")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+            if !isCompact {
+                Text(count)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
             ControlGroup {
                 Button("Previous Line", systemImage: "chevron.left") { step(-1) }
                     .disabled(place == 0)
-                    .help("Show the line before (←)")
+                    .help("Show the line before (←). This is \(count)")
                 Button("Next Line", systemImage: "chevron.right") { step(1) }
                     .disabled(place + 1 >= rows.count)
-                    .help("Show the next line (→)")
+                    .help("Show the next line (→). This is \(count)")
             }
             .labelStyle(.iconOnly)
         }
+        .controlSize(.small)
         .fixedSize()
     }
 }
 
-/// The line itself: its place, its text in both tracks, its warnings, what was said, and the sign tag.
+/// The line itself: its place, its text in both tracks, its warnings, what was said, and its tags.
 private struct CueStageEditor: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
     let rows: [SubtitleCue]
     let layers: STTLayerVisibility
-    let findings: [SubtitleHygieneFinding]
+    let warning: CueHygieneIndex.Warning?
     @Binding var track: HonorificTrack
     @Binding var focus: UUID?
     let spelling: SpellcheckIndex
     let step: @MainActor (Int) -> Void
     let hasHeading: Bool
-    /// The smallest window: the parts move closer together, so a line with a warning and transcripts still shows whole.
+    /// A small window: the parts move closer together, so a line with a warning and transcripts still shows whole.
     let isTight: Bool
     let lineActions: CueLineActions?
 
     var body: some View {
-        let sign = SignTag(cue, model: model, undoManager: undoManager)
         VStack(alignment: .leading, spacing: Space.xs) {
             ScrollView {
                 VStack(alignment: .leading, spacing: isTight ? Space.xs : Space.sm) {
-                    if hasHeading { header(sign) } else { badges(sign) }
-                    CueStageText(cue: cue, track: $track, focus: $focus, spelling: spelling, isTight: isTight)
-                    HygieneCallout(findings, of: cue, model: model, undoManager: undoManager, isTight: isTight)
+                    if hasHeading { CueLineHeading(cue: cue, rows: rows, step: step) }
+                    CueStageText(cue: cue, warning: warning, track: $track, focus: $focus, spelling: spelling, isTight: isTight)
                     if !CueSpeech.isEmpty(cue, layers) {
                         CueSpeech(cue: cue, layers: layers, isTight: isTight)
                             .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
@@ -341,53 +353,27 @@ private struct CueStageEditor: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             // Always in sight, with the buttons in the same place for every line.
-            VStack(alignment: .leading, spacing: Space.sm) {
-                if sign.isSign { SignCommentField(tag: sign) }
-                WrappingRow(spacing: Space.xs) {
-                    SignTagButton(tag: sign)
-                    SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager))
-                    if let lineActions { buttons(lineActions).rowTrailing() }
-                }
-            }
-            .padding(2)
+            CueStageTags(cue: cue, lineActions: lineActions)
+                .padding(2)
         }
     }
+}
 
-    /// The steps end the first row. In a narrow column they go down beside the badges.
-    private func header(_ sign: SignTag) -> some View {
-        ViewThatFits(in: .horizontal) {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                CueLineHeading(cue: cue, rows: rows, step: step)
-                // Badges wrap, so they never decide which of the two fits.
-                badges(sign).frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
-            }
-            VStack(alignment: .leading, spacing: Space.sm) {
-                CueLineTimes(cue: cue)
-                HStack(alignment: .top, spacing: Space.sm) {
-                    badges(sign)
-                    Spacer(minLength: 0)
-                    CueLineSteps(cue: cue, rows: rows, step: step)
-                }
-            }
-        }
-        .controlSize(.small)
-    }
+/// What the line is: a sign, or part of a song. The gallery also has the buttons that change the list of lines here.
+struct CueStageTags: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let cue: SubtitleCue
+    var lineActions: CueLineActions? = nil
 
-    @ViewBuilder
-    private func badges(_ sign: SignTag) -> some View {
-        let isTop = cue.zoneRaw == ZoneKind.top.rawValue
-        if isTop || sign.isSign || !cue.song.isEmpty || cue.isVerified || cue.hasSTTMismatch || !cue.sttSpeakerLabel.isEmpty {
+    var body: some View {
+        let sign = SignTag(cue, model: model, undoManager: undoManager)
+        VStack(alignment: .leading, spacing: Space.sm) {
+            if sign.isSign { SignCommentField(tag: sign) }
             WrappingRow(spacing: Space.xs) {
-                if isTop { StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info) }
-                if sign.isSign { SignBadge(comment: sign.comment) }
-                SongBadge(song: cue.song)
-                if cue.isVerified { StatusBadge(title: "Verified", symbol: "checkmark.circle.fill", tone: .ready) }
-                if cue.hasSTTMismatch {
-                    StatusBadge(title: CueFlagReason.sttMeaningDivergence.rawValue, symbol: CueFlagReason.sttMeaningDivergence.symbol, tone: .warning)
-                }
-                if !cue.sttSpeakerLabel.isEmpty {
-                    StatusBadge(title: cue.sttSpeakerLabel, symbol: "person.wave.2", tone: .info)
-                }
+                SignTagButton(tag: sign)
+                SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager))
+                if let lineActions { buttons(lineActions).rowTrailing() }
             }
         }
     }
@@ -411,11 +397,36 @@ private struct CueStageEditor: View {
     }
 }
 
-/// The text of one line. Every change goes straight to the cue, and one stretch of typing is one undo step.
-private struct CueStageText: View {
+/// Where the line is and what was found out about it.
+private struct CueStageBadges: View {
+    let cue: SubtitleCue
+
+    var body: some View {
+        if cue.zoneRaw == ZoneKind.top.rawValue {
+            StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)
+        }
+        if cue.isTaggedSign { SignBadge(comment: cue.signComment) }
+        SongBadge(song: cue.song)
+        if cue.isVerified { StatusBadge(title: "Verified", symbol: "checkmark.circle.fill", tone: .ready) }
+        if cue.hasSTTMismatch {
+            StatusBadge(title: CueFlagReason.sttMeaningDivergence.rawValue, symbol: CueFlagReason.sttMeaningDivergence.symbol, tone: .warning)
+        }
+        if !cue.sttSpeakerLabel.isEmpty {
+            StatusBadge(title: cue.sttSpeakerLabel, symbol: "person.wave.2", tone: .info)
+        }
+    }
+}
+
+/// The text of one line with everything that is about it. Every change goes straight to the cue, and one stretch of typing is
+/// one undo step.
+///
+/// These are up to three views, not one, so the stack or `FrameStageLayout` around them decides where each of them goes: the row
+/// with the tracks, locks and badges, the text box, and the warning.
+struct CueStageText: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
+    let warning: CueHygieneIndex.Warning?
     @Binding var track: HonorificTrack
     @Binding var focus: UUID?
     let spelling: SpellcheckIndex
@@ -429,43 +440,48 @@ private struct CueStageText: View {
 
     var body: some View {
         let isLocked = !cue.cueLocks.canMutateText
-        VStack(alignment: .leading, spacing: isTight ? Space.xs : Space.sm) {
-            // The tracks, the lock badge and the lock buttons share one row in the narrowest editor.
-            WrappingRow(spacing: isTight ? Space.xs : Space.sm) {
-                if line != nil {
-                    Picker("Track", selection: $track) {
-                        ForEach([HonorificTrack.enm, .eng], id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    .help("Edit the enm track with honorifics or the eng track without them. Both stay in step")
+        // 18h: one row that wraps. The tracks and locks fill the first line of the narrowest editor, and the badges flow on.
+        WrappingRow(spacing: Space.xs) {
+            if line != nil {
+                Picker("Track", selection: $track) {
+                    ForEach([HonorificTrack.enm, .eng], id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                if isLocked {
-                    StatusBadge(title: "Text locked", symbol: "lock.fill", tone: .warning)
-                        .fixedSize()
-                        .help("Unlock the text to edit this line")
-                }
-                CueLockControls(
-                    locks: cue.cueLocks,
-                    onToggleTextLock: { model.toggleCueTextLock(uid: cue.uid, undoManager: undoManager) },
-                    onToggleTimingLock: { model.toggleCueTimingLock(uid: cue.uid, undoManager: undoManager) }
-                )
-                .rowTrailing()
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("Edit the enm track with honorifics or the eng track without them. Both stay in step")
             }
-            .controlSize(.small)
-
-            SpelledTextField(
-                title: "Subtitle text", text: $draft, cue: cue, spelling: spelling, style: .title3, lines: isTight && isLocked ? 1...5 : 2...5, focus: $focus,
-                eng: track == .eng ? line : nil
+            if isLocked {
+                StatusBadge(title: "Text locked", symbol: "lock.fill", tone: .warning)
+                    .fixedSize()
+                    .help("Unlock the text to edit this line")
+            }
+            CueLockControls(
+                locks: cue.cueLocks,
+                onToggleTextLock: { model.toggleCueTextLock(uid: cue.uid, undoManager: undoManager) },
+                onToggleTimingLock: { model.toggleCueTimingLock(uid: cue.uid, undoManager: undoManager) }
             )
-                .disabled(isLocked)
-                .help(isLocked ? "Text is locked. Unlock it to edit this line" : "Edit the subtitle while looking at its frame (undo with ⌘Z)")
+            CueStageBadges(cue: cue)
         }
+        .controlSize(.small)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .stagePart(.status)
+
+        SpelledTextField(
+            title: "Subtitle text", text: $draft, cue: cue, spelling: spelling, style: .title3, lines: isTight && isLocked ? 1...5 : 2...5,
+            focus: $focus, eng: track == .eng ? line : nil
+        )
+        .disabled(isLocked)
+        .help(isLocked ? "Text is locked. Unlock it to edit this line" : "Edit the subtitle while looking at its frame (undo with ⌘Z)")
         .onChange(of: cue.editedText, initial: true) { if cue.editedText != stored { load() } }
         .onChange(of: track) { load() }
         .onChange(of: focus) { if focus != cue.uid { load() } }
         .onChange(of: draft) { save() }
+        .stagePart(.text)
+
+        if let callout = HygieneCallout(warning, of: cue, model: model, undoManager: undoManager, isTight: isTight) {
+            callout.stagePart(.warning)
+        }
     }
 
     private func load() {

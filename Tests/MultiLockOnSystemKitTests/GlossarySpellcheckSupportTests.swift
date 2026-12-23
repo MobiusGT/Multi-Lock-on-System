@@ -112,6 +112,20 @@ struct GlossarySpellcheckSupportTests {
         #expect(span.fixedText == #"{\an8}Ychko, wait for Yohko ?"#, "One fix changes one place")
     }
 
+    @Test("18h: karaoke keeps its punctuation underlined, but none of its words")
+    func karaoke() {
+        let text = "Hoshi o tsukamu , yume e", misspelled: Set = ["Hoshi", "tsukamu", "yume"]
+        func marks(_ isKaraoke: Bool, dismissed: Set<String> = []) -> [String] {
+            GlossarySpellcheckSupport.squiggles(
+                in: text, misspelled: misspelled, vocabulary: Self.vocabulary, dismissedRuleIDs: dismissed, isKaraoke: isKaraoke
+            )
+            .map { (text as NSString).substring(with: $0.range) }
+        }
+        #expect(marks(false) == ["Hoshi", "tsukamu", " , ", "yume"])
+        #expect(marks(true) == [" , "])
+        #expect(marks(true, dismissed: Set(SubtitleHygieneRule.allCases.map(\.rawValue))).isEmpty)
+    }
+
     // MARK: - Language
 
     @Test("The dictionary follows the language of the lines, and is English while they say too little", arguments: [

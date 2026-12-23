@@ -77,10 +77,14 @@ enum LineTag: Hashable, CaseIterable {
     }
 
     func isOn(_ cue: SubtitleCue) -> Bool {
+        self == .sign ? cue.isTaggedSign : isOn(cue.song)
+    }
+
+    func isOn(_ song: SongTag) -> Bool {
         switch self {
-        case .op, .ed: cue.song.section == section
-        case .karaoke: cue.song.isKaraoke
-        case .sign: cue.isTaggedSign
+        case .op, .ed: song.section == section
+        case .karaoke: song.isKaraoke
+        case .sign: false
         }
     }
 

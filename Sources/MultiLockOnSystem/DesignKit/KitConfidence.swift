@@ -36,18 +36,9 @@ struct KitCueReviewControls: View {
     let toggleTiming: @MainActor () -> Void
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Space.sm) {
-                indicators
-                buttons
-            }
-            VStack(alignment: .leading, spacing: Space.xs) {
-                indicators
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Space.sm) { buttons }
-                    VStack(alignment: .leading, spacing: Space.xs) { buttons }
-                }
-            }
+        ReviewControlsLayout {
+            indicators
+            buttons
         }
         .font(.caption)
         .buttonStyle(.bordered)
@@ -83,6 +74,7 @@ struct KitCueReviewControls: View {
                 : "Omit the low-confidence text comment from .ass export without editing the text. Timing stays unchanged."
         )
         .kitMotion(.snappy, value: textApproved)
+        .layoutValue(key: ReviewControlsLayout.Action.self, value: true)
 
         Button(action: toggleTiming) {
             Label(
@@ -97,10 +89,66 @@ struct KitCueReviewControls: View {
                 : "Omit the low-confidence timing comment from .ass export without editing the times. Text stays unchanged."
         )
         .kitMotion(.snappy, value: timingApproved)
+        .layoutValue(key: ReviewControlsLayout.Action.self, value: true)
+    }
+}
+
+/// The scores and the two buttons in one row, or each score in a row of its own above the buttons, which are below each other in
+/// the narrowest place. 18h: `ViewThatFits` would keep three copies of the buttons, and every card of a list has them.
+private nonisolated struct ReviewControlsLayout: Layout {
+    struct Action: LayoutValueKey { static let defaultValue = false }
+
+    /// The rows from the top, each with the parts next to each other.
+    private func rows(_ subviews: Subviews, _ sizes: [CGSize], width: CGFloat?) -> [[Int]] {
+        let all = Array(subviews.indices), actions = all.filter { subviews[$0][Action.self] }
+        func fits(_ parts: [Int]) -> Bool { self.width(of: parts, sizes) <= (width ?? .infinity) + 0.5 }
+        if fits(all) { return [all] }
+        return all.filter { !actions.contains($0) }.map { [$0] } + (fits(actions) ? [actions] : actions.map { [$0] })
+    }
+
+    private func width(of parts: [Int], _ sizes: [CGSize]) -> CGFloat {
+        parts.map { sizes[$0].width }.reduce(0, +) + Space.sm * CGFloat(max(0, parts.count - 1))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }, rows = rows(subviews, sizes, width: proposal.width)
+        return CGSize(
+            width: rows.map { width(of: $0, sizes) }.max() ?? 0,
+            height: rows.map { $0.map { sizes[$0].height }.max() ?? 0 }.reduce(0, +) + Space.xs * CGFloat(max(0, rows.count - 1))
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        var y = bounds.minY
+        for row in rows(subviews, sizes, width: bounds.width) {
+            let height = row.map { sizes[$0].height }.max() ?? 0
+            var x = bounds.minX
+            for part in row {
+                subviews[part].place(at: CGPoint(x: x, y: y + height / 2), anchor: .leading, proposal: .init(sizes[part]))
+                x += sizes[part].width + Space.sm
+            }
+            y += height + Space.xs
+        }
     }
 }
 
 extension KitCueReviewControls {
+    /// What the controls show, without what they do.
+    struct Values: Equatable {
+        let confidence: Stage2ConfidenceTier?
+        let timingWarning: String?
+        let textApproved: Bool
+        let timingApproved: Bool
+    }
+
+    init(_ values: Values, toggleText: @escaping @MainActor () -> Void, toggleTiming: @escaping @MainActor () -> Void) {
+        self.init(
+            confidence: values.confidence, timingWarning: values.timingWarning, textApproved: values.textApproved,
+            timingApproved: values.timingApproved, toggleText: toggleText, toggleTiming: toggleTiming
+        )
+    }
+
     init(
         cue: SubtitleCue,
         toggleText: @escaping @MainActor () -> Void,

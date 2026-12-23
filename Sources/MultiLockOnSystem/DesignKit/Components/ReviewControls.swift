@@ -365,14 +365,25 @@ extension SubtitleCue {
 
 extension KitCueReviewControls {
     init(reviewing cue: SubtitleCue, model: AppModel, undoManager: UndoManager?) {
+        self.init(
+            Values(reviewing: cue), toggleText: { model.toggleCueTextApproval(uid: cue.uid, undoManager: undoManager) },
+            toggleTiming: { model.toggleCueTimingApproval(uid: cue.uid, undoManager: undoManager) }
+        )
+    }
+
+    init(_ values: Values, _ actions: LineActions) {
+        self.init(values, toggleText: { actions.toggleTextApproval() }, toggleTiming: { actions.toggleTimingApproval() })
+    }
+}
+
+extension KitCueReviewControls.Values {
+    init(reviewing cue: SubtitleCue) {
         let warning = cue.timingWarningReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.init(
             confidence: cue.engineBText.isEmpty ? nil : Stage2ConfidenceTier(score: cue.stage2Confidence),
             timingWarning: cue.hasLowTimingConfidence && cue.reviewSignReason == nil
                 ? (warning.isEmpty ? "Check the cue’s start and end times before export." : warning) : nil,
-            textApproved: cue.userApprovedText, timingApproved: cue.userApprovedTiming,
-            toggleText: { model.toggleCueTextApproval(uid: cue.uid, undoManager: undoManager) },
-            toggleTiming: { model.toggleCueTimingApproval(uid: cue.uid, undoManager: undoManager) }
+            textApproved: cue.userApprovedText, timingApproved: cue.userApprovedTiming
         )
     }
 }

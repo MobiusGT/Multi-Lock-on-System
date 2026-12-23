@@ -579,8 +579,12 @@ nonisolated final class SubtitleCue {
             .compactMap { CropEdge(rawValue: String($0)) }
     }
 
+    /// Romanized songs are full of words no dictionary knows. A karaoke line hides **Unknown Term** and shows it again once
+    /// **Karaoke** is off.
     var flagReasons: [String] {
-        flagReasonsRaw.split(separator: "|").map(String.init).filter { !$0.isEmpty }
+        guard !flagReasonsRaw.isEmpty else { return [] }
+        let reasons = flagReasonsRaw.split(separator: "|").map(String.init)
+        return isKaraoke ? reasons.filter { $0 != CueFlagReason.unknownTerm.rawValue } : reasons
     }
 
     var isFlagged: Bool {

@@ -1302,6 +1302,19 @@ Acceptance:
 - [snap] `preset-saving`, `settings-dependencies` and `settings-engine-models` in Light and Dark at 880×560 and 1160×760: no label is cut off.
 Status: done
 
+### S-104 Smooth STT Compare, full frame without scrolling & quiet karaoke
+As the user, I scroll through a whole episode in STT Compare without a stutter, see a line and its large frame at once, and get no red underlines in romanized songs.
+Checkpoint: `18h`
+Screens: stt-compare, flagged-review
+Depends: S-097, S-098, S-100
+Acceptance:
+- [snap] `stt-scroll` with 460 lines, pictures, badges, warnings and underlines at 120 Hz: 95 of 100 frames take less than 8.3 ms while cards and table scroll.
+- [unit] `STTCompareScrollTests`: scrolling builds no new rows and never looks up a word again. Rows that were used again drag, select, tag and open their menu for the line they show.
+- [unit] `FrameLayoutSolverTests`, `CueFrameSheetTests`: the editor of the full frame goes where nothing scrolls, then where the frame is larger, without bars. A locked line with three badges, a warning and three transcripts shows whole for 16:9 and 4:3 frames, and in the Gallery **Copy** is never cut off.
+- [unit] `KaraokeSpellingTests`: a line with the **Karaoke** tag, with or without **OP** or **ED**, has no red underline and no **Unknown Term**, but keeps its punctuation marks. Without the tag they are back at once.
+- [snap] `stt-stage` in Light and Dark at 880×560 and 1160×760.
+Status: done
+
 ---
 
 ## Seed Data
