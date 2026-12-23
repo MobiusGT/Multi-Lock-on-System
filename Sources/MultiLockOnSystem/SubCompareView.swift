@@ -526,9 +526,11 @@ struct SubComparePage: View {
                     InfoPopoverButton(
                         title: "Comparing Tracks",
                         message: """
-                        Green marks matches. Red underlines mark differences. The anchor highlights words missing from any other aligned track. Click a track to copy its dialogue to the Master Track.
+                        Bold red marks the exact letters, punctuation and digits that differ. A light red tint covers the rest of a changed word. The anchor marks what differs in any other aligned track.
 
-                        Start and end times match independently within \(SubCompareTimestampMatch.defaultTimestampMatchToleranceMs) ms. Hover over Effects to see the formatting on an .ass cue.
+                        Click a track to copy its dialogue to the Master Track. A colored outline shows the track you picked.
+
+                        Start and end times match independently within \(SubCompareTimestampMatch.defaultTimestampMatchToleranceMs) ms and turn green. Hover over Effects to see the formatting on an .ass cue.
 
                         The outer border shows text confidence. Green means high, amber means medium, and red means low. A separate badge flags timing concerns.
                         """
@@ -1798,25 +1800,91 @@ private struct SubCompareTrackConfigPopover: View {
 
 // MARK: - Comparison Row Card (Track Diffs + Reference Layers + Master Editor + AI Polish)
 
-// Draw behind native text runs so soft wraps, punctuation, and explicit line
-// breaks stay in the same places as in the cleaned dialogue.
-private nonisolated struct DiffPill: TextAttribute {
-    let fill: Color
+/// Marks one changed word, or the part of it that differs.
+private nonisolated struct DiffMark: TextAttribute {
+    let isExact: Bool
 }
 
-private nonisolated struct DiffPillRenderer: TextRenderer {
+// Draw behind native text runs so soft wraps, punctuation, and explicit line
+// breaks stay in the same places as in the cleaned dialogue.
+private nonisolated struct DiffMarkRenderer: TextRenderer {
     let radius: CGFloat
+    let tint: Color
+    let ink: Color
+    /// SwiftUI can draw a row before it scrolls in, still in the system's Light or Dark, and it draws the marks
+    /// again only when this value changes.
+    let colorScheme: ColorScheme
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         for line in layout {
+            // The tint stops at the exact letters, which are easier to read on the plain card.
+            var shared: [CGRect] = []
+            var wasShared = false
             for run in line {
-                if let pill = run[DiffPill.self] {
-                    let path = Path(roundedRect: run.typographicBounds.rect, cornerRadius: radius)
-                    context.fill(path, with: .color(pill.fill))
+                let isShared = run[DiffMark.self]?.isExact == false
+                if isShared {
+                    let bounds = run.typographicBounds.rect
+                    if wasShared {
+                        shared[shared.count - 1] = shared[shared.count - 1].union(bounds)
+                    } else {
+                        shared.append(bounds)
+                    }
+                }
+                wasShared = isShared
+            }
+            for part in shared {
+                context.fill(Path(roundedRect: part, cornerRadius: radius), with: .color(tint))
+            }
+            for run in line {
+                if run[DiffMark.self]?.isExact == true {
+                    let bounds = run.typographicBounds.rect
+                    let bar = CGRect(x: bounds.minX, y: bounds.maxY - 2, width: bounds.width, height: 2)
+                    context.fill(Path(bar), with: .color(ink))
                 }
                 context.draw(run)
             }
         }
+    }
+}
+
+/// Plain text for what matches, a light tint on the rest of a changed word, and bold red with a bar for the exact difference.
+private enum DiffText {
+    struct Marks: ViewModifier {
+        @Environment(\.colorScheme) private var colorScheme
+
+        func body(content: Content) -> some View {
+            content.textRenderer(
+                DiffMarkRenderer(radius: Radius.xs, tint: Surface.dangerFill, ink: Surface.danger, colorScheme: colorScheme)
+            )
+        }
+    }
+
+    static func text(_ segments: [SubCompareDiffSegment]) -> Text {
+        var result = LocalizedStringKey.StringInterpolation(literalCapacity: 0, interpolationCount: segments.count)
+        for segment in segments {
+            guard segment.kind != .unchanged else {
+                result.appendInterpolation(Text(verbatim: segment.text))
+                continue
+            }
+            // Leave the spaces between changed words plain, including merged cue breaks.
+            // A space is marked only when it is the difference itself.
+            var remaining = segment.text[...]
+            while let first = remaining.first {
+                let token = remaining.prefix { $0.isWhitespace == first.isWhitespace }
+                let piece = Text(verbatim: String(token))
+                if first.isWhitespace && segment.isExact != true {
+                    result.appendInterpolation(piece)
+                } else if segment.isExact == false {
+                    result.appendInterpolation(piece.customAttribute(DiffMark(isExact: false)))
+                } else {
+                    result.appendInterpolation(
+                        piece.bold().foregroundStyle(Surface.danger).customAttribute(DiffMark(isExact: true))
+                    )
+                }
+                remaining = remaining[token.endIndex...]
+            }
+        }
+        return Text(LocalizedStringKey(stringInterpolation: result))
     }
 }
 
@@ -1825,37 +1893,11 @@ private struct SubCompareDiffText: View, Equatable {
     let segments: [SubCompareDiffSegment]
 
     var body: some View {
-        dialogue
-            .textRenderer(DiffPillRenderer(radius: Radius.xs))
+        (segments.isEmpty ? Text(verbatim: text) : DiffText.text(segments))
+            .modifier(DiffText.Marks())
             .lineSpacing(Space.xs)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(text)
-    }
-
-    private var dialogue: Text {
-        guard !segments.isEmpty else { return Text(verbatim: text) }
-        var result = LocalizedStringKey.StringInterpolation(literalCapacity: 0, interpolationCount: segments.count)
-        for segment in segments {
-            // The engine coalesces adjacent tokens of the same kind. Leave the
-            // original whitespace between pills, including merged cue breaks.
-            let matches = segment.kind == .unchanged
-            var remaining = segment.text[...]
-            while let first = remaining.first {
-                let token = remaining.prefix { $0.isWhitespace == first.isWhitespace }
-                let piece = Text(verbatim: String(token))
-                if first.isWhitespace {
-                    result.appendInterpolation(piece)
-                } else {
-                    result.appendInterpolation(
-                        piece.foregroundStyle(matches ? Surface.success : Surface.danger)
-                            .underline(!matches)
-                            .customAttribute(DiffPill(fill: matches ? Surface.successFill : Surface.dangerFill))
-                    )
-                }
-                remaining = remaining[token.endIndex...]
-            }
-        }
-        return Text(LocalizedStringKey(stringInterpolation: result))
     }
 }
 
@@ -1913,14 +1955,15 @@ private struct SubCompareTimes: View {
     let comparisons: [SubCompareTimestampMatch]
 
     var body: some View {
-        let startMatches = comparisons.allSatisfy(\.startMatches)
-        let endMatches = comparisons.allSatisfy(\.endMatches)
-        let start = timestamp(cell.startMs, matches: startMatches)
-        let end = timestamp(cell.endMs, matches: endMatches)
+        let otherStarts = comparisons.filter { !$0.startMatches }.map(\.baselineStartMs)
+        let otherEnds = comparisons.filter { !$0.endMatches }.map(\.baselineEndMs)
+        let start = timestamp(cell.startMs, differsFrom: otherStarts)
+        let end = timestamp(cell.endMs, differsFrom: otherEnds)
         let summary = comparisons.isEmpty
             ? "No other aligned cue to compare."
-            : "Start \(startMatches ? "matches" : "differs"). End \(endMatches ? "matches" : "differs"). Matches allow up to \(SubCompareTimestampMatch.defaultTimestampMatchToleranceMs) ms."
+            : "Start \(otherStarts.isEmpty ? "matches" : "differs"). End \(otherEnds.isEmpty ? "matches" : "differs"). Matches allow up to \(SubCompareTimestampMatch.defaultTimestampMatchToleranceMs) ms."
         Text("\(start) --> \(end)")
+            .modifier(DiffText.Marks())
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -1928,11 +1971,11 @@ private struct SubCompareTimes: View {
             .accessibilityHint(summary)
     }
 
-    private func timestamp(_ ms: Int, matches: Bool) -> Text {
-        let time = Text(verbatim: SubtitleCue.formatMs(ms))
-        guard !comparisons.isEmpty else { return time }
-        return time.foregroundStyle(matches ? Surface.success : Surface.danger)
-            .underline(!matches)
+    private func timestamp(_ ms: Int, differsFrom others: [Int]) -> Text {
+        let time = SubtitleCue.formatMs(ms)
+        guard !comparisons.isEmpty else { return Text(verbatim: time) }
+        guard !others.isEmpty else { return Text(verbatim: time).foregroundStyle(Surface.success) }
+        return DiffText.text(SubCompareWordDiff.compareTime(time, to: others.map(SubtitleCue.formatMs)))
     }
 }
 
@@ -2234,7 +2277,6 @@ private struct SubCompareRowCard: View {
             ? "No aligned cue in \(track.label) for row #\(row.rowIndex)"
             : "Select Track \(number) (\(track.label)) for Master Track (⌥\(number))" + (rationale.map { "\n" + $0 } ?? "")
         let ink = Surface.trackInk(for: track.slotIndex)
-        let fill = Surface.trackFill(for: track.slotIndex)
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
 
         return Button {
@@ -2245,9 +2287,19 @@ private struct SubCompareRowCard: View {
         } label: {
             VStack(alignment: .leading, spacing: Space.xs) {
                 HStack(spacing: Space.xs) {
-                    Circle()
-                        .fill(ink)
-                        .frame(width: 6, height: 6) // grid: ok micro track dot
+                    Group {
+                        if isPicked {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(ink)
+                        } else {
+                            Circle()
+                                .fill(ink)
+                                .frame(width: 6, height: 6) // grid: ok micro track dot
+                        }
+                    }
+                    .frame(width: Space.md, alignment: .leading)
+                    .accessibilityHidden(true)
                     Text("T\(track.slotIndex + 1) · \(track.label)")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(ink)
@@ -2291,16 +2343,13 @@ private struct SubCompareRowCard: View {
             .lineLimit(nil)
             .padding(Space.sm)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .background(isPicked ? fill : Surface.card, in: shape)
-            .overlay(
-                shape.strokeBorder(
-                    isPicked ? ink.opacity(0.75) : Surface.hairline,
-                    lineWidth: isPicked ? 1.5 : 1
-                )
-            )
+            // The outline alone shows the pick. A colored fill would take contrast from the diff.
+            .background(Surface.card, in: shape)
+            .overlay(shape.strokeBorder(isPicked ? ink : Surface.hairline, lineWidth: isPicked ? 2 : 1))
         }
         .buttonStyle(.plain)
         .disabled(cell == nil)
+        .accessibilityAddTraits(isPicked ? .isSelected : [])
         .accessibilityHint(selectionHelp)
     }
 

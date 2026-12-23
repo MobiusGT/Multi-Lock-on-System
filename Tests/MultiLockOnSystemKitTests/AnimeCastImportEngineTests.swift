@@ -2,19 +2,24 @@ import Foundation
 import Testing
 @testable import MultiLockOnSystemKit
 
+private extension AnimeReference {
+    static func aniListID(_ id: Int) -> Self { AnimeReference(aniListID: id) }
+    static func myAnimeListID(_ id: Int) -> Self { AnimeReference(myAnimeListID: id) }
+}
+
 /// Every answer comes from the fixtures below. Nothing here touches the network.
 @Suite("17e AniList / MAL cast import")
 struct AnimeCastImportEngineTests {
     // MARK: Links and titles
 
     @Test("Links work with and without scheme, slug and query", arguments: [
-        ("https://anilist.co/anime/2196/Genmu-Senki-Leda/", AnimeCastQuery.aniListID(2196)),
-        ("https://anilist.co/anime/2196", .aniListID(2196)),
-        ("  anilist.co/anime/2196?tab=characters ", .aniListID(2196)),
-        ("HTTPS://WWW.AniList.co/anime/2196#top", .aniListID(2196)),
-        ("https://myanimelist.net/anime/1/Cowboy_Bebop?q=bebop&cat=anime", .myAnimeListID(1)),
-        ("http://www.myanimelist.net/anime/1/", .myAnimeListID(1)),
-        ("https://myanimelist.net/anime.php?id=1", .myAnimeListID(1)),
+        ("https://anilist.co/anime/2196/Genmu-Senki-Leda/", AnimeCastQuery.anime(.aniListID(2196))),
+        ("https://anilist.co/anime/2196", .anime(.aniListID(2196))),
+        ("  anilist.co/anime/2196?tab=characters ", .anime(.aniListID(2196))),
+        ("HTTPS://WWW.AniList.co/anime/2196#top", .anime(.aniListID(2196))),
+        ("https://myanimelist.net/anime/1/Cowboy_Bebop?q=bebop&cat=anime", .anime(.myAnimeListID(1))),
+        ("http://www.myanimelist.net/anime/1/", .anime(.myAnimeListID(1))),
+        ("https://myanimelist.net/anime.php?id=1", .anime(.myAnimeListID(1))),
         ("Yohko Leda", .titleSearch("Yohko Leda")),
         (" 86 ", .titleSearch("86")),
         ("Re:Zero / Starting Life", .titleSearch("Re:Zero / Starting Life")),
@@ -32,6 +37,92 @@ struct AnimeCastImportEngineTests {
         #expect(throws: AnimeCastImportError.emptyInput) { try AnimeCastQuery(parsing: " \n") }
     }
 
+    // MARK: Search
+
+    @Test("A title lists every match in AniList's order, with what tells them apart")
+    func aniListSearch() async throws {
+        let service = FakeService { request in
+            let (query, variables) = try Self.body(request)
+            #expect(query.contains("sort: [SEARCH_MATCH, POPULARITY_DESC]") && query.contains("type: ANIME"))
+            #expect(variables["search"] as? String == "Yohko" && variables["perPage"] as? Int == 10 && variables.count == 2)
+            return Self.aniListResults([
+                #""id":10,"idMal":77,"title":{"english":"Devil Hunter Yohko","romaji":"Mamono Hunter Youko","native":"魔物ハンター妖子"},"format":"OVA","seasonYear":1990,"startDate":{"year":1990},"episodes":6"#,
+                #""id":11,"idMal":null,"title":{"english":"  ","romaji":"Soreyuke! Uchuu Senkan Yamamoto Yohko","native":"それゆけ!宇宙戦艦ヤマモト・ヨーコ"},"format":"TV","seasonYear":null,"startDate":{"year":1999},"episodes":26"#,
+                #""id":12,"title":{"english":"YOHKO","romaji":"Yohko","native":"ｙｏｈｋｏ"},"format":"TV_SHORT","episodes":1"#,
+                #""id":10,"idMal":77,"title":{"english":"Devil Hunter Yohko"},"format":"OVA""#,
+            ])
+        }
+        let results = try await service.engine.search(title: "Yohko")
+        #expect(results.map(\.id) == [AnimeReference(aniListID: 10, myAnimeListID: 77), .aniListID(11), .aniListID(12)], "each anime once")
+        #expect(results.map(\.title) == ["Devil Hunter Yohko", "Soreyuke! Uchuu Senkan Yamamoto Yohko", "YOHKO"])
+        // A name that only differs in case or width is not shown again.
+        #expect(results.map(\.otherTitles) == [["Mamono Hunter Youko", "魔物ハンター妖子"], ["それゆけ!宇宙戦艦ヤマモト・ヨーコ"], []])
+        #expect(results.map(\.details) == ["OVA · 1990 · 6 eps", "TV · 1999 · 26 eps", "TV Short · 1 ep"])
+        #expect(results.allSatisfy { $0.source == .aniList })
+        #expect(await service.requests.count == 1)
+    }
+
+    @Test("A search that AniList can't answer asks Jikan", arguments: [429, 500, nil])
+    func jikanSearch(status: Int?) async throws {
+        let service = FakeService { request in
+            guard request.url?.host() == "api.jikan.moe" else {
+                if let status { throw RemoteServerDiscoveryError.httpError(status) }
+                return Self.aniListResults([])
+            }
+            let parts = try #require(request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) })
+            #expect(parts.path == "/v4/anime")
+            #expect(parts.queryItems == [URLQueryItem(name: "q", value: "Yohko & friends"), URLQueryItem(name: "limit", value: "10")])
+            return Data(Self.jikanResults.utf8)
+        }
+        let results = try await service.engine.search(title: "Yohko & friends")
+        #expect(results.map(\.id) == [.myAnimeListID(77), .myAnimeListID(78)])
+        #expect(results.map(\.title) == ["Devil Hunter Yohko", "Mamono Hunter Youko 2"])
+        #expect(results.map(\.otherTitles) == [["Mamono Hunter Youko", "魔物ハンター妖子"], []])
+        // Jikan gives a year for TV shows only. The air date has it for the rest.
+        #expect(results.map(\.details) == ["OVA · 1990 · 1 ep", "TV · 1999 · 26 eps"])
+        #expect(results.allSatisfy { $0.source == .myAnimeList })
+    }
+
+    @Test("A failed search reports the answer that helps most", arguments: [
+        (nil, 500, AnimeCastImportError.notFound), (500, nil, .notFound), (503, 500, .unavailable(.aniList, status: 503)), (429, 429, .rateLimited),
+    ] as [(Int?, Int?, AnimeCastImportError)])
+    func failedSearch(aniList: Int?, jikan: Int?, expected: AnimeCastImportError) async {
+        let service = FakeService { request in
+            let isJikan = request.url?.host() == "api.jikan.moe"
+            if let status = isJikan ? jikan : aniList { throw RemoteServerDiscoveryError.httpError(status) }
+            return isJikan ? Data(#"{"data":[]}"#.utf8) : Self.aniListResults([])
+        }
+        await #expect(throws: expected) { try await service.engine.search(title: "Leda") }
+        #expect(await service.requests.count == 2)
+        let offline = FakeService { _ in throw URLError(.notConnectedToInternet) }
+        await #expect(throws: AnimeCastImportError.offline) { try await offline.engine.search(title: "Leda") }
+        #expect(await offline.requests.count == 1)
+    }
+
+    @Test("The chosen result loads its own cast, also when AniList stops answering")
+    func resultToCast() async throws {
+        let service = FakeService { request in
+            guard try Self.body(request).query.contains("SEARCH_MATCH") else {
+                let variables = try Self.variables(request)
+                #expect(variables["id"] as? Int == 11 && variables["idMal"] == nil && variables["search"] == nil)
+                return Self.aniList(more: false, [Self.edge("MAIN", 1, "Yohko Yamamoto")])
+            }
+            return Self.aniListResults([
+                #""id":10,"idMal":76,"title":{"english":"Yohko"},"format":"OVA""#, #""id":11,"idMal":77,"title":{"english":"Yohko"},"format":"TV""#,
+            ])
+        }
+        let show = try #require(try await service.engine.search(title: "Yohko").last)
+        #expect(try await service.engine.cast(for: show.id).members.map(\.name) == ["Yohko Yamamoto"])
+
+        let jikan = FakeService { request in
+            let path = try #require(request.url?.path())
+            if request.url?.host() == "graphql.anilist.co" { throw RemoteServerDiscoveryError.httpError(500) }
+            #expect(path.contains("/77"), "the same anime on MyAnimeList")
+            return Data((path.hasSuffix("characters") ? Self.jikanCharacters : Self.jikanAnime).utf8)
+        }
+        #expect(try await jikan.engine.cast(for: show.id).source == .myAnimeList)
+    }
+
     // MARK: AniList
 
     @Test("Pages are merged once each, then sorted Main, Supporting, Background")
@@ -40,14 +131,14 @@ struct AnimeCastImportEngineTests {
             let variables = try Self.variables(request)
             switch variables["page"] as? Int {
             case 1:
-                #expect(variables["search"] as? String == "Leda" && variables["id"] == nil && variables["idMal"] == nil)
+                #expect(variables["idMal"] as? Int == 8 && variables["id"] == nil && variables["search"] == nil)
                 return Self.aniList(more: true, [
                     Self.edge("SUPPORTING", 3, "Zell", first: "Zell"),
                     Self.edge("MAIN", 1, "Yohko Asagiri", first: "Yohko", last: "Asagiri", native: "朝霧陽子", alternative: ["Warrior of Leda", ""]),
                 ])
             case 2:
                 // A later page asks for the anime that was found.
-                #expect(variables["id"] as? Int == 2196 && variables["search"] == nil)
+                #expect(variables["id"] as? Int == 2196 && variables["idMal"] == nil)
                 return Self.aniList(more: false, [
                     Self.edge("BACKGROUND", 4, "Guard"),
                     Self.edge("MAIN", 1, "Yohko Asagiri"),
@@ -56,8 +147,9 @@ struct AnimeCastImportEngineTests {
             default: throw URLError(.badURL)
             }
         }
-        let cast = try await service.engine.cast(for: .titleSearch("Leda"))
-        #expect(cast.title == "Leda: The Fantastic Adventure of Yohko" && cast.nativeTitle == "幻夢戦記レダ")
+        let cast = try await service.engine.cast(for: .myAnimeListID(8))
+        #expect(cast.anime.title == "Leda: The Fantastic Adventure of Yohko")
+        #expect(cast.anime.otherTitles == ["Genmu Senki Leda", "幻夢戦記レダ"] && cast.anime.details == "OVA · 1985 · 1 ep")
         #expect(cast.source == .aniList && !cast.isPartial)
         #expect(cast.members.map(\.name) == ["Yohko Asagiri", "Yoni", "Zell", "Guard"])
         #expect(cast.members.map(\.role) == [.main, .main, .supporting, .background])
@@ -98,7 +190,8 @@ struct AnimeCastImportEngineTests {
         }
         let cast = try await service.engine.cast(for: .myAnimeListID(77))
         #expect(cast.source == .myAnimeList && cast.source.title == "MyAnimeList (Jikan)")
-        #expect(cast.title == "Devil Hunter Yohko" && cast.nativeTitle == "魔物ハンター妖子")
+        #expect(cast.anime.title == "Devil Hunter Yohko" && cast.anime.otherTitles == ["Mamono Hunter Youko", "魔物ハンター妖子"])
+        #expect(cast.anime.details == "OVA · 1990 · 1 ep")
         #expect(cast.members.map(\.name) == ["Yohko Yamamoto", "Mew", "Spike Spiegel", "Police Chief"])
         #expect(cast.members.map(\.role) == [.main, .main, .supporting, .background])
         #expect(cast.members[0].givenName == "Yohko" && cast.members[0].familyName == "Yamamoto")
@@ -238,11 +331,20 @@ struct AnimeCastImportEngineTests {
         }
     }
 
-    private static func variables(_ request: URLRequest) throws -> [String: Any] {
+    private static func body(_ request: URLRequest) throws -> (query: String, variables: [String: Any]) {
         let body = try #require(request.httpBody)
         let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
-        #expect((json["query"] as? String)?.contains("sort: [ROLE, RELEVANCE, ID]") == true)
-        return try #require(json["variables"] as? [String: Any])
+        return (try #require(json["query"] as? String), try #require(json["variables"] as? [String: Any]))
+    }
+
+    private static func variables(_ request: URLRequest) throws -> [String: Any] {
+        let (query, variables) = try body(request)
+        #expect(query.contains("sort: [ROLE, RELEVANCE, ID]"))
+        return variables
+    }
+
+    private static func aniListResults(_ media: [String]) -> Data {
+        Data(#"{"data":{"Page":{"media":[\#(media.map { "{\($0)}" }.joined(separator: ","))]}}}"#.utf8)
     }
 
     private static func edge(
@@ -258,7 +360,8 @@ struct AnimeCastImportEngineTests {
     private static func aniList(more: Bool, _ edges: [String]) -> Data {
         Data("""
         {"data":{"Media":{"id":2196,"title":{"romaji":"Genmu Senki Leda","english":"Leda: The Fantastic Adventure of Yohko",\
-        "native":"幻夢戦記レダ"},"characters":{"pageInfo":{"hasNextPage":\(more)},"edges":[\(edges.joined(separator: ","))]}}}}
+        "native":"幻夢戦記レダ"},"format":"OVA","seasonYear":1985,"episodes":1,\
+        "characters":{"pageInfo":{"hasNextPage":\(more)},"edges":[\(edges.joined(separator: ","))]}}}}
         """.utf8)
     }
 
@@ -270,7 +373,13 @@ struct AnimeCastImportEngineTests {
       {"character":{"mal_id":2,"name":"Mew"},"role":"Main"}
     ]}
     """
-    private static let jikanAnime = """
-    {"data":{"mal_id":77,"title":"Mamono Hunter Youko","title_english":"Devil Hunter Yohko","title_japanese":"魔物ハンター妖子"}}
+    private static let jikanListing = """
+    {"mal_id":77,"title":"Mamono Hunter Youko","title_english":"Devil Hunter Yohko","title_japanese":"魔物ハンター妖子",\
+    "type":"OVA","year":null,"episodes":1,"aired":{"from":"1990-12-01T00:00:00+00:00","prop":{"from":{"day":1,"month":12,"year":1990}}}}
+    """
+    private static let jikanAnime = #"{"data":\#(jikanListing)}"#
+    private static let jikanResults = """
+    {"pagination":{"has_next_page":false},"data":[\(jikanListing),\(jikanListing),
+      {"mal_id":78,"title":"Mamono Hunter Youko 2","title_english":null,"title_japanese":null,"type":"TV","year":1999,"episodes":26,"aired":null}]}
     """
 }

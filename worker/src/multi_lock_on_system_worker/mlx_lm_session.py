@@ -1,28 +1,59 @@
 """Local `mlx-lm` text generation shared by translation, QA and AI Conflict Judge.
 
+Gemma 4 and Qwen run the way their model cards recommend for accuracy: thinking on, with the card's sampling.
+
 Written against the locked `mlx-lm` 0.32.x API:
 - `load()` does not know `per_layer_config`, which newer Gemma 4 conversions write in place of
   `num_global_key_value_heads` and `global_head_dim`. Without them it rejects the weights.
-- The tokenizer wrapper turns thinking on for every model that supports it unless `enable_thinking` is passed.
-- `generate()` has no temperature argument. It decodes greedily unless it gets a sampler.
+- The tokenizer wrapper turns thinking on by default, but a conversion's own template may turn it off.
+  `enable_thinking` is therefore always passed.
+- Generation takes a sampler and logits processors. It has no `temperature` or `top_p` argument.
+- Penalties cover the last 20 tokens unless told otherwise, and those tokens may still belong to the prompt.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from multi_lock_on_system_worker.mlx_vlm_session import strip_reasoning
+from multi_lock_on_system_worker.mlx_vlm_session import is_gemma4, linked_model_type, strip_reasoning
+from multi_lock_on_system_worker.protocol import repeat_progress
+from multi_lock_on_system_worker.safety import bounded_json, strip_json_fences
 
-# Temperature the JP→EN translator conversions recommend on their model cards.
+# Temperature the JP→EN translator conversions show in their usage example. Only servers still get it.
 JP_EN_TRANSLATOR_TEMPERATURE = 0.3
 
-# One local call writes at most this many tokens, so translation batches stay small enough to finish in it.
-LOCAL_MAX_TOKENS = 8192
+# The Qwen 3.5 card recommends 32,768 output tokens for most requests, and the 3.8 card a separate limit for the
+# thought and the answer. Each gets half.
+LOCAL_THINKING_TOKENS = 16_384
+LOCAL_MAX_TOKENS = 16_384
+# A local model reasons about every line, so a batch has to stay small enough for the thought to cover all of it.
 LOCAL_TRANSLATION_BATCH_LINES = 40
 
+
+@dataclass(frozen=True)
+class Sampling:
+    """A model card's decoding settings. Every card leaves the repetition penalty at 1.0, which is off."""
+
+    temperature: float
+    top_p: float = 1.0
+    top_k: int = 0
+    min_p: float = 0.0
+    presence_penalty: float = 0.0
+
+
+# Each card's settings for thinking mode on general tasks.
+GEMMA4_THINKING = Sampling(temperature=1.0, top_p=0.95, top_k=64)
+QWEN38_THINKING = Sampling(temperature=1.0, top_p=0.95, top_k=20)
+QWEN35_THINKING = Sampling(temperature=1.0, top_p=0.95, top_k=20, presence_penalty=1.5)
+
+_QWEN35_NAME = re.compile(r"qwen[-_ ]?3[._]5(?![0-9])", re.IGNORECASE)
+_QWEN_NAME = re.compile(r"qwen[-_ ]?3[._][6-9](?![0-9])", re.IGNORECASE)
+_OPEN_THOUGHT = re.compile(r"<\|channel>thought|<think>")
 _JP_EN_TRANSLATOR = re.compile(r"(?:jp|ja|japanese)[-_ ](?:to[-_ ])?(?:en|english)[-_ ]translator", re.IGNORECASE)
 
 
@@ -31,8 +62,20 @@ def is_jp_en_translator(model: str) -> bool:
 
 
 def translation_temperature(model: str, requested: float) -> float:
-    """Uses the model card's temperature for the JP→EN fine-tunes and the caller's value for every other model."""
+    """The temperature a server gets: the JP→EN conversions' own value, or the caller's for every other model."""
     return JP_EN_TRANSLATOR_TEMPERATURE if is_jp_en_translator(model) else float(requested)
+
+
+def thinking_sampling(model: str) -> Sampling | None:
+    """The model card's settings for thinking mode, or `None` for a model without a known card."""
+    if is_gemma4(model):
+        return GEMMA4_THINKING
+    if _QWEN35_NAME.search(model):
+        return QWEN35_THINKING
+    # Qwen 3.8 kept the `qwen3_5` architecture, so a linked folder without a telling name gets the newer card.
+    if _QWEN_NAME.search(model) or linked_model_type(model).startswith("qwen3_5"):
+        return QWEN38_THINKING
+    return None
 
 
 def translation_batch_lines(engine: str) -> int | None:
@@ -90,14 +133,114 @@ def load_text_model(name: str) -> tuple[Any, Any]:
     return load(name, model_config=overrides) if overrides else load(name)
 
 
-def generate_text(model: Any, tokenizer: Any, prompt: str, *, temperature: float, max_tokens: int = LOCAL_MAX_TOKENS) -> str:
-    """Runs one request with thinking off, so the token budget goes to the answer."""
-    from mlx_lm import generate
+def _generated_only(processor: Callable[[Any, Any], Any]) -> Callable[[Any, Any], Any]:
+    """Hides the prompt from a logits processor. `mlx-lm` passes the prompt and the reply as one array."""
+    prompt_size: int | None = None
+
+    def wrapped(tokens: Any, logits: Any) -> Any:
+        nonlocal prompt_size
+        if prompt_size is None:
+            prompt_size = tokens.size
+        return processor(tokens[prompt_size:], logits)
+
+    return wrapped
+
+
+def _end_long_thought(tokenizer: Any, opened: str) -> Callable[[Any, Any], Any]:
+    """Closes a thought that has used its whole budget, so it cannot take the tokens meant for the answer."""
+    closing: list[int] = []
+
+    def processor(generated: Any, logits: Any) -> Any:
+        # Reading the tokens waits for the GPU, so it happens at this one step only.
+        if generated.size == LOCAL_THINKING_TOKENS and _OPEN_THOUGHT.search(
+            strip_reasoning(opened + tokenizer.decode(generated.tolist()))
+        ):
+            closing.extend([*tokenizer.encode("\n", add_special_tokens=False), *tokenizer.think_end_tokens])
+        if closing:
+            logits[:] = -math.inf
+            logits[:, closing.pop(0)] = 0.0
+        return logits
+
+    return processor
+
+
+def _logits_processors(tokenizer: Any, sampling: Sampling, opened: str, max_tokens: int) -> list[Callable[[Any, Any], Any]]:
+    from mlx_lm.sample_utils import make_logits_processors
+
+    # The cards mean the whole reply so far, as servers do. `mlx-lm` would only look at the last 20 tokens.
+    processors = make_logits_processors(
+        presence_penalty=sampling.presence_penalty or None, presence_context_size=max_tokens
+    )
+    if getattr(tokenizer, "think_end_tokens", None):
+        processors.append(_end_long_thought(tokenizer, opened))
+    return [_generated_only(processor) for processor in processors]
+
+
+def _answer(text: str) -> str:
+    """The reply without its thoughts, or an empty string when the model never got to its answer."""
+    answer = strip_reasoning(text)
+    thought = _OPEN_THOUGHT.search(answer)
+    if thought is None:
+        return answer
+    # Some fine-tunes answer right away inside the thought that the prompt opened for them.
+    answer = answer[thought.end():].strip()
+    return answer if answer.startswith(("{", "[", "```")) else ""
+
+
+def is_json(answer: str) -> bool:
+    try:
+        return isinstance(bounded_json(strip_json_fences(answer)), (dict, list))
+    except ValueError:
+        return False
+
+
+def generate_text(
+    model: Any,
+    tokenizer: Any,
+    prompt: str,
+    *,
+    name: str,
+    temperature: float,
+    max_tokens: int = LOCAL_MAX_TOKENS,
+    accept: Callable[[str], bool] = is_json,
+    error_cls: type[Exception] = RuntimeError,
+) -> str:
+    """Runs one request and returns the answer without its thoughts.
+
+    A model with a known card thinks first and samples as its card says. Any other model answers right away at the
+    caller's `temperature`. `max_tokens` is the room for the answer alone. An answer that `accept` turns down gets one
+    more try, and one that was cut off raises `error_cls` instead of passing for a short answer.
+    """
+    from mlx_lm import stream_generate
     from mlx_lm.sample_utils import make_sampler
 
+    card = thinking_sampling(name)
+    sampling = card or Sampling(temperature=float(temperature))
     if getattr(tokenizer, "chat_template", None):
         prompt = tokenizer.apply_chat_template(
-            [{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True, enable_thinking=False
+            [{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True, enable_thinking=card is not None
         )
-    text = generate(model, tokenizer, prompt=prompt, max_tokens=max_tokens, sampler=make_sampler(temp=float(temperature)))
-    return strip_reasoning(str(text))
+    # Qwen templates open the thought in the prompt, so the reply itself holds only the closing tag.
+    opened = "<think>" if prompt.rstrip().endswith("<think>") else ""
+    if card is not None:
+        max_tokens += LOCAL_THINKING_TOKENS
+    sampler = make_sampler(temp=sampling.temperature, top_p=sampling.top_p, min_p=sampling.min_p, top_k=sampling.top_k)
+
+    answer, finished = "", False
+    # A sampled reply can turn out better the second time. A greedy one would only repeat itself.
+    for _ in range(2 if sampling.temperature > 0 else 1):
+        text = opened
+        processors = _logits_processors(tokenizer, sampling, opened, max_tokens) if card is not None else None
+        for step in stream_generate(
+            model, tokenizer, prompt, max_tokens=max_tokens, sampler=sampler, logits_processors=processors
+        ):
+            text += step.text
+            finished = step.finish_reason == "stop"
+            if step.generation_tokens % 50 == 0:
+                repeat_progress(f"{step.generation_tokens:,} tokens written.")
+        answer = _answer(text)
+        if accept(answer):
+            return answer
+    if not finished or not answer:
+        raise error_cls("The local model stopped before it finished its answer. Run this step again or choose another model.")
+    return answer

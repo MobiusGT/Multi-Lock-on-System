@@ -10,14 +10,17 @@ import types as py_types
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageStat
 
 from multi_lock_on_system_worker.mlx_vlm_session import (
     GEMMA4_OCR_SOFT_TOKENS,
     GEMMA4_VERBATIM_INSTRUCTION,
+    QWEN4_CHAT_TEMPLATE,
     MLXVLMSession,
     is_gemma4,
+    is_qwen4,
     reads_one_cue_per_image,
     strip_reasoning,
 )
@@ -26,14 +29,18 @@ from multi_lock_on_system_worker.stage2_ocr import MLXVLMProvider, MockSequenceP
 
 GEMMA = "mlx-community/gemma-4-31b-it-4bit"
 QWEN = "mlx-community/Qwen3.8-27B-4bit"
+QWEN_4 = "mlx-community/Qwen4-35B-A3B-oQ3e-mtp"
+PADDLE = "mlx-community/PaddleOCR-VL-1.8-8bit"
 
 
 class FakeVLM:
-    """Records calls the way locked mlx-vlm 0.8.3 consumes them."""
+    """Records calls the way locked mlx-vlm 0.8.3 consumes them. A reply may be a pair of text and finish reason."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, model_type: str, reply: Any = None) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, model_type: str, reply: Any = None, certainty: float = 0.9) -> None:
         self.loads: list[str] = []
+        self.load_options: list[dict[str, Any]] = []
         self.templates: list[dict[str, Any]] = []
+        self.layouts: list[list[str]] = []
         self.generations: list[dict[str, Any]] = []
         self.prompts: list[str] = []
         self.budgets: list[int | None] = []
@@ -41,28 +48,48 @@ class FakeVLM:
         module = py_types.ModuleType("mlx_vlm")
         prompt_utils = py_types.ModuleType("mlx_vlm.prompt_utils")
 
-        def load(name: str) -> tuple[Any, Any]:
+        def load(name: str, **options: Any) -> tuple[Any, Any]:
             self.loads.append(name)
+            self.load_options.append(options)
             image_processor = py_types.SimpleNamespace()
             if model_type.startswith("gemma4"):
                 image_processor.max_soft_tokens = 280
             return (
                 py_types.SimpleNamespace(config=py_types.SimpleNamespace(model_type=model_type)),
-                py_types.SimpleNamespace(image_processor=image_processor),
+                py_types.SimpleNamespace(
+                    image_processor=image_processor, chat_template=None if model_type.startswith("qwen4") else "template"
+                ),
             )
 
-        def apply_chat_template(_processor: Any, _config: Any, prompt: str, **kwargs: Any) -> str:
+        def apply_chat_template(_processor: Any, _config: Any, prompt: Any, **kwargs: Any) -> str:
             self.templates.append(kwargs)
-            return prompt
+            if isinstance(prompt, str):
+                return prompt
+            (message,) = prompt
+            self.layouts.append([part["type"] for part in message["content"]])
+            return "".join(part.get("text", "") for part in message["content"])
 
-        def generate(_model: Any, processor: Any, prompt: str, **kwargs: Any) -> Any:
+        def answer(processor: Any, prompt: str, kwargs: dict[str, Any]) -> tuple[str, str]:
             self.prompts.append(prompt)
             self.generations.append(kwargs)
             self.budgets.append(getattr(processor.image_processor, "max_soft_tokens", None))
-            return py_types.SimpleNamespace(text=self._reply(prompt))
+            reply = self._reply(prompt)
+            return reply if isinstance(reply, tuple) else (reply, "stop")
+
+        def generate(_model: Any, processor: Any, prompt: str, **kwargs: Any) -> Any:
+            text, finish_reason = answer(processor, prompt, kwargs)
+            return py_types.SimpleNamespace(text=text, finish_reason=finish_reason)
+
+        def stream_generate(_model: Any, processor: Any, prompt: str, **kwargs: Any) -> Any:
+            text, finish_reason = answer(processor, prompt, kwargs)
+            logprobs = np.log(np.array([1 - certainty, certainty]))
+            for word in re.findall(r"\s*\S+", text):
+                yield py_types.SimpleNamespace(text=word, token=1, logprobs=logprobs, finish_reason=None)
+            yield py_types.SimpleNamespace(text="", token=1, logprobs=logprobs, finish_reason=finish_reason)
 
         module.load = load  # type: ignore[attr-defined]
         module.generate = generate  # type: ignore[attr-defined]
+        module.stream_generate = stream_generate  # type: ignore[attr-defined]
         prompt_utils.apply_chat_template = apply_chat_template  # type: ignore[attr-defined]
         module.prompt_utils = prompt_utils  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "mlx_vlm", module)
@@ -122,6 +149,7 @@ def test_gemma4_reads_one_enlarged_crop_per_call_with_its_full_vision_budget(
         assert call["temperature"] == 0.0
         assert "temp" not in call, "mlx-vlm 0.8 ignores `temp` and samples at the checkpoint temperature"
         assert template == {"num_images": 1, "enable_thinking": False}
+        assert fake.layouts[i] == ["image", "text"], "the Gemma 4 card asks for images first"
         assert GEMMA4_VERBATIM_INSTRUCTION in prompt
         assert [image.size for image in call["image"]] == [(1260, 168)], "the crop alone, enlarged 3x"
         assert call["image"][0].getpixel((3, 3)) == (40 + i, 60, 80), "no header above the crop"
@@ -192,7 +220,50 @@ def test_every_local_model_reads_one_cue_per_call_and_decodes_greedily(monkeypat
     assert fake.budgets == [None] * 7
     assert {call["temperature"] for call in fake.generations} == {0.0}
     assert fake.templates[0]["enable_thinking"] is False
+    assert fake.layouts == [["image", "text"]] * 7
+    assert fake.load_options == [{}]
     assert GEMMA4_VERBATIM_INSTRUCTION not in fake.prompts[0]
+
+
+@pytest.mark.parametrize(("model", "model_type", "sampling"), [
+    (GEMMA, "gemma4", {"temperature": 1.0, "top_p": 0.95, "top_k": 64}),
+    (QWEN, "qwen3_5", {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5, "presence_context_size": 1024}),
+])
+def test_a_read_that_loops_is_read_once_more_with_the_cards_sampling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str, model_type: str, sampling: dict[str, Any]
+) -> None:
+    fake = FakeVLM(monkeypatch, model_type, reply=lambda prompt: (
+        ('{"cues": [{"id": "#001", "text": "go go go go', "length") if len(fake.generations) == 1 else FakeVLM._numbered_reply(prompt)
+    ))
+    result = run_stage2_ocr(_payload(tmp_path, 2, model))
+    assert [row["text"] for row in result["cues"]] == _expected_texts(2)
+    assert result["retriesUsed"] == 0
+    settings = [{k: v for k, v in call.items() if k != "image"} for call in fake.generations]
+    assert settings == [{"temperature": 0.0, "max_tokens": 1024}, {**sampling, "max_tokens": 1024}, {"temperature": 0.0, "max_tokens": 1024}]
+
+
+def test_paddleocr_vl_gets_its_fixed_prompt_and_answers_in_plain_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    lines = iter(["Fight! I'll handle room 03.", "第12話「紅葉」", *[""] * 3])
+    fake = FakeVLM(monkeypatch, "paddleocr_vl", reply=lambda _prompt: next(lines), certainty=0.8)
+    sample = tmp_path / "s2" / "style.png"
+    payload = _payload(tmp_path, 3, PADDLE, size=(420, 56), styleSamples=[{"imagePath": str(sample), "label": "Dialogue"}])
+    Image.new("RGB", (200, 80)).save(sample)
+    result = run_stage2_ocr(payload)
+    assert [row["text"] for row in result["cues"]] == ["Fight! I'll handle room 03.", "第12話「紅葉」", ""]
+    assert [row["confidence"] for row in result["cues"]] == [pytest.approx(0.8), pytest.approx(0.8), 0.0]
+    assert set(fake.prompts) == {"OCR:"}, "it repeats any other instruction instead of reading"
+    for call in fake.generations:
+        assert [image.size for image in call["image"]] == [(1260, 168)], "the crop alone, without a style sample"
+        assert (call["temperature"], call["max_tokens"]) == (0.0, 1024)
+
+
+def test_qwen4_loads_without_repository_code_and_gets_its_chat_format(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = FakeVLM(monkeypatch, "qwen4_moe")
+    assert [row["text"] for row in run_stage2_ocr(_payload(tmp_path, 2, QWEN_4))["cues"]] == _expected_texts(2)
+    assert fake.load_options == [{"trust_remote_code": False}], "that code needs a package the worker does not have"
+    assert fake.templates == [{"num_images": 1, "enable_thinking": False, "chat_template": QWEN4_CHAT_TEMPLATE}] * 2
+    assert QWEN4_CHAT_TEMPLATE.startswith("<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n")
+    assert QWEN4_CHAT_TEMPLATE.endswith("<|im_end|>\n<|im_start|>assistant\n<think></think>")
 
 
 @pytest.mark.parametrize(("engine", "model", "calls"), [
@@ -265,6 +336,14 @@ def test_raw_sign_ocr_uses_the_same_gemma4_settings(monkeypatch: pytest.MonkeyPa
     assert fake.generations[0]["temperature"] == 0.0
     assert len(fake.generations[0]["image"]) == 3, "one image per sign"
     assert fake.templates[0] == {"num_images": 3, "enable_thinking": False}
+    assert fake.layouts == [["image", "image", "image", "text"]]
+
+    names = iter(["本日休業", "", "出口"])
+    paddle = FakeVLM(monkeypatch, "paddleocr_vl", reply=lambda _prompt: next(names), certainty=0.7)
+    signs = json.loads(MLXVLMRawSignProvider().recognize_and_translate(crops, "Read", RawSignProviderConfig("mlxVLM", PADDLE)))["signs"]
+    assert [(s["sign_id"], s["source_japanese"], s["skipped_reason"]) for s in signs] == [("s0", "本日休業", None), ("s1", "", "no_text"), ("s2", "出口", None)]
+    assert {s["translated_text"] for s in signs} == {""} and signs[0]["confidence"] == pytest.approx(0.7)
+    assert paddle.prompts == ["OCR:"] * 3 and [len(call["image"]) for call in paddle.generations] == [1, 1, 1]
 
 
 def test_family_detection_and_single_crop_rule(tmp_path: Path) -> None:
@@ -281,6 +360,8 @@ def test_family_detection_and_single_crop_rule(tmp_path: Path) -> None:
     assert not reads_one_cue_per_image("remoteLAN", "qwen3.8:27b")
     assert not reads_one_cue_per_image("geminiAPI", "gemma-4-31b-it") and not reads_one_cue_per_image("paddleOCR", "PP-OCRv6")
     assert strip_reasoning("<think>\n\n</think>\n{}") == "{}"
+    assert is_qwen4(QWEN_4) and is_qwen4(f"/Models/{QWEN_4.replace('/', '--')}")
+    assert not any(map(is_qwen4, (QWEN, "mlx-community/Qwen3.5-4B-MLX-8bit", "Qwen-4B", GEMMA)))
 
 
 def test_missing_mlx_vlm_reports_the_install_step(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

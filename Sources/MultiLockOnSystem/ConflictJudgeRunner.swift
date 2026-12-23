@@ -80,7 +80,7 @@ enum ConflictJudgeRunner {
             let timeout = batches * 2 * (330 + min(3600, max(0, maxWait)))
             let response = try await WorkerProcessClient.execute(
                 request: request, launch: scoped.scoped(to: .primary), processBox: processBox,
-                deadline: .now() + .seconds(timeout), onEvent: onEvent
+                deadline: LocalLLMSupport.deadline(engine: engine, baseURL: target.baseURL, seconds: timeout), onEvent: onEvent
             )
             try Task.checkCancellation()
             guard let result = response.terminalEvent.judgeConflictsResult else {

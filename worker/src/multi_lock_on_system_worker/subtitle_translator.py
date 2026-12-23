@@ -383,7 +383,9 @@ def run_translate_subtitles(
                     batch_idx / total_batches,
                     batch_idx,
                     total_batches,
-                    f"Translating batch {batch_idx + 1} of {total_batches} ({len(batch)} cues) with {model}…",
+                    f"Translating {len(batch)} cues with {model}…"
+                    if total_batches == 1
+                    else f"Translating batch {batch_idx + 1} of {total_batches} ({len(batch)} cues) with {model}…",
                 )
             prompt = build_translate_subtitles_prompt(
                 batch,

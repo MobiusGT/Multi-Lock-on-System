@@ -1732,7 +1732,7 @@ extension AppModel {
                         request: .extractGlossary(payload),
                         launch: launch,
                         processBox: procBox,
-                        deadline: .now() + .seconds(330)
+                        deadline: LocalLLMSupport.deadline(engine: payload.engine, baseURL: payload.baseURL, seconds: 330)
                     ) { [weak self] event in
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.glossaryExtractProcessBox === procBox, self.isExtractingGlossary else { return }

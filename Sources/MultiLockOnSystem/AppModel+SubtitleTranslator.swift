@@ -36,6 +36,7 @@ private nonisolated struct MLSWorkerSubtitleTranslationProvider: SubtitleTransla
     let processBox: WorkerProcessBox
     let maxRateLimitWaitSeconds: Int
     let mockResponses: [String]?
+    let onMessage: @Sendable (String) -> Void
 
     func translateBatch(_ request: SubtitleTranslationBatchRequest) async throws -> SubtitleTranslationBatchResponse {
         let effectiveEngine: String = {
@@ -90,8 +91,10 @@ private nonisolated struct MLSWorkerSubtitleTranslationProvider: SubtitleTransla
                 request: .translateSubtitles(payload),
                 launch: launch,
                 processBox: processBox,
-                deadline: .now() + .seconds(timeoutSeconds)
-            )
+                deadline: LocalLLMSupport.deadline(engine: payload.engine, baseURL: payload.baseURL, seconds: timeoutSeconds)
+            ) { event in
+                if let message = event.message, !message.isEmpty { onMessage(message) }
+            }
             guard let response = execution.terminalEvent.translateSubtitlesResult else {
                 throw SubtitleRelayError.providerFailed("Python worker completed without returning translated cues.")
             }
@@ -264,6 +267,12 @@ extension AppModel {
         relayTotalCues = total
         relayProgressFraction = total > 0 ? Double(completed) / Double(total) : 1.0
         relayProgressText = "Translated \(completed) / \(total) cues…"
+    }
+
+    /// One batch can take minutes on a local model, so its own progress shows between the cue counts.
+    private func relayProgress(_ run: RelayRun, message: String) {
+        guard relayRun?.id == run.id, relayIsTranslating, matchesDestination(run) else { return }
+        relayProgressText = message
     }
 
     func endRelayRun(_ run: RelayRun, error: (any Error)? = nil) {
@@ -581,7 +590,9 @@ extension AppModel {
             processBox: procBox,
             maxRateLimitWaitSeconds: engines.configuration.geminiMaxRateLimitWaitSeconds,
             mockResponses: mockResponses
-        )
+        ) { [weak self] message in
+            Task { @MainActor [weak self] in self?.relayProgress(run, message: message) }
+        }
 
         relayTask?.cancel()
         relayTask = Task { @MainActor [weak self] in

@@ -17,7 +17,9 @@ from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn, romaniz
 from multi_lock_on_system_worker.honorifics import annotate_segments, parse_honorifics_options
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.mlx_lm_session import (
+    LOCAL_MAX_TOKENS,
     generate_text,
+    is_json,
     load_text_model,
     translation_batch_lines,
     translation_temperature,
@@ -346,6 +348,9 @@ def _call_local_mlx_or_ollama(
     temperature: float,
     usage: TokenUsageAccumulator | None = None,
     local_models: dict[str, Any] | None = None,
+    max_tokens: int = LOCAL_MAX_TOKENS,
+    accept: Callable[[str], bool] = is_json,
+    error_cls: type[Exception] = Stage25ProviderError,
 ) -> str:
     if base_url:
         return _call_openai_compatible_chat(
@@ -374,7 +379,10 @@ def _call_local_mlx_or_ollama(
         local_models[model] = load_text_model(model)
     mlx_model, tokenizer = local_models[model]
     try:
-        text = generate_text(mlx_model, tokenizer, prompt, temperature=temperature)
+        text = generate_text(
+            mlx_model, tokenizer, prompt,
+            name=model, temperature=temperature, max_tokens=max_tokens, accept=accept, error_cls=error_cls,
+        )
         if usage is not None:
             usage.record_request(requests=1)
         return text
@@ -658,6 +666,7 @@ def run_stage25_enrich(
                 base_url=cur_base_url,
                 temperature=batch_temperature,
                 usage=usage,
+                accept=lambda answer: covers(answer, batch),
             )
             return raw
 
@@ -669,6 +678,12 @@ def run_stage25_enrich(
             (not needs_translate or row.get("english_translation"))
             for row in mapping.values()
         )
+
+    def covers(answer: str, batch: list[dict[str, Any]]) -> bool:
+        try:
+            return complete(_parse_enrichment_json(answer, [seg["id"] for seg in batch]), batch)
+        except Stage25ProviderError:
+            return False
 
     try:
         for idx, batch in enumerate(batches):

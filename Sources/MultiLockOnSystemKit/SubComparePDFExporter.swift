@@ -389,7 +389,7 @@ private extension SubComparePDFExporter {
                 }
                 let words = NSMutableAttributedString(string: "")
                 var highlights: [(NSRange, CGColor)] = []
-                for span in cell.wordDiff ?? [] {
+                for span in cell.wholeWordDiff {
                     let start = words.length
                     words.append(text(span.text, full ? 11 : 10, ink.text))
                     if span.kind != .unchanged {

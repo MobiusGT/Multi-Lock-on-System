@@ -460,13 +460,16 @@ public struct StageCacheManager: Sendable {
 
     // MARK: - Dependency Fingerprint Graph
 
-    /// Mirrors `reads_one_cue_per_image` in the worker's `mlx_vlm_session.py`.
-    private static func rereadsLocalOCR(engine: Stage2VisionEngine, model: String) -> Bool {
+    /// Version of the text that a local OCR model reads, or `nil` when no release changed it.
+    /// The server cases mirror `reads_one_cue_per_image` in the worker's `mlx_vlm_session.py`.
+    private static func localOCRVersion(engine: Stage2VisionEngine, model: String) -> Int? {
         switch engine {
-        case .mlxVLM: true
-        case .geminiAPI, .paddleOCR: false
+        // 18a: PaddleOCR-VL got a prompt it cannot follow and Qwen 4 did not load. The other models read as before.
+        case .mlxVLM: LocalLLMSupport.isPaddleOCRVL(model) || LocalLLMSupport.isQwen4(model) ? 4 : 3
+        case .geminiAPI, .paddleOCR: nil
         case .openAICustomVision, .ollamaLlamaCpp, .remoteLAN:
-            model.range(of: #"gemma[-_ ]?4(?![0-9])|paddleocr[-_ ]?vl"#, options: [.regularExpression, .caseInsensitive]) != nil
+            model.range(of: #"gemma[-_ ]?4(?![0-9])|paddleocr[-_ ]?vl"#, options: [.regularExpression, .caseInsensitive])
+                .map { _ in 3 }
         }
     }
 
@@ -568,9 +571,12 @@ public struct StageCacheManager: Sendable {
         }
         // 17a: local OCR now reads one enlarged crop per call and returns no text for empty frames. Re-read the
         // text that shared or small images may have garbled, and keep every other Stage 2 cache valid.
-        if rereadsLocalOCR(engine: e.stage2Engine, model: e.stage2Model) { fp2Parts.append("localOCR=3") }
-        if e.enableStage2Escalation, rereadsLocalOCR(engine: e.stage2EscalationProvider, model: e.stage2EscalationModel) {
-            fp2Parts.append("escLocalOCR=3")
+        if let version = localOCRVersion(engine: e.stage2Engine, model: e.stage2Model) {
+            fp2Parts.append("localOCR=\(version)")
+        }
+        if e.enableStage2Escalation,
+           let version = localOCRVersion(engine: e.stage2EscalationProvider, model: e.stage2EscalationModel) {
+            fp2Parts.append("escLocalOCR=\(version)")
         }
         let fp2 = sha256Hex(fp2Parts.joined(separator: "\n"))
 
@@ -588,9 +594,11 @@ public struct StageCacheManager: Sendable {
         // 12-13: default honorific settings keep pre-12-13 caches valid; any other policy or
         // custom rule re-runs Stage 2.5 so retention follows the preset.
         if let honorifics = honorificsFingerprint(inputs.preset) { fp25Parts.append("honorifics=\(honorifics)") }
+        // 18a: models that run on this Mac now think before they answer and sample as their model cards say.
+        if e.translatorEngine == .localLLM { fp25Parts.append("localLLM=2") }
         let fp25 = sha256Hex(fp25Parts.joined(separator: "\n"))
 
-        let fp35 = sha256Hex([
+        var fp35Parts = [
             "v1",
             "s2=\(fp2)",
             "s25=\(fp25)",
@@ -600,7 +608,9 @@ public struct StageCacheManager: Sendable {
             "model=\(e.stage35Model)",
             "think=\(e.stage35GeminiThinkingLevel.rawValue)",
             "temp=\(String(format: "%.2f", locale: locale, e.stage35Temperature))",
-        ].joined(separator: "\n"))
+        ]
+        if e.stage35Engine == .localLLM { fp35Parts.append("localLLM=2") }
+        let fp35 = sha256Hex(fp35Parts.joined(separator: "\n"))
 
         return StageFingerprintSet(
             stage1: fp1,

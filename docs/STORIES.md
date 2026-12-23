@@ -827,7 +827,7 @@ Status: done
 
 ---
 
-## Milestone 12 — `v1.2.0` (`S-060`–`S-096`)
+## Milestone 12 — `v1.2.0` (`S-060`–`S-097`)
 
 > Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
@@ -1194,6 +1194,21 @@ Acceptance:
 - [snap] Real key presses and a real click on the delete button work in the main window and in the pop-out.
 - [snap] The bars show no watch status, and the speed control has the accent at 1× and 1.5×, in front and behind another window, in Light and Dark.
 - [snap] **Settings** shows the name and bit depth of the 4-bit, 5-bit and 6-bit models in full. The sizes and the repository ID are below the picker.
+Status: done
+
+### S-097 Accurate local models, an anime title picker & exact characters in Sub Compare
+As the user, I extract hardsubs without a crash, run local models with the settings their makers recommend, choose the right season before I import its cast, and see at once which letter differs between two tracks.
+Checkpoint: `18a`
+Screens: sub-compare, presets-glossary, settings
+Depends: S-045, S-095, S-096
+Acceptance:
+- [unit] `test_asr_guardrails.py`: each local speech model only gets the settings it accepts. `condition_on_previous_text` ended every Hugging Face Whisper run.
+- [unit] `test_mlx_lm_session.py`, `test_gemma4_ocr.py`: thinking, sampling, the presence penalty, the image budget and image-before-text order reach `mlx-lm` and `mlx-vlm`. An answer that ran out of room is refused.
+- [unit] `LocalLLMSupportTests`: the 4-bit Gemma 4 JP→EN model is offered for translation and sign OCR. Only local text and OCR results get a new cache key.
+- [unit] `AnimeCastImportEngineTests`, `FindReplaceAndCastImportTests`: a title lists up to 10 anime from AniList, or from MyAnimeList when AniList has none. The chosen one loads its own cast, and **Back to Results** returns to the list.
+- [unit] `SubCompareDiffTests`: exact characters stand apart from the rest of a changed word, also for split words, times and older saved comparisons. Without them, both lines read the same.
+- [snap] A selected Sub Compare track has a 2 pt outline and the same background as the others, in Light and Dark.
+- [snap] The anime results, a cast and the 4-bit, 5-bit and 6-bit model names fit at 880×560 and 1160×760 without cut-off labels.
 Status: done
 
 ---

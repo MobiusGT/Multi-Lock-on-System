@@ -193,6 +193,18 @@ def _string_list(value: Any, *, non_empty: bool = False) -> bool:
     return isinstance(value, list) and (bool(value) or not non_empty) and all(isinstance(v, str) for v in value)
 
 
+# The running request's latest progress event, for `repeat_progress`. The worker handles one request at a time.
+_latest_progress: dict[str, Any] | None = None
+
+
+def repeat_progress(detail: str) -> None:
+    """Sends the latest progress event again with more detail, so one long local model reply does not look frozen."""
+    global _latest_progress
+    if latest := _latest_progress:
+        emit_event(**{**latest, "message": f"{latest['message']} {detail}"})
+        _latest_progress = latest
+
+
 def emit_event(
     *,
     request_id: str,
@@ -232,6 +244,14 @@ def emit_event(
     total_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
+    global _latest_progress
+    if kind == "progress" and message:
+        _latest_progress = {
+            "request_id": request_id, "command": command, "kind": kind, "stream": stream,
+            "fraction": fraction, "current": current, "total": total, "message": message,
+        }
+    elif kind in ("result", "error"):
+        _latest_progress = None
     try:
         request_id.encode("utf-8")
     except (AttributeError, UnicodeError):

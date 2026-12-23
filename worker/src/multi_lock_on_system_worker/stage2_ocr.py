@@ -29,7 +29,12 @@ from multi_lock_on_system_worker.contact_sheet import (
     split_into_batches,
 )
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
-from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMNotInstalledError, MLXVLMSession, reads_one_cue_per_image
+from multi_lock_on_system_worker.mlx_vlm_session import (
+    MLXVLMNotInstalledError,
+    MLXVLMSession,
+    is_paddleocr_vl,
+    reads_one_cue_per_image,
+)
 from multi_lock_on_system_worker.prompts import (
     STAGE2_RESPONSE_JSON_SCHEMA,
     STAGE2_SYSTEM_INSTRUCTION,
@@ -522,16 +527,21 @@ class MLXVLMProvider:
         from PIL import Image
 
         image_list = [Image.open(BytesIO(artifact.sheet_data)).convert("RGB")]
-        if artifact.style_data:
-            image_list.insert(0, Image.open(BytesIO(artifact.style_data)).convert("RGB"))
         self.last_usage = (0, 0, 0)
         try:
+            if is_paddleocr_vl(config.model):
+                text, confidence = self._session.read_text(config.model, image_list[0])
+                cue = {"id": artifact.entries[0].sheet_label, "text": text, "confidence": confidence}
+                return json.dumps({"cues": [cue]}, ensure_ascii=False) if text else ""
+            if artifact.style_data:
+                image_list.insert(0, Image.open(BytesIO(artifact.style_data)).convert("RGB"))
             return self._session.transcribe(
                 config.model,
                 system=STAGE2_SYSTEM_INSTRUCTION,
                 prompt=prompt,
                 images=image_list,
                 temperature=config.temperature,
+                max_tokens=1024,  # One cue needs far less. A longer reply is a loop.
             )
         except MLXVLMNotInstalledError as exc:
             raise Stage2ProviderError(str(exc)) from exc

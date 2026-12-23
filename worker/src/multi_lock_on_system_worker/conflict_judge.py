@@ -1,4 +1,4 @@
-"""S-045. Judge only aligned disagreements, in one request per 80 rows."""
+"""S-045. Judge only aligned disagreements, in one request per 80 rows, or per 40 for a model in this process."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from multi_lock_on_system_worker.credentials import resolve_api_key, validate_ba
 from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn
 from multi_lock_on_system_worker.line_polish import validate_english_romaji_only
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
-from multi_lock_on_system_worker.mlx_lm_session import generate_text, load_text_model
+from multi_lock_on_system_worker.mlx_lm_session import generate_text, load_text_model, translation_batch_lines
 from multi_lock_on_system_worker.provider_http import gemini_client, post
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent, execute_with_rate_limit_guard
 from multi_lock_on_system_worker.safety import bounded_json, prompt_field, strip_json_fences
@@ -128,7 +128,7 @@ def _generate(prompt: str, engine: str, model: str, base: str | None, models: di
                 models[model] = load_text_model(model)
             network, tokenizer = models[model]
             try:
-                return "text", generate_text(network, tokenizer, prompt, temperature=0.0, max_tokens=12288)
+                return "text", generate_text(network, tokenizer, prompt, name=model, temperature=0.0)
             finally:
                 del network, tokenizer
 
@@ -195,7 +195,8 @@ def run_judge_conflicts(
     model = payload.get("model") or "gemini-4-hydrogen"
     base = validate_base_url(payload["baseURL"]) if payload.get("baseURL") else None
     mocks = iter(payload["mockResponses"]) if isinstance(payload.get("mockResponses"), list) else None
-    total = (len(rows) + _BATCH - 1) // _BATCH
+    size = translation_batch_lines(engine) or _BATCH
+    total = (len(rows) + size - 1) // size
     models = {}
     verdicts = []
     retried = released = False
@@ -217,8 +218,8 @@ def run_judge_conflicts(
         return _text(*response)
 
     try:
-        for index, start in enumerate(range(0, len(rows), _BATCH)):
-            batch = rows[start:start + _BATCH]
+        for index, start in enumerate(range(0, len(rows), size)):
+            batch = rows[start:start + size]
             if on_progress:
                 on_progress(index / total, index, total, f"Judging conflicts in batch {index + 1} of {total}…")
             data = json.dumps(dict(glossary=glossary, rows=batch), ensure_ascii=False, allow_nan=False)

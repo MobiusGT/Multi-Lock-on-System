@@ -349,7 +349,7 @@ enum LinePolishRunner {
             request: .generateChapters(payload),
             launch: launch.scoped(to: .primary),
             processBox: processBox,
-            deadline: .now() + .seconds(240)
+            deadline: LocalLLMSupport.deadline(engine: payload.engine, baseURL: payload.baseURL, seconds: 240)
         ) { event in
             if let message = event.message, !message.isEmpty {
                 onProgress(message)

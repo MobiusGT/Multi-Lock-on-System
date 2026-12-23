@@ -520,9 +520,10 @@ enum SeedData {
             sourcePath: "/Volumes/Media/SampleAnime/Episode_01_Web.srt",
             cues: [
                 SubCompareCue(index: 1, startMs: 72_600, endMs: 75_050, text: "Lockon Stratos, sniping the targets!"),
-                SubCompareCue(index: 2, startMs: 76_250, endMs: 79_000, text: "Ptolemaios entering combat sector."),
+                // One wrong letter and one other mark, to show the exact characters of a small difference
+                SubCompareCue(index: 2, startMs: 76_250, endMs: 79_000, text: "Ptolemalos is entering the combat zone!"),
                 // Intentionally omits Cue 3 to showcase Missing in Track status cleanly
-                SubCompareCue(index: 3, startMs: 84_150, endMs: 86_700, text: "Haro, switch to evasive pattern Delta."),
+                SubCompareCue(index: 3, startMs: 84_150, endMs: 86_700, text: "Haro, Switch to evasive pattern Delta."),
             ]
         )
         let jpCC = [

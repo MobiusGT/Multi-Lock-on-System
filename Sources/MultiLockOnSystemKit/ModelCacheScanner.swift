@@ -228,8 +228,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
 
     /// Newest current local model families only:
     /// Audio STT (Japanese-first anime/general ASR catalog) + Vision OCR & JP->EN (PaddleOCR-VL 1.8, Qwen 3.5, Gemma 4, Qwen 3.8, Qwen 4).
-    private static let jpEnTranslatorNote =
-        "Specialized uncensored JP→EN anime translator. Runs at temperature 0.3 with thinking off"
+    private static let jpEnTranslatorNote = "Specialized uncensored JP→EN anime translator"
 
     public static let catalog: [LocalModelSpec] = [
         // Audio STT — Japanese-First Recommendations & Specialized Anime/Galgame ASR
@@ -437,14 +436,14 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
-            id: "gemma-4-31b-jp-en-6bit",
-            repoID: "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit",
-            displayName: "Gemma 4 31B Heretic JP→EN (6-bit)",
+            id: "gemma-4-31b-jp-en-4bit",
+            repoID: "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-4bit",
+            displayName: "Gemma 4 31B Heretic JP→EN (4-bit)",
             kind: .visionLLM,
-            approximateDownloadSize: "~26.1 GB Storage",
-            peakRAMGB: 29.8,
-            estimatedStorageGB: 26.1,
-            note: "\(jpEnTranslatorNote) (48 GB Macs)",
+            approximateDownloadSize: "~20.4 GB Storage",
+            peakRAMGB: 24.1,
+            estimatedStorageGB: 20.4,
+            note: "\(jpEnTranslatorNote) (36 GB Macs, or 32 GB in Experimental Mode)",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(
@@ -456,6 +455,17 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             peakRAMGB: 26.0,
             estimatedStorageGB: 22.3,
             note: "\(jpEnTranslatorNote) (36 GB Macs)",
+            requiredExtra: .mlxVLM
+        ),
+        LocalModelSpec(
+            id: "gemma-4-31b-jp-en-6bit",
+            repoID: "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit",
+            displayName: "Gemma 4 31B Heretic JP→EN (6-bit)",
+            kind: .visionLLM,
+            approximateDownloadSize: "~26.1 GB Storage",
+            peakRAMGB: 29.8,
+            estimatedStorageGB: 26.1,
+            note: "\(jpEnTranslatorNote) (48 GB Macs)",
             requiredExtra: .mlxVLM
         ),
         LocalModelSpec(

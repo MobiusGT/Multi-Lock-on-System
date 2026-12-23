@@ -14,6 +14,7 @@ from typing import Any, Callable
 from .provider_http import gemini_client
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.mlx_lm_session import translation_batch_lines
 from multi_lock_on_system_worker.rate_limit import (
     BatchCheckpointStore,
     DailyQuotaExhaustedError,
@@ -239,6 +240,7 @@ def run_stage35_qa(
         requested_batch_size=requested_batch_size,
         context_window_tokens=context_window_tokens,
         text_keys=("ocrText", "sttOriginal", "sttRomanized", "sttEnglish"),
+        max_lines=translation_batch_lines(engine),
     )
     total_batches = len(batches)
     checkpoint_store = BatchCheckpointStore(
@@ -330,6 +332,7 @@ def run_stage35_qa(
                 base_url=cur_base_url,
                 temperature=temperature,
                 usage=usage,
+                error_cls=Stage35ProviderError,
             )
             return raw
 

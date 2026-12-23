@@ -961,6 +961,16 @@ private struct Stage2Card: View {
     }
 }
 
+/// Shown wherever a Local LLM is chosen.
+private struct LocalThinkingCaption: View {
+    var body: some View {
+        Text("Gemma 4 and Qwen think before they answer. This is more accurate and takes longer.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 // MARK: - Stage 2.5
 
 private struct Stage25Card: View {
@@ -1095,12 +1105,14 @@ private struct Stage25Card: View {
                     }
                 }
 
-                if translator == .localLLM, let spec = model.modelCache.spec(forRepoID: engines.configuration.translatorModel),
-                   spec.isJapaneseTranslator {
-                    Label(spec.note, systemImage: "star.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                if translator == .localLLM {
+                    if let spec = model.modelCache.spec(forRepoID: engines.configuration.translatorModel), spec.isJapaneseTranslator {
+                        Label(spec.note, systemImage: "star.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    LocalThinkingCaption()
                 }
 
                 if let account = translator.apiKeyAccount {
@@ -1235,6 +1247,8 @@ private struct Stage35Card: View {
                     }
                 }
 
+                if qaEngine == .localLLM { LocalThinkingCaption() }
+
                 if let account = qaEngine.apiKeyAccount {
                     KeychainKeyRow(account: account)
                 }
@@ -1273,12 +1287,17 @@ private struct Stage35Card: View {
                         }
                     }
 
+                    let temperature = String(format: "%.2f", engines.configuration.stage35Temperature)
                     LabeledContent("Temperature") {
-                        Text(String(format: "%.2f", engines.configuration.stage35Temperature))
+                        Text(qaEngine == .localLLM ? "Set by the model" : temperature)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
-                    .help("Sampling temperature used for advisory translation QA notes")
+                    .help(
+                        qaEngine == .localLLM
+                            ? "Gemma 4 and Qwen use the settings their makers recommend. Other local models use \(temperature)."
+                            : "Sampling temperature used for advisory translation QA notes"
+                    )
                 }
             }
         } header: {

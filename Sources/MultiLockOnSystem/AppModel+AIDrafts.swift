@@ -308,7 +308,9 @@ extension AppModel {
                         request: .generateAIDraft(payload),
                         launch: launch,
                         processBox: procBox,
-                        deadline: .now() + .seconds(timeoutSeconds)
+                        deadline: LocalLLMSupport.deadline(
+                            engine: payload.engine, baseURL: payload.baseURL, seconds: timeoutSeconds
+                        )
                     ) { [weak self] event in
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.aiDraftsProcessBox === procBox, self.aiDraftsIsGenerating else { return }

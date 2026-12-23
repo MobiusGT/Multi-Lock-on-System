@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import math
 import struct
+import sys
+import types
 import wave
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -139,3 +142,155 @@ def test_vad_presegmentation_caps_every_utterance_under_28s_and_tracks_padding(t
         assert (sp.end_offset_ms - sp.start_offset_ms) <= 28_000
         assert sp.pad_ms == 500
         assert Path(sp.path).is_file()
+
+
+class _GenerationConfig:
+    """Only the names this run touches. transformers 5.26 lists `no_repeat_ngram_size` here, not on `generate`."""
+
+    no_repeat_ngram_size = None
+    repetition_penalty = None
+
+
+class _Seq2SeqModel:
+    """As strict as transformers 5.26: a name that is neither an argument nor a generation setting raises."""
+
+    config = types.SimpleNamespace(_name_or_path="")
+
+    def __init__(self) -> None:
+        self.generation_config = _GenerationConfig()
+        self.calls: list[dict[str, Any]] = []
+
+    def to(self, _device: str) -> "_Seq2SeqModel":
+        return self
+
+    def _run(self, given: dict[str, Any], kwargs: dict[str, Any]) -> None:
+        if unused := [name for name in kwargs if not hasattr(self.generation_config, name)]:
+            raise ValueError(
+                f"The following `model_kwargs` are not used by the model: {unused} "
+                "(note: typos in the generate arguments will also show up in this list)"
+            )
+        self.calls.append({name: value for name, value in {**given, **kwargs}.items() if value is not None})
+
+    def generate(self, input_features=None, language=None, task=None, return_timestamps=None, **kwargs):
+        self._run({"language": language, "task": task, "return_timestamps": return_timestamps}, kwargs)
+
+
+class _WhisperModel(_Seq2SeqModel):
+    def generate(self, input_features=None, generation_config=None, return_timestamps=None, task=None, language=None,
+                 prompt_ids=None, condition_on_prev_tokens=None, temperature=None, **kwargs):
+        self._run({"language": language, "task": task, "return_timestamps": return_timestamps, "prompt_ids": prompt_ids,
+                   "condition_on_prev_tokens": condition_on_prev_tokens, "temperature": temperature}, kwargs)
+
+
+def _install_transformers(monkeypatch: pytest.MonkeyPatch, model: _Seq2SeqModel) -> None:
+    class Processor:
+        tokenizer = feature_extractor = None
+
+        def get_prompt_ids(self, text: str, return_tensors: str) -> Any:
+            return types.SimpleNamespace(to=lambda _device: f"ids:{text}")
+
+    def pipeline(_task: str, *, model: _Seq2SeqModel, **_: Any) -> Any:
+        def run(_path: str, *, generate_kwargs: dict[str, Any], return_timestamps: bool) -> dict[str, Any]:
+            model.generate(object(), return_timestamps=return_timestamps, **generate_kwargs)
+            return {"text": "行くぞ", "chunks": [{"text": "行くぞ", "timestamp": (0.0, 1.0)}]}
+        return run
+
+    torch = types.ModuleType("torch")
+    torch.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: False))
+    torch.float16, torch.float32 = "float16", "float32"
+    transformers = types.ModuleType("transformers")
+    transformers.AutoProcessor = types.SimpleNamespace(from_pretrained=lambda _model: Processor())
+    transformers.AutoModelForSpeechSeq2Seq = types.SimpleNamespace(from_pretrained=lambda _model, **_: model)
+    transformers.pipeline = pipeline
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setitem(sys.modules, "silero_vad", None)
+
+
+def _extract(tmp_path: Path, model: str, **payload: Any) -> dict[str, Any]:
+    wav_path = _write_tone_and_silence_wav(tmp_path / "audio.wav", total_seconds=2)
+    return run_stage15_stt({"jobID": "guardrails", "audioWavPath": str(wav_path), "sourceLanguage": "jpn", "engine": "mlxWhisper",
+                            "model": model, "outputDir": str(tmp_path / "out"), **payload})
+
+
+def test_transformers_whisper_rejects_the_mlx_whisper_name() -> None:
+    """The reported failure: transformers has this guardrail under another name and raises on this one."""
+    with pytest.raises(ValueError, match=r"`model_kwargs` are not used by the model: \['condition_on_previous_text'\]"):
+        _WhisperModel().generate(object(), language="ja", task="transcribe", condition_on_previous_text=False)
+
+
+@pytest.mark.parametrize(("repo", "ngram"), [(ANIME_WHISPER_REPO, 5), (KOTOBA_V22_REPO, None)])
+def test_transformers_whisper_extracts_with_its_guardrails_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: str, ngram: int | None,
+) -> None:
+    model = _WhisperModel()
+    _install_transformers(monkeypatch, model)
+
+    result = _extract(tmp_path, repo)
+
+    assert [segment["text"] for segment in result["segments"]] == ["行くぞ"]
+    assert model.calls, "the model never ran"
+    for call in model.calls:
+        assert "condition_on_previous_text" not in call
+        assert call["condition_on_prev_tokens"] is False
+        assert call.get("no_repeat_ngram_size") == ngram
+        assert call["task"] == "transcribe"
+        assert "prompt_ids" not in call
+
+
+def test_a_model_without_a_guardrail_runs_and_logs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    model = _Seq2SeqModel()
+    _install_transformers(monkeypatch, model)
+
+    assert _extract(tmp_path, ANIME_WHISPER_REPO)["segments"]
+    assert "condition_on_prev_tokens" not in model.calls[0]
+    assert model.calls[0]["no_repeat_ngram_size"] == 5
+    assert "condition_on_prev_tokens" in caplog.text
+
+
+def test_a_required_setting_is_never_filtered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class NoLanguage(_WhisperModel):
+        def generate(self, input_features=None, return_timestamps=None, condition_on_prev_tokens=None, **kwargs):
+            self._run({}, kwargs)
+
+    _install_transformers(monkeypatch, NoLanguage())
+    with pytest.raises(ValueError, match="language"):
+        _extract(tmp_path, ANIME_WHISPER_REPO)
+
+
+def _install_mlx_whisper(monkeypatch: pytest.MonkeyPatch, transcribe: Any) -> None:
+    module = types.ModuleType("mlx_whisper")
+    module.transcribe = transcribe
+    monkeypatch.setitem(sys.modules, "mlx_whisper", module)
+
+
+def test_mlx_whisper_keeps_its_own_guardrail_name_and_the_vocabulary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def transcribe(audio, *, path_or_hf_repo="", condition_on_previous_text=True, initial_prompt=None, word_timestamps=False, **decode_options):
+        calls.append({"repo": path_or_hf_repo, "context": condition_on_previous_text, "prompt": initial_prompt,
+                      "words": word_timestamps, **decode_options})
+        return {"segments": [{"start": 0.0, "end": 1.0, "text": "行くぞ"}]}
+
+    _install_mlx_whisper(monkeypatch, transcribe)
+    _extract(tmp_path, "mlx-community/whisper-large-v3-turbo", glossary=[{"term": "刹那"}])
+
+    assert calls[0]["context"] is False
+    assert calls[0]["words"] is True
+    assert calls[0]["prompt"] == "刹那"
+
+
+def test_mlx_whisper_does_not_hide_a_type_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A blanket retry used to answer any TypeError by dropping the show's vocabulary without a word."""
+    calls: list[str] = []
+
+    def transcribe(audio, *, path_or_hf_repo="", condition_on_previous_text=True, initial_prompt=None, word_timestamps=False, **decode_options):
+        calls.append(path_or_hf_repo)
+        raise TypeError("unsupported operand type")
+
+    _install_mlx_whisper(monkeypatch, transcribe)
+    with pytest.raises(TypeError, match="unsupported operand"):
+        _extract(tmp_path, "mlx-community/whisper-large-v3-turbo")
+    assert len(calls) == 1

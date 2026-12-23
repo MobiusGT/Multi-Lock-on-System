@@ -8,6 +8,9 @@ import MultiLockOnSystemKit
 final class AnimeCastImportSession: Identifiable {
     enum Phase: Equatable {
         case idle
+        case searching
+        /// A title matched these. One of them is picked next.
+        case results([AnimeListing])
         case loading
         case loaded(AnimeCast)
         case failed(String)
@@ -17,7 +20,9 @@ final class AnimeCastImportSession: Identifiable {
     /// The Show Preset to add to. Nil makes a new one, named after the anime.
     var presetUID: UUID?
     var input = ""
-    var phase: Phase = .idle
+    private(set) var phase: Phase = .idle
+    /// The latest search. It stays while a cast is open, so going back to pick another anime asks nothing again.
+    private(set) var results: [AnimeListing] = []
     var selection: Set<Int> = []
     var addsToSheet = true
     var addsToGlossary = true
@@ -34,35 +39,56 @@ final class AnimeCastImportSession: Identifiable {
         if case .loaded(let cast) = phase { cast } else { nil }
     }
 
+    var isBusy: Bool { phase == .searching || phase == .loading }
+
     var selectedMembers: [AnimeCastMember] {
         cast?.members.filter { selection.contains($0.id) } ?? []
     }
 
-    func fetch() {
+    /// Lists the anime that match a title. A link names one anime, so its cast loads right away.
+    func search() {
         task?.cancel()
-        let query: AnimeCastQuery
-        do { query = try AnimeCastQuery(parsing: input) } catch {
+        (results, selection) = ([], [])
+        do {
+            switch try AnimeCastQuery(parsing: input) {
+            case .anime(let anime): loadCast(of: anime)
+            case .titleSearch(let title): run(.searching) { [engine] in .results(try await engine.search(title: title)) }
+            }
+        } catch {
             phase = .failed(error.localizedDescription)
-            return
         }
-        phase = .loading
+    }
+
+    func loadCast(of anime: AnimeReference) {
+        run(.loading) { [engine] in .loaded(try await engine.cast(for: anime)) }
+    }
+
+    func backToResults() {
+        task?.cancel()
         selection = []
-        task = Task { [weak self, engine] in
+        phase = results.isEmpty ? .idle : .results(results)
+    }
+
+    func cancelFetch() {
+        if isBusy { backToResults() }
+    }
+
+    private func run(_ busy: Phase, _ work: @escaping () async throws -> Phase) {
+        task?.cancel()
+        phase = busy
+        selection = []
+        task = Task { [weak self] in
             let result: Phase
             do {
-                result = .loaded(try await engine.cast(for: query))
+                result = try await work()
             } catch {
                 result = error is CancellationError ? .idle : .failed(error.localizedDescription)
             }
             guard !Task.isCancelled, let self else { return }
+            if case .results(let found) = result { results = found }
             phase = result
             select(roles: [.main, .supporting])
         }
-    }
-
-    func cancelFetch() {
-        task?.cancel()
-        if phase == .loading { phase = .idle }
     }
 
     func select(roles: Set<AnimeCastRole>) {
@@ -93,7 +119,7 @@ extension AppModel {
         let actionName = "Import Characters"
         inOneUndoStep(undoManager) {
             if session.presetUID == nil {
-                addPreset(name: cast.title, undoManager: undoManager)
+                addPreset(name: cast.anime.title, undoManager: undoManager)
                 session.presetUID = selectedPresetUID
             }
             guard let uid = session.presetUID, let preset = fetchPresets().first(where: { $0.uid == uid }) else { return }

@@ -1,6 +1,7 @@
 import Foundation
 import MultiLockOnSystemKit
 import SwiftData
+import Synchronization
 import Testing
 @testable import MultiLockOnSystem
 
@@ -123,7 +124,7 @@ final class FindReplaceAndCastImportTests {
     private func session(preset uid: UUID?) async throws -> AnimeCastImportSession {
         let session = AnimeCastImportSession(presetUID: uid, engine: AnimeCastImportEngine { _ in Data(Self.cast.utf8) })
         session.input = "https://anilist.co/anime/2196/"
-        session.fetch()
+        session.search()
         #expect(session.phase == .loading)
         await session.task?.value
         return session
@@ -132,7 +133,7 @@ final class FindReplaceAndCastImportTests {
     @Test("An import adds cards and terms as one ⌘Z step and only once")
     func importCast() async throws {
         let session = try await session(preset: preset.uid)
-        #expect(session.cast?.title == "Leda" && session.selection == [1, 2])
+        #expect(session.cast?.anime.title == "Leda" && session.selection == [1, 2] && session.results.isEmpty)
         #expect(session.addsToSheet && session.addsToGlossary)
         #expect(model.importAnimeCast(session, undoManager: undo) == 2)
         #expect(preset.characterSheet.characters.map(\.canonicalName) == ["Yohko Asagiri", "Zell"])
@@ -160,15 +161,56 @@ final class FindReplaceAndCastImportTests {
         #expect(model.fetchPresets().map(\.name) == ["Yohko"] && !undo.canUndo)
     }
 
+    @Test("A title search lists its matches, and going back to them asks nothing again")
+    func chooseFromResults() async throws {
+        let requests = Mutex(0)
+        let session = AnimeCastImportSession(presetUID: preset.uid, engine: AnimeCastImportEngine { request in
+            requests.withLock { $0 += 1 }
+            let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+            if body.contains("SEARCH_MATCH") {
+                return Data(#"{"data":{"Page":{"media":[{"id":2196,"title":{"romaji":"Leda"}},{"id":7,"title":{"romaji":"Leda OVA"}}]}}}"#.utf8)
+            }
+            if body.contains(#""id":7"#) { return Data(#"{"data":{"Media":{"id":7}}}"#.utf8) }
+            return Data(Self.cast.utf8)
+        })
+        session.input = "Leda"
+        session.search()
+        #expect(session.phase == .searching && session.isBusy)
+        await session.task?.value
+        #expect(session.phase == .results(session.results) && session.results.map(\.title) == ["Leda", "Leda OVA"])
+        #expect(session.cast == nil && session.selection.isEmpty && model.importAnimeCast(session, undoManager: undo) == 0)
+
+        session.loadCast(of: session.results[1].id)
+        #expect(session.phase == .loading)
+        await session.task?.value
+        #expect(session.phase == .failed(AnimeCastImportError.noCharacters.localizedDescription))
+        session.backToResults()
+        session.loadCast(of: session.results[0].id)
+        session.cancelFetch()
+        #expect(session.phase == .results(session.results), "Cancel returns to the list")
+
+        session.loadCast(of: session.results[0].id)
+        await session.task?.value
+        #expect(session.cast?.anime.title == "Leda" && session.selection == [1, 2])
+        let sent = requests.withLock { $0 }
+        session.backToResults()
+        #expect(session.phase == .results(session.results) && session.selection.isEmpty && requests.withLock { $0 } == sent)
+
+        session.input = "https://anilist.co/anime/2196/"
+        session.search()
+        await session.task?.value
+        #expect(session.cast != nil && session.results.isEmpty, "a link has no results to go back to")
+    }
+
     @Test("Errors show their reason, and Cancel leaves nothing behind")
     func importErrors() async throws {
         let failing = AnimeCastImportSession(presetUID: nil, engine: AnimeCastImportEngine { _ in throw URLError(.notConnectedToInternet) })
         failing.input = "Leda"
-        failing.fetch()
+        failing.search()
         await failing.task?.value
         #expect(failing.phase == .failed(AnimeCastImportError.offline.localizedDescription))
         failing.input = "https://example.com/1"
-        failing.fetch()
+        failing.search()
         #expect(failing.phase == .failed(AnimeCastImportError.unsupportedLink.localizedDescription))
 
         let slow = AnimeCastImportSession(presetUID: nil, engine: AnimeCastImportEngine { _ in
@@ -176,7 +218,7 @@ final class FindReplaceAndCastImportTests {
             return Data()
         })
         slow.input = "Leda"
-        slow.fetch()
+        slow.search()
         slow.cancelFetch()
         await slow.task?.value
         #expect(slow.phase == .idle && slow.cast == nil)

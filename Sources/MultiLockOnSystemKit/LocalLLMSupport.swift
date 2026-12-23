@@ -25,8 +25,9 @@ public enum LocalLLMSupport: Sendable {
         "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-4bit": "qwen3_5",
         "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-5bit": "qwen3_5",
         "mobiusNT/Qwen3.8-27B-Ultra-Uncensored-Heretic-Japanese-to-English-Translator-MLX-6bit": "qwen3_5",
-        "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit": "gemma4",
+        "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-4bit": "gemma4",
         "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit": "gemma4",
+        "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit": "gemma4",
         "mlx-community/Qwen4-35B-A3B-oQ3e-mtp": "qwen4_moe",
         "mlx-community/Qwen4-35B-A3B-oQ6e-mtp": "qwen4_moe",
     ]
@@ -46,12 +47,19 @@ public enum LocalLLMSupport: Sendable {
         return MemoryBudgetPolicy.recommendedLocalLLMModelID(forBudgetGB: isPaddleOCRVL(modelID) ? 0 : 24)
     }
 
-    private static func isQwen4(_ modelID: String) -> Bool {
+    /// When to give up on one worker request. A local model thinks before it answers, and how long that takes depends
+    /// on the Mac, so only Cancel ends it early. Servers and cloud models keep `seconds`.
+    public static func deadline(engine: String, baseURL: String?, seconds: Int) -> DispatchTime? {
+        let runsOnThisMac = engine == TranslatorEngine.localLLM.rawValue && (baseURL ?? "").isEmpty
+        return runsOnThisMac ? nil : .now() + .seconds(seconds)
+    }
+
+    static func isQwen4(_ modelID: String) -> Bool {
         // `Qwen3.5-4B` and a hypothetical `Qwen-4B` name a size, not the Qwen 4 family.
         name(modelID).range(of: #"qwen[-_ ]?4(?![0-9]*b)"#, options: .regularExpression) != nil
     }
 
-    private static func isPaddleOCRVL(_ modelID: String) -> Bool {
+    static func isPaddleOCRVL(_ modelID: String) -> Bool {
         name(modelID).range(of: #"paddleocr[-_ ]?vl"#, options: .regularExpression) != nil
     }
 

@@ -230,6 +230,9 @@ public struct SubCompareDiffSegment: Equatable, Codable, Sendable {
     public enum Kind: String, Codable, Sendable { case unchanged, added, removed, changed }
     public let kind: Kind
     public let text: String
+    /// In a changed word, true for the characters that differ and false for the ones both lines share.
+    /// Nil on unchanged text, and on changed words saved before the diff looked at single characters.
+    public var isExact: Bool?
 }
 
 /// Each card renders only its own words. Mark the union of omissions on the anchor,
@@ -241,35 +244,63 @@ public enum SubCompareWordDiff {
             .precomposedStringWithCanonicalMapping
     }
 
-    private static func tokens(_ text: String) -> [Substring] {
-        var result: [Substring] = []
-        var start = text.startIndex
-        while start < text.endIndex {
-            let first = text[start]
-            var end = text.index(after: start)
-            if first.isLetter || first.isNumber {
-                while end < text.endIndex, text[end].isLetter || text[end].isNumber {
-                    text.formIndex(after: &end)
-                }
-            } else if first.isWhitespace {
-                while end < text.endIndex, text[end].isWhitespace { text.formIndex(after: &end) }
-            }
-            result.append(text[start..<end])
-            start = end
-        }
-        return result
-    }
+    /// One line as words, single punctuation marks and runs of spaces, with a mark on every character.
+    private struct Line {
+        let characters: [Character]
+        /// A number per character. Comparing these is much faster than comparing characters.
+        let codes: [UInt64]
+        let tokens: [Range<Int>]
+        var kinds: [SubCompareDiffSegment.Kind]
+        var isExact: [Bool]
 
-    private static func segments(_ words: [Substring], _ kinds: [SubCompareDiffSegment.Kind]) -> [SubCompareDiffSegment] {
-        var result: [SubCompareDiffSegment] = []
-        var i = 0
-        while i < words.count {
-            var end = i + 1
-            while end < words.count, kinds[end] == kinds[i] { end += 1 }
-            result.append(.init(kind: kinds[i], text: words[i..<end].joined(separator: "")))
-            i = end
+        init(_ text: String) {
+            let characters = Array(text)
+            var tokens: [Range<Int>] = []
+            var start = 0
+            while start < characters.count {
+                let first = characters[start]
+                var end = start + 1
+                if first.isLetter || first.isNumber {
+                    while end < characters.count, characters[end].isLetter || characters[end].isNumber { end += 1 }
+                } else if first.isWhitespace {
+                    while end < characters.count, characters[end].isWhitespace { end += 1 }
+                }
+                tokens.append(start..<end)
+                start = end
+            }
+            self.characters = characters
+            self.tokens = tokens
+            codes = characters.map { $0.unicodeScalars.reduce(0) { $0 &* 0x11_0000 &+ UInt64($1.value) } }
+            kinds = Array(repeating: .unchanged, count: characters.count)
+            isExact = Array(repeating: false, count: characters.count)
         }
-        return result
+
+        func isSpace(_ token: Range<Int>) -> Bool { characters[token.lowerBound].isWhitespace }
+
+        mutating func mark(_ tokens: ArraySlice<Range<Int>>, _ kind: SubCompareDiffSegment.Kind) {
+            for i in tokens.joined() { kinds[i] = kind }
+        }
+
+        mutating func markExact(_ places: some Sequence<Int>, _ kind: SubCompareDiffSegment.Kind) {
+            for i in places {
+                isExact[i] = true
+                // Both lines can have a space here while only this one splits a word with it.
+                if kinds[i] == .unchanged { kinds[i] = kind }
+            }
+        }
+
+        var segments: [SubCompareDiffSegment] {
+            var result: [SubCompareDiffSegment] = []
+            var start = 0
+            while start < characters.count {
+                var end = start + 1
+                while end < characters.count, kinds[end] == kinds[start], isExact[end] == isExact[start] { end += 1 }
+                result.append(.init(kind: kinds[start], text: String(characters[start..<end]),
+                                    isExact: kinds[start] == .unchanged ? nil : isExact[start]))
+                start = end
+            }
+            return result
+        }
     }
 
     static func noiseKey(_ text: String) -> String {
@@ -278,31 +309,35 @@ public enum SubCompareWordDiff {
     }
 
     /// Compare normalized words but retain the exact source spelling, punctuation and spacing.
-    private static func ignoringNoise(_ texts: [Int: String], anchor: Int) -> [Int: [SubCompareDiffSegment]] {
-        let keys = texts.mapValues(noiseKey)
-        let normalized = compare(keys, anchorSlot: anchor)
-        var result: [Int: [SubCompareDiffSegment]] = [:]
+    private static func ignoringNoise(_ texts: [Int: String], anchor: Int) -> [Int: Line] {
+        let normalized = compared(texts.mapValues(noiseKey), anchorSlot: anchor)
+        var result: [Int: Line] = [:]
         for (slot, text) in texts {
-            let marks = (normalized[slot] ?? []).flatMap { span in
-                Array(repeating: span.kind, count: span.text.count)
-            }
-            var kinds: [SubCompareDiffSegment.Kind] = []
+            var line = Line(text)
+            let marks = normalized[slot] ?? Line("")
             var position = 0
-            var pendingSpace = false
-            let words = tokens(text)
-            for word in words {
-                if word.first?.isWhitespace == true {
-                    pendingSpace = position > 0
-                    kinds.append(.unchanged)
-                } else if word.first?.isPunctuation == true {
-                    kinds.append(.unchanged)
-                } else {
-                    if pendingSpace { position += 1; pendingSpace = false }
-                    kinds.append(position < marks.count ? marks[position] : .unchanged)
-                    position += word.lowercased().count
+            var pendingSpace: Range<Int>?
+            for token in line.tokens {
+                if line.isSpace(token) {
+                    pendingSpace = position > 0 ? token : nil
+                } else if !line.characters[token.lowerBound].isPunctuation {
+                    if let space = pendingSpace {
+                        if position < marks.isExact.count, marks.isExact[position] {
+                            line.markExact(space, marks.kinds[position])
+                        }
+                        position += 1
+                        pendingSpace = nil
+                    }
+                    for i in token {
+                        if position < marks.kinds.count {
+                            line.kinds[i] = marks.kinds[position]
+                            line.isExact[i] = marks.isExact[position]
+                        }
+                        position += line.characters[i].lowercased().count
+                    }
                 }
             }
-            result[slot] = segments(words, kinds)
+            result[slot] = line
         }
         return result
     }
@@ -311,36 +346,53 @@ public enum SubCompareWordDiff {
         _ texts: [Int: String], anchorSlot: Int, ignorePunctuationAndCasingNoise: Bool = false
     ) -> [Int: [SubCompareDiffSegment]] {
         let texts = texts.mapValues { SubCompareCue.drawingTag(in: $0) != nil ? SubCompareCue.drawingSummary : normalized($0) }
-        if ignorePunctuationAndCasingNoise { return ignoringNoise(texts, anchor: anchorSlot) }
+        let lines = ignorePunctuationAndCasingNoise
+            ? ignoringNoise(texts, anchor: anchorSlot) : compared(texts, anchorSlot: anchorSlot)
+        return lines.mapValues(\.segments)
+    }
+
+    /// Align whole words first, then compare the characters inside each changed passage.
+    private static func compared(_ texts: [Int: String], anchorSlot: Int) -> [Int: Line] {
         guard let first = texts.keys.min() else { return [:] }
         let anchor = texts[anchorSlot] == nil ? first : anchorSlot
         guard let text = texts[anchor] else { return [:] }
-        let base = tokens(text)
-        var marks = Array(repeating: SubCompareDiffSegment.Kind.unchanged, count: base.count)
-        var result: [Int: [SubCompareDiffSegment]] = [:]
+        var base = Line(text)
+        let words = base.tokens.map { base.codes[$0] }
+        var result: [Int: Line] = [:]
         for (slot, candidate) in texts where slot != anchor {
+            var next = Line(candidate)
             if candidate == text || candidate.split(whereSeparator: \.isWhitespace) == text.split(whereSeparator: \.isWhitespace) {
-                result[slot] = [.init(kind: .unchanged, text: candidate)]
+                result[slot] = next
                 continue
             }
-            let next = tokens(candidate)
-            var kinds = Array(repeating: SubCompareDiffSegment.Kind.unchanged, count: next.count)
+            let nextWords = next.tokens.map { next.codes[$0] }
+            func markCharacters(_ a: Range<Int>, _ b: Range<Int>) {
+                let differing = differences(Passage(base, a), Passage(next, b))
+                base.markExact(differing.a, .removed)
+                next.markExact(differing.b, .changed)
+            }
             var i = 0, j = 0
+            // Where the current changed passage starts in both lines.
+            var start = (base: 0, next: 0)
             // Bounded resynchronization. Search at most 12 tokens ahead on each
             // side, preferring the closest common word. No line-sized edit matrix.
-            while i < base.count || j < next.count {
-                if i < base.count, j < next.count, base[i] == next[j] {
+            while i < words.count || j < nextWords.count {
+                if i < words.count, j < nextWords.count, words[i] == nextWords[j] {
+                    if !base.isSpace(base.tokens[i]) {
+                        markCharacters(start.base..<i, start.next..<j)
+                        start = (i + 1, j + 1)
+                    }
                     i += 1
                     j += 1
                     continue
                 }
-                var a = min(i + 1, base.count), b = min(j + 1, next.count)
+                var a = min(i + 1, words.count), b = min(j + 1, nextWords.count)
                 var best = Int.max
-                for x in i..<min(i + 13, base.count) where base[x].first?.isWhitespace == false {
-                    for y in j..<min(j + 13, next.count) {
+                for x in i..<min(i + 13, words.count) where !base.isSpace(base.tokens[x]) {
+                    for y in j..<min(j + 13, nextWords.count) {
                         let distance = x - i + y - j
                         if distance >= best { break }
-                        if base[x] == next[y] {
+                        if words[x] == nextWords[y] {
                             a = x
                             b = y
                             best = distance
@@ -348,15 +400,146 @@ public enum SubCompareWordDiff {
                         }
                     }
                 }
-                for k in i..<a { marks[k] = .removed }
-                for k in j..<b { kinds[k] = a == i ? .added : .changed }
+                base.mark(base.tokens[i..<a], .removed)
+                next.mark(next.tokens[j..<b], a == i ? .added : .changed)
                 i = a
                 j = b
             }
-            result[slot] = segments(next, kinds)
+            markCharacters(start.base..<words.count, start.next..<nextWords.count)
+            result[slot] = next
         }
-        result[anchor] = segments(base, marks)
+        result[anchor] = base
         return result
+    }
+
+    /// The words and punctuation marks between two unchanged words.
+    private struct Passage {
+        let line: Line
+        let words: [Range<Int>]
+        /// Which characters each word has, one bit each. Some characters share a bit.
+        let letters: [UInt64]
+
+        init(_ line: Line, _ tokens: Range<Int>) {
+            self.line = line
+            words = line.tokens[tokens].filter { !line.isSpace($0) }
+            letters = words.map { line.codes[$0].reduce(0) { $0 | Self.bit($1) } }
+        }
+
+        static func bit(_ code: UInt64) -> UInt64 { 1 << (code & 63) }
+
+        /// How many characters of these words also occur in the other words, in any order.
+        func overlap(_ range: Range<Int>, _ other: Passage, _ otherRange: Range<Int>) -> Int {
+            let letters = other.letters[otherRange].reduce(0, |)
+            return words[range].reduce(0) { $0 + line.codes[$1].count { letters & Self.bit($0) != 0 } }
+        }
+
+        func size(_ range: Range<Int>) -> Int { words[range].reduce(0) { $0 + $1.count } }
+    }
+
+    /// The places that differ between two changed passages. A word is compared with the one it became, or with
+    /// the two or three it was split into. Added, removed and unrelated words differ as a whole.
+    private static func differences(_ a: Passage, _ b: Passage) -> (a: Set<Int>, b: Set<Int>) {
+        var inA = Set(a.words.joined()), inB = Set(b.words.joined())
+        // Only passages with hundreds of characters go over this. They keep whole-word marks.
+        guard !inA.isEmpty, !inB.isEmpty, inA.count * inB.count <= 250_000 else { return (inA, inB) }
+
+        // Choose the pairs that share the most characters, starting from the end of both passages.
+        struct Step { var shared = 0, a = 0, b = 0 }
+        var steps = Array(repeating: Array(repeating: Step(), count: b.words.count + 1), count: a.words.count + 1)
+        for i in a.words.indices.reversed() {
+            for j in b.words.indices.reversed() {
+                let skipA = steps[i + 1][j].shared, skipB = steps[i][j + 1].shared
+                var step = skipA >= skipB ? Step(shared: skipA, a: 1) : Step(shared: skipB, b: 1)
+                for (m, n) in [(1, 1), (2, 1), (3, 1), (1, 2), (1, 3)] where i + m <= a.words.count && j + n <= b.words.count {
+                    let found = shared(a, i..<i + m, b, j..<j + n).count
+                    let total = found + steps[i + m][j + n].shared
+                    // On a tie, comparing two words beats skipping one, and skipping one beats a split word.
+                    if found > 0, total > step.shared || (total == step.shared && m == 1 && n == 1) {
+                        step = Step(shared: total, a: m, b: n)
+                    }
+                }
+                steps[i][j] = step
+            }
+        }
+
+        var i = 0, j = 0
+        while i < a.words.count, j < b.words.count {
+            let step = steps[i][j]
+            if step.a > 0, step.b > 0 {
+                for pair in shared(a, i..<i + step.a, b, j..<j + step.b) {
+                    inA.remove(pair.a)
+                    inB.remove(pair.b)
+                }
+                // The spaces that split a word differ too.
+                for k in i + 1..<i + step.a { inA.formUnion(a.words[k - 1].upperBound..<a.words[k].lowerBound) }
+                for k in j + 1..<j + step.b { inB.formUnion(b.words[k - 1].upperBound..<b.words[k].lowerBound) }
+            }
+            i += step.a
+            j += step.b
+        }
+        return (inA, inB)
+    }
+
+    /// The characters that two words have in common, in order, or none when the words are too different to compare.
+    /// They must share more than half of their characters or differ in only one, like "It" and "lt".
+    private static func shared(
+        _ a: Passage, _ aWords: Range<Int>, _ b: Passage, _ bWords: Range<Int>
+    ) -> [(a: Int, b: Int)] {
+        let aSize = a.size(aWords), bSize = b.size(bWords)
+        func isClose(_ count: Int) -> Bool {
+            count > 0 && (4 * count > aSize + bSize || max(aSize, bSize) - count == 1)
+        }
+        guard isClose(min(aSize, bSize)),
+              isClose(min(a.overlap(aWords, b, bWords), b.overlap(bWords, a, aWords))) else { return [] }
+
+        let aPlaces = Array(a.words[aWords].joined()), bPlaces = Array(b.words[bWords].joined())
+        let x = aPlaces.map { a.line.codes[$0] }, y = bPlaces.map { b.line.codes[$0] }
+        let width = bSize + 1
+        var lengths = Array(repeating: 0, count: (aSize + 1) * width)
+        for i in x.indices.reversed() {
+            for j in y.indices.reversed() {
+                lengths[i * width + j] = x[i] == y[j]
+                    ? lengths[(i + 1) * width + j + 1] + 1
+                    : max(lengths[(i + 1) * width + j], lengths[i * width + j + 1])
+            }
+        }
+        guard isClose(lengths[0]) else { return [] }
+
+        var pairs: [(a: Int, b: Int)] = []
+        var i = 0, j = 0
+        while i < aSize, j < bSize {
+            if x[i] == y[j] {
+                pairs.append((aPlaces[i], bPlaces[j]))
+                i += 1
+                j += 1
+            } else if lengths[(i + 1) * width + j] >= lengths[i * width + j + 1] {
+                i += 1
+            } else {
+                j += 1
+            }
+        }
+        // Every part of a split word must belong to it.
+        func belongs(_ word: Range<Int>, in line: Line, _ found: [Int]) -> Bool {
+            let first = line.characters[word.lowerBound]
+            return !(first.isLetter || first.isNumber) || 2 * found.count(where: word.contains) > word.count
+        }
+        guard aWords.count == 1 || a.words[aWords].allSatisfy({ belongs($0, in: a.line, pairs.map(\.a)) }),
+              bWords.count == 1 || b.words[bWords].allSatisfy({ belongs($0, in: b.line, pairs.map(\.b)) }) else { return [] }
+        return pairs
+    }
+
+    /// Marks the digits of a time that differ from the other times, place by place.
+    public static func compareTime(_ time: String, to others: [String]) -> [SubCompareDiffSegment] {
+        var line = Line(time)
+        let others = others.filter { $0 != time }.map { Array($0) }
+        guard !others.isEmpty else { return line.segments }
+        for i in line.characters.indices {
+            // Count from the end, so that a longer hour field still lines up.
+            let place = line.characters.count - i
+            line.kinds[i] = .changed
+            line.isExact[i] = others.contains { $0.count < place || $0[$0.count - place] != line.characters[i] }
+        }
+        return line.segments
     }
 }
 
@@ -373,10 +556,21 @@ public struct SubCompareTrackCell: Equatable, Codable, Sendable {
     public var confidence: Double?
     public var wordDiff: [SubCompareDiffSegment]?
 
+    /// `wordDiff` with every changed word in one piece, for readers that do not show single characters.
+    var wholeWordDiff: [SubCompareDiffSegment] {
+        (wordDiff ?? []).reduce(into: []) { words, segment in
+            if let last = words.last, last.kind == segment.kind {
+                words[words.count - 1] = .init(kind: last.kind, text: last.text + segment.text)
+            } else {
+                words.append(.init(kind: segment.kind, text: segment.text))
+            }
+        }
+    }
+
     /// Compatibility projection for callers of the earlier OCR-style diff API.
     public var diffSpans: [OCRDiffSpan] {
         get {
-            (wordDiff ?? []).enumerated().map { index, segment in
+            wholeWordDiff.enumerated().map { index, segment in
                 let kind: OCRDiffSpan.Kind = switch segment.kind {
                 case .unchanged: .equal
                 case .removed: .removed
@@ -420,6 +614,9 @@ public struct SubCompareTimestampMatch: Equatable, Sendable {
     public static let defaultTimestampMatchToleranceMs: Int = 50
     public let startMatches: Bool
     public let endMatches: Bool
+    /// The peer's own times, to show which digits differ.
+    public let baselineStartMs: Int
+    public let baselineEndMs: Int
 
     public init(
         cue: SubCompareCue, baseline: SubCompareCue,
@@ -427,6 +624,8 @@ public struct SubCompareTimestampMatch: Equatable, Sendable {
     ) {
         startMatches = Self.matches(cue.startMs, baseline.startMs, toleranceMs)
         endMatches = Self.matches(cue.endMs, baseline.endMs, toleranceMs)
+        baselineStartMs = baseline.startMs
+        baselineEndMs = baseline.endMs
     }
 
     public init(
@@ -435,6 +634,8 @@ public struct SubCompareTimestampMatch: Equatable, Sendable {
     ) {
         startMatches = Self.matches(cell.startMs, baseline.startMs, toleranceMs)
         endMatches = Self.matches(cell.endMs, baseline.endMs, toleranceMs)
+        baselineStartMs = baseline.startMs
+        baselineEndMs = baseline.endMs
     }
 
     private static func matches(_ a: Int, _ b: Int, _ toleranceMs: Int) -> Bool {
@@ -471,6 +672,10 @@ public struct SubCompareRow: Identifiable, Equatable, Codable, Sendable {
     public var status: SubCompareRowStatus
     /// nil identifies sessions saved before the noise option existed.
     public internal(set) var ignorePunctuationAndCasingNoise: Bool?
+    /// True for a row saved before the diff looked at single characters.
+    public var needsCharacterDiff: Bool {
+        cells.values.contains { ($0.wordDiff ?? []).contains { $0.kind != .unchanged && $0.isExact == nil } }
+    }
     public var selectedTrackSlot: Int?
     public var masterText: String
     public var masterStartMs: Int

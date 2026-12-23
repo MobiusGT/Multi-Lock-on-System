@@ -29,6 +29,35 @@ struct SubCompareRealignmentSafetyTests {
     }
 
     @MainActor
+    @Test("A comparison saved by an older version gets character marks once and keeps its edits")
+    func olderComparisonGetsCharacterMarks() async throws {
+        let model = try fixture()
+        let id = try #require(model.subCompareRows.first?.id)
+        model.updateSubCompareMasterText(rowID: id, text: "Hand edited")
+        let current = model.subCompareRows
+        #expect(current.contains { $0.cells[1]?.wordDiff?.contains { $0.isExact == true } == true })
+
+        // Older versions marked whole words only.
+        for i in current.indices {
+            for slot in current[i].cells.keys {
+                model.subCompareRows[i].cells[slot]?.wordDiff = current[i].cells[slot]?.wordDiff?.map {
+                    var segment = $0
+                    segment.isExact = nil
+                    return segment
+                }
+            }
+        }
+        #expect(model.subCompareRows != current)
+        await model.refreshComparisonDiff(ignoreNoise: false)
+        #expect(model.subCompareRows == current)
+
+        let revision = model.exportRevision
+        await model.refreshComparisonDiff(ignoreNoise: false)
+        #expect(model.exportRevision == revision)
+        await model.teardownAllPlaybackControllers()
+    }
+
+    @MainActor
     @Test("Each alignment action is a single reversible step and earlier undo remains live")
     func undoRedo() async throws {
         let model = try fixture()

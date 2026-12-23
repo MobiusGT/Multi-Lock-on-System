@@ -10,7 +10,7 @@ import time
 import pytest
 
 from multi_lock_on_system_worker.main import run_stdio_loop
-from multi_lock_on_system_worker.protocol import PROTOCOL_VERSION, ProtocolError, parse_request_line
+from multi_lock_on_system_worker.protocol import PROTOCOL_VERSION, ProtocolError, emit_event, parse_request_line, repeat_progress
 
 
 def test_parse_request_line_rejects_malformed_envelopes() -> None:
@@ -139,6 +139,24 @@ def test_stdio_round_trip_all_commands(command: str, payload_key: str, payload: 
     assert terminal["command"] == command
     assert terminal["requestID"] == f"req-{command}"
     assert terminal["protocolVersion"] == PROTOCOL_VERSION
+
+
+def test_repeated_progress_adds_to_the_last_message_until_the_request_ends() -> None:
+    stream = io.StringIO()
+
+    def events() -> list[tuple]:
+        return [tuple(json.loads(line).get(k) for k in ("kind", "message", "fraction")) for line in stream.getvalue().splitlines()]
+
+    emit_event(request_id="r", command="test", kind="progress", message="Batch 1.", fraction=0.4, stream=stream)
+    repeat_progress("50 tokens written.")
+    repeat_progress("100 tokens written.")
+    expected = [("progress", "Batch 1.", 0.4), ("progress", "Batch 1. 50 tokens written.", 0.4), ("progress", "Batch 1. 100 tokens written.", 0.4)]
+    assert events() == expected
+    for kind in ("result", "error"):
+        emit_event(request_id="r", command="test", kind="progress", message="Next.", fraction=0.9, stream=stream)
+        emit_event(request_id="r", command="test", kind=kind, stream=stream)
+        repeat_progress("150 tokens written.")
+        assert events()[-1][0] == kind, "a late count never reaches the next request"
 
 
 def test_stdio_subprocess_exits_cleanly_on_sigterm() -> None:

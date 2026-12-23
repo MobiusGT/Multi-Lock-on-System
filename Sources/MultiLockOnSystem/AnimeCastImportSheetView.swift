@@ -3,7 +3,7 @@ import SwiftData
 import SwiftUI
 
 /// Adds a show's characters to its Show Preset from an AniList link, a MyAnimeList link or a title. The network is used
-/// only by **Fetch Cast**, and nothing is saved until **Import**.
+/// only by **Search** and by choosing a result, and nothing is saved until **Import**.
 struct AnimeCastImportSheetView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -12,14 +12,14 @@ struct AnimeCastImportSheetView: View {
     @Bindable var session: AnimeCastImportSession
     let undoManager: UndoManager?
 
-    private static let listHeight: CGFloat = 212
+    private static let contentHeight: CGFloat = 260
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             header
             inputRow
             content
-                .frame(height: Self.listHeight)
+                .frame(height: Self.contentHeight)
             destination
             footer
         }
@@ -36,7 +36,7 @@ struct AnimeCastImportSheetView: View {
             Spacer(minLength: Space.sm)
             InfoPopoverButton(
                 title: "Import from AniList / MAL",
-                message: "Paste a link to the anime, or type its title. Fetch Cast asks AniList. If AniList can’t answer for a MyAnimeList link, it asks MyAnimeList through Jikan. No account is needed, and only the link or title is sent.\n\nNothing is saved until you click Import. Characters and terms that are already there stay as they are."
+                message: "Type a title and choose the right anime from the results, or paste a link to load its cast at once. Search asks AniList. If AniList can’t answer, it asks MyAnimeList through Jikan. No account is needed, and only the link or title is sent.\n\nNothing is saved until you click Import. Characters and terms that are already there stay as they are."
             )
         }
         .gridProbe("cast-import-header", area: "cast-import-sheet")
@@ -46,19 +46,19 @@ struct AnimeCastImportSheetView: View {
         HStack(spacing: Space.sm) {
             TextField("AniList link, MyAnimeList link or title", text: $session.input)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit { session.fetch() }
-                .disabled(session.phase == .loading)
+                .onSubmit { session.search() }
+                .disabled(session.isBusy)
                 .accessibilityLabel("AniList link, MyAnimeList link or anime title")
-            if session.phase == .loading {
+            if session.isBusy {
                 ProgressView()
                     .controlSize(.small)
                 Button("Cancel") { session.cancelFetch() }
-                    .help("Stop loading the cast")
+                    .help(session.phase == .searching ? "Stop searching" : "Stop loading the cast")
             } else {
-                Button("Fetch Cast") { session.fetch() }
+                Button("Search") { session.search() }
                     .buttonStyle(.borderedProminent)
                     .disabled(session.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help("Load the character list from AniList or MyAnimeList (Return)")
+                    .help("Find the anime by title, or load the cast behind a link (Return)")
             }
         }
         .gridProbe("cast-import-input", area: "cast-import-sheet")
@@ -71,11 +71,11 @@ struct AnimeCastImportSheetView: View {
         case .idle:
             ContentUnavailableView(
                 "No Cast Loaded", systemImage: "person.2",
-                description: Text("Paste a link or type a title, then click Fetch Cast.")
+                description: Text("Type a title or paste a link, then click Search.")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .loading:
-            ProgressView("Loading the cast…")
+        case .searching, .loading:
+            ProgressView(session.phase == .searching ? "Searching…" : "Loading the cast…")
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
@@ -83,14 +83,36 @@ struct AnimeCastImportSheetView: View {
                 Label("Couldn’t Load the Cast", systemImage: "exclamationmark.triangle")
             } description: {
                 Text(message)
+            } actions: {
+                if !session.results.isEmpty { backToResults }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .results(let results):
+            VStack(alignment: .leading, spacing: Space.sm) {
+                HStack(spacing: Space.sm) {
+                    Text("Choose the Anime")
+                        .font(.subheadline.weight(.semibold))
+                    if let source = results.first?.source {
+                        StatusBadge(title: source.title, symbol: "globe", tone: .info)
+                    }
+                }
+                ScrollView {
+                    LazyVStack(spacing: Space.xs) {
+                        ForEach(results) { anime in
+                            AnimeResultRow(anime: anime) { session.loadCast(of: anime.id) }
+                        }
+                    }
+                    .padding(Space.xs)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            }
         case .loaded(let cast):
             VStack(alignment: .leading, spacing: Space.sm) {
                 WrappingRow(spacing: Space.sm) {
-                    Text(cast.title)
+                    if !session.results.isEmpty { backToResults }
+                    Text(cast.anime.title)
                         .font(.subheadline.weight(.semibold))
-                        .help(cast.nativeTitle ?? cast.title)
                     StatusBadge(title: cast.source.title, symbol: "globe", tone: .info)
                     if cast.isPartial {
                         StatusBadge(title: "First \(cast.members.count) Characters", symbol: "info.circle", tone: .neutral)
@@ -99,9 +121,17 @@ struct AnimeCastImportSheetView: View {
                     quickSelection
                         .rowTrailing()
                 }
+                AnimeListingDetails(anime: cast.anime)
                 memberList(cast)
             }
         }
+    }
+
+    private var backToResults: some View {
+        Button("Back to Results", systemImage: "chevron.left") { session.backToResults() }
+            .controlSize(.small)
+            .fixedSize()
+            .help("Show the search results again to choose another anime")
     }
 
     private var quickSelection: some View {
@@ -202,6 +232,60 @@ struct AnimeCastImportSheetView: View {
             .disabled(count == 0)
             .help("Add the checked characters to the Show Preset as one ⌘Z step")
         }
+    }
+}
+
+/// The romaji and Japanese titles, with the format, year and episode count at the end of the row.
+private struct AnimeListingDetails: View {
+    let anime: AnimeListing
+
+    var body: some View {
+        if !(anime.otherTitles.isEmpty && anime.details.isEmpty) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.md) {
+                Text(anime.otherTitles.joined(separator: " · "))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Text(anime.details)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// One search result. A click loads its cast.
+private struct AnimeResultRow: View {
+    let anime: AnimeListing
+    let choose: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: Space.sm) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(anime.title)
+                        .font(.callout.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                    AnimeListingDetails(anime: anime)
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, Space.sm)
+            .padding(.vertical, Space.xs)
+            .background(isHovered ? Surface.cardHover : .clear, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Load the characters of \(anime.title)")
     }
 }
 

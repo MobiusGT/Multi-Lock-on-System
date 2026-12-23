@@ -164,6 +164,8 @@ def dispatch_structured_llm(
             base_url=base_url,
             temperature=temperature,
             usage=usage,
+            max_tokens=max_tokens,
+            error_cls=error_cls,
         )
     raise error_cls(f"Unsupported LLM engine: {engine!r}")
 

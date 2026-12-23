@@ -20,7 +20,7 @@ from PIL import Image
 
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
-from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMNotInstalledError, MLXVLMSession
+from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMNotInstalledError, MLXVLMSession, is_paddleocr_vl
 from multi_lock_on_system_worker.provider_http import client_args, gemini_client, post
 from multi_lock_on_system_worker.safety import confined_bytes, bounded_json, output_directory, prompt_field, strip_json_fences
 from multi_lock_on_system_worker.stage2_ocr import normalize_gemini_thinking_level
@@ -572,6 +572,20 @@ class MLXVLMRawSignProvider:
         session = MLXVLMSession()
         self.last_usage = (0, 0, 0)
         try:
+            if is_paddleocr_vl(config.model):
+                # This model only reads, so the Japanese text comes back without a translation.
+                reads = [session.read_text(config.model, image) for image in images]
+                return json.dumps({"signs": [
+                    {
+                        "sign_id": spec.sign_id,
+                        "source_japanese": text,
+                        "translated_text": "",
+                        "confidence": confidence,
+                        "suggested_kind": "sign",
+                        "skipped_reason": None if text else "no_text",
+                    }
+                    for (spec, _), (text, confidence) in zip(crops, reads)
+                ]}, ensure_ascii=False)
             return session.transcribe(
                 config.model,
                 system=RAW_SIGN_SYSTEM_INSTRUCTION,

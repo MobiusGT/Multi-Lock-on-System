@@ -5,6 +5,7 @@ from __future__ import annotations
 from .safety import local_subprocess_environment, bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for, read_json, redact
 
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -938,6 +939,19 @@ def segment_audio_with_vad(
     return specs
 
 
+def supported_options(function: Callable[..., Any], options: dict[str, Any], config: Any = None) -> dict[str, Any]:
+    """Keeps the optional settings a speech backend takes, by argument name or generation setting, and logs the rest.
+
+    Backends spell the same setting differently, and transformers raises on a name it does not know. Only settings a
+    run can do without belong here. Pass required ones to the backend directly, so a wrong name still fails."""
+    wanted = {name: value for name, value in options.items() if value is not None}
+    accepted = inspect.signature(function).parameters
+    kept = {name: value for name, value in wanted.items() if name in accepted or hasattr(config, name)}
+    if dropped := sorted(wanted.keys() - kept.keys()):
+        logging.warning("This speech model does not take these settings, so it runs without them: %s", ", ".join(dropped))
+    return kept
+
+
 def _call_mlx_whisper(
     wav_path: str,
     *,
@@ -964,20 +978,16 @@ def _call_mlx_whisper(
             raise Stage15ProviderError("This ASR family forbids an initial prompt.")
 
     whisper_lang = whisper_iso639_1(source_language) if source_language else None
-    kwargs: dict[str, Any] = {
-        "path_or_hf_repo": model,
-        "language": whisper_lang,
-        "condition_on_previous_text": False,
-        "word_timestamps": True,
-    }
-    if safe_prompt:
-        kwargs["initial_prompt"] = safe_prompt
-    try:
-        result = mlx_whisper.transcribe(wav_path, **kwargs)
-    except TypeError:
-        kwargs.pop("word_timestamps", None)
-        kwargs.pop("initial_prompt", None)
-        result = mlx_whisper.transcribe(wav_path, **kwargs)
+    result = mlx_whisper.transcribe(
+        wav_path,
+        path_or_hf_repo=model,
+        language=whisper_lang,
+        **supported_options(mlx_whisper.transcribe, {
+            "condition_on_previous_text": guardrails["condition_on_previous_text"],
+            "word_timestamps": True,
+            "initial_prompt": safe_prompt,
+        }),
+    )
     if isinstance(result, dict):
         return list(result.get("segments") or [])
     return []
@@ -995,8 +1005,8 @@ def _call_transformers_whisper(
 ) -> list[dict[str, Any]]:
     """Runs Hugging Face Transformers Whisper models on Apple Silicon MPS/CPU with hard guardrails:
     - `kotoba-tech/kotoba-whisper-v2.2`: language hints, VAD chunking, optional 0.5 s silence padding, pyannote disabled.
-    - `litagin/anime-whisper`: HARD BLOCK on `initial_prompt`, forced VAD <= 28 s, `condition_on_previous_text=False`,
-      and `no_repeat_ngram_size=5`."""
+    - `litagin/anime-whisper`: HARD BLOCK on `initial_prompt`, forced VAD <= 28 s and `no_repeat_ngram_size=5`.
+    - Both run with `condition_on_prev_tokens=False`, the transformers name for `condition_on_previous_text`."""
     guardrails = resolve_model_guardrails(model, "mlxWhisper", family)
     if guardrails["blocks_initial_prompt"]:
         initial_prompt = None
@@ -1050,10 +1060,11 @@ def _call_transformers_whisper(
     generate_kwargs: dict[str, Any] = {
         "language": whisper_lang,
         "task": "transcribe",
-        "condition_on_previous_text": False,
+        **supported_options(hf_model.generate, {
+            "condition_on_prev_tokens": guardrails["condition_on_previous_text"],
+            "no_repeat_ngram_size": guardrails["no_repeat_ngram_size"],
+        }, config=hf_model.generation_config),
     }
-    if guardrails["no_repeat_ngram_size"] is not None:
-        generate_kwargs["no_repeat_ngram_size"] = int(guardrails["no_repeat_ngram_size"])
     if safe_prompt is not None and not guardrails["blocks_initial_prompt"]:
         prompt_ids = processor.get_prompt_ids(safe_prompt, return_tensors="pt")
         generate_kwargs["prompt_ids"] = prompt_ids.to(device)

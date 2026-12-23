@@ -86,7 +86,8 @@ extension AppModel {
         let refreshed = await BackgroundIO.run { () -> [SubCompareRow]? in
             var result = rows
             var changed = false
-            for i in rows.indices where rows[i].ignorePunctuationAndCasingNoise != ignoreNoise {
+            for i in rows.indices
+            where rows[i].ignorePunctuationAndCasingNoise != ignoreNoise || rows[i].needsCharacterDiff {
                 if Task.isCancelled { return nil }
                 SubCompareAligner.updateDiff(&result[i], anchorSlot: anchor, trackCount: count,
                                              ignorePunctuationAndCasingNoise: ignoreNoise)

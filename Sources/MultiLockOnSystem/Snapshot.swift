@@ -199,6 +199,16 @@ enum Snapshot {
                     capture(to: "\(dir)/stt-compare-table-\(mode).png")
                     model.sttCompareLayout = .cards
                 }
+                // The page loop shows Sub Compare with its video. This page shows the rows with differences, from the first one.
+                if only == nil || only?.contains("sub-compare-diff") == true {
+                    resize()
+                    model.sidebar = .subCompare
+                    let (filter, showsVideo) = (model.subCompareFilter, model.subCompareShowVideoPane)
+                    (model.subCompareFilter, model.subCompareShowVideoPane) = (.differencesOnly, false)
+                    try? await Task.sleep(for: .seconds(0.9))
+                    capture(to: "\(dir)/sub-compare-diff-\(mode).png")
+                    (model.subCompareFilter, model.subCompareShowVideoPane) = (filter, showsVideo)
+                }
                 // `karaoke` (Classic Fansub) is captured by the page loop; this adds Vertical Right.
                 if only == nil || only?.contains("karaoke-vertical") == true {
                     resize()
@@ -245,19 +255,22 @@ enum Snapshot {
                 openSettings()
                 // The longest model names, for both jobs a local translator does.
                 let engines = model.engines.configuration
-                func translator(_ bits: String) -> String? {
-                    LocalModelSpec.visionCatalog.first {
-                        $0.isJapaneseTranslator && $0.repoID.contains("Qwen") && $0.repoID.hasSuffix(bits)
-                    }?.repoID
+                @MainActor func useTranslators(_ family: String) {
+                    func translator(_ bits: String) -> String? {
+                        LocalModelSpec.visionCatalog.first {
+                            $0.isJapaneseTranslator && $0.repoID.contains(family) && $0.repoID.hasSuffix(bits)
+                        }?.repoID
+                    }
+                    model.engines.update(actionName: "Snapshot", undoManager: nil) {
+                        $0.stage2Engine = .mlxVLM
+                        $0.translatorEngine = .localLLM
+                        $0.stage35Engine = .localLLM
+                        $0.stage2Model = translator("4bit") ?? $0.stage2Model
+                        $0.translatorModel = translator("5bit") ?? $0.translatorModel
+                        $0.stage35Model = translator("6bit") ?? $0.stage35Model
+                    }
                 }
-                model.engines.update(actionName: "Snapshot", undoManager: nil) {
-                    $0.stage2Engine = .mlxVLM
-                    $0.translatorEngine = .localLLM
-                    $0.stage35Engine = .localLLM
-                    $0.stage2Model = translator("4bit") ?? $0.stage2Model
-                    $0.translatorModel = translator("5bit") ?? $0.translatorModel
-                    $0.stage35Model = translator("6bit") ?? $0.stage35Model
-                }
+                useTranslators("Qwen")
                 defer { model.engines.update(actionName: "Snapshot", undoManager: nil) { $0 = engines } }
                 try? await Task.sleep(for: .seconds(1.0))
                 for mode in modes {
@@ -272,7 +285,9 @@ enum Snapshot {
                         }
                         capture(to: "\(dir)/settings-\(tab.rawValue)-\(mode).png", window: settings)
                         if tab == .dependencies {
-                            for (target, page) in [("qwen38-27b-jp-en-6bit", "translators"), ("dependencies-bottom", "models")] {
+                            for (target, page) in [("qwen38-27b-jp-en-6bit", "translators"),
+                                                   ("gemma-4-31b-jp-en-6bit", "translators-gemma"),
+                                                   ("dependencies-bottom", "models")] {
                                 model.settingsScrollTarget = target
                                 try? await Task.sleep(for: .seconds(0.5))
                                 capture(to: "\(dir)/settings-dependencies-\(page)-\(mode).png", window: settings)
@@ -280,14 +295,15 @@ enum Snapshot {
                             model.settingsScrollTarget = nil
                         }
                         if tab == .engines {
-                            for target in ["engines-stage2", "engines-stage25"] {
-                                model.settingsScrollTarget = target
-                                try? await Task.sleep(for: .seconds(0.5))
-                                capture(to: "\(dir)/settings-\(target)-\(mode).png", window: settings)
+                            for (family, suffix) in [("gemma", "-gemma"), ("Qwen", "")] {
+                                useTranslators(family)
+                                for (target, page) in [("engines-stage2", "engines-stage2"), ("engines-stage25", "engines-stage25"),
+                                                       ("engines-bottom", "engines-lower")] {
+                                    model.settingsScrollTarget = target
+                                    try? await Task.sleep(for: .seconds(0.5))
+                                    capture(to: "\(dir)/settings-\(page)\(suffix)-\(mode).png", window: settings)
+                                }
                             }
-                            model.settingsScrollTarget = "engines-bottom"
-                            try? await Task.sleep(for: .seconds(0.5))
-                            capture(to: "\(dir)/settings-engines-lower-\(mode).png", window: settings)
                             model.settingsScrollTarget = nil
                         }
                     }
@@ -381,8 +397,8 @@ enum Snapshot {
         }
     }
 
-    /// 17e: Find & Replace with matches, and the cast import before and after a load. The cast is made up here, so
-    /// no request leaves the Mac.
+    /// 17e: Find & Replace with matches, and each step of the cast import. The answers are made up here, so no request
+    /// leaves the Mac.
     private static func captureFindReplaceAndCastImport(model: AppModel, dir: String, mode: String) async {
         func captureSheet(_ name: String) async {
             try? await Task.sleep(for: .seconds(1.4))
@@ -412,19 +428,39 @@ enum Snapshot {
         let edges = names.enumerated().map { index, name in
             #"{"role":"\#(name.4)","node":{"id":\#(index),"name":{"full":"\#(name.0)","first":"\#(name.1)","last":"\#(name.2)","native":"\#(name.3)"}}}"#
         }
-        let answer = Data(#"{"data":{"Media":{"id":1,"title":{"english":"Sample Anime"},"characters":{"pageInfo":{"hasNextPage":false},"edges":[\#(edges.joined(separator: ","))]}}}}"#.utf8)
+        let titles: [(english: String?, romaji: String, native: String, format: String, year: Int, episodes: Int)] = [
+            ("Sample Hunter Academy", "Mihon Hantaa Gakuen", "見本ハンター学園", "TV", 1999, 26),
+            ("Sample Hunter Academy", "Mihon Hantaa Gakuen OVA", "見本ハンター学園 OVA", "OVA", 1996, 3),
+            ("Sample Hunter Academy: The Movie - The Longest Night Before the School Festival", "Gekijouban Mihon Hantaa Gakuen: Bunkasai Zen'ya no Ichiban Nagai Yoru",
+             "劇場版 見本ハンター学園 文化祭前夜のいちばん長い夜", "MOVIE", 2001, 1),
+            (nil, "Mihon Hantaa Gakuen Tokubetsu-hen", "見本ハンター学園 特別編", "SPECIAL", 2002, 2),
+            ("Sample Hunter Academy Second Term", "Mihon Hantaa Gakuen: Ni Gakki", "見本ハンター学園 二学期", "TV", 2003, 13),
+        ]
+        let media = titles.enumerated().map { index, title in
+            #""id":\#(index + 1),"idMal":\#(index + 1),"title":{"english":\#(title.english.map { "\"\($0)\"" } ?? "null"),"romaji":"\#(title.romaji)","native":"\#(title.native)"},"format":"\#(title.format)","seasonYear":\#(title.year),"episodes":\#(title.episodes)"#
+        }
+        let results = Data(#"{"data":{"Page":{"media":[\#(media.map { "{\($0)}" }.joined(separator: ","))]}}}"#.utf8)
+        let cast = Data(#"{"data":{"Media":{\#(media[2]),"characters":{"pageInfo":{"hasNextPage":false},"edges":[\#(edges.joined(separator: ","))]}}}}"#.utf8)
         model.sidebar = .presetsGlossary
         let session = AnimeCastImportSession(
-            presetUID: model.selectedPresetUID ?? model.fetchPresets().first?.uid, engine: AnimeCastImportEngine { _ in answer }
+            presetUID: model.selectedPresetUID ?? model.fetchPresets().first?.uid,
+            engine: AnimeCastImportEngine { request in
+                String(decoding: request.httpBody ?? Data(), as: UTF8.self).contains("SEARCH_MATCH") ? results : cast
+            }
         )
         try? await Task.sleep(for: .seconds(0.4))
         model.animeCastImport = session
         await captureSheet("sheet-cast-import-empty")
-        session.input = "https://anilist.co/anime/1/Sample-Anime/"
-        session.fetch()
+        session.input = "Sample Hunter Academy"
+        session.search()
+        await captureSheet("sheet-cast-import-results")
+        if let movie = session.results.dropFirst(2).first { session.loadCast(of: movie.id) }
         await captureSheet("sheet-cast-import")
+        session.input = "https://anilist.co/anime/3/Sample-Hunter-Academy/"
+        session.search()
+        await captureSheet("sheet-cast-import-link")
         session.input = "https://example.com/anime/1"
-        session.fetch()
+        session.search()
         await captureSheet("sheet-cast-import-error")
         model.animeCastImport = nil
         await waitForClose()
