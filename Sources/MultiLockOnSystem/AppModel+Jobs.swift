@@ -127,6 +127,9 @@ extension AppModel {
         }
         scrubTimestampByJob.removeValue(forKey: uid)
         guard flushPendingCueEdits() else { return }
+        // Its opening and ending stay with the season, with the last corrections.
+        if let preset = seriesPreset(for: job) { refreshSeasonThemes(of: preset) }
+        seasonThemeNotices[uid] = nil
         container.mainContext.delete(job)
         do {
             try container.mainContext.save()

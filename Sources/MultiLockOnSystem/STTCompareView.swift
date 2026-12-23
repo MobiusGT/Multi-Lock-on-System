@@ -228,6 +228,10 @@ private struct STTCompareWorkspace: View {
                 }
             }
 
+            if let jobUID = rewrapJobUID {
+                SeriesNoticeBanners(jobUID: jobUID, cues: activeJobCues)
+            }
+
             if let jobUID = rewrapJobUID, !index.nearDuplicates.isEmpty {
                 NearDuplicateBanner(found: index.nearDuplicates, noun: "cue", isShowingLines: chip == .nearDuplicate) {
                     if chip == .nearDuplicate {
@@ -361,6 +365,15 @@ private struct STTCompareWorkspace: View {
                     QCFixItToolbarButton(fixableCount: qcFixableCount) {
                         model.openQCFixes(for: .job(jobUID))
                     }
+                }
+
+                if let jobUID = rewrapJobUID, model.hasSeasonThemes(for: jobUID) {
+                    Button("Apply Season OP/ED…", systemImage: "music.note.list") {
+                        model.flushPendingCueEdits()
+                        model.seasonThemeSheet = SeasonThemeSheetRequest(jobUID: jobUID)
+                    }
+                    .disabled(activeJobCues.isEmpty)
+                    .help("Replace what OCR read of the opening or ending with the clean lines of another episode")
                 }
 
                 if let jobUID = rewrapJobUID, model.hasDiarizedSpeakers(for: jobUID) {

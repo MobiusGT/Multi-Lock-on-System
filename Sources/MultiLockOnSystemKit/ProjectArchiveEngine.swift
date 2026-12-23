@@ -461,6 +461,7 @@ public struct ArchivedShowPreset: Codable, Equatable, Sendable {
     public var translationMemory: SeasonTranslationMemory?
     public var ocrCorrectionMemory: OCRCorrectionMemory?
     public var seasonSongMarks: SeasonSongMarks?
+    public var series: ShowSeries?
     public var createdAtMs: Int64
 
     public init(
@@ -485,6 +486,7 @@ public struct ArchivedShowPreset: Codable, Equatable, Sendable {
         translationMemory: SeasonTranslationMemory? = nil,
         ocrCorrectionMemory: OCRCorrectionMemory? = nil,
         seasonSongMarks: SeasonSongMarks? = nil,
+        series: ShowSeries? = nil,
         createdAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
     ) {
         self.uid = uid
@@ -508,6 +510,7 @@ public struct ArchivedShowPreset: Codable, Equatable, Sendable {
         self.translationMemory = translationMemory
         self.ocrCorrectionMemory = ocrCorrectionMemory
         self.seasonSongMarks = seasonSongMarks
+        self.series = series
         self.createdAtMs = createdAtMs
     }
 }

@@ -11,15 +11,6 @@ import Testing
 struct QuietKeysTests {
     private var caught: Int { QuietKeys.shared.caught }
 
-    /// Goes the way of a real key: first to the key monitors of the page, and what they leave to the window. An app that is
-    /// not in front sends its windows no keys, so the second half is done here.
-    private func press(_ key: Page.Key, isRepeat: Bool = false, in page: Page) {
-        let event = page.event(key, isRepeat: isRepeat)
-        if !page.views(KeyMonitorView.self, in: page.window.contentView).contains(where: { $0.receives(KeyDown(event)) }) {
-            page.window.sendEvent(event)
-        }
-    }
-
     // MARK: Review pages
 
     @Test("In STT Compare the pressed and the held review keys end at the page, and any other key ends without a beep")
@@ -36,16 +27,16 @@ struct QuietKeysTests {
             let before = caught
             // The first line has none before it.
             for key in [Page.Key.k, .space, .t, .b] {
-                press(key, in: page)
-                press(key, isRepeat: true, in: page)
+                page.press(key)
+                page.press(key, isRepeat: true)
             }
-            if mode == .gallery { for isRepeat in [false, true] { press(.left, isRepeat: isRepeat, in: page) } }
+            if mode == .gallery { for isRepeat in [false, true] { page.press(.left, isRepeat: isRepeat) } }
             #expect(caught == before, "\(mode): a review key went past the page")
             #expect(page.model.selectedCueUID == page.cues[0].uid)
             // One approval and one bookmark, however long the key was held.
             #expect(page.cues[0].userApprovedText && page.cues[0].isBookmarked == (mode == .list))
 
-            for key in [Page.Key.escape, .up, .x] { press(key, in: page) }
+            for key in [Page.Key.escape, .up, .x] { page.press(key) }
             #expect(caught == before + 3, "\(mode): the keys without a use are caught at the end of the window")
         }
     }
@@ -86,13 +77,13 @@ struct QuietKeysTests {
         QuietKeys.shared.cover(page.window)
         let before = caught
         for key in [Page.Key.space, .left, .right, .comma, .period] {
-            press(key, in: page)
-            press(key, isRepeat: true, in: page)
+            page.press(key)
+            page.press(key, isRepeat: true)
         }
         #expect(caught == before, "A Theater QC key went past the monitor")
-        press(.x, in: page)
+        page.press(.x)
         #expect(caught == before + 1)
-        press(.escape, in: page)
+        page.press(.escape)
         #expect(caught == before + 1 && page.model.theaterQC == nil)
         await page.model.theaterQCTeardownTask?.value
     }
@@ -164,6 +155,96 @@ struct QuietKeysTests {
         window.makeFirstResponder(text)
         #expect(!window.ignoresShortcut(shortcut(" ", .option), in: menu), "⌥Space types a space that does not break")
         #expect(window.ignoresShortcut(shortcut("z", .command), in: menu))
+    }
+
+    @Test("Without a window that has the keyboard, only the keys of enabled menu items go on")
+    func noKeyWindow() {
+        let menu = NSMenu(), undo = NSMenuItem(title: "Undo", action: #selector(NSText.copy(_:)), keyEquivalent: "z")
+        menu.autoenablesItems = false
+        menu.addItem(undo)
+        let before = caught
+        for key in ["x", "\u{1B}", "\u{F700}", " "] { #expect(!QuietKeys.shared.passes(shortcut(key, []), to: nil, menu: menu)) }
+        #expect(caught == before + 4)
+        #expect(QuietKeys.shared.passes(shortcut("z", .command), to: nil, menu: menu) && caught == before + 4)
+        undo.isEnabled = false
+        #expect(!QuietKeys.shared.passes(shortcut("z", .command), to: nil, menu: menu) && caught == before + 5)
+    }
+
+    /// The way of the keys that beeped in automated runs: the app is not in front, so `NSApplication` has no window for them.
+    @Test("Keys that the app gets while another app is in front end without a beep")
+    func appInBackground() throws {
+        let app = NSApplication.shared
+        try #require(app.keyWindow == nil)
+        QuietKeys.shared.start()
+        defer { QuietKeys.shared.stop() }
+        let before = caught
+        for key in ["\u{1B}", "\u{F702}", "\u{F703}", "j", " "] { app.sendEvent(shortcut(key, [])) }
+        #expect(caught == before + 5)
+    }
+
+    @Test("A sheet gets its own shortcuts, and the disabled ones of the menu end without a beep")
+    func sheetShortcuts() {
+        final class Content: NSView {
+            var used: [String] = []
+            override func performKeyEquivalent(with event: NSEvent) -> Bool {
+                guard event.charactersIgnoringModifiers == "s" else { return false }
+                used.append("s")
+                return true
+            }
+        }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for key in ["s", "z", "c"] {
+            let item = NSMenuItem(title: key, action: #selector(NSText.copy(_:)), keyEquivalent: key)
+            item.isEnabled = key == "c"
+            menu.addItem(item)
+        }
+        let sheet = NSWindow(contentRect: CGRect(x: -5_000, y: -5_000, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        defer { sheet.close() }
+        let content = Content()
+        sheet.contentView = content
+        let before = caught
+        #expect(!QuietKeys.shared.passes(shortcut("s", .command), to: sheet, menu: menu) && content.used == ["s"] && caught == before)
+        #expect(!QuietKeys.shared.passes(shortcut("z", .command), to: sheet, menu: menu) && caught == before + 1)
+        #expect(QuietKeys.shared.passes(shortcut("c", .command), to: sheet, menu: menu), "An enabled item runs")
+        #expect(QuietKeys.shared.passes(shortcut("x", []), to: sheet, menu: menu), "A key that types goes to the window")
+        #expect(sheet.nextResponder != nil, "The sheet is covered")
+        sheet.keyDown(with: shortcut("\u{1B}", []))
+        #expect(caught == before + 2)
+        // The key monitors of a page may want ⌘↓ or ⌥Space, and the view of `noInitialFocus()` waits for them.
+        QuietKeys.shared.leaveShortcuts(to: sheet)
+        #expect(QuietKeys.shared.passes(shortcut("z", .command), to: sheet, menu: menu) && caught == before + 2)
+    }
+
+    @Test("In the text box of a line, keys with nothing to do stay silent, and typing, selecting and undo work")
+    func textBox() async throws {
+        let page = try Page(lines: 3, layout: .cards)
+        defer { page.close() }
+        _ = try await page.list()
+        let field = try await page.field("Line 1")
+        try await page.settle()
+        QuietKeys.shared.cover(page.window)
+        page.window.makeFirstResponder(field)
+        let editor = try #require(page.editor), commands: [Selector] = [
+            #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveWordLeft(_:)),
+            #selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteWordBackward(_:)), #selector(NSResponder.pageUp(_:)),
+            #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveRight(_:)), #selector(NSResponder.moveWordRight(_:)),
+            #selector(NSResponder.deleteForward(_:)), #selector(NSResponder.deleteToEndOfLine(_:)), #selector(NSResponder.pageDown(_:)),
+        ]
+        for (place, command) in commands.enumerated() {
+            editor.setSelectedRange(NSRange(location: place < 6 ? 0 : 6, length: 0))
+            editor.doCommand(by: command)
+            #expect(editor.string == "Line 1", "\(command)")
+        }
+        editor.setSelectedRange(NSRange(location: 6, length: 0))
+        editor.insertText("a", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
+        #expect(editor.string == "Line 1a" && editor.selectedRange() == NSRange(location: 6, length: 1))
+        editor.undoManager?.undo()
+        #expect(editor.string == "Line 1")
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        #expect(page.editor != nil && editor.string == "Line 1", "Esc has nothing to close")
     }
 
     @Test("A window is covered once, also after SwiftUI puts a controller behind it")

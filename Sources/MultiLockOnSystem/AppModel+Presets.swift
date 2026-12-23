@@ -62,6 +62,7 @@ extension AppModel {
         let snapshotTranslationMemoryJSON = preset.translationMemoryJSON
         let snapshotOCRCorrectionMemoryJSON = preset.ocrCorrectionMemoryJSON
         let snapshotSeasonSongMarksJSON = preset.seasonSongMarksJSON
+        let snapshotSeriesJSON = preset.seriesJSON
         preset.portableStyles = [:]
         preset.characterSheet = .empty
         let snapshotName = preset.name
@@ -107,6 +108,7 @@ extension AppModel {
             restored.translationMemoryJSON = snapshotTranslationMemoryJSON
             restored.ocrCorrectionMemoryJSON = snapshotOCRCorrectionMemoryJSON
             restored.seasonSongMarksJSON = snapshotSeasonSongMarksJSON
+            restored.seriesJSON = snapshotSeriesJSON
             restored.honorificsPolicy = honorificsPolicy
             restored.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
             restored.openingTemplateASSPath = openingTemplateASSPath
@@ -188,6 +190,7 @@ extension AppModel {
         duplicate.translationMemoryJSON = source.translationMemoryJSON
         duplicate.ocrCorrectionMemoryJSON = source.ocrCorrectionMemoryJSON
         duplicate.seasonSongMarksJSON = source.seasonSongMarksJSON
+        duplicate.seriesJSON = source.seriesJSON
         container.mainContext.insert(duplicate)
         try? container.mainContext.save()
         selectedPresetUID = copyUID
@@ -358,6 +361,23 @@ extension AppModel {
 
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             model.updatePresetSongMarks(previous, for: presetUID, actionName: actionName, undoManager: undoManager)
+        }
+        undoManager?.setActionName(actionName)
+    }
+
+    /// Saves the season of a Show Preset as one undoable step. Never invalidates extraction caches.
+    func updatePresetSeries(
+        _ newSeries: ShowSeries, for presetUID: UUID, actionName: String, undoManager: UndoManager?
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let previous = preset.series
+        guard previous != newSeries else { return }
+        preset.series = newSeries
+        try? container.mainContext.save()
+        seasonMemoryRevision &+= 1
+
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.updatePresetSeries(previous, for: presetUID, actionName: actionName, undoManager: undoManager)
         }
         undoManager?.setActionName(actionName)
     }
@@ -1149,13 +1169,15 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
     var ocrCorrectionMemory: OCRCorrectionMemory? = nil
     /// 17d marked OP and ED ranges. Omitted from JSON when nil/empty.
     var seasonSongMarks: SeasonSongMarks? = nil
+    /// 18e openings, endings and saved song lines, without the files. Omitted from JSON when nil/empty.
+    var series: ShowSeries? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, name, sourceLanguage, hasTopZone, bottomZone, topZone, exclusionMasks
         case timingRules, assStyle, glossaryEntries, honorificsPolicy, skipOPEDChaptersInOCR
         case ignoredSignStyles, openingStyles, endingStyles, characterVoiceNotes, customHonorifics
         case assStyleProfile, characterSheet, staffCredits, exportFilenameTemplate
-        case translationMemory, ocrCorrectionMemory, seasonSongMarks
+        case translationMemory, ocrCorrectionMemory, seasonSongMarks, series
     }
 
     init(
@@ -1182,7 +1204,8 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         exportFilenameTemplate: String? = nil,
         translationMemory: SeasonTranslationMemory? = nil,
         ocrCorrectionMemory: OCRCorrectionMemory? = nil,
-        seasonSongMarks: SeasonSongMarks? = nil
+        seasonSongMarks: SeasonSongMarks? = nil,
+        series: ShowSeries? = nil
     ) {
         self.version = version
         self.name = name
@@ -1209,6 +1232,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         self.translationMemory = (translationMemory?.isEmpty == true) ? nil : translationMemory
         self.ocrCorrectionMemory = (ocrCorrectionMemory?.isEmpty == true) ? nil : ocrCorrectionMemory
         self.seasonSongMarks = (seasonSongMarks?.isEmpty == true) ? nil : seasonSongMarks
+        self.series = series?.shared
     }
 
     init(from decoder: Decoder) throws {
@@ -1243,6 +1267,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         ocrCorrectionMemory = (decodedOCR?.isEmpty == true) ? nil : decodedOCR
         let decodedSongs = try c.decodeIfPresent(SeasonSongMarks.self, forKey: .seasonSongMarks)
         seasonSongMarks = (decodedSongs?.isEmpty == true) ? nil : decodedSongs
+        series = try c.decodeIfPresent(ShowSeries.self, forKey: .series)?.shared
     }
 
     nonisolated enum BundleError: LocalizedError {
@@ -1328,6 +1353,16 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         if let seasonSongMarks {
             guard Set(seasonSongMarks.marks.map(\.id)).count == seasonSongMarks.marks.count else { throw BundleError.invalid }
             for mark in seasonSongMarks.marks { strings += [mark.episodeTitle] + mark.lines.map(\.text) }
+        }
+        if let series {
+            guard Set(series.templates.map(\.slot)).count == series.templates.count else { throw BundleError.invalid }
+            // Titles and artists come from a public list, and they may have a slash in them.
+            strings += [series.title] + series.slotChoices.keys + series.nameChoices.flatMap { [$0.spelling] + $0.replaced }
+            for template in series.templates {
+                strings.append(template.episodeTitle)
+                // A subtitle can have two lines.
+                strings += template.lines.flatMap { [$0.text, $0.secondaryText] }.flatMap { $0.components(separatedBy: "\n") }
+            }
         }
         if let ocrCorrectionMemory {
             guard Set(ocrCorrectionMemory.rules.map(\.id)).count == ocrCorrectionMemory.rules.count else {
@@ -1445,7 +1480,8 @@ extension ShowPreset {
             exportFilenameTemplate: exportFilenameTemplate,
             translationMemory: translationMemory.isEmpty ? nil : translationMemory,
             ocrCorrectionMemory: ocrCorrectionMemory.isEmpty ? nil : ocrCorrectionMemory,
-            seasonSongMarks: seasonSongMarks.isEmpty ? nil : seasonSongMarks
+            seasonSongMarks: seasonSongMarks.isEmpty ? nil : seasonSongMarks,
+            series: series
         )
     }
 }
@@ -1482,6 +1518,7 @@ extension AppModel {
             preset.ocrCorrectionMemory = ocr
         }
         if let songs = bundle.seasonSongMarks, !songs.isEmpty { preset.seasonSongMarks = songs }
+        if let series = bundle.series { preset.series = series }
         let context = container.mainContext
         context.insert(preset)
         do { try context.save() } catch {

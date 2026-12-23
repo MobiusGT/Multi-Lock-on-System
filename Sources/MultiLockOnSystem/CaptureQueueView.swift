@@ -228,63 +228,79 @@ struct CaptureQueuePage: View {
         }
     }
 
+    private var emptyPage: some View {
+        VStack(alignment: .leading, spacing: Space.lg) {
+            readinessBanner
+            probeErrorBanner
+            SeriesOfferBanner()
+            SeriesEpisodesSection(presets: presets, jobs: jobs)
+            ContentUnavailableView {
+                Label("No Videos Queued", systemImage: SidebarItem.captureQueue.symbol)
+            } description: {
+                Text("Drop videos, folders, decrypted Blu-ray BDMV folders, VobSub (.idx/.sub), VOB+IFO, or DVD VIDEO_TS here to configure zones and extract subtitles.")
+            } actions: {
+                VStack(spacing: Space.sm) {
+                    HStack(spacing: Space.sm) {
+                        Button("Add Video…") {
+                            presentAddVideoPanel()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .help("Choose one or more video or subtitle files to add to the Queue (Command-O)")
+
+                        Button("Add Folder…") {
+                            presentAddFolderPanel()
+                        }
+                        .buttonStyle(.bordered)
+                        .help("Recursively scan a folder to batch-import videos, VobSub pairs, and DVD titles (Shift-Command-O)")
+
+                        NewSeriesButton()
+                            .buttonStyle(.bordered)
+                    }
+
+                    HStack(spacing: Space.sm) {
+                        Button("Open Blu-ray Folder (BDMV)…") {
+                            presentOpenBDMVPanel()
+                        }
+                        .buttonStyle(.bordered)
+                        .help("Inspect a decrypted Blu-ray disc root, BDMV folder, or .mpls playlist to preview or remux episodes")
+
+                        Button("Restore Archive…") {
+                            model.presentRestoreProjectArchivePanel()
+                        }
+                        .buttonStyle(.bordered)
+                        .help("Restore a SHA-256 verified .mlosarchive complete project backup into your library")
+
+                        Button("Open CC0 Sample Project") {
+                            _ = model.openBundledCC0SampleProject()
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Open Bundled CC0 Sample Project")
+                        .help("Load a 100% original CC0 12-cue anime sample project offline with Character Sheet, Glossary, Translator Note, and QC demo cue")
+                    }
+                }
+                // Two fixed-size rows fit the minimum window width without shortening a label.
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .gridProbe("empty", area: "page")
+        }
+        .padding(Space.margin)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .kitMotion(.gentle, value: readiness.summary.isReady)
+    }
+
     var body: some View {
         Group {
             if jobs.isEmpty {
-                VStack(alignment: .leading, spacing: Space.lg) {
-                    readinessBanner
-                    probeErrorBanner
-                    ContentUnavailableView {
-                        Label("No Videos Queued", systemImage: SidebarItem.captureQueue.symbol)
-                    } description: {
-                        Text("Drop videos, folders, decrypted Blu-ray BDMV folders, VobSub (.idx/.sub), VOB+IFO, or DVD VIDEO_TS here to configure zones and extract subtitles.")
-                    } actions: {
-                        VStack(spacing: Space.sm) {
-                            HStack(spacing: Space.sm) {
-                                Button("Add Video…") {
-                                    presentAddVideoPanel()
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .help("Choose one or more video or subtitle files to add to the Queue (Command-O)")
-
-                                Button("Add Folder…") {
-                                    presentAddFolderPanel()
-                                }
-                                .buttonStyle(.bordered)
-                                .help("Recursively scan a folder to batch-import videos, VobSub pairs, and DVD titles (Shift-Command-O)")
-                            }
-
-                            HStack(spacing: Space.sm) {
-                                Button("Open Blu-ray Folder (BDMV)…") {
-                                    presentOpenBDMVPanel()
-                                }
-                                .buttonStyle(.bordered)
-                                .help("Inspect a decrypted Blu-ray disc root, BDMV folder, or .mpls playlist to preview or remux episodes")
-
-                                Button("Restore Archive…") {
-                                    model.presentRestoreProjectArchivePanel()
-                                }
-                                .buttonStyle(.bordered)
-                                .help("Restore a SHA-256 verified .mlosarchive complete project backup into your library")
-
-                                Button("Open CC0 Sample Project") {
-                                    _ = model.openBundledCC0SampleProject()
-                                }
-                                .buttonStyle(.bordered)
-                                .accessibilityLabel("Open Bundled CC0 Sample Project")
-                                .help("Load a 100% original CC0 12-cue anime sample project offline with Character Sheet, Glossary, Translator Note, and QC demo cue")
-                            }
-                        }
-                        // Two fixed-size rows fit the minimum window width without shortening a label.
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .gridProbe("empty", area: "page")
+                // The files of a series can need more room than the window has.
+                if SeriesEpisodesSection.hasEpisodes(presets) {
+                    ScrollView { emptyPage }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .gridArea("page")
+                } else {
+                    emptyPage
+                        .gridArea("page")
                 }
-                .padding(Space.margin)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .gridArea("page")
-                .kitMotion(.gentle, value: readiness.summary.isReady)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.lg) {
@@ -295,6 +311,7 @@ struct CaptureQueuePage: View {
                         interruptedBatchBanner
                         zgmfxNoticeBanner
                         bdmvAndRelinkBanners
+                        SeriesOfferBanner()
                         ExtractionProgressCard()
                             .kitMotion(.gentle, value: model.isExtracting)
 
@@ -458,6 +475,8 @@ struct CaptureQueuePage: View {
                             .tracksHonorificsSource(of: job.uid)
                             .gridProbe("metadata", area: "page")
                         }
+
+                        SeriesEpisodesSection(presets: presets, jobs: jobs)
 
                         if !model.isBatchRunning && !model.isBatchPausedRateLimited {
                             BatchQueueSectionView(
@@ -632,6 +651,8 @@ struct CaptureQueuePage: View {
                 }
                 .help("Scan an entire folder to batch-import videos, VobSub pairs, and VIDEO_TS discs (Shift-Command-O)")
 
+                NewSeriesButton()
+
                 Button("Open Blu-ray Folder (BDMV)…", systemImage: "opticaldisc") {
                     presentOpenBDMVPanel()
                 }
@@ -805,6 +826,7 @@ struct CaptureQueuePage: View {
                 if isFolder {
                     model.pendingFolderInitialScan = nil
                     model.pendingFolderImportURL = url
+                    model.offerSeriesSetup(for: [url], isFolder: true)
                     return
                 }
             }
@@ -816,6 +838,7 @@ struct CaptureQueuePage: View {
             } else {
                 _ = await model.importVideos(urls: files, undoManager: undoManager)
             }
+            model.offerSeriesSetup(for: files)
         }
     }
 }

@@ -64,7 +64,7 @@ extension AppModel {
         // Commit only a complete import. Cancellation cannot leave half the jobs inserted.
         guard !Task.isCancelled else { return [] }
         let presets = fetchPresets()
-        let activePreset = presets.first(where: { $0.uid == presetID }) ?? presets.first
+        let chosenPreset = presets.first(where: { $0.uid == presetID }) ?? presets.first
         var last = FetchDescriptor<ExtractionJob>(sortBy: [SortDescriptor(\.queueOrder, order: .reverse)])
         last.fetchLimit = 1
         var nextOrder = ((try? container.mainContext.fetch(last).first?.queueOrder) ?? 0) + 1
@@ -72,6 +72,8 @@ extension AppModel {
 
         for result in results {
             let item = result.item
+            // A file that belongs to a series brings its Show Preset along.
+            let activePreset = preset == nil ? seriesPreset(ofFile: item.primaryPath) ?? chosenPreset : chosenPreset
             let job = ExtractionJob(
                 title: item.displayName,
                 sourcePath: item.primaryPath,
@@ -582,8 +584,9 @@ extension AppModel {
             }
         }
 
-        // 5. Stage 3 Deterministic Cleanup & Multi-Signal Cross-Check
+        // 5. Stage 3 Deterministic Cleanup & Multi-Signal Cross-Check, then the season's opening and ending
         runStage3Cleanup(for: jobUID)
+        autoApplySeasonThemes(to: jobUID)
 
         // 6. Optional Stage 3.5 Translation QA (only when opted in per job AND audio STT exists)
         if fetchJob(uid: jobUID)?.enableTranslationQA == true && shouldRunAudio && hasAudioSTT && engines.configuration.stage35Engine != .disabled {

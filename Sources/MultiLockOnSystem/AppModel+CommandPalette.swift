@@ -13,7 +13,7 @@ extension AppModel {
 
     var hasPresentedCommandSheet: Bool {
         workspaceSheet != nil || showKeyboardShortcuts || episodeCheckpoints != nil
-            || isTheaterQCEmbedded || isFindReplacePresented || animeCastImport != nil || seasonAutoMasterSession != nil
+            || isTheaterQCEmbedded || isFindReplacePresented || animeCastImport != nil || seriesSetup != nil || seasonThemeSheet != nil || seasonAutoMasterSession != nil
             || spreadsheetImportSession != nil || projectArchiveExportSession != nil || projectArchiveRestoreSession != nil
             || dialoguePolisherSession != nil || zgmfxImportSession != nil || bdmvPickerRequest != nil
             || seasonRelinkSession != nil || NSApp?.modalWindow != nil

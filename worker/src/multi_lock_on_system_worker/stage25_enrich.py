@@ -376,6 +376,10 @@ def _call_local_mlx_or_ollama(
     if local_models is None:
         local_models = {}
     if model not in local_models:
+        # Two sets of weights do not fit in memory, so the last model goes before another one loads.
+        if local_models:
+            local_models.clear()
+            release_accelerator_memory("local_model_change")
         local_models[model] = load_text_model(model)
     mlx_model, tokenizer = local_models[model]
     try:

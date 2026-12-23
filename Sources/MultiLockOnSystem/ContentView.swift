@@ -133,6 +133,15 @@ struct ContentView: View {
         .overlayPreferenceValue(OnionSkinControl.self) { control in
             CommandPalettePresenter(onionSkin: control)
         }
+        .sheet(item: $model.seriesSetup) { session in
+            SeriesSetupSheetView(session: session, undoManager: undoManager)
+                .environment(model)
+        }
+        .sheet(item: $model.seasonThemeSheet) { request in
+            SeasonThemeSheetView(request: request, undoManager: undoManager)
+                .environment(model)
+        }
+        .onChange(of: undoManager.map(ObjectIdentifier.init), initial: true) { model.mainUndoManager = undoManager }
         .sheet(item: $model.workspaceSheet) { sheet in
             sheet.content(model: model, undoManager: undoManager)
                 .environment(model)

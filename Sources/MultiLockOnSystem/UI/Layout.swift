@@ -27,6 +27,10 @@ enum LayoutMetric {
     static let sheetCompact: CGFloat = 360
     static let sheetRegular: CGFloat = 480
     static let sheetWide: CGFloat = 640
+    /// The New Series sheet: the show beside its episodes. It fits the smallest window.
+    static let sheetSeries: CGFloat = 832
+    static let sheetSeriesShowWidth: CGFloat = 336
+    static let sheetSeriesContentHeight: CGFloat = 288
 
     /// Click target of an icon-only button in a row.
     static let rowActionSize: CGFloat = 32

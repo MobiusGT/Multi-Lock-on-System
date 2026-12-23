@@ -27,7 +27,9 @@ final class AnimeCastImportSession: Identifiable {
     var addsToSheet = true
     var addsToGlossary = true
 
-    @ObservationIgnored private let engine: AnimeCastImportEngine
+    @ObservationIgnored let engine: AnimeCastImportEngine
+    /// 18e: called after every answer, for the sheet that also needs the openings and endings.
+    @ObservationIgnored var didAnswer: (() -> Void)?
     @ObservationIgnored private(set) var task: Task<Void, Never>?
 
     init(presetUID: UUID?, engine: AnimeCastImportEngine = .init()) {
@@ -88,6 +90,7 @@ final class AnimeCastImportSession: Identifiable {
             if case .results(let found) = result { results = found }
             phase = result
             select(roles: [.main, .supporting])
+            didAnswer?()
         }
     }
 
@@ -104,6 +107,15 @@ extension AppModel {
     /// What importing `members` would add to the chosen Show Preset.
     func animeCastPlan(_ session: AnimeCastImportSession, members: [AnimeCastMember]) -> AnimeCastImportPlan {
         let preset = session.presetUID.flatMap { uid in fetchPresets().first { $0.uid == uid } }
+        let series = preset?.series ?? .empty
+        // A name that the series spells in its own way is no second character.
+        let members = series.nameChoices.isEmpty ? members : members.map { member in
+            var member = member
+            member.name = series.settledName(member.name)
+            member.givenName = member.givenName.map(series.settledName)
+            member.alternativeNames = member.alternativeNames.map(series.settledName).filter { $0 != member.name }
+            return member
+        }
         return AnimeCastImportPlan(
             members: members, sheet: preset?.characterSheet ?? .empty, glossary: preset?.glossaryEntries ?? [],
             addsToSheet: session.addsToSheet, addsToGlossary: session.addsToGlossary

@@ -38,7 +38,17 @@ private nonisolated struct MLSWorkerSubtitleTranslationProvider: SubtitleTransla
     let mockResponses: [String]?
     let onMessage: @Sendable (String) -> Void
 
+    var keepsJobInOneRequest: Bool {
+        launch != nil && LocalLLMSupport.loadsPerRequest(engine: target.engine, baseURL: target.baseURL)
+    }
+
     func translateBatch(_ request: SubtitleTranslationBatchRequest) async throws -> SubtitleTranslationBatchResponse {
+        try await translateBatch(request) { _ in }
+    }
+
+    func translateBatch(
+        _ request: SubtitleTranslationBatchRequest, completed: @escaping @Sendable (Int) -> Void
+    ) async throws -> SubtitleTranslationBatchResponse {
         let effectiveEngine: String = {
             if (target.engine == "openAICustom" || target.engine == "cloudLLM"),
                target.model.lowercased().contains("claude")
@@ -80,6 +90,7 @@ private nonisolated struct MLSWorkerSubtitleTranslationProvider: SubtitleTransla
             glossary: workerGlossary,
             characterSheetContext: request.characterSheetContext,
             cues: workerCues,
+            batchLines: keepsJobInOneRequest ? request.batchSize : nil,
             maxRateLimitWaitSeconds: maxRateLimitWaitSeconds,
             mockResponses: mockResponses
         )
@@ -93,6 +104,9 @@ private nonisolated struct MLSWorkerSubtitleTranslationProvider: SubtitleTransla
                 processBox: processBox,
                 deadline: LocalLLMSupport.deadline(engine: payload.engine, baseURL: payload.baseURL, seconds: timeoutSeconds)
             ) { event in
+                if let fraction = event.fraction, event.kind == .progress {
+                    completed(Int((fraction * Double(workerCues.count)).rounded()))
+                }
                 if let message = event.message, !message.isEmpty { onMessage(message) }
             }
             guard let response = execution.terminalEvent.translateSubtitlesResult else {

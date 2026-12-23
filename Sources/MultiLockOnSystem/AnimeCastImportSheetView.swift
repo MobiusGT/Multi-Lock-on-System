@@ -149,49 +149,11 @@ struct AnimeCastImportSheetView: View {
 
     private func memberList(_ cast: AnimeCast) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: Space.xs) {
-                ForEach(AnimeCastRole.allCases) { role in
-                    let members = cast.members.filter { $0.role == role }
-                    if !members.isEmpty {
-                        Text("\(role.title) (\(members.count))")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.top, Space.xs)
-                        ForEach(members) { memberRow($0) }
-                    }
-                }
-            }
-            .padding(Space.sm)
+            AnimeCastChecklist(session: session, cast: cast)
+                .padding(Space.sm)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-    }
-
-    private func memberRow(_ member: AnimeCastMember) -> some View {
-        let exists = (session.addsToSheet || session.addsToGlossary)
-            && model.animeCastPlan(session, members: [member]).contributors.isEmpty
-        return HStack(spacing: Space.sm) {
-            Toggle(isOn: Binding(
-                get: { session.selection.contains(member.id) },
-                set: { if $0 { session.selection.insert(member.id) } else { session.selection.remove(member.id) } }
-            )) {
-                HStack(spacing: Space.sm) {
-                    Text(member.name)
-                    if let native = member.nativeName {
-                        Text(native)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .font(.callout)
-            }
-            .toggleStyle(.checkbox)
-            Spacer(minLength: Space.sm)
-            if exists {
-                StatusBadge(title: "Already in Preset", symbol: "checkmark", tone: .neutral)
-                    .help("Importing adds nothing new for this character")
-            }
-        }
-        .frame(minHeight: Space.xl)
     }
 
     // MARK: Destination
@@ -235,9 +197,58 @@ struct AnimeCastImportSheetView: View {
     }
 }
 
+/// The characters of a loaded cast by role, each with a checkbox.
+struct AnimeCastChecklist: View {
+    @Environment(AppModel.self) private var model
+    @Bindable var session: AnimeCastImportSession
+    let cast: AnimeCast
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: Space.xs) {
+            ForEach(AnimeCastRole.allCases) { role in
+                let members = cast.members.filter { $0.role == role }
+                if !members.isEmpty {
+                    Text("\(role.title) (\(members.count))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, Space.xs)
+                    ForEach(members) { memberRow($0) }
+                }
+            }
+        }
+    }
+
+    private func memberRow(_ member: AnimeCastMember) -> some View {
+        let exists = (session.addsToSheet || session.addsToGlossary)
+            && model.animeCastPlan(session, members: [member]).contributors.isEmpty
+        return HStack(spacing: Space.sm) {
+            Toggle(isOn: Binding(
+                get: { session.selection.contains(member.id) },
+                set: { if $0 { session.selection.insert(member.id) } else { session.selection.remove(member.id) } }
+            )) {
+                HStack(spacing: Space.sm) {
+                    Text(member.name)
+                    if let native = member.nativeName {
+                        Text(native)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.callout)
+            }
+            .toggleStyle(.checkbox)
+            Spacer(minLength: Space.sm)
+            if exists {
+                StatusBadge(title: "Already in Preset", symbol: "checkmark", tone: .neutral)
+                    .help("Importing adds nothing new for this character")
+            }
+        }
+        .frame(minHeight: Space.xl)
+    }
+}
+
 /// The romaji and Japanese titles, with the format, year and episode count at the end of the row.
 /// A search on jikan-edge has no other titles, so these details take their place.
-private struct AnimeListingDetails: View {
+struct AnimeListingDetails: View {
     let anime: AnimeListing
 
     var body: some View {
@@ -259,7 +270,7 @@ private struct AnimeListingDetails: View {
 }
 
 /// One search result. A click loads its cast.
-private struct AnimeResultRow: View {
+struct AnimeResultRow: View {
     let anime: AnimeListing
     let choose: () -> Void
 

@@ -108,6 +108,8 @@ public struct ZGMFXPreset: Codable, Equatable, Sendable {
     public var ocrCorrectionMemory: OCRCorrectionMemory? { snapshot.ocrCorrectionMemory }
     /// 17d marked OP and ED ranges.
     public var seasonSongMarks: SeasonSongMarks? { snapshot.seasonSongMarks }
+    /// 18e openings, endings and saved song lines.
+    public var series: ShowSeries? { snapshot.series }
 
     /// The typography an import adopts: the bundle's profile when `payload` carries typography
     /// (Same Episode and Season Carryover both do). Nil leaves the local preset's styles untouched.
@@ -160,6 +162,11 @@ public struct ZGMFXPreset: Codable, Equatable, Sendable {
     public func seasonSongMarks(applying payload: ZGMFXPayload) -> SeasonSongMarks? {
         guard payload.contains(.seasonMemory), let songs = snapshot.seasonSongMarks, !songs.isEmpty else { return nil }
         return songs
+    }
+
+    /// The openings, endings and saved song lines an import adopts for Same Episode or Season Carryover payloads.
+    public func series(applying payload: ZGMFXPayload) -> ShowSeries? {
+        payload.contains(.seasonMemory) ? snapshot.series : nil
     }
 
     public init(

@@ -50,8 +50,12 @@ public enum LocalLLMSupport: Sendable {
     /// When to give up on one worker request. A local model thinks before it answers, and how long that takes depends
     /// on the Mac, so only Cancel ends it early. Servers and cloud models keep `seconds`.
     public static func deadline(engine: String, baseURL: String?, seconds: Int) -> DispatchTime? {
-        let runsOnThisMac = engine == TranslatorEngine.localLLM.rawValue && (baseURL ?? "").isEmpty
-        return runsOnThisMac ? nil : .now() + .seconds(seconds)
+        loadsPerRequest(engine: engine, baseURL: baseURL) ? nil : .now() + .seconds(seconds)
+    }
+
+    /// The worker process loads such a model itself and frees it at the end of the request.
+    public static func loadsPerRequest(engine: String, baseURL: String?) -> Bool {
+        engine == TranslatorEngine.localLLM.rawValue && (baseURL ?? "").isEmpty
     }
 
     static func isQwen4(_ modelID: String) -> Bool {

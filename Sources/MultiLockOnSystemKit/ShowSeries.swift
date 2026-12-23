@@ -1,0 +1,377 @@
+import Foundation
+
+// MARK: - 18e Openings and endings of a series
+
+/// Some episodes in a row: `1-13`, only `14`, or `1139-` for a song that is still in use.
+public struct EpisodeSpan: Codable, Hashable, Sendable {
+    public var first: Int
+    /// Nil while the song is still in use.
+    public var last: Int?
+
+    public init(first: Int, last: Int?) {
+        self.first = first
+        self.last = last
+    }
+
+    public func contains(_ episode: Int) -> Bool { episode >= first && last.map { episode <= $0 } ?? true }
+
+    /// Reads `eps 1-12, 14-25`, `ep 13` and `eps 1139-`. Anything without a number has no spans.
+    public static func parse(_ text: String?) -> [EpisodeSpan] {
+        (text ?? "").matches(of: /(\d+)(\s*[-–—~]\s*(\d+)?)?/).compactMap { match in
+            guard let first = Int(match.output.1) else { return nil }
+            guard match.output.2 != nil else { return EpisodeSpan(first: first, last: first) }
+            guard let last = match.output.3.flatMap({ Int($0) }) else { return EpisodeSpan(first: first, last: nil) }
+            return EpisodeSpan(first: min(first, last), last: max(first, last))
+        }
+    }
+
+    /// `eps 1-13`, or `ep 14` for a single one.
+    public static func summary(_ spans: [EpisodeSpan]) -> String {
+        guard !spans.isEmpty else { return "" }
+        let parts = spans.map { span in
+            span.last.map { $0 == span.first ? "\(span.first)" : "\(span.first)–\($0)" } ?? "\(span.first)–"
+        }
+        let isOne = spans.count == 1 && spans[0].first == spans[0].last
+        return "\(isOne ? "ep" : "eps") \(parts.joined(separator: ", "))"
+    }
+}
+
+/// One opening or ending as MyAnimeList lists it. The episodes are a hint: they can be missing, or count differently than the
+/// files do.
+public struct AnimeTheme: Codable, Hashable, Sendable {
+    public var title: String
+    public var artist: String?
+    public var episodes: [EpisodeSpan]
+
+    public init(title: String, artist: String? = nil, episodes: [EpisodeSpan] = []) {
+        self.title = title
+        self.artist = artist
+        self.episodes = episodes
+    }
+
+    /// Reads one line such as `1: "Sample Song" by Sample Singer (eps 1-13)`. The number, the artist and the episodes can all be
+    /// missing, and titles and artists have parentheses of their own.
+    public init?(listed line: String) {
+        var text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let number = text.prefixMatch(of: /#?\d+\s*:\s*/) { text.removeSubrange(number.range) }
+        var episodes: [EpisodeSpan] = []
+        if let range = text.matches(of: /\((?:eps?|episodes?)\b\.?[^()]*\)/.ignoresCase()).last {
+            episodes = EpisodeSpan.parse(String(text[range.range]))
+            text = String(text[..<range.range.lowerBound]).trimmingCharacters(in: .whitespaces)
+        }
+        var title = text, artist: String?
+        if let quoted = text.wholeMatch(of: /["“](.+)["”]\s+by\s+(.+)/) {
+            (title, artist) = (String(quoted.output.1), String(quoted.output.2))
+        } else if let quoted = text.wholeMatch(of: /["“](.+)["”]/) {
+            title = String(quoted.output.1)
+        }
+        title = title.trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty else { return nil }
+        self.init(title: title, artist: artist?.trimmingCharacters(in: .whitespaces), episodes: episodes)
+    }
+}
+
+/// Every opening and ending of an anime. The first one on screen is number 1, whatever order the service lists them in.
+public struct AnimeThemes: Codable, Equatable, Sendable {
+    public private(set) var openings: [AnimeTheme]
+    public private(set) var endings: [AnimeTheme]
+
+    public init(openings: [AnimeTheme] = [], endings: [AnimeTheme] = []) {
+        self.openings = Self.inOrder(openings)
+        self.endings = Self.inOrder(endings)
+    }
+
+    public var isEmpty: Bool { openings.isEmpty && endings.isEmpty }
+
+    public func themes(_ section: SongSection) -> [AnimeTheme] {
+        switch section {
+        case .none: []
+        case .op: openings
+        case .ed: endings
+        }
+    }
+
+    private static func inOrder(_ themes: [AnimeTheme]) -> [AnimeTheme] {
+        func first(_ theme: AnimeTheme) -> Int { theme.episodes.map(\.first).min() ?? .max }
+        return themes.enumerated().sorted { (first($0.element), $0.offset) < (first($1.element), $1.offset) }.map(\.element)
+    }
+}
+
+/// `OP2` or `ED1`: one song that several episodes share.
+public struct ThemeSlot: Codable, Hashable, Sendable {
+    public var section: SongSection
+    public var number: Int
+
+    public init(_ section: SongSection, _ number: Int) {
+        self.section = section
+        self.number = number
+    }
+
+    public var title: String { "\(section.shortTitle)\(number)" }
+}
+
+/// Which song an episode has.
+public enum ThemeAssignment: Hashable, Sendable {
+    case slot(ThemeSlot)
+    /// Someone said that the episode has no such song.
+    case none
+    /// There are several songs, and nothing says which one it is.
+    case unknown
+
+    public var slot: ThemeSlot? { if case .slot(let slot) = self { slot } else { nil } }
+}
+
+/// What a person chose for one episode in place of MyAnimeList's episodes. Nil follows the list, and 0 is no song.
+public struct ThemeSlotChoice: Codable, Hashable, Sendable {
+    public var opening: Int?
+    public var ending: Int?
+
+    public init(opening: Int? = nil, ending: Int? = nil) {
+        self.opening = opening
+        self.ending = ending
+    }
+
+    public subscript(section: SongSection) -> Int? {
+        get { section == .op ? opening : ending }
+        set { if section == .op { opening = newValue } else { ending = newValue } }
+    }
+
+    public var isEmpty: Bool { opening == nil && ending == nil }
+}
+
+// MARK: - 18e Files of a series
+
+/// One file of a season. It stays with the series, whether it is in the Queue or not.
+public struct SeriesEpisode: Codable, Equatable, Identifiable, Sendable {
+    public var item: DiscoveredBatchItem
+    /// From the file name, or typed by a person.
+    public var number: Int?
+
+    public init(item: DiscoveredBatchItem, number: Int? = nil) {
+        self.item = item
+        self.number = number ?? EpisodeNumberParser.number(in: item.displayName)
+    }
+
+    public var id: String { item.primaryPath }
+    public var fileName: String { (item.primaryPath as NSString).lastPathComponent }
+}
+
+/// Finds the episode number in a file name such as `[Group] Sample Show - 01v2 [1080p].mkv` or `Sample.Show.S01E14.mkv`.
+public enum EpisodeNumberParser {
+    public static func number(in fileName: String) -> Int? {
+        let stem = (fileName as NSString).deletingPathExtension
+        // `13.5` is a recap between two episodes, not episode 13.
+        var full = stem.replacing(/_/, with: " ").replacing(/(\d)\.(5)\b/) { "\($0.output.1)half" }.replacing(/\./, with: " ")
+        full = full.replacing(/\b(?:19|20)\d{2}\b/, with: " ")
+            .replacing(/\b(?:\d{3,4}[pi]|\d{3,4}\s?x\s?\d{3,4}|[xh]\s?26[45]|\d{1,2}\s?bits?|(?:aac|ac3|flac|dts|ddp?|opus)\s?\d(?:\s\d)?)\b/.ignoresCase(), with: " ")
+        if let found = full.firstMatch(of: /\bS\d{1,2}\s?E(\d{1,4})(?!\d)/.ignoresCase())?.output.1 { return Int(found) }
+        if let found = full.firstMatch(of: /(?:^|[^A-Za-z])(?:episode|ep|e|ova|oad|special|sp)\s?#?\s?(\d{1,4})(?!\d|half)/.ignoresCase())?.output.1 {
+            return Int(found)
+        }
+        if let found = full.firstMatch(of: /第\s?(\d{1,4})\s?[話话回集]/)?.output.1 { return Int(found) }
+        if let found = full.firstMatch(of: /\b\d{1,2}x(\d{2,3})\b/)?.output.1 { return Int(found) }
+
+        // Groups, sizes and checksums stand in brackets.
+        let plain = full.replacing(/\[[^\]]*\]|\([^)]*\)/, with: " ").trimmingCharacters(in: .whitespaces)
+        if let found = plain.firstMatch(of: /(?:^|\s)[-–—]\s*(\d{1,4})(?:v\d)?(?=\s|$)/)?.output.1 { return Int(found) }
+        if let found = plain.firstMatch(of: /#(\d{1,4})\b/)?.output.1 { return Int(found) }
+        if let found = plain.prefixMatch(of: /(\d{1,4})(?:v\d)?(?=\s|$)/)?.output.1 { return Int(found) }
+        if let found = plain.firstMatch(of: /\s(\d{1,3})(?:v\d)?$/)?.output.1 { return Int(found) }
+        return full.firstMatch(of: /\[\s?(\d{1,3})(?:v\d)?\s?\]/).flatMap { Int($0.output.1) }
+    }
+}
+
+// MARK: - 18e What a Show Preset knows about its series
+
+/// The season behind a Show Preset: its openings and endings, its files, the clean song lines of its first episodes and the
+/// spelling of its names. It never changes what an extraction stage does, so it is no part of any cache.
+public struct ShowSeries: Codable, Equatable, Sendable {
+    public var title: String
+    public var anime: AnimeReference?
+    public var themes: AnimeThemes
+    public var episodes: [SeriesEpisode]
+    /// By file name, so a choice stays with a file that moves.
+    public var slotChoices: [String: ThemeSlotChoice]
+    public var templates: [SeasonThemeTemplate]
+    /// **Auto-Apply Season OP/ED**.
+    public var appliesThemes: Bool
+    public var nameChoices: [NameSpellingChoice]
+
+    public static let empty = ShowSeries()
+    public var isEmpty: Bool { self == .empty }
+
+    public init(
+        title: String = "", anime: AnimeReference? = nil, themes: AnimeThemes = AnimeThemes(), episodes: [SeriesEpisode] = [],
+        slotChoices: [String: ThemeSlotChoice] = [:], templates: [SeasonThemeTemplate] = [], appliesThemes: Bool = true,
+        nameChoices: [NameSpellingChoice] = []
+    ) {
+        self.title = title
+        self.anime = anime
+        self.themes = themes
+        self.episodes = episodes
+        self.slotChoices = slotChoices
+        self.templates = templates
+        self.appliesThemes = appliesThemes
+        self.nameChoices = nameChoices
+    }
+
+    /// Everything may be missing, so a file from another version still opens.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        anime = try c.decodeIfPresent(AnimeReference.self, forKey: .anime)
+        themes = try c.decodeIfPresent(AnimeThemes.self, forKey: .themes) ?? AnimeThemes()
+        episodes = try c.decodeIfPresent([SeriesEpisode].self, forKey: .episodes) ?? []
+        slotChoices = try c.decodeIfPresent([String: ThemeSlotChoice].self, forKey: .slotChoices) ?? [:]
+        templates = try c.decodeIfPresent([SeasonThemeTemplate].self, forKey: .templates) ?? []
+        appliesThemes = try c.decodeIfPresent(Bool.self, forKey: .appliesThemes) ?? true
+        nameChoices = try c.decodeIfPresent([NameSpellingChoice].self, forKey: .nameChoices) ?? []
+    }
+
+    // MARK: Songs
+
+    /// Which opening or ending an episode has: what a person chose, else what MyAnimeList says. One song is always number 1.
+    public func theme(_ section: SongSection, fileName: String, episode: Int?) -> ThemeAssignment {
+        if let choice = choice(section, fileName: fileName) { return choice > 0 ? .slot(ThemeSlot(section, choice)) : .none }
+        return listedTheme(section, episode: episode)
+    }
+
+    /// What a person chose, or nil to follow the list.
+    public func choice(_ section: SongSection, fileName: String) -> Int? { slotChoices[Self.key(fileName)]?[section] }
+
+    /// The same without what a person chose.
+    public func listedTheme(_ section: SongSection, episode: Int?) -> ThemeAssignment {
+        let listed = themes.themes(section)
+        guard listed.count > 1 else { return .slot(ThemeSlot(section, 1)) }
+        guard let episode, let index = listed.firstIndex(where: { $0.episodes.contains { $0.contains(episode) } }) else { return .unknown }
+        return .slot(ThemeSlot(section, index + 1))
+    }
+
+    public mutating func choose(_ number: Int?, for section: SongSection, fileName: String) {
+        var choice = slotChoices[Self.key(fileName)] ?? ThemeSlotChoice()
+        choice[section] = number
+        slotChoices[Self.key(fileName)] = choice.isEmpty ? nil : choice
+    }
+
+    /// `OP` while there is one opening, and `OP1` and `OP2` when there are more.
+    public func label(_ slot: ThemeSlot) -> String {
+        slotNumbers(slot.section).count > 1 ? slot.title : slot.section.shortTitle
+    }
+
+    /// Every number in use: MyAnimeList's list, saved lines, and what people chose.
+    public func slotNumbers(_ section: SongSection) -> [Int] {
+        var numbers = Set(1...max(1, themes.themes(section).count))
+        numbers.formUnion(templates.lazy.filter { $0.slot.section == section }.map(\.slot.number))
+        numbers.formUnion(slotChoices.values.compactMap { $0[section] }.filter { $0 > 0 })
+        return numbers.sorted()
+    }
+
+    public func template(_ slot: ThemeSlot) -> SeasonThemeTemplate? { templates.first { $0.slot == slot } }
+
+    public mutating func setTemplate(_ template: SeasonThemeTemplate?, for slot: ThemeSlot) {
+        templates.removeAll { $0.slot == slot }
+        if let template { templates.append(template) }
+        templates.sort { ($0.slot.section == .op ? 0 : 1, $0.slot.number) < ($1.slot.section == .op ? 0 : 1, $1.slot.number) }
+    }
+
+    /// Saves the lines of a song. Lines that are the same keep the date they were saved.
+    public mutating func replaceTemplate(with template: SeasonThemeTemplate) {
+        var kept = template
+        if let saved = self.template(template.slot) { kept.savedAt = saved.savedAt }
+        if self.template(template.slot) != kept { setTemplate(template, for: template.slot) }
+    }
+
+    // MARK: Names
+
+    /// Records how the series spells a name. A later decision about the same name takes the place of the old one.
+    public mutating func settle(_ spelling: String, replacing other: String, keepsBoth: Bool = false) {
+        func isSame(_ lhs: String, _ rhs: String) -> Bool { lhs.caseInsensitiveCompare(rhs) == .orderedSame }
+        var replaced = [other]
+        nameChoices.removeAll { choice in
+            let names = [choice.spelling] + choice.replaced
+            guard names.contains(where: { isSame($0, spelling) || isSame($0, other) }) else { return false }
+            if choice.keepsBoth || keepsBoth { return names.contains { isSame($0, spelling) } && names.contains { isSame($0, other) } }
+            replaced += names.filter { name in !isSame(name, spelling) && !replaced.contains { isSame($0, name) } }
+            return true
+        }
+        nameChoices.append(NameSpellingChoice(spelling: spelling, replaced: replaced, keepsBoth: keepsBoth))
+    }
+
+    /// The name with the spelling of the series, for a cast that is imported again.
+    public func settledName(_ name: String) -> String {
+        nameChoices.filter { !$0.keepsBoth }.reduce(name) { name, choice in
+            choice.replaced.reduce(name) { GlossarySpellcheckSupport.replacingAll($1, in: $0, with: choice.spelling) ?? $0 }
+        }
+    }
+
+    // MARK: Files
+
+    /// The file behind a path. A moved file is still found by its name.
+    public func episode(atPath path: String) -> SeriesEpisode? {
+        let name = Self.key((path as NSString).lastPathComponent)
+        return episodes.first { $0.item.primaryPath == path } ?? episodes.first { Self.key($0.fileName) == name }
+    }
+
+    /// Adds files and keeps the ones that are there, with the numbers people typed. Episode order, then name.
+    public mutating func addEpisodes(_ added: [SeriesEpisode]) {
+        var known = Set(episodes.map(\.id))
+        episodes += added.filter { known.insert($0.id).inserted }
+        sortEpisodes()
+    }
+
+    public mutating func sortEpisodes() {
+        episodes.sort {
+            if $0.number != $1.number { return ($0.number ?? .max) < ($1.number ?? .max) }
+            return BatchFolderScanner.naturalCompare($0.item.displayName, $1.item.displayName)
+        }
+    }
+
+    // MARK: Sharing
+
+    /// Without the files, whose folders belong to this Mac. This is what a shared Show Preset or season bundle has.
+    public var portable: ShowSeries {
+        var copy = self
+        copy.episodes = []
+        return copy
+    }
+
+    /// `portable`, or nil when nothing is left to share.
+    public var shared: ShowSeries? {
+        let copy = portable
+        return copy.isEmpty ? nil : copy
+    }
+
+    /// What a person just set up wins, and the saved lines, names and files of this series stay.
+    public func adopting(_ setup: ShowSeries) -> ShowSeries {
+        var next = self
+        if !setup.title.isEmpty { next.title = setup.title }
+        if let anime = setup.anime, anime != next.anime {
+            next.anime = anime
+            next.themes = setup.themes
+        } else if !setup.themes.isEmpty {
+            next.themes = setup.themes
+        }
+        let known = Set(setup.episodes.map(\.id))
+        next.episodes = setup.episodes + next.episodes.filter { !known.contains($0.id) }
+        next.sortEpisodes()
+        next.slotChoices.merge(setup.slotChoices) { _, chosen in chosen }
+        next.appliesThemes = setup.appliesThemes
+        return next
+    }
+
+    /// Season Carryover keeps what is here and adds what is missing.
+    public func mergingCarryover(from other: ShowSeries) -> ShowSeries {
+        var merged = self
+        if merged.title.isEmpty { merged.title = other.title }
+        if merged.anime == nil { merged.anime = other.anime }
+        if merged.themes.isEmpty { merged.themes = other.themes }
+        merged.addEpisodes(other.episodes)
+        merged.slotChoices.merge(other.slotChoices) { mine, _ in mine }
+        for template in other.templates where merged.template(template.slot) == nil { merged.setTemplate(template, for: template.slot) }
+        let known = Set(merged.nameChoices.map { $0.spelling.lowercased() })
+        merged.nameChoices += other.nameChoices.filter { !known.contains($0.spelling.lowercased()) }
+        return merged
+    }
+
+    static func key(_ fileName: String) -> String { fileName.precomposedStringWithCanonicalMapping.lowercased() }
+}

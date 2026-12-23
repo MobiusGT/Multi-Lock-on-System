@@ -211,6 +211,10 @@ enum Snapshot {
                     resize()
                     await captureSTTEditing(model: model, dir: dir, mode: mode)
                 }
+                if only?.contains("series") == true {
+                    resize()
+                    await captureSeries(model: model, dir: dir, mode: mode)
+                }
                 // The page loop shows Sub Compare with its video. This page shows the rows with differences, from the first one.
                 if only == nil || only?.contains("sub-compare-diff") == true {
                     resize()
@@ -537,7 +541,7 @@ enum Snapshot {
     }
 
     /// Scrolls the page to its last line, or until a probe is in its middle.
-    private static func scrollToEnd(of window: NSWindow? = nil, orTo probe: String? = nil) {
+    static func scrollToEnd(of window: NSWindow? = nil, orTo probe: String? = nil) {
         let window = window ?? NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
         guard let root = window?.contentView, let page = mainScrollView(in: window), let document = page.documentView else { return }
         let end = max(0, document.frame.height - page.contentView.bounds.height + page.contentInsets.bottom)
@@ -792,7 +796,10 @@ enum Snapshot {
         return condition()
     }
 
+    /// The key goes to this app only, never to the one in front. Without the keyboard, nothing is sent: AppKit would hand the
+    /// key to another window or beep, and the check that needs it says so.
     static func press(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in window: NSWindow) {
+        guard window.isKeyWindow else { return }
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,

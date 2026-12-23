@@ -38,6 +38,7 @@ extension AppModel {
 
         if let cachedOCR = prepared.ocr {
             applyStage2Outputs(cachedOCR, to: job, stage1Cues: prepared.stage1 ?? [])
+            if !isBatchRunning { autoApplySeasonThemes(to: jobUID) }
             job.status = .completed
             job.activeStageSummary = "Reused Stage 2 cache (\(cachedOCR.count) cues)"
             try? container.mainContext.save()
@@ -317,6 +318,7 @@ extension AppModel {
         try? container.mainContext.save()
         cacheRevision &+= 1
         syncMenuState()
+        if !isBatchRunning, job.status == .completed { autoApplySeasonThemes(to: jobUID) }
     }
 
     func syncUpdatedRecrops(_ updatedStage1: [CachedStage1Cue], for job: ExtractionJob, safeNames: Set<String>) {
@@ -407,6 +409,7 @@ extension AppModel {
             }
             let foundNoText = SubtitleNoiseFilter.isNoise(output.text)
             cue.engineBText = foundNoText ? "" : output.text
+            if cue.keepsSongText { continue }
             // A text lock keeps the reviewed line. The fresh OCR stays available as engine evidence.
             if cue.cueLocks.canMutateText {
                 if !foundNoText {
@@ -494,6 +497,12 @@ extension AppModel {
             }
             : nil
 
+        // 18e: garbled names are corrected first, so that they raise no flag. Two valid spellings of a name wait for a person.
+        let names = preset.map(nameResolver) ?? GlossaryRomanizationResolver(vocabulary: SpellingVocabulary())
+        let isWord = names.isEmpty && glossary.isEmpty ? { _ in true } : dictionaryCheck(for: cues.map(\.editedText))
+        func named(_ text: String) -> String { names.corrected(text, isKnownWord: isWord) ?? text }
+        var nameFixes: [NameFix] = []
+
         var skippedLocked = 0
         for (idx, cue) in cues.enumerated() {
             cue.index = idx + 1
@@ -526,12 +535,32 @@ extension AppModel {
                 qaSuggestion: cue.qaSuggestion
             )
             input.stage2FoundNoText = cue.noiseReason == SubtitleCue.noTextReason
-            let classification = SubtitleCleanupEngine.classifyCue(
-                input,
-                rules: rules,
-                glossary: glossary,
-                isKnownWord: wordValidator
-            )
+            if cue.keepsSongText {
+                if blocked { skippedLocked += 1 }
+                continue
+            }
+            func classified(_ input: CueClassificationInput) -> CueClassificationResult {
+                SubtitleCleanupEngine.classifyCue(
+                    input, rules: rules, glossary: glossary, isKnownWord: wordValidator, isDictionaryWord: isWord
+                )
+            }
+            let asRead = input
+            if !cue.isNoise, !cue.isSign, !cue.song.isKaraoke {
+                (input.engineAText, input.engineBText) = (named(input.engineAText), named(input.engineBText))
+                let secondary = named(cue.secondaryText)
+                if locks.canMutateText, secondary != cue.secondaryText {
+                    nameFixes.append(NameFix(cueID: cue.uid, isSecondary: true, old: cue.secondaryText, new: secondary))
+                    cue.secondaryText = secondary
+                }
+            }
+            let classification = classified(input)
+            if locks.canMutateText, cue.editedText != classification.cleanedText,
+               input.engineAText != asRead.engineAText || input.engineBText != asRead.engineBText {
+                let old = classified(asRead).cleanedText
+                if old != classification.cleanedText {
+                    nameFixes.append(NameFix(cueID: cue.uid, isSecondary: false, old: old, new: classification.cleanedText))
+                }
+            }
             if locks.canMutateText {
                 cue.editedText = classification.cleanedText
             } else if cue.editedText != classification.cleanedText {
@@ -546,6 +575,7 @@ extension AppModel {
         job.cueCount = cues.count
         job.flaggedCount = cues.filter(\.isFlagged).count
         try? container.mainContext.save()
+        registerNameFixes(nameFixes, undoManager: mainUndoManager)
     }
 
     // MARK: - S-022 Optional Stage 3.5 Translation / Idiom QA & Release Notes

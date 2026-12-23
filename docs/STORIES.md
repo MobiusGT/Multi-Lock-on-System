@@ -827,7 +827,7 @@ Status: done
 
 ---
 
-## Milestone 12 — `v1.2.0` (`S-060`–`S-100`)
+## Milestone 12 — `v1.2.0` (`S-060`–`S-101`)
 
 > Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
@@ -1257,6 +1257,21 @@ Acceptance:
 - [unit] `LineSelectionTests`, `STTCompareEditingTests`: `⇧`-click and `⌘`-click select as in Finder. Tags, **Combine Selected** and a drag change all selected lines in one undo step, respect locks and leave the lines between alone. Moving changes no time.
 - [unit] `STTCompareEditingScreenTests`, `STTCompareInteractionTests`: on the real page, a right-click on an underlined word opens its menu, `Esc` clears a selection without a sound, and the lifted cards land in the slot that the others left open.
 - [snap] `stt-editing` in Light and Dark at 880×560 and 1160×760: underlines, five song badges, the selection bar, a card and a deck in mid-drag, Gallery and full frame, with no cut-off labels.
+Status: done
+
+### S-101 New Series, season openings and endings & names
+As the user, I set up a season once and queue any episode later, correct its opening and ending only in the first episode, and decide once how a name is spelled.
+Checkpoint: `18e`
+Screens: capture-queue, stt-compare
+Depends: S-094, S-097, S-100
+Acceptance:
+- [unit] `ShowSeriesTests`: the recorded answers of Tenrai and jikan-edge give the same openings and endings. Ranges such as `eps 1-13`, open or missing ones, and episode numbers in file names are read. A choice by hand beats MyAnimeList.
+- [unit] `SeriesAppTests`: the sheet saves show, cast, songs and 12 files as one undo step. One of them is queued, and all 12 stay with the series after a reload. A single video never asks anything.
+- [unit] `SeasonThemeTemplateEngineTests`, `SeriesAppTests`: tags in episode 1 save the opening. Episode 2 gets the clean lines after a cold open of 95 s, with garbled and split lines, as one undo step. A skipped opening, another slot, locked lines, signs and dialogue stay as they are.
+- [unit] `GlossaryRomanizationResolverTests`, `SeriesAppTests`: “Ychko” and “Ychke” become “Youko” in Stage 3. “Yohko” is never changed without the one question per series. “ran”, “may”, “ten”, “check” and “come” are left alone.
+- [unit] `test_mlx_lm_session.py`, `SubtitleRelayTranslatorTests`: 75 cues in three batches load the local model once, with progress after each batch, and its memory is free after the end, an error or Cancel.
+- [unit] `QuietKeysTests`: keys without a use are silent in sheets, in the text box of a line and while no window has the keyboard. Typing, selecting and `⌘Z` work as before.
+- [snap] `series` in Light and Dark at 880×560 and 1160×760: the sheet empty, with results and filled in, the series card and offer in Capture & Queue, both banners in STT Compare and **Apply Season OP/ED**, with no cut-off labels.
 Status: done
 
 ---

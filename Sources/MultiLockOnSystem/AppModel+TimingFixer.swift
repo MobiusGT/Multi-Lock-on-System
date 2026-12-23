@@ -1617,6 +1617,7 @@ extension AppModel {
                 if let batchFolderURL {
                     self.pendingFolderInitialScan = nil
                     self.pendingFolderImportURL = batchFolderURL
+                    self.offerSeriesSetup(for: [batchFolderURL], isFolder: true)
                     return
                 }
                 let items = await AppModel.scanImportURLs(videoURLs, queued: self.existingQueuedPaths())
@@ -1627,6 +1628,7 @@ extension AppModel {
                 } else {
                     _ = await self.importVideos(urls: videoURLs, undoManager: undoManager)
                 }
+                self.offerSeriesSetup(for: videoURLs)
             }
         }
         return true

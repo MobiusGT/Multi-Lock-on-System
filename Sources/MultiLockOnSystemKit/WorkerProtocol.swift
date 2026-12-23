@@ -1861,6 +1861,8 @@ public struct WorkerTranslateSubtitlesPayload: Equatable, Codable, Sendable {
     public var glossary: [WorkerGlossaryTerm]
     public var characterSheetContext: String?
     public var cues: [WorkerTranslateSubtitleCueInput]
+    /// Longest batch inside this request. `nil` leaves it to the worker.
+    public var batchLines: Int?
     public var maxRateLimitWaitSeconds: Int?
     public var mockResponses: [String]?
 
@@ -1879,6 +1881,7 @@ public struct WorkerTranslateSubtitlesPayload: Equatable, Codable, Sendable {
         glossary: [WorkerGlossaryTerm] = [],
         characterSheetContext: String? = nil,
         cues: [WorkerTranslateSubtitleCueInput],
+        batchLines: Int? = nil,
         maxRateLimitWaitSeconds: Int? = 60,
         mockResponses: [String]? = nil
     ) {
@@ -1896,6 +1899,7 @@ public struct WorkerTranslateSubtitlesPayload: Equatable, Codable, Sendable {
         self.glossary = glossary
         self.characterSheetContext = characterSheetContext
         self.cues = cues
+        self.batchLines = batchLines
         self.maxRateLimitWaitSeconds = maxRateLimitWaitSeconds
         self.mockResponses = mockResponses
     }

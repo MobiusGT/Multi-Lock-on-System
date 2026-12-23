@@ -92,6 +92,7 @@ extension AppModel {
         let preset = try job.presetUID.flatMap { uid in
             try container.mainContext.fetch(FetchDescriptor<ShowPreset>(predicate: #Predicate { $0.uid == uid })).first
         }
+        if let preset { refreshSeasonThemes(of: preset) }
         let archivedPreset = preset.map(ArchivedShowPreset.init(record:))
         let liveKaraoke = karaokeJobUID == job.uid ? currentKaraokeState() : zgmfxStore.loadKaraokeState(jobUID: job.uid)
         let signatures = preset.map { zgmfxStore.loadSignatures(presetUID: $0.uid) } ?? []
@@ -585,6 +586,7 @@ extension ArchivedShowPreset {
         let tm = preset.translationMemory
         let ocr = preset.ocrCorrectionMemory
         let songs = preset.seasonSongMarks
+        let series = preset.series
         self.init(
             uid: preset.uid,
             name: preset.name,
@@ -607,6 +609,7 @@ extension ArchivedShowPreset {
             translationMemory: tm.isEmpty ? nil : tm,
             ocrCorrectionMemory: ocr.isEmpty ? nil : ocr,
             seasonSongMarks: songs.isEmpty ? nil : songs,
+            series: series.isEmpty ? nil : series,
             createdAtMs: EpisodeCheckpoint.milliseconds(since1970: preset.createdAt)
         )
     }
@@ -633,6 +636,7 @@ extension ArchivedShowPreset {
         preset.translationMemory = translationMemory ?? .empty
         preset.ocrCorrectionMemory = ocrCorrectionMemory ?? .empty
         preset.seasonSongMarks = seasonSongMarks ?? .empty
+        preset.series = series ?? .empty
         preset.createdAt = Date(timeIntervalSince1970: Double(createdAtMs) / 1_000)
     }
 }

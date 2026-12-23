@@ -828,6 +828,8 @@ public struct SubtitleTranslationBatchRequest: Equatable, Sendable {
     public var honorificsPolicy: HonorificsPolicy
     public var glossary: [ShowGlossaryEntry]
     public var characterSheetContext: String?
+    /// Longest batch inside this request, for a provider that takes the whole job at once.
+    public var batchSize: Int?
     public var items: [SubtitleTranslationBatchItem]
 
     public init(
@@ -839,6 +841,7 @@ public struct SubtitleTranslationBatchRequest: Equatable, Sendable {
         honorificsPolicy: HonorificsPolicy = .flagMismatches,
         glossary: [ShowGlossaryEntry] = [],
         characterSheetContext: String? = nil,
+        batchSize: Int? = nil,
         items: [SubtitleTranslationBatchItem]
     ) {
         self.mode = mode
@@ -849,6 +852,7 @@ public struct SubtitleTranslationBatchRequest: Equatable, Sendable {
         self.honorificsPolicy = honorificsPolicy
         self.glossary = glossary
         self.characterSheetContext = characterSheetContext
+        self.batchSize = batchSize
         self.items = items
     }
 }
@@ -893,7 +897,23 @@ public struct SubtitleTranslationBatchResponse: Equatable, Sendable {
 /// and deterministic offline tests share the exact same translation pipeline.
 public protocol SubtitleTranslationProviderProtocol: Sendable {
     var backend: SubtitleTranslationBackend { get }
+    /// `true` for a model that loads for every request, so that one request carries the whole job.
+    var keepsJobInOneRequest: Bool { get }
     func translateBatch(_ request: SubtitleTranslationBatchRequest) async throws -> SubtitleTranslationBatchResponse
+    /// Translates and reports how many cues of this request are finished.
+    func translateBatch(
+        _ request: SubtitleTranslationBatchRequest, completed: @escaping @Sendable (Int) -> Void
+    ) async throws -> SubtitleTranslationBatchResponse
+}
+
+public extension SubtitleTranslationProviderProtocol {
+    var keepsJobInOneRequest: Bool { false }
+
+    func translateBatch(
+        _ request: SubtitleTranslationBatchRequest, completed _: @escaping @Sendable (Int) -> Void
+    ) async throws -> SubtitleTranslationBatchResponse {
+        try await translateBatch(request)
+    }
 }
 
 // MARK: - Run Request & Result
@@ -1444,7 +1464,8 @@ public enum SubtitleRelayTranslationEngine: Sendable {
         progress?(0, totalTranslatable)
 
         if !translatableBatchItems.isEmpty {
-            let chunkSize = max(1, request.batchSize)
+            let batchSize = max(1, request.batchSize)
+            let chunkSize = provider.keepsJobInOneRequest ? totalTranslatable : batchSize
             var cursor = 0
             while cursor < translatableBatchItems.count {
                 try Task.checkCancellation()
@@ -1459,9 +1480,14 @@ public enum SubtitleRelayTranslationEngine: Sendable {
                     honorificsPolicy: request.honorificsPolicy,
                     glossary: request.glossary,
                     characterSheetContext: characterSheetContext,
+                    batchSize: batchSize,
                     items: slice
                 )
-                let response = try await provider.translateBatch(batchRequest)
+                let start = cursor
+                let response = try await provider.translateBatch(batchRequest) { finished in
+                    // The end of a request is reported below, once its answer is here.
+                    if finished > 0, finished < end - start { progress?(start + finished, totalTranslatable) }
+                }
                 if !response.providerLabel.isEmpty {
                     providerLabel = response.providerLabel
                 }

@@ -395,6 +395,10 @@ final class AppModel {
     @ObservationIgnored var seasonIntelligenceGeneration: UInt64 = 0
     /// 12-20a-2 bumped whenever Season Translation Memory or OCR Correction Memory changes (never invalidates Stage Cache or MasteringFingerprint).
     var seasonMemoryRevision: UInt64 = 0
+    /// 18e openings and endings of the season that went into an episode, by episode, until they are undone or dismissed.
+    var seasonThemeNotices: [UUID: SeasonThemeNotice] = [:]
+    /// The undo manager of the main window, for steps that run after an extraction and not from a view.
+    @ObservationIgnored weak var mainUndoManager: UndoManager?
     /// 12-21b count of locked cues skipped by the most recent batch cue mutation (Smart Rewrap, QC Fix-It, Find & Replace, Split, Bulk Shift, Relay/Recap/TM/OCR Apply).
     var lastBatchSkippedLockedCount: Int = 0
     // 12-19b Season Progress Matrix (`AppModel+SeasonProgress.swift`), evaluated off the main actor.
@@ -899,6 +903,12 @@ final class AppModel {
     var isFindReplacePresented = false
     /// 17e: the open **Import from AniList / MAL…** sheet.
     var animeCastImport: AnimeCastImportSession?
+    /// 18e: the open **New Series** sheet.
+    var seriesSetup: SeriesSetupSession?
+    /// 18e: files that were just added together and may be a season.
+    var seriesOffer: SeriesOffer?
+    /// 18e: the episode of the open **Apply Season OP/ED…** sheet.
+    var seasonThemeSheet: SeasonThemeSheetRequest?
     var findQuery: String = ""
     var replaceQuery: String = ""
     var findCaseSensitive: Bool = false

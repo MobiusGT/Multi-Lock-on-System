@@ -45,6 +45,7 @@ private struct WindowHook: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
+            QuietKeys.shared.leaveShortcuts(to: window)
             NotificationCenter.default.removeObserver(self)
             clear(window)
             NotificationCenter.default.addObserver(

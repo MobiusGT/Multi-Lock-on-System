@@ -154,10 +154,13 @@ public enum SubtitleCleanupEngine: Sendable {
     /// Removes junk lines that OCR read into the background (`SubtitleNoiseFilter`) and applies Subtitle
     /// Edit-style deterministic fixes to OCR text while preserving intentional line breaks (`\n`),
     /// ellipses (`...`), musical notes (`♪`), and Show Glossary terms.
+    ///
+    /// `isDictionaryWord` keeps a lowercase word that is also a name, such as “ran” beside Ran.
     public static func cleanText(
         _ rawText: String,
         rules: TimingCleanupRules = .default,
-        glossary: [ShowGlossaryEntry] = []
+        glossary: [ShowGlossaryEntry] = [],
+        isDictionaryWord: ((String) -> Bool)? = nil
     ) -> String {
         guard !rawText.isEmpty else { return "" }
 
@@ -198,7 +201,9 @@ public enum SubtitleCleanupEngine: Sendable {
 
                 // Repair I / l / 1 visual confusions safely with context & Show Glossary awareness
                 if rules.fixILLSwaps {
-                    s = repairILLSwapsInLine(s, exactGlossaryTerms: exactGlossaryTerms, glossaryLookup: glossaryLookup)
+                    s = repairILLSwapsInLine(
+                        s, exactGlossaryTerms: exactGlossaryTerms, glossaryLookup: glossaryLookup, isDictionaryWord: isDictionaryWord
+                    )
                 }
 
                 // Final multi-space collapse & trim
@@ -266,7 +271,8 @@ public enum SubtitleCleanupEngine: Sendable {
     private static func repairILLSwapsInLine(
         _ line: String,
         exactGlossaryTerms: Set<String>,
-        glossaryLookup: [String: String]
+        glossaryLookup: [String: String],
+        isDictionaryWord: ((String) -> Bool)?
     ) -> String {
         guard !line.isEmpty else { return line }
 
@@ -300,7 +306,9 @@ public enum SubtitleCleanupEngine: Sendable {
             // Single-word Show Glossary confusable repair (e.g. "CeIestial" -> "Celestial")
             let folded = confusableFold(token)
             if let canonical = glossaryLookup[folded], !canonical.contains(" ") {
-                fixedTokens.append(canonical)
+                let isWord = token == canonical.lowercased()
+                    && (GlossaryRomanizationResolver.commonWords.contains(token) || isDictionaryWord?(token) == true)
+                fixedTokens.append(isWord ? token : canonical)
                 continue
             }
 
@@ -505,12 +513,13 @@ public enum SubtitleCleanupEngine: Sendable {
         _ input: CueClassificationInput,
         rules: TimingCleanupRules = .default,
         glossary: [ShowGlossaryEntry] = [],
-        isKnownWord: ((String) -> Bool)? = nil
+        isKnownWord: ((String) -> Bool)? = nil,
+        isDictionaryWord: ((String) -> Bool)? = nil
     ) -> CueClassificationResult {
         let baseText = input.engineBText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? input.engineAText
             : input.engineBText
-        let cleaned = cleanText(baseText, rules: rules, glossary: glossary)
+        let cleaned = cleanText(baseText, rules: rules, glossary: glossary, isDictionaryWord: isDictionaryWord)
 
         var reasons: [CueFlagReason] = []
         if input.isMissingLineProbe {

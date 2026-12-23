@@ -69,7 +69,11 @@ public struct SpellingVocabulary: Equatable, Sendable {
     /// Whether the word is a name or term, in any case and also as `Yohko's`.
     public func contains(_ word: String) -> Bool { known.contains(Self.folded(word)) }
 
-    /// The names that the word is probably meant to be, the closest one first. `Ychko` finds `Yohko`.
+    /// The names and terms, word by word.
+    var nameWords: [String] { names.map(\.text) }
+
+    /// The names that the word is probably meant to be, the closest one first. `Ychko` finds `Yohko`, and also `Youko`, because
+    /// that is the same name in another romanization.
     public func suggestions(for word: String, limit: Int = 3) -> [SpellingSuggestion] {
         let wanted = Array(Self.folded(word))
         guard wanted.count > 2 else { return [] }
@@ -82,7 +86,11 @@ public struct SpellingVocabulary: Equatable, Sendable {
             default: 3
             }
             guard abs(letters.count - wanted.count) <= allowed else { return nil }
-            let distance = GlossarySpellcheckSupport.editDistance(wanted, letters)
+            var distance = GlossarySpellcheckSupport.editDistance(wanted, letters)
+            if distance > 1, wanted.count > 3,
+               GlossaryRomanizationResolver.distance(word, toName: name.text) <= GlossaryRomanizationResolver.certainDistance(wanted.count) {
+                distance = 1
+            }
             guard distance <= allowed else { return nil }
             return ([distance, letters.first == wanted.first ? 0 : 1, abs(letters.count - wanted.count), place], name)
         }

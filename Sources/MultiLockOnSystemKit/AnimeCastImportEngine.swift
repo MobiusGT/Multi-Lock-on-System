@@ -4,7 +4,7 @@ import Synchronization
 // MARK: - 17e Import a cast from AniList or MyAnimeList
 
 /// One exact anime, by its number on either service. A search result usually has both.
-public struct AnimeReference: Hashable, Sendable {
+public struct AnimeReference: Codable, Hashable, Sendable {
     public var aniListID: Int?
     public var myAnimeListID: Int?
 
@@ -247,6 +247,17 @@ public struct AnimeCastImportEngine: Sendable {
         }
     }
 
+    /// The openings and endings of an anime, with the episodes that have them. Only MyAnimeList lists them, so AniList is not
+    /// asked, but its search results know MyAnimeList's number.
+    public func themes(for anime: AnimeReference) async throws -> AnimeThemes {
+        guard let id = anime.myAnimeListID else { throw AnimeCastImportError.notFound }
+        return try await firstAnswer(from: [.tenrai, .jikanEdge]) { source in
+            let page = Self.url(of: source).appending(path: String(id)).appending(path: "themes")
+            let answer: MyAnimeListThemes = try await myAnimeList(page, source)
+            return AnimeThemes(openings: (answer.openings ?? []).compactMap(\.theme), endings: (answer.endings ?? []).compactMap(\.theme))
+        }
+    }
+
     /// Asks one service after the other until one has what was asked for.
     private func firstAnswer<Answer>(
         from sources: [AnimeCastSource], _ ask: (AnimeCastSource) async throws -> Answer
@@ -426,6 +437,28 @@ public struct AnimeCastImportEngine: Sendable {
         let character: Person?
         let malId: Int?, name: String?
         let role: String?
+    }
+
+    private struct MyAnimeListThemes: Decodable {
+        /// Tenrai has one line of text per song: `1: "Title" by Artist (eps 1-13)`. jikan-edge has the same in parts.
+        struct Entry: Decodable {
+            private struct Parts: Decodable { let title: String?, artist: String?, episodes: String? }
+            let theme: AnimeTheme?
+
+            init(from decoder: Decoder) throws {
+                let value = try decoder.singleValueContainer()
+                if let line = try? value.decode(String.self) {
+                    theme = AnimeTheme(listed: line)
+                } else {
+                    let parts = try value.decode(Parts.self)
+                    theme = cleaned(parts.title).map {
+                        AnimeTheme(title: $0, artist: cleaned(parts.artist), episodes: EpisodeSpan.parse(parts.episodes))
+                    }
+                }
+            }
+        }
+        let openings: [Entry]?
+        let endings: [Entry]?
     }
 
     private func myAnimeListSearch(_ title: String, _ source: AnimeCastSource) async throws -> [AnimeListing] {

@@ -8,6 +8,7 @@ import re
 import sys
 import tomllib
 import types as py_types
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ import pytest
 from multi_lock_on_system_worker import mlx_lm_session as session
 from multi_lock_on_system_worker.conflict_judge import run_judge_conflicts
 from multi_lock_on_system_worker.main import handle_request
+from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.mlx_lm_session import (
     GEMMA4_THINKING,
     LOCAL_MAX_TOKENS,
@@ -33,7 +35,12 @@ from multi_lock_on_system_worker.mlx_lm_session import (
     translation_temperature,
 )
 from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMSession, is_gemma4, reads_one_cue_per_image
-from multi_lock_on_system_worker.stage25_enrich import Stage25ProviderError, build_text_batches, run_stage25_enrich
+from multi_lock_on_system_worker.stage25_enrich import (
+    Stage25ProviderError,
+    _call_local_mlx_or_ollama,
+    build_text_batches,
+    run_stage25_enrich,
+)
 from multi_lock_on_system_worker.stage35_qa import run_stage35_qa
 from multi_lock_on_system_worker.subtitle_translator import SubtitleTranslateError, run_translate_subtitles
 
@@ -46,6 +53,10 @@ GEMMA_4 = "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Transl
 TRANSLATORS = [QWEN_4, QWEN_5, QWEN_6, GEMMA_6, GEMMA_5, GEMMA_4]
 QWEN_35 = "mlx-community/Qwen3.5-9B-6bit"
 OTHER = "someone/Llama-4-8B-4bit"
+
+
+class Weights:
+    """Stands for the loaded model."""
 
 
 def _gemma_config(**text: Any) -> dict[str, Any]:
@@ -80,6 +91,7 @@ class FakeLM:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, reply: Any) -> None:
         self.loads: list[tuple[str, dict[str, Any]]] = []
+        self.weights: list[weakref.ref[Any]] = []
         self.thinking: list[bool] = []
         self.samplers: list[dict[str, Any]] = []
         self.penalties: list[dict[str, Any]] = []
@@ -93,7 +105,9 @@ class FakeLM:
 
         def load(name: str, *, model_config: dict[str, Any] | None = None) -> tuple[Any, Any]:
             self.loads.append((name, {"model_config": model_config} if model_config else {}))
-            return object(), self.tokenizer(name)
+            weights = Weights()
+            self.weights = [ref for ref in self.weights if ref() is not None] + [weakref.ref(weights)]
+            return weights, self.tokenizer(name)
 
         def make_sampler(*, temp: float = 0.0, top_p: float = 0.0, min_p: float = 0.0, top_k: int = 0) -> Any:
             self.samplers.append({"temp": temp, "top_p": top_p, "min_p": min_p, "top_k": top_k})
@@ -283,6 +297,70 @@ def test_episode_translation_thinks_first_with_the_cards_sampling(monkeypatch: p
     gemma, qwen35 = "gemma" in repo, repo == QWEN_35
     assert fake.samplers == [{"temp": 1.0, "top_p": 0.95, "min_p": 0.0, "top_k": 64 if gemma else 20}] * 3
     assert fake.penalties == [{"presence_penalty": 1.5 if qwen35 else None, "presence_context_size": 32_768}] * 3
+
+
+class Releases(list[tuple[str, bool]]):
+    """Notes each release of memory, and whether the weights were gone by then."""
+
+    def watch(self, monkeypatch: pytest.MonkeyPatch, fake: FakeLM) -> Releases:
+        def release(stage: str = "") -> MemoryReleaseReport:
+            report = release_accelerator_memory(stage)
+            self.append((stage, all(weights() is None for weights in fake.weights)))
+            return report
+
+        for module in ("subtitle_translator", "stage25_enrich"):
+            monkeypatch.setattr(f"multi_lock_on_system_worker.{module}.release_accelerator_memory", release)
+        return self
+
+
+def test_a_whole_episode_in_one_request_loads_the_model_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = FakeLM(monkeypatch, lambda prompt: _thought(QWEN_4, _translation(prompt)))
+    releases, progress = Releases().watch(monkeypatch, fake), []
+    result = run_translate_subtitles(
+        {"engine": "localLLM", "model": _local_copy(tmp_path, QWEN_4), "cues": _cues(75), "batchLines": 25},
+        on_progress=lambda fraction, *_: progress.append(round(fraction * 75)),
+    )
+    assert len(fake.budgets) == 3 and len(fake.loads) == 1, "75 cues are three batches and one load"
+    assert [cue["translatedText"] for cue in result["cues"]] == [f"EN cue-{i}" for i in range(75)]
+    assert progress == [0, 25, 50, 75], "the app counts finished cues"
+    assert releases == [("translate_subtitles", True)], "the memory is free once the episode is done"
+
+
+def test_batch_lines_only_make_batches_shorter(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = FakeLM(monkeypatch, lambda prompt: _thought(QWEN_4, _translation(prompt)))
+    run_translate_subtitles({
+        "engine": "localLLM", "model": _local_copy(tmp_path, QWEN_4), "cues": _cues(75), "batchLines": 500,
+    })
+    assert len(fake.budgets) == 2, "a local model keeps its own limit"
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("out of memory"), KeyboardInterrupt()])
+def test_a_failed_or_cancelled_translation_frees_the_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: BaseException
+) -> None:
+    def reply(prompt: str) -> str:
+        if '"cue-25"' in prompt:
+            raise failure
+        return _thought(QWEN_4, _translation(prompt))
+
+    fake = FakeLM(monkeypatch, reply)
+    releases = Releases().watch(monkeypatch, fake)
+    with pytest.raises(type(failure)):
+        run_translate_subtitles({
+            "engine": "localLLM", "model": _local_copy(tmp_path, QWEN_4), "cues": _cues(75), "batchLines": 25,
+        })
+    assert len(fake.loads) == 1 and [stage for stage, _ in releases] == ["translate_subtitles"]
+
+
+def test_another_model_replaces_the_warm_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = FakeLM(monkeypatch, lambda prompt: _thought(QWEN_4, "{}"))
+    releases, warm = Releases().watch(monkeypatch, fake), {}
+    first, second = _local_copy(tmp_path, QWEN_4), _local_copy(tmp_path, QWEN_35)
+    for model in (first, first, second, second, first):
+        _call_local_mlx_or_ollama("PROMPT", model=model, base_url=None, temperature=0.1, local_models=warm)
+        assert list(warm) == [model], "one set of weights at a time"
+    assert [name for name, _ in fake.loads] == [first, second, first]
+    assert releases == [("local_model_change", True)] * 2, "the old weights go before the new ones load"
 
 
 @pytest.mark.parametrize("temperature", [0.0, 0.25])

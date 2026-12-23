@@ -531,7 +531,15 @@ final class Page {
     }
 
     func event(_ key: Key, isRepeat: Bool = false) -> NSEvent { self.key(key.code, key.characters, isRepeat: isRepeat) }
-    func press(_ key: Key, isRepeat: Bool = false) { NSApplication.shared.sendEvent(event(key, isRepeat: isRepeat)) }
+
+    /// Goes the way of a real key: first to the key monitors of the page, and what they leave to the window. An app that is
+    /// not in front gives its keys to no window and beeps instead, so nothing goes through `NSApplication`.
+    func press(_ key: Key, isRepeat: Bool = false) {
+        let event = event(key, isRepeat: isRepeat)
+        if views(KeyMonitorView.self, in: window.contentView).contains(where: { $0.receives(KeyDown(event)) }) { return }
+        QuietKeys.shared.cover(window)
+        window.sendEvent(event)
+    }
 
     /// Presses the handle, moves to a point and releases, or presses Escape instead. Without a point it is a click.
     /// `ticks` are the timer events that a real drag gets 60 times a second. `held` runs before the release, once every row

@@ -499,6 +499,9 @@ nonisolated final class SubtitleCue {
         }
     }
 
+    /// 18e: a lyric that a person corrected, or that came from the season. OCR of the same place never replaces it again.
+    var keepsSongText: Bool { song.section != .none && userModifiedText }
+
     /// On-screen text such as a sign, not dialogue. Dialogue checks and steps skip it.
     var isSign: Bool { isTypeset || isTaggedSign }
 
@@ -703,6 +706,8 @@ final class ShowPreset {
     var ocrCorrectionMemoryJSON: String? = nil
     /// 17d JSON `SeasonSongMarks`. Optional with nil default for transparent SwiftData migration.
     var seasonSongMarksJSON: String? = nil
+    /// 18e JSON `ShowSeries`. Optional with nil default for transparent SwiftData migration.
+    var seriesJSON: String? = nil
     var createdAt: Date = Date.now
 
     var bottomZone: NormalizedRect {
@@ -1011,6 +1016,20 @@ final class ShowPreset {
         }
     }
 
+    /// 18e openings, endings, files and saved song lines of the season. Never invalidates Stage 1–3.5 caches.
+    var series: ShowSeries {
+        get {
+            guard let data = seriesJSON?.data(using: .utf8) else { return .empty }
+            return (try? JSONDecoder().decode(ShowSeries.self, from: data)) ?? .empty
+        }
+        set {
+            guard !newValue.isEmpty else { return seriesJSON = nil }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            if let data = try? encoder.encode(newValue) { seriesJSON = String(data: data, encoding: .utf8) }
+        }
+    }
+
     var snapshot: ShowPresetSnapshot {
         let portableSheet = characterSheet.strippingLocalThumbnailFilenames()
         let credits = staffCredits
@@ -1035,7 +1054,8 @@ final class ShowPreset {
             exportFilenameTemplate: exportFilenameTemplate,
             translationMemory: tm.isEmpty ? nil : tm,
             ocrCorrectionMemory: ocr.isEmpty ? nil : ocr,
-            seasonSongMarks: songs.isEmpty ? nil : songs
+            seasonSongMarks: songs.isEmpty ? nil : songs,
+            series: series
         )
     }
 

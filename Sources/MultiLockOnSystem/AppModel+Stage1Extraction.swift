@@ -327,10 +327,13 @@ extension AppModel {
         try? container.mainContext.save()
         cacheRevision &+= 1
         syncMenuState()
+        // With Stage 2, its text decides.
+        if !isBatchRunning, job.status == .completed, !job.enableStage2VLM { autoApplySeasonThemes(to: jobUID) }
     }
 
     func syncSubtitleCues(from cached: [CachedStage1Cue], for job: ExtractionJob) {
         flushPendingCueEdits()
+        seasonThemeNotices[job.uid] = nil
         let existing = fetchCues(for: job.uid)
         for cue in existing {
             container.mainContext.delete(cue)

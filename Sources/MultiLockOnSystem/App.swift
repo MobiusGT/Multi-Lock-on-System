@@ -134,6 +134,10 @@ struct AppCommandSet: Commands {
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
 
+            Button("New Series…") {
+                model.openSeriesSetup()
+            }
+
             Button("Open Blu-ray Folder (BDMV)…") {
                 model.requestOpenBDMVPanel()
             }

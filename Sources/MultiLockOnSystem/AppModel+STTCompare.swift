@@ -416,6 +416,7 @@ extension AppModel {
         if !before.isEmpty {
             guard saveCueChanges(flagsOf: jobs) else { return LineTagResult() }
             registerCueStates(before, name: name, undoManager: undoManager)
+            syncSeasonThemes(after: before)
             result.changed = before.count
         }
         lastBatchSkippedLockedCount = result.skippedLocked
@@ -434,8 +435,15 @@ extension AppModel {
             }
             guard !current.isEmpty, model.saveCueChanges(flagsOf: jobs) else { return }
             model.registerCueStates(current, name: name, undoManager: undoManager)
+            model.syncSeasonThemes(after: current)
         }
         undoManager?.setActionName(name)
+    }
+
+    /// 18e: a new or removed song tag also changes the season's opening or ending.
+    private func syncSeasonThemes(after states: [CueEditState]) {
+        let retagged = states.filter { state in fetchCue(uid: state.uid).map { CueEditState($0).record.song != state.record.song } ?? false }
+        for jobUID in Set(retagged.compactMap { fetchCue(uid: $0.uid)?.jobUID }) { syncSeasonThemes(with: jobUID) }
     }
 
     /// Saves, or takes the change back and shows why. Everything that reads the cues for an export starts over.

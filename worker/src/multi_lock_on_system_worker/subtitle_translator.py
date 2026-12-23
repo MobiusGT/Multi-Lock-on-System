@@ -332,12 +332,14 @@ def run_translate_subtitles(
     mock_responses: list[str] | None = payload.get("mockResponses")
     mock_iter = iter(mock_responses) if isinstance(mock_responses, list) else None
 
+    # A local model gets the whole episode in one request, so that it loads once. `batchLines` keeps its batches short.
+    batch_limits = [limit for limit in (translation_batch_lines(engine), int(payload.get("batchLines") or 0)) if limit]
     batches = build_text_batches(
         cues,
         engine=engine,
         model=model,
         text_keys=("text",),
-        max_lines=translation_batch_lines(engine),
+        max_lines=min(batch_limits, default=None),
     )
     total_batches = max(1, len(batches))
     usage = TokenUsageAccumulator()
@@ -380,7 +382,7 @@ def run_translate_subtitles(
         for batch_idx, batch in enumerate(batches):
             if on_progress:
                 on_progress(
-                    batch_idx / total_batches,
+                    len(outputs) / len(cues),
                     batch_idx,
                     total_batches,
                     f"Translating {len(batch)} cues with {model}…"

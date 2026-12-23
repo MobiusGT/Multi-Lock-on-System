@@ -2,6 +2,7 @@ import Foundation
 @testable import MultiLockOnSystem
 import MultiLockOnSystemKit
 import SwiftData
+import Synchronization
 import Testing
 
 @Suite("12-20c Video-Optional Subtitle File & Relay Translator")
@@ -752,4 +753,55 @@ struct SubtitleRelayTranslatorTests {
         #expect(model.fetchCues(for: job.uid).map(CueEditState.init) == [before])
     }
 
+
+    // MARK: - 18e One request for a model that loads every time
+
+    /// Counts requests as a stand-in for a worker process, which loads its model once for each one.
+    private final class OneLoadProvider: SubtitleTranslationProviderProtocol {
+        let backend: SubtitleTranslationBackend = .mlsAIProvider
+        let keepsJobInOneRequest: Bool
+        let requests = Mutex<[SubtitleTranslationBatchRequest]>([])
+
+        init(keepsJobInOneRequest: Bool) { self.keepsJobInOneRequest = keepsJobInOneRequest }
+
+        func translateBatch(_ request: SubtitleTranslationBatchRequest) async throws -> SubtitleTranslationBatchResponse {
+            requests.withLock { $0.append(request) }
+            return SubtitleTranslationBatchResponse(
+                items: request.items.map { .init(cueID: $0.cueID, translatedSegments: $0.segments.map { "EN \($0)" }) }, providerLabel: "Mock"
+            )
+        }
+
+        func translateBatch(
+            _ request: SubtitleTranslationBatchRequest, completed: @escaping @Sendable (Int) -> Void
+        ) async throws -> SubtitleTranslationBatchResponse {
+            if let size = request.batchSize { for done in stride(from: 0, through: request.items.count, by: size) { completed(done) } }
+            return try await translateBatch(request)
+        }
+    }
+
+    @Test("75 cues are one request with three batches for a model on this Mac, and three requests for a server", arguments: [true, false])
+    func keepsModelWarm(isLocal: Bool) async throws {
+        let cues = (1...75).map { RelaySourceCue(index: $0, startMs: $0 * 1_000, endMs: $0 * 1_000 + 900, rawText: "Line \($0)") }
+        let provider = OneLoadProvider(keepsJobInOneRequest: isLocal), progress = Mutex<[Int]>([])
+        let result = try await SubtitleRelayTranslationEngine.translate(
+            request: RelayTranslationRequest(
+                mode: .directRelay, backend: .mlsAIProvider, sourceLanguageCode: "jpn", targetLanguage: .english, primaryCues: cues, batchSize: 25
+            ),
+            provider: provider
+        ) { done, total in
+            #expect(total == 75)
+            progress.withLock { $0.append(done) }
+        }
+        #expect(result.items.map(\.translatedText) == cues.map { "EN \($0.rawText)" })
+        let requests = provider.requests.withLock { $0 }
+        #expect(requests.map(\.items.count) == (isLocal ? [75] : [25, 25, 25]) && requests.allSatisfy { $0.batchSize == 25 })
+        #expect(progress.withLock { $0 } == [0, 25, 50, 75])
+    }
+
+    @Test("Only a model that the worker loads itself keeps its job in one request")
+    func loadsPerRequest() throws {
+        #expect(LocalLLMSupport.loadsPerRequest(engine: "localLLM", baseURL: nil) && LocalLLMSupport.loadsPerRequest(engine: "localLLM", baseURL: ""))
+        #expect(!LocalLLMSupport.loadsPerRequest(engine: "localLLM", baseURL: "http://127.0.0.1:11434"))
+        #expect(!LocalLLMSupport.loadsPerRequest(engine: "cloudLLM", baseURL: nil))
+    }
 }

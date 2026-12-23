@@ -14,10 +14,10 @@ Six top-level sidebar pages (single level, no deep nesting):
 
 | Sidebar Page | Shortcut | SF Symbol | Purpose |
 | --- | --- | --- | --- |
-| **Capture & Queue** | `⌘1` | `film.stack` | Drop/add videos or folders, extract embedded text softsubs, pick `ffprobe` Audio Track, scrub frames via `ffmpeg`, draw Bottom/Top Zones & Exclusion Masks, capture Style Samples, run single or relaunch-safe batch extraction, monitor stage cache & progress. |
+| **Capture & Queue** | `⌘1` | `film.stack` | Drop/add videos or folders, extract embedded text softsubs, pick `ffprobe` Audio Track, scrub frames via `ffmpeg`, draw Bottom/Top Zones & Exclusion Masks, capture Style Samples, run single or relaunch-safe batch extraction, monitor stage cache & progress. The optional **New Series…** sheet sets up a season once, and its files wait in a card until **Queue** adds them. |
 | **Bitmap Subs** | `⌘2` | `sparkles.tv` | Dedicated workspace for Blu-ray PGS (`.sup`), MKV-embedded PGS/VobSub tracks, DVD `VOB+IFO`/`VIDEO_TS`, and `.idx`/`.sub` pairs with source/track selection, `Forced Subtitles Only` toggle, live cue bitmap preview strip, proportional 16:9/4:3 Spatial Placement Minimap, and companion audio/pipeline routing. |
 | **Flagged Review** | `⌘3` | `checklist.checked` | Minimal-effort fast triage of flagged cues only (`Flagged Only`, `Missing Probes`, `Typeset`, `Translation QA`, `All Cues`, `Noise`). Shows cropped frame, editable OCR text, inline Engine A/B diff strip, reason badges, a **Find & Replace** button and sheet (`⌥⌘F`), Glossary Apply-All banner, and `Return` to Verify. |
-| **STT Compare** | `⌘4` | `captions.bubble` | Dedicated 4-layer aligned comparison and inline editor for non-English audio/subs: cropped frame + `⌥Space` clip playback, always-editable OCR field, a **Find & Replace** button and sheet (`⌥⌘F`), and individually toggleable Original / Romanized / English STT sub-rows (card or compact split-table view). |
+| **STT Compare** | `⌘4` | `captions.bubble` | Dedicated 4-layer aligned comparison and inline editor for non-English audio/subs: cropped frame + `⌥Space` clip playback, always-editable OCR field, a **Find & Replace** button and sheet (`⌥⌘F`), and individually toggleable Original / Romanized / English STT sub-rows (card or compact split-table view). Banners say which season opening or ending was put in, with **Undo**, and ask once how a name is spelled. |
 | **Presets & Glossary** | `⌘5` | `slider.horizontal.3` | Manage reusable Show Presets (zones, exclusion masks, style samples, source language, timing/cleanup defaults, customizable ASS styling & global `±ms` timing offset) and Show Glossary terms. |
 | **Sub Compare** | `⌘6` | `square.split.2x2` | Compare up to 4 subtitle tracks (`.srt`/`.ass`/`.ssa`/`.vtt` or active extraction job) side by side with embedded `PsychoFrame` playback, timing quality scoring & Auto-Timing, Original-Language CC direct Stage 2.5 reference, English+Romaji-only AI line polish (`⇧⌘P`), persistent sessions, Consensus Auto-Fill, and Master Track export. |
 
@@ -42,6 +42,7 @@ Menu bar order: **Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window,
 | **App** | About Multi Lock-on System | — | Shows version + clickable GitHub link (`https://github.com/MobiusGT/Multi-Lock-on-System`). |
 | **App** | Settings… | `⌘,` | Opens Settings scene on last-used tab. |
 | **File** | Add Video… / Add Folder… | `⌘O` / `⇧⌘O` | Adds media/bitmap files or scans an entire folder recursively into the Batch Queue. |
+| **File** | New Series… | — | Opens the sheet that finds a show, imports its cast, openings and endings, and lists its episode files. |
 | **File** | Export… | `⌘E` | Exports `.srt`, customizable styled `.ass`, and optional `_release_notes.md`. |
 | **Edit** | Undo / Redo (named) | `⌘Z` / `⇧⌘Z` | Every text edit, flag change, split/combine, cue delete, Replace All, Glossary Apply-All, preset edit, and Settings change registers a named undo action. |
 | **Edit** | Find / Find and Replace… | `⌘F` / `⌥⌘F` | `⌘F` focuses toolbar search across OCR + all 3 STT tracks; `⌥⌘F` opens the Find & Replace sheet in Flagged Review, STT Compare, Sub Compare and Theater QC. |
