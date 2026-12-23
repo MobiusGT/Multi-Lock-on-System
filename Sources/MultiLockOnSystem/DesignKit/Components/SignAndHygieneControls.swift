@@ -47,7 +47,7 @@ struct SignTagButton: View {
             .foregroundStyle(tag.isSign ? Surface.sign : .secondary)
             .padding(.horizontal, Space.sm)
             .padding(.vertical, 2)
-            .background(tag.isSign ? Surface.signFill : Color.clear, in: Capsule())
+            .background(tag.isSign ? Surface.signFill : Surface.control, in: Capsule())
             .overlay(Capsule().strokeBorder(tag.isSign ? Surface.sign : Surface.hairline, lineWidth: 1))
         }
         .buttonStyle(.plain)

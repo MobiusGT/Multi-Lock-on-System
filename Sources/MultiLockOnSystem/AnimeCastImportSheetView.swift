@@ -158,6 +158,11 @@ struct AnimeCastImportSheetView: View {
 
     // MARK: Destination
 
+    /// 18i: the name that the chosen Show Preset takes from the anime.
+    private var title: String? {
+        session.cast.flatMap { model.animeName($0.anime.title, forPreset: session.presetUID) }
+    }
+
     private var destination: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             AdaptiveOptionPicker(
@@ -166,7 +171,13 @@ struct AnimeCastImportSheetView: View {
                 selection: $session.presetUID,
                 help: "The Show Preset that gets these characters. New Show Preset makes one named after the anime"
             ) { uid in
-                presets.first { $0.uid == uid }?.name ?? "New Show Preset"
+                presets.first { $0.uid == uid }?.name ?? ShowPreset.defaultName
+            }
+            if let title {
+                Text("This Show Preset has a default name and will be renamed to “\(title)”.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             WrappingRow(spacing: Space.lg) {
                 Toggle("Add to Character Sheet", isOn: $session.addsToSheet)
@@ -186,13 +197,13 @@ struct AnimeCastImportSheetView: View {
             Button("Cancel") { dismiss() }
                 .keyboardShortcut(.cancelAction)
                 .help("Close without importing")
-            Button("Import \(count) \(count == 1 ? "Character" : "Characters")") {
+            Button(count == 0 && title != nil ? "Rename Show Preset" : "Import \(count) \(count == 1 ? "Character" : "Characters")") {
                 model.importAnimeCast(session, undoManager: undoManager)
                 dismiss()
             }
             .buttonStyle(.borderedProminent)
-            .disabled(count == 0)
-            .help("Add the checked characters to the Show Preset as one ⌘Z step")
+            .disabled(count == 0 && title == nil)
+            .help(count == 0 && title != nil ? "Give the Show Preset the title of the anime" : "Add the checked characters to the Show Preset as one ⌘Z step")
         }
     }
 }

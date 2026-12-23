@@ -130,6 +130,7 @@ struct BitmapSubsPage: View {
             {
                 DVDTitlePickerSheet(job: targetJob)
                     .environment(model)
+                    .sheetCanvas()
             }
         }
         .navigationTitle(SidebarItem.bitmapSubs.title)

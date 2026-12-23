@@ -303,6 +303,7 @@ private struct FlaggedReviewWorkspace: View {
         }
         .sheet(item: $speakerAssignmentRequest) { request in
             EpisodeSpeakerAssignmentSheet(request: request)
+                .sheetCanvas()
         }
         .onChange(of: selectedCue?.uid) { _, _ in
             if let cue = selectedCue {
@@ -341,6 +342,7 @@ private struct FlaggedReviewWorkspace: View {
                           fullFrameCue?.uid == uid else { return }
                     (fullFrameImage, missingFullFrame) = (image, missing)
                 }
+                .sheetCanvas()
         }
     }
 

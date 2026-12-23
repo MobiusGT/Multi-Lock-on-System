@@ -161,6 +161,47 @@ final class FindReplaceAndCastImportTests {
         #expect(model.fetchPresets().map(\.name) == ["Yohko"] && !undo.canUndo)
     }
 
+    @Test("18i: Default names are the ones that the app gives, with their numbers and copies", arguments: [
+        ("New Show Preset", true), ("  new show preset ", true), ("NEW PRESET", true), ("Untitled Preset", true), ("Untitled Show", true),
+        ("New Show Preset 2", true), ("New Show Preset (2)", true), ("Untitled Show 14", true), ("New Show Preset Copy", true),
+        ("", true), (" \n", true), (ShowPreset.defaultName, true),
+        ("My Custom Preset", false), ("Gundam 0079 BD", false), ("New Show", false), ("New Show Preset BD", false),
+        ("My New Show Preset", false), ("Untitled", false), ("Preset 2", false), ("New Show Preset (BD)", false), ("2", false),
+    ])
+    func defaultNames(name: String, isDefault: Bool) {
+        #expect(ShowPreset.isDefaultPlaceholderName(name) == isDefault)
+    }
+
+    @Test("18i: A preset with a default name takes the title of its anime, and a chosen name stays", arguments: [
+        ("New Show Preset", "Leda"), ("untitled show (3)", "Leda"), ("My Custom Preset", "My Custom Preset"), ("Gundam 0079 BD", "Gundam 0079 BD"),
+    ])
+    func namesDefaultPreset(old: String, new: String) async throws {
+        (preset.name, job.presetName) = (old, old)
+        let session = try await session(preset: preset.uid)
+        #expect(model.animeName("Leda", forPreset: preset.uid) == (old == new ? nil : "Leda"))
+        #expect(model.importAnimeCast(session, undoManager: undo) == 2)
+        #expect(preset.name == new && job.presetName == new && !model.container.mainContext.hasChanges)
+        #expect(try ModelContext(model.container).fetch(FetchDescriptor<ShowPreset>()).map(\.name) == [new], "It is in the store")
+        undo.undo()
+        #expect(preset.name == old && job.presetName == old && preset.characterSheet.isEmpty && !undo.canUndo)
+        undo.redo()
+        #expect(preset.name == new && job.presetName == new && preset.characterSheet.characters.count == 2)
+    }
+
+    @Test("18i: A preset with every character can still take the title, and a taken title gets a number")
+    func namesPresetWithCast() async throws {
+        let session = try await session(preset: preset.uid)
+        model.importAnimeCast(session, undoManager: undo)
+        #expect(preset.name == "Yohko" && model.importAnimeCast(session, undoManager: undo) == 0)
+        preset.name = "New Show Preset 2"
+        model.addPreset(name: "LEDA")
+        let other = try #require(model.selectedPresetUID)
+        #expect(model.importAnimeCast(session, undoManager: undo) == 0 && preset.name == "Leda (2)")
+        #expect(model.fetchPresets().first { $0.uid == other }?.name == "LEDA" && preset.characterSheet.characters.count == 2)
+        undo.undo()
+        #expect(preset.name == "New Show Preset 2")
+    }
+
     @Test("A title search lists its matches, and going back to them asks nothing again")
     func chooseFromResults() async throws {
         let requests = Mutex(0)

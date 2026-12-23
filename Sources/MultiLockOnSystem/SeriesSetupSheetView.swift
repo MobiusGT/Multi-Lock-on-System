@@ -269,9 +269,9 @@ struct SeriesSetupSheetView: View {
         HStack(spacing: Space.md) {
             AdaptiveOptionPicker(
                 "Show Preset", options: [nil] + presets.map { Optional($0.uid) }, selection: $session.presetUID,
-                help: "The Show Preset that gets the characters, names, songs and files"
+                help: "The Show Preset that gets the characters, names, songs and files. One with a default name takes the title of the anime"
             ) { uid in
-                presets.first { $0.uid == uid }?.name ?? "New Show Preset"
+                presets.first { $0.uid == uid }?.name ?? ShowPreset.defaultName
             }
             .fixedSize()
             if session.presetUID == nil {

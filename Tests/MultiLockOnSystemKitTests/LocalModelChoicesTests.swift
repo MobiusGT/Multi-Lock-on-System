@@ -50,7 +50,7 @@ struct LocalModelChoicesTests {
 
     @Test("All six Heretic models are offered for images and for text once they are installed")
     func heretic() {
-        let heretic = LocalModelSpec.catalog.filter { $0.repoID.hasPrefix("mobiusNT/") }
+        let heretic = LocalModelSpec.catalog.filter { $0.isJapaneseTranslator && $0.repoID.hasPrefix("mobiusNT/") }
         for role in [LocalModelRole.visionOCR, .textAndTranslation] {
             let choices = LocalModelChoices(role: role, saved: heretic[0].repoID, statuses: statuses(heretic.map(\.id)))
             #expect(heretic.count == 6 && Set(choices.installedIDs) == Set(heretic.map(\.repoID)) && choices.state == .ready)

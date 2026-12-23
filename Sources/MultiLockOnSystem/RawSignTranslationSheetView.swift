@@ -125,6 +125,7 @@ struct RawSignTranslationSheetView: View {
             VideoFrameColorPickerSheet(request: session.pickerRequest) { sampled in
                 applySampledSignColor(sampled, draftID: session.draftID, isPrimary: session.isPrimary)
             }
+            .sheetCanvas()
         }
     }
 

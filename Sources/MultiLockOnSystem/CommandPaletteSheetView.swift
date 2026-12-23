@@ -101,6 +101,7 @@ struct CommandPalettePresenter: View {
                     model.isCommandPalettePresented = false
                 }
                 .presentationSizing(.fitted)
+                .sheetCanvas()
             }
     }
 

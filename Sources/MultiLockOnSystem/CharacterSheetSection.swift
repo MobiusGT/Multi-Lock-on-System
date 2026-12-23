@@ -185,6 +185,7 @@ struct CharacterSheetSection: View {
             VideoFrameColorPickerSheet(request: session.request) { sampled in
                 applySampledCharacterColor(sampled, characterID: session.characterID, isPrimary: session.isPrimary)
             }
+            .sheetCanvas()
         }
     }
 

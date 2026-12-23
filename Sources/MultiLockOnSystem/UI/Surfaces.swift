@@ -3,26 +3,49 @@ import SwiftUI
 /// Adaptive surface and semantic status color tokens.
 /// Every custom color specifies four appearances: light, dark, high-contrast light, high-contrast dark.
 /// Status colors must always pair with an SF Symbol and text label.
+///
+/// 18i: Dark Mode is a ladder. The canvas is almost black, and everything on it is lighter the higher it is:
+/// `canvas` #0F0F0F < `logBackground` #111113 < `card` #17171A < `control` and `sheet` #1D1D21 < `cardHover` #212126.
+/// Cards are translucent, so a card on a card or on a sheet is another step up. Light Mode has the colors it always had.
 enum Surface {
-    /// Subtle translucent card fill so cards pick up desktop tint like system surfaces.
+    /// Behind pages and forms in Dark Mode, through `workspaceCanvas()`.
+    static let canvas = Color(system: .windowBackgroundColor, dark: 0x0F0F0F, highContrastDark: 0x000000)
+
+    /// Behind sheets in Dark Mode, through `sheetCanvas()`. A sheet as dark as the page below it would have no edge.
+    static let sheet = Color(system: .windowBackgroundColor, dark: 0x1D1D21, highContrastDark: 0x1D1D21)
+
+    /// Pills and tags that are off, on a card.
+    static let control = Color(
+        light: 0x000000,
+        dark: 0x1D1D21,
+        highContrastDark: 0x1D1D21,
+        lightAlpha: 0
+    )
+
+    /// Text that matters least, such as a count or a hint. `.tertiary` is too dark to read on the canvas of Dark Mode.
+    static let quietText = Color(
+        system: .tertiaryLabelColor, dark: 0xFFFFFF, highContrastDark: 0xFFFFFF, darkAlpha: 0.5, highContrastDarkAlpha: 0.75
+    )
+
+    /// Subtle translucent card fill so cards pick up desktop tint like system surfaces. #17171A on the canvas.
     static let card = Color(
         light: 0x000000,
-        dark: 0xFFFFFF,
+        dark: 0xBEBEFF,
         highContrastLight: 0x000000,
         highContrastDark: 0xFFFFFF,
         lightAlpha: 0.035,
-        darkAlpha: 0.055,
+        darkAlpha: 0.046,
         highContrastLightAlpha: 0.075,
         highContrastDarkAlpha: 0.11
     )
 
     static let cardHover = Color(
         light: 0x000000,
-        dark: 0xFFFFFF,
+        dark: 0xCBCBFF,
         highContrastLight: 0x000000,
         highContrastDark: 0xFFFFFF,
         lightAlpha: 0.06,
-        darkAlpha: 0.09,
+        darkAlpha: 0.096,
         highContrastLightAlpha: 0.11,
         highContrastDarkAlpha: 0.16
     )
@@ -33,14 +56,15 @@ enum Surface {
         highContrastLight: 0x000000,
         highContrastDark: 0xFFFFFF,
         lightAlpha: 0.10,
-        darkAlpha: 0.14,
+        darkAlpha: 0.10,
         highContrastLightAlpha: 0.30,
         highContrastDarkAlpha: 0.36
     )
 
+    /// A recessed well for text, inside of a card.
     static let logBackground = Color(
         light: 0xF5F6F8,
-        dark: 0x16181D,
+        dark: 0x111113,
         highContrastLight: 0xFFFFFF,
         highContrastDark: 0x0D0F12
     )
@@ -70,7 +94,7 @@ enum Surface {
 
     static let danger = Color(
         light: 0xB91C1C,
-        dark: 0xF87171,
+        dark: 0xF98282,
         highContrastLight: 0x7F1D1D,
         highContrastDark: 0xFCA5A5
     )
@@ -134,7 +158,7 @@ enum Surface {
     /// 18d: lines of an opening, an ending or karaoke.
     static let song = Color(
         light: 0xBE185D,
-        dark: 0xF472B6,
+        dark: 0xF583BF,
         highContrastLight: 0x831843,
         highContrastDark: 0xFBCFE8
     )
@@ -156,7 +180,7 @@ enum Surface {
     static let track3Ink = warning
     static let track4Ink = Color(
         light: 0x6D28D9,
-        dark: 0xC084FC,
+        dark: 0xC690FC,
         highContrastLight: 0x4C1D95,
         highContrastDark: 0xE9D5FF
     )
@@ -191,5 +215,32 @@ enum Surface {
         case 2: track3Fill
         default: track4Fill
         }
+    }
+}
+
+extension View {
+    /// 18i: the canvas of Dark Mode behind a page or a form, up to the edges of its column or window. Light Mode keeps the
+    /// background of the system, and so do the sidebar, the toolbar and every glass bar.
+    func workspaceCanvas() -> some View {
+        modifier(WorkspaceCanvas(color: Surface.canvas))
+    }
+
+    /// The same behind the content of a sheet.
+    func sheetCanvas() -> some View {
+        modifier(WorkspaceCanvas(color: Surface.sheet))
+    }
+}
+
+private struct WorkspaceCanvas: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    let color: Color
+
+    func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark
+        content
+            .scrollContentBackground(isDark ? .hidden : .automatic)
+            .background {
+                if isDark { color.ignoresSafeArea() }
+            }
     }
 }

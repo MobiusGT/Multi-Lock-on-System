@@ -83,6 +83,7 @@ struct SeasonConsistencyPanel: View {
         ) { session in
             SeasonAutoMasterSheetView(session: session)
                 .environment(model)
+                .sheetCanvas()
         }
     }
 

@@ -434,7 +434,7 @@ private struct LiftedRow: View {
                 if let picture { Image(nsImage: picture).resizable() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(nsColor: .windowBackgroundColor), in: shape)
+            .background(Surface.canvas, in: shape)
             .overlay(shape.strokeBorder(Palette.accent, lineWidth: 2))
             .background {
                 if count > 1 { sheet(at: Space.xs) }
@@ -464,7 +464,7 @@ private struct LiftedRow: View {
 
         /// The edge of another row in the deck.
         private func sheet(at depth: CGFloat) -> some View {
-            shape.fill(Color(nsColor: .windowBackgroundColor))
+            shape.fill(Surface.canvas)
                 .strokeBorder(Palette.accent.opacity(0.6), lineWidth: 1)
                 .padding(.horizontal, depth)
                 .padding(.bottom, -depth)

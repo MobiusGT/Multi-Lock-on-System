@@ -78,11 +78,11 @@ struct LocalModelSectionsTests {
 
     @Test("18g: the six Heretic models read images and write text, and are listed once")
     func heretic() {
-        let heretic = LocalModelSpec.catalog.filter { $0.repoID.hasPrefix("mobiusNT/") }
+        let heretic = LocalModelSpec.catalog.filter { $0.isJapaneseTranslator && $0.repoID.hasPrefix("mobiusNT/") }
         #expect(heretic.count == 6 && heretic.allSatisfy { $0.capabilities == [.visionOCR, .textAndTranslation] && $0.isVisionAndText })
         #expect(Set(heretic.map(\.quantizationBits)) == [4, 5, 6])
         #expect(heretic.allSatisfy { LocalModelSpec.visionCatalog.contains($0) && LocalModelSpec.localLLMCatalog.contains($0) })
-        let listed = sections(ramGB: 128).groups.flatMap(\.models).filter { $0.spec.repoID.hasPrefix("mobiusNT/") }
+        let listed = sections(ramGB: 128).groups.flatMap(\.models).filter { $0.spec.isJapaneseTranslator && $0.spec.repoID.hasPrefix("mobiusNT/") }
         #expect(listed.count == 6)
         // Speech models and vision models that `mlx-lm` cannot load have no badge.
         let without = LocalModelSpec.catalog.filter { !$0.isVisionAndText }

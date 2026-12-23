@@ -141,7 +141,7 @@ public enum Stage15STTEngine: String, CaseIterable, Identifiable, Codable, Senda
             [GeminiModelCatalog.defaultCloudSTTModelID, "gpt-transcribe"]
         case .remoteLAN:
             [
-                ASRModelCapabilities.mossDiarizeRepoID,
+                ASRModelCapabilities.mossDiarizeServerModelID,
                 ASRModelCapabilities.haasOfficialCUDARepoID,
                 "Systran/faster-whisper-large-v3",
             ]
@@ -557,6 +557,14 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
             if !migrations.contains(note) { migrations.append(note) }
             return replacement
         }
+        /// 18i: a server on the network keeps the model that it has.
+        func migratedSpeech(_ model: String, engine: Stage15STTEngine) -> String {
+            guard engine == .mlxWhisper, let replacement = LocalModelSpec.retiredRepositories[model] else {
+                return migrated(model, hosted: engine == .cloudSTT)
+            }
+            migrations.append("\(model) → \(replacement)")
+            return replacement
+        }
         stage1Engine = try c.decodeIfPresent(Stage1Engine.self, forKey: .stage1Engine) ?? .appleVision
         stage1ScanFPS = try c.decodeIfPresent(Double.self, forKey: .stage1ScanFPS) ?? 4.0
         stage1SimilarityThreshold = try c.decodeIfPresent(Double.self, forKey: .stage1SimilarityThreshold) ?? 0.85
@@ -575,7 +583,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
             ?? (cloud ? .cloudSTT : .mlxWhisper)
         stage15Model = savedSTT ?? (stage15Engine == .mlxWhisper
             ? ASRModelCapabilities.kotobaV22RepoID : stage15Engine.recommendedModels.first ?? "")
-        stage15Model = migrated(stage15Model, hosted: stage15Engine == .cloudSTT)
+        stage15Model = migratedSpeech(stage15Model, engine: stage15Engine)
         sttLanguageHintMode = try c.decodeIfPresent(STTLanguageHintMode.self, forKey: .sttLanguageHintMode) ?? .autoFromMKV
         sttExplicitLanguageCodes = try c.decodeIfPresent([String].self, forKey: .sttExplicitLanguageCodes) ?? []
         sttEnableCustomVocabulary = try c.decodeIfPresent(Bool.self, forKey: .sttEnableCustomVocabulary) ?? true

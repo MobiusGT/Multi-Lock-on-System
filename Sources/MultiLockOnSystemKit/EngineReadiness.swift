@@ -272,7 +272,7 @@ public struct EngineReadinessContext: Sendable {
                 return .configure(reason)
             }
             switch caps.preferredBackend {
-            case .transformersWhisper, .mossDiarizeHF, .qwen3ASRHF: return .local(.audioHF, model: model)
+            case .transformersWhisper, .qwen3ASRHF: return .local(.audioHF, model: model)
             case .haasMLX: return .local(.audioHaas, model: model)
             default: return .local(.audio, model: model)
             }
@@ -299,9 +299,9 @@ public struct EngineReadinessContext: Sendable {
             case .remoteLAN: items.append(remote(c.stage15RemoteServerID, model: model, audio: true))
             }
             if c.stage15EnableMossSecondPass && !c.usesNativeDiarization {
-                let moss = ASRModelCapabilities.mossDiarizeRepoID
                 items.append(c.stage15MossExecutionMode == .remoteLAN
-                    ? remote(c.stage15MossRemoteServerID, model: moss, audio: true) : audio(moss))
+                    ? remote(c.stage15MossRemoteServerID, model: ASRModelCapabilities.mossDiarizeServerModelID, audio: true)
+                    : audio(ASRModelCapabilities.mossDiarizeRepoID))
                 if c.stage15MossReconciliationMode == .autoPlusLLMTieBreaker {
                     items.append(c.translatorEngine == .appleFoundationModels
                         ? .configure("Choose automatic reconciliation without the LLM tie-breaker for MOSS with Apple Foundation Models.")

@@ -37,7 +37,7 @@ extension AppModel {
         undoManager?.setActionName("Change Source Language")
     }
 
-    func addPreset(name: String = "New Show Preset", undoManager: UndoManager? = nil) {
+    func addPreset(name: String = ShowPreset.defaultName, undoManager: UndoManager? = nil) {
         let preset = ShowPreset(name: name, sourceLanguage: "jpn")
         container.mainContext.insert(preset)
         try? container.mainContext.save()
@@ -224,6 +224,25 @@ extension AppModel {
         }
         undoManager?.setActionName("Rename Show Preset")
         return true
+    }
+
+    /// 18i: the name that a Show Preset gets from its anime. Nil for a name that somebody chose, which always stays.
+    func animeName(_ title: String, forPreset presetUID: UUID?) -> String? {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, let preset = fetchPresets().first(where: { $0.uid == presetUID }),
+              ShowPreset.isDefaultPlaceholderName(preset.name) else { return nil }
+        return freePresetName(title, except: preset.uid)
+    }
+
+    /// `name`, or `name (2)` and so on when another Show Preset has it already.
+    func freePresetName(_ name: String, except presetUID: UUID? = nil) -> String {
+        let taken = Set(fetchPresets().filter { $0.uid != presetUID }.map { $0.name.lowercased() })
+        var free = name, suffix = 2
+        while taken.contains(free.lowercased()) {
+            free = "\(name) (\(suffix))"
+            suffix += 1
+        }
+        return free
     }
 
     func updatePresetTimingRules(
@@ -1427,6 +1446,16 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
 }
 
 extension ShowPreset {
+    nonisolated static let defaultName = "New Show Preset"
+
+    /// 18i: whether nobody chose this name: it is empty, one that the app gives, or a copy or numbered one of those.
+    nonisolated static func isDefaultPlaceholderName(_ name: String) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return name.isEmpty || name.wholeMatch(
+            of: /(new (show )?preset|untitled (show|preset|show preset))( copy)*(\s*\d+|\s*\(\d+\))?/
+        ) != nil
+    }
+
     // These portable style names have no local file association. Keep them separate
     // from the two SwiftData fields that authorize reading local template files.
     var portableStyles: [String: [String]] {
@@ -1493,14 +1522,7 @@ extension AppModel {
     func importPresetBundle(from url: URL, undoManager: UndoManager?) async throws {
         let bundle = try await ShowPresetBundle.read(from: url)
         try Task.checkCancellation()
-        let existing = Set(fetchPresets().map { $0.name.lowercased() })
-        let base = bundle.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        var name = base
-        var suffix = 2
-        while existing.contains(name.lowercased()) {
-            name = "\(base) (\(suffix))"
-            suffix += 1
-        }
+        let name = freePresetName(bundle.name.trimmingCharacters(in: .whitespacesAndNewlines))
         let preset = ShowPreset(
             name: name, sourceLanguage: bundle.sourceLanguage, hasTopZone: bundle.hasTopZone,
             bottomZone: bundle.bottomZone, topZone: bundle.topZone, exclusionMasks: bundle.exclusionMasks,

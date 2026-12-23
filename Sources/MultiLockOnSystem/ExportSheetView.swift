@@ -344,9 +344,11 @@ struct ExportSheetView: View {
             QCFixItSheetView(request: request) { [model, mainUndoManager, undoManager] proposals in
                 model.applyQCFixes(proposals, source: request.source, undoManager: mainUndoManager ?? undoManager)
             }
+            .sheetCanvas()
         }
         .sheet(item: $renderedQCRequest) { request in
             RenderedSubtitleQCSheetView(request: request)
+                .sheetCanvas()
         }
         .sheet(isPresented: $showCueInclusionSheet) {
             TrackCueInclusionSheet(
@@ -356,6 +358,7 @@ struct ExportSheetView: View {
                     applyTrackOverridesWithUndo(updated, actionName: actionName)
                 }
             )
+            .sheetCanvas()
         }
         .onChange(of: dualHonorifics) { _, enabled in
             if enabled {

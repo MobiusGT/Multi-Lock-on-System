@@ -533,6 +533,7 @@ struct CaptureQueuePage: View {
                     initialScan: model.pendingFolderInitialScan
                 )
                 .environment(model)
+                .sheetCanvas()
             }
         }
         .sheet(
@@ -550,6 +551,7 @@ struct CaptureQueuePage: View {
             {
                 DVDTitlePickerSheet(job: targetJob)
                     .environment(model)
+                    .sheetCanvas()
             }
         }
         .task(id: selectedJob?.uid) {

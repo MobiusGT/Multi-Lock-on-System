@@ -537,7 +537,8 @@ public struct StageCacheManager: Sendable {
             "model=\(e.stage15Model)",
             "gap=\(e.stage15MissingLineThresholdMs)",
             "kotobaPad=\(e.stage15KotobaSilencePadding ? 1 : 0)",
-            "moss2=\(e.stage15EnableMossSecondPass ? 1 : 0)",
+            // 18i: the model for MLX writes other lines than the one that ran on PyTorch before.
+            "moss2=\(!e.stage15EnableMossSecondPass ? "0" : e.stage15MossExecutionMode == .localSequential ? "mlx" : "1")",
             "mossExec=\(e.stage15MossExecutionMode.rawValue)",
             "mossSrv=\(e.stage15MossRemoteServerID?.uuidString ?? "")",
             "mossRec=\(e.stage15MossReconciliationMode.rawValue)",

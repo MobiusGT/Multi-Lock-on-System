@@ -305,7 +305,7 @@ struct KaraokePage: View {
                 Spacer()
                 Text("\(rows) \(rows == 1 ? "row" : "rows")")
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Surface.quietText)
             }
             TextEditor(text: text)
                 .font(.body)
@@ -318,7 +318,7 @@ struct KaraokePage: View {
                     if text.wrappedValue.isEmpty {
                         Text(placeholder)
                             .font(.body)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(Surface.quietText)
                             .padding(.horizontal, Space.sm)
                             .padding(.vertical, Space.xs)
                             .allowsHitTesting(false)
@@ -704,7 +704,7 @@ struct KaraokePage: View {
                     HStack(spacing: Space.sm) {
                         Text("Lyric \(index + 1)")
                             .font(.caption.monospacedDigit())
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(Surface.quietText)
                         Text(sourceLines[index])
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
@@ -887,7 +887,7 @@ private struct KaraokeThemeSignaturesPanel: View {
         if job.presetUID == nil {
             Text("Assign a show preset to this job to keep signatures for the whole season.")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Surface.quietText)
         }
     }
 

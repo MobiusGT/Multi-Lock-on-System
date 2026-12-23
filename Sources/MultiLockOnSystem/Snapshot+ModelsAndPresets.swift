@@ -15,7 +15,9 @@ extension Snapshot {
             let folder = fakeModelFolder(spec, in: cache)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try? Data("{}".utf8).write(to: folder.appending(path: "config.json"))
-            try? Data(repeating: 0x2A, count: 131_072).write(to: folder.appending(path: "weights.safetensors"))
+            for file in ["weights.safetensors", "model.safetensors", "tokenizer.json", "tokenizer_config.json", "preprocessor_config.json", "chat_template.jinja"] {
+                try? Data(repeating: 0x2A, count: 131_072).write(to: folder.appending(path: file))
+            }
         }
         cache.refresh()
     }
@@ -72,6 +74,21 @@ extension Snapshot {
             }
             install(ids, in: cache)
             await capture("installed")
+            // 18i: the two native MLX speech models, first before their download and then installed.
+            for id in ["anime-whisper", "moss-diarize-ja-anime"] {
+                use { $0.stage15Model = repo(id) }
+                try? await Task.sleep(for: .seconds(0.4))
+                await captureSettings([("engines-stage15", "engine-models-missing-\(id)")], model: model, dir: dir, mode: mode)
+            }
+            install(["anime-whisper", "moss-diarize-ja-anime"], in: cache)
+            for id in ["anime-whisper", "moss-diarize-ja-anime"] {
+                use { $0.stage15Model = repo(id) }
+                try? await Task.sleep(for: .seconds(0.4))
+                report("engine-models-\(id)-\(mode)", cache.status(for: id)?.presence == .verified, "the picker offers it")
+                await captureSettings([("engines-stage15", "engine-models-installed-\(id)")], model: model, dir: dir, mode: mode)
+            }
+            uninstall(["anime-whisper", "moss-diarize-ja-anime"], in: cache)
+            use { $0.stage15Model = repo("kotoba-whisper-v22") }
             uninstall(["kotoba-whisper-v22", "gemma-4-31b-jp-en-5bit"], in: cache)
             use { $0.stage35Model = repo("qwen38-27b-jp-en-6bit") }
             await capture("deleted")

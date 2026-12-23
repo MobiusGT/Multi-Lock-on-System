@@ -198,10 +198,12 @@ struct PresetsGlossaryPage: View {
         .sheet(item: Bindable(model).presetNameRequest) { request in
             PresetNameSheetView(request: request, undoManager: undoManager)
                 .environment(model)
+                .sheetCanvas()
         }
         .sheet(item: Bindable(model).animeCastImport) { session in
             AnimeCastImportSheetView(session: session, undoManager: undoManager)
                 .environment(model)
+                .sheetCanvas()
         }
         .navigationTitle(SidebarItem.presetsGlossary.title)
         .navigationSubtitle(subtitleText)

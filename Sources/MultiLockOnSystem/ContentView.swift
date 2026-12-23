@@ -31,15 +31,18 @@ struct ContentView: View {
         return Group {
             if model.showKitGallery {
                 KitGalleryView()
+                    .workspaceCanvas()
             } else {
                 NavigationSplitView {
                     sidebar
                 } detail: {
                     detailWorkspace
+                        .workspaceCanvas()
                         .overlay(alignment: .bottom) { SeasonSongNotice() }
                 }
                 .inspector(isPresented: $model.showInspector) {
                     InspectorPanel()
+                        .workspaceCanvas()
                         .inspectorColumnWidth(
                             min: LayoutMetric.inspectorMin,
                             ideal: LayoutMetric.inspectorIdeal,
@@ -137,15 +140,18 @@ struct ContentView: View {
         .sheet(item: $model.seriesSetup) { session in
             SeriesSetupSheetView(session: session, undoManager: undoManager)
                 .environment(model)
+                .sheetCanvas()
         }
         .sheet(item: $model.seasonThemeSheet) { request in
             SeasonThemeSheetView(request: request, undoManager: undoManager)
                 .environment(model)
+                .sheetCanvas()
         }
         .onChange(of: undoManager.map(ObjectIdentifier.init), initial: true) { model.mainUndoManager = undoManager }
         .sheet(item: $model.workspaceSheet) { sheet in
             sheet.content(model: model, undoManager: undoManager)
                 .environment(model)
+                .sheetCanvas()
         }
     }
 
@@ -180,6 +186,7 @@ struct ContentView: View {
         ) { session in
             ZGMFXSyncSheetView(session: session, undoManager: undoManager)
                 .environment(model)
+                .sheetCanvas()
         }
         .sheet(
             isPresented: Binding(
@@ -191,6 +198,7 @@ struct ContentView: View {
         ) {
             DialoguePolisherSheet()
                 .environment(model)
+                .sheetCanvas()
         }
         .sheet(
             item: Binding(
@@ -205,12 +213,14 @@ struct ContentView: View {
                 .environment(model)
                 .frame(width: checkpointsSheetSize.width, height: checkpointsSheetSize.height)
                 .presentationSizing(.fitted)
+                .sheetCanvas()
         }
         .sheet(isPresented: $model.showKeyboardShortcuts) {
             KeyboardShortcutsHUDView()
                 .environment(model)
                 .frame(width: LayoutMetric.sheetWide, height: shortcutsSheetHeight)
                 .presentationSizing(.fitted)
+                .sheetCanvas()
         }
         .sheet(
             item: Binding(
@@ -222,6 +232,7 @@ struct ContentView: View {
         ) { request in
             BDMVPlaylistPickerSheet(request: request, undoManager: undoManager)
                 .environment(model)
+                .sheetCanvas()
         }
         .sheet(
             item: Binding(
@@ -237,6 +248,7 @@ struct ContentView: View {
         ) { session in
             SeasonRelinkPreviewSheet(session: session, undoManager: undoManager)
                 .environment(model)
+                .sheetCanvas()
         }
         .sheet(
             item: Binding(
@@ -248,6 +260,7 @@ struct ContentView: View {
         ) { session in
             SpreadsheetRoundTripSheetView(session: session, undoManager: undoManager)
                 .environment(model)
+                .sheetCanvas()
         }
         .sheet(
             item: Binding(
@@ -257,6 +270,7 @@ struct ContentView: View {
         ) { session in
             ProjectArchiveExportSheetView(session: session)
                 .environment(model)
+                .sheetCanvas()
         }
         .sheet(
             item: Binding(
@@ -269,6 +283,7 @@ struct ContentView: View {
         ) { session in
             ProjectArchiveRestoreSheetView(session: session, undoManager: undoManager)
                 .environment(model)
+                .sheetCanvas()
         }
         .alert(
             "Verify Replacement Media",

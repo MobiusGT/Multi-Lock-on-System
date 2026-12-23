@@ -83,6 +83,18 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
 
     public static let wavLMRepoID = "microsoft/wavlm-base-plus-sv"
 
+    /// 18i: what the loader of a built-in speech model for MLX opens. One name of each group must be there. A folder with the
+    /// PyTorch files of the same model has a `config.json` and weights as well, but `mlx-whisper` cannot load them.
+    var requiredFiles: [Set<String>] {
+        guard !isCustom, kind == .audioSTT else { return [] }
+        return switch ASRModelCapabilities.resolve(forModelID: repoID).preferredBackend {
+        case .mlxWhisper: [["config.json"], ["weights.safetensors", "weights.npz"]]
+        case .mossDiarizeMLX:
+            ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json", "preprocessor_config.json", "chat_template.jinja"].map { [$0] }
+        default: []
+        }
+    }
+
     /// These loaders resolve a repo ID at runtime. Keep the Hub's refs, snapshots and blobs together.
     public var usesHubCache: Bool {
         linkedLocalPath == nil && (kind == .speakerStitching ||
@@ -264,14 +276,14 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         LocalModelSpec(
             id: "anime-whisper",
             repoID: ASRModelCapabilities.animeWhisperRepoID,
-            displayName: "Anime Whisper (litagin)",
+            displayName: "Anime Whisper (MLX)",
             kind: .audioSTT,
-            approximateDownloadSize: "~3.0 GB Storage",
+            approximateDownloadSize: "~1.5 GB Storage",
             peakRAMGB: 2.2,
-            estimatedStorageGB: 3.0,
+            estimatedStorageGB: 1.5,
             offloadRAMNote: "FP16",
             note: "Anime/Galgame Whisper fine-tune (initial_prompt hard-blocked, VAD ≤ 28 s forced)",
-            requiredExtra: .audioHF
+            requiredExtra: .audio
         ),
         LocalModelSpec(
             id: "qwen3-asr-ja-anime",
@@ -298,13 +310,14 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         LocalModelSpec(
             id: "moss-diarize-ja-anime",
             repoID: ASRModelCapabilities.mossDiarizeRepoID,
-            displayName: "MOSS Transcribe-Diarize JA Anime (0.9B)",
+            displayName: "MOSS Transcribe-Diarize JA Anime (MLX)",
             kind: .audioSTT,
             approximateDownloadSize: "~1.8 GB Storage",
             peakRAMGB: 2.5,
             estimatedStorageGB: 1.8,
-            note: "0.9B Japanese Anime joint transcription + speaker diarization (primary or 2nd pass; GGUF/LAN compatible)",
-            requiredExtra: .audioHF
+            offloadRAMNote: "BF16",
+            note: "0.9B Japanese Anime joint transcription + speaker diarization (primary or 2nd pass)",
+            requiredExtra: .audio
         ),
 
         LocalModelSpec(
@@ -510,6 +523,9 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit",
         "mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-6bit":
             "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit",
+        // 18i: the same speech models, converted for MLX.
+        "litagin/anime-whisper": ASRModelCapabilities.animeWhisperRepoID,
+        ASRModelCapabilities.mossDiarizeServerModelID: ASRModelCapabilities.mossDiarizeRepoID,
     ]
 
     public static var audioCatalog: [LocalModelSpec] {
@@ -688,10 +704,11 @@ public enum ModelCacheScanner: Sendable {
         } && requiredShards.isSubset(of: files)
         let validSpeakerModel = spec.kind != .speakerStitching || (files.contains("preprocessor_config.json")
             && !files.isDisjoint(with: ["pytorch_model.bin", "model.safetensors"]))
+        let hasRequiredFiles = spec.requiredFiles.allSatisfy { !files.isDisjoint(with: $0) }
         let presence: LocalModelPresence
         if fileCount == 0 || totalBytes == 0 {
             presence = .notDownloaded
-        } else if hasConfig && hasWeights && validSpeakerModel && !hasPartialMarker {
+        } else if hasConfig && hasWeights && hasRequiredFiles && validSpeakerModel && !hasPartialMarker {
             presence = .verified
         } else {
             presence = .incomplete

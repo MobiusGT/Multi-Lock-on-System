@@ -69,7 +69,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Extract | Run the extraction pipeline for the selected job (reusing valid cached stages) | Run, Start, Process, OCR |
 | Re-run from Stage… | Invalidate one stage and downstream caches, then re-run from that stage | Retry Stage, Rebuild Cache |
 | Stop | Cancel the active extraction stage cleanly | Abort, Kill, Halt |
-| New Preset… / Rename… | Name a new Show Preset, or give one a new name. The name field above the editor renames it too | Add Profile, Edit Title |
+| New Preset… / Rename… | Name a new Show Preset, or give one a new name. The name field above the editor renames it too. One that is still called **New Show Preset** takes the title of its anime with the first import | Add Profile, Edit Title |
 | Save Preset | Store every open edit of the Show Preset at once (`⌘S`). The button reads **Saved** when nothing is open | Apply, Commit |
 | Install Models… / Open Dependencies… | Go to Settings > Dependencies, to the models for this role | Get Models, Download |
 | Copy Command | Copy the Terminal command that sets the GPU Wired Cap by hand | Run in Terminal |

@@ -101,6 +101,8 @@ final class AnimeCastImportSession: Identifiable {
 
 extension AppModel {
     func openAnimeCastImport(presetUID: UUID?) {
+        // A name that is typed and not stored yet is a name of one's own.
+        savePresetDrafts()
         animeCastImport = AnimeCastImportSession(presetUID: presetUID)
     }
 
@@ -122,19 +124,23 @@ extension AppModel {
         )
     }
 
-    /// Adds the selected characters as one `⌘Z` step, in a new Show Preset when none was chosen. Returns how many
-    /// characters added something.
+    /// Adds the selected characters as one `⌘Z` step, in a new Show Preset when none was chosen. One that still has a
+    /// default name takes the title of the anime, also when it has every character already. Returns how many characters
+    /// added something.
     @discardableResult
     func importAnimeCast(_ session: AnimeCastImportSession, undoManager: UndoManager?) -> Int {
         let plan = animeCastPlan(session, members: session.selectedMembers)
-        guard let cast = session.cast, !plan.contributors.isEmpty else { return 0 }
-        let actionName = "Import Characters"
+        guard let cast = session.cast else { return 0 }
+        let title = animeName(cast.anime.title, forPreset: session.presetUID)
+        guard !plan.contributors.isEmpty || title != nil else { return 0 }
+        let actionName = plan.contributors.isEmpty ? "Rename Show Preset" : "Import Characters"
         inOneUndoStep(undoManager) {
             if session.presetUID == nil {
                 addPreset(name: cast.anime.title, undoManager: undoManager)
                 session.presetUID = selectedPresetUID
             }
             guard let uid = session.presetUID, let preset = fetchPresets().first(where: { $0.uid == uid }) else { return }
+            if let title { renamePreset(title, for: uid, undoManager: undoManager) }
             if !plan.characters.isEmpty {
                 var sheet = preset.characterSheet
                 sheet.characters += plan.characters

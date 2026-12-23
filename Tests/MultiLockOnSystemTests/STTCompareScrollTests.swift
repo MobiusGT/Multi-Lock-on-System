@@ -167,6 +167,47 @@ struct STTCompareScrollTests {
         try await page.wait("The badges take no room any more") { heights()[0] == fresh }
     }
 
+    /// The width of the page in a window of 1160 and of 880 points, beside the sidebar.
+    @Test("18i: a line of the table is two rows tall, and grows only for what it has to show", arguments: [940, 660] as [CGFloat])
+    func tableRows(width: CGFloat) async throws {
+        let page = try Page(lines: 8, layout: .splitTable), isWide = width > 800
+        defer { page.close() }
+        page.window.setContentSize(CGSize(width: width, height: 700))
+        let long = "This line is long enough that no page of any width can show it in one row, so it has to wrap in its box as before."
+        for cue in page.cues { cue.sttEnglish = "Transcript" }
+        (page.cues[1].isVerified, page.cues[1].zoneRaw) = (true, ZoneKind.top.rawValue)
+        (page.cues[5].isKaraoke, page.cues[5].zoneRaw) = (true, ZoneKind.top.rawValue)
+        (page.cues[2].engineBText, page.cues[2].stage2Confidence) = ("Line 3", 0.6)
+        (page.cues[2].timingWarningReason, page.cues[2].hasLowTimingConfidence) = ("Check the start", true)
+        page.cues[3].editedText = long
+        page.cues[4].editedText = "Wait , now"
+        page.show(STTComparePage(), size: CGSize(width: width, height: 700))
+        let list = try await page.list(), names = ["Approve Text", "Approve Timing", "Mark as Sign", "Opening", "Ending", "Karaoke"]
+        try await page.wait("The warning is there") { !page.frames("Fix").isEmpty }
+        try await page.settle()
+        let heights = rows(list, page).reduce(into: [Int: CGFloat]()) { $0[$1.line] = $1.frame.height }, plain = try #require(heights[0])
+
+        // Before, the number, the time, the badges and the buttons were four rows, and a line was 104 points tall.
+        #expect(plain <= (isWide ? 68 : 88), "\(plain)")
+        #expect(heights[1] == plain, "Neither the check mark nor the Top badge needs another row: \(String(describing: heights[1]))")
+        if isWide { #expect(heights[5] == plain, "Nor does a song at the top: \(String(describing: heights[5]))") }
+        #expect(heights[2].map { isWide ? $0 == plain : $0 >= plain } == true, "The scores fit as symbols: \(String(describing: heights[2]))")
+        #expect(heights[3].map { $0 >= plain + 12 } == true, "The box grows with its text")
+        #expect(heights[4].map { $0 >= plain + 16 } == true, "The warning gets a row of its own")
+
+        // Every button is there, next to each other, inside of the page and not cut off.
+        let buttons: [CGRect] = try names.map { name in try #require(page.frames(name).min { $0.minY < $1.minY }, "\(name)") }
+        let lines = Set(buttons.map { frame in Int((frame.midY / 6).rounded()) })
+        #expect(isWide ? lines.count == 1 : lines.count == 2, "\(buttons)")
+        #expect(buttons.allSatisfy { $0.minX > 0 && $0.maxX < width })
+        if isWide { #expect(zip(buttons, buttons.dropFirst()).allSatisfy { $0.maxX <= $1.minX }) }
+        // And so are the three small ones, below the number and the time.
+        let labels = ["Play audio clip for cue #1", "Verify cue #1 and advance", "Polish cue #1"]
+        let small: [CGRect] = try labels.map { label in try #require(page.frames(label).first, "\(label)") }
+        #expect(small.allSatisfy { frame in abs(frame.midY - small[0].midY) < 1 })
+        #expect(small[0].minY > buttons[0].minY - 24 && small[0].maxY <= buttons[0].maxY + 12, "The second rows of both columns are side by side")
+    }
+
     @Test("The squiggles of a line are made once, and again only when it changes")
     func keepsSquiggles() async throws {
         let dictionary = Dictionary(), page = try page(dictionary, layout: .cards, lines: 40), index = SpellcheckIndex(dictionary: dictionary.counted)

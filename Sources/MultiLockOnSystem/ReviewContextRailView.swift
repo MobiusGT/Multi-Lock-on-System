@@ -111,7 +111,7 @@ struct ReviewContextRailView: View {
                 } else {
                     Text("—")
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Surface.quietText)
                         .frame(width: 56, alignment: .leading)
                 }
 

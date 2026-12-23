@@ -28,6 +28,10 @@ from multi_lock_on_system_worker.stage15_stt import (
 )
 
 
+# A fine-tuned Anime Whisper with the weights of PyTorch still runs on transformers.
+ANIME_PYTORCH_REPO = "someone/anime-whisper-finetune"
+
+
 def _write_tone_and_silence_wav(path: Path, *, total_seconds: int = 40, sample_rate: int = 16000) -> Path:
     """Writes a 16 kHz mono 16-bit PCM WAV containing continuous speech-level tone so VAD must cap <= max_s."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -57,7 +61,8 @@ def test_japanese_default_is_kotoba_v22_and_guardrails_match_model_cards() -> No
     assert anime["blocks_initial_prompt"] is True
     assert anime["forces_vad"] is True
     assert anime["max_vad_seconds"] == 28
-    assert anime["no_repeat_ngram_size"] == 5
+    assert anime["backend"] == "mlx_whisper"
+    assert anime["no_repeat_ngram_size"] is None
     assert anime["condition_on_previous_text"] is False
 
     qwen3 = resolve_model_guardrails(QWEN3_ASR_ANIME_REPO, "mlxWhisper")
@@ -76,8 +81,8 @@ def test_japanese_default_is_kotoba_v22_and_guardrails_match_model_cards() -> No
     assert haas_cuda_lan["is_linux_cuda_only"] is False
 
     moss = resolve_model_guardrails(MOSS_DIARIZE_REPO, "mlxWhisper")
-    assert moss["backend"] == "moss_diarize_hf"
-    assert moss["requires_trust_remote_code"] is True
+    assert moss["backend"] == "moss_diarize_mlx"
+    assert moss["requires_trust_remote_code"] is False
     assert moss["recommended_chunk_seconds"] == 120
     assert moss["repetition_penalty"] == 1.10
     assert moss["do_sample"] is False
@@ -219,7 +224,7 @@ def test_transformers_whisper_rejects_the_mlx_whisper_name() -> None:
         _WhisperModel().generate(object(), language="ja", task="transcribe", condition_on_previous_text=False)
 
 
-@pytest.mark.parametrize(("repo", "ngram"), [(ANIME_WHISPER_REPO, 5), (KOTOBA_V22_REPO, None)])
+@pytest.mark.parametrize(("repo", "ngram"), [(ANIME_PYTORCH_REPO, 5), (KOTOBA_V22_REPO, None)])
 def test_transformers_whisper_extracts_with_its_guardrails_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: str, ngram: int | None,
 ) -> None:
@@ -244,7 +249,7 @@ def test_a_model_without_a_guardrail_runs_and_logs_it(
     model = _Seq2SeqModel()
     _install_transformers(monkeypatch, model)
 
-    assert _extract(tmp_path, ANIME_WHISPER_REPO)["segments"]
+    assert _extract(tmp_path, ANIME_PYTORCH_REPO)["segments"]
     assert "condition_on_prev_tokens" not in model.calls[0]
     assert model.calls[0]["no_repeat_ngram_size"] == 5
     assert "condition_on_prev_tokens" in caplog.text
@@ -257,7 +262,7 @@ def test_a_required_setting_is_never_filtered(tmp_path: Path, monkeypatch: pytes
 
     _install_transformers(monkeypatch, NoLanguage())
     with pytest.raises(ValueError, match="language"):
-        _extract(tmp_path, ANIME_WHISPER_REPO)
+        _extract(tmp_path, ANIME_PYTORCH_REPO)
 
 
 def _install_mlx_whisper(monkeypatch: pytest.MonkeyPatch, transcribe: Any) -> None:

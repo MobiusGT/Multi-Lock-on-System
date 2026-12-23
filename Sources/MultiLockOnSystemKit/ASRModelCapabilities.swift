@@ -7,7 +7,7 @@ public enum ASRWorkerBackend: String, CaseIterable, Codable, Sendable {
     case transformersWhisper = "transformers_whisper"
     case qwen3ASRHF = "qwen3_asr_hf"
     case haasMLX = "haas_mlx"
-    case mossDiarizeHF = "moss_diarize_hf"
+    case mossDiarizeMLX = "moss_diarize_mlx"
     case whisperCpp = "whisper_cpp"
     case fasterWhisper = "faster_whisper"
     case openAITranscribe = "openai_transcribe"
@@ -21,7 +21,7 @@ public enum ASRWorkerBackend: String, CaseIterable, Codable, Sendable {
         case .transformersWhisper: "Transformers Whisper (MPS)"
         case .qwen3ASRHF: "Transformers Qwen3-ASR (MPS)"
         case .haasMLX: "haas-mlx (Apple Silicon)"
-        case .mossDiarizeHF: "Transformers MOSS Diarize (MPS)"
+        case .mossDiarizeMLX: "MLX MOSS Diarize"
         case .whisperCpp: "whisper.cpp"
         case .fasterWhisper: "faster-whisper"
         case .geminiTranscribe: "Gemini Transcribe"
@@ -44,7 +44,7 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
     public var maxVADSegmentSeconds: Int
     /// Whisper conditioning flag (kept `false` to prevent runaway repetition loops).
     public var conditionOnPreviousText: Bool
-    /// Optional `no_repeat_ngram_size` decoding constraint (e.g. `5` for `litagin/anime-whisper`).
+    /// Optional `no_repeat_ngram_size` decoding constraint (`5` for an Anime Whisper with PyTorch weights).
     public var noRepeatNgramSize: Int?
     /// Default silence padding in seconds applied around VAD segments (e.g. `0.5` for Kotoba v2.2).
     public var defaultSilencePaddingSeconds: Double
@@ -88,7 +88,9 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
     public var supportsDiarization: Bool { supportsNativeDiarization }
     public var supportsWordTimestamps: Bool {
         switch preferredBackend {
-        case .appleSpeechAnalyzer, .geminiTranscribe, .mlxWhisper, .fasterWhisper: true
+        // Anime Whisper was trained without timestamps, so its times are those of the voice detection.
+        case .mlxWhisper: modelFamilyID != "anime-whisper"
+        case .appleSpeechAnalyzer, .geminiTranscribe, .fasterWhisper: true
         case .remoteLAN: !supportsNativeDiarization && modelFamilyID != "gpt-transcribe" && !blocksInitialPrompt
         default: false
         }
@@ -150,11 +152,13 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
 
     public static let kotobaV22RepoID = "kotoba-tech/kotoba-whisper-v2.2"
     public static let whisperLargeV3TurboRepoID = "mlx-community/whisper-large-v3-turbo"
-    public static let animeWhisperRepoID = "litagin/anime-whisper"
+    public static let animeWhisperRepoID = "mobiusNT/anime-whisper-mlx"
     public static let qwen3ASRAnimeRepoID = "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"
     public static let haasMLXRepoID = "mrjnzzz/Haas-ja-v1.0-mlx"
     public static let haasOfficialCUDARepoID = "third-intelligence/Haas-ja-v1.0"
-    public static let mossDiarizeRepoID = "jaykwok/MOSS-Transcribe-Diarize-JA-Anime"
+    public static let mossDiarizeRepoID = "mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16"
+    /// What a server on the network serves. It runs the PyTorch or GGUF weights, not those for MLX.
+    public static let mossDiarizeServerModelID = "jaykwok/MOSS-Transcribe-Diarize-JA-Anime"
 
     // MARK: - Resolution & Guardrail Enforcement
 
@@ -180,7 +184,7 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
             )
         }
 
-        // 1. litagin/anime-whisper
+        // 1. mobiusNT/anime-whisper-mlx (or an Anime Whisper with PyTorch weights)
         if lower.contains("anime-whisper") {
             let backend: ASRWorkerBackend = engine == .remoteLAN
                 ? .remoteLAN
@@ -192,11 +196,11 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
                 forcesVADPreSegmentation: true,
                 maxVADSegmentSeconds: 28,
                 conditionOnPreviousText: false,
-                noRepeatNgramSize: 5,
+                noRepeatNgramSize: backend == .transformersWhisper ? 5 : nil,
                 defaultSilencePaddingSeconds: 0.0,
                 uiWarningTitle: "Anime Whisper Guardrails & Proper-Noun Bias",
                 uiWarningSummary: "Initial prompts hard-blocked · VAD ≤ 28 s forced · Proper-noun bias on out-of-domain anime terms.",
-                uiGuardrailDetails: "Never uses initial prompts (blocked automatically to prevent hallucinations). Forces VAD pre-segmentation (≤ 28 s), condition_on_previous_text=False, and no_repeat_ngram_size=5.\n\nProper-noun bias: trained on visual novels/galgames (skewed toward female voices) and may misspell out-of-domain anime names or fantasy terms — pair with Show Glossary or MOSS 2nd-pass reconciliation.",
+                uiGuardrailDetails: "Never uses initial prompts (blocked automatically to prevent hallucinations). Forces VAD pre-segmentation (≤ 28 s) and condition_on_previous_text=False, and cuts phrases that repeat without an end.\n\nProper-noun bias: trained on visual novels/galgames (skewed toward female voices) and may misspell out-of-domain anime names or fantasy terms — pair with Show Glossary or MOSS 2nd-pass reconciliation.",
                 isWarningTone: true
             )
         }
@@ -273,18 +277,17 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
             )
         }
 
-        // 5. jaykwok/MOSS-Transcribe-Diarize-JA-Anime
+        // 5. mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16 (or the original on a server)
         if lower.contains("moss-transcribe-diarize") || lower.contains("moss_transcribe_diarize") {
             return ASRModelCapabilities(
                 modelFamilyID: "moss-transcribe-diarize-ja-anime",
-                preferredBackend: engine == .remoteLAN ? .remoteLAN : .mossDiarizeHF,
+                preferredBackend: engine == .remoteLAN ? .remoteLAN : .mossDiarizeMLX,
                 blocksInitialPrompt: false,
                 forcesVADPreSegmentation: false,
                 maxVADSegmentSeconds: 180,
                 conditionOnPreviousText: false,
                 noRepeatNgramSize: nil,
                 defaultSilencePaddingSeconds: 0.0,
-                requiresTrustRemoteCode: true,
                 recommendedChunkSeconds: 120,
                 minChunkSeconds: 60,
                 maxChunkSeconds: 180,
@@ -292,8 +295,8 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
                 requiresGreedyDecoding: true,
                 supportsNativeDiarization: true,
                 uiWarningTitle: "MOSS Transcribe-Diarize JA Anime (0.9B) Settings",
-                uiWarningSummary: "trust_remote_code=True · 60–180 s chunks (120 s default) · Greedy decoding · repetition_penalty=1.10.",
-                uiGuardrailDetails: "0.9B Japanese Anime joint transcription + speaker diarization model (usable as primary ASR or as the optional 2nd-Pass Diarizer; also supports GGUF/Remote LAN servers).\n\nAutomatically enforces 16 kHz mono WAV/FLAC, 60–180 s chunk windows (default 120 s), greedy decoding (do_sample=False), repetition_penalty=1.10, and double-bracket speaker header normalization ([[S01]] → [S01]).",
+                uiWarningSummary: "Native MLX · 60–180 s chunks (120 s default) · Greedy decoding · repetition_penalty=1.10.",
+                uiGuardrailDetails: "0.9B Japanese Anime joint transcription + speaker diarization model (usable as primary ASR or as the optional 2nd-Pass Diarizer; also supports GGUF/Remote LAN servers). It runs on the GPU through mlx-audio and never runs Python code from its repository.\n\nAutomatically enforces 16 kHz mono WAV/FLAC, 60–180 s chunk windows (default 120 s), greedy decoding (do_sample=False), repetition_penalty=1.10, and double-bracket speaker header normalization ([[S01]] → [S01]).",
                 isWarningTone: false
             )
         }
@@ -323,7 +326,7 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
     }
 
     /// Hard guardrail: strips any `initial_prompt` / Show Glossary prompt to `nil` whenever the target
-    /// model blocks prompts (e.g. `litagin/anime-whisper` or `Haas-ja-v1.0`).
+    /// model blocks prompts (e.g. Anime Whisper or `Haas-ja-v1.0`).
     public static func sanitizedInitialPrompt(_ prompt: String?, forModelID modelID: String) -> String? {
         let caps = resolve(forModelID: modelID)
         if caps.blocksInitialPrompt {

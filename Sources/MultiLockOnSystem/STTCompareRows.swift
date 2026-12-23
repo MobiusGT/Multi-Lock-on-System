@@ -384,16 +384,37 @@ private struct CardRow: View {
 
 // MARK: - Compact Split Table
 
+/// The three columns, for the header and every row. The text gets the width of its buttons as soon as the transcripts have enough
+/// left, so a row is two lines tall. On a small page the buttons wrap instead.
+private nonisolated struct TableColumns: Layout {
+    private func columns(in width: CGFloat) -> [(x: CGFloat, width: CGFloat)] {
+        let gaps = 2 * Space.md, row = LayoutMetric.compareEditorWidth
+        let isWide = width >= LayoutMetric.comparePlaceWidth + gaps + row + LayoutMetric.compareTranscriptsWidth
+        let place = isWide ? LayoutMetric.comparePlaceWidth : LayoutMetric.compareNarrowPlaceWidth, rest = max(0, width - place - gaps)
+        let editor = max(rest * 0.53, isWide ? row : min(LayoutMetric.compareNarrowEditorWidth, rest)).rounded()
+        return [(0, place), (place + Space.md, editor), (place + gaps + editor, rest - editor)]
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: LayoutMetric.compactPageWidth, height: 0)).width
+        let heights = zip(subviews, columns(in: width)).map { $0.sizeThatFits(.init(width: $1.width, height: nil)).height }
+        return CGSize(width: width, height: heights.max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, column) in zip(subviews, columns(in: bounds.width)) {
+            subview.place(at: CGPoint(x: bounds.minX + column.x, y: bounds.minY), proposal: .init(width: column.width, height: nil))
+        }
+    }
+}
+
 private struct TableHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            HStack(spacing: Space.md) {
+            TableColumns {
                 Text("Cue / Time")
-                    .frame(width: 180, alignment: .leading)
                 Text("Editable OCR Subtitle")
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 Text("Aligned Audio STT Layers")
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
@@ -415,12 +436,11 @@ private struct TableRow: View {
     var body: some View {
         let _ = actions.follow(cue, in: list, model: model, undoManager: undoManager)
         let line = list.values(of: cue, model), shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-        HStack(alignment: .top, spacing: Space.md) {
+        TableColumns {
             HStack(alignment: .top, spacing: Space.sm) {
                 RowHandle(cue, in: list, model: model, undoManager: undoManager)
                 RowPart(step: 2) { Place(line: line, actions: actions) }
             }
-            .frame(width: 180, alignment: .leading)
             editor(line)
             RowPart(step: 9) {
                 Transcripts(line: line, layers: STTLayerVisibility(model), hasDivergence: cue.hasSTTMismatch, actions: actions)
@@ -444,7 +464,8 @@ private struct TableRow: View {
         }
     }
 
-    /// Number, time, badges, sound and **Verify**.
+    /// Two rows: the number with the time and the marks of signs and songs, and the buttons for sound, **Verify** and AI with the
+    /// badges of the line.
     private struct Place: View {
         let line: CompareLine
         let actions: LineActions
@@ -458,26 +479,17 @@ private struct TableRow: View {
                     SteadyPart(line.isBookmarked, actions) { isMarked, actions in
                         ReviewBookmarkButton(marked: isMarked) { actions.toggleBookmark() }
                     }
-                    KeptPart(line.isNearDuplicate ? true : nil, actions) { _, _ in NearDuplicateMark() }
-                    KeptPart(line.isVerified ? true : nil, actions) { _, _ in
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(Surface.success)
-                    }
-                }
-                Text(verbatim: SubtitleCue.formatMs(line.startMs))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                WrappingRow(spacing: Space.xs) {
-                    KeptPart(line.isTop ? true : nil, actions) { _, _ in
-                        StatusBadge(title: "Top", symbol: "arrow.up.to.line", tone: .info)
-                            .help("Shown at the top of the picture (\\an8)")
-                    }
+                    Text(verbatim: SubtitleCue.formatMs(line.startMs))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    // Symbols only: the lit buttons below the text say the same in words.
                     KeptPart(line.isSign ? line.signComment : nil, actions) { comment, _ in SignBadge(comment: comment) }
+                        .labelStyle(.iconOnly)
                     KeptPart(line.song.isEmpty ? nil : line.song, actions) { song, _ in SongBadge(song: song) }
-                    SpeakerPart(line: line, actions: actions)
+                        .labelStyle(.iconOnly)
+                    KeptPart(line.isNearDuplicate ? true : nil, actions) { _, _ in NearDuplicateMark() }
                 }
-                HStack(spacing: Space.xs) {
+                WrappingRow(spacing: Space.xs) {
                     SteadyPart(Number(uid: line.uid, index: line.index), actions) { number, actions in
                         IconButton(symbol: actions.isPlaying ? "stop.fill" : "play.fill", help: "Play audio clip (⌥Space)") { actions.togglePlaying() }
                             .accessibilityLabel(Text(verbatim: "\(actions.isPlaying ? "Stop" : "Play") audio clip for cue #\(number.index)"))
@@ -496,6 +508,19 @@ private struct TableRow: View {
                         .disabled(isDrawing)
                     }
                     .accessibilityLabel(Text(verbatim: "Polish cue #\(line.index)"))
+
+                    KeptPart(line.isVerified ? true : nil, actions) { _, _ in
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Surface.success)
+                            .help("Verified")
+                            .accessibilityLabel("Verified")
+                    }
+                    KeptPart(line.isTop ? true : nil, actions) { _, _ in
+                        StatusBadge(title: "Top", symbol: "arrow.up.to.line", tone: .info)
+                            .help("Shown at the top of the picture (\\an8)")
+                    }
+                    SpeakerPart(line: line, actions: actions)
                 }
             }
         }
@@ -535,20 +560,40 @@ private struct TableRow: View {
                 .help("Edit the OCR subtitle text for this cue.")
             }
             RowPart(step: 6) { HygieneRow(line: line, actions: actions) }
-            RowPart(step: 7) {
-                WrappingRow(spacing: Space.xs) {
-                    KeptPart(line.review, actions) { review, actions in KitCueReviewControls(review, actions) }
-                    SteadyPart(SignPart(line), actions) { part, actions in SignTagButton(tag: SignTag(part, actions)) }
-                    SteadyPart(SongPart(line), actions) { part, actions in SongTagPicker(tags: LineTagButtons(part, actions)) }
-                }
-            }
+            RowPart(step: 7) { ReviewAndTags(line: line, actions: actions) }
             RowPart(step: 7) {
                 KeptPart(line.isSign ? SignNote(line) : nil, actions) { note, actions in
                     SignCommentField(tag: SignTag(note.part, actions), line: note.uid)
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The approvals and the tags in one row. The scores are symbols here, and the text box has the color of its score.
+    private struct ReviewAndTags: View {
+        let line: CompareLine
+        let actions: LineActions
+
+        var body: some View {
+            WrappingRow(spacing: Space.xs) {
+                KeptPart(line.review?.confidence, actions) { confidence, _ in KitTextConfidenceLabel(confidence: confidence) }
+                    .labelStyle(.iconOnly)
+                KeptPart(line.review?.timingWarning, actions) { warning, _ in KitLowTimingBadge(warning: warning) }
+                    .labelStyle(.iconOnly)
+                KeptPart(line.review?.textApproved, actions) { isApproved, actions in
+                    KitApprovalButton(subject: .text, isApproved: isApproved) { actions.toggleTextApproval() }
+                }
+                KeptPart(line.review?.timingApproved, actions) { isApproved, actions in
+                    KitApprovalButton(subject: .timing, isApproved: isApproved) { actions.toggleTimingApproval() }
+                }
+                SteadyPart(SignPart(line), actions) { part, actions in SignTagButton(tag: SignTag(part, actions)) }
+                SteadyPart(SongPart(line), actions) { part, actions in SongTagPicker(tags: LineTagButtons(part, actions)) }
+            }
+            .labelStyle(.titleOnly)
+            .font(.caption2)
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
     }
 
     private struct Transcripts: View {

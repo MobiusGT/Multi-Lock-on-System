@@ -407,15 +407,8 @@ extension AppModel {
             }
             return existing
         }
-        let existingNames = Set(fetchPresets().map { $0.name.lowercased() })
-        var name = incoming.name
-        var suffix = 2
-        while existingNames.contains(name.lowercased()) {
-            name = "\(incoming.name) (\(suffix))"
-            suffix += 1
-        }
         let created = ShowPreset(
-            uid: bundle.manifest.showID ?? UUID(), name: name, sourceLanguage: snapshot.sourceLanguage,
+            uid: bundle.manifest.showID ?? UUID(), name: freePresetName(incoming.name), sourceLanguage: snapshot.sourceLanguage,
             hasTopZone: snapshot.hasTopZone, bottomZone: snapshot.bottomZone, topZone: snapshot.topZone,
             exclusionMasks: snapshot.exclusionMasks, timingRules: snapshot.timingRules,
             glossaryEntries: snapshot.glossaryEntries

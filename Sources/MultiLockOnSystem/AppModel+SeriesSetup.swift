@@ -171,6 +171,7 @@ extension AppModel {
     // MARK: - Open
 
     func openSeriesSetup(preset: ShowPreset? = nil, files: [URL] = []) {
+        savePresetDrafts()
         let session = SeriesSetupSession(preset: preset, queuedPaths: existingQueuedPaths())
         if !files.isEmpty { session.addFiles(files) }
         seriesOffer = nil
@@ -208,6 +209,10 @@ extension AppModel {
             }
             guard let uid = session.presetUID, let preset = fetchPresets().first(where: { $0.uid == uid }) else { return }
             importAnimeCast(session.lookup, undoManager: undoManager)
+            // The show may be known without its cast.
+            if session.series.anime != nil, let title = animeName(session.series.title, forPreset: uid) {
+                renamePreset(title, for: uid, undoManager: undoManager)
+            }
             var series = preset.series.adopting(session.series)
             // Files, choices and numbers that were taken out of an open series are gone.
             if uid == session.editedPresetUID { (series.episodes, series.slotChoices) = (session.series.episodes, session.series.slotChoices) }

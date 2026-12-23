@@ -141,6 +141,43 @@ struct PresetSavingTests {
         }
     }
 
+    @Test("18i: Importing a cast names a default preset in the header, the list and the pickers, and a name typed before stays")
+    func animeNamesPreset() async throws {
+        let (page, first, second, job) = try Self.page(), model = page.model
+        defer { page.close() }
+        func importCast() async throws {
+            model.openAnimeCastImport(presetUID: first.uid)
+            #expect(model.presetDrafts.status == .saved, "What was typed is stored before the sheet opens")
+            model.animeCastImport = nil
+            let session = AnimeCastImportSession(presetUID: first.uid, engine: AnimeCastImportEngine { _ in
+                Data(#"{"data":{"Media":{"id":7,"title":{"romaji":"Night Harbor"},"characters":{"pageInfo":{"hasNextPage":false},"edges":[{"role":"MAIN","node":{"id":1,"name":{"full":"Aki Sample"}}}]}}}}"#.utf8)
+            })
+            session.input = "https://anilist.co/anime/7/"
+            session.search()
+            await session.task?.value
+            #expect(model.importAnimeCast(session, undoManager: page.window.undoManager) >= 0 && session.cast != nil)
+        }
+        #expect(model.renamePreset("New Show Preset 2", for: first.uid))
+        _ = try await page.field("New Show Preset 2")
+        try await importCast()
+        #expect(first.name == "Night Harbor" && job.presetName == "Night Harbor" && second.name == "Second Show")
+        _ = try await page.field("Night Harbor")
+        try await page.wait("The list and the status follow") {
+            !page.buttons("Rename Night Harbor…").isEmpty && page.buttons("Rename New Show Preset 2…").isEmpty && page.describes("All changes saved")
+        }
+        page.show(AnimeCastImportSheetView(session: AnimeCastImportSession(presetUID: first.uid), undoManager: nil), size: CGSize(width: 700, height: 600))
+        try await page.wait("A picker shows the new name") { page.describes("Night Harbor") && !page.describes("New Show Preset 2") }
+
+        // A name that is typed, but not stored yet, is a chosen one.
+        page.show(PresetsGlossaryPage(), size: CGSize(width: 1_000, height: 3_000))
+        #expect(model.renamePreset("New Show Preset", for: first.uid))
+        try await type("Gundam 0079 BD", over: "New Show Preset", on: page)
+        try await page.wait("Typed") { model.presetDrafts.status == .unsaved }
+        try await importCast()
+        #expect(first.name == "Gundam 0079 BD" && job.presetName == "Gundam 0079 BD")
+        _ = try await page.field("Gundam 0079 BD")
+    }
+
     // MARK: Nothing gets lost
 
     @Test("Another preset, another page and a closed window store what was typed", arguments: ["preset", "page", "window"])

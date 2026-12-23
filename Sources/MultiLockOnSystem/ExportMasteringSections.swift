@@ -965,7 +965,7 @@ struct ExportOutputTracksSection: View {
 
             Text("\(count) \(count == 1 ? "cue" : "cues")")
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(emptyTrack ? .tertiary : .secondary)
+                .foregroundStyle(emptyTrack ? Surface.quietText : .secondary)
         }
         .opacity(unavailableAlternate ? 0.55 : 1.0)
         .help(rowHelp)

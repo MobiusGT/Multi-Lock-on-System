@@ -24,13 +24,16 @@ struct ASRModelCapabilitiesTests {
         #expect(kotoba.defaultSilencePaddingSeconds == 0.5)
         #expect(!kotoba.blocksInitialPrompt)
 
-        // 2. litagin/anime-whisper — hard-blocks initial_prompt and enforces VAD <= 28 s + no_repeat_ngram_size=5
+        // 2. mobiusNT/anime-whisper-mlx — hard-blocks initial_prompt and enforces VAD <= 28 s
         let anime = ASRModelCapabilities.resolve(forModelID: ASRModelCapabilities.animeWhisperRepoID)
+        #expect(anime.preferredBackend == .mlxWhisper)
+        #expect(!anime.supportsWordTimestamps, "Its times come from the voice detection")
         #expect(anime.blocksInitialPrompt)
         #expect(anime.forcesVADPreSegmentation)
         #expect(anime.maxVADSegmentSeconds == 28)
         #expect(!anime.conditionOnPreviousText)
-        #expect(anime.noRepeatNgramSize == 5)
+        #expect(anime.noRepeatNgramSize == nil, "mlx-whisper has no such setting")
+        #expect(ASRModelCapabilities.resolve(forModelID: "someone/anime-whisper-finetune").noRepeatNgramSize == 5)
         #expect(anime.isWarningTone)
         #expect(ASRModelCapabilities.sanitizedInitialPrompt("Veda, Celestial Being", forModelID: ASRModelCapabilities.animeWhisperRepoID) == nil)
         #expect(ASRModelCapabilities.sanitizedInitialPrompt("Veda, Celestial Being", forModelID: ASRModelCapabilities.kotobaV22RepoID) == "Veda, Celestial Being")
@@ -62,8 +65,8 @@ struct ASRModelCapabilitiesTests {
 
         // 5. MOSS Transcribe-Diarize JA Anime (0.9B)
         let moss = ASRModelCapabilities.resolve(forModelID: ASRModelCapabilities.mossDiarizeRepoID, engine: .mlxWhisper)
-        #expect(moss.preferredBackend == .mossDiarizeHF)
-        #expect(moss.requiresTrustRemoteCode)
+        #expect(moss.preferredBackend == .mossDiarizeMLX)
+        #expect(!moss.requiresTrustRemoteCode, "mlx-audio has the model built in")
         #expect(moss.recommendedChunkSeconds == 120)
         #expect(moss.minChunkSeconds == 60)
         #expect(moss.maxChunkSeconds == 180)
@@ -82,7 +85,57 @@ struct ASRModelCapabilitiesTests {
 
         let legacyJSON = Data(#"{"stage15Engine":"mlxWhisper","stage15Model":"litagin/anime-whisper"}"#.utf8)
         let decoded = try JSONDecoder().decode(EngineConfiguration.self, from: legacyJSON)
-        #expect(decoded.stage15Model == "litagin/anime-whisper")
+        #expect(decoded.stage15Model == "mobiusNT/anime-whisper-mlx")
         #expect(decoded.stage15KotobaSilencePadding)
+    }
+
+    @Test("18i: a saved PyTorch speech model becomes the one for MLX, but a server keeps its own", arguments: [
+        ("litagin/anime-whisper", "mobiusNT/anime-whisper-mlx"),
+        ("jaykwok/MOSS-Transcribe-Diarize-JA-Anime", "mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16"),
+    ])
+    func legacySpeechModels(old: String, new: String) throws {
+        func load(_ engine: Stage15STTEngine) throws -> EngineConfiguration {
+            var saved = EngineConfiguration()
+            (saved.stage15Engine, saved.stage15Model) = (engine, old)
+            return try JSONDecoder().decode(EngineConfiguration.self, from: JSONEncoder().encode(saved))
+        }
+        var local = try load(.mlxWhisper)
+        #expect(local.stage15Model == new)
+        #expect(local.takeModelMigrationNotice() == "\(old) → \(new)")
+        // Nothing is on this Mac yet, so the picker names the model and says so instead of choosing another one.
+        func choices(installed: Set<String>) -> LocalModelChoices {
+            LocalModelChoices(role: .speechToText, saved: local.stage15Model, statuses: LocalModelSpec.audioCatalog.map {
+                LocalModelStatus(
+                    spec: $0, directoryURL: URL(filePath: "/tmp"), presence: installed.contains($0.repoID) ? .verified : .notDownloaded,
+                    sizeBytes: 1, fileCount: 1
+                )
+            })
+        }
+        let missing = choices(installed: [ASRModelCapabilities.kotobaV22RepoID])
+        #expect(missing.state == .savedIsMissing && missing.installedIDs == [ASRModelCapabilities.kotobaV22RepoID])
+        #expect(missing.missingTitle.hasSuffix("(MLX) (Not Installed)"))
+        // Both are offered once they are there, the one that needs less memory first.
+        let both = [ASRModelCapabilities.animeWhisperRepoID, ASRModelCapabilities.mossDiarizeRepoID]
+        #expect(choices(installed: Set(both)).installedIDs == both && choices(installed: Set(both)).state == .ready)
+        var remote = try load(.remoteLAN)
+        #expect(remote.stage15Model == old)
+        #expect(remote.takeModelMigrationNotice() == nil)
+    }
+
+    @Test("18i: MOSS on this Mac needs mlx-audio, and MOSS on a server keeps the name that the server knows")
+    func mossRoutes() {
+        #expect(WorkerExtra.audio.modules == ["mlx_whisper", "mlx_audio"])
+        #expect(Stage15STTEngine.remoteLAN.recommendedModels.contains("jaykwok/MOSS-Transcribe-Diarize-JA-Anime"))
+        #expect(!Stage15STTEngine.remoteLAN.recommendedModels.contains(ASRModelCapabilities.mossDiarizeRepoID))
+        var config = EngineConfiguration()
+        config.stage15Engine = .mlxWhisper
+        for model in [ASRModelCapabilities.animeWhisperRepoID, ASRModelCapabilities.mossDiarizeRepoID] {
+            config.stage15Model = model
+            var context = EngineReadinessContext()
+            context.worker.extras = [.audio]
+            #expect(EngineRegistry.readiness(for: .stage15AudioSTT, config: config, context: context).status == .weightsNotDownloaded)
+            context.verifiedModels.insert(model)
+            #expect(EngineRegistry.readiness(for: .stage15AudioSTT, config: config, context: context).status.isReady)
+        }
     }
 }

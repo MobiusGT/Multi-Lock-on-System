@@ -96,11 +96,13 @@ struct RemoteServersSettingsSection: View {
                 RemoteServerEditorSheet(existing: nil)
                     .environment(model)
                     .themed()
+                    .sheetCanvas()
             }
             .sheet(item: $editingServer) { server in
                 RemoteServerEditorSheet(existing: server)
                     .environment(model)
                     .themed()
+                    .sheetCanvas()
             }
         } header: {
             HStack(spacing: Space.xs) {

@@ -445,7 +445,7 @@ private struct Stage15Card: View {
                     ) {
                         HStack(spacing: Space.xs) {
                             Toggle(
-                                "Enable 2nd-Pass MOSS Diarizer (jaykwok/MOSS-Transcribe-Diarize-JA-Anime)",
+                                "Enable 2nd-Pass MOSS Diarizer (MOSS-Transcribe-Diarize-JA-Anime)",
                                 isOn: Binding(
                                     get: { engines.configuration.stage15EnableMossSecondPass },
                                     set: { value in
@@ -542,7 +542,7 @@ private struct Stage15Card: View {
                     .help("Minimum spoken segment duration without an overlapping OCR cue before triggering a Missing-Line Probe")
 
                     Toggle("Allow custom ASR repository code", isOn: $allowCustomRemoteCode)
-                        .help("Allow MOSS and Qwen3-ASR repositories you choose to run Python code on this Mac. Enable only for repositories you trust.")
+                        .help("Allow Qwen3-ASR repositories you choose to run Python code on this Mac. Enable only for repositories you trust.")
 
                     if caps.modelFamilyID == "kotoba-whisper-v2.2" {
                         HStack(spacing: Space.xs) {

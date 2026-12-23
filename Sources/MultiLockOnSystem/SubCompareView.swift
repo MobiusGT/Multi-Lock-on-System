@@ -85,6 +85,7 @@ struct SubComparePage: View {
             .toolbar { subCompareToolbar }
             .sheet(isPresented: $showPDFExport) {
                 DiffPDFSheet(visibleIDs: Set(visibleRows.map(\.id)), ignoreNoise: ignorePunctuationAndCasingNoise)
+                    .sheetCanvas()
             }
             .findReplaceSheet(source: .subCompare(sessionID: model.subCompareSessionID)) { rowID in
                 if !model.visibleSubCompareRows.contains(where: { $0.id == rowID }) {
@@ -2308,7 +2309,7 @@ private struct SubCompareRowCard: View {
                     Spacer(minLength: 0)
                     Text("⌥\(track.slotIndex + 1)")
                         .font(.caption2.monospaced())
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Surface.quietText)
                 }
                 .help(selectionHelp)
 
@@ -2335,7 +2336,7 @@ private struct SubCompareRowCard: View {
                     Text("Missing in Track")
                         .font(.caption)
                         .italic()
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Surface.quietText)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

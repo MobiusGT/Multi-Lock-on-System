@@ -206,7 +206,7 @@ struct InspectorPanel: View {
                                     if let usage = record.tokenUsage, !usage.isEmpty {
                                         Text(usage.compactSummary)
                                             .font(.caption2)
-                                            .foregroundStyle(.tertiary)
+                                            .foregroundStyle(Surface.quietText)
                                             .monospacedDigit()
                                             .lineLimit(1)
                                             .truncationMode(.tail)

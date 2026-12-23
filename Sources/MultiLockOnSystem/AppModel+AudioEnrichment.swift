@@ -141,6 +141,7 @@ extension AppModel {
             fallbackEngine: fallbackEngine,
             fallbackModel: fallbackModel,
             fallbackBaseURL: fallbackBaseURL,
+            mossModel: mossResolved.mossModel,
             mossBaseURL: mossResolved.mossBaseURL,
             tieBreakerEngine: mossResolved.tieBreakerEngine,
             tieBreakerModel: mossResolved.tieBreakerModel,
@@ -600,6 +601,7 @@ extension AppModel {
     /// Resolves optional 2nd-pass MOSS Remote LAN server URL/token and single-shot LLM tie-breaker provider
     /// for Stage 1.5 without embedding any secrets in JSON payloads.
     struct Stage15AuxiliaryTargets {
+        var mossModel: String?
         var mossBaseURL: String?
         var tieBreakerEngine: String?
         var tieBreakerModel: String?
@@ -614,10 +616,12 @@ extension AppModel {
               !cfg.usesNativeDiarization
         else { return result }
 
+        result.mossModel = modelCache.localReference(ASRModelCapabilities.mossDiarizeRepoID)
         if cfg.stage15MossExecutionMode == .remoteLAN {
             guard let server = engines.remoteServer(id: cfg.stage15MossRemoteServerID), server.kind.supportsAudioSTT else {
                 throw Stage15RunnerError.missingRemoteServer
             }
+            result.mossModel = ASRModelCapabilities.mossDiarizeServerModelID
             result.mossBaseURL = RemoteServerDiscovery.inferenceBaseURL(for: server)
             let env = try WorkerEndpointRole.moss.remoteEnvironment(server, token: engines.readRemoteServerToken(for: server))
             try launch.setEndpointEnvironment(env, for: .moss)

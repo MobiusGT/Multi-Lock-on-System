@@ -1332,6 +1332,7 @@ dependencies = [
 
 [package.optional-dependencies]
 audio = [
+    { name = "mlx-audio" },
     { name = "mlx-whisper" },
 ]
 audio-haas = [
@@ -1343,6 +1344,7 @@ audio-hf = [
     { name = "transformers" },
 ]
 dev = [
+    { name = "mlx-audio", marker = "sys_platform == 'darwin'" },
     { name = "pytest" },
     { name = "tqdm" },
 ]
@@ -1382,6 +1384,8 @@ requires-dist = [
     { name = "haas-mlx", marker = "python_full_version >= '3.12' and extra == 'audio-haas'", git = "https://github.com/matsuurajun/haas-mlx.git?rev=cde96d263f56aad75c1de70282f71a91562092dd" },
     { name = "httpx", specifier = ">=0.29,<0.30" },
     { name = "korean-romanizer", marker = "extra == 'romanize'", specifier = ">=0.28.0" },
+    { name = "mlx-audio", marker = "sys_platform == 'darwin' and extra == 'dev'", specifier = ">=0.6.9,<0.7" },
+    { name = "mlx-audio", marker = "extra == 'audio'", specifier = ">=0.6.9,<0.7" },
     { name = "mlx-lm", marker = "extra == 'mlx-lm'", specifier = ">=0.32.2,<0.33" },
     { name = "mlx-vlm", marker = "extra == 'mlx-vlm'", specifier = ">=0.8.3,<0.9" },
     { name = "mlx-whisper", marker = "extra == 'audio'", specifier = ">=0.4.0,<0.5" },

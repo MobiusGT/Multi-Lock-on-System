@@ -63,7 +63,7 @@ struct PresetNameRequest: Identifiable {
     let id = UUID()
     /// `nil` makes a new Show Preset.
     var presetUID: UUID?
-    var name = "New Show Preset"
+    var name = ShowPreset.defaultName
 }
 
 extension AppModel {

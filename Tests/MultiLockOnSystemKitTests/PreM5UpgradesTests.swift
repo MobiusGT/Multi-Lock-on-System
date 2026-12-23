@@ -9,10 +9,10 @@ struct PreM5UpgradesTests {
         let expectations: [(String, String)] = [
             ("kotoba-tech/kotoba-whisper-v2.2", "~2.0 GB RAM (FP16) · ~3.0 GB Storage"),
             ("mlx-community/whisper-large-v3-turbo", "~1.6 GB RAM · ~1.6 GB Storage"),
-            ("litagin/anime-whisper", "~2.2 GB RAM (FP16) · ~3.0 GB Storage"),
+            ("mobiusNT/anime-whisper-mlx", "~2.2 GB RAM (FP16) · ~1.5 GB Storage"),
             ("jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf", "~4.5 GB RAM · ~4.1 GB Storage"),
             ("mrjnzzz/Haas-ja-v1.0-mlx", "~1.8 GB RAM · ~1.2 GB Storage"),
-            ("jaykwok/MOSS-Transcribe-Diarize-JA-Anime", "~2.5 GB RAM · ~1.8 GB Storage"),
+            ("mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16", "~2.5 GB RAM (BF16) · ~1.8 GB Storage"),
             ("mlx-community/PaddleOCR-VL-1.8-8bit", "~1.9 GB RAM · ~1.1 GB Storage"),
             ("mlx-community/Qwen3.5-4B-MLX-8bit", "~6.3 GB RAM · ~5.2 GB Storage"),
             ("mlx-community/Qwen3.5-9B-6bit", "~9.8 GB RAM · ~8.2 GB Storage"),

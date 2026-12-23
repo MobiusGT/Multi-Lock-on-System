@@ -303,7 +303,7 @@ struct EngineRegistryTests {
             EngineRegistry.readiness(for: .stage15AudioSTT, config: c, context: context).status
         }
         #expect(status() == .packageNotInstalled)
-        context.worker.extras.insert(.audioHF)
+        context.worker.extras.insert(.audio)
         #expect(status() == .weightsNotDownloaded)
         context.verifiedModels.insert(ASRModelCapabilities.mossDiarizeRepoID)
         #expect(status().isReady)

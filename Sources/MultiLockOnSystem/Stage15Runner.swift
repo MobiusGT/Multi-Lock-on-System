@@ -37,6 +37,8 @@ struct Stage15RunRequest: Sendable {
     let fallbackEngine: String?
     let fallbackModel: String?
     let fallbackBaseURL: String?
+    /// The folder of MOSS on this Mac, or its name on a server.
+    let mossModel: String?
     let mossBaseURL: String?
     let tieBreakerEngine: String?
     let tieBreakerModel: String?
@@ -61,6 +63,7 @@ struct Stage15RunRequest: Sendable {
         fallbackEngine: String?,
         fallbackModel: String?,
         fallbackBaseURL: String?,
+        mossModel: String? = nil,
         mossBaseURL: String? = nil,
         tieBreakerEngine: String? = nil,
         tieBreakerModel: String? = nil,
@@ -83,6 +86,7 @@ struct Stage15RunRequest: Sendable {
         self.fallbackEngine = fallbackEngine
         self.fallbackModel = fallbackModel
         self.fallbackBaseURL = fallbackBaseURL
+        self.mossModel = mossModel
         self.mossBaseURL = mossBaseURL
         self.tieBreakerEngine = tieBreakerEngine
         self.tieBreakerModel = tieBreakerModel
@@ -334,7 +338,7 @@ enum Stage15Runner {
             silencePaddingSeconds: silencePaddingSeconds,
             enableMossSecondPass: enableMossSecondPass ? true : nil,
             mossExecutionMode: enableMossSecondPass ? request.engines.stage15MossExecutionMode.rawValue : nil,
-            mossModel: enableMossSecondPass ? ASRModelCapabilities.mossDiarizeRepoID : nil,
+            mossModel: enableMossSecondPass ? request.mossModel ?? ASRModelCapabilities.mossDiarizeRepoID : nil,
             mossBaseURL: enableMossSecondPass ? request.mossBaseURL : nil,
             mossReconciliationMode: enableMossSecondPass ? request.engines.stage15MossReconciliationMode.rawValue : nil,
             tieBreakerEngine: enableMossSecondPass ? request.tieBreakerEngine : nil,

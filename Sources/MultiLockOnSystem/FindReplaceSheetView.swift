@@ -382,6 +382,7 @@ private struct FindReplacePresenter: ViewModifier {
         content.sheet(isPresented: $model.isFindReplacePresented) {
             FindReplaceSheetView(source: source, undoManager: undoManager, onReveal: onReveal)
                 .environment(model)
+                .sheetCanvas()
         }
     }
 }

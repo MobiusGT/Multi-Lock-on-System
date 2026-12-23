@@ -13,7 +13,9 @@ Native macOS 27 Liquid Glass throughout (Apple Silicon `arm64`, macOS 27.0+). Vi
 - Mark custom pages, banners, and cards with `.gridArea` and `.gridProbe` so `tools/check-layout.swift` verifies alignment on every snapshot.
 
 ## Surfaces & Status (`UI/Surfaces.swift`)
-- Keep system backgrounds (`.background`, `.windowBackground`) and semantic text (`.primary`, `.secondary`, `.tertiary`) for standard chrome.
+- Keep system backgrounds (`.background`, `.windowBackground`) and semantic text (`.primary`, `.secondary`) for standard chrome. `.tertiary` is for symbols and separators only. Text that matters least uses `Surface.quietText`, which stays readable in Dark Mode.
+- Dark Mode is a ladder, and higher is lighter: `Surface.canvas` `#0F0F0F` behind pages, forms and scroll views, `Surface.logBackground` `#111113` for recessed text wells, `Surface.card` `#17171A` for cards, rows and panels, `Surface.control` `#1D1D21` for tags that are off, `Surface.sheet` `#1D1D21` behind sheets, `Surface.cardHover` `#212126` for hover. Edges are `Surface.hairline`, 10% white. A selected row has `Palette.accentSoft` and an accent outline.
+- Give every page and form `.workspaceCanvas()` and the content of every `.sheet` `.sheetCanvas()`. Both do nothing in Light Mode, which keeps the backgrounds of the system. Never put them behind the sidebar, the toolbar or glass.
 - Custom surfaces (`Surface.card`, `Surface.cardHover`, `Surface.hairline`, `Surface.logBackground`) stay subtly translucent in neutral states and specify all four appearances: light, dark, high-contrast light, high-contrast dark.
 - Semantic status colors (`Surface.success`, `Surface.warning`, `Surface.danger`, `Surface.info`) always pair with an SF Symbol and text label—never color alone. `Surface.sign` (violet) marks cues tagged as signs, so they never read as the blue `Top` badge. `Surface.song` (pink) marks openings, endings and karaoke.
 

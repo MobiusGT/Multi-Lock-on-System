@@ -16,10 +16,10 @@ struct ModelCacheScannerTests {
         let repoIDs = Set(LocalModelSpec.catalog.map(\.repoID))
         #expect(repoIDs.contains("kotoba-tech/kotoba-whisper-v2.2"))
         #expect(repoIDs.contains("mlx-community/whisper-large-v3-turbo"))
-        #expect(repoIDs.contains("litagin/anime-whisper"))
+        #expect(repoIDs.contains("mobiusNT/anime-whisper-mlx"))
         #expect(repoIDs.contains("jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"))
         #expect(repoIDs.contains("mrjnzzz/Haas-ja-v1.0-mlx"))
-        #expect(repoIDs.contains("jaykwok/MOSS-Transcribe-Diarize-JA-Anime"))
+        #expect(repoIDs.contains("mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16"))
         #expect(repoIDs.contains("mlx-community/PaddleOCR-VL-1.8-8bit"))
         #expect(repoIDs.contains("mlx-community/gemma-4-e4b-it-4bit"))
         #expect(repoIDs.contains("mlx-community/gemma-4-12b-it-4bit"))
@@ -82,6 +82,33 @@ struct ModelCacheScannerTests {
         #expect(linkedStatus.presence == .verified)
         #expect(linkedStatus.directoryURL.path == linkedDir.standardizedFileURL.path)
         #expect(linkedStatus.sizeBytes > 8192)
+    }
+
+    @Test("18i: a speech model for MLX is installed when the files that its loader opens are there", arguments: [
+        (ASRModelCapabilities.animeWhisperRepoID, ["weights.safetensors"], LocalModelPresence.verified),
+        (ASRModelCapabilities.animeWhisperRepoID, ["weights.npz"], .verified),
+        (ASRModelCapabilities.animeWhisperRepoID, ["model.safetensors", "tokenizer.json"], .incomplete),
+        (ASRModelCapabilities.mossDiarizeRepoID,
+         ["model.safetensors", "tokenizer.json", "tokenizer_config.json", "preprocessor_config.json", "chat_template.jinja"], .verified),
+        (ASRModelCapabilities.mossDiarizeRepoID,
+         ["model.safetensors", "tokenizer_config.json", "preprocessor_config.json", "chat_template.jinja"], .incomplete),
+        (ASRModelCapabilities.mossDiarizeRepoID, ["model.safetensors"], .incomplete),
+    ])
+    func speechModelFiles(repoID: String, files: [String], presence: LocalModelPresence) throws {
+        let spec = try #require(LocalModelSpec.audioCatalog.first { $0.repoID == repoID })
+        #expect(!spec.usesHubCache, "The worker gets the folder, so it never asks Hugging Face")
+        #expect(spec.requiredExtra == .audio)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: repoID.replacingOccurrences(of: "/", with: "--"))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for file in files { try Data("{}".utf8).write(to: folder.appending(path: file)) }
+        #expect(ModelCacheScanner.scan(spec: spec, rootDirectory: root).presence == .incomplete, "The settings are missing")
+        try Data("{}".utf8).write(to: folder.appending(path: "config.json"))
+        #expect(ModelCacheScanner.scan(spec: spec, rootDirectory: root).presence == presence)
+        // A model of another kind that someone added keeps the simple rule.
+        let custom = LocalModelSpec.customHuggingFace(repoID: repoID, kind: .audioSTT)
+        #expect(ModelCacheScanner.scan(spec: custom, rootDirectory: root).presence == .verified)
     }
 
     @Test("Formats human-readable byte sizes")

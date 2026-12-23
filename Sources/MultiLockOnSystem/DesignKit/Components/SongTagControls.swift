@@ -64,7 +64,7 @@ struct LineTagButton: View {
                 .foregroundStyle(isOn ? ink : .secondary)
                 .padding(.horizontal, Space.sm)
                 .padding(.vertical, 2)
-                .background(isOn ? (tag == .sign ? Surface.signFill : Surface.songFill) : .clear, in: Capsule())
+                .background(isOn ? (tag == .sign ? Surface.signFill : Surface.songFill) : Surface.control, in: Capsule())
                 .overlay(Capsule().strokeBorder(isOn ? ink : Surface.hairline, lineWidth: 1))
         }
         .buttonStyle(.plain)

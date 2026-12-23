@@ -19,7 +19,7 @@ enum LayoutMetric {
     static let windowDefaultHeight: CGFloat = 760
 
     /// Pages narrower than this wrap their control rows. The smallest window leaves a page about 640 pt.
-    static let compactPageWidth: CGFloat = 880
+    nonisolated static let compactPageWidth: CGFloat = 880
     /// Width the compact Sub Compare player keeps for the controls beside its video.
     static let compactPlayerControlsWidth: CGFloat = 420
     static let reviewListMinWidth: CGFloat = 260
@@ -41,7 +41,14 @@ enum LayoutMetric {
 
     /// 18h: a typical card and table row of STT Compare. A line that was never in sight counts with it, until its height is known.
     static let compareCardHeight: CGFloat = 272
-    static let compareRowHeight: CGFloat = 104
+    static let compareRowHeight: CGFloat = 64
+    /// 18i: the columns of the table: the number, time and sound of a line in two rows, the text with all its buttons in one row
+    /// below it, and the least that the transcripts keep of the room. A narrower table has the buttons in two rows.
+    nonisolated static let comparePlaceWidth: CGFloat = 196
+    nonisolated static let compareEditorWidth: CGFloat = 452
+    nonisolated static let compareTranscriptsWidth: CGFloat = 180
+    nonisolated static let compareNarrowPlaceWidth: CGFloat = 156
+    nonisolated static let compareNarrowEditorWidth: CGFloat = 236
 
     /// STT Compare's gallery and frame sheet: the editor beside or below the frame, and the pictures of the filmstrip.
     static let stageEditorMinWidth: CGFloat = 264

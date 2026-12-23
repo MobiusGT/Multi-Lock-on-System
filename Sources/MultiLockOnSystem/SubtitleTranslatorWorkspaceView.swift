@@ -104,6 +104,7 @@ struct SubtitleTranslatorWorkspaceView: View {
         }
         .sheet(item: $model.relayPendingDiffApply) { session in
             RelayCheckpointDiffSheetView(session: session, undoManager: undoManager)
+                .sheetCanvas()
         }
         .onChange(of: model.relaySourceLanguageCode) {
             model.refreshRelayAppleAvailability()
@@ -675,7 +676,7 @@ private struct RelayCueDraftRowCard: View {
                                 : item.overlappingTranscriptLines.joined(separator: "\n")
                         )
                         .font(.callout)
-                        .foregroundStyle(item.overlappingTranscriptLines.isEmpty ? .tertiary : .primary)
+                        .foregroundStyle(item.overlappingTranscriptLines.isEmpty ? Surface.quietText : .primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Space.sm)
                         .background(Surface.logBackground, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))

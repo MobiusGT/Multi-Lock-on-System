@@ -512,6 +512,13 @@ enum Snapshot {
         session.input = "https://anilist.co/anime/3/Sample-Hunter-Academy/"
         session.search()
         await captureSheet("sheet-cast-import-link")
+        // 18i: a preset that still has its default name.
+        if let preset = model.fetchPresets().first(where: { $0.uid == session.presetUID }) {
+            let name = preset.name
+            model.renamePreset(ShowPreset.defaultName, for: preset.uid)
+            await captureSheet("sheet-cast-import-rename")
+            model.renamePreset(name, for: preset.uid)
+        }
         session.input = "https://example.com/anime/1"
         session.search()
         await captureSheet("sheet-cast-import-error")

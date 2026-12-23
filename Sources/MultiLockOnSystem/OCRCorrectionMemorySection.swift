@@ -72,6 +72,7 @@ struct OCRCorrectionMemorySection: View {
             if let job = activeJob {
                 OCRCorrectionApplySheet(preset: preset, job: job)
                     .environment(model)
+                    .sheetCanvas()
             }
         }
     }

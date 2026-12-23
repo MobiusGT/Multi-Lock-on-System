@@ -150,6 +150,19 @@ extension Color {
     }
 }
 
+extension Color {
+    /// 18i: a color of Dark Mode only. Light Mode keeps the color of the system, in both contrasts.
+    init(system: NSColor, dark: UInt32, highContrastDark: UInt32, darkAlpha: Double = 1.0, highContrastDarkAlpha: Double = 1.0) {
+        self.init(nsColor: NSColor(name: nil) { @Sendable appearance in
+            switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+            case .darkAqua: NSColor(hex: dark, alpha: darkAlpha)
+            case .accessibilityHighContrastDarkAqua: NSColor(hex: highContrastDark, alpha: highContrastDarkAlpha)
+            default: system
+            }
+        })
+    }
+}
+
 extension NSColor {
     nonisolated convenience init(hex: UInt32, alpha: Double = 1.0) {
         self.init(

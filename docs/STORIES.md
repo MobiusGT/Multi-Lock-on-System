@@ -69,7 +69,7 @@ UX:
 - Flow: Dependencies tab -> toggle optional extras -> click `Install / Update Selected Extras` -> `uv sync` streams into log -> badge shows `.venv Ready` with installed extras; `Reset Environment` prompts confirmation dialog before wiping `.venv`.
 - Surface: Inline section inside `Settings > Dependencies`; `.confirmationDialog` for destructive `Reset Environment`.
 - States: unsynced (`Needs Sync`), syncing (`Syncing Python environment…` + `Stop`), ready (`Ready` + active extras summary), error (inline fix message + open log).
-- Words: "Python Worker Environment", "Audio STT (mlx-whisper)", "Local Vision LLM (mlx-vlm)", "Local Text LLM (mlx-lm)", "Local PaddleOCR (RapidOCR)", "Local Romanizers (Romaji, Pinyin, Korean)", "Install / Update Selected Extras", "Reset Environment…", confirmation "Reset Python Environment?" / "Reset".
+- Words: "Python Worker Environment", "Audio STT (mlx-whisper + mlx-audio)", "Local Vision LLM (mlx-vlm)", "Local Text LLM (mlx-lm)", "Local PaddleOCR (RapidOCR)", "Local Romanizers (Romaji, Pinyin, Korean)", "Install / Update Selected Extras", "Reset Environment…", confirmation "Reset Python Environment?" / "Reset".
 - Access: Checkboxes use native `.toggleStyle(.checkbox)` with clear labels; confirmation dialog binds Return to confirm and Escape to Cancel.
 Status: done
 
@@ -606,7 +606,7 @@ Status: done
 ## Milestone 9 — Japanese ASR Catalog Upgrade, MOSS Diarization & Pre-Export Tooling (`S-037`–`S-044`)
 
 ### S-037 Japanese ASR model catalog upgrade & hard per-model guardrails
-As the user, I can pick from an upgraded Apple Silicon Japanese ASR catalog (`kotoba-tech/kotoba-whisper-v2.2`, `mlx-community/whisper-large-v3-turbo`, `litagin/anime-whisper`, `jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf`, `mrjnzzz/Haas-ja-v1.0-mlx`, and `jaykwok/MOSS-Transcribe-Diarize-JA-Anime`) with explicit RAM + Storage specs, inline model caveats/`InfoPopoverButton` guidance, and hard per-model inference guardrails in both Swift and Python (`anime-whisper` hard-blocking `initial_prompt` + VAD `≤ 28 s`, Kotoba v2.2 forced `ja` + optional `0.5 s` silence padding + pyannote off, Qwen3-ASR native Transformers + VAD `≤ 28 s`, Haas-ja using `haas-mlx` locally while blocking Linux/CUDA-only `third-intelligence/Haas-ja-v1.0` unless routed to LAN, and MOSS enforcing `trust_remote_code=True`, 60–180 s chunks, `do_sample=False`, `repetition_penalty=1.10`, and `[[S01]]` header normalization).
+As the user, I can pick from an upgraded Apple Silicon Japanese ASR catalog (`kotoba-tech/kotoba-whisper-v2.2`, `mlx-community/whisper-large-v3-turbo`, `mobiusNT/anime-whisper-mlx`, `jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf`, `mrjnzzz/Haas-ja-v1.0-mlx`, and `mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16`) with explicit RAM + Storage specs, inline model caveats/`InfoPopoverButton` guidance, and hard per-model inference guardrails in both Swift and Python (`anime-whisper` hard-blocking `initial_prompt` + VAD `≤ 28 s`, Kotoba v2.2 forced `ja` + optional `0.5 s` silence padding + pyannote off, Qwen3-ASR native Transformers + VAD `≤ 28 s`, Haas-ja using `haas-mlx` locally while blocking Linux/CUDA-only `third-intelligence/Haas-ja-v1.0` unless routed to LAN, and MOSS in `mlx-audio` without repository code, 60–180 s chunks, greedy decoding, `repetition_penalty=1.10`, and `[[S01]]` header normalization).
 Screens: settings-engines, settings-dependencies
 Depends: S-036
 Acceptance:
@@ -614,7 +614,7 @@ Acceptance:
 Status: done
 
 ### S-038 Optional 2nd-pass MOSS-Transcribe-Diarize-JA-Anime (speaker labels, timestamps & dual-dialogue reconciliation)
-As the user, I can toggle an optional 2nd-pass `jaykwok/MOSS-Transcribe-Diarize-JA-Anime` diarizer under `Settings > Engines & Pipeline > Stage 1.5` (running either sequentially in local unified memory after explicit Pass 1 unload or on a configured Remote LAN Server), reconcile Primary ASR vs. MOSS dialogue turn-by-turn across 3 modes (`Auto (Glossary & Quality Heuristics)`, `Auto + LLM Tie-Breaker on Divergent Lines`, and `Always Keep Primary Dialogue`), see subtle speaker badges (`S01`, `S02`) with Primary-vs-MOSS reconciliation hover tooltips in `STT Compare` and `Sub Compare`, and export populated ASS `Name` (Actor) columns cleanly in `.ass`.
+As the user, I can toggle an optional 2nd-pass `MOSS-Transcribe-Diarize-JA-Anime` diarizer under `Settings > Engines & Pipeline > Stage 1.5` (running either sequentially in local unified memory after explicit Pass 1 unload or on a configured Remote LAN Server), reconcile Primary ASR vs. MOSS dialogue turn-by-turn across 3 modes (`Auto (Glossary & Quality Heuristics)`, `Auto + LLM Tie-Breaker on Divergent Lines`, and `Always Keep Primary Dialogue`), see subtle speaker badges (`S01`, `S02`) with Primary-vs-MOSS reconciliation hover tooltips in `STT Compare` and `Sub Compare`, and export populated ASS `Name` (Actor) columns cleanly in `.ass`.
 Screens: settings-engines, stt-compare, sub-compare
 Depends: S-037
 Acceptance:
@@ -1313,6 +1313,20 @@ Acceptance:
 - [unit] `FrameLayoutSolverTests`, `CueFrameSheetTests`: the editor of the full frame goes where nothing scrolls, then where the frame is larger, without bars. A locked line with three badges, a warning and three transcripts shows whole for 16:9 and 4:3 frames, and in the Gallery **Copy** is never cut off.
 - [unit] `KaraokeSpellingTests`: a line with the **Karaoke** tag, with or without **OP** or **ED**, has no red underline and no **Unknown Term**, but keeps its punctuation marks. Without the tag they are back at once.
 - [snap] `stt-stage` in Light and Dark at 880×560 and 1160×760.
+Status: done
+
+### S-105 Darker Dark Mode, two-row table, preset names from the anime & native MLX speech models
+As the user, I work on an almost black canvas, see about twice as many lines in the Compact Split Table, never have to name a new Show Preset after picking its anime, and run Anime Whisper and MOSS natively on Apple Silicon.
+Checkpoint: `18i`
+Screens: every page in Dark Mode, stt-compare, presets-glossary, settings-dependencies, settings-engines
+Depends: S-037, S-038, S-101, S-103, S-104
+Acceptance:
+- [unit] `DarkPaletteTests`: Dark Mode goes from `#0F0F0F` up in steps that are each lighter. Text, times, badges and accents reach 4.5:1 and squiggles 3:1 on every step. Light Mode has the colors it had.
+- [unit] `STTCompareScrollTests`: a line of the table is two rows tall beside the sidebar of a 1160 pt window, also when it is verified, at the top, scored or part of a song. It grows for a text that wraps or a punctuation warning, and nothing is cut off at 880 pt.
+- [snap] `stt-scroll`: 95 of 100 frames still take less than 8.3 ms.
+- [unit] `FindReplaceAndCastImportTests`, `SeriesAppTests`, `PresetSavingTests`: a Show Preset with a default name takes the title of the anime from **Import from AniList / MAL…** and **New Series**, in the header, the list, the pickers and its jobs, as part of the same ⌘Z step. A name that somebody typed always stays. A title that is taken gets a number.
+- [unit] `ASRModelCapabilitiesTests`, `ModelCacheScannerTests`: both MLX models are listed by RAM, count as installed only with the files that their loader opens, and replace a saved `litagin/anime-whisper` or MOSS on this Mac. A LAN server keeps its own model.
+- [unit] `test_mlx_speech_models.py`: Anime Whisper runs in `mlx-whisper` and MOSS in `mlx-audio` from a folder on this Mac, without a download and without code from the repository. A tiny model with the real names loads with no weight missing and none left over.
 Status: done
 
 ---

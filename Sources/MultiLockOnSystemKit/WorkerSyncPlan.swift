@@ -16,7 +16,7 @@ public enum WorkerExtra: String, CaseIterable, Identifiable, Codable, Comparable
 
     public var title: String {
         switch self {
-        case .audio: "Audio STT (mlx-whisper)"
+        case .audio: "Audio STT (mlx-whisper + mlx-audio)"
         case .audioHF: "Audio STT (Transformers / PyTorch)"
         case .audioHaas: "Haas ASR (haas-mlx)"
         case .diarization: "Speaker Stitching (diarization — WavLM / PyTorch)"
@@ -32,7 +32,7 @@ public enum WorkerExtra: String, CaseIterable, Identifiable, Codable, Comparable
 
     var modules: [String] {
         switch self {
-        case .audio: ["mlx_whisper"]
+        case .audio: ["mlx_whisper", "mlx_audio"]
         case .audioHF: ["torch", "transformers", "accelerate"]
         case .audioHaas: ["haas_mlx"]
         case .diarization: ["torch", "transformers"]

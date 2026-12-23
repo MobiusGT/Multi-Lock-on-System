@@ -122,6 +122,7 @@ struct EpisodeCheckpointsSheetView: View {
         }
         .sheet(item: $visualDiffRequest) { request in
             RenderedSubtitleQCSheetView(request: request)
+                .sheetCanvas()
         }
     }
 
@@ -685,7 +686,7 @@ private struct CheckpointListRow: View {
             if !summary.note.isEmpty {
                 Text(summary.note)
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Surface.quietText)
                     .lineLimit(2)
             }
         }
@@ -824,7 +825,7 @@ private struct CheckpointDiffRow: View {
             } else {
                 Text(missing)
                     .font(.callout)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Surface.quietText)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

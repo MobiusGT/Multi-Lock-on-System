@@ -14,6 +14,7 @@ struct SettingsView: View {
                     .tag(tab)
             }
         }
+        .workspaceCanvas()
         .gridArea("settings", inset: 0)
         .background {
             if GridProbes.enabled { Snapshot.SettingsWindowProbe() }

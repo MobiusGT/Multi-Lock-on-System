@@ -185,6 +185,30 @@ final class SeriesAppTests {
         #expect(model.fetchPresets().first { $0.uid == uid }?.series.episodes.count == 12)
     }
 
+    @Test("18i: A series names the preset that still has a default name, also without its cast", arguments: [
+        ("New Show Preset", "Sample Show (2)"), ("My Custom Preset", "My Custom Preset"),
+    ])
+    func namesDefaultPreset(old: String, new: String) async throws {
+        model.addPreset(name: old)
+        let uid = try #require(model.selectedPresetUID), made = try #require(model.fetchPresets().first { $0.uid == uid })
+        let session = SeriesSetupSession(preset: made, engine: AnimeCastImportEngine { request in
+            guard String(decoding: request.httpBody ?? Data(), as: UTF8.self).contains("SEARCH_MATCH") else { throw URLError(.timedOut) }
+            return Data(Self.results.utf8)
+        })
+        session.lookup.input = "Sample Show"
+        session.search()
+        await session.lookup.task?.value
+        session.choose(session.lookup.results[0])
+        await session.lookup.task?.value
+        #expect(session.lookup.cast == nil && session.series.title == "Sample Show")
+        #expect(model.saveSeries(session, undoManager: undo) == uid)
+        #expect(made.name == new && made.series.anime != nil, "The preset of the tests has the title already")
+        undo.undo()
+        #expect(made.name == old && made.series.anime == nil && !undo.canUndo)
+        // Without an anime there is no title to take.
+        #expect(model.saveSeries(SeriesSetupSession(preset: made), undoManager: undo) == uid && made.name == old)
+    }
+
     @Test("One of 12 files goes to the Queue, all 12 stay with the series, and both are there after a reload")
     func queuesOne() async throws {
         let folder = root.appending(path: "Season")

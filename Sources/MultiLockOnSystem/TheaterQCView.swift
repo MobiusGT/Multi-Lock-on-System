@@ -40,6 +40,7 @@ struct TheaterQCView: View {
         )) {
             FindReplaceSheetView(source: findReplaceSource, undoManager: undoManager) { model.revealTheaterQCCue($0) }
                 .environment(model)
+                .sheetCanvas()
         }
         .noInitialFocus()
         .onAppear {
@@ -1362,7 +1363,7 @@ private struct TheaterQCNoteRow: View {
             if !note.activeTrackLabel.isEmpty {
                 Label(note.activeTrackLabel, systemImage: "captions.bubble")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Surface.quietText)
             }
 
             HStack(spacing: Space.sm) {

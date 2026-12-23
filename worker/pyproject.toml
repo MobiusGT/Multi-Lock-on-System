@@ -21,8 +21,10 @@ Repository = "https://github.com/MobiusGT/Multi-Lock-on-System"
 Homepage = "https://github.com/MobiusGT/Multi-Lock-on-System"
 
 [project.optional-dependencies]
+# Native MLX speech models: Whisper through mlx-whisper, MOSS-Transcribe-Diarize through mlx-audio.
 audio = [
     "mlx-whisper>=0.4.0,<0.5",
+    "mlx-audio>=0.6.9,<0.7",
 ]
 audio-hf = [
     "transformers>=5.26,<6",
@@ -61,9 +63,11 @@ mastering = [
     "FontCollector>=4.0",
     "VideoTimestamps>=1.3.0",
 ]
+# mlx-audio, because a test loads a tiny MOSS through the real loader.
 dev = [
     "pytest>=8.3.0",
     "tqdm>=4.67",
+    "mlx-audio>=0.6.9,<0.7; sys_platform == 'darwin'",
 ]
 
 [project.scripts]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .safety import local_subprocess_environment, bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for, read_json, redact
 
+import contextlib
 import hashlib
 import inspect
 import json
@@ -20,7 +21,7 @@ import wave
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .provider_http import gemini_client, post
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
@@ -53,11 +54,11 @@ from multi_lock_on_system_worker.vocal_isolation import (
 KOTOBA_V22_REPO = "kotoba-tech/kotoba-whisper-v2.2"
 JAPANESE_DEFAULT_MLX_MODEL = KOTOBA_V22_REPO
 MULTILINGUAL_FALLBACK_MLX_MODEL = "mlx-community/whisper-large-v3-turbo"
-ANIME_WHISPER_REPO = "litagin/anime-whisper"
+ANIME_WHISPER_REPO = "mobiusNT/anime-whisper-mlx"
 QWEN3_ASR_ANIME_REPO = "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"
 HAAS_MLX_REPO = "mrjnzzz/Haas-ja-v1.0-mlx"
 HAAS_CUDA_REPO = "third-intelligence/Haas-ja-v1.0"
-MOSS_DIARIZE_REPO = "jaykwok/MOSS-Transcribe-Diarize-JA-Anime"
+MOSS_DIARIZE_REPO = "mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16"
 DEFAULT_CLOUD_STT_MODEL = "gemini-transcribe-1"
 GEMINI_INLINE_BYTES = 19_500_000
 OPENAI_MAX_BYTES = 24_000_000
@@ -113,6 +114,8 @@ _MOSS_DOUBLE_OPEN_RE = re.compile(r"\[{2,8}(S\d{1,8})\]")
 _MOSS_DOUBLE_CLOSE_RE = re.compile(r"\[(S\d{1,8})\]{2,8}")
 _MOSS_TURN_RE = re.compile(r"\[([0-9:.]{1,24})\]\s{0,32}\[(S\d{1,8})\]")
 _MOSS_END_RE = re.compile(r"\[([0-9:.]{1,24})\]$")
+_REPEATED_RUN_RE = re.compile(r"(.{1,30}?)\1{3,}", re.DOTALL)
+WHISPER_COMPRESSION_LIMIT = 2.4
 
 
 class Stage15ProviderError(RuntimeError):
@@ -137,9 +140,11 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
         config_path = Path(model_id) / "config.json"
         if config_path.is_file():
             config = read_json(config_path)
-            origin = str(config.get("_name_or_path", "")).lower() if isinstance(config, dict) else ""
-            if "anime-whisper" in origin:
+            config = config if isinstance(config, dict) else {}
+            if "anime-whisper" in str(config.get("_name_or_path", "")).lower():
                 explicit = "anime-whisper"
+            elif config.get("model_type") == "moss_transcribe_diarize":
+                explicit = "moss-transcribe-diarize-ja-anime"
     if "anime-whisper" not in lower and explicit in {
         "anime-whisper", "kotoba-whisper-v2.2", "qwen3-asr-ja-anime",
         "moss-transcribe-diarize-ja-anime", "haas-ja-v1.0-mlx", "haas-ja-v1.0",
@@ -147,7 +152,11 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
         lower = explicit + ("-mlx" if "mlx" in lower and "whisper" in explicit else "")
 
     if "anime-whisper" in lower:
-        backend = "remote_lan" if engine == "remoteLAN" else ("mlx_whisper" if "mlx" in lower else "transformers_whisper")
+        # The files of a folder say which backend can load it. Without one, the name of the repository does.
+        folder = Path(model_id)
+        is_mlx = (any((folder / name).is_file() for name in ("weights.safetensors", "weights.npz"))
+                  if folder.is_dir() else "mlx" in lower)
+        backend = "remote_lan" if engine == "remoteLAN" else ("mlx_whisper" if is_mlx else "transformers_whisper")
         return {
             "family": "anime-whisper",
             "backend": backend,
@@ -155,7 +164,8 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
             "forces_vad": True,
             "max_vad_seconds": 28,
             "condition_on_previous_text": False,
-            "no_repeat_ngram_size": 5,
+            # mlx-whisper has no such setting. `_call_anime_whisper_mlx` guards against loops by itself.
+            "no_repeat_ngram_size": 5 if backend == "transformers_whisper" else None,
             "default_silence_padding_seconds": 0.0,
             "requires_trust_remote_code": False,
             "recommended_chunk_seconds": None,
@@ -242,14 +252,14 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
     if "moss-transcribe-diarize" in lower or "moss_transcribe_diarize" in lower:
         return {
             "family": "moss-transcribe-diarize-ja-anime",
-            "backend": "remote_lan" if engine == "remoteLAN" else "moss_diarize_hf",
+            "backend": "remote_lan" if engine == "remoteLAN" else "moss_diarize_mlx",
             "blocks_initial_prompt": False,
             "forces_vad": False,
             "max_vad_seconds": 180,
             "condition_on_previous_text": False,
             "no_repeat_ngram_size": None,
             "default_silence_padding_seconds": 0.0,
-            "requires_trust_remote_code": True,
+            "requires_trust_remote_code": False,
             "recommended_chunk_seconds": 120,
             "min_chunk_seconds": 60,
             "max_chunk_seconds": 180,
@@ -970,8 +980,6 @@ def _call_mlx_whisper(
     guardrails = resolve_model_guardrails(model, "mlxWhisper", family)
     if guardrails["blocks_initial_prompt"]:
         initial_prompt = None
-        if guardrails["family"] == "anime-whisper":
-            source_language = source_language or "ja"
     safe_prompt = sanitize_initial_prompt(initial_prompt, model)
     if guardrails["blocks_initial_prompt"]:
         if safe_prompt is not None:
@@ -993,6 +1001,71 @@ def _call_mlx_whisper(
     return []
 
 
+def _local_model_folder(model: str) -> Path:
+    """The folder of a model that Settings > Dependencies downloaded. A run never downloads gigabytes by itself."""
+    folder = Path(model)
+    if not folder.is_dir():
+        raise Stage15ProviderError(f"{model} is not on this Mac. Download it in Settings > Dependencies.")
+    return folder
+
+
+def _pcm_samples(path: str, family: str) -> Any:
+    """16 kHz mono speech as float32. Both MLX backends take it like this, so neither needs ffmpeg."""
+    import numpy as np
+
+    with wave.open(path, "rb") as wf:
+        if (wf.getframerate(), wf.getnchannels(), wf.getsampwidth()) != (16000, 1, 2):
+            raise Stage15ProviderError(f"{family} expects 16 kHz mono PCM16 audio.")
+        return np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").astype(np.float32) / 32768
+
+
+def collapse_runaway_repetition(text: str) -> str:
+    """Keeps three copies of a phrase that a speech model repeats without an end. Shorter runs, like a long scream, are speech."""
+    return _REPEATED_RUN_RE.sub(lambda run: run[1] * 3 if len(run[0]) >= 20 else run[0], text)
+
+
+def _call_anime_whisper_mlx(wav_path: str, *, model: str, output_dir: Path) -> list[dict[str, Any]]:
+    """Runs `mobiusNT/anime-whisper-mlx` on the GPU, one stretch of speech of up to 28 s at a time.
+
+    The model knows Japanese only and was trained without timestamps and without a prompt, so the times come from the voice
+    detection and the names of the show never reach it."""
+    folder = _local_model_folder(model)
+    try:
+        import mlx_whisper  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise Stage15ProviderError(
+            "mlx-whisper is not installed. Install the Audio STT extra in Settings > Dependencies."
+        ) from exc
+
+    seconds = int(resolve_model_guardrails(model)["max_vad_seconds"])
+    items: list[dict[str, Any]] = []
+    for spec in segment_audio_with_vad(Path(wav_path), output_dir / "vad_segments_anime", max_segment_seconds=seconds):
+        # `language`, `task` and `without_timestamps` are decoding options, which `supported_options` cannot see.
+        result = mlx_whisper.transcribe(
+            _pcm_samples(spec.path, "Anime Whisper"),
+            path_or_hf_repo=str(folder),
+            language="ja",
+            task="transcribe",
+            without_timestamps=True,
+            word_timestamps=False,
+            initial_prompt=None,
+            condition_on_previous_text=False,
+            compression_ratio_threshold=WHISPER_COMPRESSION_LIMIT,
+            logprob_threshold=-1.0,
+            no_speech_threshold=0.6,
+        )
+        parts = []
+        for segment in result.get("segments") or []:
+            text = str(segment.get("text") or "").strip()
+            # mlx-whisper tries again with more variety and then returns the last answer, also when that one still loops.
+            if float(segment.get("compression_ratio") or 0) > WHISPER_COMPRESSION_LIMIT:
+                text = collapse_runaway_repetition(text)
+            parts.append(text)
+        if text := "".join(parts):
+            items.append({"startMs": spec.start_offset_ms, "endMs": spec.end_offset_ms, "text": text})
+    return items
+
+
 def _call_transformers_whisper(
     wav_path: str,
     *,
@@ -1005,7 +1078,7 @@ def _call_transformers_whisper(
 ) -> list[dict[str, Any]]:
     """Runs Hugging Face Transformers Whisper models on Apple Silicon MPS/CPU with hard guardrails:
     - `kotoba-tech/kotoba-whisper-v2.2`: language hints, VAD chunking, optional 0.5 s silence padding, pyannote disabled.
-    - `litagin/anime-whisper`: HARD BLOCK on `initial_prompt`, forced VAD <= 28 s and `no_repeat_ngram_size=5`.
+    - Anime Whisper with PyTorch weights: HARD BLOCK on `initial_prompt`, forced VAD <= 28 s and `no_repeat_ngram_size=5`.
     - Both run with `condition_on_prev_tokens=False`, the transformers name for `condition_on_previous_text`."""
     guardrails = resolve_model_guardrails(model, "mlxWhisper", family)
     if guardrails["blocks_initial_prompt"]:
@@ -1046,7 +1119,7 @@ def _call_transformers_whisper(
     hf_model = AutoModelForSpeechSeq2Seq.from_pretrained(model, torch_dtype=torch_dtype)
     if "anime-whisper" in str(getattr(hf_model.config, "_name_or_path", "")).lower():
         initial_prompt = safe_prompt = None
-        guardrails = resolve_model_guardrails(ANIME_WHISPER_REPO)
+        guardrails = resolve_model_guardrails(model, "mlxWhisper", "anime-whisper")
     hf_model.to(device)
     asr = pipeline(
         "automatic-speech-recognition",
@@ -1201,48 +1274,52 @@ def _moss_prompt(source_language: str, vocabulary: str | None) -> str:
     return prompt
 
 
-def _load_moss(model: str, allow_custom: bool):
-    _require_remote_code(model, MOSS_DIARIZE_REPO, allow_custom)
+@contextlib.contextmanager
+def _without_repository_code() -> Iterator[None]:
+    """mlx-audio loads the tokenizer of MOSS with `trust_remote_code=True`, which would run the Python files in the folder of the
+    model. The tokenizer works without them."""
+    from transformers import AutoTokenizer  # type: ignore[import-not-found]
+
+    original = AutoTokenizer.__dict__["from_pretrained"]
+    load = AutoTokenizer.from_pretrained
+    AutoTokenizer.from_pretrained = staticmethod(lambda *args, **options: load(*args, **{**options, "trust_remote_code": False}))
     try:
-        import torch
-        from transformers import AutoModelForCausalLM, AutoProcessor
-    except ImportError as exc:
-        raise Stage15ProviderError("MOSS requires transformers + accelerate + torch.") from exc
-
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
-    dtype = torch.float16 if device == "mps" else torch.float32
-    processor = AutoProcessor.from_pretrained(model, trust_remote_code=True)
-    hf_model = AutoModelForCausalLM.from_pretrained(model, torch_dtype=dtype, trust_remote_code=True, low_cpu_mem_usage=True)
-    hf_model.to(device).eval()
-    return hf_model, processor, device, dtype
-
-
-def _call_moss_diarize_hf(
-    wav_path: str, *, loaded: tuple, source_language: str, vocabulary: str | None = None,
-) -> list[dict[str, Any]]:
-    import numpy as np
-    import torch
-
-    hf_model, processor, device, dtype = loaded
-    try:
-        with wave.open(wav_path, "rb") as wf:
-            if (wf.getframerate(), wf.getnchannels(), wf.getsampwidth()) != (16000, 1, 2):
-                raise Stage15ProviderError("MOSS expects 16 kHz mono PCM16 audio.")
-            audio = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").astype(np.float32) / 32768
-        messages = [{"role": "user", "content": [
-            {"type": "audio", "audio": wav_path},
-            {"type": "text", "text": _moss_prompt(source_language, vocabulary)},
-        ]}]
-        prompt = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        inputs = processor(text=prompt, audio=audio)
-        inputs = {k: v.to(device, dtype=dtype) if torch.is_floating_point(v) else v.to(device)
-                  for k, v in inputs.items() if torch.is_tensor(v)}
-        with torch.inference_mode():
-            generated = hf_model.generate(**inputs, do_sample=False, repetition_penalty=1.10, max_new_tokens=2048)
-        decoded = processor.batch_decode(generated[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
-        return parse_moss_transcript(decoded, default_language=source_language or "und")
+        yield
     finally:
-        del hf_model, processor
+        AutoTokenizer.from_pretrained = original
+
+
+def _load_moss(model: str) -> Any:
+    """Loads MOSS with every weight in its place. A file that lacks one, or has one too many, fails here and not in the subtitles."""
+    folder = _local_model_folder(model)
+    try:
+        from mlx_audio.stt import load  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise Stage15ProviderError(
+            "MOSS needs mlx-audio, which is not installed. Install the Audio STT extra in Settings > Dependencies."
+        ) from exc
+    try:
+        with _without_repository_code():
+            return load(folder, strict=True)
+    except (OSError, KeyError, ValueError) as exc:
+        raise Stage15ProviderError(
+            f"MOSS could not load. Delete {folder.name} in Settings > Dependencies and download it again. ({redact(str(exc))[:300]})"
+        ) from exc
+
+
+def _call_moss_diarize_mlx(
+    wav_path: str, *, loaded: Any, source_language: str, vocabulary: str | None = None,
+) -> list[dict[str, Any]]:
+    result = loaded.generate(
+        _pcm_samples(wav_path, "MOSS"),
+        prompt=_moss_prompt(source_language, vocabulary),
+        max_tokens=2048,
+        temperature=0.0,
+        # As in the model card, the penalty covers everything so far. mlx-audio looks back 100 tokens by default.
+        repetition_penalty=1.10,
+        repetition_context_size=1 << 16,
+    )
+    return parse_moss_transcript(str(result.text or ""), default_language=source_language or "und")
 
 
 def _call_faster_whisper(wav_path: str, *, model: str, source_language: str, initial_prompt: str | None = None) -> list[dict[str, Any]]:
@@ -1899,12 +1976,14 @@ def _run_stage15_stt(
                 )
             elif backend == "haas_mlx":
                 raw_items = _call_haas_mlx(spec.path, model=cur_model, source_language=language)
-            elif backend == "moss_diarize_hf":
+            elif backend == "moss_diarize_mlx":
                 if primary_moss is None:
-                    primary_moss = _load_moss(cur_model, allow_custom)
-                raw_items = _call_moss_diarize_hf(
+                    primary_moss = _load_moss(cur_model)
+                raw_items = _call_moss_diarize_mlx(
                     spec.path, loaded=primary_moss, source_language=language, vocabulary=safe_prompt,
                 )
+            elif guardrails["family"] == "anime-whisper":
+                raw_items = _call_anime_whisper_mlx(spec.path, model=cur_model, output_dir=scratch)
             else:
                 raw_items = _call_mlx_whisper(
                     spec.path, family=guardrails["family"], model=cur_model, source_language=language, initial_prompt=safe_prompt,
@@ -2111,7 +2190,7 @@ def _run_stage15_stt(
         loaded_moss = None
         try:
             if used_local_moss and moss_chunks and moss_mock_iter is None and moss_provider_call is None:
-                loaded_moss = _load_moss(moss_model, allow_custom)
+                loaded_moss = _load_moss(moss_model)
             total_moss = max(1, len(moss_chunks))
             for m_idx, m_spec in enumerate(moss_chunks):
                 if on_progress:
@@ -2149,7 +2228,7 @@ def _run_stage15_stt(
                     )
                     m_segs = parse_moss_transcript(raw_lan, default_language=canon_lang, offset_ms=m_spec.start_offset_ms)
                 else:
-                    raw_m_items = _call_moss_diarize_hf(
+                    raw_m_items = _call_moss_diarize_mlx(
                         m_spec.path,
                         loaded=loaded_moss,
                         source_language=hint,

@@ -222,7 +222,7 @@ def _handle_test_engine(
         detail = f"API key required for {engine}."
     elif engine == "mlxWhisper" and "audio" not in extras:
         ready = False
-        detail = "Install the Audio STT (mlx-whisper) extra in Settings > Dependencies."
+        detail = "Install the Audio STT (mlx-whisper + mlx-audio) extra in Settings > Dependencies."
     elif engine == "mlxVLM" and "mlx-vlm" not in extras:
         ready = False
         detail = "Install the Local Vision LLM (mlx-vlm) extra in Settings > Dependencies."

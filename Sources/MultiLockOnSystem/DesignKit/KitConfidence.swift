@@ -47,49 +47,74 @@ struct KitCueReviewControls: View {
 
     @ViewBuilder
     private var indicators: some View {
-        if let confidence {
-            Label("\(confidence.rawValue.capitalized) text confidence", systemImage: "text.badge.checkmark")
-                .foregroundStyle(KitInk.confidenceOutline(confidence))
-                .help(confidenceHelp ?? "Confidence in the subtitle text, independent of timing.")
-        }
-        if let timingWarning {
-            StatusBadge(title: "Low timing confidence", symbol: "clock.badge.exclamationmark", tone: .warning)
-                .help(timingWarning)
-                .accessibilityHint(timingWarning)
-        }
+        if let confidence { KitTextConfidenceLabel(confidence: confidence, help: confidenceHelp) }
+        if let timingWarning { KitLowTimingBadge(warning: timingWarning) }
     }
 
     @ViewBuilder
     private var buttons: some View {
-        Button(action: toggleText) {
-            Label(
-                textApproved ? "Text Approved" : "Approve Text",
-                systemImage: textApproved ? "checkmark.circle.fill" : "textformat"
-            )
-        }
-        .tint(textApproved ? Surface.success : nil)
-        .help(
-            textApproved
-                ? "Remove text approval. Edited text still omits the low-confidence text comment."
-                : "Omit the low-confidence text comment from .ass export without editing the text. Timing stays unchanged."
-        )
-        .kitMotion(.snappy, value: textApproved)
-        .layoutValue(key: ReviewControlsLayout.Action.self, value: true)
+        KitApprovalButton(subject: .text, isApproved: textApproved, toggle: toggleText)
+            .layoutValue(key: ReviewControlsLayout.Action.self, value: true)
+        KitApprovalButton(subject: .timing, isApproved: timingApproved, toggle: toggleTiming)
+            .layoutValue(key: ReviewControlsLayout.Action.self, value: true)
+    }
+}
 
-        Button(action: toggleTiming) {
-            Label(
-                timingApproved ? "Timing Approved" : "Approve Timing",
-                systemImage: timingApproved ? "checkmark.circle.fill" : "clock"
-            )
+/// The score of the text in its color. The table of STT Compare has room for the symbol only.
+struct KitTextConfidenceLabel: View {
+    let confidence: Stage2ConfidenceTier
+    var help: String? = nil
+
+    var body: some View {
+        Label("\(confidence.rawValue.capitalized) text confidence", systemImage: "text.badge.checkmark")
+            .foregroundStyle(KitInk.confidenceOutline(confidence))
+            .help(help ?? "\(confidence.rawValue.capitalized) confidence in the subtitle text, independent of timing.")
+    }
+}
+
+struct KitLowTimingBadge: View {
+    let warning: String
+
+    var body: some View {
+        StatusBadge(title: "Low timing confidence", symbol: "clock.badge.exclamationmark", tone: .warning)
+            .help(warning)
+            .accessibilityHint(warning)
+    }
+}
+
+/// **Approve Text** or **Approve Timing**, and the way back.
+struct KitApprovalButton: View {
+    enum Subject { case text, timing }
+
+    let subject: Subject
+    let isApproved: Bool
+    let toggle: @MainActor () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            Label(title, systemImage: isApproved ? "checkmark.circle.fill" : subject == .text ? "textformat" : "clock")
         }
-        .tint(timingApproved ? Surface.success : nil)
-        .help(
-            timingApproved
-                ? "Remove timing approval. Edited timing still omits the low-confidence timing comment."
+        .tint(isApproved ? Surface.success : nil)
+        .help(help)
+        .kitMotion(.snappy, value: isApproved)
+    }
+
+    private var title: String {
+        switch subject {
+        case .text: isApproved ? "Text Approved" : "Approve Text"
+        case .timing: isApproved ? "Timing Approved" : "Approve Timing"
+        }
+    }
+
+    private var help: String {
+        switch subject {
+        case .text:
+            isApproved ? "Remove text approval. Edited text still omits the low-confidence text comment."
+                : "Omit the low-confidence text comment from .ass export without editing the text. Timing stays unchanged."
+        case .timing:
+            isApproved ? "Remove timing approval. Edited timing still omits the low-confidence timing comment."
                 : "Omit the low-confidence timing comment from .ass export without editing the times. Text stays unchanged."
-        )
-        .kitMotion(.snappy, value: timingApproved)
-        .layoutValue(key: ReviewControlsLayout.Action.self, value: true)
+        }
     }
 }
 
