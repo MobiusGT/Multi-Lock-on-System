@@ -1318,7 +1318,7 @@ extension AppModel {
             sidebar = scope.editWorkspace
             if let cueID = note.cueID, let cue = fetchCue(uid: cueID), cue.jobUID == jobUID {
                 if !reviewFilter.matches(cue) { reviewFilter = cue.isNoise ? .noise : .allCues }
-                selectedCueUID = cueID
+                goToCue(cueID)
             }
         case .subCompareSession:
             sidebar = scope.editWorkspace

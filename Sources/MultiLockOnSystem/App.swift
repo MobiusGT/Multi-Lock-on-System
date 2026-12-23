@@ -258,6 +258,24 @@ struct AppCommandSet: Commands {
             }
             .disabled(!hasLines)
 
+            // The order of the list belongs to STT Compare. Times never change.
+            let hasSTTLine = menuState.isSTTCompareActive && menuState.hasSelectedCue
+            Button("Move Line Up") {
+                if let uid = model.selectedCueUID {
+                    model.moveCue(uid, by: -1, undoManager: NSApp.keyWindow?.undoManager)
+                }
+            }
+            .keyboardShortcut("[", modifiers: [.command, .option])
+            .disabled(!hasSTTLine)
+
+            Button("Move Line Down") {
+                if let uid = model.selectedCueUID {
+                    model.moveCue(uid, by: 1, undoManager: NSApp.keyWindow?.undoManager)
+                }
+            }
+            .keyboardShortcut("]", modifiers: [.command, .option])
+            .disabled(!hasSTTLine)
+
             ForEach(OPEDKind.allCases) { kind in
                 Button(SeasonSongCopy.markSelected(kind)) {
                     model.markActiveLinesAsSong(kind, undoManager: NSApp.keyWindow?.undoManager)
@@ -306,17 +324,18 @@ struct AppCommandSet: Commands {
             }
             .disabled(!menuState.isSubCompareActive || !menuState.hasSubCompareRows)
 
-            Button("Next Conflict") {
-                _ = model.jumpToSubCompareConflict(direction: 1)
+            let canJump = hasSTTLine || (menuState.isSubCompareActive && menuState.hasSubCompareRows)
+            Button(menuState.isSTTCompareActive ? "Next Mismatch" : "Next Conflict") {
+                if model.sidebar == .sttCompare { model.goToMismatch(by: 1) } else { _ = model.jumpToSubCompareConflict(direction: 1) }
             }
             .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-            .disabled(!menuState.isSubCompareActive || !menuState.hasSubCompareRows)
+            .disabled(!canJump)
 
-            Button("Previous Conflict") {
-                _ = model.jumpToSubCompareConflict(direction: -1)
+            Button(menuState.isSTTCompareActive ? "Previous Mismatch" : "Previous Conflict") {
+                if model.sidebar == .sttCompare { model.goToMismatch(by: -1) } else { _ = model.jumpToSubCompareConflict(direction: -1) }
             }
             .keyboardShortcut(.upArrow, modifiers: [.command, .option])
-            .disabled(!menuState.isSubCompareActive || !menuState.hasSubCompareRows)
+            .disabled(!canJump)
         }
 
         CommandMenu("Pipeline") {

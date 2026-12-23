@@ -467,6 +467,14 @@ nonisolated final class SubtitleCue {
     var userApprovedText: Bool = false
     var userApprovedTiming: Bool = false
     var isBookmarked: Bool = false
+    /// 18b: tagged as a sign by hand. `isTaggedSign` also covers Dynamic Auto-Signs.
+    var isSignMarked: Bool = false
+    /// 18b: `Sign: store plaque`. It goes above the sign in `.ass` exports.
+    var signComment: String = ""
+    /// 18b: the place in STT Compare's list after a drag, starting at 1. 0 follows the cue number.
+    var listOrder: Int = 0
+    /// 18b: the `SubtitleHygieneRule` IDs someone dismissed, joined with `|`.
+    var dismissedHygieneRaw: String = ""
     /// 12-21b persisted `CueLockFlags` bitmask (default `0` for transparent SwiftData migration;
     /// toggling locks never invalidates Stage 1–3.5 caches or `MasteringFingerprint`).
     var cueLocksRawValue: Int = 0
@@ -474,6 +482,17 @@ nonisolated final class SubtitleCue {
     var cueLocks: CueLockFlags {
         get { CueLockFlags(intRawValue: cueLocksRawValue) }
         set { cueLocksRawValue = newValue.intRawValue }
+    }
+
+    /// Tagged as a sign, by hand or by Dynamic Auto-Signs. It shows the Sign badge and exports in the `sign` style.
+    var isTaggedSign: Bool { isSignMarked || isTypesetSweepProbe }
+
+    /// On-screen text such as a sign, not dialogue. Dialogue checks and steps skip it.
+    var isSign: Bool { isTypeset || isTaggedSign }
+
+    var dismissedHygieneRuleIDs: Set<String> {
+        get { Set(dismissedHygieneRaw.split(separator: "|").map(String.init)) }
+        set { dismissedHygieneRaw = newValue.sorted().joined(separator: "|") }
     }
 
     /// `noiseReason` of a cue in whose image Stage 2 saw no subtitle.
@@ -1162,6 +1181,7 @@ final class MenuState: ObservableObject {
     @Published private(set) var hasAnyCues: Bool = false
     @Published private(set) var hasSubCompareRows: Bool = false
     @Published private(set) var isSubCompareActive: Bool = false
+    @Published private(set) var isSTTCompareActive = false
     @Published private(set) var canPolishLine: Bool = false
     /// Lines picked together with ⌘-click or ⇧-click. Zero while only the active line is selected.
     @Published private(set) var selectedLineCount = 0
@@ -1175,6 +1195,7 @@ final class MenuState: ObservableObject {
         hasAnyCues: Bool,
         hasSubCompareRows: Bool,
         isSubCompareActive: Bool,
+        isSTTCompareActive: Bool = false,
         canPolishLine: Bool = false,
         selectedLineCount: Int = 0,
         isExtracting: Bool,
@@ -1186,6 +1207,7 @@ final class MenuState: ObservableObject {
         if self.hasAnyCues != hasAnyCues { self.hasAnyCues = hasAnyCues }
         if self.hasSubCompareRows != hasSubCompareRows { self.hasSubCompareRows = hasSubCompareRows }
         if self.isSubCompareActive != isSubCompareActive { self.isSubCompareActive = isSubCompareActive }
+        if self.isSTTCompareActive != isSTTCompareActive { self.isSTTCompareActive = isSTTCompareActive }
         if self.canPolishLine != canPolishLine { self.canPolishLine = canPolishLine }
         if self.selectedLineCount != selectedLineCount { self.selectedLineCount = selectedLineCount }
         if self.isExtracting != isExtracting { self.isExtracting = isExtracting }

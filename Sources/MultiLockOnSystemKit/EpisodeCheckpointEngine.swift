@@ -39,6 +39,9 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
     /// stay suppressed.
     public var textModified: Bool
     public var timingModified: Bool
+    /// 18b: tagged as a sign, and the note that goes with the tag.
+    public var isSign: Bool
+    public var signComment: String?
 
     public init(
         id: UUID = UUID(),
@@ -56,7 +59,9 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         timingApproved: Bool = false,
         speakerLabel: String? = nil,
         textModified: Bool = false,
-        timingModified: Bool = false
+        timingModified: Bool = false,
+        isSign: Bool = false,
+        signComment: String? = nil
     ) {
         self.id = id
         self.index = index
@@ -74,11 +79,13 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         self.speakerLabel = Self.nonEmpty(speakerLabel)
         self.textModified = textModified
         self.timingModified = timingModified
+        self.isSign = isSign
+        self.signComment = Self.nonEmpty(signComment)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, index, startMs, endMs, text, secondaryText, isItalic, zone, isTypeset, isNoise, isVerified
-        case textApproved, timingApproved, speakerLabel, textModified, timingModified
+        case textApproved, timingApproved, speakerLabel, textModified, timingModified, isSign, signComment
     }
 
     /// Tolerates checkpoints written by newer builds: unknown zones read as `.bottom`, missing flags as off.
@@ -100,7 +107,9 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
             timingApproved: try c.decodeIfPresent(Bool.self, forKey: .timingApproved) ?? false,
             speakerLabel: try c.decodeIfPresent(String.self, forKey: .speakerLabel),
             textModified: try c.decodeIfPresent(Bool.self, forKey: .textModified) ?? false,
-            timingModified: try c.decodeIfPresent(Bool.self, forKey: .timingModified) ?? false
+            timingModified: try c.decodeIfPresent(Bool.self, forKey: .timingModified) ?? false,
+            isSign: try c.decodeIfPresent(Bool.self, forKey: .isSign) ?? false,
+            signComment: try c.decodeIfPresent(String.self, forKey: .signComment)
         )
     }
 
@@ -133,7 +142,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         if (secondaryText ?? "") != (baseline.secondaryText ?? "") { changes.append(.secondaryText) }
         if isItalic != baseline.isItalic { changes.append(.italic) }
         if zone != baseline.zone { changes.append(.zone) }
-        if isTypeset != baseline.isTypeset { changes.append(.typeset) }
+        if isTypeset != baseline.isTypeset || isSign != baseline.isSign || signComment != baseline.signComment { changes.append(.typeset) }
         if isNoise != baseline.isNoise { changes.append(.noise) }
         return changes
     }
@@ -147,6 +156,8 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         copy.isItalic = baseline.isItalic
         copy.zone = baseline.zone
         copy.isTypeset = baseline.isTypeset
+        copy.isSign = baseline.isSign
+        copy.signComment = baseline.signComment
         copy.isNoise = baseline.isNoise
         copy.isVerified = baseline.isVerified
         copy.textApproved = baseline.textApproved
@@ -172,6 +183,8 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         var copy = self
         copy.secondaryText = nil
         copy.isTypeset = false
+        copy.isSign = false
+        copy.signComment = nil
         copy.isNoise = false
         return copy
     }

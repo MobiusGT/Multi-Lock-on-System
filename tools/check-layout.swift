@@ -126,8 +126,8 @@ func truncatedLabel(_ line: String) -> String? {
     let stem = String(text.dropLast()).trimmingCharacters(in: .whitespaces)
     // The last visible line of a longer sentence.
     if stem.count >= 16, let label = labels.first(where: { $0.contains(stem) && !$0.contains(text) }) { return label }
-    guard stem.count >= 2, stem.contains(where: \.isLetter) else { return nil }
-    // An icon can be read as a stray character or two before the label.
+    // An icon can be read as a stray character or two, alone ("-O-") or before the label.
+    guard stem.count(where: { $0.isLetter || $0.isNumber }) >= 2, stem.contains(where: \.isLetter) else { return nil }
     let words = stem.split(separator: " ")
     for skipped in 0..<min(2, words.count) {
         if skipped > 0, words[0].count > 2 { break }

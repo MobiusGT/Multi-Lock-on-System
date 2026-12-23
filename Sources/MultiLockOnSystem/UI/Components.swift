@@ -7,6 +7,7 @@ enum StatusTone: Equatable {
     case warning
     case error
     case info
+    case sign
 
     var foreground: Color {
         switch self {
@@ -15,6 +16,7 @@ enum StatusTone: Equatable {
         case .warning: Surface.warning
         case .error: Surface.danger
         case .info: Surface.info
+        case .sign: Surface.sign
         }
     }
 
@@ -25,6 +27,7 @@ enum StatusTone: Equatable {
         case .warning: Surface.warningFill
         case .error: Surface.dangerFill
         case .info: Surface.infoFill
+        case .sign: Surface.signFill
         }
     }
 }

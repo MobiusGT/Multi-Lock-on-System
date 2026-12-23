@@ -122,7 +122,7 @@ extension AppModel {
 
         var inputs: [WorkerRawSignCropInput] = []
         for cue in cues where !cue.isNoise {
-            let isSignCandidate = cue.isTypeset || cue.isTypesetSweepProbe || cue.typesetBounds != nil
+            let isSignCandidate = cue.isSign || cue.typesetBounds != nil
             guard isSignCandidate, !cue.cropFilename.isEmpty else { continue }
             guard let resolved = CropPathResolver.resolve(cropsDir: cropsDir, filename: cue.cropFilename),
                   Self.isReadableRegularImage(at: resolved, limit: 25 * 1024 * 1024)

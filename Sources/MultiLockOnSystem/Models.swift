@@ -406,6 +406,14 @@ final class AppModel {
     var workspaceSheet: WorkspaceSheet?
     var reviewFilter: ReviewFilter = .flaggedOnly
     var sttCompareLayout: STTCompareLayoutMode = .cards
+    // 18b STT Compare (`AppModel+STTCompare.swift`).
+    var sttCompareMode: STTCompareMode = .list
+    /// The line that a jump asked for. STT Compare scrolls to it once. Selecting or editing a line never sets it.
+    var cueToReveal: CueReveal?
+    /// Changes with every **Clear All**, so the page starts over with no filter, picture or open sheet of the old project.
+    var sttCompareSession = 0
+    /// The lines of STT Compare in the order on screen. **Combine with Next**, **Move Up** and **Move Down** follow it.
+    @ObservationIgnored var sttCompareRows: [UUID] = []
     var showSTTOriginal: Bool = true
     var showSTTRomanized: Bool = true
     var showSTTEnglish: Bool = true
@@ -816,6 +824,7 @@ final class AppModel {
             if oldValue != selectedCueUID {
                 flushPendingCueEdits()
                 lineSelection = LineSelection()
+                if cueToReveal?.uid != selectedCueUID { cueToReveal = nil }
             }
             syncMenuState()
         }
@@ -1460,6 +1469,7 @@ final class AppModel {
             hasAnyCues: hasExportableJob,
             hasSubCompareRows: !subCompareRows.isEmpty,
             isSubCompareActive: sidebar == .subCompare,
+            isSTTCompareActive: sidebar == .sttCompare,
             canPolishLine: canPolish,
             selectedLineCount: lineSelection.ids.count,
             isExtracting: isExtracting,

@@ -29,11 +29,11 @@ extension AppModel {
         )
     }
 
-    /// The cue's zone cut from its still. Falls back to the saved crop only when the source video cannot be
-    /// read.
-    func loadStillCrop(for descriptor: CueStillDescriptor) async -> CGImage? {
+    /// The cue's zone, or the whole frame in small, cut from its still. Falls back to the saved crop only when the
+    /// source video cannot be read.
+    func loadStillCrop(_ part: CueStillLoader.Part = .zone, for descriptor: CueStillDescriptor) async -> CGImage? {
         if !descriptor.prefersSavedCrop,
-           let crop = await cueStills.crop(for: descriptor, ffmpeg: dependencies.probes[.ffmpeg]?.executablePath) {
+           let crop = await cueStills.crop(part, for: descriptor, ffmpeg: dependencies.probes[.ffmpeg]?.executablePath) {
             return Task.isCancelled ? nil : crop
         }
         guard !Task.isCancelled else { return nil }
@@ -45,7 +45,7 @@ extension AppModel {
         // The synthetic frame shows sample dialogue, so it stands in for a real cue only in test stores.
         guard !Task.isCancelled, Store.isOverridden,
               let preview = await syntheticStill(for: descriptor), !Task.isCancelled else { return nil }
-        return CueStillLoader.crop(preview, to: descriptor.zone) ?? preview
+        return part.cut(from: preview, for: descriptor) ?? preview
     }
 
     /// Full video frame at the middle of the cue, or a synthetic preview when the source video cannot be read.
@@ -183,7 +183,7 @@ extension AppModel {
 
     /// 12-21b Measures rendered pixel width for one cue against the active job's Show Preset ASS style profile.
     func renderedWidthReport(for cue: SubtitleCue) -> RenderedCueWidthReport? {
-        guard !cue.isNoise, !cue.isTypeset,
+        guard !cue.isNoise, !cue.isSign,
               !cue.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let job = fetchJob(uid: cue.jobUID),
               let preset = resolvedPreset(for: job)
@@ -258,6 +258,7 @@ extension AppModel {
         newCue.hasLowTimingConfidence = cue.hasLowTimingConfidence
         newCue.timingWarningReason = cue.timingWarningReason
         newCue.stage2Confidence = cue.stage2Confidence
+        newCue.follow(cue)
         let newUID = newCue.uid
         container.mainContext.insert(newCue)
         reindexCues(for: cue.jobUID)
@@ -331,6 +332,7 @@ extension AppModel {
         newCue.hasLowTimingConfidence = cue.hasLowTimingConfidence
         newCue.timingWarningReason = cue.timingWarningReason
         newCue.stage2Confidence = cue.stage2Confidence
+        newCue.follow(cue)
         let newUID = newCue.uid
         container.mainContext.insert(newCue)
         reindexCues(for: cue.jobUID)
@@ -345,21 +347,12 @@ extension AppModel {
         guard let cue = fetchCue(uid: uid) else { return }
         guard cue.cueLocks.permits(structural: true) else { lastBatchSkippedLockedCount = 1; return }
         guard let job = fetchJob(uid: cue.jobUID) else { return }
-        let previous = CueBatchState(job, cues: fetchCues(for: cue.jobUID), selection: selectedCueUID)
         let siblings = fetchCues(for: cue.jobUID)
-            .sorted { $0.index < $1.index }
-        let nextSel: UUID?
-        if let idx = siblings.firstIndex(where: { $0.uid == uid }) {
-            if idx + 1 < siblings.count {
-                nextSel = siblings[idx + 1].uid
-            } else if idx > 0 {
-                nextSel = siblings[idx - 1].uid
-            } else {
-                nextSel = nil
-            }
-        } else {
-            nextSel = nil
-        }
+        let previous = CueBatchState(job, cues: siblings, selection: selectedCueUID)
+        // STT Compare can show the lines in an order of its own.
+        let rows = sidebar == .sttCompare && sttCompareRows.contains(uid) ? sttCompareRows : siblings.map(\.uid)
+        let place = rows.firstIndex(of: uid) ?? 0
+        let nextSel = rows.dropFirst(place + 1).first ?? rows.prefix(place).last
 
         container.mainContext.delete(cue)
         reindexCues(for: previous.jobID)
@@ -744,7 +737,7 @@ extension AppModel {
             SubtitleRewrapInput(
                 id: cue.uid, startMs: cue.startMs, endMs: cue.endMs, text: cue.editedText,
                 isTopZone: cue.zoneRaw == "top", speaker: cue.sttSpeakerLabel,
-                isTypeset: cue.isTypeset || cue.isTypesetSweepProbe,
+                isTypeset: cue.isSign,
                 isNoise: cue.isNoise || cue.isMissingLineProbe,
                 isLocked: cue.isDualSpeaker,
                 locks: cue.cueLocks
@@ -1019,11 +1012,7 @@ extension AppModel {
     /// QC Fix-It candidates for one job, matching the export sheet's QC inputs. Callers flush pending
     /// edits first when the result feeds a Fix-It sheet.
     func qcInputs(forJob jobUID: UUID) -> [SubtitleQCCueInput] {
-        fetchCues(for: jobUID).map {
-            var input = SubtitleQCCueInput(id: $0.uid, exportable: ExportableSubtitleCue(record: $0))
-            input.locks = $0.cueLocks
-            return input
-        }
+        fetchCues(for: jobUID).map(SubtitleQCCueInput.init(record:))
     }
 
     /// Commits checked QC Fix-It proposals as one `⌘Z` step (with redo).

@@ -305,6 +305,12 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
     public var cueLocksRawValue: Int
     public var wasEscalated: Bool
     public var escalatedByModel: String?
+    // 18b. Nil until someone uses them, so archives from before still open and look the same.
+    public var isSignMarked: Bool?
+    public var signComment: String?
+    /// The place in STT Compare's list after a drag.
+    public var listOrder: Int?
+    public var dismissedHygieneRaw: String?
 
     public var cueLocks: CueLockFlags {
         CueLockFlags(intRawValue: cueLocksRawValue)
@@ -362,7 +368,11 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         isBookmarked: Bool = false,
         cueLocksRawValue: Int = 0,
         wasEscalated: Bool = false,
-        escalatedByModel: String? = nil
+        escalatedByModel: String? = nil,
+        isSignMarked: Bool = false,
+        signComment: String = "",
+        listOrder: Int = 0,
+        dismissedHygieneRaw: String = ""
     ) {
         self.uid = uid
         self.jobUID = jobUID
@@ -416,6 +426,10 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         self.cueLocksRawValue = cueLocksRawValue
         self.wasEscalated = wasEscalated
         self.escalatedByModel = escalatedByModel
+        self.isSignMarked = isSignMarked ? true : nil
+        self.signComment = signComment.isEmpty ? nil : signComment
+        self.listOrder = listOrder == 0 ? nil : listOrder
+        self.dismissedHygieneRaw = dismissedHygieneRaw.isEmpty ? nil : dismissedHygieneRaw
     }
 }
 

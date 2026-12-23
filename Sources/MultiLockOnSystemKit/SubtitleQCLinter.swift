@@ -82,6 +82,8 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
     public var styleName: String?
     /// 12-21b independent per-cue locks; cues with `.text` locked are skipped by mechanical text fixes.
     public var locks: CueLockFlags
+    /// 18b: IDs of the `SubtitleHygieneRule`s that someone dismissed for this cue.
+    public var dismissedRuleIDs: Set<String>
 
     public init(
         id: UUID = UUID(),
@@ -93,7 +95,8 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
         isTypeset: Bool = false,
         isNoise: Bool = false,
         styleName: String? = nil,
-        locks: CueLockFlags = []
+        locks: CueLockFlags = [],
+        dismissedRuleIDs: Set<String> = []
     ) {
         self.id = id
         self.index = index
@@ -105,6 +108,7 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
         self.isNoise = isNoise
         self.styleName = styleName
         self.locks = locks
+        self.dismissedRuleIDs = dismissedRuleIDs
     }
 
     /// The `[V4+ Styles]` name this event uses.
@@ -112,7 +116,7 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
         styleName ?? (isTypeset ? "Typeset" : (zone == .top ? "Top" : "Default"))
     }
 
-    public init(id: UUID = UUID(), exportable: ExportableSubtitleCue, locks: CueLockFlags = []) {
+    public init(id: UUID = UUID(), exportable: ExportableSubtitleCue, locks: CueLockFlags = [], dismissedRuleIDs: Set<String> = []) {
         self.id = id
         self.index = exportable.index
         self.startMs = exportable.startMs
@@ -121,7 +125,9 @@ public struct SubtitleQCCueInput: Identifiable, Equatable, Sendable {
         self.text = exportable.text
         self.isTypeset = exportable.isTypeset
         self.isNoise = exportable.isNoise
+        self.styleName = exportable.isSign ? ASSExporter.signStyleName : nil
         self.locks = locks
+        self.dismissedRuleIDs = dismissedRuleIDs
     }
 }
 
@@ -164,6 +170,8 @@ public struct SubtitleQCIssue: Identifiable, Equatable, Sendable {
 /// Aggregated result returned by `SubtitleQCLinter.lint(...)`.
 public struct SubtitleQCReport: Equatable, Sendable {
     public var issues: [SubtitleQCIssue]
+    /// 18b: hygiene warnings that someone dismissed. They are not in `issues`.
+    public var dismissedCount = 0
 
     public var errorCount: Int {
         issues.filter { $0.severity == .error }.count
@@ -192,8 +200,9 @@ public struct SubtitleQCReport: Equatable, Sendable {
         issues.filter { $0.category == category }
     }
 
-    public init(issues: [SubtitleQCIssue] = []) {
+    public init(issues: [SubtitleQCIssue] = [], dismissedCount: Int = 0) {
         self.issues = issues
+        self.dismissedCount = dismissedCount
     }
 }
 
@@ -235,6 +244,7 @@ public enum SubtitleQCLinter: Sendable {
         guard !activeCues.isEmpty else { return SubtitleQCReport(issues: []) }
 
         var issues: [SubtitleQCIssue] = []
+        var dismissedCount = 0
 
         struct ShiftedCue {
             let cue: SubtitleQCCueInput
@@ -260,21 +270,26 @@ public enum SubtitleQCLinter: Sendable {
 
             let rawText = String(decoding: cue.text.utf16.prefix(2000), as: UTF16.self)
             let visibleLines = extractVisibleLines(from: rawText)
-            let visibleFlat = visibleLines.joined(separator: " ")
             let visibleCharCount = visibleLines.reduce(0) { $0 + $1.count }
 
-            // Rule 5a: Empty text
-            if visibleCharCount == 0 {
+            // Rule 5: punctuation, spacing, empty text, unclosed italics and leaked Japanese punctuation. The same findings
+            // show as warnings in STT Compare, where they can be dismissed.
+            for finding in SubtitleHygieneEngine.findings(for: cue, includingDismissed: true) {
+                guard !cue.dismissedRuleIDs.contains(finding.ruleID) else {
+                    dismissedCount += 1
+                    continue
+                }
                 issues.append(
                     SubtitleQCIssue(
-                        id: "qc-empty-\(cue.id.uuidString)",
-                        severity: .error,
-                        category: .punctuationHygiene,
+                        id: "qc-\(finding.id)",
+                        severity: finding.rule.severity,
+                        category: finding.rule.category,
                         cueIndex: cue.index,
                         cueID: cue.id,
                         timecodeLabel: timecode,
-                        summary: "Empty subtitle text",
-                        measuredValue: "0 chars"
+                        summary: finding.message,
+                        measuredValue: finding.excerpt,
+                        fixKind: finding.isAutoFixable ? finding.rule.fixKind : nil
                     )
                 )
             }
@@ -367,62 +382,6 @@ public enum SubtitleQCLinter: Sendable {
                             timecodeLabel: timecode,
                             summary: "Single line exceeds \(maxLineCharacters) characters",
                             measuredValue: "\(longest) chars"
-                        )
-                    )
-                }
-            }
-
-            // Rule 5b: Punctuation & tag hygiene
-            if visibleCharCount > 0 {
-                if let tagProblem = detectUnclosedTags(in: rawText) {
-                    issues.append(
-                        SubtitleQCIssue(
-                            id: "qc-tags-\(cue.id.uuidString)",
-                            severity: .error,
-                            category: .punctuationHygiene,
-                            cueIndex: cue.index,
-                            cueID: cue.id,
-                            timecodeLabel: timecode,
-                            summary: tagProblem.summary,
-                            measuredValue: tagProblem.token,
-                            fixKind: !cue.isTypeset && italicRepairNeeded(in: rawText) ? .repairItalics : nil
-                        )
-                    )
-                }
-
-                if let punctProblem = detectPunctuationGlitch(in: visibleFlat, rawText: rawText) {
-                    let isSpacing = punctProblem.token == "double space" || punctProblem.token == "whitespace"
-                    issues.append(
-                        SubtitleQCIssue(
-                            id: "qc-punct-\(cue.id.uuidString)",
-                            severity: .warning,
-                            category: .punctuationHygiene,
-                            cueIndex: cue.index,
-                            cueID: cue.id,
-                            timecodeLabel: timecode,
-                            summary: punctProblem.summary,
-                            measuredValue: punctProblem.token,
-                            fixKind: isSpacing && !cue.isTypeset && SubtitleQCFixEngine.collapsingSpaces(in: rawText) != rawText ? .collapseSpaces : nil
-                        )
-                    )
-                }
-            }
-
-            // 12-18 Rule 6: leaked full-width Japanese punctuation in English dialogue (outside `{…}`).
-            if !cue.isTypeset {
-                let leaked = leakedJapanesePunctuation(in: rawText)
-                if !leaked.isEmpty {
-                    issues.append(
-                        SubtitleQCIssue(
-                            id: "qc-jpunct-\(cue.id.uuidString)",
-                            severity: .error,
-                            category: .japanesePunctuation,
-                            cueIndex: cue.index,
-                            cueID: cue.id,
-                            timecodeLabel: timecode,
-                            summary: "Full-width Japanese punctuation in English dialogue",
-                            measuredValue: leaked.map { $0 == "\u{3000}" ? "ideographic space" : String($0) }.joined(separator: " "),
-                            fixKind: .normalizeJapanesePunctuation
                         )
                     )
                 }
@@ -540,7 +499,7 @@ public enum SubtitleQCLinter: Sendable {
             return lhs.id < rhs.id
         }
 
-        return SubtitleQCReport(issues: issues)
+        return SubtitleQCReport(issues: issues, dismissedCount: dismissedCount)
     }
 
     // MARK: - Inspection Helpers
@@ -561,7 +520,7 @@ public enum SubtitleQCLinter: Sendable {
             .filter { !$0.isEmpty }
     }
 
-    private static func detectUnclosedTags(in rawText: String) -> (summary: String, token: String)? {
+    static func unclosedItalics(in rawText: String) -> (summary: String, token: String)? {
         let rawText = String(decoding: rawText.utf16.prefix(2000), as: UTF16.self)
         // Check mismatched HTML <i>...</i>
         if htmlItalicBalance(in: rawText) != 0 {
@@ -594,13 +553,6 @@ public enum SubtitleQCLinter: Sendable {
         return !prefixVisible.isEmpty && !hasCloser
     }
 
-    /// True when closing the italics at the end of the cue resolves the tag finding without any visible
-    /// change (missing `</i>` closers or a trailing unclosed `{\i1}`). Stray closers are ambiguous and left alone.
-    static func italicRepairNeeded(in rawText: String) -> Bool {
-        let rawText = String(decoding: rawText.utf16.prefix(2000), as: UTF16.self)
-        return htmlItalicBalance(in: rawText) > 0 || hasUnclosedInlineASSItalic(in: rawText)
-    }
-
     // MARK: - 12-18 Anime Release Helpers
 
     /// Leaked full-width punctuation, in order of first appearance, on visual lines that read as English
@@ -618,6 +570,13 @@ public enum SubtitleQCLinter: Sendable {
 
     /// More Latin letters than kana, kanji or hangul. A line with no Latin letters never qualifies.
     public static func isLatinDominant(_ line: String) -> Bool {
+        let letters = letterCounts(in: line)
+        return letters.latin > letters.cjk
+    }
+
+    static func hasJapaneseLetters(_ line: String) -> Bool { letterCounts(in: line).cjk > 0 }
+
+    private static func letterCounts(in line: String) -> (latin: Int, cjk: Int) {
         var latin = 0
         var cjk = 0
         for scalar in line.unicodeScalars {
@@ -631,7 +590,7 @@ public enum SubtitleQCLinter: Sendable {
                 continue
             }
         }
-        return latin > 0 && latin > cjk
+        return (latin, cjk)
     }
 
     /// The first unclosed `{`, stray `}` or nested `{` inside an override block. `\{` and `\}` outside a
@@ -757,31 +716,6 @@ public enum SubtitleQCLinter: Sendable {
             segment.kind == .overrideBlock
                 && segment.text.range(of: #"\\(?:pos|move|an?\d)"#, options: .regularExpression) != nil
         }
-    }
-
-    private static func detectPunctuationGlitch(in visibleFlat: String, rawText: String) -> (summary: String, token: String)? {
-        let visibleFlat = String(decoding: visibleFlat.utf16.prefix(2000), as: UTF16.self)
-        // Double period `..` excluding valid ellipses `...`
-        if visibleFlat.range(of: #"(?<!\.)\.\.(?!\.)"#, options: .regularExpression) != nil {
-            return ("Accidental double period ('..')", "..")
-        }
-        if visibleFlat.contains(",,") {
-            return ("Accidental double comma (',,')", ",,")
-        }
-        if visibleFlat.range(of: #"\?\?!|!!\?"#, options: .regularExpression) != nil {
-            return ("Malformed repeated punctuation ('??!' / '!!?')", "??!")
-        }
-        if visibleFlat.contains("  ") {
-            return ("Repeated consecutive spaces", "double space")
-        }
-        let rawLines = rawText
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\\N", with: "\n")
-            .components(separatedBy: "\n")
-        if rawLines.contains(where: { $0.hasPrefix("  ") || $0.hasSuffix("  ") }) {
-            return ("Leading or trailing double spaces", "whitespace")
-        }
-        return nil
     }
 
     private static func countMatches(of pattern: String, in text: String, caseInsensitive: Bool) -> Int {

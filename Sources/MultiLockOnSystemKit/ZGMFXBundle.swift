@@ -195,6 +195,9 @@ public struct ZGMFXCue: Identifiable, Codable, Hashable, Sendable {
     public var isBookmarked: Bool
     public var userApprovedText: Bool
     public var userApprovedTiming: Bool
+    /// 18b: nil unless the cue is tagged as a sign, so bundles without signs look as they did before.
+    public var isSign: Bool?
+    public var signComment: String?
 
     public init(
         id: UUID = UUID(),
@@ -214,7 +217,9 @@ public struct ZGMFXCue: Identifiable, Codable, Hashable, Sendable {
         isVerified: Bool = false,
         isBookmarked: Bool = false,
         userApprovedText: Bool = false,
-        userApprovedTiming: Bool = false
+        userApprovedTiming: Bool = false,
+        isSign: Bool = false,
+        signComment: String = ""
     ) {
         self.id = id
         self.index = index
@@ -234,6 +239,8 @@ public struct ZGMFXCue: Identifiable, Codable, Hashable, Sendable {
         self.isBookmarked = isBookmarked
         self.userApprovedText = userApprovedText
         self.userApprovedTiming = userApprovedTiming
+        self.isSign = isSign ? true : nil
+        self.signComment = isSign && !signComment.isEmpty ? signComment : nil
     }
 }
 

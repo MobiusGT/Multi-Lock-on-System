@@ -247,7 +247,7 @@ public struct EpisodeExportRecord: Codable, Equatable, Identifiable, Sendable {
             return lhs.id.uuidString < rhs.id.uuidString
         }
         for cue in ordered {
-            let line = [
+            var fields = [
                 cue.id.uuidString,
                 "\(cue.startMs)",
                 "\(cue.endMs)",
@@ -258,8 +258,10 @@ public struct EpisodeExportRecord: Codable, Equatable, Identifiable, Sendable {
                 cue.isTypeset ? "1" : "0",
                 cue.isNoise ? "1" : "0",
                 cue.speakerLabel ?? "",
-            ].joined(separator: "\u{1F}") + "\u{1E}"
-            hasher.update(data: Data(line.utf8))
+            ]
+            // Only signs add a field, so records from before sign tags still match their cues.
+            if cue.isSign { fields.append("sign:\(cue.signComment ?? "")") }
+            hasher.update(data: Data((fields.joined(separator: "\u{1F}") + "\u{1E}").utf8))
         }
         let digest = hasher.finalize()
         var value: UInt64 = 0

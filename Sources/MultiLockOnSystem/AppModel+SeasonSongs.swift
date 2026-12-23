@@ -48,7 +48,7 @@ extension AppModel {
 
     /// Signs and noise over a song are not its lyrics.
     private func songCues(_ cues: [SubtitleCue]) -> [SeasonSongCue] {
-        cues.filter { !$0.isNoise && !$0.isTypeset }.map {
+        cues.filter { !$0.isNoise && !$0.isSign }.map {
             SeasonSongCue(id: $0.uid, startMs: $0.startMs, endMs: $0.endMs, text: $0.editedText, locks: $0.cueLocks)
         }
     }

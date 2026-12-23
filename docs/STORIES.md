@@ -827,7 +827,7 @@ Status: done
 
 ---
 
-## Milestone 12 — `v1.2.0` (`S-060`–`S-097`)
+## Milestone 12 — `v1.2.0` (`S-060`–`S-098`)
 
 > Every checkpoint from `12-1a` to `12-22` plus `12s`, and the audit checkpoints that followed. Each story lists its checkpoint and commits. Third-party projects are credited in `THIRD_PARTY_NOTICES.md`. Live Human QA on the release `.dmg` precedes the `v1.2.0` tag.
 
@@ -1172,7 +1172,7 @@ Acceptance:
 - [unit] `TheaterQCInlineEditTests`: one click deletes a line in **Bands** and **Overlay**, one `⌘Z` restores the whole cue, and a locked cue refuses with a notice.
 - [unit] `TheaterQCInlineEditTests`: buttons that show their own state add no message. **Find & Replace** pauses playback.
 - [unit] `FindReplaceTrackEngineTests`, `FindReplaceAndCastImportTests`: **Replace All** corrects `eng`, `enm` or both, keeps locked cues and honorifics, and undoes in one step. A season rule is saved once and corrects the next episode.
-- [unit] `AnimeCastImportEngineTests`: links, titles, pages, the Jikan fallback, name order, duplicates and errors, all from fixtures.
+- [unit] `AnimeCastImportEngineTests`: links, titles, pages, the MyAnimeList fallback, name order, duplicates and errors, all from fixtures.
 - [unit] `Stage1TimingAccuracyTests`, `Stage1DecoderTests`: a scan ends as soon as its decoder exits. It could wait forever.
 - [unit] `TheaterQCWindowTests`: an adaptive color resolves off the main thread. Doing so could end the app.
 - [snap] In **Overlay**, a visible bar never covers a subtitle or its delete button.
@@ -1209,6 +1209,24 @@ Acceptance:
 - [unit] `SubCompareDiffTests`: exact characters stand apart from the rest of a changed word, also for split words, times and older saved comparisons. Without them, both lines read the same.
 - [snap] A selected Sub Compare track has a 2 pt outline and the same background as the others, in Light and Dark.
 - [snap] The anime results, a cast and the 4-bit, 5-bit and 6-bit model names fit at 880×560 and 1160×760 without cut-off labels.
+Status: done
+
+### S-098 STT Compare studio, sign export & punctuation fixes
+As the user, I correct lines beside their frame, tag on-screen text for typesetting, join the halves of a line that another one interrupts, fix punctuation in one click, and empty the workspace for a new project.
+Checkpoint: `18b`
+Screens: stt-compare, export, presets-glossary
+Depends: S-025, S-040, S-093, S-097
+Acceptance:
+- [unit] `STTCompareStudioTests`: **Clear All** empties the episode or only its audio results, and leaves no selection, filter, picture or dismissed warning behind. One `⌘Z` brings the lines back with their locks.
+- [unit] `STTCompareStudioTests`, `SignTagExportTests`: a sign tag and its comment are saved and undone. `.ass` gives signs a plain `sign` style and a `Comment:` note. Without signs it stays byte-identical.
+- [unit] `STTCompareStudioTests`, `CueListOrderEngineTests`: moving a line changes no time and survives a reload. **Combine with Next** joins it with the row below and leaves the line between alone.
+- [unit] `STTCompareStudioTests`, `STTCompareInteractionTests`: while no episode is selected, each one keeps its lines together. Lines move and combine only inside it, and the buttons above the list work on the episode of the selected line.
+- [unit] `STTCompareInteractionTests`: the new buttons of a line work in the cards, the table and the gallery, and **Auto-Fix Hygiene** also in the export sheet. Each press is one undo step.
+- [unit] `STTCompareInteractionTests`: on the real page, clicking and typing never scroll the list, and **Next Mismatch** and other jumps do. A handle drags its line, scrolls at the edge and gives up on `Esc`.
+- [unit] `STTCompareInteractionTests`: **List** and **Gallery** keep the selected line. `←` and `→` step through the gallery and the full frame, and belong to the text box while someone types. Locked text stays as it is. In the smallest window, the gallery shows a line with its warning and transcripts in full.
+- [unit] `SubtitleHygieneEngineTests`, `STTCompareStudioTests`: spacing and punctuation errors are found, and valid dialogue, numbers and abbreviations are left alone. **Fix** and **Auto-Fix Hygiene** undo in one step and skip locked text. A dismissed warning stays away in STT Compare and Pre-Export QC until it is restored.
+- [unit] `AnimeCastImportEngineTests`: Tenrai answers when AniList cannot, and jikan-edge when both cannot. A busy service is left alone for as long as it asks.
+- [snap] Cards, table, Gallery, the full frame, **Clear All**, Pre-Export QC and the cast sheet fit at 880×560 and 1160×760 in Light and Dark without cut-off labels.
 Status: done
 
 ---

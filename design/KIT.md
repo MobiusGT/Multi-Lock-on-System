@@ -43,6 +43,7 @@ Inline token-level diff bar in **Flagged Review** comparing Engine A baseline te
   2. **Editable OCR Layer:** Always-editable multi-line text field (`⌘Return` Verify & advance, `⌘I` Italic, `⇧⌘T` Top Zone, `⇧⌘D` Dual Speaker).
   3. **Toggleable STT Layers (0–3 sub-rows):** Original Transcript, Romanization, and English STT Translation (`sparkles` marked when model-generated) with `Copy to Editor` and `Insert Below` buttons.
 - **States:** `rest`, `selected` (accent border following `@Environment(\.appearsActive)`), `verified` (subtle green check badge), `flagged` (reason badges), `playingAudio` (active playhead scrub bar), `disabled`.
+- **Optional parts:** a `RowHandle` that drags the row (an accent line shows where it goes), the violet `SignBadge` with **Mark as Sign** and its comment field, and a `HygieneCallout` with **Fix** and **×** below the text.
 
 ### 4. `PsychoFramePlayerView`
 Embedded `PsychoFrame` video preview and transport chrome in **Sub Compare** (`⌘6`), Timing Fixer, AI Drafts, Karaoke, the Blu-ray playlist picker and the Pop-Out Monitor.

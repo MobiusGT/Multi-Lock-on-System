@@ -127,6 +127,10 @@ enum Surface {
         highContrastDarkAlpha: 0.28
     )
 
+    /// Lines tagged as signs. Never the blue of the Top badge, which says where a line sits.
+    static let sign = track4Ink
+    static let signFill = track4Fill
+
     // Sub Compare Track 1..4 identity inks & soft fills (four-appearance adaptive).
     static let track1Ink = info
     static let track2Ink = success

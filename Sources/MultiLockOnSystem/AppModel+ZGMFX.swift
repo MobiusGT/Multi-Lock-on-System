@@ -536,7 +536,8 @@ extension ZGMFXCue {
             isItalic: cue.isItalic, isDualSpeaker: cue.isDualSpeaker, isNoise: cue.isNoise,
             isTypeset: cue.isTypeset, typesetCategory: cue.typesetCategory, flagReasons: cue.flagReasons,
             isVerified: cue.isVerified, isBookmarked: cue.isBookmarked,
-            userApprovedText: cue.userApprovedText, userApprovedTiming: cue.userApprovedTiming
+            userApprovedText: cue.userApprovedText, userApprovedTiming: cue.userApprovedTiming,
+            isSign: cue.isTaggedSign, signComment: cue.signComment
         )
     }
 }
@@ -551,6 +552,8 @@ extension SubtitleCue {
         )
         sttSpeakerLabel = cue.speakerLabel
         isTypeset = cue.isTypeset
+        isSignMarked = cue.isSign ?? false
+        signComment = cue.signComment ?? ""
         typesetCategory = cue.typesetCategory
         isBookmarked = cue.isBookmarked
         userApprovedText = cue.userApprovedText

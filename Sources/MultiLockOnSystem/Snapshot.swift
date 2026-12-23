@@ -199,6 +199,10 @@ enum Snapshot {
                     capture(to: "\(dir)/stt-compare-table-\(mode).png")
                     model.sttCompareLayout = .cards
                 }
+                if only == nil || only?.contains("stt-studio") == true {
+                    resize()
+                    await captureSTTStudio(model: model, dir: dir, mode: mode, checks: mode == modes.last)
+                }
                 // The page loop shows Sub Compare with its video. This page shows the rows with differences, from the first one.
                 if only == nil || only?.contains("sub-compare-diff") == true {
                     resize()
@@ -325,8 +329,11 @@ enum Snapshot {
     }
 
     /// `scrolled` pages run under the toolbar on purpose, so the layout check skips its top edge. With `isKey` off,
-    /// the window that is key stays key, and `window` shows how it looks behind it.
-    private static func capture(to path: String, window: NSWindow? = nil, scrolled: Bool = false, isKey: Bool = true) {
+    /// the window that is key stays key, and `window` shows how it looks behind it. With `probes` off, only the labels are
+    /// checked: a list that has scrolled below its header overlaps it.
+    private static func capture(
+        to path: String, window: NSWindow? = nil, scrolled: Bool = false, isKey: Bool = true, probes: Bool = true
+    ) {
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         guard let window = window ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else {
             print("SNAPSHOT no window")
@@ -342,7 +349,7 @@ enum Snapshot {
             window: size,
             contentTop: scrolled || window.isSheet || window === settingsWindow
                 ? nil : size.height - window.contentLayoutRect.maxY,
-            onlyArea: window === settingsWindow ? "settings" : nil
+            onlyArea: window === settingsWindow ? "settings" : probes ? nil : ""
         )
         try? FileManager.default.removeItem(atPath: path)
 
@@ -464,6 +471,40 @@ enum Snapshot {
         await captureSheet("sheet-cast-import-error")
         model.animeCastImport = nil
         await waitForClose()
+        // The same sheet while AniList is down, and then while Tenrai is down too. They write their keys and names differently.
+        for source in [AnimeCastSource.tenrai, .jikanEdge] {
+            let isTenrai = source == .tenrai, id = isTenrai ? "mal_id" : "malId"
+            let shows = titles.enumerated().map { index, title in
+                let year = isTenrai
+                    ? #""title_english":\#(title.english.map { "\"\($0)\"" } ?? "null"),"title_japanese":"\#(title.native)","year":\#(title.year)"#
+                    : #""startDate":"\#(title.year)-04-03""#
+                return #"{"\#(id)":\#(index + 1),"title":"\#(title.romaji)","type":"\#(title.format)","episodes":\#(title.episodes),\#(year)}"#
+            }
+            let people = names.enumerated().map { index, name in
+                let person = #""\#(id)":\#(index),"name":"\#(name.2.isEmpty ? name.0 : "\(name.2), \(name.1)")""#
+                return #"{\#(isTenrai ? #""character":{\#(person)}"# : person),"role":"\#(name.4.capitalized)"}"#
+            }
+            let answers = (
+                search: Data(#"{"data":[\#(shows.joined(separator: ","))]}"#.utf8), detail: Data(#"{"data":\#(shows[0])}"#.utf8),
+                cast: Data(#"{"data":[\#(people.joined(separator: ","))]}"#.utf8)
+            )
+            let host = isTenrai ? "api.tenrai.org" : "jikan.lucashdo.com"
+            let fallback = AnimeCastImportSession(
+                presetUID: model.selectedPresetUID ?? model.fetchPresets().first?.uid,
+                engine: AnimeCastImportEngine { request in
+                    guard let url = request.url, url.host() == host else { throw URLError(.cannotFindHost) }
+                    return url.query() != nil ? answers.search : url.lastPathComponent == "characters" ? answers.cast : answers.detail
+                }
+            )
+            model.animeCastImport = fallback
+            fallback.input = "Sample Hunter Academy"
+            fallback.search()
+            await captureSheet("sheet-cast-import-\(source.title.lowercased())-results")
+            if let first = fallback.results.first { fallback.loadCast(of: first.id) }
+            await captureSheet("sheet-cast-import-\(source.title.lowercased())")
+            model.animeCastImport = nil
+            await waitForClose()
+        }
         // The Show Glossary card with its import button sits further down the page.
         scrollToEnd()
         try? await Task.sleep(for: .seconds(0.6))
@@ -473,22 +514,285 @@ enum Snapshot {
         try? await Task.sleep(for: .seconds(0.4))
     }
 
-    /// Scrolls the page's largest scroll view to its last line.
-    private static func scrollToEnd() {
-        func scrollViews(in view: NSView) -> [NSScrollView] {
-            view.subviews.flatMap { ($0 as? NSScrollView).map { [$0] } ?? scrollViews(in: $0) }
-        }
-        guard let root = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet })?.contentView,
-              let page = scrollViews(in: root).max(by: { $0.frame.width < $1.frame.width }), let document = page.documentView else { return }
+    private static func views<Kind: NSView>(_ kind: Kind.Type, in root: NSView?) -> [Kind] {
+        root?.subviews.flatMap { ($0 as? Kind).map { [$0] } ?? views(kind, in: $0) } ?? []
+    }
+
+    /// The scroll view that holds a page or a sheet.
+    private static func mainScrollView(in window: NSWindow?) -> NSScrollView? {
+        views(NSScrollView.self, in: window?.contentView).max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+    }
+
+    /// Scrolls the page to its last line, or until a probe is in its middle.
+    private static func scrollToEnd(of window: NSWindow? = nil, orTo probe: String? = nil) {
+        let window = window ?? NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
+        guard let root = window?.contentView, let page = mainScrollView(in: window), let document = page.documentView else { return }
         let end = max(0, document.frame.height - page.contentView.bounds.height + page.contentInsets.bottom)
-        page.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? end : 0))
+        var target = document.isFlipped ? end : 0
+        if let probe = probe.flatMap({ GridProbes.shared.probes["probe:\($0)"] }) {
+            let middle = root.bounds.height - page.convert(page.bounds, to: nil).midY
+            target = min(max(0, page.contentView.bounds.minY + probe.y + probe.height / 2 - middle), end)
+        }
+        page.contentView.scroll(to: NSPoint(x: 0, y: target))
         page.reflectScrolledClipView(page.contentView)
+    }
+
+    // MARK: STT Compare
+
+    /// 18b: an episode with real frames. One line is split in two halves, with a line at the top of the picture between them.
+    private static func openSTTStudioSample(model: AppModel) async -> ClipSample? {
+        guard let ffmpeg = model.dependencies.probes[.ffmpeg]?.executablePath,
+              let clip = await makeTheaterQCClip(ffmpeg: ffmpeg) else {
+            print("SNAPSHOT missing stt-studio: FFmpeg could not make the test clip")
+            return nil
+        }
+        let context = model.container.mainContext
+        let job = ExtractionJob(title: "Sample Episode 02", sourcePath: clip.path, status: .completed)
+        let lines: [(text: String, start: Int, end: Int, original: String, romaji: String, english: String)] = [
+            ("Hold the gate until the last ship", 500, 1_700, "最後の船が出るまで", "Saigo no fune ga deru made", "Until the last ship"),
+            ("Akari-san ,  wait for me!!", 500, 2_300, "灯さん、待って！", "Akari-san, matte!", "Akari, wait!"),
+            ("has left the harbor.", 1_700, 2_900, "門を守れ。", "Mon o mamore.", "Hold the gate."),
+            ("STORE ROOM 03", 2_900, 4_000, "", "", ""),
+            ("The key is under the lamp..", 4_000, 4_900, "鍵はもう無い。", "Kagi wa mou nai.", "The key is already gone."),
+            ("What ?  Nobody told me.", 4_900, 5_700, "え？聞いてない。", "E? Kiitenai.", "What? I haven't heard."),
+            ("So  be it.", 5_700, 6_400, "仕方ない。", "Shikata nai.", "It can't be helped."),
+            ("We leave at dawn.", 6_400, 7_100, "夜明けに出る。", "Yoake ni deru.", "We leave at dawn."),
+            ("Bring only what you can carry.", 7_100, 7_900, "持てる物だけ。", "Moteru mono dake.", "Only what you can carry."),
+            ("And the others?", 7_900, 8_500, "他の皆は？", "Hoka no minna wa?", "And everyone else?"),
+            ("They already know.", 8_500, 9_100, "もう知ってる。", "Mou shitteru.", "They already know."),
+            ("Then let's go.", 9_100, 9_700, "じゃあ行こう。", "Jaa ikou.", "Then let's go."),
+        ]
+        let cues = lines.enumerated().map { index, line in
+            SubtitleCue(
+                jobUID: job.uid, index: index + 1, startMs: line.start, endMs: line.end, engineAText: line.text, engineBText: line.text,
+                editedText: line.text, sttOriginal: line.original, sttRomanized: line.romaji, sttEnglish: line.english
+            )
+        }
+        for sign in [1, 3] { cues[sign].zoneRaw = "top" }
+        cues[3].isSignMarked = true
+        cues[3].signComment = "Sign: store plaque"
+        cues[4].flagReasonsRaw = CueFlagReason.sttMeaningDivergence.rawValue
+        cues[4].cueLocks = [.text]
+        cues[7].isVerified = true
+        context.insert(job)
+        cues.forEach(context.insert)
+        try? context.save()
+        model.sidebar = .sttCompare
+        (model.sttCompareMode, model.sttCompareLayout) = (.list, .cards)
+        model.selectedJobUID = job.uid
+        for _ in 0..<30 where model.sttCompareRows.count != cues.count { try? await Task.sleep(for: .seconds(0.1)) }
+        // Line 1 goes below line 2, next to its second half.
+        model.moveCues([cues[0].uid], to: .before(cues[2].uid))
+        model.dismissHygiene(uid: cues[6].uid)
+        return ClipSample(job: job, cues: cues, folder: clip.deletingLastPathComponent())
+    }
+
+    /// 18b: cards, table, gallery, full frame, **Clear All** and Pre-Export QC. `checks` also drives them with real events.
+    private static func captureSTTStudio(model: AppModel, dir: String, mode: String, checks: Bool) async {
+        let previous = model.selectedJobUID
+        guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }),
+              let sample = await openSTTStudioSample(model: model) else { return }
+        let uids = sample.cues.map(\.uid)
+        func sheet(_ name: String) async -> NSWindow? {
+            for _ in 0..<30 where window.attachedSheet == nil { try? await Task.sleep(for: .seconds(0.1)) }
+            try? await Task.sleep(for: .seconds(1.2))
+            if window.attachedSheet == nil { print("SNAPSHOT missing \(name)") }
+            return window.attachedSheet
+        }
+        func close(_ sheet: NSWindow) async {
+            press("\u{1B}", 53, in: sheet)
+            for _ in 0..<30 where window.attachedSheet != nil { try? await Task.sleep(for: .seconds(0.1)) }
+            report("stt-sheet-esc-\(mode)", window.attachedSheet == nil, "Esc leaves the sheet open")
+        }
+        func openClearAll() async -> NSWindow? {
+            if let button = GridProbes.shared.probes["probe:stt-clear-all"], let height = window.contentView?.bounds.height {
+                await click(at: NSPoint(x: button.x + button.width / 2, y: height - button.y - button.height / 2), in: window)
+            }
+            return await sheet("sheet-stt-clear-all")
+        }
+
+        for (cue, name) in [(1, "stt-studio"), (3, "stt-studio-sign"), (4, "stt-studio-locked")] {
+            // The first capture shows the top of the list, where a jump could scroll a tall card.
+            if cue == 1 { model.selectedCueUID = uids[cue] } else { model.goToCue(uids[cue]) }
+            try? await Task.sleep(for: .seconds(1.5))
+            capture(to: "\(dir)/\(name)-\(mode).png", probes: cue == 1)
+        }
+        model.goToCue(uids[1])
+        model.sttCompareLayout = .splitTable
+        try? await Task.sleep(for: .seconds(1))
+        capture(to: "\(dir)/stt-studio-table-\(mode).png")
+        model.sttCompareLayout = .cards
+
+        model.sttCompareMode = .gallery
+        for (cue, name) in [(1, "stt-studio-gallery"), (3, "stt-studio-gallery-sign"), (4, "stt-studio-gallery-locked")] {
+            model.goToCue(uids[cue])
+            try? await Task.sleep(for: .seconds(1.8))
+            capture(to: "\(dir)/\(name)-\(mode).png")
+        }
+        model.sttCompareMode = .list
+        model.goToCue(uids[1])
+        try? await Task.sleep(for: .seconds(1))
+
+        // The thumbnail is the first button after the handle.
+        if let handle = views(RowHandle.HandleView.self, in: window.contentView).first(where: { $0.rowID == uids[1] }) {
+            let frame = handle.convert(handle.bounds, to: nil)
+            await click(at: NSPoint(x: frame.maxX + Space.section, y: frame.midY), in: window)
+        }
+        if let frame = await sheet("sheet-stt-frame") {
+            capture(to: "\(dir)/sheet-stt-frame-\(mode).png", window: frame)
+            let rows = model.sttCompareRows
+            pressSegment("Show the next line (→)", in: frame)
+            let stepped = await wait { model.selectedCueUID == rows[1] }
+            // The button for the line before is off until the sheet shows the second line.
+            try? await Task.sleep(for: .seconds(0.6))
+            pressSegment("Show the line before (←)", in: frame)
+            let returned = await wait { model.selectedCueUID == rows[0] }
+            report("stt-frame-steps-\(mode)", stepped && returned, "next \(stepped), previous \(returned)")
+            model.goToCue(uids[3])
+            try? await Task.sleep(for: .seconds(1.5))
+            capture(to: "\(dir)/sheet-stt-frame-sign-\(mode).png", window: frame)
+            await close(frame)
+        }
+        if let dialog = await openClearAll() {
+            // An alert alone comes out white. Its window shows it.
+            capture(to: "\(dir)/sheet-stt-clear-all-\(mode).png", window: window, probes: false)
+            await close(dialog)
+            report("stt-clear-all-cancel-\(mode)", model.sttCompareRows.count == uids.count, "Cancel cleared the episode")
+        }
+        model.exportTriggerCount += 1
+        if let export = await sheet("sheet-export-hygiene") {
+            scrollToEnd(of: export, orTo: "export-hygiene")
+            try? await Task.sleep(for: .seconds(0.6))
+            capture(to: "\(dir)/sheet-export-hygiene-\(mode).png", window: export)
+            await close(export)
+        }
+        if checks { await checkSTTStudio(model: model, window: window, uids: uids, path: "\(dir)/stt-studio", mode: mode) }
+
+        // The empty workspace, cleared with the button in the dialog. ⌘Z brings every line back and ⇧⌘Z clears it again.
+        let clear = await openClearAll().flatMap { dialog in
+            views(NSButton.self, in: dialog.contentView).first { $0.title == "Clear Entire Workspace (New Project)" }
+        }
+        clear?.performClick(nil)
+        let count = { model.fetchCues(for: sample.job.uid).count }
+        let cleared = await wait { count() == 0 && window.attachedSheet == nil }
+        window.undoManager?.undo()
+        let restored = await wait { count() == uids.count }
+        window.undoManager?.redo()
+        let repeated = await wait { count() == 0 }
+        report("stt-clear-all-\(mode)", cleared && restored && repeated,
+               "button \(clear != nil), cleared \(cleared), undone \(restored), repeated \(repeated)")
+        try? await Task.sleep(for: .seconds(1))
+        capture(to: "\(dir)/stt-studio-cleared-\(mode).png")
+        await model.waitForCacheWrites()
+        sample.remove(from: model.container.mainContext)
+        model.selectedJobUID = previous
+        try? await Task.sleep(for: .seconds(0.4))
+    }
+
+    /// 18b: a click into a line, a drag by its handle and keys in the gallery, through the event loop of the running app.
+    private static func checkSTTStudio(model: AppModel, window: NSWindow, uids: [UUID], path: String, mode: String) async {
+        func handle(_ uid: UUID) -> NSRect? {
+            views(RowHandle.HandleView.self, in: window.contentView).first { $0.rowID == uid }.map { $0.convert($0.bounds, to: nil) }
+        }
+        func times() -> [Int] { uids.compactMap(model.fetchCue).flatMap { [$0.startMs, $0.endMs] } }
+        // A click or a key does nothing in a window behind another app.
+        guard await makeKey(window) else { return report("stt-checks-\(mode)", false, "another app keeps the focus") }
+        model.sttCompareLayout = .splitTable
+        model.goToCue(uids[1])
+        try? await Task.sleep(for: .seconds(1))
+
+        // The lowest text box in sight is where a list that centers would jump.
+        if let list = mainScrollView(in: window), let clip = list.superview.map({ $0.convert(list.frame, to: nil) }),
+           let field = views(NSTextField.self, in: list).map({ ($0, $0.convert($0.bounds, to: nil)) })
+            .filter({ clip.contains($0.1) }).min(by: { $0.1.minY < $1.1.minY }) {
+            let before = list.contentView.bounds.minY
+            await click(at: NSPoint(x: field.1.midX, y: field.1.midY), in: window)
+            let focused = await wait { window.firstResponder is NSTextView }
+            try? await Task.sleep(for: .seconds(0.6))
+            report("stt-click-keeps-scroll-\(mode)", focused && list.contentView.bounds.minY == before,
+                   "focused \(focused), from \(before) to \(list.contentView.bounds.minY)")
+            window.makeFirstResponder(nil)
+        } else {
+            report("stt-click-keeps-scroll-\(mode)", false, "no text box in sight")
+        }
+
+        // Down from the first row to the gap below the second, with a picture on the way.
+        let order = model.sttCompareRows, before = times(), undo = window.undoManager
+        if let start = handle(order[0]), let second = handle(order[1]), let third = handle(order[2]) {
+            // Handles sit at the top of their rows, so halfway to the next one is past the middle of the second row.
+            let end = (second.midY + third.midY) / 2
+            func post(_ type: NSEvent.EventType, _ part: CGFloat) async {
+                let event = NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: start.midX, y: start.midY + (end - start.midY) * part), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                    clickCount: 1, pressure: 1
+                )
+                if let event { NSApp.postEvent(event, atStart: false) }
+                try? await Task.sleep(for: .seconds(0.03))
+            }
+            await post(.leftMouseDown, 0)
+            for step in 1...10 { await post(.leftMouseDragged, CGFloat(step) / 10) }
+            try? await Task.sleep(for: .seconds(0.4))
+            capture(to: "\(path)-drag-\(mode).png")
+            let label = GridProbes.shared.probes["probe:drag-label"]
+            let pointer = CGPoint(x: start.midX, y: (window.contentView?.bounds.height ?? 0) - end)
+            let isBeside = label.map { hypot($0.x - pointer.x - Space.lg, $0.y - pointer.y - Space.sm) < 2 } == true
+            report("stt-drag-label-\(mode)", isBeside, "at \(label.map { "\($0.x), \($0.y)" } ?? "nowhere"), pointer at \(pointer)")
+            await post(.leftMouseUp, 1)
+        }
+        let moved = await wait { model.sttCompareRows == [order[1], order[0]] + order.dropFirst(2) }
+        report("stt-drag-\(mode)", moved && times() == before, "moved \(moved), times kept \(times() == before)")
+        undo?.undo()
+        report("stt-drag-undo-\(mode)", await wait { model.sttCompareRows == order }, "⌘Z did not restore the order")
+
+        model.sttCompareMode = .gallery
+        model.selectedCueUID = order[4]
+        try? await Task.sleep(for: .seconds(0.8))
+        press("\u{F703}", 124, in: window)
+        let stepped = await wait { model.selectedCueUID == order[5] }
+        report("stt-gallery-keys-\(mode)", stepped, "→ did not step")
+        press("\r", 36, in: window)
+        let editing = await wait { window.firstResponder is NSTextView }
+        for (key, code) in [("\u{F702}", 123), ("\u{F703}", 124), ("j", 38)] as [(String, UInt16)] { press(key, code, in: window) }
+        let typed = await wait { model.fetchCue(uid: order[5])?.editedText.contains("j") == true }
+        report("stt-gallery-typing-\(mode)", editing && typed && model.selectedCueUID == order[5],
+               "editing \(editing), “\(model.fetchCue(uid: order[5])?.editedText ?? "")”, same line \(model.selectedCueUID == order[5])")
+        window.makeFirstResponder(nil)
+        undo?.undo()
+        report("stt-gallery-undo-\(mode)", await wait { model.fetchCue(uid: order[5])?.editedText.contains("j") == false },
+               "“\(model.fetchCue(uid: order[5])?.editedText ?? "")”")
+        (model.sttCompareMode, model.sttCompareLayout) = (.list, .cards)
+        try? await Task.sleep(for: .seconds(0.6))
+    }
+
+    /// Presses the part of a segmented control that has this tooltip, as VoiceOver does it.
+    private static func pressSegment(_ help: String, in window: NSWindow) {
+        let cells = views(NSSegmentedControl.self, in: window.contentView).compactMap(\.cell)
+        let segments = cells.flatMap { $0.accessibilityChildren() ?? [] }.compactMap { $0 as? NSAccessibilityElement }
+        _ = segments.first { $0.accessibilityHelp() == help }?.accessibilityPerformPress()
+    }
+
+    /// Waits up to 2 seconds and says whether it happened.
+    private static func wait(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<40 where !condition() { try? await Task.sleep(for: .seconds(0.05)) }
+        return condition()
+    }
+
+    private static func press(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in window: NSWindow) {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+                isARepeat: false, keyCode: code
+            ) else { return }
+            NSApp.postEvent(event, atStart: false)
+        }
     }
 
     // MARK: Theater QC
 
     /// Opens a short generated clip with a burned-in line, paused on its first cues.
-    private static func openTheaterQCSample(model: AppModel) async -> TheaterQCSample? {
+    private static func openTheaterQCSample(model: AppModel) async -> ClipSample? {
         guard let ffmpeg = model.dependencies.probes[.ffmpeg]?.executablePath,
               let clip = await makeTheaterQCClip(ffmpeg: ffmpeg) else {
             print("SNAPSHOT missing theater-qc: FFmpeg could not make the test clip")
@@ -524,7 +828,7 @@ enum Snapshot {
         if model.theaterQC?.lastPlaybackTickMs != model.theaterQCPlayer.currentPlayheadMs() {
             print("SNAPSHOT missing theater-qc playback ticks")
         }
-        return TheaterQCSample(job: job, cues: cues, folder: clip.deletingLastPathComponent())
+        return ClipSample(job: job, cues: cues, folder: clip.deletingLastPathComponent())
     }
 
     /// Captures Bands, Overlay, the open editor, the notes, active modes and the pop-out monitor.
@@ -676,7 +980,7 @@ enum Snapshot {
         sample.remove(from: model.container.mainContext)
     }
 
-    private struct TheaterQCSample {
+    private struct ClipSample {
         let job: ExtractionJob
         let cues: [SubtitleCue]
         let folder: URL
@@ -844,23 +1148,8 @@ enum Snapshot {
             for _ in 0..<40 where !condition() { try? await Task.sleep(for: .seconds(0.05)) }
             return condition()
         }
-        func press(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
-            for type in [NSEvent.EventType.keyDown, .keyUp] {
-                guard let event = NSEvent.keyEvent(
-                    with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
-                    isARepeat: false, keyCode: code
-                ) else { return }
-                NSApp.postEvent(event, atStart: false)
-            }
-        }
-        // macOS may hold the focus back while another app is in use.
-        for _ in 0..<25 where !window.isKeyWindow {
-            NSRunningApplication.current.activate(options: [.activateAllWindows])
-            NSApp.activate()
-            window.makeKeyAndOrderFront(nil)
-            try? await Task.sleep(for: .seconds(0.2))
-        }
+        func press(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) { Self.press(key, code, flags, in: window) }
+        _ = await makeKey(window)
         player.pause()
         model.seekTheaterQC(toMs: 2_000)
         guard await wait({ window.isKeyWindow && !player.isPlaying && player.currentPlayheadMs() == 2_000 }) else {
@@ -905,6 +1194,17 @@ enum Snapshot {
         // It shares its row with the window's buttons.
         let row = zoom.convert(NSPoint(x: zoom.bounds.midX, y: zoom.bounds.midY), to: nil).y
         await click(at: NSPoint(x: window.frame.width - Space.lg - Space.md, y: row), in: window)
+    }
+
+    /// macOS may hold the focus back while another app is in use.
+    private static func makeKey(_ window: NSWindow) async -> Bool {
+        for _ in 0..<25 where !window.isKeyWindow {
+            NSRunningApplication.current.activate(options: [.activateAllWindows])
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(for: .seconds(0.2))
+        }
+        return window.isKeyWindow
     }
 
     private static func click(at point: NSPoint, in window: NSWindow) async {

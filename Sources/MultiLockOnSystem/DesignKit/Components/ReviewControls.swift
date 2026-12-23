@@ -5,8 +5,11 @@ import SwiftUI
 
 enum ReviewKey {
     case step(Int), play, playAV, text, timing, bookmark, edit, track(Int), verify, conflict(Int), toggleAB
+    /// ← and →, which only the gallery of STT Compare uses.
+    case side(Int)
 
     static let legend = "J/K next or previous · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. Shortcuts pause while typing."
+    static let sttCompareLegend = "J/K next or previous · ←/→ next or previous frame in Gallery · ⌥⌘↓/↑ next or previous mismatch · ⌥⌘[/] move the line up or down · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. Shortcuts pause while typing."
     static let subCompareLegend = "J/K next or previous · Space play audio clip · ⇧Space play audio & video section · T approve text · M approve timing · B bookmark · 1–4 pick a track · Return edit. Shortcuts pause while typing."
     static let timingFixerLegend = "J/K next or previous issue · Space preview with 1.5 s pre-roll · A toggle Original/Suggested A/B · M approve timing · B bookmark. Shortcuts pause while typing."
 
@@ -24,6 +27,7 @@ enum ReviewKey {
         if let digit = Int(key), (1...4).contains(digit) { self = .track(digit); return }
         if code == 49 { self = .play; return }
         guard flags.isEmpty else { return nil }
+        if code == 123 || code == 124 { self = .side(code == 124 ? 1 : -1); return }
         switch key {
         case "j": self = .step(1)
         case "k": self = .step(-1)
@@ -74,7 +78,10 @@ struct ReviewKeyMonitor: NSViewRepresentable {
                           !(window.firstResponder is NSTextView), !(window.firstResponder is NSTextField),
                           let key = ReviewKey(code: code, key: keyText, flags: flags) else { return false }
                     if repeated {
-                        guard case .step = key else { return false }
+                        switch key {
+                        case .step, .side: break
+                        default: return false
+                        }
                     }
                     return self.handle?(key) == true
                 }
@@ -120,7 +127,11 @@ struct CombineLinesButton: View {
     let selectedCount: Int
     let issue: CueCoalescingEngine.CombineIssue?
     var keepsFirst = true
+    /// Names the line below where the order of the list decides which line is next. An empty name means there is none.
+    var next: String? = nil
     let action: () -> Void
+
+    private var isLast: Bool { selectedCount < 2 && next?.isEmpty == true }
 
     var body: some View {
         Button(action: action) {
@@ -129,8 +140,11 @@ struct CombineLinesButton: View {
         }
         .controlSize(.small)
         .fixedSize()
-        .disabled(issue != nil)
-        .help(CombineLinesCopy.help(selected: selectedCount, issue: issue, keepsFirst: keepsFirst))
+        .disabled(issue != nil || isLast)
+        .help(
+            isLast ? "No other line of this episode is below this one. Drag it above another line to combine the two"
+                : CombineLinesCopy.help(selected: selectedCount, issue: issue, keepsFirst: keepsFirst, next: next)
+        )
     }
 }
 
@@ -202,6 +216,7 @@ struct CueReviewToolbar: View {
     @Binding var showWaveform: Bool
     /// Optional layout probe in the `page` area. A probed toolbar keeps a 24 pt grid row height.
     var probe: String? = nil
+    var legend = ReviewKey.legend
     let onFindReplace: () -> Void
 
     var body: some View {
@@ -255,7 +270,7 @@ struct CueReviewToolbar: View {
                 .kitMotion(.snappy, value: showWaveform)
                 .accessibilityAddTraits(showWaveform ? .isSelected : [])
                 .help("Show audio and adjust timing for the selected line")
-                InfoPopoverButton(title: "Review Shortcuts", message: ReviewKey.legend)
+                InfoPopoverButton(title: "Review Shortcuts", message: legend)
                     .padding(Space.xs)
                     .kitGlassPill()
             }
@@ -305,11 +320,11 @@ struct QuickFilterChips: View {
 
 extension SubtitleCue {
     var reviewSignReason: String? {
-        guard isTypeset || isTypesetSweepProbe || !typesetCategory.isEmpty ||
+        guard isSign || !typesetCategory.isEmpty ||
                 !sttSpeakerLabel.isEmpty || editedText.contains("{") else { return nil }
         return SubtitleTimingAuditEngine.signReason(for: TimingAuditCueInput(SubCompareCue(
             id: uid, index: index, startMs: startMs, endMs: endMs, text: editedText,
-            styleName: isTypeset || isTypesetSweepProbe ? "Typeset" : typesetCategory, actorName: sttSpeakerLabel
+            styleName: isSign ? "Typeset" : typesetCategory, actorName: sttSpeakerLabel
         )))
     }
 }
@@ -333,6 +348,10 @@ extension KitCueReviewControls {
 @Observable
 final class CueReviewIndex {
     private(set) var visible: [SubtitleCue] = []
+    /// The episodes of the list. Each keeps its place while lines come and go.
+    private(set) var episodes: [UUID] = []
+    /// The lines of each one by number, also those that a filter hides. Only for a list that follows its own order.
+    private(set) var cuesByEpisode: [UUID: [SubtitleCue]] = [:]
     private(set) var textsByJob: [UUID: [String]] = [:]
     private(set) var positions: [UUID: Int] = [:]
     private(set) var counts: [ReviewChip: Int] = [:]
@@ -344,11 +363,17 @@ final class CueReviewIndex {
     private(set) var revision = 0
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var entries: [Entry] = []
+    /// STT Compare shows the lines in the order they were dragged into. Neighbors in time stay neighbors.
+    @ObservationIgnored private let followsListOrder: Bool
+
+    init(followsListOrder: Bool = false) { self.followsListOrder = followsListOrder }
 
     private struct Entry {
         let cue: SubtitleCue
+        let place: CueListItem?
         let tags: Set<ReviewChip>
         let filters: Set<ReviewFilter>
+        let isSign: Bool
         let hasTranscript: Bool
         let fields: [String]
         let verified: Bool
@@ -360,12 +385,14 @@ final class CueReviewIndex {
         generation &+= 1
         let stamp = generation
         var texts: [UUID: [String]] = [:]
+        var found: [UUID] = []
         var byFilter: [ReviewFilter: Int] = [:]
         var adjacent: [UUID: [WaveformNeighborSpan]] = [:]
         var previous: [UUID: WaveformNeighborSpan] = [:]
         entries = withObservationTracking {
             cues.map { cue in
                 let text = cue.editedText
+                if texts[cue.jobUID] == nil { found.append(cue.jobUID) }
                 texts[cue.jobUID, default: []].append(text)
                 let sign = cue.reviewSignReason != nil
                 if !cue.isNoise && !sign {
@@ -383,8 +410,10 @@ final class CueReviewIndex {
                     modified: cue.userModifiedText || cue.userModifiedTiming, bookmarked: cue.isBookmarked, sign: sign
                 )
                 let stt = [cue.sttOriginal, cue.sttRomanized, cue.sttEnglish]
+                // The hygiene warnings of STT Compare depend on these too, so a change must bump `revision`.
+                if followsListOrder { _ = (cue.dismissedHygieneRaw, cue.cueLocks) }
                 return Entry(
-                    cue: cue, tags: tags, filters: filters,
+                    cue: cue, place: followsListOrder ? cue.listItem : nil, tags: tags, filters: filters, isSign: cue.isSign,
                     hasTranscript: !cue.isNoise && stt.contains { !$0.isEmpty },
                     fields: [text, cue.engineAText, cue.engineBText] + stt, verified: cue.isVerified && !cue.isNoise
                 )
@@ -394,6 +423,14 @@ final class CueReviewIndex {
                 guard let self, self.generation == stamp else { return }
                 self.revision &+= 1
             }
+        }
+        episodes = episodes.filter { texts[$0] != nil } + found.filter { !episodes.contains($0) }
+        if followsListOrder {
+            // Every episode has cue numbers and an order of its own. While none is selected, they follow each other.
+            let byID = Dictionary(entries.map { ($0.cue.uid, $0) }, uniquingKeysWith: { first, _ in first })
+            let groups = Dictionary(grouping: entries, by: \.cue.jobUID)
+            cuesByEpisode = groups.mapValues { $0.map(\.cue) }
+            entries = episodes.flatMap { CueListOrderEngine.ordered(groups[$0, default: []].compactMap(\.place)) }.compactMap { byID[$0] }
         }
         textsByJob = texts
         neighbors = adjacent
@@ -420,7 +457,8 @@ final class CueReviewIndex {
         let requireSTT = filter == nil && entries.contains(where: \.hasTranscript)
         for entry in entries {
             if filter != nil && entry.verified { verifiedCount += 1 }
-            guard entry.filters.contains(filter ?? .allCues), !requireSTT || entry.hasTranscript else { continue }
+            // A sign has no speech to compare, but it belongs in the list to be tagged and commented.
+            guard entry.filters.contains(filter ?? .allCues), !requireSTT || entry.hasTranscript || entry.isSign else { continue }
             if !search.isEmpty && !entry.fields.contains(where: { $0.localizedStandardContains(search) }) { continue }
             let tags = nearDuplicateIDs.contains(entry.cue.uid) ? entry.tags.union([.nearDuplicate]) : entry.tags
             for tag in tags { totals[tag, default: 0] += 1 }
@@ -438,6 +476,9 @@ final class CueReviewIndex {
         if let id, let index = positions[id] { return visible[index] }
         return visible.first
     }
+
+    /// The episode of the selected line, for the tools that work on one episode while the list shows several.
+    func selectedEpisode(_ id: UUID?) -> UUID? { selected(id)?.jobUID ?? episodes.first }
 
     func step(from id: UUID?, by delta: Int) -> UUID? {
         guard !visible.isEmpty else { return nil }

@@ -46,6 +46,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Onion-Skin Verify | A translucent overlay of a reference frame or subtitle band on the video player for checking placement | ghost, overlay compare |
 | Bands | The Theater QC layout that shrinks the video slightly and shows subtitles in dark bands above and below it, clear of burned-in text | letterbox mode, black bars |
 | Overlay | The Theater QC layout that draws subtitles on the full-frame video as players do | normal mode, burned view |
+| Gallery | The STT Compare view with one large frame beside its line and a filmstrip of every cue. **List** shows all cues as cards or a table | carousel, slideshow, viewer |
+| Sign | On-screen text, found by the extraction or tagged with **Mark as Sign** | caption, typeset line |
 | Season OP / ED | An opening or ending range marked in one episode and saved with its Show Preset, with its lyric lines, for the rest of the season | song cluster, intro marker |
 | Source: eng / Source: enm | Which English track is true to burned-in or bitmap subtitles: `enm` when the source keeps honorifics, `eng` when it has none | honorifics match, accuracy |
 | Light Scan / Deep Scan | Auto-Detect Zones on one frame every 10 s, or on every frame. **Default Scan** reads one frame per second | quick scan, full scan |
@@ -64,7 +66,12 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Verify | Mark a cue reviewed and accepted (`Return` in Flagged Review, `⌘Return` in STT Compare) | Approve, Accept, Check, Confirm |
 | Mark as Noise | Exclude a false detection or baked-in source sign from exported subtitles | Ignore, Suppress, Trash |
 | Split Cue | Divide one cue into two sequential cues at the midpoint | Break, Cut Cue |
-| Combine with Next | Keep the selected cue's text, extend its end time through the next cue in its zone, and remove that next cue. In Sub Compare it joins the text of both Master rows | Join, Merge |
+| Combine with Next | Keep the selected cue's text, extend its end time through the next cue in its zone, and remove that next cue. In STT Compare the next cue is the row below. In Sub Compare it joins the text of both Master rows | Join, Merge |
+| Move Up / Move Down | Change a line's place in the STT Compare list, like dragging its handle. Times never change. **Sort by Time** puts every line back | Reorder, Shift |
+| Mark as Sign | Tag a cue as on-screen text with a **Sign Comment**. It shows a violet **Sign** badge and exports with a plain `sign` style in `.ass`. **Top** only says where a line sits | Typeset Tag, Label |
+| Fix / Auto-Fix Hygiene | Correct punctuation and spacing in one line, or in every line with an open warning. Words never change, and locked text stays | Clean Up, Normalize |
+| Dismiss warning | Hide a punctuation warning in STT Compare and Pre-Export Subtitle QC. **Restore … Dismissed** shows it again | Ignore, Mute |
+| Next Mismatch | Jump to the next line whose speech means something else (`⌥⌘↓`) | Next Conflict, Next Error |
 | Combine Selected Lines | Join every cue picked with `⇧`-click or `⌘`-click | Join Lines, Merge Cues |
 | Combine Near-Duplicates | Combine every group of Near-Duplicates in one `⌘Z` step | Deduplicate, Clean Up |
 | Mark Selected as OP / ED | Save the selected cues' range and text as the season's opening or ending | Tag Intro, Set Song |
@@ -78,6 +85,6 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Test Engine | Run a 1-second connectivity/load sanity check on one stage engine | Ping, Probe, Validate |
 | Install / Update | Install or upgrade a dependency (`uv`, `ffmpeg`, worker `.venv`, or local model) | Setup, Download Tool, Fetch |
 | Locate… | Choose a custom binary path for `uv` or `ffmpeg` | Browse, Pick Binary |
-| Clear … | Empty one workspace after a confirmation: **Clear Queue**, **Clear Bitmap Session**, **Clear Cues**, **Clear STT Results**, **Clear Drafts**, **Clear Comparison**, **Clear Timing Queue**, **Clear Karaoke**, **Clear Custom Entries**, **Clear QC Notes**. The button always names what it clears | Reset, Wipe, Empty |
+| Clear … | Empty one workspace after a confirmation: **Clear Queue**, **Clear Bitmap Session**, **Clear Cues**, **Clear STT Results**, **Clear Drafts**, **Clear Comparison**, **Clear Timing Queue**, **Clear Karaoke**, **Clear Custom Entries**, **Clear QC Notes**. The button always names what it clears. **Clear All** in STT Compare offers two: the entire workspace for a new project, or the STT audio results only | Reset, Wipe, Empty |
 | Export… | Write `.srt`, styled `.ass`, and optional `_release_notes.md` beside the source video or chosen folder | Save As, Generate Subs |
 | Delete | Permanently remove a cue, preset, or cached model (undoable for cues/presets; confirmed for cached files) | Erase, Clear, Remove |

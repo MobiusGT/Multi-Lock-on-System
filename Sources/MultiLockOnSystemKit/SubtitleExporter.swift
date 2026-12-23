@@ -25,6 +25,10 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
     public var userApprovedText: Bool
     public var userApprovedTiming: Bool
     public var romajiComment: String?
+    /// 18b: tagged as a sign, so `.ass` puts it in the plain `sign` style. Signs are on-screen text, so `isTypeset` is set too.
+    public var isSign: Bool
+    /// 18b: `Sign: store plaque`, written as an `.ass` `Comment:` line above the sign.
+    public var signComment: String
 
     /// The ASS Actor column shares storage with the existing diarization label.
     public var speakerName: String? {
@@ -56,7 +60,9 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         userApprovedText: Bool = false,
         userApprovedTiming: Bool = false,
         romajiComment: String? = nil,
-        speakerName: String? = nil
+        speakerName: String? = nil,
+        isSign: Bool = false,
+        signComment: String = ""
     ) {
         self.index = index
         self.startMs = max(0, startMs)
@@ -67,7 +73,7 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         self.isDualSpeaker = isDualSpeaker
         self.secondaryText = secondaryText
         self.isNoise = isNoise
-        self.isTypeset = isTypeset
+        self.isTypeset = isTypeset || isSign
         self.typesetCategory = typesetCategory
         self.textColorHex = textColorHex
         self.typesetBounds = typesetBounds
@@ -81,6 +87,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         self.userApprovedText = userApprovedText
         self.userApprovedTiming = userApprovedTiming
         self.romajiComment = romajiComment
+        self.isSign = isSign
+        self.signComment = signComment
     }
 }
 
@@ -505,6 +513,8 @@ public enum VTTExporter: Sendable {
 public enum ASSExporter: Sendable {
     public static let styleFormatLine = "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding"
     public static let eventFormatLine = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+    /// 18b: the style of cues tagged as signs. It looks like `Default`, so signs can be selected and styled in Aegisub.
+    public static let signStyleName = "sign"
 
     public static func formatTimestamp(_ ms: Int) -> String {
         let clamped = max(0, SubtitleTime.clamp(ms))
@@ -566,6 +576,7 @@ public enum ASSExporter: Sendable {
             baseStyle: options.assStyleProfile?.defaultStyle ?? ShowPresetASSStyleProfile.mlsDefault(from: styleCfg).defaultStyle,
             playResY: playResY
         )
+        let hasSigns = valid.contains(where: \.isSign)
 
         // `LayoutResX/Y` always mirror `PlayResX/Y` so libass 0.17+ scales the master and every merged
         // `assStyleMerge` / `extraASSBundles` package (which leave `[Script Info]` untouched) identically.
@@ -594,15 +605,22 @@ public enum ASSExporter: Sendable {
             styleFormatLine,
         ]
         let profile = options.assStyleProfile
+        let plainStyle = "\(safeFontName),\(defaultFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(marginV),1"
         if let profile {
             lines += profile.styleLines(playResY: playResY)
         } else {
             lines += [
-                "Style: Default,\(safeFontName),\(defaultFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(marginV),1",
+                "Style: Default,\(plainStyle)",
                 "Style: Top,\(safeFontName),\(topFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),8,\(marginLR),\(marginLR),\(marginV),1",
                 "Style: Typeset,\(safeFontName),\(typesetFontSize),&H00FFFFFF,&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,\(outline),0,5,\(marginLR),\(marginLR),\(marginV),1",
                 "Style: Secondary,\(safeFontName),\(defaultFontSize),&H00E8F4FF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,\(outline),\(shadow),2,\(marginLR),\(marginLR),\(secondaryMarginV),1",
             ]
+        }
+        if hasSigns {
+            lines.append(
+                profile?.defaultStyle.styleLine(name: signStyleName, scale: ShowPresetASSStyleProfile.scale(forPlayResY: playResY))
+                    ?? "Style: \(signStyleName),\(plainStyle)"
+            )
         }
         if !resolvedSpeakers.styleLines.isEmpty {
             lines += resolvedSpeakers.styleLines
@@ -630,7 +648,9 @@ public enum ASSExporter: Sendable {
             let start = formatTimestamp(shiftedStart)
             let end = formatTimestamp(shiftedEnd)
 
-            let style: String = if cue.isTypeset {
+            let style: String = if cue.isSign {
+                signStyleName
+            } else if cue.isTypeset {
                 "Typeset"
             } else if cue.zone == .top {
                 "Top"
@@ -651,13 +671,19 @@ public enum ASSExporter: Sendable {
                 lines.append("\(comment)Romaji,0,0,0,,\(romaji)")
             }
 
+            let signComment = cue.isSign ? escapeASSText(cue.signComment.trimmingCharacters(in: .whitespacesAndNewlines)) : ""
+            if !signComment.isEmpty {
+                lines.append("\(comment)\(actorName),0,0,0,[SIGN],\(signComment)")
+            }
+
             if cue.isTypeset {
                 let categoryName = sanitizeEventName(
                     cue.typesetCategory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ? "sign"
                         : cue.typesetCategory
                 )
-                var tags = blurTags(.typeset)
+                // A tagged sign keeps its place on screen, but gets no color or blur.
+                var tags = cue.isSign ? [] : blurTags(.typeset)
                 if let bounds = cue.typesetBounds {
                     let clamped = bounds.clamped(minimum: 0.01)
                     let centerX = Int(((clamped.x + clamped.width / 2.0) * Double(playResX)).rounded())
@@ -667,7 +693,7 @@ public enum ASSExporter: Sendable {
                 } else if cue.zone == .top {
                     tags.append("\\an8")
                 }
-                if let assColor = assColorCode(fromHex: cue.textColorHex) {
+                if !cue.isSign, let assColor = assColorCode(fromHex: cue.textColorHex) {
                     tags.append("\\c\(assColor)")
                 }
                 if cue.isItalic {
@@ -676,7 +702,7 @@ public enum ASSExporter: Sendable {
                 let prefix = tags.isEmpty ? "" : "{\(tags.joined())}"
                 let text = escapeASSText(cue.text)
                 // S-038: signs are not spoken, so the speaker label never overwrites the Typeset category in Name.
-                lines.append("Dialogue: 1,\(start),\(end),Typeset,\(categoryName),0,0,0,,\(prefix)\(text)")
+                lines.append("Dialogue: 1,\(start),\(end),\(style),\(categoryName),0,0,0,,\(prefix)\(text)")
                 continue
             }
 
@@ -828,6 +854,7 @@ public enum ASSExporter: Sendable {
         let sortedUsedKeys = usedKeys.keys.sorted()
         var assignedNameByKey: [String: String] = [:]
         var reservedNames: Set<String> = ["default", "top", "typeset", "secondary"]
+        if cues.contains(where: \.isSign) { reservedNames.insert(signStyleName) }
         for key in sortedUsedKeys {
             let baseName = CharacterDialogueStyleOverride.sanitizedASSStyleName(forCharacterName: key)
             var candidate = baseName

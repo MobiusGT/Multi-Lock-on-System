@@ -38,14 +38,29 @@ actor CueStillLoader {
         return image
     }
 
-    /// The cue's zone cut from the same still.
-    func crop(for descriptor: CueStillDescriptor, ffmpeg: String?) async -> CGImage? {
-        let key = descriptor.cropCacheKey as NSString
+    /// What a small image shows of its still.
+    enum Part: Sendable {
+        /// The cue's zone, for a row of STT Compare.
+        case zone
+        /// The whole frame, for the filmstrip of the gallery.
+        case frame
+
+        func cut(from still: CGImage, for descriptor: CueStillDescriptor) -> CGImage? {
+            switch self {
+            case .zone: CueStillLoader.crop(still, to: descriptor.zone)
+            case .frame: CueStillLoader.thumbnail(still)
+            }
+        }
+    }
+
+    /// The cue's zone, or a small copy of the whole frame, from the same still.
+    func crop(_ part: Part = .zone, for descriptor: CueStillDescriptor, ffmpeg: String?) async -> CGImage? {
+        let key = (part == .zone ? descriptor.cropCacheKey : "frame|\(descriptor.cacheKey)") as NSString
         if let cached = crops.object(forKey: key) { return cached }
         await beginRowDecode()
         defer { endRowDecode() }
         guard !Task.isCancelled, let still = await still(for: descriptor, ffmpeg: ffmpeg),
-              let crop = Self.crop(still, to: descriptor.zone) else { return nil }
+              let crop = part.cut(from: still, for: descriptor) else { return nil }
         crops.setObject(crop, forKey: key, cost: crop.bytesPerRow * crop.height)
         return crop
     }
@@ -81,13 +96,24 @@ actor CueStillLoader {
             height: max(24, zone.height * Double(image.height))
         ).integral
         guard let part = image.cropping(to: rect) else { return nil }
+        return copy(part, width: part.width, height: part.height) ?? part
+    }
+
+    /// 256 pixels wide, enough for a filmstrip picture on a Retina display.
+    nonisolated static func thumbnail(_ image: CGImage) -> CGImage? {
+        let scale = min(1, 256 / Double(max(1, image.width)))
+        return copy(image, width: max(1, Int(Double(image.width) * scale)), height: max(1, Int(Double(image.height) * scale)))
+    }
+
+    private nonisolated static func copy(_ image: CGImage, width: Int, height: Int) -> CGImage? {
         guard let context = CGContext(
-            data: nil, width: part.width, height: part.height, bitsPerComponent: 8, bytesPerRow: 0,
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return part }
-        context.draw(part, in: CGRect(x: 0, y: 0, width: part.width, height: part.height))
-        return context.makeImage() ?? part
+        ) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     @concurrent

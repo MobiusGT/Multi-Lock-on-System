@@ -32,7 +32,7 @@ enum ReviewFilter: String, CaseIterable, Identifiable, Sendable {
         case .missingProbes:
             cue.isMissingLineProbe && !cue.isNoise
         case .typeset:
-            (cue.isTypeset || cue.isTypesetSweepProbe) && !cue.isNoise
+            cue.isSign && !cue.isNoise
         case .translationQA:
             (!cue.qaSuggestion.isEmpty || !cue.qaNote.isEmpty || cue.flagReasons.contains(CueFlagReason.translationQA.rawValue)) && !cue.isNoise
         case .allCues:
@@ -394,9 +394,7 @@ private struct FlaggedReviewWorkspace: View {
                 return
             }
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-            let inputs = activeJobCues.filter { $0.jobUID == jobUID }.map {
-                SubtitleQCCueInput(id: $0.uid, exportable: ExportableSubtitleCue(record: $0))
-            }
+            let inputs = activeJobCues.filter { $0.jobUID == jobUID }.map(SubtitleQCCueInput.init(record:))
             let count = await QCFixItCounter.count(inputs)
             if !Task.isCancelled { qcFixableCount = count }
         }

@@ -459,7 +459,7 @@ extension AppModel {
     /// falling back gracefully to Stage 1.5 disk cache or cue-synthesized metadata + representative clips).
     func episodeSpeakerCentroids(for jobUID: UUID) -> [EpisodeSpeakerCentroid] {
         guard let job = fetchJob(uid: jobUID) else { return [] }
-        let cues = fetchCues(for: jobUID).filter { !$0.isNoise && !$0.isTypeset }
+        let cues = fetchCues(for: jobUID).filter { !$0.isNoise && !$0.isSign }
         let cueSpans = cues.compactMap { cue -> (speakerID: String, startMs: Int, endMs: Int)? in
             let label = cue.sttSpeakerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !label.isEmpty else { return nil }
@@ -509,7 +509,7 @@ extension AppModel {
         guard let job = fetchJob(uid: jobUID) else { return false }
         if !job.speakerCentroids.isEmpty { return true }
         return fetchCues(for: jobUID).contains {
-            !$0.isNoise && !$0.isTypeset && !$0.sttSpeakerLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            !$0.isNoise && !$0.isSign && !$0.sttSpeakerLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
@@ -646,7 +646,7 @@ extension AppModel {
                     canonicalName = match.canonicalName
                 } else {
                     let firstCueMs = allCues
-                        .filter { !$0.isNoise && !$0.isTypeset && $0.sttSpeakerLabel.caseInsensitiveCompare(speakerID) == .orderedSame }
+                        .filter { !$0.isNoise && !$0.isSign && $0.sttSpeakerLabel.caseInsensitiveCompare(speakerID) == .orderedSame }
                         .map(\.startMs)
                         .min()
                     let created = CharacterSheetEntry(
@@ -670,7 +670,7 @@ extension AppModel {
                updatedSheet.characters[charIdx].firstAppearanceEpisode == nil
             {
                 let firstCueMs = allCues
-                    .filter { !$0.isNoise && !$0.isTypeset && $0.sttSpeakerLabel.caseInsensitiveCompare(speakerID) == .orderedSame }
+                    .filter { !$0.isNoise && !$0.isSign && $0.sttSpeakerLabel.caseInsensitiveCompare(speakerID) == .orderedSame }
                     .map(\.startMs)
                     .min()
                 updatedSheet.characters[charIdx].firstAppearanceEpisode = job.title
@@ -678,7 +678,7 @@ extension AppModel {
             }
 
             // Update matching cues' `sttSpeakerLabel` -> ASS `Name` (Actor) field.
-            for cue in allCues where !cue.isTypeset {
+            for cue in allCues where !cue.isSign {
                 let current = cue.sttSpeakerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard current.caseInsensitiveCompare(speakerID) == .orderedSame else { continue }
                 guard current != targetName else { continue }

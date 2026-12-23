@@ -484,7 +484,7 @@ extension AppModel {
         case .extractionJob:
             guard fetchJob(uid: episodeID) != nil else { return }
             selectedJobUID = episodeID
-            selectedCueUID = cueID.flatMap { fetchCue(uid: $0)?.jobUID == episodeID ? $0 : nil }
+            goToCue(cueID.flatMap { fetchCue(uid: $0)?.jobUID == episodeID ? $0 : nil })
             sidebar = .sttCompare
         case .comparisonSession:
             guard episodeID == subCompareSessionID else { return }

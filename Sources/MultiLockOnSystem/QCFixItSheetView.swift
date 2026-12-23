@@ -103,7 +103,7 @@ struct QCFixItSheetView: View {
             Spacer(minLength: Space.sm)
             InfoPopoverButton(
                 title: "Review Auto-Fixes",
-                message: "Mechanical fixes for QC findings. Wording never changes.\n\n• Close Italics adds a missing </i> or {\\i0} at the end of the cue.\n• Normalize JP Punctuation turns 「」『』。、！？ and ideographic spaces into English punctuation on English lines, outside {…} tags.\n• Collapse Double Spaces trims repeated spaces in visible text.\n• Flip to Top (\\an8) moves the shorter of two stacked Bottom cues to the free Top zone.\n\nSigns and noise are never touched. Nothing runs automatically. Checked fixes apply together as one ⌘Z undo step."
+                message: "Mechanical fixes for QC findings. Wording never changes.\n\n• Close Italics adds a missing </i> or {\\i0} at the end of the cue.\n• Normalize JP Punctuation turns 「」『』。、！？ and ideographic spaces into English punctuation on English lines, outside {…} tags.\n• Collapse Double Spaces trims repeated spaces in visible text.\n• Four more fixes repair repeated marks, ellipses, quotes and spaces before punctuation.\n• Flip to Top (\\an8) moves the shorter of two stacked Bottom cues to the free Top zone.\n\nSigns and noise are never touched. Nothing runs automatically. Checked fixes apply together as one ⌘Z undo step."
             )
         }
         .gridProbe("qc-fixit-header", area: "qc-fixit-sheet")
@@ -302,7 +302,8 @@ private struct QCFixProposalRow: View {
         switch proposal.kind {
         case .moveToTopZone: .info
         case .normalizeJapanesePunctuation: .error
-        case .repairItalics, .collapseSpaces: .warning
+        case .repairItalics, .collapseSpaces, .removeRepeatedPunctuation, .repairEllipses, .repairQuotes,
+             .removeSpacesBeforePunctuation: .warning
         }
     }
 

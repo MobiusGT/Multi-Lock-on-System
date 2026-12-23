@@ -34,7 +34,18 @@ extension ExportableSubtitleCue {
             hasLowTextConfidence: lowText, lowTextConfidenceReason: lowText ? "Low Stage 2 text confidence." : nil,
             hasLowTimingConfidence: cue.hasLowTimingConfidence, timingWarningReason: cue.timingWarningReason,
             userModifiedText: cue.userModifiedText, userModifiedTiming: cue.userModifiedTiming,
-            userApprovedText: cue.userApprovedText, userApprovedTiming: cue.userApprovedTiming
+            userApprovedText: cue.userApprovedText, userApprovedTiming: cue.userApprovedTiming,
+            isSign: cue.isTaggedSign, signComment: cue.signComment
+        )
+    }
+}
+
+extension SubtitleQCCueInput {
+    /// One cue as every quality check sees it, with its locks and dismissed warnings.
+    nonisolated init(record cue: SubtitleCue) {
+        self.init(
+            id: cue.uid, exportable: ExportableSubtitleCue(record: cue), locks: cue.cueLocks,
+            dismissedRuleIDs: cue.dismissedHygieneRuleIDs
         )
     }
 }
@@ -87,7 +98,7 @@ nonisolated struct ExportCueTable: Sendable {
     var checkpointCues: [CheckpointCueSnapshot] = []
     var exportable = 0
     var noise = 0
-    var typeset = 0
+    var signs = 0
 
     var subtitleRevision: Int {
         EpisodeExportRecord.computeSubtitleRevision(cues: checkpointCues)
@@ -117,7 +128,9 @@ nonisolated struct ExportCueTable: Sendable {
                     honorificSpans: honCue.honorificSpans
                 )
             )
-            inputs.append(SubtitleQCCueInput(id: cue.uid, exportable: value))
+            inputs.append(SubtitleQCCueInput(
+                id: cue.uid, exportable: value, locks: cue.cueLocks, dismissedRuleIDs: cue.dismissedHygieneRuleIDs
+            ))
             checkpointCues.append(
                 CheckpointCueSnapshot(
                     id: cue.uid,
@@ -135,11 +148,13 @@ nonisolated struct ExportCueTable: Sendable {
                     timingApproved: cue.userApprovedTiming,
                     speakerLabel: cue.sttSpeakerLabel,
                     textModified: cue.userModifiedText,
-                    timingModified: cue.userModifiedTiming
+                    timingModified: cue.userModifiedTiming,
+                    isSign: cue.isTaggedSign,
+                    signComment: cue.signComment
                 )
             )
             if cue.isNoise { noise += 1; continue }
-            if cue.isTypeset { typeset += 1 }
+            if cue.isSign { signs += 1 }
             let trimmedText = cue.editedText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedText.isEmpty { exportable += 1 }
             if !trimmedText.isEmpty || !cue.sttOriginal.isEmpty || !cue.sttRomanized.isEmpty {

@@ -36,7 +36,7 @@ struct AnimeCastImportSheetView: View {
             Spacer(minLength: Space.sm)
             InfoPopoverButton(
                 title: "Import from AniList / MAL",
-                message: "Type a title and choose the right anime from the results, or paste a link to load its cast at once. Search asks AniList. If AniList can’t answer, it asks MyAnimeList through Jikan. No account is needed, and only the link or title is sent.\n\nNothing is saved until you click Import. Characters and terms that are already there stay as they are."
+                message: "Type a title and choose the right anime from the results, or paste a link to load its cast at once. Search asks AniList. If AniList can’t answer, it asks Tenrai and then jikan-edge, two free services with MyAnimeList’s data. No account is needed, and only the link or title is sent.\n\nNothing is saved until you click Import. Characters and terms that are already there stay as they are."
             )
         }
         .gridProbe("cast-import-header", area: "cast-import-sheet")
@@ -236,15 +236,18 @@ struct AnimeCastImportSheetView: View {
 }
 
 /// The romaji and Japanese titles, with the format, year and episode count at the end of the row.
+/// A search on jikan-edge has no other titles, so these details take their place.
 private struct AnimeListingDetails: View {
     let anime: AnimeListing
 
     var body: some View {
         if !(anime.otherTitles.isEmpty && anime.details.isEmpty) {
             HStack(alignment: .firstTextBaseline, spacing: Space.md) {
-                Text(anime.otherTitles.joined(separator: " · "))
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+                if !anime.otherTitles.isEmpty {
+                    Text(anime.otherTitles.joined(separator: " · "))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
                 Text(anime.details)
                     .monospacedDigit()
                     .fixedSize()

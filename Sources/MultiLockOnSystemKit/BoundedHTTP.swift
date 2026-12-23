@@ -9,8 +9,32 @@ private final class RejectProviderRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
+/// `429 Too Many Requests` from a server that also says how long to wait.
+public struct HTTPRateLimit: Error, Equatable, Sendable {
+    public var retryAfter: Duration
+
+    public init(retryAfter: Duration) {
+        self.retryAfter = retryAfter
+    }
+
+    /// Reads `Retry-After`, which is a number of seconds or a date. Nil when it says neither.
+    init?(header: String?, now: Date = .now) {
+        guard let text = header?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
+        if let seconds = Int(text) {
+            retryAfter = .seconds(max(0, seconds))
+        } else if let date = try? Date(text, strategy: .http) {
+            retryAfter = .seconds(max(0, date.timeIntervalSince(now)))
+        } else {
+            return nil
+        }
+    }
+}
+
 public enum BoundedHTTP {
-    public static func data(for request: URLRequest, limit: Int = 1_048_576) async throws -> Data {
+    /// With `reportsRetryAfter`, a `429` that says how long to wait throws `HTTPRateLimit` instead of `httpError(429)`.
+    public static func data(
+        for request: URLRequest, limit: Int = 1_048_576, reportsRetryAfter: Bool = false
+    ) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForResource = min(15, request.timeoutInterval)
         config.httpShouldSetCookies = false
@@ -21,6 +45,8 @@ public enum BoundedHTTP {
             let (stream, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard (200...299).contains(http.statusCode) else {
+                if reportsRetryAfter, http.statusCode == 429,
+                   let limit = HTTPRateLimit(header: http.value(forHTTPHeaderField: "Retry-After")) { throw limit }
                 throw RemoteServerDiscoveryError.httpError(http.statusCode)
             }
             let cap = min(limit, 2_097_152)
@@ -32,6 +58,8 @@ public enum BoundedHTTP {
             }
             return data
         } catch let error as RemoteServerDiscoveryError {
+            throw error
+        } catch let error as HTTPRateLimit {
             throw error
         } catch {
             try Task.checkCancellation()

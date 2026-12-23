@@ -141,6 +141,7 @@ public enum KeyboardShortcutsCatalog {
         "⌘": "Command", "⇧": "Shift", "⌥": "Option", "⌃": "Control",
         "←": "Left Arrow", "→": "Right Arrow", "↑": "Up Arrow", "↓": "Down Arrow",
         "⌫": "Delete", "Esc": "Escape", "1–4": "1 to 4", ",": "Comma", ".": "Period",
+        "[": "Left Bracket", "]": "Right Bracket",
     ]
 
     /// Plain words a key cap answers to in search.
@@ -163,6 +164,8 @@ public enum KeyboardShortcutsCatalog {
         "1–4": ["1", "2", "3", "4", "digit", "number"],
         ",": ["comma"],
         ".": ["period", "dot"],
+        "[": ["left", "bracket"],
+        "]": ["right", "bracket"],
     ]
 
     private static let reviewTabs: [ShortcutScope] = [.flaggedReview, .sttCompare, .subCompare, .timingFixer]
@@ -340,6 +343,31 @@ public enum KeyboardShortcutsCatalog {
             id: "subcompare.previous-conflict", title: "Previous Conflict",
             detail: "Jump to the previous disagreeing or missing line and seek the video.",
             keyCaps: ["⌥", "⌘", "↑"], category: .reviewAndTriage, scopes: [.subCompare]
+        ),
+        ShortcutEntry(
+            id: "sttcompare.next-mismatch", title: "Next Mismatch", detail: "Jump to the next line whose transcript means something else.",
+            keyCaps: ["⌥", "⌘", "↓"], category: .reviewAndTriage, scopes: [.sttCompare]
+        ),
+        ShortcutEntry(
+            id: "sttcompare.previous-mismatch", title: "Previous Mismatch",
+            detail: "Jump to the previous line whose transcript means something else.",
+            keyCaps: ["⌥", "⌘", "↑"], category: .reviewAndTriage, scopes: [.sttCompare]
+        ),
+        ShortcutEntry(
+            id: "sttcompare.move-up", title: "Move Line Up", detail: "Move the selected line up in the list without changing its times.",
+            keyCaps: ["⌥", "⌘", "["], category: .reviewAndTriage, scopes: [.sttCompare]
+        ),
+        ShortcutEntry(
+            id: "sttcompare.move-down", title: "Move Line Down", detail: "Move the selected line down in the list without changing its times.",
+            keyCaps: ["⌥", "⌘", "]"], category: .reviewAndTriage, scopes: [.sttCompare]
+        ),
+        ShortcutEntry(
+            id: "sttcompare.previous-frame", title: "Previous Frame", detail: "Show the line before in Gallery or in the full frame.",
+            keyCaps: ["←"], category: .reviewAndTriage, scopes: [.sttCompare]
+        ),
+        ShortcutEntry(
+            id: "sttcompare.next-frame", title: "Next Frame", detail: "Show the next line in Gallery or in the full frame.",
+            keyCaps: ["→"], category: .reviewAndTriage, scopes: [.sttCompare]
         ),
     ]
 

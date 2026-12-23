@@ -395,7 +395,9 @@ extension AppModel {
                     secondaryText: snap.secondaryText ?? "",
                     isNoise: snap.isNoise,
                     isTypeset: snap.isTypeset,
-                    speakerLabel: snap.speakerLabel ?? ""
+                    speakerLabel: snap.speakerLabel ?? "",
+                    isSign: snap.isSign,
+                    signComment: snap.signComment ?? ""
                 )
             }
         }
@@ -833,7 +835,8 @@ extension CheckpointCueSnapshot {
             secondaryText: cue.secondaryText, isItalic: cue.isItalic, zone: ZoneKind(rawValue: cue.zoneRaw) ?? .bottom,
             isTypeset: cue.isTypeset, isNoise: cue.isNoise, isVerified: cue.isVerified,
             textApproved: cue.userApprovedText, timingApproved: cue.userApprovedTiming, speakerLabel: cue.sttSpeakerLabel,
-            textModified: cue.userModifiedText, timingModified: cue.userModifiedTiming
+            textModified: cue.userModifiedText, timingModified: cue.userModifiedTiming, isSign: cue.isTaggedSign,
+            signComment: cue.signComment
         )
     }
 
@@ -857,6 +860,8 @@ extension SubtitleCue {
             isItalic: cue.isItalic, secondaryText: cue.secondaryText ?? "", isNoise: cue.isNoise, isVerified: cue.isVerified
         )
         isTypeset = cue.isTypeset
+        isSignMarked = cue.isSign
+        signComment = cue.signComment ?? ""
         sttSpeakerLabel = cue.speakerLabel ?? ""
         userApprovedText = cue.textApproved
         userApprovedTiming = cue.timingApproved
@@ -872,6 +877,10 @@ extension SubtitleCue {
             isItalic = snapshot.isItalic
             zoneRaw = snapshot.zone.rawValue
             isTypeset = snapshot.isTypeset
+            isSignMarked = snapshot.isSign
+            // Checkpoints from before sign tags say only `isTypeset` for an auto sign, which stays tagged.
+            if !snapshot.isSign, !snapshot.isTypeset { isTypesetSweepProbe = false }
+            signComment = snapshot.signComment ?? ""
             isNoise = snapshot.isNoise
             isVerified = snapshot.isVerified
             userApprovedText = snapshot.textApproved

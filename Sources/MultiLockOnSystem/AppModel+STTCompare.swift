@@ -1,0 +1,376 @@
+import Foundation
+import MultiLockOnSystemKit
+import SwiftData
+
+/// 18b: how STT Compare shows its lines.
+enum STTCompareMode: String, CaseIterable, Identifiable {
+    case list
+    /// One large frame at a time with its line, over a strip of every cue.
+    case gallery
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .list: "List"
+        case .gallery: "Gallery"
+        }
+    }
+}
+
+/// `enm` is the line as it is stored, with honorifics. `eng` hides them.
+typealias HonorificTrack = HonorificsExportTrack.Language
+
+/// A line whose `eng` and `enm` text differ. Both are stored as one text.
+struct HonorificLine {
+    /// The text of the `eng` track.
+    let eng: String
+    let source: HonorificsExportCue
+    let engine: HonorificsExportEngine
+}
+
+/// A line that the list of STT Compare scrolls to.
+struct CueReveal: Equatable {
+    let uid: UUID
+    /// A jump puts the line in the middle. A moved line only has to stay in sight.
+    var isCentered = true
+}
+
+/// What **Fix** or **Auto-Fix Hygiene** did.
+struct HygieneFixResult: Equatable {
+    var fixed = 0
+    var skippedLocked = 0
+
+    var message: String {
+        func lines(_ count: Int) -> String { count == 1 ? "1 line" : "\(count) lines" }
+        return switch (fixed, skippedLocked) {
+        case (0, 0): "Nothing to fix"
+        case (0, _): "Nothing changed. \(lines(skippedLocked)) with locked text skipped"
+        case (_, 0): "Fixed \(lines(fixed))"
+        default: "Fixed \(lines(fixed)). \(lines(skippedLocked)) with locked text skipped"
+        }
+    }
+}
+
+/// 18b: starting over, jumps, sign tags, the order of the rows and hygiene warnings in STT Compare.
+extension AppModel {
+    // MARK: - New Project
+
+    /// Deletes every line of the episode, locked ones too, with its transcripts and cached transcription, so STT Compare is
+    /// blank for a new project. One `⌘Z` brings the lines back with their locks. The video and the episode stay.
+    @discardableResult
+    func clearSTTCompareWorkspace(for jobUID: UUID, undoManager: UndoManager? = nil) -> Bool {
+        guard extractionJobUID != jobUID, flushPendingCueEdits(), let job = fetchJob(uid: jobUID) else { return false }
+        let cues = fetchCues(for: jobUID)
+        let previous = CueBatchState(job, cues: cues, selection: selectedCueUID)
+        selectedCueUID = nil
+        for cue in cues { container.mainContext.delete(cue) }
+        forgetTranscription(of: job)
+        guard finishCueBatch(previous, name: "Clear STT Compare", manager: undoManager) else { return false }
+        clearCachedSTTResults(for: jobUID)
+
+        // Nothing on screen may still show the old project.
+        selectedJobUID = jobUID
+        lineSelection = LineSelection()
+        cueToReveal = nil
+        searchText = ""
+        sttCompareRows = []
+        if pendingGlossaryApplyJobUID == jobUID { dismissPendingGlossaryApply() }
+        audioClipPlayer.stop()
+        voiceClipAudition.stop()
+        syncPopOutVideoPlayer(toMs: 0, activeCueText: nil)
+        cueStills.cancelAll()
+        cueStills = CueStillLoader()
+        sttCompareSession &+= 1
+        return true
+    }
+
+    // MARK: - Jumps
+
+    /// Selects a line because someone asked to go there: Next and Previous, a search result, a warning or a link from another
+    /// place. Only this makes STT Compare scroll. Clicking or typing in a line never moves the list.
+    func goToCue(_ uid: UUID?) {
+        selectedCueUID = uid
+        cueToReveal = uid.map { CueReveal(uid: $0) }
+    }
+
+    /// Goes to the next (1) or previous (-1) line of STT Compare whose transcript means something else than its subtitle.
+    @discardableResult
+    func goToMismatch(by step: Int) -> Bool {
+        let cues = selectedJobUID.map { fetchCues(for: $0) } ?? fetchCues()
+        let mismatches = Set(cues.lazy.filter(\.hasSTTMismatch).map(\.uid))
+        let current = selectedCueUID.flatMap(sttCompareRows.firstIndex)
+        let next = step > 0
+            ? sttCompareRows[(current.map { $0 + 1 } ?? 0)...].first(where: mismatches.contains)
+            : sttCompareRows[..<(current ?? 0)].last(where: mismatches.contains)
+        guard let next else { return false }
+        goToCue(next)
+        return true
+    }
+
+    // MARK: - The Line Beside Its Picture
+
+    /// The `eng` and `enm` text of a line. Nil when they are the same.
+    func honorificLine(for cue: SubtitleCue) -> HonorificLine? {
+        let source = CueHonorificEvidence.exportCue(
+            ExportableSubtitleCue(record: cue), id: cue.uid.uuidString, json: cue.sttHonorificsJSON
+        )
+        let engine = findReplaceEngine(for: .job(cue.jobUID))
+        guard let tracks = try? engine.analyze([source]).tracks,
+              let eng = tracks.first(where: { $0.language == .eng })?.cues.first?.text,
+              let enm = tracks.first(where: { $0.language == .enm })?.cues.first?.text, eng != enm
+        else { return nil }
+        return HonorificLine(eng: eng, source: source, engine: engine)
+    }
+
+    /// Types over a line in the gallery or below its full frame. What is typed over `eng` is stored with the honorifics that
+    /// track hides, so `enm` keeps them. Refused while the text is locked.
+    @discardableResult
+    func editLine(_ text: String, uid: UUID, eng line: HonorificLine? = nil, undoManager: UndoManager? = nil) -> Bool {
+        guard let cue = fetchCue(uid: uid) else { return false }
+        guard cue.cueLocks.canMutateText else {
+            lastBatchSkippedLockedCount = 1
+            return false
+        }
+        updateCueText(
+            uid: uid, newText: line.map { $0.engine.sourceText(forEditedPlain: text, of: $0.source) } ?? text,
+            logReleaseNoteIfTracked: true, rationale: "Inline STT Compare edit", undoManager: undoManager
+        )
+        return true
+    }
+
+    // MARK: - Signs
+
+    /// The note a new sign tag starts with. People usually go on with `Sign: store plaque`.
+    static let defaultSignComment = "Sign"
+
+    /// Tags a cue as a sign, with a note, or removes the tag and the note. Refused while the text is locked.
+    @discardableResult
+    func setCueSign(_ isSign: Bool, uid: UUID, undoManager: UndoManager? = nil) -> Bool {
+        changeCue(uid, name: isSign ? "Mark as Sign" : "Remove Sign Tag", undoManager: undoManager) { cue in
+            guard isSign != cue.isTaggedSign else { return }
+            cue.isSignMarked = isSign
+            cue.signComment = isSign ? Self.defaultSignComment : ""
+            if cue.isTypesetSweepProbe {
+                // Dynamic Auto-Signs also made it typeset. Now it is dialogue.
+                cue.isTypesetSweepProbe = false
+                cue.isTypeset = false
+                cue.flagReasonsRaw = cue.flagReasons.filter { $0 != CueFlagReason.typeset.rawValue }.joined(separator: "|")
+            }
+        }
+    }
+
+    /// Changes the note of a tagged sign. An empty note adds nothing to `.ass`. Refused while the text is locked.
+    @discardableResult
+    func setSignComment(_ comment: String, uid: UUID, undoManager: UndoManager? = nil) -> Bool {
+        changeCue(uid, name: "Edit Sign Comment", undoManager: undoManager) { cue in
+            if cue.isTaggedSign { cue.signComment = comment.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+    }
+
+    // MARK: - Row Order
+
+    /// The rows of STT Compare that belong to the episode of a line. While no episode is selected, the list shows every one,
+    /// and a line only moves and combines inside its own.
+    func sttCompareRows(inEpisodeOf uid: UUID) -> [UUID] {
+        guard let jobUID = fetchCue(uid: uid)?.jobUID else { return [] }
+        let episode = Set(fetchCues(for: jobUID).map(\.uid))
+        return sttCompareRows.filter(episode.contains)
+    }
+
+    /// The row under a line in STT Compare, as the list shows it now.
+    func sttCompareRow(after uid: UUID) -> UUID? {
+        let rows = sttCompareRows(inEpisodeOf: uid)
+        return rows.firstIndex(of: uid).flatMap { rows.dropFirst($0 + 1).first }
+    }
+
+    /// Moves rows to another place in STT Compare's list. Only the list changes: numbers, times and locks stay, so a locked
+    /// line can move too.
+    @discardableResult
+    func moveCues(_ uids: Set<UUID>, to destination: CueListDestination, undoManager: UndoManager? = nil) -> Bool {
+        let target = switch destination { case .before(let uid), .after(let uid): uid }
+        guard flushPendingCueEdits(), let jobUID = fetchCue(uid: target)?.jobUID,
+              let places = CueListOrderEngine.moving(uids, to: destination, in: fetchCues(for: jobUID).map(\.listItem))
+        else { return false }
+        return setListOrder(places, for: jobUID, name: uids.count == 1 ? "Move Line" : "Move Lines", undoManager: undoManager)
+    }
+
+    /// Moves a line, or the selection it belongs to, one row up (-1) or down (1). It does what dragging does.
+    @discardableResult
+    func moveCue(_ uid: UUID, by step: Int, undoManager: UndoManager? = nil) -> Bool {
+        let moving = lineTargets(uid), rows = sttCompareRows(inEpisodeOf: uid)
+        let places = rows.indices.filter { moving.contains(rows[$0]) }
+        guard let first = places.first, let last = places.last else { return false }
+        let destination: CueListDestination? = if step < 0 {
+            first > 0 ? .before(rows[first - 1]) : nil
+        } else {
+            last + 1 < rows.count ? .after(rows[last + 1]) : nil
+        }
+        guard let destination, moveCues(moving, to: destination, undoManager: undoManager) else { return false }
+        cueToReveal = CueReveal(uid: uid, isCentered: false)
+        return true
+    }
+
+    /// Puts every row back in the order of the times.
+    @discardableResult
+    func sortCuesByTime(for jobUID: UUID, undoManager: UndoManager? = nil) -> Bool {
+        guard flushPendingCueEdits() else { return false }
+        let places = Dictionary(fetchCues(for: jobUID).map { ($0.uid, 0) }, uniquingKeysWith: { first, _ in first })
+        return setListOrder(places, for: jobUID, name: "Sort Lines by Time", undoManager: undoManager)
+    }
+
+    private func setListOrder(_ places: [UUID: Int], for jobUID: UUID, name: String, undoManager: UndoManager?) -> Bool {
+        var previous: [UUID: Int] = [:]
+        for cue in fetchCues(for: jobUID) {
+            guard let place = places[cue.uid], place != cue.listOrder else { continue }
+            previous[cue.uid] = cue.listOrder
+            cue.listOrder = place
+        }
+        guard !previous.isEmpty, saveCueChanges() else { return false }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            _ = model.setListOrder(previous, for: jobUID, name: name, undoManager: undoManager)
+        }
+        undoManager?.setActionName(name)
+        return true
+    }
+
+    // MARK: - Hygiene
+
+    /// Fixes the punctuation and spacing of one line in one `⌘Z` step. Locked text stays as it is.
+    @discardableResult
+    func fixHygiene(uid: UUID, undoManager: UndoManager? = nil) -> HygieneFixResult {
+        guard flushPendingCueEdits(), let cue = fetchCue(uid: uid) else { return HygieneFixResult() }
+        return applyHygieneFixes(
+            to: [SubtitleQCCueInput(record: cue)], source: .job(cue.jobUID), name: "Fix Hygiene", undoManager: undoManager
+        )
+    }
+
+    /// **Auto-Fix Hygiene**: every safe fix in one `⌘Z` step. Dismissed warnings and lines with locked text stay as they are.
+    @discardableResult
+    func autoFixHygiene(in source: CueRewriteSource, undoManager: UndoManager? = nil) -> HygieneFixResult {
+        guard flushPendingCueEdits() else { return HygieneFixResult() }
+        let inputs = switch source {
+        case .job(let uid): qcInputs(forJob: uid)
+        case .subCompare: ExportCueTable.qcInputs(rows: subCompareRows)
+        }
+        return applyHygieneFixes(to: inputs, source: source, name: "Auto-Fix Hygiene", undoManager: undoManager)
+    }
+
+    private func applyHygieneFixes(
+        to inputs: [SubtitleQCCueInput], source: CueRewriteSource, name: String, undoManager: UndoManager?
+    ) -> HygieneFixResult {
+        let batch = SubtitleHygieneEngine.batch(for: inputs)
+        let rewrites = batch.fixes.map {
+            CueRewrite(source: source, cueID: $0.cueID, expectedText: $0.originalText, newText: $0.updatedText)
+        }
+        let fixed = applyCueRewrites(rewrites, actionName: name, undoManager: undoManager)
+        lastBatchSkippedLockedCount = batch.skippedLockedCount
+        return HygieneFixResult(fixed: fixed, skippedLocked: batch.skippedLockedCount)
+    }
+
+    /// Hides the warnings a line shows now, here and in Pre-Export Subtitle QC. The text stays as it is, so this also works
+    /// on a locked line.
+    @discardableResult
+    func dismissHygiene(uid: UUID, undoManager: UndoManager? = nil) -> Bool {
+        changeCue(uid, name: "Dismiss Warning", respectsTextLock: false, undoManager: undoManager) { cue in
+            cue.dismissedHygieneRuleIDs.formUnion(
+                SubtitleHygieneEngine.findings(for: SubtitleQCCueInput(record: cue)).map(\.ruleID)
+            )
+        }
+    }
+
+    /// Shows the dismissed warnings of an episode again, or only those of one line.
+    @discardableResult
+    func restoreDismissedHygiene(for jobUID: UUID, uid: UUID? = nil, undoManager: UndoManager? = nil) -> Bool {
+        if let uid {
+            return changeCue(uid, name: "Restore Warnings", respectsTextLock: false, undoManager: undoManager) { cue in
+                cue.dismissedHygieneRaw = ""
+            }
+        }
+        guard flushPendingCueEdits() else { return false }
+        let dismissed = fetchCues(for: jobUID).filter { !$0.dismissedHygieneRaw.isEmpty }
+        return setDismissedHygiene(
+            Dictionary(dismissed.map { ($0.uid, "") }, uniquingKeysWith: { first, _ in first }), for: jobUID, undoManager: undoManager
+        )
+    }
+
+    private func setDismissedHygiene(_ rules: [UUID: String], for jobUID: UUID, undoManager: UndoManager?) -> Bool {
+        var previous: [UUID: String] = [:]
+        for cue in fetchCues(for: jobUID) {
+            guard let value = rules[cue.uid], value != cue.dismissedHygieneRaw else { continue }
+            previous[cue.uid] = cue.dismissedHygieneRaw
+            cue.dismissedHygieneRaw = value
+        }
+        guard !previous.isEmpty, saveCueChanges() else { return false }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            _ = model.setDismissedHygiene(previous, for: jobUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Restore Warnings")
+        return true
+    }
+
+    // MARK: - One Cue, One Undo Step
+
+    /// Changes one cue as one `⌘Z` step, with redo. Nothing is saved or registered when `change` leaves the cue as it was.
+    private func changeCue(
+        _ uid: UUID, name: String, respectsTextLock: Bool = true, undoManager: UndoManager?, _ change: (SubtitleCue) -> Void
+    ) -> Bool {
+        lastBatchSkippedLockedCount = 0
+        guard flushPendingCueEdits(), let cue = fetchCue(uid: uid) else { return false }
+        guard !respectsTextLock || cue.cueLocks.canMutateText else {
+            lastBatchSkippedLockedCount = 1
+            return false
+        }
+        let before = CueEditState(cue)
+        change(cue)
+        guard CueEditState(cue) != before, saveCueChanges(flagsOf: cue.jobUID) else { return false }
+        registerCueState(before, name: name, undoManager: undoManager)
+        return true
+    }
+
+    private func registerCueState(_ state: CueEditState, name: String, undoManager: UndoManager?) {
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            guard model.flushPendingCueEdits(), let cue = model.fetchCue(uid: state.uid) else { return }
+            let current = CueEditState(cue)
+            state.install(on: cue)
+            guard model.saveCueChanges(flagsOf: cue.jobUID) else { return }
+            model.registerCueState(current, name: name, undoManager: undoManager)
+        }
+        undoManager?.setActionName(name)
+    }
+
+    /// Saves, or takes the change back and shows why. Everything that reads the cues for an export starts over.
+    private func saveCueChanges(flagsOf jobUID: UUID? = nil) -> Bool {
+        if let jobUID { updateFlaggedCount(for: jobUID) }
+        do { try saveEditedModels() }
+        catch {
+            container.mainContext.rollback()
+            extractionErrorMessage = error.localizedDescription
+            return false
+        }
+        invalidateExportContext()
+        syncMenuState()
+        return true
+    }
+}
+
+extension SubtitleCue {
+    var listItem: CueListItem { CueListItem(id: uid, index: index, startMs: startMs, order: listOrder) }
+    var hasSTTMismatch: Bool { flagReasons.contains(CueFlagReason.sttMeaningDivergence.rawValue) }
+    /// `#007`, as every row of STT Compare shows it.
+    var numberLabel: String { "#\(String(format: "%03d", index))" }
+
+    /// The second half of a split stays below the first one in the list, and the parts of a split sign are both signs in
+    /// the same place on screen.
+    func follow(_ cue: SubtitleCue) {
+        listOrder = cue.listOrder
+        guard cue.isTaggedSign else { return }
+        isSignMarked = cue.isSignMarked
+        signComment = cue.signComment
+        isTypesetSweepProbe = cue.isTypesetSweepProbe
+        isTypeset = cue.isTypeset
+        typesetCategory = cue.typesetCategory
+        textColorHex = cue.textColorHex
+        typesetBoundsJSON = cue.typesetBoundsJSON
+    }
+}

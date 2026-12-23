@@ -6,6 +6,10 @@ import Foundation
 public enum SubtitleQCFixKind: String, CaseIterable, Identifiable, Codable, Sendable {
     case repairItalics = "repair_italics"
     case normalizeJapanesePunctuation = "normalize_japanese_punctuation"
+    case removeRepeatedPunctuation = "remove_repeated_punctuation"
+    case repairEllipses = "repair_ellipses"
+    case repairQuotes = "repair_quotes"
+    case removeSpacesBeforePunctuation = "remove_spaces_before_punctuation"
     case collapseSpaces = "collapse_spaces"
     case moveToTopZone = "move_to_top_zone"
 
@@ -15,6 +19,10 @@ public enum SubtitleQCFixKind: String, CaseIterable, Identifiable, Codable, Send
         switch self {
         case .repairItalics: "Close Italics"
         case .normalizeJapanesePunctuation: "Normalize JP Punctuation"
+        case .removeRepeatedPunctuation: "Remove Repeated Punctuation"
+        case .repairEllipses: "Repair Ellipses"
+        case .repairQuotes: "Repair Quotes"
+        case .removeSpacesBeforePunctuation: "Remove Spaces Before Punctuation"
         case .collapseSpaces: "Collapse Double Spaces"
         case .moveToTopZone: "Flip to Top (\\an8)"
         }
@@ -24,6 +32,10 @@ public enum SubtitleQCFixKind: String, CaseIterable, Identifiable, Codable, Send
         switch self {
         case .repairItalics: "italic"
         case .normalizeJapanesePunctuation: "quote.opening"
+        case .removeRepeatedPunctuation: "exclamationmark.questionmark"
+        case .repairEllipses: "ellipsis"
+        case .repairQuotes: "quote.closing"
+        case .removeSpacesBeforePunctuation: "arrow.left.to.line"
         case .collapseSpaces: "arrow.left.and.right"
         case .moveToTopZone: "arrow.up.to.line"
         }
@@ -35,8 +47,16 @@ public enum SubtitleQCFixKind: String, CaseIterable, Identifiable, Codable, Send
             "Adds the missing </i> or {\\i0} at the end of the cue. Italics already run to the end, so nothing looks different."
         case .normalizeJapanesePunctuation:
             "Converts 「」 and 『』 to quotes, 。、！？ to . , ! ? and ideographic spaces to spaces on English lines, outside {…} tags."
+        case .removeRepeatedPunctuation:
+            "Turns ,, into , and marks like ??! or !!? into ?! or !?. Emphasis like !!, ?? and ?! is kept."
+        case .repairEllipses:
+            "Writes .., .... and . . . as three dots. Number ranges, file paths and Japanese lines are kept."
+        case .repairQuotes:
+            "Fixes doubled quotes, quotes that don’t match, spaces just inside quotes, and a backtick used as an apostrophe. A quote that closes in another cue is kept."
+        case .removeSpacesBeforePunctuation:
+            "Removes the space before , . ! ? ; and : at the end of a word. Numbers like .45, smileys and ellipses are kept."
         case .collapseSpaces:
-            "Collapses repeated spaces in visible text to one. Tags and \\h hard spaces are kept."
+            "Collapses repeated spaces in visible text to one and removes them at the start or end of a line. Tags and \\h hard spaces are kept."
         case .moveToTopZone:
             "Moves the shorter of two stacked Bottom cues to the Top zone (\\an8) while the Top zone is free."
         }
@@ -44,14 +64,14 @@ public enum SubtitleQCFixKind: String, CaseIterable, Identifiable, Codable, Send
 
     public var category: SubtitleQCCategory {
         switch self {
-        case .repairItalics, .collapseSpaces: .punctuationHygiene
         case .normalizeJapanesePunctuation: .japanesePunctuation
         case .moveToTopZone: .zoneCollision
+        default: .punctuationHygiene
         }
     }
 
     /// Text fixes apply in this order when several are selected for one cue.
-    static let textOrder: [SubtitleQCFixKind] = [.repairItalics, .normalizeJapanesePunctuation, .collapseSpaces]
+    static let textOrder = allCases.filter { $0 != .moveToTopZone }
 }
 
 public struct SubtitleQCTextChange: Equatable, Sendable {
@@ -129,10 +149,10 @@ public struct SubtitleQCFixProposalBatch: Equatable, Sendable {
     }
 }
 
-/// Proposes fixes only for unambiguous mechanical findings: leaked Japanese punctuation, a same-zone
-/// collision a Top flip clears, unclosed italics and repeated spaces. Never rewrites wording, never
-/// touches `{…}` tags beyond closing italics, skips signs, noise and text-locked cues, and never runs on extraction,
-/// import, edit or export: only the explicit **Review Auto-Fixes…** action calls it.
+/// Proposes fixes only for unambiguous mechanical findings: what `SubtitleHygieneEngine` finds, and a same-zone
+/// collision a Top flip clears. Never rewrites wording, never touches `{…}` tags beyond closing italics, skips signs,
+/// noise, dismissed warnings and text-locked cues, and never runs on extraction, import, edit or export: only the explicit
+/// **Review Auto-Fixes…**, **Fix** and **Auto-Fix Hygiene** actions apply a fix.
 public enum SubtitleQCFixEngine {
     public static func proposals(
         for cues: [SubtitleQCCueInput],
@@ -153,22 +173,15 @@ public enum SubtitleQCFixEngine {
         var skippedLockedCount = 0
         for cue in cues where !cue.isNoise && !cue.isTypeset {
             if Task.isCancelled { break }
-            var cueHadSkippedLockedFix = false
-            for kind in SubtitleQCFixKind.textOrder where isNeeded(kind, in: cue.text) {
-                let after = applying(kind, to: cue.text)
-                guard after != cue.text else { continue }
-                if !cue.locks.canMutateText {
-                    cueHadSkippedLockedFix = true
-                    continue
-                }
+            let fixes = SubtitleHygieneEngine.findings(for: cue).filter(\.isAutoFixable)
+            if !fixes.isEmpty, !cue.locks.canMutateText { skippedLockedCount += 1 }
+            for finding in fixes where cue.locks.canMutateText {
+                guard let kind = finding.rule.fixKind, let after = finding.suggestedFix else { continue }
                 proposals.append(SubtitleQCFixProposal(
                     cueID: cue.id, cueIndex: cue.index, startMs: cue.startMs, kind: kind, cueText: cue.text,
                     beforeSummary: cue.text, afterSummary: after,
                     mutation: SubtitleQCFixMutation(textChange: SubtitleQCTextChange(before: cue.text, after: after))
                 ))
-            }
-            if cueHadSkippedLockedFix {
-                skippedLockedCount += 1
             }
             if let collision = collisions[cue.id] {
                 proposals.append(SubtitleQCFixProposal(
@@ -218,21 +231,8 @@ public enum SubtitleQCFixEngine {
 
     /// The text after one fix. `moveToTopZone` leaves text unchanged.
     public static func applying(_ kind: SubtitleQCFixKind, to text: String) -> String {
-        switch kind {
-        case .repairItalics: closingItalics(in: text)
-        case .normalizeJapanesePunctuation: normalizingJapanesePunctuation(in: text)
-        case .collapseSpaces: collapsingSpaces(in: text)
-        case .moveToTopZone: text
-        }
-    }
-
-    private static func isNeeded(_ kind: SubtitleQCFixKind, in text: String) -> Bool {
-        switch kind {
-        case .repairItalics: SubtitleQCLinter.italicRepairNeeded(in: text)
-        case .normalizeJapanesePunctuation: !SubtitleQCLinter.leakedJapanesePunctuation(in: text).isEmpty
-        case .collapseSpaces: true
-        case .moveToTopZone: false
-        }
+        guard let rule = SubtitleHygieneRule.allCases.first(where: { $0.fixKind == kind }) else { return text }
+        return SubtitleHygieneEngine.applying(rule, to: text)
     }
 
     // MARK: Transforms
@@ -261,13 +261,6 @@ public enum SubtitleQCFixEngine {
             default:
                 return nil
             }
-        }
-    }
-
-    /// Collapses runs of spaces in visible text, including runs split by an override block.
-    public static func collapsingSpaces(in text: String) -> String {
-        ASSTextLexer.mapVisibleCharacters(text) { visible in
-            visible.character == " " && visible.previous == " " ? "" : nil
         }
     }
 

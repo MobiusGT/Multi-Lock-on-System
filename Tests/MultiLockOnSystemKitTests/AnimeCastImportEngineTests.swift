@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import MultiLockOnSystemKit
 
@@ -8,7 +9,7 @@ private extension AnimeReference {
 }
 
 /// Every answer comes from the fixtures below. Nothing here touches the network.
-@Suite("17e AniList / MAL cast import")
+@Suite("17e AniList / MAL cast import, 18b Tenrai and jikan-edge")
 struct AnimeCastImportEngineTests {
     // MARK: Links and titles
 
@@ -62,41 +63,70 @@ struct AnimeCastImportEngineTests {
         #expect(await service.requests.count == 1)
     }
 
-    @Test("A search that AniList can't answer asks Jikan", arguments: [429, 500, nil])
-    func jikanSearch(status: Int?) async throws {
+    @Test("A search that AniList can't answer asks Tenrai", arguments: [429, 500, nil])
+    func tenraiSearch(aniList: Int?) async throws {
         let service = FakeService { request in
-            guard request.url?.host() == "api.jikan.moe" else {
-                if let status { throw RemoteServerDiscoveryError.httpError(status) }
-                return Self.aniListResults([])
-            }
+            guard try Self.source(of: request) == .tenrai else { return try Self.failing(aniList) { Self.aniListResults([]) } }
             let parts = try #require(request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) })
-            #expect(parts.path == "/v4/anime")
-            #expect(parts.queryItems == [URLQueryItem(name: "q", value: "Yohko & friends"), URLQueryItem(name: "limit", value: "10")])
-            return Data(Self.jikanResults.utf8)
+            #expect(parts.scheme == "https" && parts.path == "/v1/anime")
+            #expect(parts.queryItems == [URLQueryItem(name: "q", value: "Bebop & friends"), URLQueryItem(name: "limit", value: "10")])
+            return Data(Self.tenraiResults.utf8)
         }
-        let results = try await service.engine.search(title: "Yohko & friends")
-        #expect(results.map(\.id) == [.myAnimeListID(77), .myAnimeListID(78)])
-        #expect(results.map(\.title) == ["Devil Hunter Yohko", "Mamono Hunter Youko 2"])
-        #expect(results.map(\.otherTitles) == [["Mamono Hunter Youko", "魔物ハンター妖子"], []])
-        // Jikan gives a year for TV shows only. The air date has it for the rest.
-        #expect(results.map(\.details) == ["OVA · 1990 · 1 ep", "TV · 1999 · 26 eps"])
-        #expect(results.allSatisfy { $0.source == .myAnimeList })
+        let results = try await service.engine.search(title: "Bebop & friends")
+        #expect(results.map(\.id) == [.myAnimeListID(1), .myAnimeListID(5), .myAnimeListID(77)], "each anime once, in Tenrai's order")
+        #expect(results.map(\.title) == ["Cowboy Bebop", "Cowboy Bebop: The Movie", "Mamono Hunter Youko"])
+        #expect(results.map(\.otherTitles) == [["カウボーイビバップ"], ["Cowboy Bebop: Tengoku no Tobira", "カウボーイビバップ 天国の扉"], []])
+        // The last one has no `year`, only an air date.
+        #expect(results.map(\.details) == ["TV · 1998 · 26 eps", "Movie · 2001 · 1 ep", "OVA · 1990 · 1 ep"])
+        #expect(results.allSatisfy { $0.source == .tenrai && $0.source.title == "Tenrai" })
+        #expect(await service.sources == [.aniList, .tenrai])
+    }
+
+    @Test("A search that Tenrai can't answer either asks jikan-edge", arguments: [429, 503, 404, nil])
+    func jikanEdgeSearch(tenrai: Int?) async throws {
+        let service = FakeService { request in
+            switch try Self.source(of: request) {
+            case .aniList: throw RemoteServerDiscoveryError.httpError(429)
+            case .tenrai: return try Self.failing(tenrai) { Data("<html>".utf8) }
+            case .jikanEdge:
+                let parts = try #require(request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) })
+                #expect(parts.scheme == "https" && parts.path == "/v1/anime")
+                #expect(parts.queryItems == [URLQueryItem(name: "q", value: "Bebop")])
+                return Data(Self.jikanEdgeResults.utf8)
+            }
+        }
+        let results = try await service.engine.search(title: "Bebop")
+        #expect(results.map(\.id) == [.myAnimeListID(5), .myAnimeListID(1)])
+        // Its search has the romaji title and the first air date only.
+        #expect(results.map(\.title) == ["Cowboy Bebop: Tengoku no Tobira", "Cowboy Bebop"] && results.allSatisfy(\.otherTitles.isEmpty))
+        #expect(results.map(\.details) == ["Movie · 2001 · 1 ep", "TV · 1998 · 26 eps"])
+        #expect(results.allSatisfy { $0.source == .jikanEdge && $0.source.title == "jikan-edge" })
+        #expect(await service.sources == [.aniList, .tenrai, .jikanEdge])
+    }
+
+    @Test("A long list of matches stops at ten")
+    func manyResults() async throws {
+        let anime = (1...50).map { #"{"malId":\#($0),"title":"Show \#($0)"}"# }.joined(separator: ",")
+        let service = FakeService { request in
+            guard try Self.source(of: request) == .jikanEdge else { throw RemoteServerDiscoveryError.httpError(503) }
+            return Data(#"{"data":[\#(anime)],"meta":{"cached":true}}"#.utf8)
+        }
+        #expect(try await service.engine.search(title: "Show").map(\.title) == (1...10).map { "Show \($0)" })
     }
 
     @Test("A failed search reports the answer that helps most", arguments: [
-        (nil, 500, AnimeCastImportError.notFound), (500, nil, .notFound), (503, 500, .unavailable(.aniList, status: 503)), (429, 429, .rateLimited),
-    ] as [(Int?, Int?, AnimeCastImportError)])
-    func failedSearch(aniList: Int?, jikan: Int?, expected: AnimeCastImportError) async {
+        ([nil, 500, 503], AnimeCastImportError.notFound), ([500, nil, 503], .notFound), ([500, 503, nil], .notFound),
+        ([503, 500, 500], .unavailable(.aniList, status: 503)), ([429, 429, 429], .rateLimited),
+    ] as [([Int?], AnimeCastImportError)])
+    func failedSearch(statuses: [Int?], expected: AnimeCastImportError) async {
         let service = FakeService { request in
-            let isJikan = request.url?.host() == "api.jikan.moe"
-            if let status = isJikan ? jikan : aniList { throw RemoteServerDiscoveryError.httpError(status) }
-            return isJikan ? Data(#"{"data":[]}"#.utf8) : Self.aniListResults([])
+            let source = try Self.source(of: request)
+            return try Self.failing(statuses[AnimeCastSource.allCases.firstIndex(of: source)!]) {
+                source == .aniList ? Self.aniListResults([]) : Data(#"{"data":[]}"#.utf8)
+            }
         }
         await #expect(throws: expected) { try await service.engine.search(title: "Leda") }
-        #expect(await service.requests.count == 2)
-        let offline = FakeService { _ in throw URLError(.notConnectedToInternet) }
-        await #expect(throws: AnimeCastImportError.offline) { try await offline.engine.search(title: "Leda") }
-        #expect(await offline.requests.count == 1)
+        #expect(await service.sources == AnimeCastSource.allCases)
     }
 
     @Test("The chosen result loads its own cast, also when AniList stops answering")
@@ -114,13 +144,13 @@ struct AnimeCastImportEngineTests {
         let show = try #require(try await service.engine.search(title: "Yohko").last)
         #expect(try await service.engine.cast(for: show.id).members.map(\.name) == ["Yohko Yamamoto"])
 
-        let jikan = FakeService { request in
+        let fallback = FakeService { request in
+            if try Self.source(of: request) == .aniList { throw RemoteServerDiscoveryError.httpError(500) }
             let path = try #require(request.url?.path())
-            if request.url?.host() == "graphql.anilist.co" { throw RemoteServerDiscoveryError.httpError(500) }
             #expect(path.contains("/77"), "the same anime on MyAnimeList")
-            return Data((path.hasSuffix("characters") ? Self.jikanCharacters : Self.jikanAnime).utf8)
+            return Data((path.hasSuffix("characters") ? Self.tenraiCharacters : Self.tenraiAnime).utf8)
         }
-        #expect(try await jikan.engine.cast(for: show.id).source == .myAnimeList)
+        #expect(try await fallback.engine.cast(for: show.id).source == .tenrai)
     }
 
     // MARK: AniList
@@ -176,34 +206,115 @@ struct AnimeCastImportEngineTests {
         #expect(partial.members.map(\.name) == ["Yoni"] && partial.isPartial)
     }
 
-    // MARK: Jikan
+    // MARK: Tenrai and jikan-edge
 
-    @Test("A MAL link asks AniList first, then Jikan", arguments: [404, 429, 500])
-    func jikanFallback(status: Int) async throws {
+    @Test("A MAL link asks AniList, then Tenrai, then jikan-edge", arguments: [(404, nil), (429, nil), (500, 429), (429, 503), (500, 404)] as [(Int, Int?)])
+    func myAnimeListCast(aniList: Int, tenrai: Int?) async throws {
         let service = FakeService { request in
-            let path = try #require(request.url?.path())
-            if request.url?.host() == "graphql.anilist.co" {
-                #expect(try Self.variables(request)["idMal"] as? Int == 77)
-                throw RemoteServerDiscoveryError.httpError(status)
+            let source = try Self.source(of: request)
+            if source == .aniList {
+                #expect(try Self.variables(request)["idMal"] as? Int == 1)
+                throw RemoteServerDiscoveryError.httpError(aniList)
             }
-            return Data((path.hasSuffix("/77/characters") ? Self.jikanCharacters : Self.jikanAnime).utf8)
+            let path = try #require(request.url?.path())
+            #expect(request.httpMethod == "GET" && ["/v1/anime/1", "/v1/anime/1/characters"].contains(path) && request.url?.query() == nil)
+            if source == .tenrai {
+                return try Self.failing(tenrai) { Data((path.hasSuffix("characters") ? Self.tenraiCharacters : Self.tenraiAnime).utf8) }
+            }
+            return Data((path.hasSuffix("characters") ? Self.jikanEdgeCharacters : Self.jikanEdgeAnime).utf8)
         }
-        let cast = try await service.engine.cast(for: .myAnimeListID(77))
-        #expect(cast.source == .myAnimeList && cast.source.title == "MyAnimeList (Jikan)")
-        #expect(cast.anime.title == "Devil Hunter Yohko" && cast.anime.otherTitles == ["Mamono Hunter Youko", "魔物ハンター妖子"])
-        #expect(cast.anime.details == "OVA · 1990 · 1 ep")
-        #expect(cast.members.map(\.name) == ["Yohko Yamamoto", "Mew", "Spike Spiegel", "Police Chief"])
-        #expect(cast.members.map(\.role) == [.main, .main, .supporting, .background])
-        #expect(cast.members[0].givenName == "Yohko" && cast.members[0].familyName == "Yamamoto")
+        let cast = try await service.engine.cast(for: .myAnimeListID(1))
+        #expect(cast.source == (tenrai == nil ? .tenrai : .jikanEdge) && cast.anime.id == .myAnimeListID(1))
+        #expect(cast.anime.title == "Cowboy Bebop" && cast.anime.otherTitles == ["カウボーイビバップ"])
+        #expect(cast.anime.details == "TV · 1998 · 26 eps" && !cast.isPartial)
+        // Tenrai nests the character and jikan-edge doesn't. Both write "Last, First".
+        #expect(cast.members.map(\.name) == ["Jet Black", "Spike Spiegel", "Edward Wong Hau Pepelu Tivrusky IV", "Actress", "Ein"])
+        #expect(cast.members.map(\.id) == [3, 1, 16, 131427, 4])
+        #expect(cast.members.map(\.role) == [.main, .main, .main, .supporting, .supporting])
+        #expect(cast.members[1].givenName == "Spike" && cast.members[1].familyName == "Spiegel")
         // Without a comma nothing says which word is the family name.
-        #expect(cast.members[2].givenName == nil && cast.members[2].familyName == nil)
+        #expect(cast.members[4].givenName == nil && cast.members[4].familyName == nil)
+        // The characters, then the title for the heading.
+        #expect(await service.sources == (tenrai == nil ? [.aniList, .tenrai, .tenrai] : [.aniList, .tenrai, .jikanEdge, .jikanEdge]))
     }
 
-    @Test("A MAL link AniList knows never reaches Jikan")
+    @Test("An empty cast asks the next service, and a missing title doesn't lose the characters")
+    func partialAnswers() async throws {
+        let service = FakeService { request in
+            switch try Self.source(of: request) {
+            case .aniList: return Self.aniList(more: false, [])
+            case .tenrai: return Data(#"{"data":[]}"#.utf8)
+            case .jikanEdge:
+                guard request.url?.path().hasSuffix("characters") == true else { throw RemoteServerDiscoveryError.httpError(500) }
+                return Data(Self.jikanEdgeCharacters.utf8)
+            }
+        }
+        let cast = try await service.engine.cast(for: .myAnimeListID(1))
+        #expect(cast.source == .jikanEdge && cast.members.count == 5 && cast.anime.title == "MyAnimeList 1" && cast.anime.details.isEmpty)
+        #expect(await service.sources == [.aniList, .tenrai, .jikanEdge, .jikanEdge])
+
+        let empty = FakeService { try Self.source(of: $0) == .aniList ? Self.aniList(more: false, []) : Data(#"{"data":[]}"#.utf8) }
+        await #expect(throws: AnimeCastImportError.noCharacters) { try await empty.engine.cast(for: .myAnimeListID(1)) }
+    }
+
+    @Test("A MAL link AniList knows never reaches the other services")
     func aniListAnswersMAL() async throws {
         let service = FakeService { _ in Self.aniList(more: false, [Self.edge("MAIN", 1, "Yoni")]) }
         #expect(try await service.engine.cast(for: .myAnimeListID(2196)).source == .aniList)
         #expect(await service.requests.count == 1)
+    }
+
+    @Test("A service that says how long to wait is left alone until then")
+    func retryAfter() async throws {
+        let clock = FakeClock()
+        let service = FakeService { request in
+            switch try Self.source(of: request) {
+            case .aniList: throw RemoteServerDiscoveryError.httpError(500)
+            case .tenrai: throw HTTPRateLimit(retryAfter: .seconds(30))
+            case .jikanEdge: return Data(Self.jikanEdgeResults.utf8)
+            }
+        }
+        let engine = AnimeCastImportEngine(waits: AnimeServiceWaits { clock.now }) { try await service.respond(to: $0) }
+        func asked() async throws -> [AnimeCastSource] {
+            let before = await service.sources.count
+            #expect(try await engine.search(title: "Bebop").first?.source == .jikanEdge)
+            return Array(await service.sources.dropFirst(before))
+        }
+        #expect(try await asked() == [.aniList, .tenrai, .jikanEdge])
+        clock.advance(by: .seconds(29))
+        #expect(try await asked() == [.aniList, .jikanEdge])
+        clock.advance(by: .seconds(1))
+        #expect(try await asked() == [.aniList, .tenrai, .jikanEdge])
+
+        // A wrong header can't turn a service off for good.
+        let waits = AnimeServiceWaits { clock.now }
+        waits.pause(.aniList, for: .seconds(86_400 * 365))
+        #expect(waits.isPaused(.aniList) && !waits.isPaused(.tenrai))
+        clock.advance(by: AnimeServiceWaits.longest)
+        #expect(!waits.isPaused(.aniList))
+    }
+
+    @Test("Retry-After is read as seconds or as a date")
+    func retryAfterHeader() {
+        let now = Date(timeIntervalSince1970: 1_798_000_000)
+        func wait(_ header: String?) -> Duration? { HTTPRateLimit(header: header, now: now)?.retryAfter }
+        #expect(wait("30") == .seconds(30) && wait(" 0 ") == .zero && wait("-5") == .zero)
+        #expect(wait("Wed, 23 Dec 2026 04:27:40 GMT") == .seconds(60) && wait("Tue, 22 Dec 2026 04:26:40 GMT") == .zero)
+        #expect(wait(nil) == nil && wait("") == nil && wait("soon") == nil)
+    }
+
+    @Test("Only the live services are asked, and nothing in the app names the old host")
+    func hosts() throws {
+        #expect([AnimeCastImportEngine.aniListURL, AnimeCastImportEngine.tenraiURL, AnimeCastImportEngine.jikanEdgeURL].map(\.absoluteString)
+                == ["https://graphql.anilist.co", "https://api.tenrai.org/v1/anime", "https://jikan.lucashdo.com/v1/anime"])
+        let old = ["api", "jikan", "moe"].joined(separator: ".")
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for folder in ["Sources", "Tests", "docs", "worker/src"] {
+            let files = try #require(FileManager.default.enumerator(at: root.appending(path: folder), includingPropertiesForKeys: nil))
+            for case let file as URL in files where ["swift", "md", "py"].contains(file.pathExtension) {
+                #expect(try !String(contentsOf: file, encoding: .utf8).contains(old), "\(file.lastPathComponent)")
+            }
+        }
     }
 
     @Test("Names keep one order", arguments: [
@@ -219,6 +330,8 @@ struct AnimeCastImportEngineTests {
     @Test("Connection and server errors read clearly", arguments: [
         (URLError(.notConnectedToInternet) as any Error, AnimeCastImportError.offline),
         (URLError(.timedOut), .timedOut),
+        (URLError(.cannotFindHost), .unreachable(.aniList)),
+        (HTTPRateLimit(retryAfter: .seconds(5)), .rateLimited),
         (URLError(.dataLengthExceedsMaximum), .tooLarge),
         (RemoteServerDiscoveryError.httpError(429), .rateLimited),
         (RemoteServerDiscoveryError.httpError(404), .notFound),
@@ -243,7 +356,18 @@ struct AnimeCastImportEngineTests {
         }
         let offline = FakeService { _ in throw URLError(.notConnectedToInternet) }
         await #expect(throws: AnimeCastImportError.offline) { try await offline.engine.cast(for: .myAnimeListID(1)) }
-        #expect(await offline.requests.count == 1)
+        await #expect(throws: AnimeCastImportError.offline) { try await offline.engine.search(title: "Leda") }
+        #expect(await offline.requests.count == 2)
+    }
+
+    @Test("A service whose address is gone doesn't stop the others", arguments: [URLError.Code.cannotFindHost, .networkConnectionLost, .timedOut])
+    func goneService(code: URLError.Code) async throws {
+        let service = FakeService { request in
+            guard try Self.source(of: request) == .jikanEdge else { throw URLError(code) }
+            return Data(Self.jikanEdgeResults.utf8)
+        }
+        #expect(try await service.engine.search(title: "Bebop").count == 2)
+        #expect(await service.sources == AnimeCastSource.allCases)
     }
 
     @Test("Cancel stops before the next request")
@@ -325,10 +449,34 @@ struct AnimeCastImportEngineTests {
 
         nonisolated var engine: AnimeCastImportEngine { AnimeCastImportEngine { try await self.respond(to: $0) } }
 
-        private func respond(to request: URLRequest) throws -> Data {
+        /// Who was asked, in order.
+        var sources: [AnimeCastSource] { requests.compactMap { try? AnimeCastImportEngineTests.source(of: $0) } }
+
+        func respond(to request: URLRequest) throws -> Data {
             requests.append(request)
             return try answer(request)
         }
+    }
+
+    private final class FakeClock: Sendable {
+        private let time = Mutex(ContinuousClock.now)
+        var now: ContinuousClock.Instant { time.withLock { $0 } }
+        func advance(by duration: Duration) { time.withLock { $0 = $0.advanced(by: duration) } }
+    }
+
+    private static func source(of request: URLRequest) throws -> AnimeCastSource {
+        switch request.url?.host() {
+        case "graphql.anilist.co": .aniList
+        case "api.tenrai.org": .tenrai
+        case "jikan.lucashdo.com": .jikanEdge
+        default: throw URLError(.badURL)
+        }
+    }
+
+    /// Throws the HTTP status, or answers when there is none.
+    private static func failing(_ status: Int?, _ answer: () -> Data) throws -> Data {
+        if let status { throw RemoteServerDiscoveryError.httpError(status) }
+        return answer()
     }
 
     private static func body(_ request: URLRequest) throws -> (query: String, variables: [String: Any]) {
@@ -365,21 +513,64 @@ struct AnimeCastImportEngineTests {
         """.utf8)
     }
 
-    private static let jikanCharacters = """
-    {"data":[
-      {"character":{"mal_id":4,"url":"x","name":"Police Chief"},"role":"Background","voice_actors":[]},
-      {"character":{"mal_id":3,"name":"Spike Spiegel"},"role":"Supporting"},
-      {"character":{"mal_id":1,"name":"Yamamoto, Yohko"},"role":"Main"},
-      {"character":{"mal_id":2,"name":"Mew"},"role":"Main"}
+    // MARK: Recorded answers
+
+    // Cut from what both services answered on 22 December 2026, with their real field names and nesting.
+
+    private static let tenraiListing = #"""
+    {"mal_id":1,"url":"https://myanimelist.net/anime/1/Cowboy_Bebop",\#
+    "titles":[{"type":"Default","title":"Cowboy Bebop"},{"type":"Japanese","title":"カウボーイビバップ"},{"type":"English","title":"Cowboy Bebop"}],\#
+    "title":"Cowboy Bebop","title_english":"Cowboy Bebop","title_japanese":"カウボーイビバップ","title_synonyms":[],"type":"TV","episodes":26,\#
+    "status":"Finished Airing","aired":{"from":"1998-04-03T00:00:00+00:00","to":"1999-04-24T00:00:00+00:00",\#
+    "prop":{"from":{"day":3,"month":4,"year":1998},"to":{"day":24,"month":4,"year":1999}},"string":"Apr 3, 1998 to Apr 24, 1999"},"year":1998}
+    """#
+    private static let tenraiAnime = #"{"data":\#(tenraiListing)}"#
+    private static let tenraiResults = #"""
+    {"pagination":{"last_visible_page":1,"has_next_page":false,"current_page":1,"items":{"count":4,"total":4,"per_page":10}},"data":[
+    \#(tenraiListing),
+    {"mal_id":5,"url":"https://myanimelist.net/anime/5/Cowboy_Bebop__Tengoku_no_Tobira","title":"Cowboy Bebop: Tengoku no Tobira",\#
+    "title_english":"Cowboy Bebop: The Movie","title_japanese":"カウボーイビバップ 天国の扉",\#
+    "title_synonyms":["Cowboy Bebop: Knockin' on Heaven's Door"],"type":"Movie","episodes":1,"aired":{"from":"2001-09-01T00:00:00+00:00",\#
+    "to":null,"prop":{"from":{"day":1,"month":9,"year":2001},"to":{"day":null,"month":null,"year":null}},"string":"Sep 1, 2001"},"year":2001},
+    \#(tenraiListing),
+    {"mal_id":77,"title":"Mamono Hunter Youko","title_english":null,"title_japanese":null,"type":"OVA","episodes":1,\#
+    "aired":{"from":"1990-12-01T00:00:00+00:00","to":null},"year":null}
     ]}
-    """
-    private static let jikanListing = """
-    {"mal_id":77,"title":"Mamono Hunter Youko","title_english":"Devil Hunter Yohko","title_japanese":"魔物ハンター妖子",\
-    "type":"OVA","year":null,"episodes":1,"aired":{"from":"1990-12-01T00:00:00+00:00","prop":{"from":{"day":1,"month":12,"year":1990}}}}
-    """
-    private static let jikanAnime = #"{"data":\#(jikanListing)}"#
-    private static let jikanResults = """
-    {"pagination":{"has_next_page":false},"data":[\(jikanListing),\(jikanListing),
-      {"mal_id":78,"title":"Mamono Hunter Youko 2","title_english":null,"title_japanese":null,"type":"TV","year":1999,"episodes":26,"aired":null}]}
-    """
+    """#
+    private static let tenraiCharacters = #"""
+    {"data":[
+    {"character":{"mal_id":131427,"url":"https://myanimelist.net/character/131427/Actress","name":"Actress"},"role":"Supporting","favorites":1,\#
+    "voice_actors":[{"person":{"mal_id":28,"name":"Horie, Yui"},"language":"Japanese"}]},
+    {"character":{"mal_id":4,"url":"https://myanimelist.net/character/4/Ein","name":"Ein"},"role":"Supporting","favorites":2462,"voice_actors":[]},
+    {"character":{"mal_id":3,"url":"https://myanimelist.net/character/3/Jet_Black","name":"Black, Jet"},"role":"Main","favorites":2328,\#
+    "voice_actors":[{"person":{"mal_id":357,"name":"Ishizuka, Unshou"},"language":"Japanese"}]},
+    {"character":{"mal_id":1,"name":"Spiegel, Spike"},"role":"Main","favorites":49558,"voice_actors":[]},
+    {"character":{"mal_id":16,"name":"Wong Hau Pepelu Tivrusky IV, Edward"},"role":"Main","favorites":6302,"voice_actors":[]}
+    ]}
+    """#
+
+    private static let jikanEdgeAnime = #"""
+    {"data":{"malId":1,"url":"https://myanimelist.net/anime/1/Cowboy_Bebop","title":"Cowboy Bebop","titleEnglish":"Cowboy Bebop",\#
+    "titleJapanese":"カウボーイビバップ","titleSynonyms":[],"type":"TV","episodes":26,"status":"Finished Airing",\#
+    "aired":{"from":"1998-04-03","to":"1999-04-24","string":"Apr 3, 1998 to Apr 24, 1999"},"year":1998},\#
+    "meta":{"cached":true,"stale":false,"refreshFailed":false,"fetchedAt":"2026-12-22T20:35:17.032Z"}}
+    """#
+    private static let jikanEdgeResults = #"""
+    {"data":[
+    {"malId":5,"url":"https://myanimelist.net/anime/5/Cowboy_Bebop__Tengoku_no_Tobira","title":"Cowboy Bebop: Tengoku no Tobira","type":"Movie",\#
+    "startDate":"2001-09-01","endDate":"2001-09-01","episodes":1,"rating":"R"},
+    {"malId":1,"url":"https://myanimelist.net/anime/1/Cowboy_Bebop","title":"Cowboy Bebop","type":"TV","startDate":"1998-04-03",\#
+    "endDate":"1999-04-24","episodes":26,"rating":"R"}
+    ],"meta":{"cached":true,"stale":false,"refreshFailed":false,"fetchedAt":"2026-12-22T23:47:51.440Z",\#
+    "pagination":{"page":1,"limit":50,"count":4,"total":null,"hasNextPage":false}}}
+    """#
+    private static let jikanEdgeCharacters = #"""
+    {"data":[
+    {"malId":131427,"name":"Actress","role":"Supporting","favorites":1,"voiceActors":[{"malId":28,"name":"Horie, Yui","language":"Japanese"}]},
+    {"malId":4,"name":"Ein","role":"Supporting","favorites":2465,"voiceActors":[]},
+    {"malId":3,"name":"Black, Jet","role":"Main","favorites":2330,"voiceActors":[{"malId":357,"name":"Ishizuka, Unshou","language":"Japanese"}]},
+    {"malId":1,"name":"Spiegel, Spike","role":"Main","favorites":49578,"voiceActors":[]},
+    {"malId":16,"name":"Wong Hau Pepelu Tivrusky IV, Edward","role":"Main","favorites":6306,"voiceActors":[]}
+    ],"meta":{"cached":true,"stale":false,"refreshFailed":false,"fetchedAt":"2026-12-22T20:22:39.078Z"}}
+    """#
 }

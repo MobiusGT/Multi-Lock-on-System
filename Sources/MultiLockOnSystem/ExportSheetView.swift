@@ -64,6 +64,7 @@ struct ExportSheetView: View {
     @State private var qcReport: SubtitleQCReport = SubtitleQCReport()
     @State private var showQCDetails: Bool = false
     @State private var qcFixableCount = 0
+    @State private var hygieneReport = SubtitleHygieneReport()
     @State private var qcFixRequest: QCFixItRequest?
     @State private var renderedQCRequest: RenderedSubtitleQCSheetRequest?
     @State private var alsoMuxMKV: Bool = false
@@ -143,7 +144,7 @@ struct ExportSheetView: View {
     private var hasExportTarget: Bool { context != nil }
     private var exportableCueCount: Int { preflight?.cueCount ?? context?.table.exportable ?? 0 }
     private var skippedNoiseCount: Int { context?.table.noise ?? 0 }
-    private var typesetCount: Int { context?.table.typeset ?? 0 }
+    private var signCount: Int { context?.table.signs ?? 0 }
     private var revisionCount: Int { context?.revisions.count ?? 0 }
     private var theaterQCNoteCount: Int { context?.includeTheaterQCNotes == true ? context?.theaterQCNoteCount ?? 0 : 0 }
     private var exportWidth: Int { context?.options.videoWidth ?? 1920 }
@@ -737,8 +738,8 @@ struct ExportSheetView: View {
                 }
 
                 if hasExportTarget {
-                    let typeset = typesetCount > 0 ? ", \(typesetCount) typeset" : ""
-                    let detail = isSubCompareExport ? "Master Track" : "\(skippedNoiseCount) noise excluded\(typeset)"
+                    let signs = signCount > 0 ? ", \(signCount) \(signCount == 1 ? "sign" : "signs")" : ""
+                    let detail = isSubCompareExport ? "Master Track" : "\(skippedNoiseCount) noise excluded\(signs)"
                     Text("\(exportTitle) • \(exportWidth)×\(exportHeight) • \(exportableCueCount) cues (\(detail))")
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -1196,7 +1197,11 @@ struct ExportSheetView: View {
     // MARK: - Pre-Export Subtitle QC (S-040)
 
     private var preExportQCSection: some View {
-        VStack(alignment: .leading, spacing: Space.sm) {
+        let errCount = qcReport.errorCount
+        let warnCount = qcReport.warningCount
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: Space.sm) {
             if qcReport.isClean {
                 HStack(spacing: Space.sm) {
                     StatusBadge(title: "QC Passed — 0 Issues", symbol: "checkmark.seal.fill", tone: .ready)
@@ -1210,114 +1215,126 @@ struct ExportSheetView: View {
                         message: "Automatically checks all exportable cues for reading speed spikes (> 22 / > 28 CPS), line count (> 2 rows) and length (> 42 chars), sub-minimum flashes (< 500 ms), same-zone overlaps after timing offset, and punctuation or unclosed italic tag glitches.\n\nAnime release checks cover leaked full-width Japanese punctuation, malformed {…} braces, styles missing from [V4+ Styles], dialogue longer than 7 s and stacked Bottom cues that can move to Top (\\an8)."
                     )
                 }
-                .padding(Space.md)
-                .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
-                        .strokeBorder(Surface.hairline, lineWidth: 1)
-                )
             } else {
-                let errCount = qcReport.errorCount
-                let warnCount = qcReport.warningCount
                 let summaryTitle = "Pre-Export Subtitle QC — \(errCount) \(errCount == 1 ? "Error" : "Errors") · \(warnCount) \(warnCount == 1 ? "Warning" : "Warnings")"
 
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    FullRowDisclosure(
-                        "Pre-Export Subtitle QC",
-                        collapsedTitle: summaryTitle,
-                        help: "Click anywhere on this row to expand or collapse pre-export subtitle QC findings",
-                        isExpanded: $showQCDetails
-                    ) {
-                        HStack(spacing: Space.sm) {
-                            if errCount > 0 {
-                                StatusBadge(
-                                    title: "\(errCount) \(errCount == 1 ? "Error" : "Errors")",
-                                    symbol: "exclamationmark.octagon.fill",
-                                    tone: .error
-                                )
-                            }
-                            if warnCount > 0 {
-                                StatusBadge(
-                                    title: "\(warnCount) \(warnCount == 1 ? "Warning" : "Warnings")",
-                                    symbol: "exclamationmark.triangle.fill",
-                                    tone: .warning
-                                )
-                            }
-                            Spacer()
-                            if qcFixableCount > 0 {
-                                Button("Review Auto-Fixes…") { openQCFixIt() }
-                                    .controlSize(.small)
-                                    .disabled(exportTask != nil)
-                                    .help("Preview \(qcFixableCount) mechanical \(qcFixableCount == 1 ? "fix" : "fixes") with Before → After diffs. Nothing changes until you apply, and applied fixes undo in one ⌘Z step.")
-                            }
-                            InfoPopoverButton(
-                                title: "Pre-Export Subtitle QC",
-                                message: "QC checks are non-blocking: jump straight to any line to polish it, or export immediately as-is.\n\nAnime release checks also flag leaked full-width Japanese punctuation, malformed {…} braces, styles missing from [V4+ Styles], dialogue longer than 7 s and stacked Bottom cues that can move to Top (\\an8). Review Auto-Fixes… previews the mechanical fixes; nothing is fixed automatically."
+                FullRowDisclosure(
+                    "Pre-Export Subtitle QC",
+                    collapsedTitle: summaryTitle,
+                    help: "Click anywhere on this row to expand or collapse pre-export subtitle QC findings",
+                    isExpanded: $showQCDetails
+                ) {
+                    HStack(spacing: Space.sm) {
+                        if errCount > 0 {
+                            StatusBadge(
+                                title: "\(errCount) \(errCount == 1 ? "Error" : "Errors")",
+                                symbol: "exclamationmark.octagon.fill",
+                                tone: .error
                             )
                         }
+                        if warnCount > 0 {
+                            StatusBadge(
+                                title: "\(warnCount) \(warnCount == 1 ? "Warning" : "Warnings")",
+                                symbol: "exclamationmark.triangle.fill",
+                                tone: .warning
+                            )
+                        }
+                        Spacer()
+                        if qcFixableCount > 0 {
+                            Button("Review Auto-Fixes…") { openQCFixIt() }
+                                .controlSize(.small)
+                                .disabled(exportTask != nil)
+                                .help("Preview \(qcFixableCount) mechanical \(qcFixableCount == 1 ? "fix" : "fixes") with Before → After diffs. Nothing changes until you apply, and applied fixes undo in one ⌘Z step.")
+                        }
+                        InfoPopoverButton(
+                            title: "Pre-Export Subtitle QC",
+                            message: "QC checks are non-blocking: jump straight to any line to polish it, or export immediately as-is.\n\nAnime release checks also flag leaked full-width Japanese punctuation, malformed {…} braces, styles missing from [V4+ Styles], dialogue longer than 7 s and stacked Bottom cues that can move to Top (\\an8). Review Auto-Fixes… previews the mechanical fixes; nothing is fixed automatically."
+                        )
+                    }
 
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: Space.md) {
-                                ForEach(qcReport.presentCategories) { category in
-                                    let catIssues = qcReport.issues(in: category)
-                                    VStack(alignment: .leading, spacing: Space.xs) {
-                                        Label("\(category.title) (\(catIssues.count))", systemImage: category.symbol)
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.secondary)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Space.md) {
+                            ForEach(qcReport.presentCategories) { category in
+                                let catIssues = qcReport.issues(in: category)
+                                VStack(alignment: .leading, spacing: Space.xs) {
+                                    Label("\(category.title) (\(catIssues.count))", systemImage: category.symbol)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
 
-                                        ForEach(catIssues) { issue in
-                                            HStack(alignment: .center, spacing: Space.sm) {
-                                                Image(systemName: issue.severity.symbol)
+                                    ForEach(catIssues) { issue in
+                                        HStack(alignment: .center, spacing: Space.sm) {
+                                            Image(systemName: issue.severity.symbol)
+                                                .font(.caption)
+                                                .foregroundStyle(issue.severity == .error ? Surface.danger : Surface.warning)
+
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                HStack(spacing: Space.xs) {
+                                                    Text("#\(issue.cueIndex)")
+                                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                                    Text(issue.timecodeLabel)
+                                                        .font(.caption2.monospacedDigit())
+                                                        .foregroundStyle(.secondary)
+                                                    Text(issue.measuredValue)
+                                                        .font(.caption2.monospacedDigit().weight(.medium))
+                                                        .foregroundStyle(issue.severity == .error ? Surface.danger : Surface.warning)
+                                                }
+                                                Text(issue.summary)
                                                     .font(.caption)
-                                                    .foregroundStyle(issue.severity == .error ? Surface.danger : Surface.warning)
-
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    HStack(spacing: Space.xs) {
-                                                        Text("#\(issue.cueIndex)")
-                                                            .font(.caption.weight(.semibold).monospacedDigit())
-                                                        Text(issue.timecodeLabel)
-                                                            .font(.caption2.monospacedDigit())
-                                                            .foregroundStyle(.secondary)
-                                                        Text(issue.measuredValue)
-                                                            .font(.caption2.monospacedDigit().weight(.medium))
-                                                            .foregroundStyle(issue.severity == .error ? Surface.danger : Surface.warning)
-                                                    }
-                                                    Text(issue.summary)
-                                                        .font(.caption)
-                                                        .foregroundStyle(.primary)
-                                                }
-
-                                                Spacer(minLength: Space.xs)
-
-                                                Button("Jump to Line") {
-                                                    jumpToQCIssue(issue)
-                                                }
-                                                .buttonStyle(.bordered)
-                                                .controlSize(.mini)
-                                                .help("Dismiss Export and select line #\(issue.cueIndex) to edit")
+                                                    .foregroundStyle(.primary)
                                             }
-                                            .padding(.horizontal, Space.sm)
-                                            .padding(.vertical, Space.xs)
-                                            .background(
-                                                issue.severity == .error ? Surface.dangerFill : Surface.warningFill,
-                                                in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous)
-                                            )
+
+                                            Spacer(minLength: Space.xs)
+
+                                            Button("Jump to Line") {
+                                                jumpToQCIssue(issue)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                            .help("Dismiss Export and select line #\(issue.cueIndex) to edit")
                                         }
+                                        .padding(.horizontal, Space.sm)
+                                        .padding(.vertical, Space.xs)
+                                        .background(
+                                            issue.severity == .error ? Surface.dangerFill : Surface.warningFill,
+                                            in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous)
+                                        )
                                     }
                                 }
                             }
                         }
-                        .frame(maxHeight: 220)
                     }
+                    .frame(maxHeight: 220)
                 }
-                .padding(Space.md)
-                .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
-                        .strokeBorder(errCount > 0 ? Surface.danger.opacity(0.45) : Surface.warning.opacity(0.45), lineWidth: 1)
-                )
             }
+
+            HygieneFixControls(report: hygieneReport) { autoFixHygiene() } restore: { restoreDismissedHygiene() }
+                .disabled(exportTask != nil)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .gridProbe("export-hygiene", area: "", edge: "=export-hygiene")
         }
+        .padding(Space.md)
+        .background(Surface.card, in: shape)
+        .overlay(
+            shape.strokeBorder(
+                qcReport.isClean ? Surface.hairline
+                    : errCount > 0 ? Surface.danger.opacity(0.45) : Surface.warning.opacity(0.45),
+                lineWidth: 1
+            )
+        )
+    }
+
+    /// The same fixes as in STT Compare, on the lines that this export writes.
+    private func autoFixHygiene() -> HygieneFixResult {
+        guard exportTask == nil, let context else { return HygieneFixResult() }
+        return model.autoFixHygiene(
+            in: context.isComparison ? .subCompare(sessionID: model.subCompareSessionID) : .job(context.id),
+            undoManager: mainUndoManager ?? undoManager
+        )
+    }
+
+    private func restoreDismissedHygiene() {
+        guard exportTask == nil, let context, !context.isComparison else { return }
+        model.restoreDismissedHygiene(for: context.id, undoManager: mainUndoManager ?? undoManager)
     }
 
     private func refreshQCReport() async {
@@ -1325,21 +1342,22 @@ struct ExportSheetView: View {
         let style = styleDraft
         let revision = loadedRevision
         let styleNames = exportsASS ? preflight?.styleNames : nil
-        let (report, fixable) = await Self.lint(inputs, style: style, styleNames: styleNames)
+        let (report, fixable, hygiene) = await Self.lint(inputs, style: style, styleNames: styleNames)
         guard !Task.isCancelled, revision == loadedRevision,
               styleDraft.globalTimingOffsetMs == style.globalTimingOffsetMs else { return }
         qcReport = report
         qcFixableCount = fixable
+        hygieneReport = hygiene
     }
 
     /// Lints and counts the mechanical fixes on the same snapshot. Neither changes a cue.
     @concurrent
     private nonisolated static func lint(
         _ inputs: [SubtitleQCCueInput], style: ASSStyleOptions, styleNames: Set<String>?
-    ) async -> (SubtitleQCReport, Int) {
+    ) async -> (SubtitleQCReport, Int, SubtitleHygieneReport) {
         let report = SubtitleQCLinter.lint(cues: inputs, assStyle: style, availableStyleNames: styleNames)
         let fixable = SubtitleQCFixEngine.proposals(for: inputs, globalTimingOffsetMs: style.globalTimingOffsetMs).count
-        return (report, fixable)
+        return (report, fixable, SubtitleHygieneEngine.report(for: inputs))
     }
 
     /// 12-18 strictly manual: snapshots the live cues only when the user asks for the Fix-It preview.
@@ -1416,7 +1434,7 @@ struct ExportSheetView: View {
             model.subCompareSelectedRowID = issue.cueID
             model.seekSubComparePlayer(toRowID: issue.cueID)
         } else {
-            model.selectedCueUID = issue.cueID
+            model.goToCue(issue.cueID)
             let isCueFlagged = model.fetchCue(uid: issue.cueID)?.isFlagged ?? false
             if model.sidebar == .flaggedReview && !isCueFlagged {
                 model.sidebar = .sttCompare

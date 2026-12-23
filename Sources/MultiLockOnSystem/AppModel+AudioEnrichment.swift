@@ -536,10 +536,20 @@ extension AppModel {
             cue.flagReasonsRaw = cue.flagReasons.filter { $0 != CueFlagReason.sttMeaningDivergence.rawValue }
                 .joined(separator: "|")
         }
-        job.speakerCentroids = []
-        job.staleStages.subtract([.stage15AudioSTT, .stage25Enrichment])
+        forgetTranscription(of: job)
         guard finishCueBatch(before, name: "Clear STT Results", manager: undoManager) else { return false }
         audioClipPlayer.stop()
+        clearCachedSTTResults(for: jobUID)
+        return true
+    }
+
+    /// Clears what the episode itself keeps of its transcription. The caller saves.
+    func forgetTranscription(of job: ExtractionJob) {
+        job.speakerCentroids = []
+        job.staleStages.subtract([.stage15AudioSTT, .stage25Enrichment])
+    }
+
+    func clearCachedSTTResults(for jobUID: UUID) {
         enqueueCacheWrite { [weak self] cache in
             do {
                 try cache.clearSTTResults(for: jobUID)
@@ -549,7 +559,6 @@ extension AppModel {
             }
             Task { @MainActor in self?.cacheRevision &+= 1 }
         }
-        return true
     }
 
     /// Aligns enriched Stage 2.5 STT segments to every `SubtitleCue` by timestamp and flags obvious

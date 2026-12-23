@@ -92,6 +92,7 @@ struct CachedCropImage<Placeholder: View>: View {
 struct CueStillImage<Placeholder: View>: View {
     @Environment(AppModel.self) private var model
     let descriptor: CueStillDescriptor
+    var part = CueStillLoader.Part.zone
     @ViewBuilder let placeholder: () -> Placeholder
     @State private var loaded: (descriptor: CueStillDescriptor, image: CGImage)?
 
@@ -111,7 +112,7 @@ struct CueStillImage<Placeholder: View>: View {
             loaded = nil
             // Rows that only pass by during a fast scroll never start a decode.
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-            guard let image = await model.loadStillCrop(for: descriptor), !Task.isCancelled else { return }
+            guard let image = await model.loadStillCrop(part, for: descriptor), !Task.isCancelled else { return }
             loaded = (descriptor, image)
         }
     }

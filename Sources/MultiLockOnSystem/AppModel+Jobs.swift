@@ -192,7 +192,7 @@ extension AppModel {
                 text: cue.editedText,
                 originalText: cue.sttOriginal,
                 speakerLabel: cue.sttSpeakerLabel,
-                isTypeset: cue.isTypeset,
+                isTypeset: cue.isSign,
                 isNoise: cue.isNoise
             )
         }

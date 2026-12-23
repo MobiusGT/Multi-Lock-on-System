@@ -15,7 +15,7 @@ Native macOS 27 Liquid Glass throughout (Apple Silicon `arm64`, macOS 27.0+). Vi
 ## Surfaces & Status (`UI/Surfaces.swift`)
 - Keep system backgrounds (`.background`, `.windowBackground`) and semantic text (`.primary`, `.secondary`, `.tertiary`) for standard chrome.
 - Custom surfaces (`Surface.card`, `Surface.cardHover`, `Surface.hairline`, `Surface.logBackground`) stay subtly translucent in neutral states and specify all four appearances: light, dark, high-contrast light, high-contrast dark.
-- Semantic status colors (`Surface.success`, `Surface.warning`, `Surface.danger`, `Surface.info`) always pair with an SF Symbol and text label—never color alone.
+- Semantic status colors (`Surface.success`, `Surface.warning`, `Surface.danger`, `Surface.info`) always pair with an SF Symbol and text label—never color alone. `Surface.sign` (violet) marks cues tagged as signs, so they never read as the blue `Top` badge.
 
 ## Radii (`UI/Radius.swift`)
 - `xs 6` chips/key caps, `sm 8` controls/badges, `row 10` row hover fills, `md 12` cards/banners, `lg 18` preview wells, `xl 26` floating glass.

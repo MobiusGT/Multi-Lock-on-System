@@ -314,7 +314,7 @@ extension AppModel {
                     endMs: cue.endMs,
                     text: cue.editedText.isEmpty ? cue.engineBText : cue.editedText,
                     zone: cue.zoneRaw == ZoneKind.top.rawValue ? .top : .bottom,
-                    isTypeset: cue.isTypeset || cue.isTypesetSweepProbe,
+                    isTypeset: cue.isSign,
                     isNoise: cue.isNoise
                 )
             }
@@ -393,7 +393,7 @@ extension AppModel {
                     endMs: cue.endMs,
                     text: cue.editedText.isEmpty ? cue.engineBText : cue.editedText,
                     zone: cue.zoneRaw == ZoneKind.top.rawValue ? .top : .bottom,
-                    isTypeset: cue.isTypeset || cue.isTypesetSweepProbe,
+                    isTypeset: cue.isSign,
                     isNoise: cue.isNoise
                 )
             }
@@ -442,9 +442,9 @@ extension AppModel {
             scrubTimestampByJob[uid] = Double(clamped) / 1000.0
             let cues = fetchCues(for: uid).filter { !$0.isNoise }
             if let containing = cues.first(where: { clamped >= $0.startMs && clamped <= $0.endMs }) {
-                selectedCueUID = containing.uid
+                goToCue(containing.uid)
             } else if let nearest = cues.min(by: { abs($0.startMs - clamped) < abs($1.startMs - clamped) }) {
-                selectedCueUID = nearest.uid
+                goToCue(nearest.uid)
             }
 
         case .subCompareSession:

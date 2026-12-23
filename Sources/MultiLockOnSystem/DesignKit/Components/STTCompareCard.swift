@@ -37,6 +37,9 @@ struct STTCompareCard: View {
     var speakerLabel: String = ""
     var reconciliationTooltip: String = ""
     var reviewControls: KitCueReviewControls? = nil
+    var handle: RowHandle? = nil
+    var sign: SignTag? = nil
+    var hygiene: HygieneCallout? = nil
     let layers: STTLayerVisibility
     var isNearDuplicate = false
     let isSelected: Bool
@@ -57,6 +60,8 @@ struct STTCompareCard: View {
     let onSplit: () -> Void
     var combineCount = 1
     var combineIssue: CueCoalescingEngine.CombineIssue? = nil
+    /// The line below, which **Combine with Next** takes. Empty for the last line.
+    var combineNext: String? = nil
     let onCombine: () -> Void
     let onDelete: () -> Void
     let onCopySTTToEditor: (String) -> Void
@@ -100,24 +105,27 @@ struct STTCompareCard: View {
         VStack(alignment: .leading, spacing: Space.md) {
             // LAYER 1 — Visual & Audio Anchor
             // Narrow cards move the buttons under the times, so neither is ever squeezed.
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: Space.md) {
-                    cropButton
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        timing
-                        HStack(spacing: Space.xs) { badges }
-                            .fixedSize()
-                    }
-                    Spacer(minLength: Space.sm)
-                    actions
-                }
-                HStack(alignment: .center, spacing: Space.md) {
-                    cropButton
-                    VStack(alignment: .leading, spacing: Space.sm) {
-                        timing
+            HStack(alignment: .center, spacing: Space.sm) {
+                handle
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: Space.md) {
+                        cropButton
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            timing
+                            HStack(spacing: Space.xs) { badges }
+                                .fixedSize()
+                        }
+                        Spacer(minLength: Space.sm)
                         actions
-                        if hasBadges {
-                            WrappingRow(spacing: Space.xs) { badges }
+                    }
+                    HStack(alignment: .center, spacing: Space.md) {
+                        cropButton
+                        VStack(alignment: .leading, spacing: Space.sm) {
+                            timing
+                            actions
+                            if hasBadges {
+                                WrappingRow(spacing: Space.xs) { badges }
+                            }
                         }
                     }
                 }
@@ -156,36 +164,47 @@ struct STTCompareCard: View {
                 editorField
                     .kitConfidenceOutline(reviewControls?.confidence, radius: Radius.xs)
 
+                hygiene
+
                 reviewControls
 
-                HStack(spacing: Space.xs) {
+                WrappingRow(spacing: Space.xs) {
+                    if let sign { SignTagButton(tag: sign) }
                     compactTogglePill("Italic", symbol: "italic", active: isItalic, help: "Toggle italic (⌘I)", action: onToggleItalic)
                     compactTogglePill("Top (\\an8)", symbol: "arrow.up.to.line", active: isTopZone, help: "Toggle Top \\an8 zone", action: onToggleTopZone)
                     compactTogglePill("Dual", symbol: "person.2", active: isDualSpeaker, help: "Toggle Dual Speaker", action: onToggleDualSpeaker)
-                    compactTogglePill("Typeset", symbol: "textformat.alt", active: isTypeset, help: "Toggle Typeset sign style", action: onToggleTypeset)
+                    compactTogglePill(
+                        "Typeset", symbol: "textformat.alt", active: isTypeset,
+                        help: sign?.isSign == true ? "Remove the sign tag to change the Typeset style" : "Toggle Typeset sign style",
+                        action: onToggleTypeset
+                    )
+                    .disabled(sign?.isSign == true)
 
-                    Spacer(minLength: Space.sm)
-
-                    Button(action: onSplit) {
-                        Label("Split", systemImage: "scissors")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Split cue cleanly at its midpoint (⌥⌘S)")
-
-                    CombineLinesButton(selectedCount: combineCount, issue: combineIssue, action: onCombine)
+                    HStack(spacing: Space.sm) {
+                        Button(action: onSplit) {
+                            Label("Split", systemImage: "scissors")
+                                .font(.caption)
+                        }
                         .buttonStyle(.borderless)
+                        .help("Split cue cleanly at its midpoint (⌥⌘S)")
 
-                    Button(role: .destructive, action: onDelete) {
-                        Image(systemName: "trash")
-                            .font(.title3)
-                            .frame(width: LayoutMetric.rowActionSize, height: LayoutMetric.rowActionSize)
-                            .contentShape(.rect)
+                        CombineLinesButton(selectedCount: combineCount, issue: combineIssue, next: combineNext, action: onCombine)
+                            .buttonStyle(.borderless)
+
+                        Button(role: .destructive, action: onDelete) {
+                            Image(systemName: "trash")
+                                .font(.title3)
+                                .frame(width: LayoutMetric.rowActionSize, height: LayoutMetric.rowActionSize)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Delete cue #\(index)")
+                        .help("Delete cue (⌘⌫, undoable with ⌘Z)")
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Delete cue #\(index)")
-                    .help("Delete cue (⌘⌫, undoable with ⌘Z)")
+                    .rowTrailing()
                 }
+
+                if let sign, sign.isSign { SignCommentField(tag: sign) }
             }
 
             // LAYERS 3–5 — Synchronized Audio STT Sub-Rows
@@ -293,8 +312,13 @@ struct STTCompareCard: View {
         .fixedSize()
     }
 
+    /// The Sign badge says it already.
+    private var shownReasons: [String] {
+        sign?.isSign == true ? flagReasons.filter { $0 != CueFlagReason.typeset.rawValue } : flagReasons
+    }
+
     private var hasBadges: Bool {
-        isNearDuplicate || isVerified || !speakerLabel.isEmpty || isTopZone || !flagReasons.isEmpty
+        isNearDuplicate || isVerified || !speakerLabel.isEmpty || isTopZone || sign?.isSign == true || !shownReasons.isEmpty
     }
 
     @ViewBuilder private var badges: some View {
@@ -309,7 +333,8 @@ struct STTCompareCard: View {
         if isTopZone {
             StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)
         }
-        ForEach(flagReasons.prefix(3), id: \.self) { rawReason in
+        if let sign, sign.isSign { SignBadge(comment: sign.comment) }
+        ForEach(shownReasons.prefix(3), id: \.self) { rawReason in
             let parsed = CueFlagReason(rawValue: rawReason)
             StatusBadge(
                 title: rawReason,

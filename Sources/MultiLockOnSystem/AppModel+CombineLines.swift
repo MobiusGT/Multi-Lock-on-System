@@ -31,17 +31,24 @@ enum CombineLinesCopy {
         count > 1 ? "Combine Selected Lines" : "Combine with Next"
     }
 
-    /// `keepsFirst` is false where combining two lines joins their text, as in Sub Compare.
-    static func help(selected count: Int, issue: CueCoalescingEngine.CombineIssue? = nil, keepsFirst: Bool = true) -> String {
+    /// `keepsFirst` is false where combining two lines joins their text, as in Sub Compare. `next` names the line below
+    /// where the list decides which one that is, as in STT Compare.
+    static func help(
+        selected count: Int, issue: CueCoalescingEngine.CombineIssue? = nil, keepsFirst: Bool = true, next: String? = nil
+    ) -> String {
         switch issue {
         case .apart: "Select lines that follow each other in the same zone to combine them"
         case .locked: "Unlock every selected line to combine them"
         case nil:
-            count > 1
-                ? "Combine the \(count) selected lines into one. A repeated line is kept once (⌥⌘M, undo with ⌘Z)"
-                : keepsFirst
-                ? "Keep this line's text and extend its end time through the next line"
-                : "Combine this line with the next one in its zone. A repeated line is kept once (⌥⌘M, undo with ⌘Z). ⇧-click or ⌘-click lines to combine several"
+            if count > 1 {
+                "Combine the \(count) selected lines into one. A repeated line is kept once (⌥⌘M, undo with ⌘Z)"
+            } else if let next {
+                "Keep this line's text, cover the time of \(next) below it and remove that one (⌥⌘M, undo with ⌘Z). Drag a line by its handle to put another one next"
+            } else if keepsFirst {
+                "Keep this line's text and extend its end time through the next line"
+            } else {
+                "Combine this line with the next one in its zone. A repeated line is kept once (⌥⌘M, undo with ⌘Z). ⇧-click or ⌘-click lines to combine several"
+            }
         }
     }
 }
@@ -54,8 +61,6 @@ extension SubtitleCue {
         )
     }
 
-    var isSign: Bool { isTypeset || isTypesetSweepProbe }
-
     /// Speech belongs to a time range, so the parts of one line often repeat it.
     fileprivate static func speech(_ text: KeyPath<SubtitleCue, String>, in parts: [SubtitleCue]) -> String {
         parts.map { $0[keyPath: text] }
@@ -63,11 +68,12 @@ extension SubtitleCue {
             .joined(separator: " ")
     }
 
-    /// Keeps the subtitle of this cue as it is and stays on screen until `next` ends.
+    /// Keeps the subtitle of this cue as it is and covers the time of both cues. In STT Compare `next` can start earlier.
     fileprivate func extend(through next: SubtitleCue) {
-        let parts = [self, next]
+        let parts = [self, next].sorted { $0.startMs < $1.startMs }
         let original = Self.speech(\.sttOriginal, in: parts), romanized = Self.speech(\.sttRomanized, in: parts)
         let english = Self.speech(\.sttEnglish, in: parts)
+        startMs = min(startMs, next.startMs)
         endMs = max(endMs, next.endMs)
         sttOriginal = original
         sttRomanized = romanized
@@ -148,8 +154,8 @@ extension AppModel {
         lineSelection = selection
     }
 
-    /// What **Combine** on the line `id` acts on: the whole selection when the line is part of it.
-    private func combineTargets(_ id: UUID) -> Set<UUID> {
+    /// What an action on the line `id` acts on: the whole selection when the line is part of it.
+    func lineTargets(_ id: UUID) -> Set<UUID> {
         lineSelection.ids.contains(id) ? lineSelection.ids : [id]
     }
 
@@ -172,18 +178,22 @@ extension AppModel {
         }
     }
 
-    /// Combines the selection that `uid` belongs to, or the cue with the next one.
+    /// Combines the selection that `uid` belongs to, or the cue with the next one. In STT Compare that is the row below,
+    /// whatever its zone and time, because rows can be put in an order of their own there.
     func combineLines(at uid: UUID, undoManager: UndoManager? = nil) {
-        let targets = combineTargets(uid)
+        let targets = lineTargets(uid)
         if targets.count > 1 {
             combineCues(targets, undoManager: undoManager)
+        } else if sidebar == .sttCompare {
+            guard let next = sttCompareRow(after: uid) else { return }
+            combineCueWithNext(uid: uid, nextUID: next, undoManager: undoManager)
         } else {
             combineCueWithNext(uid: uid, undoManager: undoManager)
         }
     }
 
     func combineSubCompareLines(at id: UUID, undoManager: UndoManager? = nil) {
-        let targets = combineTargets(id)
+        let targets = lineTargets(id)
         if targets.count > 1 {
             combineSubCompareRows(targets, undoManager: undoManager)
         } else {
@@ -199,14 +209,14 @@ extension AppModel {
 
     // MARK: - Cues
 
-    /// Extends the cue through the next one in its zone and removes that one, with one `⌘Z` step. The text of the
-    /// cue stays as it is. Refused while its times are locked, or while the next cue has any lock.
-    func combineCueWithNext(uid: UUID, undoManager: UndoManager? = nil) {
+    /// Extends the cue through the next one in its zone, or through `nextUID`, and removes that one, with one `⌘Z` step.
+    /// The text of the cue stays as it is. Refused while its times are locked, or while the next cue has any lock.
+    func combineCueWithNext(uid: UUID, nextUID: UUID? = nil, undoManager: UndoManager? = nil) {
         lastBatchSkippedLockedCount = 0
         guard flushPendingCueEdits(), let cue = fetchCue(uid: uid), let job = fetchJob(uid: cue.jobUID) else { return }
         let cues = fetchCues(for: job.uid)
-        guard let nextUID = CueCoalescingEngine.next(after: uid, in: Self.lines(cues, selected: [uid])),
-              let next = cues.first(where: { $0.uid == nextUID }) else { return }
+        guard let nextUID = nextUID ?? CueCoalescingEngine.next(after: uid, in: Self.lines(cues, selected: [uid])),
+              nextUID != uid, let next = cues.first(where: { $0.uid == nextUID }) else { return }
         guard cue.cueLocks.canMutateTiming, next.cueLocks.permits(structural: true) else {
             lastBatchSkippedLockedCount = 1
             return

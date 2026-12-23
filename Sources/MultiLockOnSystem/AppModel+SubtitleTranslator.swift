@@ -386,13 +386,13 @@ extension AppModel {
                 startMs: cue.startMs,
                 endMs: cue.endMs,
                 rawText: text,
-                styleName: cue.isTypeset ? "Typeset" : (cue.zoneRaw == ZoneKind.top.rawValue ? "Top" : "Default"),
+                styleName: cue.isSign ? "Typeset" : (cue.zoneRaw == ZoneKind.top.rawValue ? "Top" : "Default"),
                 actorName: cue.sttSpeakerLabel.isEmpty ? nil : cue.sttSpeakerLabel,
                 isItalic: cue.isItalic,
                 isTopZone: cue.zoneRaw == ZoneKind.top.rawValue,
-                isSignOrTypeset: cue.isTypeset || SubtitleRelayTranslationEngine.isSignOrTypeset(
+                isSignOrTypeset: cue.isSign || SubtitleRelayTranslationEngine.isSignOrTypeset(
                     rawText: text,
-                    styleName: cue.isTypeset ? "Typeset" : nil
+                    styleName: cue.isSign ? "Typeset" : nil
                 )
             )
         }

@@ -502,7 +502,11 @@ extension ArchivedSubtitleCue {
             isBookmarked: cue.isBookmarked,
             cueLocksRawValue: cue.cueLocksRawValue,
             wasEscalated: cue.wasEscalated,
-            escalatedByModel: cue.escalatedByModel
+            escalatedByModel: cue.escalatedByModel,
+            isSignMarked: cue.isSignMarked,
+            signComment: cue.signComment,
+            listOrder: cue.listOrder,
+            dismissedHygieneRaw: cue.dismissedHygieneRaw
         )
     }
 }
@@ -565,6 +569,10 @@ extension SubtitleCue {
         cueLocksRawValue = cue.cueLocksRawValue
         wasEscalated = cue.wasEscalated
         escalatedByModel = cue.escalatedByModel
+        isSignMarked = cue.isSignMarked ?? false
+        signComment = cue.signComment ?? ""
+        listOrder = cue.listOrder ?? 0
+        dismissedHygieneRaw = cue.dismissedHygieneRaw ?? ""
     }
 }
 

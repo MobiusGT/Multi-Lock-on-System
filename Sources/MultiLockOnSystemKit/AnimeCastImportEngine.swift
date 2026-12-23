@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 // MARK: - 17e Import a cast from AniList or MyAnimeList
 
@@ -60,14 +61,17 @@ public enum AnimeCastRole: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-public enum AnimeCastSource: String, Sendable {
+/// The services that can answer, in the order they are asked. Tenrai and jikan-edge both have MyAnimeList's data.
+public enum AnimeCastSource: String, CaseIterable, Sendable {
     case aniList
-    case myAnimeList
+    case tenrai
+    case jikanEdge
 
     public var title: String {
         switch self {
         case .aniList: "AniList"
-        case .myAnimeList: "MyAnimeList (Jikan)"
+        case .tenrai: "Tenrai"
+        case .jikanEdge: "jikan-edge"
         }
     }
 }
@@ -99,6 +103,8 @@ public struct AnimeCastMember: Equatable, Identifiable, Sendable {
 /// What tells one anime from another with a similar name. A search lists these, and a cast has one as its heading.
 public struct AnimeListing: Equatable, Identifiable, Sendable {
     public var id: AnimeReference
+    /// The service that listed it.
+    public var source: AnimeCastSource
     public var english: String?
     public var romaji: String?
     public var native: String?
@@ -111,9 +117,6 @@ public struct AnimeListing: Equatable, Identifiable, Sendable {
     public var title: String {
         titles.first ?? id.aniListID.map { "AniList \($0)" } ?? "MyAnimeList \(id.myAnimeListID ?? 0)"
     }
-
-    /// The service that listed it.
-    public var source: AnimeCastSource { id.aniListID == nil ? .myAnimeList : .aniList }
 
     /// The romaji and Japanese titles that say something new.
     public var otherTitles: [String] { Array(titles.dropFirst()) }
@@ -133,11 +136,12 @@ public struct AnimeListing: Equatable, Identifiable, Sendable {
 
 public struct AnimeCast: Equatable, Sendable {
     public var anime: AnimeListing
-    public var source: AnimeCastSource
     /// Main, then Supporting, then Background.
     public var members: [AnimeCastMember]
     /// The show has more characters than were loaded.
     public var isPartial = false
+
+    public var source: AnimeCastSource { anime.source }
 }
 
 public enum AnimeCastImportError: Error, Equatable, LocalizedError, Sendable {
@@ -149,6 +153,7 @@ public enum AnimeCastImportError: Error, Equatable, LocalizedError, Sendable {
     case notFound
     case noCharacters
     case tooLarge
+    case unreachable(AnimeCastSource)
     case unavailable(AnimeCastSource, status: Int?)
 
     public var errorDescription: String? {
@@ -161,14 +166,39 @@ public enum AnimeCastImportError: Error, Equatable, LocalizedError, Sendable {
         case .notFound: "No anime was found. Check the link or try another spelling of the title."
         case .noCharacters: "This anime has no characters listed yet."
         case .tooLarge: "This cast is too large to load. Try the AniList link instead."
+        case .unreachable(let source): "\(source.title) can’t be reached. Check your internet connection and try again."
         case let .unavailable(source, status):
             "\(source.title) is not available right now\(status.map { " (HTTP \($0))" } ?? ""). Try again later."
         }
     }
 }
 
-/// Finds an anime and loads its cast without an account or an API key: AniList first, and Jikan (MyAnimeList) when
-/// AniList can't answer.
+/// How long each service asked to wait after `429 Too Many Requests`. Until then the next service answers instead.
+final class AnimeServiceWaits: Sendable {
+    /// The services count every request of the app, so each import knows about the waits of the one before.
+    static let shared = AnimeServiceWaits()
+    /// A wrong header never turns a service off for long.
+    static let longest = Duration.seconds(600)
+
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private let ends = Mutex<[AnimeCastSource: ContinuousClock.Instant]>([:])
+
+    init(now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.now = now
+    }
+
+    func pause(_ source: AnimeCastSource, for delay: Duration) {
+        let end = now().advanced(by: min(max(delay, .zero), Self.longest))
+        ends.withLock { $0[source] = end }
+    }
+
+    func isPaused(_ source: AnimeCastSource) -> Bool {
+        guard let end = ends.withLock({ $0[source] }) else { return false }
+        return now() < end
+    }
+}
+
+/// Finds an anime and loads its cast without an account or an API key: AniList first, then Tenrai, then jikan-edge.
 public struct AnimeCastImportEngine: Sendable {
     public typealias Fetch = @Sendable (URLRequest) async throws -> Data
 
@@ -176,39 +206,63 @@ public struct AnimeCastImportEngine: Sendable {
     static let maxPages = 3
     static let maxResults = 10
     static let aniListURL = URL(string: "https://graphql.anilist.co")!
-    static let jikanURL = URL(string: "https://api.jikan.moe/v4/anime")!
+    static let tenraiURL = URL(string: "https://api.tenrai.org/v1/anime")!
+    static let jikanEdgeURL = URL(string: "https://jikan.lucashdo.com/v1/anime")!
 
     private let fetch: Fetch
+    private let waits: AnimeServiceWaits
 
-    public init(fetch: @escaping Fetch = { try await BoundedHTTP.data(for: $0, limit: 2_097_152) }) {
+    public init() {
+        self.init(waits: .shared) { try await BoundedHTTP.data(for: $0, limit: 2_097_152, reportsRetryAfter: true) }
+    }
+
+    public init(fetch: @escaping Fetch) {
+        self.init(waits: AnimeServiceWaits(), fetch: fetch)
+    }
+
+    init(waits: AnimeServiceWaits, fetch: @escaping Fetch) {
+        self.waits = waits
         self.fetch = fetch
     }
 
     /// Up to ten anime that match a title, the best match first. Throws `.notFound` when there are none.
     public func search(title: String) async throws -> [AnimeListing] {
-        do {
-            return try await aniListSearch(title)
-        } catch let error as AnimeCastImportError {
-            // Without a connection the second service can't answer either.
-            guard error != .offline else { throw error }
-            do {
-                return try await jikanSearch(title)
-            } catch let second as AnimeCastImportError {
-                throw second == .notFound ? second : error
+        try await firstAnswer(from: AnimeCastSource.allCases) { source in
+            switch source {
+            case .aniList: try await aniListSearch(title)
+            case .tenrai, .jikanEdge: try await myAnimeListSearch(title, source)
             }
         }
     }
 
     public func cast(for anime: AnimeReference) async throws -> AnimeCast {
-        let cast: AnimeCast
-        do {
-            cast = try await aniListCast(for: anime)
-        } catch let error as AnimeCastImportError {
-            guard let id = anime.myAnimeListID, error != .offline else { throw error }
-            cast = try await jikanCast(id: id)
+        // Tenrai and jikan-edge only know MyAnimeList's numbers.
+        try await firstAnswer(from: anime.myAnimeListID == nil ? [.aniList] : AnimeCastSource.allCases) { source in
+            let cast = switch source {
+            case .aniList: try await aniListCast(for: anime)
+            case .tenrai, .jikanEdge: try await myAnimeListCast(id: anime.myAnimeListID ?? 0, source)
+            }
+            guard !cast.members.isEmpty else { throw AnimeCastImportError.noCharacters }
+            return cast
         }
-        guard !cast.members.isEmpty else { throw AnimeCastImportError.noCharacters }
-        return cast
+    }
+
+    /// Asks one service after the other until one has what was asked for.
+    private func firstAnswer<Answer>(
+        from sources: [AnimeCastSource], _ ask: (AnimeCastSource) async throws -> Answer
+    ) async throws -> Answer {
+        var failures: [AnimeCastImportError] = []
+        for source in sources {
+            do {
+                return try await ask(source)
+            } catch let error as AnimeCastImportError {
+                // Without a connection the next service can't answer either.
+                guard error != .offline else { throw error }
+                failures.append(error)
+            }
+        }
+        // "There is none" says more than a service that didn't answer.
+        throw [.noCharacters, .notFound].first(where: failures.contains) ?? failures.first ?? .notFound
     }
 
     /// Search results are in the order the service gave, each anime once.
@@ -277,8 +331,8 @@ public struct AnimeCastImportEngine: Sendable {
 
             var listing: AnimeListing {
                 AnimeListing(
-                    id: AnimeReference(aniListID: id, myAnimeListID: idMal), english: cleaned(title?.english),
-                    romaji: cleaned(title?.romaji), native: cleaned(title?.native),
+                    id: AnimeReference(aniListID: id, myAnimeListID: idMal), source: .aniList,
+                    english: cleaned(title?.english), romaji: cleaned(title?.romaji), native: cleaned(title?.native),
                     format: format.map { ["TV_SHORT": "TV Short", "MOVIE": "Movie", "SPECIAL": "Special", "MUSIC": "Music"][$0] ?? $0 },
                     year: seasonYear ?? startDate?.year, episodes: episodes
                 )
@@ -311,10 +365,7 @@ public struct AnimeCastImportEngine: Sendable {
                 break
             }
         }
-        return AnimeCast(
-            anime: first.listing, source: .aniList,
-            members: Self.sorted(edges.compactMap { $0.flatMap(Self.member) }), isPartial: hasMore
-        )
+        return AnimeCast(anime: first.listing, members: Self.sorted(edges.compactMap { $0.flatMap(Self.member) }), isPartial: hasMore)
     }
 
     private func aniListCastPage(_ variables: AniListVariables) async throws -> AniListPayload.Media {
@@ -344,60 +395,77 @@ public struct AnimeCastImportEngine: Sendable {
         )
     }
 
-    // MARK: Jikan
+    // MARK: Tenrai and jikan-edge
 
-    private struct JikanCharacters: Decodable {
-        struct Entry: Decodable { let character: Character?, role: String? }
-        struct Character: Decodable { let mal_id: Int, name: String? }
-        let data: [Entry]
-    }
+    /// Both wrap their answer in `data`. Tenrai writes `mal_id` where jikan-edge writes `malId`.
+    private struct MyAnimeListAnswer<Value: Decodable>: Decodable { let data: Value }
 
-    private struct JikanAnswer<Value: Decodable>: Decodable { let data: Value }
-
-    private struct JikanAnime: Decodable {
-        struct Aired: Decodable { let prop: Dates? }
-        struct Dates: Decodable { let from: Day? }
-        struct Day: Decodable { let year: Int? }
-        let mal_id: Int
-        let title: String?, title_english: String?, title_japanese: String?
+    private struct MyAnimeListAnime: Decodable {
+        struct Aired: Decodable { let from: String? }
+        let malId: Int
+        /// The romaji title. A jikan-edge search has no other one.
+        let title: String?, titleEnglish: String?, titleJapanese: String?
         let type: String?
-        /// Only TV shows have it. `aired` has the year of an OVA or a movie.
         let year: Int?
-        let aired: Aired?
         let episodes: Int?
+        /// The first air date, where `year` is missing. A jikan-edge search calls it `startDate`.
+        let aired: Aired?, startDate: String?
 
-        var listing: AnimeListing {
+        func listing(from source: AnimeCastSource) -> AnimeListing {
             AnimeListing(
-                id: AnimeReference(myAnimeListID: mal_id), english: cleaned(title_english), romaji: cleaned(title),
-                native: cleaned(title_japanese), format: cleaned(type), year: year ?? aired?.prop?.from?.year, episodes: episodes
+                id: AnimeReference(myAnimeListID: malId), source: source, english: cleaned(titleEnglish), romaji: cleaned(title),
+                native: cleaned(titleJapanese), format: cleaned(type),
+                year: year ?? (aired?.from ?? startDate).flatMap { Int($0.prefix(4)) }, episodes: episodes
             )
         }
     }
 
-    private func jikanSearch(_ title: String) async throws -> [AnimeListing] {
-        let url = Self.jikanURL.appending(queryItems: [
-            URLQueryItem(name: "q", value: title), URLQueryItem(name: "limit", value: String(Self.maxResults)),
-        ])
-        let answer: JikanAnswer<[JikanAnime]> = try await load(URLRequest(url: url, timeoutInterval: 15), from: .myAnimeList)
-        return try Self.results(answer.data.map(\.listing))
+    private struct MyAnimeListCharacter: Decodable {
+        struct Person: Decodable { let malId: Int?, name: String? }
+        /// Tenrai nests the character. jikan-edge puts its number and name beside the role.
+        let character: Person?
+        let malId: Int?, name: String?
+        let role: String?
     }
 
-    private func jikanCast(id: Int) async throws -> AnimeCast {
-        let page = Self.jikanURL.appending(path: String(id))
-        let characters: JikanCharacters = try await load(URLRequest(url: page.appending(path: "characters"), timeoutInterval: 15), from: .myAnimeList)
-        var anime = AnimeListing(id: AnimeReference(myAnimeListID: id))
-        do {
-            let answer: JikanAnswer<JikanAnime> = try await load(URLRequest(url: page, timeoutInterval: 15), from: .myAnimeList)
-            anime = answer.data.listing
-        } catch is AnimeCastImportError {
-            // The cast is what was asked for. Its title is only a heading.
-        }
-        let members = characters.data.compactMap { entry -> AnimeCastMember? in
-            guard let character = entry.character, let raw = Self.cleaned(character.name) else { return nil }
+    private func myAnimeListSearch(_ title: String, _ source: AnimeCastSource) async throws -> [AnimeListing] {
+        var query = [URLQueryItem(name: "q", value: title)]
+        if source == .tenrai { query.append(URLQueryItem(name: "limit", value: String(Self.maxResults))) }
+        let anime: [MyAnimeListAnime] = try await myAnimeList(Self.url(of: source).appending(queryItems: query), source)
+        return try Self.results(anime.map { $0.listing(from: source) })
+    }
+
+    private func myAnimeListCast(id: Int, _ source: AnimeCastSource) async throws -> AnimeCast {
+        let page = Self.url(of: source).appending(path: String(id))
+        let entries: [MyAnimeListCharacter] = try await myAnimeList(page.appending(path: "characters"), source)
+        let members = entries.compactMap { entry -> AnimeCastMember? in
+            guard let id = entry.character?.malId ?? entry.malId, let raw = Self.cleaned(entry.character?.name ?? entry.name) else { return nil }
             let (name, given, family) = Self.westernOrder(raw)
-            return AnimeCastMember(id: character.mal_id, name: name, givenName: given, familyName: family, role: AnimeCastRole(entry.role))
+            return AnimeCastMember(id: id, name: name, givenName: given, familyName: family, role: AnimeCastRole(entry.role))
         }
-        return AnimeCast(anime: anime, source: .myAnimeList, members: Self.sorted(members))
+        var anime = AnimeListing(id: AnimeReference(myAnimeListID: id), source: source)
+        if !members.isEmpty {
+            do {
+                let details: MyAnimeListAnime = try await myAnimeList(page, source)
+                anime = details.listing(from: source)
+            } catch is AnimeCastImportError {
+                // The cast is what was asked for. Its title is only a heading.
+            }
+        }
+        return AnimeCast(anime: anime, members: Self.sorted(members))
+    }
+
+    private func myAnimeList<Value: Decodable>(_ url: URL, _ source: AnimeCastSource) async throws -> Value {
+        let answer: MyAnimeListAnswer<Value> = try await load(URLRequest(url: url, timeoutInterval: 15), from: source)
+        return answer.data
+    }
+
+    private static func url(of source: AnimeCastSource) -> URL {
+        switch source {
+        case .aniList: aniListURL
+        case .tenrai: tenraiURL
+        case .jikanEdge: jikanEdgeURL
+        }
     }
 
     /// `Yamamoto, Yohko` becomes `Yohko Yamamoto`. Names without a comma are already in order.
@@ -413,14 +481,18 @@ public struct AnimeCastImportEngine: Sendable {
 
     private func load<Value: Decodable>(_ request: URLRequest, from source: AnimeCastSource) async throws -> Value {
         try Task.checkCancellation()
+        guard !waits.isPaused(source) else { throw AnimeCastImportError.rateLimited }
         let data: Data
         do {
             data = try await fetch(request)
         } catch {
             try Task.checkCancellation()
+            if let limit = error as? HTTPRateLimit { waits.pause(source, for: limit.retryAfter) }
             throw Self.importError(error, source: source)
         }
-        guard let value = try? JSONDecoder().decode(Value.self, from: data) else {
+        let decoder = JSONDecoder()
+        if source == .tenrai { decoder.keyDecodingStrategy = .convertFromSnakeCase }
+        guard let value = try? decoder.decode(Value.self, from: data) else {
             throw AnimeCastImportError.unavailable(source, status: nil)
         }
         return value
@@ -430,6 +502,7 @@ public struct AnimeCastImportEngine: Sendable {
         switch error {
         case let error as AnimeCastImportError: return error
         case is CancellationError: return error
+        case is HTTPRateLimit: return AnimeCastImportError.rateLimited
         case RemoteServerDiscoveryError.httpError(let status):
             switch status {
             case 404: return AnimeCastImportError.notFound
@@ -441,9 +514,10 @@ public struct AnimeCastImportEngine: Sendable {
             case .cancelled: return CancellationError()
             case .timedOut: return AnimeCastImportError.timedOut
             case .dataLengthExceedsMaximum: return AnimeCastImportError.tooLarge
-            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff, .cannotFindHost,
-                 .dnsLookupFailed:
-                return AnimeCastImportError.offline
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff: return AnimeCastImportError.offline
+            // One service can be gone while the others answer.
+            case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost:
+                return AnimeCastImportError.unreachable(source)
             default: return AnimeCastImportError.unavailable(source, status: nil)
             }
         default: return AnimeCastImportError.unavailable(source, status: nil)

@@ -465,7 +465,7 @@ extension AppModel {
             rawText: cue.editedText,
             isItalic: cue.isItalic,
             isTopZone: cue.zoneRaw == "top",
-            styleName: cue.isTypeset ? "Typeset" : (cue.typesetCategory.isEmpty ? nil : cue.typesetCategory),
+            styleName: cue.isSign ? "Typeset" : (cue.typesetCategory.isEmpty ? nil : cue.typesetCategory),
             isASSFormat: true,
             actorName: cue.sttSpeakerLabel.isEmpty ? nil : cue.sttSpeakerLabel
         )

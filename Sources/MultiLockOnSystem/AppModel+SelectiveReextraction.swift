@@ -81,7 +81,7 @@ extension AppModel {
                 secondaryText: cue.secondaryText.isEmpty ? nil : cue.secondaryText,
                 speakerLabel: cue.sttSpeakerLabel,
                 zone: ZoneKind(rawValue: cue.zoneRaw) ?? .bottom,
-                isTypeset: cue.isTypeset,
+                isTypeset: cue.isSign,
                 isNoise: cue.isNoise,
                 isVerified: cue.isVerified,
                 textApproved: cue.userApprovedText,
