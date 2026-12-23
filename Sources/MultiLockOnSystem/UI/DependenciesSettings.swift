@@ -15,6 +15,8 @@ struct DependenciesSettings: View {
     @State private var cacheTask: Task<Void, Never>?
     @State private var purgeTask: Task<Void, Never>?
     @State private var cacheErrors: [String: String] = [:]
+    @State private var showsOverBudgetModels = false
+    static let overBudgetModelsID = "over-budget-models"
 
     var body: some View {
         @Bindable var deps = model.dependencies
@@ -339,28 +341,6 @@ struct DependenciesSettings: View {
                         : "You can download it again later."
                 )
             }
-
-            ForEach(modelCache.statuses) { item in
-                LocalModelCacheRow(
-                    status: item,
-                    fitRating: modelCache.fitRating(for: item.spec),
-                    message: cacheErrors[item.spec.id] ?? modelCache.modelMessages[item.spec.id],
-                    isDownloadingThis: modelCache.downloadingModelID == item.spec.id,
-                    isAnyCommandRunning: deps.isBusy || cacheTask != nil,
-                    onDownload: {
-                        Task {
-                            await modelCache.download(
-                                spec: item.spec,
-                                dependencies: deps,
-                                workerSync: worker
-                            )
-                        }
-                    },
-                    onStop: { deps.stopActiveCommand() },
-                    onVerify: { updateCache(item.spec, delete: false) },
-                    onRequestDelete: { modelPendingDeletion = item.spec }
-                )
-            }
         } header: {
             HStack {
                 Text("Local Model Cache")
@@ -372,8 +352,52 @@ struct DependenciesSettings: View {
                         .foregroundStyle(.secondary)
                 }
             }
-        } footer: {
-            Text("Newest model families only (Kotoba Whisper v2.2, Anime Whisper, Qwen3-ASR, Haas-ja MLX, MOSS Diarize, PaddleOCR-VL 1.8, Qwen 3.5, Qwen 3.8, Gemma 4, Qwen 4). Qwen reads small, dense subtitles more reliably than Gemma 4. Qwen 4 and PaddleOCR-VL work for Vision OCR only. Linked folders are verified in place without copying.")
+        }
+
+        let sections = LocalModelSections(modelCache.statuses, budgetGB: modelCache.effectiveBudgetGB)
+        ForEach(sections.groups) { group in
+            Section {
+                ForEach(group.models) { modelRow($0) }
+            } header: {
+                HStack {
+                    Text(group.role.rawValue)
+                    Spacer()
+                    Text("\(group.downloadedCount) of \(group.models.count) downloaded")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            } footer: {
+                if let footer = footer(for: group.role) { Text(footer) }
+            }
+        }
+
+        if !sections.overBudget.isEmpty {
+            Section {
+                FullRowDisclosure(
+                    sections.overBudgetTitle,
+                    help: "Show or hide the models that need more memory than your budget",
+                    isExpanded: $showsOverBudgetModels
+                ) {
+                    Text(overBudgetNote)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .onChange(of: model.settingsScrollTarget) {
+                    // A jump to one of its rows opens the list, and a jump to the list itself closes it.
+                    if model.settingsScrollTarget == Self.overBudgetModelsID { showsOverBudgetModels = false }
+                    if sections.overBudget.contains(where: { $0.id == model.settingsScrollTarget }) { showsOverBudgetModels = true }
+                }
+                if showsOverBudgetModels {
+                    ForEach(sections.overBudget) { modelRow($0) }
+                } else if let onDisk = sections.overBudgetOnDisk {
+                    // Models from before a smaller budget stay easy to find and delete.
+                    StatusBadge(title: onDisk, symbol: "internaldrive", tone: .warning)
+                        .help("Open this list to verify or delete them")
+                }
+            }
+            .id(Self.overBudgetModelsID)
         }
 
         Section {
@@ -444,6 +468,39 @@ struct DependenciesSettings: View {
             Text("Command Log")
         }
         .id("dependencies-bottom")
+    }
+
+    private func modelRow(_ item: LocalModelStatus) -> some View {
+        let modelCache = model.modelCache, deps = model.dependencies
+        return LocalModelCacheRow(
+            status: item,
+            fitRating: modelCache.fitRating(for: item.spec),
+            message: cacheErrors[item.spec.id] ?? modelCache.modelMessages[item.spec.id],
+            isDownloadingThis: modelCache.downloadingModelID == item.spec.id,
+            isAnyCommandRunning: deps.isBusy || cacheTask != nil,
+            onDownload: {
+                Task { await modelCache.download(spec: item.spec, dependencies: deps, workerSync: model.workerSync) }
+            },
+            onStop: { deps.stopActiveCommand() },
+            onVerify: { updateCache(item.spec, delete: false) },
+            onRequestDelete: { modelPendingDeletion = item.spec }
+        )
+    }
+
+    private func footer(for role: LocalModelRole) -> String? {
+        switch role {
+        case .speechToText: nil
+        case .visionOCR: "Qwen reads small, dense subtitles more reliably than Gemma 4. All of these except Qwen 4 and PaddleOCR-VL also work as a Local LLM."
+        case .textAndTranslation: "Made for Japanese to English anime dialogue."
+        }
+    }
+
+    private var overBudgetNote: String {
+        let cache = model.modelCache
+        let most = MemoryBudgetPolicy.formatGB(cache.experimentalBudgetGB)
+        return cache.budgetMode == .experimental
+            ? "These need more than the \(most) that Experimental Mode allows on this Mac."
+            : "To run one, turn on Experimental Mode (up to \(most)) above. The largest need a Mac with more memory."
     }
 
     private func updateCache(_ spec: LocalModelSpec, delete: Bool) {
@@ -870,11 +927,14 @@ private struct LocalModelCacheRow: View {
                     }
 
                     HStack(spacing: Space.sm) {
-                        StatusBadge(
-                            title: status.presence == .verified ? status.formattedSize : status.presence.rawValue,
-                            symbol: presenceSymbol,
-                            tone: presenceTone
-                        )
+                        // A model without this badge has only its Download button, so the ones on disk stand out.
+                        if status.presence != .notDownloaded {
+                            StatusBadge(
+                                title: status.presence == .verified ? status.formattedSize : status.presence.rawValue,
+                                symbol: presenceSymbol,
+                                tone: presenceTone
+                            )
+                        }
                         let sizingSummary = status.spec.ramAndStorageSummary(
                             actualDiskBytes: status.presence == .verified ? status.sizeBytes : nil
                         )

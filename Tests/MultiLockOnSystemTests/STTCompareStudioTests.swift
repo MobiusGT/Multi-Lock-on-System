@@ -429,6 +429,22 @@ final class STTCompareStudioTests {
         #expect(index.episodes == [second[0].jobUID])
     }
 
+    @Test("A page that draws while the list gets shorter never sees a line that is gone")
+    func shrinksInOneStep() throws {
+        let cues = try addInterleaved(), last = cues.last?.uid, index = CueReviewIndex(followsListOrder: true)
+        index.rebuild(cues)
+        index.refresh(filter: nil, search: "", chip: nil)
+        // SwiftUI can draw right when one of the values is about to change.
+        withObservationTracking { _ = index.positions } onChange: {
+            MainActor.assumeIsolated {
+                #expect(index.positions.count == index.visible.count && index.selected(last) != nil)
+            }
+        }
+        index.rebuild([cues[0]])
+        index.refresh(filter: nil, search: "", chip: nil)
+        #expect(index.visible.map(\.uid) == [cues[0].uid] && index.selected(last)?.uid == cues[0].uid)
+    }
+
     // MARK: - Jumps
 
     @Test("Clicking and focusing a line never asks the list to scroll, and every jump does")

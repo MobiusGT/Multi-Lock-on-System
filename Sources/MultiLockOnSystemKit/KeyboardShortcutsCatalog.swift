@@ -362,12 +362,20 @@ public enum KeyboardShortcutsCatalog {
             keyCaps: ["⌥", "⌘", "]"], category: .reviewAndTriage, scopes: [.sttCompare]
         ),
         ShortcutEntry(
-            id: "sttcompare.previous-frame", title: "Previous Frame", detail: "Show the line before in Gallery or in the full frame.",
+            id: "sttcompare.previous-frame", title: "Previous Line in Gallery", detail: "Show the line before in Gallery or in the full frame.",
             keyCaps: ["←"], category: .reviewAndTriage, scopes: [.sttCompare]
         ),
         ShortcutEntry(
-            id: "sttcompare.next-frame", title: "Next Frame", detail: "Show the next line in Gallery or in the full frame.",
+            id: "sttcompare.next-frame", title: "Next Line in Gallery", detail: "Show the next line in Gallery or in the full frame.",
             keyCaps: ["→"], category: .reviewAndTriage, scopes: [.sttCompare]
+        ),
+        ShortcutEntry(
+            id: "sttcompare.back-one-frame", title: "Back One Video Frame", detail: "Step the paused video in Gallery one frame back.",
+            keyCaps: [","], category: .playbackAndWaveform, scopes: [.sttCompare]
+        ),
+        ShortcutEntry(
+            id: "sttcompare.forward-one-frame", title: "Forward One Video Frame", detail: "Step the paused video in Gallery one frame forward.",
+            keyCaps: ["."], category: .playbackAndWaveform, scopes: [.sttCompare]
         ),
     ]
 
@@ -375,7 +383,7 @@ public enum KeyboardShortcutsCatalog {
 
     private static let playbackAndWaveform: [ShortcutEntry] = [
         ShortcutEntry(
-            id: "review.preview", title: "Preview Cue", detail: "Play the selected cue with 1.5 s pre-roll, or stop it.",
+            id: "review.preview", title: "Preview Cue", detail: "Play the selected cue with 1.5 s pre-roll, or stop it. In the Gallery of STT Compare, play or pause the video.",
             keyCaps: ["Space"], category: .playbackAndWaveform, scopes: [.flaggedReview, .sttCompare, .timingFixer]
         ),
         ShortcutEntry(

@@ -37,7 +37,15 @@ enum LayoutMetric {
     static let stageEditorMinWidth: CGFloat = 264
     static let stageEditorMaxWidth: CGFloat = 400
     static let stageEditorHeight: CGFloat = 248
-    static let filmstripPicture = CGSize(width: 96, height: 56)
+    static let filmstripPictureHeight: CGFloat = 56
+    /// The pictures with the numbers below them.
+    static let filmstripHeight: CGFloat = 80
+    /// The pictures grow this much when the video leaves room below it.
+    static let filmstripMaxGrowth: CGFloat = 72
+    /// The controls under the gallery's video with the space above them.
+    static let galleryTransportHeight: CGFloat = Space.sm + Space.xxl
+    /// The number and times of the line under the video with the space above them.
+    static let galleryCaptionHeight: CGFloat = Space.sm + Space.xxl
 
     static let previewWellHeight: CGFloat = 152
     static let previewSidebarWidth: CGFloat = 128

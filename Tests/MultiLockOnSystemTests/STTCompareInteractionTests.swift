@@ -8,7 +8,7 @@ import Testing
 
 /// The real page in a window off the screen. Every click, drag and key is an event made for that window only, so nothing
 /// moves the pointer or reaches another app.
-@Suite("18b STT Compare on screen: dragging, scrolling, gallery and full frame", .serialized)
+@Suite("18b STT Compare on screen: dragging, scrolling, gallery and full frame", .serialized, .onScreen)
 @MainActor
 struct STTCompareInteractionTests {
     // MARK: - Scrolling
@@ -307,39 +307,47 @@ struct STTCompareInteractionTests {
         try await page.press("Copy to Editor") { cue.editedText == "Akari, wait!" }
     }
 
-    @Test("The frame goes where it gets larger, and both columns stay on the grid")
-    func arrangesStage() {
-        // The page at its smallest and at the size of the snapshots.
-        #expect(CueStageArrangement.fitting(CGSize(width: 600, height: 300)) == .beside)
-        #expect(CueStageArrangement.fitting(CGSize(width: 880, height: 480)) == .beside)
-        #expect(CueStageArrangement.fitting(CGSize(width: 600, height: 700)) == .stacked)
-        for width in stride(from: 560.0, through: 1_600, by: 37) {
-            for height in stride(from: 260.0, through: 1_000, by: 53) {
-                let size = CGSize(width: width, height: height), best = CueStageArrangement.fitting(size)
-                let frame = CueStageArrangement.frameSize(best, in: size)
-                let other = CueStageArrangement.frameSize(best == .beside ? .stacked : .beside, in: size)
-                #expect(frame.height >= other.height && frame.width <= width && frame.height <= height && frame.width > 200)
-                #expect(CueStageArrangement.editorWidth(in: size).truncatingRemainder(dividingBy: 4) == 0)
-            }
-        }
+    @Test("The sheet stays inside its window, and the frame gets the most of it", arguments: [4.0 / 3, 16.0 / 9, 2.39])
+    func arrangesSheet(aspect: Double) {
         for window in [CGSize(width: 880, height: 560), CGSize(width: 1_160, height: 760), CGSize(width: 2_560, height: 1_440)] {
-            let sheet = CueFrameSheet.fitting(window)
-            #expect(sheet.width < window.width && sheet.height < window.height)
+            let most = CueFrameSheet.fitting(window), layout = CueFrameSheet.layout(in: window, aspectRatio: aspect)
+            #expect(most.width < window.width && most.height < window.height)
+            let sheet = CueFrameSheet.size(in: window, aspectRatio: aspect)
+            #expect(sheet.width <= most.width && sheet.height <= most.height)
+            #expect(layout.media.width * layout.media.height > layout.editor.width * layout.editor.height * 0.9)
+            #expect(layout.editor.width >= LayoutMetric.stageEditorMinWidth && layout.editor.height >= LayoutMetric.stageEditorHeight)
         }
     }
 }
 
 // MARK: - A page to click on
 
+/// Windows on screen take the focus from each other, so suites that open them run one after the other.
+struct OnScreenTrait: SuiteTrait, TestScoping {
+    @MainActor private static var isBusy = false
+
+    @MainActor
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        while Self.isBusy { try await Task.sleep(for: .milliseconds(20)) }
+        Self.isBusy = true
+        defer { Self.isBusy = false }
+        try await function()
+    }
+}
+
+extension Trait where Self == OnScreenTrait {
+    static var onScreen: Self { Self() }
+}
+
 @MainActor
-private final class Page {
+final class Page {
     final class KeyWindow: NSWindow {
         override var isKeyWindow: Bool { true }
         override var canBecomeKey: Bool { true }
     }
 
-    enum Key {
-        case left, right, j, k
+    enum Key: CaseIterable {
+        case left, right, j, k, space, comma, period, escape, up, x, t, b
 
         var code: UInt16 {
             switch self {
@@ -347,6 +355,14 @@ private final class Page {
             case .right: 124
             case .j: 38
             case .k: 40
+            case .space: 49
+            case .comma: 43
+            case .period: 47
+            case .escape: 53
+            case .up: 126
+            case .x: 7
+            case .t: 17
+            case .b: 11
             }
         }
         var characters: String {
@@ -355,6 +371,14 @@ private final class Page {
             case .right: "\u{F703}"
             case .j: "j"
             case .k: "k"
+            case .space: " "
+            case .comma: ","
+            case .period: "."
+            case .escape: "\u{1B}"
+            case .up: "\u{F700}"
+            case .x: "x"
+            case .t: "t"
+            case .b: "b"
             }
         }
     }
@@ -368,13 +392,13 @@ private final class Page {
     private let assets = FileManager.default.temporaryDirectory.appending(path: "mls-18b-page-\(UUID().uuidString)", directoryHint: .isDirectory)
 
     /// With more than one episode none is selected, so the page lists them all.
-    init(lines: Int, layout: STTCompareLayoutMode, episodes: Int = 1) throws {
+    init(lines: Int, layout: STTCompareLayoutMode, episodes: Int = 1, video: URL? = nil) throws {
         _ = NSApplication.shared
         container = try ModelContainer(
             for: ExtractionJob.self, SubtitleCue.self, ShowPreset.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         )
         model = AppModel(container: container, audioOutputEnabled: false, assetsRootOverride: assets)
-        let jobs = (1...episodes).map { ExtractionJob(title: "Episode \($0)", sourcePath: "", status: .completed) }
+        let jobs = (1...episodes).map { ExtractionJob(title: "Episode \($0)", sourcePath: video?.path ?? "", status: .completed) }
         for (place, job) in jobs.enumerated() {
             container.mainContext.insert(job)
             for number in 1...lines {
@@ -430,7 +454,7 @@ private final class Page {
     /// Time enough for a scroll that should not come.
     func settle() async throws { try await Task.sleep(for: .milliseconds(300)) }
 
-    private func views<Kind: NSView>(_ kind: Kind.Type, in root: NSView?) -> [Kind] {
+    func views<Kind: NSView>(_ kind: Kind.Type, in root: NSView?) -> [Kind] {
         guard let root else { return [] }
         return (root as? Kind).map { [$0] } ?? root.subviews.flatMap { views(kind, in: $0) }
     }
@@ -495,15 +519,16 @@ private final class Page {
         )!
     }
 
-    private func key(_ code: UInt16, _ characters: String) -> NSEvent {
+    private func key(_ code: UInt16, _ characters: String, isRepeat: Bool = false) -> NSEvent {
         NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
-            isARepeat: false, keyCode: code
+            isARepeat: isRepeat, keyCode: code
         )!
     }
 
-    func press(_ key: Key) { NSApplication.shared.sendEvent(self.key(key.code, key.characters)) }
+    func event(_ key: Key, isRepeat: Bool = false) -> NSEvent { self.key(key.code, key.characters, isRepeat: isRepeat) }
+    func press(_ key: Key, isRepeat: Bool = false) { NSApplication.shared.sendEvent(event(key, isRepeat: isRepeat)) }
 
     /// Presses the handle, moves to a point and releases, or presses Escape instead. Without a point it is a click.
     /// `ticks` are the timer events that a real drag gets 60 times a second.

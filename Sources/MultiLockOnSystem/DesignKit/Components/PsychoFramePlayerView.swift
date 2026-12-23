@@ -654,6 +654,8 @@ struct PsychoFrameSpeedPicker: View {
 struct PsychoFrameVolumeControl: View {
     let controller: PsychoFramePlayerController
     let isDisabled: Bool
+    /// Without the slider only the mute button stays, for a narrow bar.
+    var showsSlider = true
 
     var body: some View {
         let muted = controller.isSilent
@@ -680,19 +682,21 @@ struct PsychoFrameVolumeControl: View {
             .accessibilityLabel(muted ? "Unmute audio" : "Mute audio")
             .help(muted ? "Unmute embedded player audio" : "Mute embedded player audio")
 
-            Slider(
-                value: Binding(
-                    get: { Double(controller.volume) },
-                    set: { controller.setVolume(Float($0)) }
-                ),
-                in: 0...1
-            )
-            .controlSize(.small)
-            .frame(width: 64)
-            .disabled(isDisabled)
-            .accessibilityLabel("Player volume")
-            .accessibilityValue(Double(controller.volume).formatted(.percent.precision(.fractionLength(0))))
-            .help("Volume: \(Double(controller.volume).formatted(.percent.precision(.fractionLength(0))))")
+            if showsSlider {
+                Slider(
+                    value: Binding(
+                        get: { Double(controller.volume) },
+                        set: { controller.setVolume(Float($0)) }
+                    ),
+                    in: 0...1
+                )
+                .controlSize(.small)
+                .frame(width: 64)
+                .disabled(isDisabled)
+                .accessibilityLabel("Player volume")
+                .accessibilityValue(Double(controller.volume).formatted(.percent.precision(.fractionLength(0))))
+                .help("Volume: \(Double(controller.volume).formatted(.percent.precision(.fractionLength(0))))")
+            }
         }
     }
 }

@@ -901,6 +901,26 @@ final class PsychoFramePlayerController: AudioTransport {
         seekCoalesced(toSeconds: Double(clamped) / 1000.0, exact: exact)
     }
 
+    /// Shows the frame at a time and stays paused there, also when the video was playing. Of quick calls the last one counts.
+    func hold(atMs ms: Int) {
+        let clamped = max(0, ms)
+        if isPreviewMode {
+            previewIsPlaying = false
+            previewCurrentMs = clamped
+            return
+        }
+        guard isFileLoaded else { return }
+        engine.cancelActiveRange()
+        abLoopEnabled = false
+        // Cues store whole milliseconds. Half of one more reaches the frame that starts there when its time was rounded down.
+        let time = CMTime(seconds: (Double(clamped) + 0.5) / 1_000, preferredTimescale: 1_000_000)
+        runTransport { [engine] in
+            await engine.pause()
+            try Task.checkCancellation()
+            engine.seekCoalesced(to: time, exact: true)
+        }
+    }
+
     /// Moves inside the media, without pausing. Quick presses add up: each one starts from the seek still on its way,
     /// not from the clock, which moves only once that seek lands.
     func seek(byMs deltaMs: Int) {

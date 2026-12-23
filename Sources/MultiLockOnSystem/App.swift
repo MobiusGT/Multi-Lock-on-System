@@ -554,6 +554,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.setActivationPolicy(.regular)
         AppIconController.shared.applyCurrentIcon()
+        QuietKeys.shared.start()
         NSApp.activate()
     }
 

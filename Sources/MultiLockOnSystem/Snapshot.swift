@@ -10,7 +10,7 @@ import SwiftUI
 /// `APP_SNAPSHOT_SIZE=880x560` resizes the main window first, to check pages at the minimum size.
 enum Snapshot {
     // MenuBarExtra has a visible window too. Capture the Settings scene's actual host.
-    private static weak var settingsWindow: NSWindow?
+    static private(set) weak var settingsWindow: NSWindow?
 
     struct SettingsWindowProbe: NSViewRepresentable {
         final class Probe: NSView {
@@ -203,6 +203,10 @@ enum Snapshot {
                     resize()
                     await captureSTTStudio(model: model, dir: dir, mode: mode, checks: mode == modes.last)
                 }
+                if only?.contains("stt-stage") == true {
+                    resize()
+                    await captureSTTStage(model: model, dir: dir, mode: mode)
+                }
                 // The page loop shows Sub Compare with its video. This page shows the rows with differences, from the first one.
                 if only == nil || only?.contains("sub-compare-diff") == true {
                     resize()
@@ -314,6 +318,10 @@ enum Snapshot {
                 }
             }
 
+            if only?.contains("settings-dependencies") == true {
+                await captureDependencies(model: model, dir: dir, modes: modes, openSettings: openSettings)
+            }
+
             print("SNAPSHOT done \(dir)")
             for window in NSApp.windows {
                 if let sheet = window.attachedSheet { window.endSheet(sheet) }
@@ -331,8 +339,9 @@ enum Snapshot {
     /// `scrolled` pages run under the toolbar on purpose, so the layout check skips its top edge. With `isKey` off,
     /// the window that is key stays key, and `window` shows how it looks behind it. With `probes` off, only the labels are
     /// checked: a list that has scrolled below its header overlaps it.
-    private static func capture(
-        to path: String, window: NSWindow? = nil, scrolled: Bool = false, isKey: Bool = true, probes: Bool = true
+    static func capture(
+        to path: String, window: NSWindow? = nil, scrolled: Bool = false, isKey: Bool = true, probes: Bool = true,
+        area: String? = nil
     ) {
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         guard let window = window ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else {
@@ -349,7 +358,7 @@ enum Snapshot {
             window: size,
             contentTop: scrolled || window.isSheet || window === settingsWindow
                 ? nil : size.height - window.contentLayoutRect.maxY,
-            onlyArea: window === settingsWindow ? "settings" : probes ? nil : ""
+            onlyArea: window === settingsWindow ? "settings" : probes ? area : ""
         )
         try? FileManager.default.removeItem(atPath: path)
 
@@ -514,7 +523,7 @@ enum Snapshot {
         try? await Task.sleep(for: .seconds(0.4))
     }
 
-    private static func views<Kind: NSView>(_ kind: Kind.Type, in root: NSView?) -> [Kind] {
+    static func views<Kind: NSView>(_ kind: Kind.Type, in root: NSView?) -> [Kind] {
         root?.subviews.flatMap { ($0 as? Kind).map { [$0] } ?? views(kind, in: $0) } ?? []
     }
 
@@ -540,9 +549,9 @@ enum Snapshot {
     // MARK: STT Compare
 
     /// 18b: an episode with real frames. One line is split in two halves, with a line at the top of the picture between them.
-    private static func openSTTStudioSample(model: AppModel) async -> ClipSample? {
+    static func openSTTStudioSample(model: AppModel, frame: NSSize = NSSize(width: 1_280, height: 720)) async -> ClipSample? {
         guard let ffmpeg = model.dependencies.probes[.ffmpeg]?.executablePath,
-              let clip = await makeTheaterQCClip(ffmpeg: ffmpeg) else {
+              let clip = await makeTheaterQCClip(ffmpeg: ffmpeg, size: frame) else {
             print("SNAPSHOT missing stt-studio: FFmpeg could not make the test clip")
             return nil
         }
@@ -773,12 +782,12 @@ enum Snapshot {
     }
 
     /// Waits up to 2 seconds and says whether it happened.
-    private static func wait(_ condition: () -> Bool) async -> Bool {
+    static func wait(_ condition: () -> Bool) async -> Bool {
         for _ in 0..<40 where !condition() { try? await Task.sleep(for: .seconds(0.05)) }
         return condition()
     }
 
-    private static func press(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in window: NSWindow) {
+    static func press(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in window: NSWindow) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
@@ -980,7 +989,7 @@ enum Snapshot {
         sample.remove(from: model.container.mainContext)
     }
 
-    private struct ClipSample {
+    struct ClipSample {
         let job: ExtractionJob
         let cues: [SubtitleCue]
         let folder: URL
@@ -1197,7 +1206,7 @@ enum Snapshot {
     }
 
     /// macOS may hold the focus back while another app is in use.
-    private static func makeKey(_ window: NSWindow) async -> Bool {
+    static func makeKey(_ window: NSWindow) async -> Bool {
         for _ in 0..<25 where !window.isKeyWindow {
             NSRunningApplication.current.activate(options: [.activateAllWindows])
             NSApp.activate()
@@ -1207,7 +1216,7 @@ enum Snapshot {
         return window.isKeyWindow
     }
 
-    private static func click(at point: NSPoint, in window: NSWindow) async {
+    static func click(at point: NSPoint, in window: NSWindow) async {
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             guard let event = NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -1219,28 +1228,28 @@ enum Snapshot {
         }
     }
 
-    private static func report(_ name: String, _ passed: Bool, _ detail: String) {
+    static func report(_ name: String, _ passed: Bool, _ detail: String) {
         print(passed ? "SNAPSHOT check \(name): PASS" : "SNAPSHOT missing \(name): \(detail)")
     }
 
-    private static func makeTheaterQCClip(ffmpeg: String) async -> URL? {
+    static func makeTheaterQCClip(ffmpeg: String, size: NSSize = NSSize(width: 1_280, height: 720)) async -> URL? {
         let folder = FileManager.default.temporaryDirectory
             .appending(path: "MultiLockOnSystem-theater-preview-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let still = folder.appending(path: "still.png"), clip = folder.appending(path: "Sample Episode 01.mkv")
         guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 1280, pixelsHigh: 720, bitsPerSample: 8, samplesPerPixel: 4,
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8, samplesPerPixel: 4,
             hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
         ), let graphics = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = graphics
-        let frame = NSRect(x: 0, y: 0, width: 1280, height: 720)
+        let frame = NSRect(origin: .zero, size: size)
         NSGradient(starting: .systemIndigo, ending: .systemTeal)?.draw(in: frame, angle: 60)
         let shadow = NSShadow()
         shadow.shadowBlurRadius = 6
         shadow.shadowColor = .black
         let line = NSAttributedString(string: "Akari, wait! The storeroom is locked.", attributes: [
-            .font: NSFont.boldSystemFont(ofSize: 44), .foregroundColor: NSColor.white, .shadow: shadow,
+            .font: NSFont.boldSystemFont(ofSize: size.width / 30), .foregroundColor: NSColor.white, .shadow: shadow,
         ])
         line.draw(at: NSPoint(x: (frame.width - line.size().width) / 2, y: 40))
         NSGraphicsContext.restoreGraphicsState()

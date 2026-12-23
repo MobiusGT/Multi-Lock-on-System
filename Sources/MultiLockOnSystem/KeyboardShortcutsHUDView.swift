@@ -27,10 +27,7 @@ extension AppModel {
             showKeyboardShortcuts = false
             return
         }
-        guard !isCommandPalettePresented, !hasPresentedCommandSheet else {
-            NSSound.beep()
-            return
-        }
+        guard !isCommandPalettePresented, !hasPresentedCommandSheet else { return }
         showKeyboardShortcuts = true
     }
 }

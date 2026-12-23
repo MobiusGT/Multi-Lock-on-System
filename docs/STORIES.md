@@ -1229,6 +1229,21 @@ Acceptance:
 - [snap] Cards, table, Gallery, the full frame, **Clear All**, Pre-Export QC and the cast sheet fit at 880×560 and 1160×760 in Light and Dark without cut-off labels.
 Status: done
 
+### S-099 Quiet keys, Gallery video & models by role
+As the user, I press keys without alert sounds, correct lines beside the real video, see a frame as large as it can be, and find the models that my Mac can run.
+Checkpoint: `18c`
+Screens: stt-compare, settings
+Depends: S-093, S-098
+Acceptance:
+- [unit] `QuietKeysTests`: keys of STT Compare and Theater QC are used once, also while held or when there is nowhere to go. A key without a use ends quietly, and a text box gets every key that types.
+- [unit] `FrameLayoutSolverTests`: the editor of the full frame goes below or beside it, whichever gives the larger frame. Frame and video have the exact shape of their source.
+- [unit] `STTGalleryVideoTests`: another line moves the Gallery video to its start and pauses it. Only one player has sound, and leaving the Gallery closes the video. Without a video, the still frame stays.
+- [unit] `FrameLayoutSolverTests`, `STTCompareInteractionTests`: the parts around the video fill the page at 880×560 and 1160×760, for 4:3 and 16:9. In the smallest window, a line with its warning and transcripts fits.
+- [unit] `LocalModelSectionsTests`, `DependencyModelsTests`: models are listed by role. The ones over the memory budget are in a list that starts closed and says when one of them is on disk.
+- [unit] `STTCompareStudioTests`: a page that draws while the list gets shorter does not crash.
+- [snap] `stt-stage` and `settings-dependencies` in Light and Dark at 880×560 and 1160×760: no bars, no gaps, no cut-off labels.
+Status: done
+
 ---
 
 ## Seed Data

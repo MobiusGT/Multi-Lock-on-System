@@ -1,38 +1,11 @@
 import MultiLockOnSystemKit
 import SwiftUI
 
-// MARK: - 18b One frame with its line
+// MARK: - 18b One picture with its line
 
-/// Where the frame and its editor go. The frame gets the arrangement that makes it larger.
-enum CueStageArrangement: Equatable {
-    /// The editor is below the frame.
-    case stacked
-    /// The editor is to the right of the frame.
-    case beside
-
-    static func fitting(_ size: CGSize) -> CueStageArrangement {
-        frameSize(.beside, in: size).height > frameSize(.stacked, in: size).height ? .beside : .stacked
-    }
-
-    /// The room for a 16:9 frame.
-    static func frameSize(_ arrangement: CueStageArrangement, in size: CGSize) -> CGSize {
-        let room = switch arrangement {
-        case .stacked: CGSize(width: size.width, height: size.height - LayoutMetric.stageEditorHeight - Space.lg)
-        case .beside: CGSize(width: size.width - editorWidth(in: size) - Space.lg, height: size.height)
-        }
-        let width = max(0, min(room.width, room.height * 16 / 9))
-        return CGSize(width: width, height: width * 9 / 16)
-    }
-
-    /// Whole steps of the grid, so the edges of both columns stay sharp.
-    static func editorWidth(in size: CGSize) -> CGFloat {
-        (min(max(size.width * 0.36, LayoutMetric.stageEditorMinWidth), LayoutMetric.stageEditorMaxWidth) / 4).rounded() * 4
-    }
-}
-
-/// The full frame at the middle of a cue, with everything needed to correct its line. The gallery of STT Compare and the
-/// sheet behind a row's thumbnail are both this view.
-struct CueStageView: View {
+/// A large picture of a cue with everything needed to correct its line. The gallery of STT Compare puts its video there, and
+/// the sheet behind a row's thumbnail the full frame. The solvers in the Kit decide every size.
+struct CueStageView<Picture: View>: View {
     let cue: SubtitleCue
     let rows: [SubtitleCue]
     let layers: STTLayerVisibility
@@ -41,81 +14,236 @@ struct CueStageView: View {
     let focus: FocusState<UUID?>.Binding
     let step: @MainActor (Int) -> Void
     /// The gallery also combines and deletes lines.
-    var lineActions: LineActions? = nil
-
-    struct LineActions {
-        let next: String?
-        let combineCount: Int
-        let combineIssue: CueCoalescingEngine.CombineIssue?
-        let combine: @MainActor () -> Void
-        let delete: @MainActor () -> Void
-    }
+    var lineActions: CueLineActions? = nil
+    let size: CueStageSize
+    @ViewBuilder let picture: Picture
 
     var body: some View {
-        GeometryReader { proxy in
-            let arrangement = CueStageArrangement.fitting(proxy.size)
-            let layout = arrangement == .beside
-                ? AnyLayout(HStackLayout(alignment: .top, spacing: Space.lg))
-                : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.lg))
-            layout {
-                CueStageFrame(cue: cue, next: rows.element(after: cue))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                CueStageEditor(
-                    cue: cue, rows: rows, layers: layers, findings: findings, track: $track, focus: focus, step: step,
-                    lineActions: lineActions
-                )
-                // A new line starts with its own text. Nothing typed over the last one can reach it.
-                .id(cue.uid)
-                .frame(
-                    width: arrangement == .beside ? CueStageArrangement.editorWidth(in: proxy.size) : nil,
-                    height: arrangement == .stacked ? LayoutMetric.stageEditorHeight : nil
-                )
+        let layout = size.placement == .trailing
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: size.spacing))
+            : AnyLayout(VStackLayout(spacing: size.spacing))
+        layout {
+            VStack(spacing: size.spacing) {
+                VStack(spacing: Space.sm) {
+                    picture
+                    if size.hasCaption {
+                        CueLineHeading(cue: cue, rows: rows, step: step)
+                            .frame(height: Space.xxl)
+                    }
+                }
+                if size.panelHeight > 0 {
+                    CueSpeechPanel(cue: cue, layers: layers)
+                        .frame(height: size.panelHeight)
+                }
             }
+            .frame(width: size.pictureWidth)
+            CueStageEditor(
+                cue: cue, rows: rows, layers: size.panelHeight > 0 ? .none : layers, findings: findings, track: $track,
+                focus: focus, step: step, hasHeading: !size.hasCaption, lineActions: lineActions
+            )
+            // A new line starts with its own text. Nothing typed over the last one can reach it.
+            .id(cue.uid)
+            .frame(width: size.editor.width, height: size.editor.height)
         }
     }
 }
 
-private extension [SubtitleCue] {
-    func element(after cue: SubtitleCue) -> SubtitleCue? {
-        guard let index = firstIndex(where: { $0.uid == cue.uid }), index + 1 < count else { return nil }
-        return self[index + 1]
-    }
+struct CueStageSize {
+    let placement: FrameLightboxLayoutSolver.Placement
+    let pictureWidth: CGFloat
+    let editor: CGSize
+    /// The number and times of the line are under the picture instead of in the editor.
+    var hasCaption = false
+    /// Transcripts under the picture. Zero keeps them in the editor.
+    var panelHeight: CGFloat = 0
+    let spacing: CGFloat
 }
 
-/// The frame. It comes from the loader that also cuts the pictures of the rows, so they always show the same moment.
-private struct CueStageFrame: View {
+struct CueLineActions {
+    let next: String?
+    let combineCount: Int
+    let combineIssue: CueCoalescingEngine.CombineIssue?
+    let combine: @MainActor () -> Void
+    let delete: @MainActor () -> Void
+}
+
+/// The still frame at the middle of a cue. It comes from the loader that also cuts the pictures of the rows, so they always
+/// show the same moment. The caller gives it the shape of the video.
+struct CueStillFrame: View {
     @Environment(AppModel.self) private var model
     let cue: SubtitleCue
     let next: SubtitleCue?
+    /// Width divided by height of the loaded frame. A file that was never probed has no other source for it.
+    let onAspectRatio: @MainActor (Double) -> Void
     @State private var loaded: (request: ReviewFrameRequest, image: CGImage)?
 
     var body: some View {
         let request = ReviewFrameRequest(cue)
         ZStack {
-            Surface.videoCanvas
             // Another cue's frame never stands in for this one.
             if let loaded, loaded.request == request {
                 Image(decorative: loaded.image, scale: 1)
                     .resizable()
                     .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
             } else {
+                Surface.videoCanvas
                 ProgressView("Loading full frame…")
                     .controlSize(.small)
                     .environment(\.colorScheme, .dark)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Video frame of line \(cue.index)")
         .task(id: request) {
             // Lines that only pass by while an arrow key is held never start a decode.
             do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
             guard let image = await model.loadFullFrame(for: cue), !Task.isCancelled else { return }
+            if image.height > 0 { onAspectRatio(Double(image.width) / Double(image.height)) }
             loaded = (request, image)
             // Reads the next frame ahead, so stepping forward shows it at once.
             if let next { _ = await model.loadFullFrame(for: next) }
         }
+    }
+}
+
+extension [SubtitleCue] {
+    func element(after cue: SubtitleCue) -> SubtitleCue? {
+        guard let index = firstIndex(where: { $0.uid == cue.uid }), index + 1 < count else { return nil }
+        return self[index + 1]
+    }
+}
+
+/// What was said, one row for each layer that is on.
+private struct CueSpeech: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let cue: SubtitleCue
+    let layers: STTLayerVisibility
+
+    static func isEmpty(_ cue: SubtitleCue, _ layers: STTLayerVisibility) -> Bool {
+        (!layers.showOriginal || cue.sttOriginal.isEmpty) && (!layers.showRomanized || cue.sttRomanized.isEmpty)
+            && (!layers.showEnglish || cue.sttEnglish.isEmpty)
+    }
+
+    var body: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
+            if layers.showOriginal { row("Original STT", cue.sttOriginal) }
+            if layers.showRomanized { row("Romanized", cue.sttRomanized) }
+            if layers.showEnglish {
+                row("English STT", cue.sttEnglish) {
+                    // Beside the text, as in the table. In a small window there is no room for a row below it.
+                    Button("Copy") { model.editLine(cue.sttEnglish, uid: cue.uid, undoManager: undoManager) }
+                        .controlSize(.mini)
+                        .fixedSize()
+                        .disabled(!cue.cueLocks.canMutateText || cue.sttEnglish == cue.editedText)
+                        .accessibilityLabel("Copy to Editor")
+                        .help("Replace the subtitle with the English transcript (undo with ⌘Z)")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Space.sm)
+    }
+
+    @ViewBuilder
+    private func row(_ title: String, _ text: String, @ViewBuilder action: () -> some View = { EmptyView() }) -> some View {
+        if !text.isEmpty {
+            GridRow {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                    Text(text)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    action()
+                }
+            }
+        }
+    }
+}
+
+/// The transcripts in the room under the video. It keeps its place for a line without any, so the page does not jump.
+private struct CueSpeechPanel: View {
+    let cue: SubtitleCue
+    let layers: STTLayerVisibility
+
+    var body: some View {
+        ScrollView {
+            if CueSpeech.isEmpty(cue, layers) {
+                Text("No audio transcript for this line.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Space.sm)
+            } else {
+                CueSpeech(cue: cue, layers: layers)
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        .id(cue.uid)
+    }
+}
+
+/// Which line this is, with the buttons to the lines around it.
+private struct CueLineHeading: View {
+    let cue: SubtitleCue
+    let rows: [SubtitleCue]
+    let step: @MainActor (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: Space.sm) {
+            CueLineTimes(cue: cue)
+            Spacer(minLength: 0)
+            CueLineSteps(cue: cue, rows: rows, step: step)
+        }
+        .controlSize(.small)
+    }
+}
+
+private struct CueLineTimes: View {
+    let cue: SubtitleCue
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+            Text(cue.numberLabel)
+                .font(.headline)
+                .monospacedDigit()
+            Text("\(SubtitleCue.formatMs(cue.startMs)) → \(SubtitleCue.formatMs(cue.endMs))")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        .lineLimit(1)
+    }
+}
+
+private struct CueLineSteps: View {
+    let cue: SubtitleCue
+    let rows: [SubtitleCue]
+    let step: @MainActor (Int) -> Void
+
+    var body: some View {
+        let place = rows.firstIndex { $0.uid == cue.uid } ?? 0
+        HStack(spacing: Space.xs) {
+            Text("\(place + 1) of \(rows.count)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            ControlGroup {
+                Button("Previous Line", systemImage: "chevron.left") { step(-1) }
+                    .disabled(place == 0)
+                    .help("Show the line before (←)")
+                Button("Next Line", systemImage: "chevron.right") { step(1) }
+                    .disabled(place + 1 >= rows.count)
+                    .help("Show the next line (→)")
+            }
+            .labelStyle(.iconOnly)
+        }
+        .fixedSize()
     }
 }
 
@@ -130,17 +258,21 @@ private struct CueStageEditor: View {
     @Binding var track: HonorificTrack
     let focus: FocusState<UUID?>.Binding
     let step: @MainActor (Int) -> Void
-    let lineActions: CueStageView.LineActions?
+    let hasHeading: Bool
+    let lineActions: CueLineActions?
 
     var body: some View {
         let sign = SignTag(cue, model: model, undoManager: undoManager)
         VStack(alignment: .leading, spacing: Space.xs) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.sm) {
-                    header(sign)
+                    if hasHeading { header(sign) } else { badges(sign) }
                     CueStageText(cue: cue, track: $track, focus: focus)
                     HygieneCallout(findings, of: cue, model: model, undoManager: undoManager)
-                    speech
+                    if !CueSpeech.isEmpty(cue, layers) {
+                        CueSpeech(cue: cue, layers: layers)
+                            .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .padding(2)
@@ -162,56 +294,20 @@ private struct CueStageEditor: View {
     private func header(_ sign: SignTag) -> some View {
         ViewThatFits(in: .horizontal) {
             VStack(alignment: .leading, spacing: Space.sm) {
-                HStack(spacing: Space.sm) {
-                    times
-                    Spacer(minLength: 0)
-                    steps
-                }
+                CueLineHeading(cue: cue, rows: rows, step: step)
                 // Badges wrap, so they never decide which of the two fits.
                 badges(sign).frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
             VStack(alignment: .leading, spacing: Space.sm) {
-                times
+                CueLineTimes(cue: cue)
                 HStack(alignment: .top, spacing: Space.sm) {
                     badges(sign)
                     Spacer(minLength: 0)
-                    steps
+                    CueLineSteps(cue: cue, rows: rows, step: step)
                 }
             }
         }
         .controlSize(.small)
-    }
-
-    private var times: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-            Text(cue.numberLabel)
-                .font(.headline)
-                .monospacedDigit()
-            Text("\(SubtitleCue.formatMs(cue.startMs)) → \(SubtitleCue.formatMs(cue.endMs))")
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-        }
-        .lineLimit(1)
-    }
-
-    private var steps: some View {
-        let place = rows.firstIndex { $0.uid == cue.uid } ?? 0
-        return HStack(spacing: Space.xs) {
-            Text("\(place + 1) of \(rows.count)")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-            ControlGroup {
-                Button("Previous Line", systemImage: "chevron.left") { step(-1) }
-                    .disabled(place == 0)
-                    .help("Show the line before (←)")
-                Button("Next Line", systemImage: "chevron.right") { step(1) }
-                    .disabled(place + 1 >= rows.count)
-                    .help("Show the next line (→)")
-            }
-            .labelStyle(.iconOnly)
-        }
-        .fixedSize()
     }
 
     @ViewBuilder
@@ -232,50 +328,7 @@ private struct CueStageEditor: View {
         }
     }
 
-    @ViewBuilder private var speech: some View {
-        let original = layers.showOriginal ? cue.sttOriginal : "", romanized = layers.showRomanized ? cue.sttRomanized : ""
-        let english = layers.showEnglish ? cue.sttEnglish : ""
-        if ![original, romanized, english].allSatisfy(\.isEmpty) {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
-                speechRow("Original STT", original)
-                speechRow("Romanized", romanized)
-                speechRow("English STT", english) {
-                    // Beside the text, as in the table. In a small window there is no room for a row below it.
-                    Button("Copy") { model.editLine(english, uid: cue.uid, undoManager: undoManager) }
-                        .controlSize(.mini)
-                        .fixedSize()
-                        .disabled(!cue.cueLocks.canMutateText || english == cue.editedText)
-                        .accessibilityLabel("Copy to Editor")
-                        .help("Replace the subtitle with the English transcript (undo with ⌘Z)")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Space.sm)
-            .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
-        }
-    }
-
-    @ViewBuilder
-    private func speechRow(_ title: String, _ text: String, @ViewBuilder action: () -> some View = { EmptyView() }) -> some View {
-        if !text.isEmpty {
-            GridRow {
-                Text(title)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-                    Text(text)
-                        .font(.callout)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    action()
-                }
-            }
-        }
-    }
-
-    private func buttons(_ actions: CueStageView.LineActions) -> some View {
+    private func buttons(_ actions: CueLineActions) -> some View {
         HStack(spacing: Space.xs) {
             CombineLinesButton(
                 selectedCount: actions.combineCount, issue: actions.combineIssue, next: actions.next, action: actions.combine

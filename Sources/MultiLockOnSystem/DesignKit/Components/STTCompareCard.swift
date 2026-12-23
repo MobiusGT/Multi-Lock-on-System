@@ -6,6 +6,8 @@ struct STTLayerVisibility: Equatable, Sendable {
     var showOriginal: Bool = true
     var showRomanized: Bool = true
     var showEnglish: Bool = true
+
+    static let none = STTLayerVisibility(showOriginal: false, showRomanized: false, showEnglish: false)
 }
 
 /// Custom DesignKit Component #3 (`design/KIT.md`):

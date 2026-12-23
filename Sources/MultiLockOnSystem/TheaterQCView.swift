@@ -208,7 +208,9 @@ private struct TheaterQCStage: View {
         .onChange(of: player.isFileLoaded) { model.installTheaterQCSlotsIfReady() }
     }
 
-    /// Esc closes the composer first, then Theater. Other keys only act with no text field focused.
+    /// Esc closes the composer first, then Theater. Other keys only act with no text field focused. A key that has nothing
+    /// to do yet, such as Space while the video loads, is still taken. While someone writes a note the keys pass on to
+    /// its buttons.
     private func handle(_ key: TheaterQCKey) -> Bool {
         let composing = session.isComposing
         switch key {
@@ -216,46 +218,40 @@ private struct TheaterQCStage: View {
             if session.inlineEdit != nil { model.cancelTheaterQCInlineEdit() } else if composing { model.cancelTheaterQCNote() } else { close() }
             return true
         case .undo:
-            guard session.inlineEdit == nil, let undoManager, undoManager.canUndo else { return false }
-            undoManager.undo()
+            guard session.inlineEdit == nil, let undoManager else { return false }
+            if undoManager.canUndo { undoManager.undo() }
             return true
         case .redo:
-            guard session.inlineEdit == nil, let undoManager, undoManager.canRedo else { return false }
-            undoManager.redo()
+            guard session.inlineEdit == nil, let undoManager else { return false }
+            if undoManager.canRedo { undoManager.redo() }
             return true
-        case .playPause:
-            guard !composing, player.isFileLoaded else { return false }
-            model.toggleTheaterQCPlayback()
-            return true
-        case .step(let frames):
-            guard !composing, player.isFileLoaded else { return false }
-            model.stepTheaterQC(frames: frames)
-            return true
-        case .jump(let deltaMs):
-            guard !composing, player.isFileLoaded else { return false }
-            model.jumpTheaterQC(byMs: deltaMs)
-            return true
-        case .flip:
-            guard !composing, session.canFlip else { return false }
-            model.flipTheaterQCTrack()
-            return true
-        case .subtitles:
-            guard !composing, session.slotsInstalled else { return false }
-            model.toggleTheaterQCSubtitles()
-            return true
-        case .logNote:
-            guard !composing, session.notesLoaded, player.isFileLoaded else { return false }
-            model.beginTheaterQCNote()
-            return true
-        case .quickMarkNote:
-            guard !composing, session.notesLoaded, player.isFileLoaded else { return false }
-            model.quickMarkTheaterQCNote(undoManager: undoManager)
-            return true
-        case .loopCurrentCue:
-            guard !composing, player.isFileLoaded else { return false }
-            model.toggleTheaterQCLoopCurrentCue()
-            return true
+        default:
+            break
         }
+        guard !composing else { return false }
+        switch key {
+        case .flip:
+            // With one track, Tab moves the focus as it does everywhere else.
+            guard session.canFlip else { return false }
+            model.flipTheaterQCTrack()
+        case .subtitles:
+            if session.slotsInstalled { model.toggleTheaterQCSubtitles() }
+        case .logNote:
+            if session.notesLoaded, player.isFileLoaded { model.beginTheaterQCNote() }
+        case .quickMarkNote:
+            if session.notesLoaded, player.isFileLoaded { model.quickMarkTheaterQCNote(undoManager: undoManager) }
+        case .playPause:
+            if player.isFileLoaded { model.toggleTheaterQCPlayback() }
+        case .step(let frames):
+            if player.isFileLoaded { model.stepTheaterQC(frames: frames) }
+        case .jump(let deltaMs):
+            if player.isFileLoaded { model.jumpTheaterQC(byMs: deltaMs) }
+        case .loopCurrentCue:
+            if player.isFileLoaded { model.toggleTheaterQCLoopCurrentCue() }
+        case .escape, .undo, .redo:
+            break
+        }
+        return true
     }
 }
 
@@ -324,7 +320,8 @@ final class TheaterQCControls {
     }
 }
 
-private struct TheaterQCAutoHide: ViewModifier {
+/// Also fades the controls of the gallery in STT Compare.
+struct TheaterQCAutoHide: ViewModifier {
     let controls: TheaterQCControls
     let bar: VerticalEdge
 
@@ -374,7 +371,7 @@ private struct TheaterQCBarToggleStyle: ToggleStyle {
 
 extension View {
     /// Put on a whole bar. Controls with a style of their own keep it.
-    fileprivate func theaterQCBarButtons() -> some View {
+    func theaterQCBarButtons() -> some View {
         buttonStyle(TheaterQCBarButtonStyle()).toggleStyle(TheaterQCBarToggleStyle())
     }
 
@@ -1034,7 +1031,7 @@ struct TheaterQCSpeedMenu: View {
 }
 
 /// Reads `isPlaying` in a leaf so play state changes redraw only this button.
-private struct TheaterPlayPauseButton: View {
+struct TheaterPlayPauseButton: View {
     let player: PsychoFramePlayerController
     let action: () -> Void
 
@@ -1047,14 +1044,16 @@ private struct TheaterPlayPauseButton: View {
 }
 
 /// The only view in Theater QC that observes `PlaybackClock`. Marks show logged QC notes and active review ranges.
-private struct TheaterQCScrubber: View {
+struct TheaterQCScrubber: View {
     let clock: PlaybackClock
     let durationMs: Int
     let tickMs: [Int]
     let highlightedRanges: [TheaterPlaybackRange]
     let isPlaying: Bool
     let isEnabled: Bool
-    let onTick: (Int, Bool) -> Void
+    var showsTotal = true
+    var help = "Drag to scrub. Marks show logged QC notes."
+    var onTick: (Int, Bool) -> Void = { _, _ in }
     let onScrub: (Int) -> Void
     let onCommit: (Int) -> Void
 
@@ -1127,12 +1126,14 @@ private struct TheaterQCScrubber: View {
             .accessibilityElement()
             .accessibilityLabel("Playback position")
             .accessibilityValue(SubtitleCue.formatMs(shown))
-            .help("Drag to scrub. Marks show logged QC notes.")
+            .help(help)
 
-            Text(SubtitleCue.formatMs(total))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            if showsTotal {
+                Text(SubtitleCue.formatMs(total))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
         .task(id: ObjectIdentifier(clock)) {
             for await time in clock.ticks(every: .milliseconds(33)) {
@@ -1543,55 +1544,34 @@ enum TheaterQCKey: Equatable {
 }
 
 /// Theater-scoped key monitor with the same guards as `ReviewKeyMonitor`, which waits while Theater QC is open.
-private struct TheaterQCKeyMonitor: NSViewRepresentable {
+struct TheaterQCKeyMonitor: NSViewRepresentable {
     let handle: @MainActor (TheaterQCKey) -> Bool
 
     func makeNSView(context: Context) -> Host { Host() }
 
-    func updateNSView(_ view: Host, context: Context) {
-        view.handle = handle
-    }
+    func updateNSView(_ view: Host, context: Context) { view.handle = handle }
 
     static func dismantleNSView(_ view: Host, coordinator: ()) { view.stop() }
 
-    final class Host: NSView {
-        var handle: (@MainActor (TheaterQCKey) -> Bool)?
-        private var token: Any?
+    final class Host: KeyMonitorView {
+        var handle: @MainActor (TheaterQCKey) -> Bool = { _ in false }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            stop()
-            guard let window else { return }
             // An editor in the workspace behind Theater QC must not keep the keyboard.
-            window.makeFirstResponder(nil)
-            token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                let number = event.windowNumber
-                let code = event.keyCode
-                let keyText = event.charactersIgnoringModifiers?.lowercased() ?? ""
-                let flags = event.modifierFlags.intersection([.shift, .control, .command, .option])
-                let repeated = event.isARepeat
-                let consumed = MainActor.assumeIsolated {
-                    guard let self, let window = self.window, number == window.windowNumber, window.isKeyWindow,
-                          !self.isHiddenOrHasHiddenAncestor, window.attachedSheet == nil else { return false }
-                    let editing = window.firstResponder is NSTextView || window.firstResponder is NSTextField
-                    guard let key = TheaterQCKey(code: code, key: keyText, flags: flags, isEditingText: editing) else {
-                        return false
-                    }
-                    if repeated {
-                        switch key {
-                        case .step, .jump: break
-                        default: return false
-                        }
-                    }
-                    return self.handle?(key) == true
-                }
-                return consumed ? nil : event
-            }
+            window?.makeFirstResponder(nil)
         }
 
-        func stop() {
-            if let token { NSEvent.removeMonitor(token) }
-            token = nil
+        override func consumes(_ press: KeyDown, isEditingText: Bool) -> Bool {
+            guard let key = TheaterQCKey(code: press.code, key: press.key, flags: press.flags, isEditingText: isEditingText) else {
+                return false
+            }
+            guard press.isRepeat else { return handle(key) }
+            switch key {
+            case .step, .jump: return handle(key)
+            // Holding a key plays, flips or closes once.
+            default: return true
+            }
         }
     }
 }

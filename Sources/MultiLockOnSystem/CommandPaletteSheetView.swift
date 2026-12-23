@@ -108,11 +108,9 @@ struct CommandPalettePresenter: View {
         guard let id = pending else { return }
         pending = nil
         let toggle: (() -> Void)? = onionSkin.map { binding in { binding.wrappedValue.toggle() } }
-        if !model.executePaletteCommand(id, undoManager: undoManager, openMonitor: {
+        model.executePaletteCommand(id, undoManager: undoManager, openMonitor: {
             openWindow(id: AppWindowID.popOutMonitor)
-        }, toggleOnionSkin: toggle) {
-            NSSound.beep()
-        }
+        }, toggleOnionSkin: toggle)
     }
 }
 
@@ -212,11 +210,9 @@ struct CommandPaletteSheetView: View {
         .onExitCommand { finish(nil) }
     }
 
+    /// An unavailable command says in its row what it needs.
     private func run(_ match: CommandPaletteMatch?) {
-        guard let match, match.item.availability == .available else {
-            NSSound.beep()
-            return
-        }
+        guard let match, match.item.availability == .available else { return }
         finish(match.id)
     }
 

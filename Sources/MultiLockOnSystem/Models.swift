@@ -178,6 +178,12 @@ final class AppModel {
     let eyedropperPlayer: PsychoFramePlayerController
     /// 12-21b Multi-Monitor Pop-Out Video Player (`PopOutPlayerWindowView.swift`).
     let popOutPlayer: PsychoFramePlayerController
+    /// 18c Gallery of STT Compare (`AppModel+STTGallery.swift`).
+    let galleryPlayer: PsychoFramePlayerController
+    /// What the gallery's player shows, or nil while the gallery is closed.
+    var galleryVideo: GalleryVideo?
+    @ObservationIgnored var galleryOpenTask: Task<Void, Never>?
+    @ObservationIgnored var galleryTeardownTask: Task<Void, Never>?
     /// 12-21b Native `GameController` service active strictly while Theater QC is open.
     let theaterGameController = TheaterQCGameControllerService()
 
@@ -264,7 +270,7 @@ final class AppModel {
         [
             subComparePlayer, timingFixerPlayer, aiDraftsPlayer, glossarySnippetPlayer, chapterPreviewPlayer,
             karaokePreviewPlayer, assStylePreviewPlayer, theaterQCPlayer, bdmvPreviewPlayer, eyedropperPlayer,
-            popOutPlayer,
+            popOutPlayer, galleryPlayer,
         ]
     }
 
@@ -339,6 +345,7 @@ final class AppModel {
     func teardownAllPlaybackControllers() async {
         handlePopOutMonitorWindowClosed()
         await popOutTeardownTask?.value
+        galleryOpenTask?.cancel()
         // The audio-only section player, voice-clip audition service, and GameController handlers are stopped here too.
         theaterGameController.stop()
         audioClipPlayer.stop()
@@ -1137,6 +1144,7 @@ final class AppModel {
         bdmvPreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
         eyedropperPlayer = viewer.makePlayer(audioOutputEnabled: false, packetIndexCache: sharedPacketCache)
         popOutPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
+        galleryPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
 
         for player in playbackControllers { player.audioOwnership = audioOwnership }
         audioClipPlayer.audioOwnership = audioOwnership

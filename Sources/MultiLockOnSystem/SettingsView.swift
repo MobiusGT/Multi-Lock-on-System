@@ -42,7 +42,11 @@ struct SettingsView: View {
             .frame(width: LayoutMetric.settingsWidth)
             .gridProbe("settings-form", area: "settings")
             .onChange(of: model.settingsScrollTarget) { _, target in
-                if let target {
+                guard let target else { return }
+                proxy.scrollTo(target, anchor: .bottom)
+                // A row inside a closed list exists only once the list has opened for it.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(100))
                     proxy.scrollTo(target, anchor: .bottom)
                 }
             }

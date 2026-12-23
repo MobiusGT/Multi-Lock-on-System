@@ -958,6 +958,11 @@ private struct STTCompareWorkspace: View {
             guard model.sttCompareMode == .gallery else { return false }
             step(delta)
         case .conflict(let delta): model.goToMismatch(by: delta)
+        case .play where showsGalleryVideo:
+            model.toggleGalleryPlayback()
+        case .frame(let delta):
+            guard showsGalleryVideo else { return false }
+            if model.isGalleryVideoReady { model.galleryPlayer.stepFrame(by: delta) }
         case .play:
             let window = SubtitleTimingAuditEngine.previewWindow(rangeMs: cue.startMs...max(cue.startMs, cue.endMs))
             model.toggleAudioClip(for: cue, window: window.startMs...window.endMs)
@@ -971,6 +976,11 @@ private struct STTCompareWorkspace: View {
         default: return false
         }
         return true
+    }
+
+    /// Without a video, Space plays the audio clip of the line as it does in the list.
+    private var showsGalleryVideo: Bool {
+        model.sttCompareMode == .gallery && model.galleryVideo != nil && model.galleryVideo?.state != .missing
     }
 
     private func verifyAndJumpNext(cue: SubtitleCue) {

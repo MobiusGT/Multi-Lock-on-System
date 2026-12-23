@@ -3,7 +3,7 @@ import SwiftUI
 
 extension View {
     /// Opens the window with nothing focused: no focus ring and no text
-    /// cursor until you click or press Tab.
+    /// cursor until you click or press Tab. Shortcuts of disabled menu items stay silent there, see `QuietKeys`.
     func noInitialFocus() -> some View {
         background(WindowHook())
     }
@@ -31,7 +31,7 @@ private struct FitsContent: ViewModifier {
     }
 }
 
-/// A zero-size view that reaches its host NSWindow to clear initial focus calmly.
+/// An empty view that reaches its host NSWindow to clear initial focus calmly.
 private struct WindowHook: NSViewRepresentable {
     func makeNSView(context: Context) -> Probe {
         Probe()
@@ -59,6 +59,11 @@ private struct WindowHook: NSViewRepresentable {
                 name: NSWindow.didBecomeKeyNotification,
                 object: window
             )
+        }
+
+        /// AppKit asks the views of the key window, SwiftUI's shortcuts first, and only then the menu bar.
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            super.performKeyEquivalent(with: event) || window?.ignoresShortcut(event, in: NSApp.mainMenu) == true
         }
 
         @objc private func willClose(_ note: Notification) {

@@ -7,9 +7,11 @@ enum ReviewKey {
     case step(Int), play, playAV, text, timing, bookmark, edit, track(Int), verify, conflict(Int), toggleAB
     /// ← and →, which only the gallery of STT Compare uses.
     case side(Int)
+    /// Comma and period: one video frame back or forward in the gallery.
+    case frame(Int)
 
     static let legend = "J/K next or previous · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. Shortcuts pause while typing."
-    static let sttCompareLegend = "J/K next or previous · ←/→ next or previous frame in Gallery · ⌥⌘↓/↑ next or previous mismatch · ⌥⌘[/] move the line up or down · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. Shortcuts pause while typing."
+    static let sttCompareLegend = "J/K next or previous · ⌥⌘↓/↑ next or previous mismatch · ⌥⌘[/] move the line up or down · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. In Gallery: ←/→ next or previous line · Space play or pause the video · ,/. one frame back or forward. Shortcuts pause while typing."
     static let subCompareLegend = "J/K next or previous · Space play audio clip · ⇧Space play audio & video section · T approve text · M approve timing · B bookmark · 1–4 pick a track · Return edit. Shortcuts pause while typing."
     static let timingFixerLegend = "J/K next or previous issue · Space preview with 1.5 s pre-roll · A toggle Original/Suggested A/B · M approve timing · B bookmark. Shortcuts pause while typing."
 
@@ -35,9 +37,59 @@ enum ReviewKey {
         case "t": self = .text
         case "m": self = .timing
         case "b": self = .bookmark
+        case ",": self = .frame(-1)
+        case ".": self = .frame(1)
         case "\r", "\u{3}": self = .edit
         default: return nil
         }
+    }
+}
+
+/// One key press, read from its event.
+nonisolated struct KeyDown: Sendable {
+    let code: UInt16
+    let key: String
+    let flags: NSEvent.ModifierFlags
+    let isRepeat: Bool
+    let windowNumber: Int
+
+    init(_ event: NSEvent) {
+        code = event.keyCode
+        key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        flags = event.modifierFlags.intersection([.shift, .control, .command, .option])
+        isRepeat = event.isARepeat
+        windowNumber = event.windowNumber
+    }
+}
+
+/// Sees the keys of its own window before any other view does, for as long as it is in that window. A key it consumes
+/// goes no further, so nothing else acts on it and macOS plays no alert sound for it.
+class KeyMonitorView: NSView {
+    private var token: Any?
+
+    /// Whether this view used the key. `isEditingText` is true while a text box has the focus.
+    func consumes(_ press: KeyDown, isEditingText: Bool) -> Bool { false }
+
+    /// The window is in front with no sheet over it, and this view shows.
+    final func receives(_ press: KeyDown) -> Bool {
+        guard let window, press.windowNumber == window.windowNumber, window.isKeyWindow, window.attachedSheet == nil,
+              !isHiddenOrHasHiddenAncestor else { return false }
+        return consumes(press, isEditingText: window.firstResponder is NSTextView || window.firstResponder is NSTextField)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stop()
+        guard window != nil else { return }
+        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let press = KeyDown(event)
+            return MainActor.assumeIsolated { self?.receives(press) == true } ? nil : event
+        }
+    }
+
+    final func stop() {
+        if let token { NSEvent.removeMonitor(token) }
+        token = nil
     }
 }
 
@@ -51,47 +103,26 @@ struct ReviewKeyMonitor: NSViewRepresentable {
     func makeNSView(context: Context) -> Host { Host() }
 
     func updateNSView(_ view: Host, context: Context) {
-        view.handle = { [model, tab, handle] key in
-            model.sidebar == tab && !model.showKitGallery && !model.isTheaterQCEmbedded && handle(key)
-        }
+        view.isActive = { [model, tab] in model.sidebar == tab && !model.showKitGallery && !model.isTheaterQCEmbedded }
+        view.handle = handle
     }
 
     static func dismantleNSView(_ view: Host, coordinator: ()) { view.stop() }
 
-    final class Host: NSView {
-        var handle: (@MainActor (ReviewKey) -> Bool)?
-        private var token: Any?
+    final class Host: KeyMonitorView {
+        var isActive: @MainActor () -> Bool = { false }
+        var handle: @MainActor (ReviewKey) -> Bool = { _ in false }
 
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stop()
-            guard window != nil else { return }
-            token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                let number = event.windowNumber
-                let code = event.keyCode
-                let keyText = event.charactersIgnoringModifiers?.lowercased() ?? ""
-                let flags = event.modifierFlags.intersection([.shift, .control, .command, .option])
-                let repeated = event.isARepeat
-                let consumed = MainActor.assumeIsolated {
-                    guard let self, let window = self.window, number == window.windowNumber, window.isKeyWindow,
-                          !self.isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
-                          !(window.firstResponder is NSTextView), !(window.firstResponder is NSTextField),
-                          let key = ReviewKey(code: code, key: keyText, flags: flags) else { return false }
-                    if repeated {
-                        switch key {
-                        case .step, .side: break
-                        default: return false
-                        }
-                    }
-                    return self.handle?(key) == true
-                }
-                return consumed ? nil : event
+        override func consumes(_ press: KeyDown, isEditingText: Bool) -> Bool {
+            guard !isEditingText, isActive(), let key = ReviewKey(code: press.code, key: press.key, flags: press.flags) else {
+                return false
             }
-        }
-
-        func stop() {
-            if let token { NSEvent.removeMonitor(token) }
-            token = nil
+            guard press.isRepeat else { return handle(key) }
+            switch key {
+            case .step, .side, .frame: return handle(key)
+            // Holding a key approves or plays once.
+            default: return true
+            }
         }
     }
 }
@@ -347,13 +378,15 @@ extension KitCueReviewControls {
 /// focus and playback changes can reuse the same counts and positions.
 @Observable
 final class CueReviewIndex {
-    private(set) var visible: [SubtitleCue] = []
+    /// The list and the place of every line in it change together. SwiftUI may draw between two changes.
+    private var shown: (cues: [SubtitleCue], positions: [UUID: Int]) = ([], [:])
+    var visible: [SubtitleCue] { shown.cues }
+    var positions: [UUID: Int] { shown.positions }
     /// The episodes of the list. Each keeps its place while lines come and go.
     private(set) var episodes: [UUID] = []
     /// The lines of each one by number, also those that a filter hides. Only for a list that follows its own order.
     private(set) var cuesByEpisode: [UUID: [SubtitleCue]] = [:]
     private(set) var textsByJob: [UUID: [String]] = [:]
-    private(set) var positions: [UUID: Int] = [:]
     private(set) var counts: [ReviewChip: Int] = [:]
     private(set) var buckets: [ReviewFilter: Int] = [:]
     private(set) var verified = 0
@@ -466,8 +499,7 @@ final class CueReviewIndex {
             if filter == nil && entry.verified { verifiedCount += 1 }
             rows.append(entry.cue)
         }
-        visible = rows
-        positions = Dictionary(rows.enumerated().map { ($0.element.uid, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        shown = (rows, Dictionary(rows.enumerated().map { ($0.element.uid, $0.offset) }, uniquingKeysWith: { first, _ in first }))
         counts = totals
         verified = verifiedCount
     }
