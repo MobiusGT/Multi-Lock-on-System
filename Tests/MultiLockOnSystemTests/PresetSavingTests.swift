@@ -11,7 +11,7 @@ import Testing
 struct PresetSavingTests {
     /// Presets & Glossary with two presets. The first one is selected and used by the episode of the page.
     private static func page() throws -> (page: Page, first: ShowPreset, second: ShowPreset, job: ExtractionJob) {
-        let page = try Page(lines: 1, layout: .cards), model = page.model
+        let page = try Page(lines: 1, mode: .detailed), model = page.model
         model.addPreset(name: "Kagari Station")
         model.addPreset(name: "Second Show")
         let presets = model.fetchPresets()

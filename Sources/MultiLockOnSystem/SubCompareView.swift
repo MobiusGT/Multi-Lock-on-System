@@ -1473,7 +1473,7 @@ struct SubComparePage: View {
             guard row.cells[digit - 1] != nil else { return false }
             model.selectTrackForSubCompareRow(rowID: row.id, slot: digit - 1, undoManager: undoManager)
         case .edit: focusedRowID = row.id
-        case .verify, .toggleAB, .side, .frame, .clearSelection: return false
+        case .verify, .toggleAB, .side, .arrow, .frame, .clearSelection: return false
         }
         return true
     }

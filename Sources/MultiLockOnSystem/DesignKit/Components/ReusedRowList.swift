@@ -19,8 +19,11 @@ struct ReusedRowList<Row: View, Header: View>: View {
     let spacing: CGFloat
     /// The height of a row that was not measured yet.
     let estimatedHeight: CGFloat
+    /// Above the first row.
+    var topMargin = Space.md
     /// For the layout check of the snapshots.
-    let probe: String
+    /// Nil where the view around the list marks its place on the grid.
+    let probe: String?
     /// The line to bring into view, once.
     let reveal: CueReveal?
     let didReveal: @MainActor (CueReveal) -> Void
@@ -55,7 +58,7 @@ private struct ReusedRowArea<Row: View, Header: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> ReusedRowScrollView {
         let hasHeader = Header.self != EmptyView.self
         let rows = ReusedRows(
-            spacing: list.spacing, estimatedHeight: list.estimatedHeight, probe: list.probe,
+            spacing: list.spacing, estimatedHeight: list.estimatedHeight, topMargin: list.topMargin, probe: list.probe,
             header: hasHeader ? NSHostingController(rootView: list.header) : nil, shape: list.shape
         ) { [row = list.row] in HostedRow(line: $0, width: $1, content: row) }
         place.rows = rows
@@ -340,9 +343,10 @@ final class ReusedRows: NSView {
     private let makeRow: (SubtitleCue, CGFloat) -> any ReusedRow
     private let shape: (SubtitleCue) -> RowShape
     private let header: NSViewController?
-    private let probe: String
+    private let probe: String?
     private let spacing: CGFloat
     private let estimatedHeight: CGFloat
+    private let topMargin: CGFloat
 
     private var lines: [SubtitleCue] = []
     private var places: [UUID: Int] = [:]
@@ -371,11 +375,11 @@ final class ReusedRows: NSView {
     private(set) var builtCount = 0
 
     init(
-        spacing: CGFloat, estimatedHeight: CGFloat, probe: String, header: NSViewController?,
+        spacing: CGFloat, estimatedHeight: CGFloat, topMargin: CGFloat, probe: String?, header: NSViewController?,
         shape: @escaping (SubtitleCue) -> RowShape, makeRow: @escaping (SubtitleCue, CGFloat) -> any ReusedRow
     ) {
         (self.spacing, self.estimatedHeight, self.probe, self.header) = (spacing, estimatedHeight, probe, header)
-        (self.shape, self.makeRow) = (shape, makeRow)
+        (self.shape, self.makeRow, self.topMargin) = (shape, makeRow, topMargin)
         super.init(frame: .zero)
         if let header { addSubview(header.view) }
     }
@@ -410,7 +414,7 @@ final class ReusedRows: NSView {
         preparing = nil
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
-        GridProbes.shared.remove(kind: .probe, name: probe, owner: owner)
+        if let probe { GridProbes.shared.remove(kind: .probe, name: probe, owner: owner) }
     }
 
     /// Rows are used again in any order, and VoiceOver reads them from the top.
@@ -429,7 +433,7 @@ final class ReusedRows: NSView {
         lines = next
         places = Dictionary(next.enumerated().map { ($1.uid, $0) }, uniquingKeysWith: { first, _ in first })
         let estimate = heights.isEmpty ? estimatedHeight : (heights.values.reduce(0, +) / CGFloat(heights.count)).rounded()
-        stack = RowStackLayout(heights: next.map { heights[$0.uid] ?? estimate }, margin: Space.md + headerHeight, spacing: spacing)
+        stack = RowStackLayout(heights: next.map { heights[$0.uid] ?? estimate }, margin: topMargin + headerHeight, spacing: spacing)
         // After an undo, a line can be a new object with the same ID.
         for (uid, row) in shown {
             guard let place = places[uid] else {
@@ -704,7 +708,7 @@ final class ReusedRows: NSView {
         guard let clip else { return }
         let size = CGSize(width: clip.bounds.width, height: max(stack.end + Space.margin, 1))
         if frame.size != size { setFrameSize(size) }
-        header?.view.frame = CGRect(x: Space.margin, y: Space.md, width: rowWidth, height: max(0, headerHeight - spacing))
+        header?.view.frame = CGRect(x: Space.margin, y: topMargin, width: rowWidth, height: max(0, headerHeight - spacing))
         for (uid, row) in shown {
             guard let place = places[uid] else { continue }
             let frame = CGRect(x: Space.margin, y: stack.top(of: place), width: rowWidth, height: stack.heights[place])
@@ -738,7 +742,7 @@ final class ReusedRows: NSView {
             if let header {
                 let size = header.view.fittingSize(forWidth: width)
                 headerHeight = size.height.rounded(.up) + spacing
-                stack = RowStackLayout(heights: stack.heights, margin: Space.md + headerHeight, spacing: spacing)
+                stack = RowStackLayout(heights: stack.heights, margin: topMargin + headerHeight, spacing: spacing)
             }
             stale = Set(shown.keys)
             if hadWidth, !lines.isEmpty {
@@ -790,8 +794,8 @@ final class ReusedRows: NSView {
     // MARK: Checks
 
     private func updateProbe() {
-        guard let window, let height = window.contentView?.bounds.height else { return }
-        let area = convert(CGRect(x: Space.margin, y: Space.md, width: rowWidth, height: max(0, stack.end - Space.md)), to: nil)
+        guard let probe, let window, let height = window.contentView?.bounds.height else { return }
+        let area = convert(CGRect(x: Space.margin, y: topMargin, width: rowWidth, height: max(0, stack.end - topMargin)), to: nil)
         GridProbes.shared.update(
             .init(
                 kind: .probe, name: probe, area: "page", edge: "lead", inset: 0, x: area.minX, y: height - area.maxY, width: area.width,

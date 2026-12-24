@@ -8,8 +8,8 @@ import Testing
 @Suite("18d STT Compare on screen: underlines, several lines and the lifted row", .serialized, .onScreen)
 @MainActor
 struct STTCompareEditingScreenTests {
-    private static func page(_ texts: [String], layout: STTCompareLayoutMode = .splitTable, lines: Int? = nil) throws -> Page {
-        let page = try Page(lines: lines ?? texts.count, layout: layout), context = page.container.mainContext
+    private static func page(_ texts: [String], mode: STTCompareViewMode = .compact, lines: Int? = nil) throws -> Page {
+        let page = try Page(lines: lines ?? texts.count, mode: mode), context = page.container.mainContext
         for (cue, text) in zip(page.cues, texts) { cue.editedText = text }
         let preset = ShowPreset(name: "Show", glossaryEntries: [ShowGlossaryEntry(term: "Yohko"), ShowGlossaryEntry(term: "Kagariya")])
         context.insert(preset)
@@ -40,9 +40,9 @@ struct STTCompareEditingScreenTests {
 
     // MARK: - Underlines
 
-    @Test("Rows underline a misspelled name and a wrong comma, with and without the focus, and never a Glossary name", arguments: STTCompareLayoutMode.allCases)
-    func underlines(_ layout: STTCompareLayoutMode) async throws {
-        let page = try Self.page(["Ychko , wait for Yohko at Kagariya.", "Yohko's here."], layout: layout), cue = page.cues[0]
+    @Test("Rows underline a misspelled name and a wrong comma, with and without the focus, and never a Glossary name", arguments: Page.editableModes)
+    func underlines(_ mode: STTCompareViewMode) async throws {
+        let page = try Self.page(["Ychko , wait for Yohko at Kagariya.", "Yohko's here."], mode: mode), cue = page.cues[0]
         defer { page.close() }
         let box = try await box(cue, on: page), other = try await self.box(page.cues[1], on: page)
         try await page.wait("The row underlines both") { underlined(box.attributedStringValue) == ["Ychko", " , "] }
@@ -127,9 +127,9 @@ struct STTCompareEditingScreenTests {
 
     // MARK: - Several lines
 
-    @Test("⇧-click and ⌘-click on the text of rows pick lines without typing, and a plain click types", arguments: STTCompareLayoutMode.allCases)
-    func picksLines(_ layout: STTCompareLayoutMode) async throws {
-        let page = try Page(lines: 3, layout: layout), uids = page.cues.map(\.uid), model = page.model
+    @Test("⇧-click and ⌘-click on the text of rows pick lines without typing, and a plain click types", arguments: Page.editableModes)
+    func picksLines(_ mode: STTCompareViewMode) async throws {
+        let page = try Page(lines: 3, mode: mode), uids = page.cues.map(\.uid), model = page.model
         defer { page.close() }
         let list = try await page.list()
         func box(_ line: Int) throws -> NSTextField { try #require(list.fields.first { $0.stringValue == page.cues[line].editedText }) }
@@ -145,7 +145,7 @@ struct STTCompareEditingScreenTests {
 
     @Test("The bar over the filters tags, combines and clears the selection, and the rows stay where they are")
     func usesSelectionBar() async throws {
-        let page = try Page(lines: 4, layout: .splitTable), uids = page.cues.map(\.uid), model = page.model
+        let page = try Page(lines: 4, mode: .compact), uids = page.cues.map(\.uid), model = page.model
         defer { page.close() }
         let list = try await page.list(), undo = try #require(page.window.undoManager), top = try list.handle(uids[0]).middle
         #expect(page.buttons("Clear Selection").isEmpty)
@@ -172,7 +172,7 @@ struct STTCompareEditingScreenTests {
 
     @Test("Escape ends a selection and is used up, so macOS has nothing to beep about")
     func escapes() async throws {
-        let page = try Page(lines: 3, layout: .cards), uids = page.cues.map(\.uid), model = page.model
+        let page = try Page(lines: 3, mode: .detailed), uids = page.cues.map(\.uid), model = page.model
         defer { page.close() }
         _ = try await page.list()
         model.clickCue(uids[0], in: uids, modifiers: [])
@@ -185,12 +185,12 @@ struct STTCompareEditingScreenTests {
 
     // MARK: - The lifted row
 
-    @Test("While a row is dragged, the rows it passes slide out of its way, and they are where the drop puts them", arguments: STTCompareLayoutMode.allCases)
-    func liftsRow(_ layout: STTCompareLayoutMode) async throws {
-        let page = try Page(lines: 4, layout: layout), uids = page.cues.map(\.uid), times = page.times
+    @Test("While a row is dragged, the rows it passes slide out of its way, and they are where the drop puts them", arguments: Page.editableModes)
+    func liftsRow(_ mode: STTCompareViewMode) async throws {
+        let page = try Page(lines: 4, mode: mode), uids = page.cues.map(\.uid), times = page.times
         defer { page.close() }
         // Cards are so tall that only two of them are there.
-        let list = try await page.list(), handles = try uids.prefix(layout == .cards ? 2 : 4).map { try list.handle($0) }
+        let list = try await page.list(), handles = try uids.prefix(mode == .detailed ? 2 : 4).map { try list.handle($0) }
         let places = handles.map(\.middle.y)
         var held: [CGFloat] = []
         page.drag(from: handles[0], to: handles[1].middle) { held = handles.map(\.middle.y) }
@@ -213,7 +213,7 @@ struct STTCompareEditingScreenTests {
 
     @Test("Dragging one of several selected rows takes all of them along as one block, with one undo step", arguments: [[0, 1], [0, 2], [2, 0]])
     func dragsBlock(_ picked: [Int]) async throws {
-        let page = try Page(lines: 5, layout: .splitTable), uids = page.cues.map(\.uid), times = page.times, model = page.model
+        let page = try Page(lines: 5, mode: .compact), uids = page.cues.map(\.uid), times = page.times, model = page.model
         defer { page.close() }
         let list = try await page.list(), undo = try #require(page.window.undoManager)
         model.clickCue(uids[picked[0]], in: uids, modifiers: [])

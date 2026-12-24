@@ -10,7 +10,7 @@ struct DependencyModelsTests {
     @Test("Models over the budget wait in a closed list, and opening it shows every one of them",
           .enabled(if: ProcessInfo.processInfo.physicalMemory < 100_000_000_000, "This Mac runs every model"))
     func overBudgetList() async throws {
-        let page = try Page(lines: 1, layout: .cards)
+        let page = try Page(lines: 1, mode: .detailed)
         defer { page.close() }
         let cache = page.model.modelCache
         let models = FileManager.default.temporaryDirectory.appending(path: "mls-models-\(UUID().uuidString)", directoryHint: .isDirectory)

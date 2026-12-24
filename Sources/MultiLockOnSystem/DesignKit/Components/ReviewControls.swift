@@ -7,13 +7,15 @@ enum ReviewKey {
     case step(Int), play, playAV, text, timing, bookmark, edit, track(Int), verify, conflict(Int), toggleAB
     /// ← and →, which only the gallery of STT Compare uses.
     case side(Int)
+    /// 18m: ↑ and ↓, which only the list of STT Compare's **Classic** mode uses. Other lists have their own.
+    case arrow(Int)
     /// Comma and period: one video frame back or forward in the gallery.
     case frame(Int)
     /// Escape, which ends a selection of several lines in STT Compare.
     case clearSelection
 
     static let legend = "J/K next or previous · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. Shortcuts pause while typing."
-    static let sttCompareLegend = "J/K next or previous · ⌥⌘↓/↑ next or previous mismatch · ⌥⌘[/] move the line up or down · ⇧-click or ⌘-click select several lines · Esc select one line again · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. In Gallery: ←/→ next or previous line · Space play or pause the video · ,/. one frame back or forward. Shortcuts pause while typing."
+    static let sttCompareLegend = "J/K next or previous · ⌥⌘↓/↑ next or previous mismatch · ⌥⌘[/] move the line up or down · ⇧-click or ⌘-click select several lines · Esc select one line again · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. In Gallery: ←/→ next or previous line. In Classic: ↓/↑ next or previous line · double-click a line for Frame & Subtitle. In both: Space play or pause the video · ,/. one frame back or forward. Shortcuts pause while typing."
     static let subCompareLegend = "J/K next or previous · Space play audio clip · ⇧Space play audio & video section · T approve text · M approve timing · B bookmark · 1–4 pick a track · Return edit. Shortcuts pause while typing."
     static let timingFixerLegend = "J/K next or previous issue · Space preview with 1.5 s pre-roll · A toggle Original/Suggested A/B · M approve timing · B bookmark. Shortcuts pause while typing."
 
@@ -33,6 +35,7 @@ enum ReviewKey {
         guard flags.isEmpty else { return nil }
         if code == 53 { self = .clearSelection; return }
         if code == 123 || code == 124 { self = .side(code == 124 ? 1 : -1); return }
+        if code == 125 || code == 126 { self = .arrow(code == 125 ? 1 : -1); return }
         switch key {
         case "j": self = .step(1)
         case "k": self = .step(-1)
@@ -122,7 +125,7 @@ struct ReviewKeyMonitor: NSViewRepresentable {
             }
             guard press.isRepeat else { return handle(key) }
             switch key {
-            case .step, .side, .frame: return handle(key)
+            case .step, .side, .arrow, .frame: return handle(key)
             // Holding a key approves or plays once.
             default: return true
             }
@@ -236,7 +239,8 @@ enum ReviewChip: String, CaseIterable {
 struct CueReviewToolbar: View {
     let counts: [ReviewChip: Int]
     @Binding var selection: ReviewChip?
-    @Binding var showWaveform: Bool
+    /// Nil where the waveform always shows, which leaves out its button.
+    let showWaveform: Binding<Bool>?
     /// Optional layout probe in the `page` area. A probed toolbar keeps a 24 pt grid row height.
     var probe: String? = nil
     var legend = ReviewKey.legend
@@ -278,27 +282,31 @@ struct CueReviewToolbar: View {
                 .kitGlassPill()
                 .fixedSize()
                 .help("Replace a word or name in every cue at once, with a preview (⌥⌘F)")
-                Button {
-                    showWaveform.toggle()
-                } label: {
-                    Label("Waveform", systemImage: "waveform")
-                        .labelStyle(waveformStyle)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(showWaveform ? Palette.accentText : .primary)
-                        .padding(.horizontal, Space.sm)
-                        .padding(.vertical, Space.xs)
-                }
-                .buttonStyle(.plain)
-                .kitGlassPill()
-                .kitMotion(.snappy, value: showWaveform)
-                .accessibilityAddTraits(showWaveform ? .isSelected : [])
-                .help("Show audio and adjust timing for the selected line")
+                if let showWaveform { waveformButton(showWaveform, style: waveformStyle) }
                 InfoPopoverButton(title: "Review Shortcuts", message: legend)
                     .padding(Space.xs)
                     .kitGlassPill()
             }
             .kitGlassContainer(spacing: Space.sm)
         }
+    }
+
+    private func waveformButton(_ isShown: Binding<Bool>, style: some LabelStyle) -> some View {
+        Button {
+            isShown.wrappedValue.toggle()
+        } label: {
+            Label("Waveform", systemImage: "waveform")
+                .labelStyle(style)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(isShown.wrappedValue ? Palette.accentText : .primary)
+                .padding(.horizontal, Space.sm)
+                .padding(.vertical, Space.xs)
+        }
+        .buttonStyle(.plain)
+        .kitGlassPill()
+        .kitMotion(.snappy, value: isShown.wrappedValue)
+        .accessibilityAddTraits(isShown.wrappedValue ? .isSelected : [])
+        .help("Show audio and adjust timing for the selected line")
     }
 }
 

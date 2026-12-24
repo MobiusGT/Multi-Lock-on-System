@@ -194,10 +194,10 @@ enum Snapshot {
                 if only == nil || only?.contains("stt-compare-table") == true {
                     resize()
                     model.sidebar = .sttCompare
-                    model.sttCompareLayout = .splitTable
+                    model.sttCompareViewMode = .compact
                     try? await Task.sleep(for: .seconds(0.8))
                     capture(to: "\(dir)/stt-compare-table-\(mode).png")
-                    model.sttCompareLayout = .cards
+                    model.sttCompareViewMode = .detailed
                 }
                 if only == nil || only?.contains("stt-studio") == true {
                     resize()
@@ -206,6 +206,10 @@ enum Snapshot {
                 if only?.contains("stt-stage") == true {
                     resize()
                     await captureSTTStage(model: model, dir: dir, mode: mode)
+                }
+                if only?.contains("stt-classic") == true {
+                    resize()
+                    await captureSTTClassic(model: model, dir: dir, mode: mode)
                 }
                 if only?.contains("stt-editing") == true {
                     resize()
@@ -631,7 +635,7 @@ enum Snapshot {
         cues.forEach(context.insert)
         try? context.save()
         model.sidebar = .sttCompare
-        (model.sttCompareMode, model.sttCompareLayout) = (.list, .cards)
+        model.sttCompareViewMode = .detailed
         model.selectedJobUID = job.uid
         for _ in 0..<30 where model.sttCompareRows.count != cues.count { try? await Task.sleep(for: .seconds(0.1)) }
         // Line 1 goes below line 2, next to its second half.
@@ -671,18 +675,18 @@ enum Snapshot {
             capture(to: "\(dir)/\(name)-\(mode).png", probes: cue == 1)
         }
         model.goToCue(uids[1])
-        model.sttCompareLayout = .splitTable
+        model.sttCompareViewMode = .compact
         try? await Task.sleep(for: .seconds(1))
         capture(to: "\(dir)/stt-studio-table-\(mode).png")
-        model.sttCompareLayout = .cards
+        model.sttCompareViewMode = .detailed
 
-        model.sttCompareMode = .gallery
+        model.sttCompareViewMode = .gallery
         for (cue, name) in [(1, "stt-studio-gallery"), (3, "stt-studio-gallery-sign"), (4, "stt-studio-gallery-locked")] {
             model.goToCue(uids[cue])
             try? await Task.sleep(for: .seconds(1.8))
             capture(to: "\(dir)/\(name)-\(mode).png")
         }
-        model.sttCompareMode = .list
+        model.sttCompareViewMode = .detailed
         model.goToCue(uids[1])
         try? await Task.sleep(for: .seconds(1))
 
@@ -750,7 +754,7 @@ enum Snapshot {
         func times() -> [Int] { uids.compactMap(model.fetchCue).flatMap { [$0.startMs, $0.endMs] } }
         // A click or a key does nothing in a window behind another app.
         guard await makeKey(window) else { return report("stt-checks-\(mode)", false, "another app keeps the focus") }
-        model.sttCompareLayout = .splitTable
+        model.sttCompareViewMode = .compact
         model.goToCue(uids[1])
         try? await Task.sleep(for: .seconds(1))
 
@@ -799,7 +803,7 @@ enum Snapshot {
         undo?.undo()
         report("stt-drag-undo-\(mode)", await wait { model.sttCompareRows == order }, "⌘Z did not restore the order")
 
-        model.sttCompareMode = .gallery
+        model.sttCompareViewMode = .gallery
         model.selectedCueUID = order[4]
         try? await Task.sleep(for: .seconds(0.8))
         press("\u{F703}", 124, in: window)
@@ -815,7 +819,7 @@ enum Snapshot {
         undo?.undo()
         report("stt-gallery-undo-\(mode)", await wait { model.fetchCue(uid: order[5])?.editedText.contains("j") == false },
                "“\(model.fetchCue(uid: order[5])?.editedText ?? "")”")
-        (model.sttCompareMode, model.sttCompareLayout) = (.list, .cards)
+        model.sttCompareViewMode = .detailed
         try? await Task.sleep(for: .seconds(0.6))
     }
 

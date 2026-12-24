@@ -18,7 +18,7 @@ struct PreReleasePolishTests {
 
     /// An episode with these lines, of a show with this spoken language.
     private func show(spoken language: String, _ lines: [String]) throws -> Show {
-        let page = try Page(lines: lines.count, layout: .cards), context = page.container.mainContext
+        let page = try Page(lines: lines.count, mode: .detailed), context = page.container.mainContext
         for (cue, line) in zip(page.cues, lines) { (cue.engineAText, cue.engineBText, cue.editedText) = (line, line, line) }
         let preset = ShowPreset(name: "Sample Show")
         preset.sourceLanguage = language
@@ -105,7 +105,7 @@ struct PreReleasePolishTests {
 
     @Test("Use 2 fps sets the rate, and Undo brings the old one and the hint back")
     func signScanRateButton() async throws {
-        let page = try Page(lines: 1, layout: .cards)
+        let page = try Page(lines: 1, mode: .detailed)
         let engines = page.model.engines, saved = engines.configuration
         Stage1Card.opensInSnapshots = true
         defer {
@@ -133,7 +133,7 @@ struct PreReleasePolishTests {
 
     @Test("Flagged Review names the file that is missing")
     func offlineFlaggedReview() async throws {
-        let page = try Page(lines: 1, layout: .cards, video: URL(filePath: "/Volumes/Away/Sample Show - 02.mkv"))
+        let page = try Page(lines: 1, mode: .detailed, video: URL(filePath: "/Volumes/Away/Sample Show - 02.mkv"))
         defer { page.close() }
         #expect(await page.model.loadFullFrame(for: page.cues[0]) == nil)
         let frame = await page.model.missingFrame(for: page.cues[0])

@@ -48,7 +48,10 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Bands | The Theater QC layout that shrinks the video slightly and shows subtitles in dark bands above and below it, clear of burned-in text | letterbox mode, black bars |
 | Overlay | The Theater QC layout that draws subtitles on the full-frame video as players do | normal mode, burned view |
 | Media Offline | Shown in place of a frame when the source video of an episode is not where it was. The line can still be edited | missing file, broken link |
-| Gallery | The STT Compare view with the video at one line, its text to edit and a filmstrip of every cue. **List** shows all cues as cards or a table | carousel, slideshow, viewer |
+| Detailed | The STT Compare view with every cue as a card of four layers | 4-Layer Cards, card view, List |
+| Compact | The STT Compare view with every cue as a table row of two lines | Compact Split Table, split view, List |
+| Gallery | The STT Compare view with the video at one line, its text to edit and a filmstrip of every cue | carousel, slideshow, viewer |
+| Classic | The STT Compare view with the video, the waveform and the editor of one line above a dense list of every cue. Both dividers can be dragged | Aegisub mode, workspace, 3-pane view |
 | Frame & Subtitle | The sheet behind the picture of a line in STT Compare: its video, paused at the line, and its text to edit | lightbox, preview, full frame |
 | Sign | On-screen text, found by the extraction or tagged with **Mark as Sign** | caption, typeset line |
 | Season OP / ED | An opening or ending range marked in one episode and saved with its Show Preset, with its lyric lines, for the rest of the season | song cluster, intro marker |

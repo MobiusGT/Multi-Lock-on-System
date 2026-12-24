@@ -34,10 +34,10 @@ struct STTGalleryVideoTests {
     func holdsAtLine() async throws {
         let clip = try await makeClip()
         defer { try? FileManager.default.removeItem(at: clip) }
-        let page = try Page(lines: 6, layout: .cards, video: clip), player = page.model.galleryPlayer
+        let page = try Page(lines: 6, mode: .detailed, video: clip), player = page.model.galleryPlayer
         defer { page.close() }
         page.model.selectedCueUID = page.cues[1].uid
-        page.model.sttCompareMode = .gallery
+        page.model.sttCompareViewMode = .gallery
         try await waitForPause(page, at: 1, "It opens there")
 
         page.press(.space)
@@ -68,7 +68,7 @@ struct STTGalleryVideoTests {
     }
 
     private func tearDown(_ page: Page) async {
-        page.model.sttCompareMode = .list
+        page.model.sttCompareViewMode = .detailed
         try? await page.wait("The gallery is gone") { page.model.galleryVideo == nil }
         await page.model.galleryTeardownTask?.value
         #expect(page.model.galleryPlayer.loadedSource == nil && !page.model.galleryPlayer.isFileLoaded)
@@ -78,13 +78,13 @@ struct STTGalleryVideoTests {
     func ownsAudio() async throws {
         let clip = try await makeClip()
         defer { try? FileManager.default.removeItem(at: clip) }
-        let page = try Page(lines: 4, layout: .cards, video: clip), model = page.model
+        let page = try Page(lines: 4, mode: .detailed, video: clip), model = page.model
         defer { page.close() }
         #expect(model.playbackControllers.contains { $0 === model.galleryPlayer })
         let other = model.popOutPlayer
         other.openVideo(url: clip)
         try await page.wait("The other player has its video") { other.isFileLoaded && !other.isLoadingMedia }
-        model.sttCompareMode = .gallery
+        model.sttCompareViewMode = .gallery
         model.selectedCueUID = page.cues[0].uid
         try await waitForPause(page, at: 0)
 
@@ -98,9 +98,9 @@ struct STTGalleryVideoTests {
         other.pause()
 
         // To the list and back at once: the first close must not take the second video away.
-        model.sttCompareMode = .list
+        model.sttCompareViewMode = .detailed
         try await page.wait("The gallery is gone") { model.galleryVideo == nil }
-        model.sttCompareMode = .gallery
+        model.sttCompareViewMode = .gallery
         try await waitForPause(page, at: 0, "Open again")
         page.show(Text("Another tab"))
         try await page.wait("Another tab closes it too") { model.galleryVideo == nil }
@@ -114,9 +114,9 @@ struct STTGalleryVideoTests {
         let clip = try await makeClip(), away = clip.appendingPathExtension("away")
         defer { for url in [clip, away] { try? FileManager.default.removeItem(at: url) } }
         try FileManager.default.moveItem(at: clip, to: away)
-        let page = try Page(lines: 3, layout: .cards, video: clip)
+        let page = try Page(lines: 3, mode: .detailed, video: clip)
         defer { page.close() }
-        page.model.sttCompareMode = .gallery
+        page.model.sttCompareViewMode = .gallery
         try await page.wait("The video is missing") { page.model.galleryVideo?.state == .missing }
         #expect(page.model.galleryPlayer.loadedSource == nil)
         page.press(.right)
@@ -161,7 +161,7 @@ struct STTGalleryVideoTests {
     func playsInSheet() async throws {
         let clip = try await makeClip()
         defer { try? FileManager.default.removeItem(at: clip) }
-        let page = try Page(lines: 6, layout: .cards, video: clip), model = page.model, player = model.galleryPlayer
+        let page = try Page(lines: 6, mode: .detailed, video: clip), model = page.model, player = model.galleryPlayer
         defer { page.close() }
         _ = openSheet(page, at: 1)
         try await page.wait("The sheet asks for the video") { model.galleryVideo != nil }
@@ -197,7 +197,7 @@ struct STTGalleryVideoTests {
     func fitsSheet(window: CGSize, video: String) async throws {
         let clip = try await makeClip(video), aspect = video == "320x180" ? 16.0 / 9 : 4.0 / 3
         defer { try? FileManager.default.removeItem(at: clip) }
-        let page = try Page(lines: 3, layout: .cards, video: clip), line = page.cues[0]
+        let page = try Page(lines: 3, mode: .detailed, video: clip), line = page.cues[0]
         defer { page.close() }
         (line.editedText, line.zoneRaw, line.isVerified) = ("Akari-san ,  wait for me!!", "top", true)
         (line.sttOriginal, line.sttRomanized, line.sttEnglish) = (
@@ -227,7 +227,7 @@ struct STTGalleryVideoTests {
 
     @Test("Without its video, the sheet says Media Offline and the line can still be edited, stepped through and deleted")
     func worksOffline() async throws {
-        let away = URL(filePath: "/Volumes/MLS Away/Sample Show - 01.mkv"), page = try Page(lines: 3, layout: .cards, video: away), model = page.model
+        let away = URL(filePath: "/Volumes/MLS Away/Sample Show - 01.mkv"), page = try Page(lines: 3, mode: .detailed, video: away), model = page.model
         defer { page.close() }
         _ = openSheet(page)
         let offline = "Media Offline. Source video unavailable. Sample Show - 01.mkv"
@@ -248,7 +248,7 @@ struct STTGalleryVideoTests {
     func coversWithStill() async throws {
         let clip = try await makeClip()
         defer { try? FileManager.default.removeItem(at: clip) }
-        let page = try Page(lines: 3, layout: .cards, video: clip), model = page.model
+        let page = try Page(lines: 3, mode: .detailed, video: clip), model = page.model
         defer { page.close() }
         let still = model.stillDescriptor(for: page.cues[1])
         #expect(model.cueStills.cachedStill(for: still) == nil)
@@ -272,7 +272,7 @@ struct STTGalleryVideoTests {
     func debouncesSteps() async throws {
         let clip = try await makeClip()
         defer { try? FileManager.default.removeItem(at: clip) }
-        let page = try Page(lines: 7, layout: .cards, video: clip), model = page.model, player = model.galleryPlayer
+        let page = try Page(lines: 7, mode: .detailed, video: clip), model = page.model, player = model.galleryPlayer
         defer { page.close() }
         _ = openSheet(page)
         try await waitForPause(page, at: 0)
@@ -301,7 +301,7 @@ struct STTGalleryVideoTests {
     func deletesInSheet() async throws {
         let clip = try await makeClip()
         defer { try? FileManager.default.removeItem(at: clip) }
-        let page = try Page(lines: 4, layout: .cards, video: clip), model = page.model
+        let page = try Page(lines: 4, mode: .detailed, video: clip), model = page.model
         defer { page.close() }
         let uids = page.cues.map(\.uid), stored = { model.fetchCues().map(\.uid) }, undo = try #require(page.window.undoManager)
         let index = openSheet(page, at: 1)
@@ -335,7 +335,7 @@ struct STTGalleryVideoTests {
     func closesWithoutLines() async throws {
         let clip = try await makeClip()
         defer { try? FileManager.default.removeItem(at: clip) }
-        let page = try Page(lines: 1, layout: .cards, video: clip), model = page.model
+        let page = try Page(lines: 1, mode: .detailed, video: clip), model = page.model
         defer { page.close() }
         _ = try await page.list()
         try await page.press("Inspect full video frame at 00:00:01.000") { page.window.shownSheet != nil }

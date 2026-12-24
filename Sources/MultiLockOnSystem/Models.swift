@@ -419,9 +419,19 @@ final class AppModel {
     var recentCommandPaletteIDs: [CommandPaletteCommandID] = []
     var workspaceSheet: WorkspaceSheet?
     var reviewFilter: ReviewFilter = .flaggedOnly
-    var sttCompareLayout: STTCompareLayoutMode = .cards
     // 18b STT Compare (`AppModel+STTCompare.swift`).
-    var sttCompareMode: STTCompareMode = .list
+    /// 18m: how STT Compare shows its lines (persisted). What was typed is stored before another mode takes over.
+    var sttCompareViewMode = STTCompareViewMode.detailed {
+        didSet {
+            guard sttCompareViewMode != oldValue else { return }
+            flushPendingCueEdits()
+            sttCompareViewMode.save(to: sttCompareDefaults)
+        }
+    }
+    /// 18m: where the dividers of **Classic** are. Saved when a drag ends.
+    var classicSplits = ClassicWorkspaceLayoutSolver.Splits()
+    /// Nil keeps previews and automated runs away from the user's choices.
+    @ObservationIgnored var sttCompareDefaults: UserDefaults?
     /// The line that a jump asked for. STT Compare scrolls to it once. Selecting or editing a line never sets it.
     var cueToReveal: CueReveal?
     /// Changes with every **Clear All**, so the page starts over with no filter, picture or open sheet of the old project.
@@ -1161,6 +1171,10 @@ final class AppModel {
         let waveformDefaults: UserDefaults? = Store.isOverridden ? nil : .standard
         subCompareWaveformDefaults = waveformDefaults
         subCompareWaveformPreferences = SubCompareWaveformPreferences.load(from: waveformDefaults)
+        let sttCompareDefaults: UserDefaults? = isEphemeralTestStore ? nil : .standard
+        self.sttCompareDefaults = sttCompareDefaults
+        sttCompareViewMode = STTCompareViewMode.load(from: sttCompareDefaults)
+        classicSplits = ClassicWorkspaceLayoutSolver.Splits.load(from: sttCompareDefaults)
         timingFixerWaveformPreferences = SubCompareWaveformPreferences.load(
             from: waveformDefaults, prefix: SubCompareWaveformPreferences.timingFixerKeyPrefix
         )

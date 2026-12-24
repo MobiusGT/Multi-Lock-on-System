@@ -266,6 +266,9 @@ struct RowHandle: View {
     let reorder: RowReorder
     /// The gap between two rows of the list.
     let spacing: CGFloat
+    var height = LayoutMetric.rowActionSize
+    /// 18m: the row has a `RowGrip` over all of it, so this is only the symbol.
+    var hasRowGrip = false
     /// The rows that move together: the selection when this row is part of it.
     let moving: @MainActor () -> Set<UUID>
     /// The rows this one can go between, in the order on screen.
@@ -276,14 +279,14 @@ struct RowHandle: View {
     let move: @MainActor (Set<UUID>, CueListDestination) -> Bool
     let step: @MainActor (Int) -> Void
 
-    static let help = "Drag this handle to move the line in the list, for example next to the line to combine it with. A selected line takes the whole selection along. Times never change. Move Up (⌥⌘[) and Move Down (⌥⌘]) do the same"
+    static let help = "Drag it to move the line in the list, for example next to the line to combine it with. A selected line takes the whole selection along. Times never change. Move Up (⌥⌘[) and Move Down (⌥⌘]) do the same"
 
     var body: some View {
         Image(systemName: "line.3.horizontal")
             .font(.callout.weight(.medium))
             .foregroundStyle(.secondary)
-            .frame(width: Space.xxl, height: LayoutMetric.rowActionSize)
-            .overlay { MouseArea(handle: self) }
+            .frame(width: Space.xxl, height: height)
+            .overlay { if !hasRowGrip { RowGrip(handle: self) } }
             .help(Self.help)
             .accessibilityElement()
             .accessibilityLabel(label)
@@ -291,7 +294,7 @@ struct RowHandle: View {
             .accessibilityAction(named: "Move Down") { step(1) }
     }
 
-    fileprivate func mouseDown(_ event: NSEvent, in view: HandleView) {
+    fileprivate func mouseDown(_ event: NSEvent, in view: HandleView, open: (@MainActor () -> Void)?) {
         let ids = moving()
         reorder.spacing = spacing
         reorder.animation = KitMotion.snappy.animation(reduceMotion: reduceMotion)
@@ -301,29 +304,42 @@ struct RowHandle: View {
             reorder.track(event, from: view, of: id, moving: ids, among: rows())
         }
         switch outcome {
-        case .click: select(event.modifierFlags)
+        case .click:
+            // The first click has selected the line already.
+            if let open, event.clickCount == 2, event.modifierFlags.isDisjoint(with: [.shift, .command]) { open() } else { select(event.modifierFlags) }
         case .moved(let destination): reorder.settle(didMove: move(ids, destination))
         case .cancelled: break
         }
     }
 
-    private struct MouseArea: NSViewRepresentable {
-        let handle: RowHandle
-
-        func makeNSView(context: Context) -> HandleView { HandleView() }
-        func updateNSView(_ view: HandleView, context: Context) { view.handle = handle }
-    }
-
     final class HandleView: NSView {
         fileprivate var handle: RowHandle?
+        /// What a double-click does. Only a grip over a whole row has it.
+        fileprivate var open: (@MainActor () -> Void)?
         var rowID: UUID? { handle?.id }
         /// The events of a drag in tests, where AppKit's own event loop cannot run.
         var events: (() -> NSEvent?)?
 
-        override func mouseDown(with event: NSEvent) { handle?.mouseDown(event, in: self) }
-        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+        override func mouseDown(with event: NSEvent) { handle?.mouseDown(event, in: self, open: open) }
+        override func resetCursorRects() {
+            addCursorRect(open == nil ? bounds : CGRect(x: 0, y: 0, width: Space.xxl + Space.sm, height: bounds.height), cursor: .openHand)
+        }
+        /// The menu belongs to the row below.
+        override func menu(for event: NSEvent) -> NSMenu? {
+            sequence(first: self as NSView, next: \.superview).dropFirst().lazy.compactMap { $0.menu(for: event) }.first
+        }
         override var mouseDownCanMoveWindow: Bool { false }
     }
+}
+
+/// The part of a row that takes its clicks and drags: the handle, or the whole row where nothing else in it can be clicked.
+struct RowGrip: NSViewRepresentable {
+    let handle: RowHandle
+    /// What a double-click on the row does.
+    var open: (@MainActor () -> Void)? = nil
+
+    func makeNSView(context: Context) -> RowHandle.HandleView { RowHandle.HandleView() }
+    func updateNSView(_ view: RowHandle.HandleView, context: Context) { (view.handle, view.open) = (handle, open) }
 }
 
 extension View {

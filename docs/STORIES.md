@@ -461,10 +461,10 @@ Acceptance:
 - [self] `⌘↓`/`⌘↑` moves focus directly between cue editors, `⌘Return` verifies & advances, `⌘I` toggles Italic, `⌘Z` undoes every text/timing/toggle edit, and `⌘F` searches OCR + Original + Romanized + English STT simultaneously.
 UX:
 - Name: 4-Layer STT Compare & Inline Edit Workspace + `STTCompareCard` (`DesignKit` Component #3).
-- Flow: Switch between `4-Layer Cards` and `Compact Split Table`, toggle `Original STT` / `Romanized` / `English STT` pills independently, search across OCR and all 3 STT tracks simultaneously (`⌘F`), edit subtitle text inline with live CPS, nudge start/end timestamps (`-50ms`/`+50ms`), copy/insert aligned English STT with automatic Release Notes tracking, press `⌘↓`/`⌘↑` to jump cursor between cue editors, `⌘Return` to verify & advance, and `⌥Space` to play/pause the cue's exact audio clip even while typing.
-- Where: `STT Compare` sidebar workspace (`4-Layer Cards` and `Compact Split Table`) and `3. STTCompareCard` section of `KitGallery`.
-- States: No Transcript -> Go to Capture & Queue | Card View | Compact Split Table | Playing Audio Clip (`Stop`) | Meaning Divergence warning tint on English STT row.
-- Words: "4-Layer Cards", "Compact Split Table", "Original STT", "Romanized", "English STT", "Copy to Editor", "Insert Below", "Play / Stop".
+- Flow: Switch between `Detailed` and `Compact` (18m, before `4-Layer Cards` and `Compact Split Table`), toggle `Original STT` / `Romanized` / `English STT` pills independently, search across OCR and all 3 STT tracks simultaneously (`⌘F`), edit subtitle text inline with live CPS, nudge start/end timestamps (`-50ms`/`+50ms`), copy/insert aligned English STT with automatic Release Notes tracking, press `⌘↓`/`⌘↑` to jump cursor between cue editors, `⌘Return` to verify & advance, and `⌥Space` to play/pause the cue's exact audio clip even while typing.
+- Where: `STT Compare` sidebar workspace (`Detailed` and `Compact`) and `3. STTCompareCard` section of `KitGallery`.
+- States: No Transcript -> Go to Capture & Queue | Detailed | Compact | Playing Audio Clip (`Stop`) | Meaning Divergence warning tint on English STT row.
+- Words: "Detailed", "Compact", "Original STT", "Romanized", "English STT", "Copy to Editor", "Insert Below", "Play / Stop".
 - Access: `⌥Space` intercepts Option-Space cleanly inside editors without typing non-breaking space or losing cursor focus; all controls carry `.help(...)` tooltips and an inline `?` shortcut legend popover.
 Status: done
 
@@ -1364,6 +1364,21 @@ Acceptance:
 - [unit] ASRModelCapabilitiesTests, LocalModelSectionsTests and ModelCacheScannerTests cover RAM order, installed files, picker choices and preset vocabulary.
 - [unit] test_mlx_speech_models.py loads a tiny BF16 model with the published tensor layout offline, checks Japanese speech windows and slice times, skips invalid audio and releases the model before the next pass.
 - [unit] SubComparePDFDiffTests checks searchable Compact pages with at least 25 aligned rows on the first page, exact highlights, Japanese text, timing changes and one-sided gaps.
+Status: done
+
+### S-109 One mode picker and Classic, a workspace of three panes in STT Compare
+As the user, I switch between Detailed, Compact, Gallery and Classic with one click. In Classic I work as in Aegisub: the video, the waveform and the editor of one line stay above a dense list of every line.
+Checkpoint: `18m`
+Screens: stt-compare
+Depends: S-025, S-097, S-098, S-100, S-104, S-107
+Acceptance:
+- [unit] `STTCompareViewModeTests`: the older pair of choices becomes one mode, once. The mode survives a restart, and an unknown one opens Detailed.
+- [unit] `ClassicWorkspaceLayoutSolverTests`: the top gets 53 % of the height and the video 48 % of the width until a divider is dragged. No pane gets smaller than its minimum at 880×560, 1160×760 or on a large display, a double-click resets one divider, and the picture keeps its shape above its controls.
+- [unit] `STTCompareClassicTests`: going through all four modes keeps the line, the filter, the search and what was typed, without a beep. A click, `↑` or `↓` shows the line in the video, the waveform and the editor, and the list moves only when the line is out of sight.
+- [unit] `STTCompareClassicTests`: typed times, text, **Karaoke**, **Trash**, **Combine with Next** and **Combine Selected** are one `⌘Z` step each and show in the list at once. A locked time cannot be typed over. **Media Offline** leaves the line editable.
+- [unit] `STTCompareClassicTests`: all of a row selects with `⇧` and `⌘`, drags and opens its menu, and a double-click opens **Frame & Subtitle**. 400 lines scroll without a new row or a dictionary lookup.
+- [unit] `STTCompareClassicTests`: with either divider at either end, at 880×560 and 1160×760, for 16:9 and 4:3, no button, time or text box is cut off. Only the notes and the list scroll.
+- [snap] `stt-classic` in Light and Dark at 880×560 and 1160×760. `stt-scroll` keeps the 95th percentile of a frame in Classic below 8.33 ms.
 Status: done
 
 ---

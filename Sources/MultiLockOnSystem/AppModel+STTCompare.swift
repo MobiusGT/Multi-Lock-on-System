@@ -2,22 +2,6 @@ import Foundation
 import MultiLockOnSystemKit
 import SwiftData
 
-/// 18b: how STT Compare shows its lines.
-enum STTCompareMode: String, CaseIterable, Identifiable {
-    case list
-    /// One large frame at a time with its line, over a strip of every cue.
-    case gallery
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .list: "List"
-        case .gallery: "Gallery"
-        }
-    }
-}
-
 /// `enm` is the line as it is stored, with honorifics. `eng` hides them.
 typealias HonorificTrack = HonorificsExportTrack.Language
 
@@ -204,6 +188,13 @@ extension AppModel {
     func goToCue(_ uid: UUID?) {
         selectedCueUID = uid
         cueToReveal = uid.map { CueReveal(uid: $0) }
+    }
+
+    /// 18m: selects the line above or below. The list of **Classic** moves only as far as it has to, so the lines around the
+    /// active one stay where they are.
+    func stepToCue(_ uid: UUID?) {
+        selectedCueUID = uid
+        cueToReveal = uid.map { CueReveal(uid: $0, isCentered: false) }
     }
 
     /// Goes to the next (1) or previous (-1) line of STT Compare whose transcript means something else than its subtitle.

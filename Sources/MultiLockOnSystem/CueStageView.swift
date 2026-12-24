@@ -415,7 +415,7 @@ struct CueStageTags: View {
 }
 
 /// Deletes the line in view. A locked one has to be unlocked first.
-private struct DeleteLineButton: View {
+struct DeleteLineButton: View {
     let cue: SubtitleCue
     let delete: @MainActor () -> Void
 
@@ -468,6 +468,10 @@ struct CueStageText: View {
     @Binding var focus: UUID?
     let spelling: SpellcheckIndex
     let isTight: Bool
+    /// 18m: the editor of **Classic** in a low pane. The badges are symbols and the text is smaller.
+    var isCompact = false
+    /// **Classic** shows the warning below the text with everything else that is about the line.
+    var showsWarning = true
     @State private var draft = ""
     /// The draft that was saved last, and the text it became. Any other stored text came from outside, such as ⌘Z or **Fix**.
     @State private var saved = ""
@@ -488,7 +492,8 @@ struct CueStageText: View {
                 .fixedSize()
                 .help("Edit the enm track with honorifics or the eng track without them. Both stay in step")
             }
-            if isLocked {
+            // The lit lock button says the same.
+            if isLocked, !isCompact {
                 StatusBadge(title: "Text locked", symbol: "lock.fill", tone: .warning)
                     .fixedSize()
                     .help("Unlock the text to edit this line")
@@ -498,14 +503,14 @@ struct CueStageText: View {
                 onToggleTextLock: { model.toggleCueTextLock(uid: cue.uid, undoManager: undoManager) },
                 onToggleTimingLock: { model.toggleCueTimingLock(uid: cue.uid, undoManager: undoManager) }
             )
-            CueStageBadges(cue: cue)
+            if isCompact { CueStageBadges(cue: cue).labelStyle(.iconOnly) } else { CueStageBadges(cue: cue) }
         }
         .controlSize(.small)
         .frame(maxWidth: .infinity, alignment: .leading)
         .stagePart(.status)
 
         SpelledTextField(
-            title: "Subtitle text", text: $draft, cue: cue, spelling: spelling, style: .title3, lines: isTight && isLocked ? 1...5 : 2...5,
+            title: "Subtitle text", text: $draft, cue: cue, spelling: spelling, style: isCompact ? .body : .title3, lines: isTight && isLocked ? 1...5 : 2...5,
             focus: $focus, eng: track == .eng ? line : nil
         )
         .disabled(isLocked)
@@ -516,7 +521,7 @@ struct CueStageText: View {
         .onChange(of: draft) { save() }
         .stagePart(.text)
 
-        if let callout = HygieneCallout(warning, of: cue, model: model, undoManager: undoManager, isTight: isTight) {
+        if showsWarning, let callout = HygieneCallout(warning, of: cue, model: model, undoManager: undoManager, isTight: isTight) {
             callout.stagePart(.warning)
         }
     }

@@ -13,8 +13,8 @@ extension Snapshot {
               let sample = await openScrollSample(model: model) else { return print("SNAPSHOT missing stt-scroll") }
         print("SNAPSHOT scroll \(sample.cues.count) lines, \(Int(window.frame.width))×\(Int(window.frame.height)), "
             + "\(screen.maximumFramesPerSecond) Hz")
-        for (layout, name) in [(STTCompareLayoutMode.cards, "cards"), (.splitTable, "table")] {
-            model.sttCompareLayout = layout
+        for (layout, name) in [(STTCompareViewMode.detailed, "cards"), (.compact, "table"), (.classic, "classic")] {
+            model.sttCompareViewMode = layout
             try? await Task.sleep(for: .seconds(1))
             let list = views(RowHandle.HandleView.self, in: window.contentView).lazy.compactMap(\.enclosingScrollView).first
             guard let list else { return print("SNAPSHOT missing stt-scroll-\(name)") }
@@ -25,7 +25,7 @@ extension Snapshot {
                 try? await Task.sleep(for: .milliseconds(400))
             }
         }
-        model.sttCompareLayout = .cards
+        model.sttCompareViewMode = .detailed
         await model.waitForCacheWrites()
         sample.remove(from: context)
         model.selectedJobUID = previous
@@ -67,7 +67,7 @@ extension Snapshot {
         cues.forEach(context.insert)
         try? context.save()
         model.sidebar = .sttCompare
-        (model.sttCompareMode, model.sttCompareLayout) = (.list, .cards)
+        model.sttCompareViewMode = .detailed
         model.selectedJobUID = job.uid
         guard await wait({ model.sttCompareRows.count == cues.count }) else { return nil }
         // The checks of every line are done before the scrolling starts, as when a person opens the page.

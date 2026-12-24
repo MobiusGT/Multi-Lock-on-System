@@ -10,7 +10,7 @@ import Testing
 struct CueFrameSheetTests {
     /// Three badges, a lock, a warning, two tracks and three transcripts.
     private func page(english: String = "Akari, wait for me before the gate closes!") throws -> Page {
-        let page = try Page(lines: 3, layout: .cards)
+        let page = try Page(lines: 3, mode: .detailed)
         for cue in page.cues.prefix(2) {
             (cue.editedText, cue.zoneRaw, cue.cueLocks, cue.isVerified) = ("Akari-san ,  wait for me!!", "top", [.text], true)
             cue.flagReasonsRaw = CueFlagReason.sttMeaningDivergence.rawValue
@@ -132,7 +132,7 @@ struct CueFrameSheetTests {
         page.model.fetchJob(uid: page.cues[0].jobUID)?.displayAspectRatio = gallery.shape
         // One more button above the gallery, which gives it a second row there.
         if !gallery.isUnderVideo { page.cues[2].editedText = "Two  spaces"; page.model.dismissHygiene(uid: page.cues[2].uid) }
-        page.model.sttCompareMode = .gallery
+        page.model.sttCompareViewMode = .gallery
         page.window.setContentSize(size)
         page.show(STTComparePage(), size: size)
         try await page.wait("The line is there") { !page.buttons("Fix").isEmpty && !page.buttons("Copy to Editor").isEmpty }

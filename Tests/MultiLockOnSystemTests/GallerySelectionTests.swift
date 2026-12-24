@@ -27,7 +27,7 @@ struct GallerySelectionTests {
 
     /// Line 1 has everything a line can have, line 2 is a karaoke line without transcripts, and lines 4 and 5 say the same.
     private func page(_ place: Place, isLocked: Bool = true) async throws -> Page {
-        let page = try Page(lines: 5, layout: .cards), full = page.cues[0]
+        let page = try Page(lines: 5, mode: .detailed), full = page.cues[0]
         (full.editedText, full.cueLocks, full.isVerified) = ("Akari-san ,  wait for me!!", isLocked ? [.text] : [], isLocked)
         if isLocked { full.zoneRaw = "top" }
         full.flagReasonsRaw = CueFlagReason.sttMeaningDivergence.rawValue
@@ -47,7 +47,7 @@ struct GallerySelectionTests {
         page.model.fetchJob(uid: full.jobUID)?.displayAspectRatio = place.shape
         try page.container.mainContext.save()
         page.model.selectedCueUID = full.uid
-        page.model.sttCompareMode = .gallery
+        page.model.sttCompareViewMode = .gallery
         page.window.setContentSize(place.size)
         page.show(STTComparePage(), size: place.size)
         try await page.wait("The notice") { !page.buttons("Combine Near-Duplicates").isEmpty }
@@ -133,8 +133,8 @@ struct GallerySelectionTests {
 
     /// The gallery with ten lines.
     private func gallery() async throws -> Page {
-        let page = try Page(lines: 10, layout: .cards)
-        page.model.sttCompareMode = .gallery
+        let page = try Page(lines: 10, mode: .detailed)
+        page.model.sttCompareViewMode = .gallery
         page.model.selectedCueUID = page.cues[0].uid
         _ = try await page.field("Line 1")
         QuietKeys.shared.cover(page.window)

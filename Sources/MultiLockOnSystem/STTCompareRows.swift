@@ -161,15 +161,27 @@ final class RenderedWidthIndex {
     nonisolated private static func reports(for lines: [Line]) async -> [RenderedCueWidthReport] { lines.map(\.report) }
 }
 
-/// The lines as cards or as a table.
+private extension STTCompareViewMode {
+    /// The gap between two rows.
+    var rowSpacing: CGFloat {
+        switch self {
+        case .detailed, .gallery: Space.md
+        case .compact: Space.xs
+        case .classic: 0
+        }
+    }
+}
+
+/// The lines as cards, as a table, or as the dense list of **Classic**.
 struct STTCompareRowList: View {
     @Environment(AppModel.self) private var model
     let list: STTCompareList
 
     var body: some View {
-        if model.sttCompareLayout == .cards {
+        switch model.sttCompareViewMode {
+        case .detailed, .gallery:
             ReusedRowList(
-                lines: list.index.visible, spacing: Space.md, estimatedHeight: LayoutMetric.compareCardHeight, probe: "stt-cards",
+                lines: list.index.visible, spacing: STTCompareViewMode.detailed.rowSpacing, estimatedHeight: LayoutMetric.compareCardHeight, probe: "stt-cards",
                 reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model)) }
             ) {
                 EmptyView()
@@ -177,9 +189,9 @@ struct STTCompareRowList: View {
                 CardRow(cue: cue, list: list).listRow(cue, in: list).environment(model)
             }
             .liftsRows(of: list.reorder, radius: Radius.md)
-        } else {
+        case .compact:
             ReusedRowList(
-                lines: list.index.visible, spacing: Space.xs, estimatedHeight: LayoutMetric.compareRowHeight, probe: "stt-table",
+                lines: list.index.visible, spacing: STTCompareViewMode.compact.rowSpacing, estimatedHeight: LayoutMetric.compareRowHeight, probe: "stt-table",
                 reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model)) }
             ) {
                 TableHeader()
@@ -187,6 +199,16 @@ struct STTCompareRowList: View {
                 TableRow(cue: cue, list: list).listRow(cue, in: list).environment(model)
             }
             .liftsRows(of: list.reorder, radius: Radius.sm)
+        case .classic:
+            ReusedRowList(
+                lines: list.index.visible, spacing: STTCompareViewMode.classic.rowSpacing, estimatedHeight: LayoutMetric.classicRowHeight, topMargin: 0, probe: nil,
+                reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model)) }
+            ) {
+                ClassicHeader()
+            } row: { [model, list] cue in
+                ClassicRow(cue: cue, list: list).listRow(cue, in: list).environment(model)
+            }
+            .liftsRows(of: list.reorder, radius: Radius.xs)
         }
     }
 
@@ -248,6 +270,9 @@ final class LineActions {
         guard let list, let model else { return true }
         return list.isSelected(uid, model)
     }
+
+    /// The one line that the editor shows, also among others that are selected with it.
+    var isActive: Bool { model?.selectedCueUID == uid }
 
     var isPlaying: Bool {
         model?.isPlayingAudioClip(of: uid) == true
@@ -363,7 +388,7 @@ extension CompareLine {
     }
 }
 
-// MARK: - 4-Layer Card
+// MARK: - Detailed
 
 private struct CardRow: View {
     @Environment(AppModel.self) private var model
@@ -386,7 +411,7 @@ private struct CardRow: View {
     }
 }
 
-// MARK: - Compact Split Table
+// MARK: - Compact
 
 /// The three columns, for the header and every row. The text gets the width of its buttons as soon as the transcripts have enough
 /// left, so a row is two lines tall. On a small page the buttons wrap instead.
@@ -676,14 +701,16 @@ struct HygieneRow: View {
     }
 }
 
-// MARK: - Parts of Both
+// MARK: - Parts of All
 
-private extension RowHandle {
+extension RowHandle {
     init(_ cue: SubtitleCue, in list: STTCompareList, model: AppModel, undoManager: UndoManager?) {
         let uid = cue.uid
         self.init(
             id: uid, label: "Move line \(cue.index)", reorder: list.reorder,
-            spacing: model.sttCompareLayout == .cards ? Space.md : Space.xs,
+            spacing: model.sttCompareViewMode.rowSpacing,
+            height: model.sttCompareViewMode == .classic ? LayoutMetric.classicRowHeight : LayoutMetric.rowActionSize,
+            hasRowGrip: model.sttCompareViewMode == .classic,
             moving: { model.lineTargets(uid) },
             rows: { model.sttCompareRows(inEpisodeOf: uid) },
             select: { list.click(uid, $0, model) },
@@ -710,6 +737,10 @@ private struct RowMenu: View {
         let uid = cue.uid, picked = model.lineSelection.ids
         let count = picked.contains(uid) ? picked.count : 1
         let isLast = list.row(1, from: cue) == nil
+        if model.sttCompareViewMode == .classic {
+            Button("Open Frame & Subtitle", systemImage: "rectangle.inset.filled") { list.openFrameSheet(for: cue, model) }
+            Divider()
+        }
         Button("Move Up", systemImage: "arrow.up") { model.moveCue(uid, by: -1, undoManager: undoManager) }
             .disabled(list.row(-1, from: cue) == nil)
         Button("Move Down", systemImage: "arrow.down") { model.moveCue(uid, by: 1, undoManager: undoManager) }

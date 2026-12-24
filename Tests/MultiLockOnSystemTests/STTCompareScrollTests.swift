@@ -25,8 +25,8 @@ struct STTCompareScrollTests {
     }
 
     /// Lines that differ in everything a row can show.
-    private func page(_ dictionary: Dictionary, layout: STTCompareLayoutMode, lines: Int = 300) throws -> Page {
-        let page = try Page(lines: lines, layout: layout)
+    private func page(_ dictionary: Dictionary, mode: STTCompareViewMode, lines: Int = 300) throws -> Page {
+        let page = try Page(lines: lines, mode: mode)
         for (place, cue) in page.cues.enumerated() {
             var text = "Line \(place + 1) \(place % 4 == 1 ? "Ychko , wait" : "for the harbor")"
             if place % 5 == 2 { text += "\nand a second row" }
@@ -63,9 +63,9 @@ struct STTCompareScrollTests {
         list.scrollView.reflectScrolledClipView(clip)
     }
 
-    @Test("Scrolling shows every line whole and in order, builds no row and asks the dictionary for nothing", arguments: STTCompareLayoutMode.allCases)
-    func scrolls(_ layout: STTCompareLayoutMode) async throws {
-        let dictionary = Dictionary(), page = try page(dictionary, layout: layout)
+    @Test("Scrolling shows every line whole and in order, builds no row and asks the dictionary for nothing", arguments: Page.editableModes)
+    func scrolls(_ mode: STTCompareViewMode) async throws {
+        let dictionary = Dictionary(), page = try page(dictionary, mode: mode)
         defer { page.close() }
         let list = try await page.list(), reused = try #require((list.scrollView as? ReusedRowScrollView)?.rows)
         try await page.wait("Every line was checked") { dictionary.words > 0 }
@@ -104,9 +104,9 @@ struct STTCompareScrollTests {
         try await page.wait("The new word was checked") { dictionary.words == looked + 1 }
     }
 
-    @Test("Rows that were used again drag, select, tag and open their menu for the line they show", arguments: STTCompareLayoutMode.allCases)
-    func usesReusedRows(_ layout: STTCompareLayoutMode) async throws {
-        let page = try page(Dictionary(), layout: layout, lines: 80), uids = page.cues.map(\.uid), model = page.model
+    @Test("Rows that were used again drag, select, tag and open their menu for the line they show", arguments: Page.editableModes)
+    func usesReusedRows(_ mode: STTCompareViewMode) async throws {
+        let page = try page(Dictionary(), mode: mode, lines: 80), uids = page.cues.map(\.uid), model = page.model
         defer { page.close() }
         let list = try await page.list()
         for _ in 0..<30 { scroll(list, to: list.offset + 200) }
@@ -138,7 +138,7 @@ struct STTCompareScrollTests {
 
     @Test("Parts that a line does not have leave no gap, whether the row had them before or not")
     func leavesNoGaps() async throws {
-        let page = try Page(lines: 40, layout: .cards)
+        let page = try Page(lines: 40, mode: .detailed)
         defer { page.close() }
         for (place, cue) in page.cues.enumerated() { (cue.editedText, cue.sttEnglish) = (place % 2 == 0 ? "Plain" : "Wait , now", "Transcript") }
         page.show(STTComparePage())
@@ -170,7 +170,7 @@ struct STTCompareScrollTests {
     /// The width of the page in a window of 1160 and of 880 points, beside the sidebar.
     @Test("18i: a line of the table is two rows tall, and grows only for what it has to show", arguments: [940, 660] as [CGFloat])
     func tableRows(width: CGFloat) async throws {
-        let page = try Page(lines: 8, layout: .splitTable), isWide = width > 800
+        let page = try Page(lines: 8, mode: .compact), isWide = width > 800
         defer { page.close() }
         page.window.setContentSize(CGSize(width: width, height: 700))
         let long = "This line is long enough that no page of any width can show it in one row, so it has to wrap in its box as before."
@@ -210,7 +210,7 @@ struct STTCompareScrollTests {
 
     @Test("The squiggles of a line are made once, and again only when it changes")
     func keepsSquiggles() async throws {
-        let dictionary = Dictionary(), page = try page(dictionary, layout: .cards, lines: 40), index = SpellcheckIndex(dictionary: dictionary.counted)
+        let dictionary = Dictionary(), page = try page(dictionary, mode: .detailed, lines: 40), index = SpellcheckIndex(dictionary: dictionary.counted)
         defer { page.close() }
         let job = page.cues[0].jobUID
         index.readPresets(of: [job], model: page.model)

@@ -183,6 +183,20 @@ struct HygieneFixControls: View {
 
     var body: some View {
         HStack(spacing: Space.sm) {
+            HygieneFixStatus(report: report, result: $result, restore: restore)
+            HygieneFixButton(report: report, result: $result, fixAll: fixAll)
+        }
+    }
+}
+
+/// What **Auto-Fix Hygiene** did, for a few seconds, and the way back to dismissed warnings.
+struct HygieneFixStatus: View {
+    let report: SubtitleHygieneReport
+    @Binding var result: HygieneFixResult?
+    let restore: @MainActor () -> Void
+
+    var body: some View {
+        HStack(spacing: Space.sm) {
             if let result {
                 Label(result.message, systemImage: result.fixed > 0 ? "checkmark.circle.fill" : "lock.fill")
                     .font(.caption)
@@ -196,22 +210,6 @@ struct HygieneFixControls: View {
                     .fixedSize()
                     .help("Show the dismissed punctuation and spacing warnings of this episode again")
             }
-            Button {
-                result = fixAll()
-            } label: {
-                Label(
-                    report.fixableCount > 0 ? "Auto-Fix Hygiene (\(report.fixableCount))" : "Auto-Fix Hygiene",
-                    systemImage: "wand.and.sparkles"
-                )
-                .monospacedDigit()
-            }
-            .fixedSize()
-            .disabled(report.fixableCount + report.lockedCount == 0)
-            .help(
-                report.fixableCount + report.lockedCount == 0
-                    ? "No punctuation or spacing to fix"
-                    : "Fix extra spaces, doubled marks, broken ellipses and quotes in every line at once (undo with ⌘Z). Words never change. Dismissed warnings and locked text stay as they are"
-            )
         }
         .controlSize(.small)
         .kitMotion(.snappy, value: result)
@@ -220,6 +218,32 @@ struct HygieneFixControls: View {
             do { try await Task.sleep(for: .seconds(6)) } catch { return }
             result = nil
         }
+    }
+}
+
+struct HygieneFixButton: View {
+    let report: SubtitleHygieneReport
+    @Binding var result: HygieneFixResult?
+    let fixAll: @MainActor () -> HygieneFixResult
+
+    var body: some View {
+        Button {
+            result = fixAll()
+        } label: {
+            Label(
+                report.fixableCount > 0 ? "Auto-Fix Hygiene (\(report.fixableCount))" : "Auto-Fix Hygiene",
+                systemImage: "wand.and.sparkles"
+            )
+            .monospacedDigit()
+        }
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(report.fixableCount + report.lockedCount == 0)
+        .help(
+            report.fixableCount + report.lockedCount == 0
+                ? "No punctuation or spacing to fix"
+                : "Fix extra spaces, doubled marks, broken ellipses and quotes in every line at once (undo with ⌘Z). Words never change. Dismissed warnings and locked text stay as they are"
+        )
     }
 }
 

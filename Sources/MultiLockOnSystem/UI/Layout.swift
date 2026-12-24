@@ -50,6 +50,18 @@ enum LayoutMetric {
     nonisolated static let compareNarrowPlaceWidth: CGFloat = 156
     nonisolated static let compareNarrowEditorWidth: CGFloat = 236
 
+    /// 18m: one line in the list of **Classic**, and its columns.
+    static let classicRowHeight: CGFloat = 28
+    static let classicNumberWidth: CGFloat = 36
+    static let classicTimeWidth: CGFloat = 80
+    static let classicTagsWidth: CGFloat = 132
+    /// An editor pane lower than this has smaller buttons and text, so all of its parts stay in sight.
+    static let classicRoomyEditorHeight: CGFloat = 360
+    /// The waveform above the editor takes a share of the pane between these.
+    static let classicWaveformMinHeight: CGFloat = 44
+    static let classicWaveformMaxHeight: CGFloat = 120
+    static let classicTimeFieldWidth: CGFloat = 72
+
     /// STT Compare's gallery and frame sheet: the editor beside or below the frame, and the pictures of the filmstrip.
     static let stageEditorMinWidth: CGFloat = 264
     static let stageEditorMaxWidth: CGFloat = 400

@@ -13,9 +13,9 @@ import Testing
 struct STTCompareInteractionTests {
     // MARK: - Scrolling
 
-    @Test("Typing in a line leaves the list where it is, and a jump brings the line into view", arguments: STTCompareLayoutMode.allCases)
-    func scrollsOnlyForJumps(_ layout: STTCompareLayoutMode) async throws {
-        let page = try Page(lines: 40, layout: layout)
+    @Test("Typing in a line leaves the list where it is, and a jump brings the line into view", arguments: Page.editableModes)
+    func scrollsOnlyForJumps(_ mode: STTCompareViewMode) async throws {
+        let page = try Page(lines: 40, mode: mode)
         defer { page.close() }
         page.cues[29].flagReasonsRaw = CueFlagReason.sttMeaningDivergence.rawValue
         let list = try await page.list()
@@ -51,7 +51,7 @@ struct STTCompareInteractionTests {
 
     @Test("Dragging a handle moves its line and nothing else, and the window's undo takes it back")
     func dragsRow() async throws {
-        let page = try Page(lines: 5, layout: .splitTable)
+        let page = try Page(lines: 5, mode: .compact)
         defer { page.close() }
         let list = try await page.list(), uids = page.cues.map(\.uid), times = page.times
         #expect(page.model.sttCompareRows == uids)
@@ -73,7 +73,7 @@ struct STTCompareInteractionTests {
 
     @Test("Without a selected episode, a dragged line stops at the end of its own episode")
     func dragsInsideEpisode() async throws {
-        let page = try Page(lines: 3, layout: .splitTable, episodes: 2)
+        let page = try Page(lines: 3, mode: .compact, episodes: 2)
         defer { page.close() }
         // Both were saved together, so either one can come first.
         let list = try await page.list(), uids = page.model.sttCompareRows
@@ -95,7 +95,7 @@ struct STTCompareInteractionTests {
 
     @Test("A click on a handle selects lines like one on the row, and Escape or a drop in place moves nothing")
     func cancelsDrag() async throws {
-        let page = try Page(lines: 5, layout: .splitTable)
+        let page = try Page(lines: 5, mode: .compact)
         defer { page.close() }
         let list = try await page.list(), uids = page.cues.map(\.uid)
         try page.drag(from: list.handle(uids[3]), to: nil)
@@ -115,7 +115,7 @@ struct STTCompareInteractionTests {
 
     @Test("Holding a row at the bottom edge scrolls the list, so a line can go to any place")
     func scrollsWhileDragging() async throws {
-        let page = try Page(lines: 30, layout: .splitTable)
+        let page = try Page(lines: 30, mode: .compact)
         defer { page.close() }
         let list = try await page.list(), uids = page.cues.map(\.uid)
         let edge = list.scrollView.convert(CGPoint(x: 40, y: list.scrollView.isFlipped ? list.scrollView.bounds.maxY - 2 : 2), to: nil)
@@ -131,9 +131,9 @@ struct STTCompareInteractionTests {
 
     @Test("The new buttons of a line change that line only, each in one undo step", arguments: ["cards", "table", "gallery"])
     func pressesLineButtons(_ view: String) async throws {
-        let page = try Page(lines: 4, layout: view == "table" ? .splitTable : .cards)
+        let page = try Page(lines: 4, mode: view == "table" ? .compact : .detailed)
         defer { page.close() }
-        page.model.sttCompareMode = view == "gallery" ? .gallery : .list
+        page.model.sttCompareViewMode = view == "gallery" ? .gallery : view == "table" ? .compact : .detailed
         let line = page.cues[0], others = page.cues.dropFirst().map(CueEditState.init)
         line.editedText = "Two  spaces"
         page.model.selectedCueUID = line.uid
@@ -165,7 +165,7 @@ struct STTCompareInteractionTests {
 
     @Test("Without a selected episode, the buttons above the list work on the episode of the selected line")
     func headerFollowsLine() async throws {
-        let page = try Page(lines: 3, layout: .splitTable, episodes: 2)
+        let page = try Page(lines: 3, mode: .compact, episodes: 2)
         defer { page.close() }
         for place in [1, 4, 5] { page.cues[place].editedText = "Line  \(place)" }
         _ = try await page.list()
@@ -181,7 +181,7 @@ struct STTCompareInteractionTests {
 
     @Test("Auto-Fix Hygiene in the export sheet fixes the lines it counts, and the undo of the window takes it back")
     func fixesFromExport() async throws {
-        let page = try Page(lines: 4, layout: .cards)
+        let page = try Page(lines: 4, mode: .detailed)
         defer { page.close() }
         for (cue, text) in zip(page.cues, ["Two  spaces", "Really..", "Locked  text", "Kept  this way"]) { cue.editedText = text }
         page.cues[2].cueLocks = [.text]
@@ -202,7 +202,7 @@ struct STTCompareInteractionTests {
 
     @Test("Gallery shows the selected line, steps with the arrow keys, and leaves them alone while someone types")
     func gallerySteps() async throws {
-        let page = try Page(lines: 30, layout: .cards)
+        let page = try Page(lines: 30, mode: .detailed)
         defer { page.close() }
         let list = try await page.list()
         page.model.selectedCueUID = page.cues[20].uid
@@ -210,7 +210,7 @@ struct STTCompareInteractionTests {
         #expect(page.model.selectedCueUID == page.cues[20].uid, "The list has no use for ← and →")
         #expect(!list.shows(page.cues[20]))
 
-        page.model.sttCompareMode = .gallery
+        page.model.sttCompareViewMode = .gallery
         let field = try await page.field("Line 21")
         #expect(page.model.selectedCueUID == page.cues[20].uid)
         page.press(.right)
@@ -232,7 +232,7 @@ struct STTCompareInteractionTests {
         page.press(.right)
         #expect(page.model.selectedCueUID == page.cues[20].uid)
 
-        page.model.sttCompareMode = .list
+        page.model.sttCompareViewMode = .detailed
         let again = try await page.list()
         try await page.wait("The list opens at the line that the gallery showed") { again.shows(page.cues[20]) }
         #expect(page.model.selectedCueUID == page.cues[20].uid)
@@ -240,10 +240,10 @@ struct STTCompareInteractionTests {
 
     @Test("Locked text cannot be typed over in the gallery")
     func galleryLocks() async throws {
-        let page = try Page(lines: 3, layout: .cards)
+        let page = try Page(lines: 3, mode: .detailed)
         defer { page.close() }
         page.cues[0].cueLocks = [.text]
-        page.model.sttCompareMode = .gallery
+        page.model.sttCompareViewMode = .gallery
         let field = try await page.field("Line 1")
         #expect(!field.isEnabled || !field.isEditable)
         page.press(.right)
@@ -255,7 +255,7 @@ struct STTCompareInteractionTests {
 
     @Test("The full frame edits its line, steps to the next one, and undoes with the window")
     func fullFrameEdits() async throws {
-        let page = try Page(lines: 4, layout: .cards)
+        let page = try Page(lines: 4, mode: .detailed)
         defer { page.close() }
         _ = try await page.list()
         page.cues[1].cueLocks = [.text]
@@ -293,7 +293,7 @@ struct STTCompareInteractionTests {
 
     @Test("Without its video, the full frame says so, and its line can still be edited, tagged and stepped through")
     func offlineFullFrame() async throws {
-        let page = try Page(lines: 3, layout: .cards, video: URL(filePath: "/Volumes/Away/Sample Show - 01.mkv"))
+        let page = try Page(lines: 3, mode: .detailed, video: URL(filePath: "/Volumes/Away/Sample Show - 01.mkv"))
         defer { page.close() }
         _ = try await page.list()
         page.cues[1].cueLocks = [.text]
@@ -332,12 +332,12 @@ struct STTCompareInteractionTests {
         let file = FileManager.default.temporaryDirectory.appending(path: "mls-18f-\(UUID().uuidString).sup")
         try Data("PG".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let page = try Page(lines: 1, layout: .cards, video: file)
+        let page = try Page(lines: 1, mode: .detailed, video: file)
         defer { page.close() }
         let frame = await page.model.missingFrame(for: page.cues[0])
         #expect(!frame.isOffline && frame.title == "No Frame" && frame.filename == file.lastPathComponent)
 
-        let empty = try Page(lines: 1, layout: .cards)
+        let empty = try Page(lines: 1, mode: .detailed)
         defer { empty.close() }
         let none = await empty.model.missingFrame(for: empty.cues[0])
         #expect(none.isOffline && none.folder == nil && none.filename == "No source file is set for this episode")
@@ -364,13 +364,13 @@ struct STTCompareInteractionTests {
         ),
     ])
     func fitsLockedGallery(line: FullLine) async throws {
-        let page = try Page(lines: 3, layout: .cards), cue = page.cues[0]
+        let page = try Page(lines: 3, mode: .detailed), cue = page.cues[0]
         defer { page.close() }
         (cue.editedText, cue.cueLocks, cue.isVerified) = (line.text, [.text], line.isVerified)
         cue.flagReasonsRaw = CueFlagReason.sttMeaningDivergence.rawValue
         if line.isTop { cue.zoneRaw = "top" }
         (cue.sttOriginal, cue.sttRomanized, cue.sttEnglish) = ("鍵はもう無い。", "Kagi wa mou nai.", line.english)
-        page.model.sttCompareMode = .gallery
+        page.model.sttCompareViewMode = .gallery
         page.show(STTComparePage(), size: CGSize(width: 660, height: 508))
         let list = try #require(try await page.field(cue.editedText).enclosingScrollView)
         try await page.wait("The warning and the transcripts") { !page.buttons("Fix").isEmpty && !page.buttons("Copy to Editor").isEmpty }
@@ -381,11 +381,11 @@ struct STTCompareInteractionTests {
 
     @Test("In the smallest window, the gallery shows a line with its warning and transcripts without cutting anything off")
     func fitsGallery() async throws {
-        let page = try Page(lines: 3, layout: .cards), cue = page.cues[0]
+        let page = try Page(lines: 3, mode: .detailed), cue = page.cues[0]
         defer { page.close() }
         (cue.editedText, cue.zoneRaw) = ("Akari-san ,  wait for me!!", "top")
         (cue.sttOriginal, cue.sttRomanized, cue.sttEnglish) = ("灯さん、待って！", "Akari-san, matte!", "Akari, wait!")
-        page.model.sttCompareMode = .gallery
+        page.model.sttCompareViewMode = .gallery
         // 880×560 without the sidebar and the toolbar.
         page.show(STTComparePage(), size: CGSize(width: 660, height: 508))
         let list = try #require(try await page.field(cue.editedText).enclosingScrollView)
@@ -453,7 +453,7 @@ final class Page {
     }
 
     enum Key: CaseIterable {
-        case left, right, j, k, space, comma, period, escape, up, x, t, b
+        case left, right, j, k, space, comma, period, escape, up, down, x, t, b
 
         var code: UInt16 {
             switch self {
@@ -466,6 +466,7 @@ final class Page {
             case .period: 47
             case .escape: 53
             case .up: 126
+            case .down: 125
             case .x: 7
             case .t: 17
             case .b: 11
@@ -482,6 +483,7 @@ final class Page {
             case .period: "."
             case .escape: "\u{1B}"
             case .up: "\u{F700}"
+            case .down: "\u{F701}"
             case .x: "x"
             case .t: "t"
             case .b: "b"
@@ -511,6 +513,18 @@ final class Page {
         return CGRect(x: inWindow.minX, y: window.contentLayoutRect.height - inWindow.maxY, width: inWindow.width, height: inWindow.height)
     }
 
+    /// Moves a slider or divider up or down one step, as VoiceOver does it.
+    func adjust(_ name: String, up: Bool) throws {
+        isDescribed = true
+        func find(in node: NSObject) -> NSObject? {
+            _ = node.ask("accessibilityRole")
+            if node.ask("accessibilityLabel") as? String == name { return node }
+            return (node.ask("accessibilityChildren") as? [NSObject] ?? []).lazy.compactMap(find).first
+        }
+        guard let node = window.contentView.flatMap(find) else { throw Failure(description: "No “\(name)” to move") }
+        _ = node.perform(NSSelectorFromString(up ? "accessibilityPerformIncrement" : "accessibilityPerformDecrement"))
+    }
+
     /// The areas that someone would have to scroll down in.
     func overflows() -> [NSScrollView] {
         window.contentView?.layoutSubtreeIfNeeded()
@@ -526,8 +540,11 @@ final class Page {
     private(set) var cues: [SubtitleCue] = []
     private let assets = FileManager.default.temporaryDirectory.appending(path: "mls-18b-page-\(UUID().uuidString)", directoryHint: .isDirectory)
 
+    /// The modes with a text box in every row.
+    nonisolated static let editableModes = [STTCompareViewMode.detailed, .compact]
+
     /// With more than one episode none is selected, so the page lists them all.
-    init(lines: Int, layout: STTCompareLayoutMode, episodes: Int = 1, video: URL? = nil) throws {
+    init(lines: Int, mode: STTCompareViewMode, episodes: Int = 1, video: URL? = nil) throws {
         _ = NSApplication.shared
         container = try ModelContainer(
             for: ExtractionJob.self, SubtitleCue.self, ShowPreset.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)
@@ -548,7 +565,7 @@ final class Page {
         }
         try container.mainContext.save()
         model.sidebar = .sttCompare
-        model.sttCompareLayout = layout
+        model.sttCompareViewMode = mode
         model.selectedJobUID = episodes == 1 ? jobs[0].uid : nil
         window = KeyWindow(
             contentRect: CGRect(x: -5_000, y: -5_000, width: 900, height: 600), styleMask: [.borderless], backing: .buffered, defer: false
@@ -648,7 +665,7 @@ final class Page {
         isDescribed = true
         func isThere(in node: NSObject) -> Bool {
             _ = node.ask("accessibilityRole")
-            return ["accessibilityLabel", "accessibilityValue"].contains { node.ask($0) as? String == text }
+            return ["accessibilityLabel", "accessibilityValue", "accessibilityValueDescription"].contains { node.ask($0) as? String == text }
                 || (node.ask("accessibilityChildren") as? [NSObject] ?? []).contains(where: isThere)
         }
         return window.contentView.map(isThere) ?? false
@@ -664,10 +681,10 @@ final class Page {
 
     // MARK: Events for this window
 
-    private func mouse(_ type: NSEvent.EventType, _ point: CGPoint, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+    private func mouse(_ type: NSEvent.EventType, _ point: CGPoint, _ flags: NSEvent.ModifierFlags = [], clicks: Int = 1) -> NSEvent {
         NSEvent.mouseEvent(
             with: type, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: type == .leftMouseUp ? 0 : 1
         )!
     }
 
@@ -697,7 +714,7 @@ final class Page {
     /// tests, and the run would end early without a failure.
     func drag(
         from handle: RowHandle.HandleView, to point: CGPoint?, ticks: Int = 0, escape: Bool = false, flags: NSEvent.ModifierFlags = [],
-        held: (() -> Void)? = nil
+        clicks: Int = 1, held: (() -> Void)? = nil
     ) {
         let start = handle.middle, end = point ?? start
         var events: [NSEvent] = []
@@ -726,7 +743,7 @@ final class Page {
             }
             return next.next()
         }
-        handle.mouseDown(with: mouse(.leftMouseDown, start, flags))
+        handle.mouseDown(with: mouse(.leftMouseDown, start, flags, clicks: clicks))
         handle.events = nil
     }
 

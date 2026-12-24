@@ -375,11 +375,19 @@ public enum KeyboardShortcutsCatalog {
             keyCaps: ["→"], category: .reviewAndTriage, scopes: [.sttCompare]
         ),
         ShortcutEntry(
-            id: "sttcompare.back-one-frame", title: "Back One Video Frame", detail: "Step the paused video in Gallery one frame back.",
+            id: "sttcompare.classic-next", title: "Next Line in Classic", detail: "Show the next line in the video, the waveform and the editor of Classic.",
+            keyCaps: ["↓"], category: .reviewAndTriage, scopes: [.sttCompare]
+        ),
+        ShortcutEntry(
+            id: "sttcompare.classic-previous", title: "Previous Line in Classic", detail: "Show the line before in the video, the waveform and the editor of Classic.",
+            keyCaps: ["↑"], category: .reviewAndTriage, scopes: [.sttCompare]
+        ),
+        ShortcutEntry(
+            id: "sttcompare.back-one-frame", title: "Back One Video Frame", detail: "Step the paused video in Gallery or Classic one frame back.",
             keyCaps: [","], category: .playbackAndWaveform, scopes: [.sttCompare]
         ),
         ShortcutEntry(
-            id: "sttcompare.forward-one-frame", title: "Forward One Video Frame", detail: "Step the paused video in Gallery one frame forward.",
+            id: "sttcompare.forward-one-frame", title: "Forward One Video Frame", detail: "Step the paused video in Gallery or Classic one frame forward.",
             keyCaps: ["."], category: .playbackAndWaveform, scopes: [.sttCompare]
         ),
     ]
@@ -388,7 +396,7 @@ public enum KeyboardShortcutsCatalog {
 
     private static let playbackAndWaveform: [ShortcutEntry] = [
         ShortcutEntry(
-            id: "review.preview", title: "Preview Cue", detail: "Play the selected cue with 1.5 s pre-roll, or stop it. In the Gallery of STT Compare, play or pause the video.",
+            id: "review.preview", title: "Preview Cue", detail: "Play the selected cue with 1.5 s pre-roll, or stop it. In Gallery and Classic of STT Compare, play or pause the video.",
             keyCaps: ["Space"], category: .playbackAndWaveform, scopes: [.flaggedReview, .sttCompare, .timingFixer]
         ),
         ShortcutEntry(

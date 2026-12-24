@@ -43,6 +43,8 @@ struct AudioWaveformStripView: View {
     var onPreviewWindow: ((ClosedRange<Int>, Bool) -> Void)? = nil
     /// Puts the preview buttons on the mode picker's line in Compact mode, saving a row of height.
     var inlinesPreviewButtons = false
+    /// How tall the compact strip is.
+    var stripHeight: CGFloat = 64
     var displayMode: AudioWaveformDisplayMode = .compact
     var detail: WaveformDetailContext? = nil
     /// 12-12: reports the exact visible `[startMs, endMs]` axis (compact window or zoomed viewport) and,
@@ -192,7 +194,7 @@ struct AudioWaveformStripView: View {
                                 }
                         )
                 }
-                .frame(height: 64)
+                .frame(height: stripHeight)
             } else if isLoading {
                 HStack(spacing: Space.sm) {
                     ProgressView()
@@ -202,7 +204,7 @@ struct AudioWaveformStripView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 64)
+                .frame(height: stripHeight)
             } else if let errorMessage {
                 HStack(spacing: Space.xs) {
                     Image(systemName: "waveform.slash")
@@ -215,7 +217,7 @@ struct AudioWaveformStripView: View {
                         .truncationMode(.tail)
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 64)
+                .frame(height: stripHeight)
             } else {
                 HStack(spacing: Space.xs) {
                     Image(systemName: "waveform")
@@ -226,7 +228,7 @@ struct AudioWaveformStripView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 64)
+                .frame(height: stripHeight)
             }
 
             if isDraggingHandles {
@@ -1034,12 +1036,22 @@ struct WaveformPlayhead: View {
 }
 
 /// Only the selected cue requests audio, and only when the reviewer opens the strip.
+///
+/// 18m: **Classic** in STT Compare always shows it above the editor. There a click moves the video, and the strip shows where
+/// the video is.
 struct CueWaveformPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
     let neighbors: [WaveformNeighborSpan]
+    var stripHeight: CGFloat = 64
+    var showsPreview = true
+    /// The video that the strip belongs to. Nil plays the audio of the line instead.
+    var player: PsychoFramePlayerController? = nil
+    var seek: (@MainActor (Int) -> Void)? = nil
     @State private var window: AudioWaveformWindow?
+    /// The line of `window`. While its times change, its last waveform stays in sight.
+    @State private var shownCue: UUID?
     @State private var failure: String?
     @State private var cache = AudioWaveformWindowCache(capacity: 8)
     @State private var cachedPeaksKey: String?
@@ -1055,7 +1067,7 @@ struct CueWaveformPanel: View {
             sceneCutMs: [], neighborSpans: neighbors, isLoading: window == nil && failure == nil,
             errorMessage: failure,
             onSeek: { ms in
-                model.toggleAudioClip(for: cue, window: ms...max(ms + 1000, end))
+                if let seek { seek(ms) } else { model.toggleAudioClip(for: cue, window: ms...max(ms + 1000, end)) }
             },
             onCommitTiming: { newStart, newEnd in
                 guard start == cue.startMs, end == cue.endMs else { return }
@@ -1063,11 +1075,14 @@ struct CueWaveformPanel: View {
                     uid: cue.uid, deltaStartMs: newStart - start, deltaEndMs: newEnd - end, undoManager: undoManager
                 )
             },
-            onPreviewWindow: { range, _ in model.toggleAudioClip(for: cue, window: range) }
+            playbackController: player,
+            onPreviewWindow: showsPreview ? { range, _ in model.toggleAudioClip(for: cue, window: range) } : nil,
+            stripHeight: stripHeight
         )
         .id(cue.uid)
         .task(id: Request(id: cue.uid, start: start, end: end, revision: model.cacheRevision)) {
-            window = nil
+            if shownCue != cue.uid { window = nil }
+            shownCue = cue.uid
             failure = nil
             let range = AudioWaveformExtractor.computeWindowRange(
                 cueStartMs: start, cueEndMs: end, mediaDurationMs: cachedDurationMs
@@ -1137,7 +1152,7 @@ struct CueWaveformPanel: View {
             } catch is CancellationError {
                 return
             } catch {
-                if !Task.isCancelled { failure = error.localizedDescription }
+                if !Task.isCancelled { (window, failure) = (nil, error.localizedDescription) }
             }
         }
     }

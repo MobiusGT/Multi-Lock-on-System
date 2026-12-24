@@ -20,8 +20,8 @@ struct KaraokeSpellingTests {
     )
 
     /// The song is the first line.
-    private func page(_ layout: STTCompareLayoutMode = .cards) throws -> Page {
-        let lines = [Self.romaji] + Self.dialogue, page = try Page(lines: lines.count, layout: layout)
+    private func page(_ mode: STTCompareViewMode = .detailed) throws -> Page {
+        let lines = [Self.romaji] + Self.dialogue, page = try Page(lines: lines.count, mode: mode)
         for (cue, line) in zip(page.cues, lines) { (cue.engineAText, cue.engineBText, cue.editedText, cue.sttEnglish) = (line, line, line, "Transcript") }
         try page.container.mainContext.save()
         page.model.spellingDictionary = dictionary
@@ -41,9 +41,9 @@ struct KaraokeSpellingTests {
         } ?? []
     }
 
-    @Test("Every way to tag karaoke takes the red underlines away at once, and taking it off brings them back", arguments: STTCompareLayoutMode.allCases)
-    func underlines(_ layout: STTCompareLayoutMode) async throws {
-        let page = try page(layout), model = page.model, song = page.cues[0], all = ["Hoshi", "tsukamu", " , ", "yume", "naka"]
+    @Test("Every way to tag karaoke takes the red underlines away at once, and taking it off brings them back", arguments: Page.editableModes)
+    func underlines(_ mode: STTCompareViewMode) async throws {
+        let page = try page(mode), model = page.model, song = page.cues[0], all = ["Hoshi", "tsukamu", " , ", "yume", "naka"]
         defer { page.close() }
         try await page.wait("The song is underlined") { marks(page, Self.romaji) == all }
 
@@ -78,7 +78,7 @@ struct KaraokeSpellingTests {
         model.setTag(.karaoke, true, on: [song.uid])
         model.setTag(.op, true, on: [song.uid])
         model.selectedCueUID = song.uid
-        model.sttCompareMode = .gallery
+        model.sttCompareViewMode = .gallery
         page.show(STTComparePage())
         try await page.wait("The gallery marks only the comma") { marks(page, Self.romaji) == [" , "] }
         model.setTag(.karaoke, false, on: [song.uid])

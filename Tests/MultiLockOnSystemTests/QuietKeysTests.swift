@@ -15,13 +15,13 @@ struct QuietKeysTests {
 
     @Test("In STT Compare the pressed and the held review keys end at the page, and any other key ends without a beep")
     func reviewKeys() async throws {
-        let page = try Page(lines: 3, layout: .cards)
+        let page = try Page(lines: 3, mode: .detailed)
         defer { page.close() }
         _ = try await page.list()
         QuietKeys.shared.cover(page.window)
         page.model.selectedCueUID = page.cues[0].uid
-        for mode in [STTCompareMode.list, .gallery] {
-            page.model.sttCompareMode = mode
+        for mode in [STTCompareViewMode.detailed, .gallery] {
+            page.model.sttCompareViewMode = mode
             _ = try await page.field("Line 1")
             page.window.makeFirstResponder(nil)
             let before = caught
@@ -34,7 +34,7 @@ struct QuietKeysTests {
             #expect(caught == before, "\(mode): a review key went past the page")
             #expect(page.model.selectedCueUID == page.cues[0].uid)
             // One approval and one bookmark, however long the key was held.
-            #expect(page.cues[0].userApprovedText && page.cues[0].isBookmarked == (mode == .list))
+            #expect(page.cues[0].userApprovedText && page.cues[0].isBookmarked == (mode == .detailed))
 
             for key in [Page.Key.escape, .up, .x] { page.press(key) }
             #expect(caught == before + 3, "\(mode): the keys without a use are caught at the end of the window")
@@ -43,9 +43,9 @@ struct QuietKeysTests {
 
     @Test("A text box gets every key, held or not")
     func typing() async throws {
-        let page = try Page(lines: 3, layout: .cards)
+        let page = try Page(lines: 3, mode: .detailed)
         defer { page.close() }
-        page.model.sttCompareMode = .gallery
+        page.model.sttCompareViewMode = .gallery
         let field = try await page.field("Line 1")
         try await page.settle()
         page.window.makeFirstResponder(field)
@@ -59,7 +59,9 @@ struct QuietKeysTests {
         }
         page.window.makeFirstResponder(nil)
         #expect(monitor.receives(KeyDown(page.event(.j))) && monitor.receives(KeyDown(page.event(.t, isRepeat: true))))
-        #expect(!monitor.receives(KeyDown(page.event(.up))) && !monitor.receives(KeyDown(page.event(.x))))
+        #expect(monitor.receives(KeyDown(page.event(.up))) && !monitor.receives(KeyDown(page.event(.x))))
+        monitor.handle = { if case .arrow = $0 { false } else { true } }
+        #expect(!monitor.receives(KeyDown(page.event(.up))), "A list with its own arrow keys gets them")
         monitor.isActive = { false }
         #expect(!monitor.receives(KeyDown(page.event(.t, isRepeat: true))), "A page behind Theater QC leaves the keys alone")
     }
@@ -68,7 +70,7 @@ struct QuietKeysTests {
 
     @Test("Theater QC takes its keys also while its video is not there, and Esc closes it")
     func theaterKeys() async throws {
-        let page = try Page(lines: 2, layout: .cards, video: URL(filePath: "/nonexistent/episode.mkv"))
+        let page = try Page(lines: 2, mode: .detailed, video: URL(filePath: "/nonexistent/episode.mkv"))
         defer { page.close() }
         page.model.openTheaterQC(scope: .job(page.cues[0].jobUID))
         try #require(page.model.theaterQC != nil)
@@ -90,7 +92,7 @@ struct QuietKeysTests {
 
     @Test("Held keys move in Theater QC and never toggle, and text keeps every key but Esc")
     func theaterMonitor() throws {
-        let page = try Page(lines: 1, layout: .cards)
+        let page = try Page(lines: 1, mode: .detailed)
         defer { page.close() }
         let monitor = TheaterQCKeyMonitor.Host()
         var handled: [TheaterQCKey] = []
@@ -219,7 +221,7 @@ struct QuietKeysTests {
 
     @Test("In the text box of a line, keys with nothing to do stay silent, and typing, selecting and undo work")
     func textBox() async throws {
-        let page = try Page(lines: 3, layout: .cards)
+        let page = try Page(lines: 3, mode: .detailed)
         defer { page.close() }
         _ = try await page.list()
         let field = try await page.field("Line 1")

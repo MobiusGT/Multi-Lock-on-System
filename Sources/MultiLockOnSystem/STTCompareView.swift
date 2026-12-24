@@ -3,30 +3,8 @@ import MultiLockOnSystemKit
 import SwiftData
 import SwiftUI
 
-/// Display mode toggle for `STT Compare` workspace.
-enum STTCompareLayoutMode: String, CaseIterable, Identifiable, Sendable {
-    case cards = "cards"
-    case splitTable = "split_table"
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .cards: "4-Layer Cards"
-        case .splitTable: "Compact Split Table"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .cards: "rectangle.stack"
-        case .splitTable: "tablecells"
-        }
-    }
-}
-
 /// S-025 Dedicated 4-Layer STT Compare & Inline Edit Workspace:
-/// - Toggleable 4-Layer Aligned Cards or Compact Split Table
+/// - 18m: one picker for **Detailed** cards, the **Compact** table, the **Gallery** and the panes of **Classic**
 /// - Individual toolbar pills for Original STT, Romanized STT, and English STT layers
 /// - Multi-track search (`⌘F`) across OCR + all 3 STT tracks simultaneously
 struct STTComparePage: View {
@@ -129,6 +107,8 @@ private struct STTCompareWorkspace: View {
     @State private var showWaveform = false
     @State private var search = ""
     @State private var qcFixableCount = 0
+    /// What **Auto-Fix Hygiene** just did.
+    @State private var hygieneResult: HygieneFixResult?
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
 
     init(jobID: UUID?, dictionary: SpellingDictionary) {
@@ -181,7 +161,9 @@ private struct STTCompareWorkspace: View {
 
     // MARK: - Notices
 
-    private var showsNoticesInGallery: Bool { model.sttCompareMode == .gallery && selectedCue != nil }
+    private var mode: STTCompareViewMode { model.sttCompareViewMode }
+    /// The gallery and **Classic** have them in the editor.
+    private var showsNoticesInEditor: Bool { mode.showsVideo && selectedCue != nil }
 
     /// What the season did to the episode, and what it asks about it.
     private func seriesNotices(for jobUID: UUID) -> [EpisodeNotice] {
@@ -203,8 +185,8 @@ private struct STTCompareWorkspace: View {
         return notices
     }
 
-    /// The same for the gallery, with the near-duplicates of the episode first.
-    private var galleryNotices: [EpisodeNotice] {
+    /// The same for an editor, with the near-duplicates of the episode first.
+    private var editorNotices: [EpisodeNotice] {
         guard let jobUID = rewrapJobUID else { return [] }
         var notices = seriesNotices(for: jobUID)
         if !index.nearDuplicates.isEmpty {
@@ -245,7 +227,8 @@ private struct STTCompareWorkspace: View {
                 // Probed on the grid: 20 pt below the controls and 16 pt above the first card or table row.
                 let picked = model.lineSelection.ids
                 CueReviewToolbar(
-                    counts: index.counts, selection: $chip, showWaveform: $showWaveform, probe: "stt-review",
+                    // Classic always shows the waveform.
+                    counts: index.counts, selection: $chip, showWaveform: mode == .classic ? nil : $showWaveform, probe: "stt-review",
                     legend: ReviewKey.sttCompareLegend
                 ) {
                     model.isFindReplacePresented = true
@@ -256,12 +239,13 @@ private struct STTCompareWorkspace: View {
                 // Over the filters, so the rows never move under the pointer while lines are picked.
                 .overlay { if !picked.isEmpty { selectionBar(picked) } }
                 .padding(.top, Space.xs)
-                if showWaveform, let cue = selectedCue {
+                if showWaveform, mode != .classic, let cue = selectedCue {
                     CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [])
                         .padding(.horizontal, Space.margin)
                         .padding(.vertical, Space.sm)
                 }
-                if model.showReviewContextRail {
+                // The list of Classic shows the lines around the active one already.
+                if model.showReviewContextRail, mode != .classic {
                     let railItems = ReviewContextRailCue.neighborhood(
                         around: selectedCue?.uid,
                         in: episodeCues.map {
@@ -282,8 +266,8 @@ private struct STTCompareWorkspace: View {
                 }
             }
 
-            // The gallery has them in its editor, so they take no height from the video.
-            if let jobUID = rewrapJobUID, !showsNoticesInGallery {
+            // The gallery and Classic have them in their editor, so they take no height from the video.
+            if let jobUID = rewrapJobUID, !showsNoticesInEditor {
                 SeriesNoticeBanners(notices: seriesNotices(for: jobUID))
                 if !index.nearDuplicates.isEmpty {
                     NearDuplicateBanner(
@@ -292,39 +276,21 @@ private struct STTCompareWorkspace: View {
                 }
             }
 
-            if let cue = selectedCue,
-               let memoryHit = model.seasonMemoryLookup(for: cue, in: activeJobCues)
-            {
-                SeasonMemorySuggestionCard(
-                    lookup: memoryHit.result,
-                    currentText: cue.editedText,
-                    onApply: { text in
-                        model.applySeasonTranslationMemorySuggestion(
-                            text,
-                            toCueUID: cue.uid,
-                            undoManager: undoManager
-                        )
-                    },
-                    onDismiss: { match in
-                        model.dismissTranslationMemorySuggestion(
-                            sourceText: memoryHit.query.sourceText,
-                            translatedText: match.entry.translatedText,
-                            for: memoryHit.presetUID,
-                            undoManager: undoManager
-                        )
-                    }
-                )
-                .padding(.horizontal, Space.margin)
-                .padding(.vertical, Space.sm)
-                .overlay(alignment: .bottom) { Divider() }
+            if mode != .classic, let memory = seasonMemory {
+                memory
+                    .padding(.horizontal, Space.margin)
+                    .padding(.vertical, Space.sm)
+                    .overlay(alignment: .bottom) { Divider() }
             }
 
             if alignedCues.isEmpty {
                 emptyStateView
-            } else if model.sttCompareMode == .gallery {
-                gallery
             } else {
-                STTCompareRowList(list: list)
+                switch mode {
+                case .detailed, .compact: STTCompareRowList(list: list)
+                case .gallery: gallery
+                case .classic: classic
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -343,10 +309,10 @@ private struct STTCompareWorkspace: View {
         }
         .onChange(of: model.lineSelection) { list.tagNote = nil }
         .onChange(of: chip) { refresh() }
-        .onChange(of: model.sttCompareMode) {
+        .onChange(of: mode) {
             list.focusedCueUID = nil
-            // The list comes back at the line that the gallery showed last.
-            if model.sttCompareMode == .list { model.goToCue(model.selectedCueUID) }
+            // Every mode opens at the line that the one before showed. The filter, the search and the selection stay as they are.
+            if mode.hasRows { model.goToCue(model.selectedCueUID) }
         }
         .task(id: HygieneKey(cues: activeJobCues, revision: index.revision)) {
             // While someone types, a new warning waits for a pause. Anything else shows at once.
@@ -389,8 +355,11 @@ private struct STTCompareWorkspace: View {
                 } label: {
                     Label("Context Rail", systemImage: "list.bullet.indent")
                 }
-                .disabled(activeJobCues.isEmpty)
-                .help("Show or hide the surrounding-cue Context Rail (2 previous + active + 2 next lines)")
+                .disabled(activeJobCues.isEmpty || mode == .classic)
+                .help(
+                    mode == .classic ? "The list of Classic already shows the lines around the active one"
+                        : "Show or hide the surrounding-cue Context Rail (2 previous + active + 2 next lines)"
+                )
 
                 if let jobUID = rewrapJobUID,
                    let mediaSource = model.theaterQCMediaSource(for: .job(jobUID))
@@ -515,35 +484,25 @@ private struct STTCompareWorkspace: View {
         let revision: UInt64
     }
 
-    // MARK: - Header (View, Layout, STT Layers, Hygiene and Clear All)
+    // MARK: - Header (View, STT Layers, Hygiene and Clear All)
 
     private var controlsHeaderBar: some View {
-        let isList = model.sttCompareMode == .list
-        return WrappingRow(spacing: Space.sm) {
+        WrappingRow(spacing: Space.sm) {
             AdaptiveOptionPicker(
-                "View", options: STTCompareMode.allCases, selection: Bindable(model).sttCompareMode,
-                help: "List shows every line. Gallery shows one large frame with its line"
+                "View", options: STTCompareViewMode.allCases, selection: Bindable(model).sttCompareViewMode,
+                help: STTCompareViewMode.allCases.map { "\($0.title): \($0.help)" }.joined(separator: "\n")
             ) { $0.title }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-
-            if isList {
-                AdaptiveOptionPicker(
-                    "Layout", options: STTCompareLayoutMode.allCases,
-                    selection: Bindable(model).sttCompareLayout,
-                    help: "Switch between 4-Layer Cards and Compact Split Table"
-                ) { $0.title }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-            }
+            .gridProbe("stt-view-mode", area: "", edge: "=stt-view-mode")
 
             HStack(spacing: Space.xs) {
                 layerPill("Original STT", symbol: "waveform", isOn: Bindable(model).showSTTOriginal, help: "Show or hide original-language Audio STT row")
                 layerPill("Romanized", symbol: "character.phonetic", isOn: Bindable(model).showSTTRomanized, help: "Show or hide phonetic Romaji / Pinyin / RR row")
                 layerPill("English STT", symbol: "sparkles", isOn: Bindable(model).showSTTEnglish, help: "Show or hide English translation of Audio STT row")
             }
+            .rowBelow()
 
             if let jobUID = rewrapJobUID, episodeCues.contains(where: { $0.listOrder > 0 }) {
                 Button("Sort by Time", systemImage: "arrow.up.arrow.down") {
@@ -552,13 +511,18 @@ private struct STTCompareWorkspace: View {
                 .controlSize(.small)
                 .fixedSize()
                 .help("Some lines were moved by hand. Put every line back in the order of the times (undo with ⌘Z)")
+                .rowBelow()
             }
 
             if let jobUID = rewrapJobUID, !activeJobCues.isEmpty {
-                HygieneFixControls(report: list.hygiene.report(for: jobUID)) {
-                    model.autoFixHygiene(in: .job(jobUID), undoManager: undoManager)
-                } restore: {
+                let report = list.hygiene.report(for: jobUID)
+                HygieneFixStatus(report: report, result: $hygieneResult) {
                     model.restoreDismissedHygiene(for: jobUID, undoManager: undoManager)
+                }
+                .rowTrailing()
+                .rowBelow()
+                HygieneFixButton(report: report, result: $hygieneResult) {
+                    model.autoFixHygiene(in: .job(jobUID), undoManager: undoManager)
                 }
                 .rowTrailing()
             }
@@ -569,7 +533,8 @@ private struct STTCompareWorkspace: View {
         }
         .gridProbe("stt-controls", area: "page")
         .padding(.horizontal, Space.margin)
-        .padding(.vertical, Space.md)
+        // In the smallest window, a video and its editor need every point.
+        .padding(.vertical, mode.showsVideo ? Space.sm : Space.md)
     }
 
     private func layerPill(_ title: String, symbol: String, isOn: Binding<Bool>, help: String) -> some View {
@@ -622,22 +587,55 @@ private struct STTCompareWorkspace: View {
             let picked = model.lineSelection.ids
             STTCompareGallery(
                 cue: cue, rows: alignedCues, layers: STTLayerVisibility(model), warning: list.hygiene.warning(for: cue), track: $track,
-                focus: $list.focusedCueUID, spelling: list.spelling, picked: picked, notices: galleryNotices,
+                focus: $list.focusedCueUID, spelling: list.spelling, picked: picked, notices: editorNotices,
                 click: { list.click($0, STTCompareGallery.heldKeys(), model) },
-                step: step,
-                lineActions: .init(
-                    next: list.nextLine(after: cue), combineCount: max(1, picked.count),
-                    combineIssue: model.combineIssue(in: episodeCues),
-                    combine: { model.combineLines(at: cue.uid, undoManager: undoManager) },
-                    delete: { model.deleteCue(uid: cue.uid, undoManager: undoManager) }
-                )
+                step: step, lineActions: lineActions(for: cue)
             )
         }
     }
 
+    private func lineActions(for cue: SubtitleCue) -> CueLineActions {
+        .init(
+            next: list.nextLine(after: cue), combineCount: max(1, model.lineSelection.ids.count),
+            combineIssue: model.combineIssue(in: episodeCues),
+            combine: { model.combineLines(at: cue.uid, undoManager: undoManager) },
+            delete: { model.deleteCue(uid: cue.uid, undoManager: undoManager) }
+        )
+    }
+
     private func step(_ delta: Int) {
-        if model.sttCompareMode == .gallery { list.focusedCueUID = nil }
-        model.goToCue(index.step(from: selectedCue?.uid, by: delta))
+        if mode.showsVideo { list.focusedCueUID = nil }
+        let next = index.step(from: selectedCue?.uid, by: delta)
+        if mode == .classic { model.stepToCue(next) } else { model.goToCue(next) }
+    }
+
+    // MARK: - Classic
+
+    @ViewBuilder
+    private var classic: some View {
+        if let cue = selectedCue {
+            STTCompareClassic(
+                cue: cue, list: list, layers: STTLayerVisibility(model), track: $track, notices: editorNotices,
+                lineActions: lineActions(for: cue)
+            ) { seasonMemory }
+            .padding(.top, Space.xs)
+        }
+    }
+
+    // MARK: - Season Translation Memory
+
+    /// Nil when no earlier episode has a line like this one.
+    private var seasonMemory: SeasonMemorySuggestionCard? {
+        guard let cue = selectedCue, let hit = model.seasonMemoryLookup(for: cue, in: activeJobCues) else { return nil }
+        return SeasonMemorySuggestionCard(
+            lookup: hit.result, currentText: cue.editedText,
+            onApply: { model.applySeasonTranslationMemorySuggestion($0, toCueUID: cue.uid, undoManager: undoManager) },
+            onDismiss: {
+                model.dismissTranslationMemorySuggestion(
+                    sourceText: hit.query.sourceText, translatedText: $0.entry.translatedText, for: hit.presetUID, undoManager: undoManager
+                )
+            }
+        )
     }
 
     // MARK: - Empty State
@@ -668,13 +666,16 @@ private struct STTCompareWorkspace: View {
         case .step(let delta): step(delta)
         case .side(let delta):
             // Finder's gallery steps with these keys too. In the list they do nothing.
-            guard model.sttCompareMode == .gallery else { return false }
+            guard mode == .gallery else { return false }
+            step(delta)
+        case .arrow(let delta):
+            guard mode == .classic else { return false }
             step(delta)
         case .conflict(let delta): model.goToMismatch(by: delta)
-        case .play where showsGalleryVideo:
+        case .play where showsLineVideo:
             model.toggleGalleryPlayback()
         case .frame(let delta):
-            guard showsGalleryVideo else { return false }
+            guard showsLineVideo else { return false }
             model.stepGalleryFrame(by: delta)
         case .play:
             let window = SubtitleTimingAuditEngine.previewWindow(rangeMs: cue.startMs...max(cue.startMs, cue.endMs))
@@ -692,8 +693,8 @@ private struct STTCompareWorkspace: View {
     }
 
     /// Without a video, Space plays the audio clip of the line as it does in the list.
-    private var showsGalleryVideo: Bool {
-        model.sttCompareMode == .gallery && model.galleryVideo != nil && model.galleryVideo?.state != .missing
+    private var showsLineVideo: Bool {
+        mode.showsVideo && model.galleryVideo != nil && model.galleryVideo?.state != .missing
     }
 
 }

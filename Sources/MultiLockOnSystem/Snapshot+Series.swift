@@ -64,7 +64,7 @@ extension Snapshot {
         model.setTag(.op, true, on: Set(lyrics.map(\.uid)))
         model.setTag(.karaoke, true, on: Set(lyrics.filter { $0.zoneRaw == ZoneKind.top.rawValue }.map(\.uid)))
         model.sidebar = .sttCompare
-        (model.sttCompareMode, model.sttCompareLayout, model.selectedJobUID) = (.list, .cards, second.job.uid)
+        (model.sttCompareViewMode, model.selectedJobUID) = (.detailed, second.job.uid)
         report("series-apply-\(mode)", model.autoApplySeasonThemes(to: second.job.uid)?.title == "Applied OP1 from Ep 1 at 01:42",
                model.seasonThemeNotices[second.job.uid]?.title ?? "nothing was applied")
         model.selectedCueUID = model.fetchCues(for: second.job.uid).min { $0.startMs < $1.startMs }?.uid

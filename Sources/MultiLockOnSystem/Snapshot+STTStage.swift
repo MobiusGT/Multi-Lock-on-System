@@ -21,7 +21,7 @@ extension Snapshot {
                 model.goToCue(uids[1])
             }
 
-            model.sttCompareMode = .gallery
+            model.sttCompareViewMode = .gallery
             let isOpen = await wait { model.isGalleryVideoReady }
             try? await Task.sleep(for: .seconds(0.6))
             let start = sample.cues[1].startMs
@@ -42,7 +42,7 @@ extension Snapshot {
             checkOverflow(window, name: "stt-gallery-whole-\(shape)-\(mode)")
             await captureNotices(model: model, sample: sample, window: window, path: "\(dir)/stt-stage-gallery-\(shape)", mode: mode)
 
-            model.sttCompareMode = .list
+            model.sttCompareViewMode = .detailed
             model.goToCue(uids[1])
             let isClosed = await wait { model.galleryVideo == nil && player.loadedSource == nil }
             report("stt-gallery-closes-\(shape)-\(mode)", isClosed, "the player still holds its video")
@@ -112,7 +112,7 @@ extension Snapshot {
     }
 
     /// 18h: a line with everything it can have: three badges, a lock, a warning, two tracks and three transcripts.
-    private static func fill(_ cue: SubtitleCue) {
+    static func fill(_ cue: SubtitleCue) {
         (cue.cueLocks, cue.isVerified, cue.flagReasonsRaw) = ([.text], true, CueFlagReason.sttMeaningDivergence.rawValue)
         cue.sttEnglish = "Akari, wait for me before the gate closes!"
     }
@@ -205,7 +205,7 @@ extension Snapshot {
     /// 18f: what stands in for a video on a drive that is away.
     private static func captureOffline(model: AppModel, sample: ClipSample, window: NSWindow, dir: String, mode: String) async {
         let cue = sample.cues[1], path = sample.job.sourcePath
-        model.sttCompareMode = .gallery
+        model.sttCompareViewMode = .gallery
         model.goToCue(cue.uid)
         _ = await wait { model.isGalleryVideoReady }
         AppModel.drawsSampleFrames = false
@@ -213,7 +213,7 @@ extension Snapshot {
         _ = await wait { model.galleryVideo?.state == .missing }
         try? await Task.sleep(for: .seconds(0.8))
         capture(to: "\(dir)/stt-stage-gallery-offline-\(mode).png")
-        model.sttCompareMode = .list
+        model.sttCompareViewMode = .detailed
         try? await Task.sleep(for: .seconds(1))
         if let handle = views(RowHandle.HandleView.self, in: window.contentView).first(where: { $0.rowID == cue.uid }) {
             let frame = handle.convert(handle.bounds, to: nil)
@@ -260,7 +260,7 @@ extension Snapshot {
     }
 
     /// The picture has the shape of its video to within half a point, so no black bar can stand beside it.
-    private static func checkShape(_ probe: String, _ aspect: CGFloat, name: String) {
+    static func checkShape(_ probe: String, _ aspect: CGFloat, name: String) {
         guard let picture = GridProbes.shared.probes["probe:\(probe)"] else { return report(name, false, "no \(probe)") }
         report(name, abs(picture.width / aspect - picture.height) <= 0.5, "\(picture.width) × \(picture.height)")
         print("SNAPSHOT measure \(name): \(picture.width) × \(picture.height)")

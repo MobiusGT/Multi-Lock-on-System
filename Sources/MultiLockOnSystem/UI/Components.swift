@@ -167,6 +167,8 @@ nonisolated struct WrappingRow: Layout {
     let spacing: CGFloat
 
     struct Trailing: LayoutValueKey { static let defaultValue = false }
+    /// 18m: goes below the other views as soon as one line is not enough for all of them.
+    struct Below: LayoutValueKey { static let defaultValue = false }
 
     /// 18d: the lines for one width. SwiftUI asks for the same width several times, and a row can hold another one.
     struct Cache {
@@ -228,11 +230,14 @@ nonisolated struct WrappingRow: Layout {
         let ideal = cache.ideal ?? subviews.map { $0.sizeThatFits(.unspecified) }
         cache.ideal = ideal
         var lines: [Line] = []
-        for index in subviews.indices where ideal[index] != .zero {
+        let shown = subviews.indices.filter { ideal[$0] != .zero }
+        let isOneLine = shown.map { ideal[$0].width }.reduce(0, +) + spacing * CGFloat(max(0, shown.count - 1)) <= width + 0.5
+        let below = isOneLine ? [] : shown.filter { subviews[$0][Below.self] }
+        for index in shown.filter({ !below.contains($0) }) + below {
             var size = ideal[index]
             if size.width > width { size = subviews[index].sizeThatFits(.init(width: width, height: nil)) }
             // Layout rounds widths, so a line that fits exactly may measure a hair wider here.
-            if let last = lines.last, last.width + spacing + size.width <= width + 0.5 {
+            if let last = lines.last, index != below.first, last.width + spacing + size.width <= width + 0.5 {
                 lines[lines.count - 1].width += spacing + size.width
             } else {
                 lines.append(Line(width: size.width))
@@ -247,6 +252,9 @@ nonisolated struct WrappingRow: Layout {
 
 extension View {
     func rowTrailing() -> some View { layoutValue(key: WrappingRow.Trailing.self, value: true) }
+
+    /// 18m: starts a new line of a `WrappingRow` that is too narrow for one line, together with the other views marked so.
+    func rowBelow() -> some View { layoutValue(key: WrappingRow.Below.self, value: true) }
 }
 
 /// A workspace's Clear button. It always asks first, so the alert must say what goes and what stays.

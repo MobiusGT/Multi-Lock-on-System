@@ -14,7 +14,7 @@ struct ModelPickerTests {
     private func withEngines(
         installed: [String], _ body: (Page, URL) async throws -> Void
     ) async throws {
-        let page = try Page(lines: 1, layout: .cards), cache = page.model.modelCache, saved = page.model.engines.configuration
+        let page = try Page(lines: 1, mode: .detailed), cache = page.model.modelCache, saved = page.model.engines.configuration
         let models = FileManager.default.temporaryDirectory.appending(path: "mls-pickers-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer {
             page.model.engines.update(actionName: "Test", undoManager: nil) { $0 = saved }

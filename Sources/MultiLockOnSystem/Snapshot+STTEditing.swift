@@ -38,8 +38,8 @@ extension Snapshot {
         }
         func clicked(_ row: Int, _ flags: NSEvent.ModifierFlags = []) { model.clickCue(rows[row], in: rows, modifiers: flags) }
 
-        for (layout, name) in [(STTCompareLayoutMode.cards, "cards"), (.splitTable, "table")] {
-            model.sttCompareLayout = layout
+        for (layout, name) in [(STTCompareViewMode.detailed, "cards"), (.compact, "table")] {
+            model.sttCompareViewMode = layout
             model.goToCue(rows[0])
             try? await Task.sleep(for: .seconds(1))
             // The first row has the focus, and the ones below only draw their text.
@@ -60,11 +60,11 @@ extension Snapshot {
             model.goToCue(rows[cue])
             await shot("table-\(name)", isScrolled: true)
         }
-        model.sttCompareLayout = .cards
+        model.sttCompareViewMode = .detailed
         model.goToCue(rows[5])
         await shot("cards-songs", isScrolled: true)
 
-        model.sttCompareMode = .gallery
+        model.sttCompareViewMode = .gallery
         for (cue, name) in [(0, "spelling"), (4, "song")] {
             model.goToCue(rows[cue])
             try? await Task.sleep(for: .seconds(1))
@@ -72,7 +72,7 @@ extension Snapshot {
             await shot("gallery-\(name)")
             window.makeFirstResponder(nil)
         }
-        model.sttCompareMode = .list
+        model.sttCompareViewMode = .detailed
         model.goToCue(rows[0])
         try? await Task.sleep(for: .seconds(1))
         if let handle = views(RowHandle.HandleView.self, in: window.contentView).first(where: { $0.rowID == rows[0] }) {
