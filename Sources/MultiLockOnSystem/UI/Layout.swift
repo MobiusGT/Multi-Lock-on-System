@@ -55,6 +55,14 @@ enum LayoutMetric {
     /// 18o: from here on, the controls below a video have room for `F 2001 / 34512`.
     static let frameCountWidth: CGFloat = 312
 
+    /// 18p: what a line is, as symbols: a `LineMarkPill`, and the larger `LineMarkToggle` that can be clicked.
+    static let markWidth: CGFloat = 20
+    static let markHeight: CGFloat = 16
+    static let markToggleWidth: CGFloat = 28
+    static let markToggleHeight: CGFloat = 20
+    /// Between the scores and approvals in a row of **Compact**, which are as tall as their small text.
+    static let markToggleRowHeight: CGFloat = 17
+
     /// 18m: one line in the list of **Classic**, and its columns.
     static let classicRowHeight: CGFloat = 28
     static let classicNumberWidth: CGFloat = 36

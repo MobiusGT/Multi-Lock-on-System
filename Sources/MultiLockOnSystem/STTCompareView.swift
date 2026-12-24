@@ -627,6 +627,7 @@ private struct STTCompareWorkspace: View {
             combineIssue: model.combineIssue(in: episodeCues), note: list.tagNote,
             deletable: activeJobCues.count { picked.contains($0.uid) && $0.cueLocks.permits(structural: true) },
             isTimingLocked: lines.allSatisfy { !$0.cueLocks.canMutateStart && !$0.cueLocks.canMutateEnd },
+            isCompact: model.sttCompareViewMode != .detailed,
             combine: { if let uid = picked.first { model.combineLines(at: uid, undoManager: undoManager) } },
             snapToFrames: { list.tagNote = model.snapToFrames(picked, undoManager: undoManager).message },
             delete: { list.tagNote = model.deleteCues(picked, undoManager: undoManager).message },

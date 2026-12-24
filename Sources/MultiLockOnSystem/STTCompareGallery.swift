@@ -284,7 +284,8 @@ private struct FilmstripPicture: View {
     let click: () -> Void
 
     var body: some View {
-        let isSelected = isActive || isPicked
+        let isSelected = isActive || isPicked, isTop = cue.zoneRaw == ZoneKind.top.rawValue
+        let marks = (isTop ? [LineMark.top] : []) + (cue.isTaggedSign ? [.sign(comment: cue.signComment)] : []) + cue.song.marks
         let shape = RoundedRectangle(cornerRadius: Radius.xs, style: .continuous)
         Button(action: click) {
             VStack(spacing: Space.xs) {
@@ -309,14 +310,10 @@ private struct FilmstripPicture: View {
                 .overlay(shape.strokeBorder(isSelected ? Palette.accent : Surface.hairline, lineWidth: isActive ? (isPicked ? 4 : 2) : isPicked ? 2 : 1))
                 HStack(spacing: 2) {
                     Text(cue.numberLabel).monospacedDigit()
-                    if cue.zoneRaw == ZoneKind.top.rawValue {
-                        Image(systemName: "arrow.up.to.line").foregroundStyle(Surface.info)
-                    }
-                    if cue.isTaggedSign {
-                        Image(systemName: "signpost.right.fill").foregroundStyle(Surface.sign)
-                    }
-                    if !cue.song.isEmpty {
-                        Image(systemName: cue.song.isKaraoke ? "music.mic" : "music.note").foregroundStyle(Surface.song)
+                    ForEach(marks, id: \.self) { mark in
+                        LineMarkGlyph(mark: mark)
+                            .foregroundStyle(mark.tone.foreground)
+                            .help(Text(verbatim: mark.help))
                     }
                 }
                 .font(.caption2.weight(isActive ? .bold : isPicked ? .semibold : .regular))
@@ -325,7 +322,7 @@ private struct FilmstripPicture: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Line \(cue.index)\(cue.isTaggedSign ? ", sign" : "")\(cue.song.label.map { ", \($0)" } ?? ""): \(cue.editedText)")
+        .accessibilityLabel("Line \(cue.index)\(isTop ? ", top" : "")\(cue.isTaggedSign ? ", sign" : "")\(cue.song.label.map { ", \($0)" } ?? ""): \(cue.editedText)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(cue.editedText.isEmpty ? "Show line \(cue.index)" : cue.editedText)
     }

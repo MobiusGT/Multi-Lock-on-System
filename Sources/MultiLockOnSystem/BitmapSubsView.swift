@@ -438,7 +438,9 @@ struct BitmapSubsPage: View {
                                     StatusBadge(title: "Forced", symbol: "exclamationmark.circle.fill", tone: .warning)
                                 }
                                 if cue.zoneRaw == "top" {
-                                    StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)
+                                    StatusBadge(title: "Top", symbol: "arrow.up.to.line", tone: .info)
+                                        .accessibilityLabel(LineMark.top.help)
+                                        .help(LineMark.top.help)
                                 }
                                 if cue.isTypeset {
                                     StatusBadge(title: "Typeset", symbol: "textformat.abc.dottedunderline", tone: .ready)

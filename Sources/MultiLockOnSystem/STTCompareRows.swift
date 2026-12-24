@@ -512,7 +512,8 @@ private struct TableRow: View {
                     .accessibilityLabel(Text(verbatim: spoken))
                     .help(Text(verbatim: times.places[0]))
                 } else {
-                    Text(verbatim: times.start)
+                    // 18p: a text that may shrink says that it needs no room at all, and then the row draws it over the number.
+                    Text(verbatim: times.start).fixedSize()
                 }
             }
             .font(.caption2.monospacedDigit())
@@ -537,11 +538,8 @@ private struct TableRow: View {
                     }
                     PlaceTimes(times: line.times)
                         .rowFilling()
-                    // Symbols only: the lit buttons below the text say the same in words.
-                    KeptPart(line.isSign ? line.signComment : nil, actions) { comment, _ in SignBadge(comment: comment) }
-                        .labelStyle(.iconOnly)
-                    KeptPart(line.song.isEmpty ? nil : line.song, actions) { song, _ in SongBadge(song: song) }
-                        .labelStyle(.iconOnly)
+                    KeptPart(line.isSign ? line.signComment : nil, actions) { comment, _ in LineMarkPill(mark: .sign(comment: comment)) }
+                    KeptPart(line.song.isEmpty ? nil : line.song, actions) { song, _ in SongMarks(song: song) }
                     KeptPart(line.isNearDuplicate ? true : nil, actions) { _, _ in NearDuplicateMark() }
                 }
                 WrappingRow(spacing: Space.xs) {
@@ -564,17 +562,8 @@ private struct TableRow: View {
                     }
                     .accessibilityLabel(Text(verbatim: "Polish cue #\(line.index)"))
 
-                    KeptPart(line.isVerified ? true : nil, actions) { _, _ in
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(Surface.success)
-                            .help("Verified")
-                            .accessibilityLabel("Verified")
-                    }
-                    KeptPart(line.isTop ? true : nil, actions) { _, _ in
-                        StatusBadge(title: "Top", symbol: "arrow.up.to.line", tone: .info)
-                            .help("Shown at the top of the picture (\\an8)")
-                    }
+                    KeptPart(line.isVerified ? true : nil, actions) { _, _ in LineMarkPill(mark: .verified) }
+                    KeptPart(line.isTop ? true : nil, actions) { _, _ in LineMarkPill(mark: .top) }
                     SpeakerPart(line: line, actions: actions)
                 }
             }
@@ -641,8 +630,8 @@ private struct TableRow: View {
                 KeptPart(line.review?.timingApproved, actions) { isApproved, actions in
                     KitApprovalButton(subject: .timing, isApproved: isApproved) { actions.toggleTimingApproval() }
                 }
-                SteadyPart(SignPart(line), actions) { part, actions in SignTagButton(tag: SignTag(part, actions)) }
-                SteadyPart(SongPart(line), actions) { part, actions in SongTagPicker(tags: LineTagButtons(part, actions)) }
+                SteadyPart(SignPart(line), actions) { part, actions in SignTagButton(tag: SignTag(part, actions), isCompact: true) }
+                SteadyPart(SongPart(line), actions) { part, actions in SongTagPicker(tags: LineTagButtons(part, actions), isCompact: true) }
             }
             .labelStyle(.titleOnly)
             .font(.caption2)

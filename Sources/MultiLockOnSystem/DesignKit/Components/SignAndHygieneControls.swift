@@ -36,26 +36,32 @@ extension SignTag {
 
 struct SignTagButton: View {
     let tag: SignTag
+    /// 18p: only the symbol, everywhere but in **Detailed**.
+    var isCompact = false
 
     var body: some View {
+        let title = tag.isSign ? "Marked as Sign" : "Mark as Sign"
         Button(action: tag.toggle) {
-            Label(
-                tag.isSign ? "Marked as Sign" : "Mark as Sign",
-                systemImage: tag.isSign ? "signpost.right.fill" : "signpost.right"
-            )
-            .font(.caption2.weight(tag.isSign ? .semibold : .regular))
-            .foregroundStyle(tag.isSign ? Surface.sign : .secondary)
-            .padding(.horizontal, Space.sm)
-            .padding(.vertical, 2)
-            .background(tag.isSign ? Surface.signFill : Surface.control, in: Capsule())
-            .overlay(Capsule().strokeBorder(tag.isSign ? Surface.sign : Surface.hairline, lineWidth: 1))
+            if isCompact {
+                LineMarkToggle(mark: .sign(comment: ""), isOn: tag.isSign)
+            } else {
+                Label(title, systemImage: tag.isSign ? "signpost.right.fill" : "signpost.right")
+                    .font(.caption2.weight(tag.isSign ? .semibold : .regular))
+                    .foregroundStyle(tag.isSign ? Surface.sign : .secondary)
+                    .padding(.horizontal, Space.sm)
+                    .padding(.vertical, 2)
+                    .background(tag.isSign ? Surface.signFill : Surface.control, in: Capsule())
+                    .overlay(Capsule().strokeBorder(tag.isSign ? Surface.sign : Surface.hairline, lineWidth: 1))
+            }
         }
         .buttonStyle(.plain)
         .fixedSize()
         .disabled(tag.isLocked)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(tag.isSign ? .isSelected : [])
         .help(
             tag.isLocked ? "Unlock the text to change the sign tag"
+                : isCompact ? tag.isSign ? "Remove Sign Tag" : "Mark as Sign — onscreen text / typesetting"
                 : tag.isSign ? "Remove the sign tag and its comment"
                 : "Tag on-screen text with a comment. It exports with a plain “sign” style in .ass, for typesetting in Aegisub"
         )

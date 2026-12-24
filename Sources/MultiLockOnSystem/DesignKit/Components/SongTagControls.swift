@@ -41,10 +41,11 @@ extension LineTagButtons {
 /// **OP**, **ED** and **Karaoke**. Karaoke goes with either one, and with none.
 struct SongTagPicker: View {
     let tags: LineTagButtons
+    var isCompact = false
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(LineTagButtons.song, id: \.self) { LineTagButton(tag: $0, tags: tags) }
+            ForEach(LineTagButtons.song, id: \.self) { LineTagButton(tag: $0, tags: tags, isCompact: isCompact) }
         }
         .fixedSize()
         .accessibilityElement(children: .contain)
@@ -55,17 +56,23 @@ struct SongTagPicker: View {
 struct LineTagButton: View {
     let tag: LineTag
     let tags: LineTagButtons
+    /// 18p: symbols instead of **Karaoke** and **Sign**, everywhere but in **Detailed**.
+    var isCompact = false
 
     var body: some View {
         let isOn = tags.active.contains(tag), ink = tag == .sign ? Surface.sign : Surface.song
         Button { tags.toggle(tag) } label: {
-            Text(tag.title)
-                .font(.caption2.weight(isOn ? .semibold : .regular))
-                .foregroundStyle(isOn ? ink : .secondary)
-                .padding(.horizontal, Space.sm)
-                .padding(.vertical, 2)
-                .background(isOn ? (tag == .sign ? Surface.signFill : Surface.songFill) : Surface.control, in: Capsule())
-                .overlay(Capsule().strokeBorder(isOn ? ink : Surface.hairline, lineWidth: 1))
+            if isCompact {
+                LineMarkToggle(mark: mark, isOn: isOn)
+            } else {
+                Text(tag.title)
+                    .font(.caption2.weight(isOn ? .semibold : .regular))
+                    .foregroundStyle(isOn ? ink : .secondary)
+                    .padding(.horizontal, Space.sm)
+                    .padding(.vertical, 2)
+                    .background(isOn ? (tag == .sign ? Surface.signFill : Surface.songFill) : Surface.control, in: Capsule())
+                    .overlay(Capsule().strokeBorder(isOn ? ink : Surface.hairline, lineWidth: 1))
+            }
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -75,8 +82,25 @@ struct LineTagButton: View {
         .help(help(isOn))
     }
 
+    private var mark: LineMark {
+        switch tag {
+        case .op: .op
+        case .ed: .ed
+        case .karaoke: .karaoke
+        case .sign: .sign(comment: "")
+        }
+    }
+
     private func help(_ isOn: Bool) -> String {
         if tags.isLocked { return "Unlock the text to change its tags" }
+        // The help of a symbol names it first. For several lines it says what the click does to them.
+        if isCompact, tags.count == 1 {
+            switch tag {
+            case .op, .ed: return "\(mark.help) — click to \(isOn ? "take this line out" : "add this line")"
+            case .karaoke: return "Toggle \(mark.help)"
+            case .sign: break
+            }
+        }
         let lines = tags.count == 1 ? "this line" : "every selected line"
         return switch tag {
         case .op, .ed:
@@ -122,6 +146,8 @@ struct LineSelectionBar: View {
     let deletable: Int
     /// Whether every line has locked times.
     var isTimingLocked = false
+    /// 18p: the tags are symbols, as in the lines below.
+    var isCompact = false
     let combine: @MainActor () -> Void
     var snapToFrames: @MainActor () -> Void = {}
     let delete: @MainActor () -> Void
@@ -135,8 +161,8 @@ struct LineSelectionBar: View {
                 .fixedSize()
                 .accessibilityAddTraits(.updatesFrequently)
             HStack(spacing: Space.xs) {
-                SongTagPicker(tags: tags)
-                LineTagButton(tag: .sign, tags: tags)
+                SongTagPicker(tags: tags, isCompact: isCompact)
+                LineTagButton(tag: .sign, tags: tags, isCompact: isCompact)
             }
             if let note {
                 Label(note, systemImage: note.contains("locked") ? "lock.fill" : "checkmark")

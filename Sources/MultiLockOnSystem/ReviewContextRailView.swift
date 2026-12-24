@@ -178,6 +178,9 @@ struct ReviewContextRailView: View {
 /// Compact icon buttons toggling independent `.text` and `.timing` (`[.startTime, .endTime]`) locks.
 struct CueLockControls: View {
     let locks: CueLockFlags
+    /// 18p: both buttons keep their width when they are clicked, and the help begins with what is locked. A lit lock has the color of
+    /// the lock in a list, also in a window behind others, where a tint does not show.
+    var isCompact = false
     let onToggleTextLock: () -> Void
     let onToggleTimingLock: () -> Void
 
@@ -189,33 +192,52 @@ struct CueLockControls: View {
                     systemImage: locks.isTextLocked ? "lock.doc.fill" : "lock.open"
                 )
                 .labelStyle(.iconOnly)
+                .modifier(LockSymbol(isCompact: isCompact, isLocked: locks.isTextLocked))
             }
             .buttonStyle(.bordered)
-            .tint(locks.isTextLocked ? Palette.accent : nil)
+            .tint(locks.isTextLocked ? tint : nil)
             .controlSize(.small)
             .accessibilityLabel(locks.isTextLocked ? "Unlock cue text" : "Lock cue text")
             .help(
                 locks.isTextLocked
-                    ? "Text is locked against Smart Rewrap, QC Fix-It, Find & Replace, Split, and batch transforms. Click to unlock (⌘Z undoable)."
+                    ? isCompact ? "Text Locked — click to unlock" : "Text is locked against Smart Rewrap, QC Fix-It, Find & Replace, Split, and batch transforms. Click to unlock (⌘Z undoable)."
                     : "Lock cue text against batch transforms while allowing timing edits (⌘Z undoable)."
             )
 
             Button(action: onToggleTimingLock) {
                 Label(
                     locks.isTimingLocked ? "Unlock Timing" : "Lock Timing",
-                    systemImage: locks.isTimingLocked ? "clock.badge.checkmark.fill" : "clock"
+                    systemImage: locks.isTimingLocked ? isCompact ? "lock.badge.clock.fill" : "clock.badge.checkmark.fill" : "clock"
                 )
                 .labelStyle(.iconOnly)
+                .modifier(LockSymbol(isCompact: isCompact, isLocked: locks.isTimingLocked))
             }
             .buttonStyle(.bordered)
-            .tint(locks.isTimingLocked ? Palette.accent : nil)
+            .tint(locks.isTimingLocked ? tint : nil)
             .controlSize(.small)
             .accessibilityLabel(locks.isTimingLocked ? "Unlock cue timing" : "Lock cue timing")
             .help(
                 locks.isTimingLocked
-                    ? "Timing is locked against shifts, nudges, splits, and magnetic drags. Click to unlock (⌘Z undoable)."
+                    ? isCompact ? "Timing Locked — click to unlock" : "Timing is locked against shifts, nudges, splits, and magnetic drags. Click to unlock (⌘Z undoable)."
                     : "Lock cue start and end timing while allowing text edits (⌘Z undoable)."
             )
+        }
+    }
+
+    private var tint: Color { isCompact ? Surface.warning : Palette.accent }
+
+    private struct LockSymbol: ViewModifier {
+        let isCompact: Bool
+        let isLocked: Bool
+
+        func body(content: Content) -> some View {
+            if isCompact {
+                content
+                    .foregroundStyle(isLocked ? AnyShapeStyle(Surface.warning) : AnyShapeStyle(.primary))
+                    .frame(width: Space.lg)
+            } else {
+                content
+            }
         }
     }
 }

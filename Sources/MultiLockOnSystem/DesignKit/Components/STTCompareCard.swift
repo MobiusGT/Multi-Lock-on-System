@@ -326,7 +326,9 @@ struct STTCompareCard: View {
                 }
                 SpeakerPart(line: line, actions: actions)
                 KeptPart(line.isTop ? true : nil, actions) { _, _ in
-                    StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)
+                    StatusBadge(title: "Top", symbol: "arrow.up.to.line", tone: .info)
+                        .accessibilityLabel(LineMark.top.help)
+                        .help(LineMark.top.help)
                 }
                 KeptPart(line.isSign ? line.signComment : nil, actions) { comment, _ in SignBadge(comment: comment) }
                 KeptPart(line.song.isEmpty ? nil : line.song, actions) { song, _ in SongBadge(song: song) }
@@ -498,7 +500,9 @@ struct STTCompareCard: View {
         var body: some View {
             switch part.toggle {
             case .italic: pill("Italic", symbol: "italic", help: "Toggle italic (⌘I)") { actions.toggleItalic() }
-            case .top: pill("Top (\\an8)", symbol: "arrow.up.to.line", help: "Toggle Top \\an8 zone") { actions.toggleTop() }
+            case .top:
+                pill("Top", symbol: "arrow.up.to.line", help: LineMark.top.help) { actions.toggleTop() }
+                    .accessibilityLabel(LineMark.top.help)
             case .dualSpeaker: pill("Dual", symbol: "person.2", help: "Toggle Dual Speaker") { actions.toggleDualSpeaker() }
             case .typeset:
                 pill(

@@ -87,8 +87,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Split Cue | Divide one cue into two sequential cues at the midpoint | Break, Cut Cue |
 | Combine with Next | Keep the selected cue's text, extend its end time through the next cue in its zone, and remove that next cue. In STT Compare the next cue is the row below. In Sub Compare it joins the text of both Master rows | Join, Merge |
 | Move Up / Move Down | Change a line's place in the STT Compare list, like dragging its handle. Times never change. **Sort by Time** puts every line back | Reorder, Shift |
-| Mark as Sign | Tag a cue as on-screen text with a **Sign Comment**. It shows a violet **Sign** badge and exports with a plain `sign` style in `.ass`. **Top** only says where a line sits | Typeset Tag, Label |
-| OP / ED / Karaoke | Tag a line of STT Compare as part of the opening or ending, and as sung text. The pink badge reads **Opening Karaoke**, **Opening Translation**, **Ending Karaoke**, **Ending Translation** or **Karaoke**. The lines join the Signs & Songs track | Song Line, Lyrics Tag |
+| Mark as Sign | Tag a cue as on-screen text with a **Sign Comment**. It shows a violet **Sign** badge and exports with a plain `sign` style in `.ass`. **Top** only says where a line sits, and its help adds `\an8` | Typeset Tag, Label |
+| OP / ED / Karaoke | Tag a line of STT Compare as part of the opening or ending, and as sung text. The pink badge reads **Opening Karaoke**, **Opening Translation**, **Ending Karaoke**, **Ending Translation** or **Karaoke**. Outside of **Detailed** it is **OP** or **ED** and a microphone. The lines join the Signs & Songs track | Song Line, Lyrics Tag |
 | Fix / Auto-Fix Hygiene | Correct punctuation and spacing in one line, or in every line with an open warning. Words never change, and locked text stays | Clean Up, Normalize |
 | Dismiss warning | Hide a punctuation warning in STT Compare and Pre-Export Subtitle QC. **Restore … Dismissed** shows it again | Ignore, Mute |
 | Add “…” to Glossary | Save an underlined word in the Show Glossary of the active Show Preset, so it is never underlined again | Learn Spelling, Ignore Word |

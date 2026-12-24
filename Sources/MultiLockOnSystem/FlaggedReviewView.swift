@@ -609,7 +609,9 @@ private struct FlaggedReviewWorkspace: View {
                     if let reason = cue.reviewSignReason { ReviewSignTag(reason: reason) }
 
                     if cue.zoneRaw == "top" {
-                        StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)
+                        StatusBadge(title: "Top", symbol: "arrow.up.to.line", tone: .info)
+                            .accessibilityLabel(LineMark.top.help)
+                            .help(LineMark.top.help)
                     }
                     if cue.wasEscalated {
                         let modelLabel = (cue.escalatedByModel?.isEmpty == false)
@@ -821,10 +823,10 @@ private struct FlaggedReviewWorkspace: View {
                             }
 
                             quickToggleButton(
-                                title: "Top (\\an8)",
+                                title: "Top",
                                 symbol: "arrow.up.to.line",
                                 isActive: cue.zoneRaw == "top",
-                                help: "Toggle top-screen \\an8 alignment (⇧⌘T)"
+                                help: "\(LineMark.top.help) (⇧⌘T)"
                             ) {
                                 model.selectedCueUID = cue.uid
                                 model.toggleSelectedCueTopZone(undoManager: undoManager)

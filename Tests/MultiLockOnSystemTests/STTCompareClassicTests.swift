@@ -182,7 +182,7 @@ struct STTCompareClassicTests {
         #expect(page.model.selectedCueUID == cue.uid)
         _ = try await page.field("Line 2")
         try await page.press("Mark as Sign") { cue.isTaggedSign }
-        try await page.wait("The list shows the tag") { self.listShows("Sign", page) }
+        try await page.wait("The list shows the tag") { self.listShows(LineMark.sign(comment: "").help, page) }
         try await page.press("Approve Timing") { cue.userApprovedTiming }
     }
 
@@ -203,7 +203,7 @@ struct STTCompareClassicTests {
         try await page.wait("One undo takes the typing back") { cue.editedText == "Line 2" && !undo.canUndo }
 
         try await page.press("Karaoke") { cue.song.isKaraoke }
-        try await page.wait("The list shows the tag") { self.listShows("K", page) }
+        try await page.wait("The list shows the tag") { self.listShows(LineMark.karaoke.help, page) }
         undo.undo()
         #expect(page.cues.map(CueEditState.init) == start && !undo.canUndo)
 

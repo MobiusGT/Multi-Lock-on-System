@@ -316,12 +316,14 @@ struct RowHandle: View {
         fileprivate var handle: RowHandle?
         /// What a double-click does. Only a grip over a whole row has it.
         fileprivate var open: (@MainActor () -> Void)?
+        fileprivate var hasHand = true
         var rowID: UUID? { handle?.id }
         /// The events of a drag in tests, where AppKit's own event loop cannot run.
         var events: (() -> NSEvent?)?
 
         override func mouseDown(with event: NSEvent) { handle?.mouseDown(event, in: self, open: open) }
         override func resetCursorRects() {
+            guard hasHand else { return }
             addCursorRect(open == nil ? bounds : CGRect(x: 0, y: 0, width: Space.xxl + Space.sm, height: bounds.height), cursor: .openHand)
         }
         /// The menu belongs to the row below.
@@ -335,11 +337,13 @@ struct RowHandle: View {
 /// The part of a row that takes its clicks and drags: the handle, or the whole row where nothing else in it can be clicked.
 struct RowGrip: NSViewRepresentable {
     let handle: RowHandle
+    /// 18p: whether the pointer turns into a hand over it. Over a symbol inside of a row it does not.
+    var hasHand = true
     /// What a double-click on the row does.
     var open: (@MainActor () -> Void)? = nil
 
     func makeNSView(context: Context) -> RowHandle.HandleView { RowHandle.HandleView() }
-    func updateNSView(_ view: RowHandle.HandleView, context: Context) { (view.handle, view.open) = (handle, open) }
+    func updateNSView(_ view: RowHandle.HandleView, context: Context) { (view.handle, view.open, view.hasHand) = (handle, open, hasHand) }
 }
 
 extension View {

@@ -314,8 +314,8 @@ private struct ClassicActionStrip: View {
 
     private var tags: some View {
         HStack(spacing: Space.xs) {
-            SignTagButton(tag: SignTag(cue, model: model, undoManager: undoManager))
-            SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager))
+            SignTagButton(tag: SignTag(cue, model: model, undoManager: undoManager), isCompact: true)
+            SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager), isCompact: true)
         }
         .fixedSize()
     }
@@ -344,12 +344,17 @@ private struct ClassicColumns<Handle: View, Number: View, Start: View, End: View
 
     var body: some View {
         HStack(spacing: Space.sm) {
-            handle.frame(width: Space.xxl)
-            number.frame(width: LayoutMetric.classicNumberWidth, alignment: .leading)
-            start.frame(width: LayoutMetric.classicTimeWidth, alignment: .leading)
-            end.frame(width: LayoutMetric.classicTimeWidth, alignment: .leading)
+            // The grip behind a row gets the pointer everywhere but over the tags, which have their help and a grip of their own.
+            Group {
+                handle.frame(width: Space.xxl)
+                number.frame(width: LayoutMetric.classicNumberWidth, alignment: .leading)
+                start.frame(width: LayoutMetric.classicTimeWidth, alignment: .leading)
+                end.frame(width: LayoutMetric.classicTimeWidth, alignment: .leading)
+            }
+            .allowsHitTesting(false)
             tags.frame(width: LayoutMetric.classicTagsWidth, alignment: .leading)
             line.frame(maxWidth: .infinity, alignment: .leading)
+                .allowsHitTesting(false)
         }
         .lineLimit(1)
         .padding(.horizontal, Space.xs)
@@ -400,14 +405,15 @@ struct ClassicRow: View {
         } end: {
             time(line.times.end)
         } tags: {
-            ClassicTags(line: line)
+            ClassicTags(line: line, handle: handle) { [actions] in actions.openFrame() }
         } line: {
             ClassicText(cue: cue, spelling: list.spelling)
         }
         .frame(height: LayoutMetric.classicRowHeight)
+        // Nothing in the row can be clicked by itself, so all of it selects the line, drags it and opens its frame. 18p: the grip
+        // is behind the tags, because no help shows through it.
+        .background { RowGrip(handle: handle) { [actions] in actions.openFrame() } }
         .background { SteadyPart(line.uid, actions) { _, actions in Ground(isActive: actions.isActive, isSelected: actions.isSelected) } }
-        // Nothing in the row can be clicked by itself, so all of it selects the line, drags it and opens its frame.
-        .overlay { RowGrip(handle: handle) { [actions] in actions.openFrame() } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: "Line \(line.index)"))
         .accessibilityAction(named: "Select") { [actions] in actions.click([]) }
@@ -466,50 +472,36 @@ struct ClassicText: View {
     }
 }
 
-/// The tags of a line as short words, and what was done with it or is wrong with it as symbols.
+/// What the line is, what was done with it and what is wrong with it, as symbols of the same width with their help.
 private struct ClassicTags: View {
     let line: CompareLine
+    let handle: RowHandle
+    let open: @MainActor () -> Void
 
     var body: some View {
         HStack(spacing: 2) {
-            if line.isTop { tag("Top", Surface.info, Surface.infoFill, "Shown at the top of the picture (\\an8)") }
-            if line.isSign { tag("Sign", Surface.sign, Surface.signFill, line.signComment.isEmpty ? "On-screen text" : line.signComment) }
-            if let song = line.song.shortLabel { tag(song, Surface.song, Surface.songFill, line.song.label ?? "") }
-            if !line.locks.isEmpty { symbol("lock.fill", .secondary, "Locked") }
-            if line.isVerified { symbol("checkmark.circle.fill", Surface.success, "Verified") }
+            // By their places: a row that goes on to another line keeps the views and changes only the symbols.
+            let marks = line.marks
+            ForEach(marks.indices, id: \.self) { place in
+                LineMarkPill(mark: marks[place]).overlay { grip(marks[place].help) }
+            }
             if let warning = line.warning, !warning.findings.isEmpty {
-                symbol("exclamationmark.triangle.fill", Surface.warning, warning.findings.map(\.message).joined(separator: " · "))
+                let help = warning.findings.map(\.message).joined(separator: " · ")
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(Surface.warning)
+                    .frame(width: LayoutMetric.markWidth, height: LayoutMetric.markHeight)
+                    .accessibilityLabel(Text(verbatim: help))
+                    .overlay { grip(help) }
             }
         }
         .fixedSize()
     }
 
-    private func tag(_ title: String, _ ink: Color, _ fill: Color, _ help: String) -> some View {
-        Text(verbatim: title)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(ink)
-            .padding(.horizontal, Space.xs)
-            .padding(.vertical, 1)
-            .background(fill, in: Capsule())
+    /// Selects, drags and opens the line like the rest of the row, and has the help of the symbol below it.
+    private func grip(_ help: String) -> some View {
+        RowGrip(handle: handle, hasHand: false, open: open)
+            .accessibilityHidden(true)
             .help(Text(verbatim: help))
-    }
-
-    private func symbol(_ name: String, _ ink: Color, _ help: String) -> some View {
-        Image(systemName: name)
-            .font(.caption2)
-            .foregroundStyle(ink)
-            .help(Text(verbatim: help))
-            .accessibilityLabel(Text(verbatim: help))
-    }
-}
-
-private extension SongTag {
-    /// `OP`, `ED` and `K`, alone or together.
-    var shortLabel: String? {
-        switch section {
-        case .op: isKaraoke ? "OP K" : "OP"
-        case .ed: isKaraoke ? "ED K" : "ED"
-        case .none: isKaraoke ? "K" : nil
-        }
     }
 }

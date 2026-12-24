@@ -405,8 +405,8 @@ struct CueStageTags: View {
         VStack(alignment: .leading, spacing: Space.sm) {
             if sign.isSign { SignCommentField(tag: sign) }
             WrappingRow(spacing: Space.xs) {
-                SignTagButton(tag: sign)
-                SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager))
+                SignTagButton(tag: sign, isCompact: true)
+                SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager), isCompact: true)
                 if let lineActions {
                     Button("OP/ED Lyrics…") {
                         model.openThemeLyrics(for: cue.jobUID, section: cue.song.section)
@@ -459,11 +459,11 @@ private struct CueStageBadges: View {
 
     var body: some View {
         if cue.zoneRaw == ZoneKind.top.rawValue {
-            StatusBadge(title: "Top (\\an8)", symbol: "arrow.up.to.line", tone: .info)
+            LineMarkPill(mark: .top)
         }
-        if cue.isTaggedSign { SignBadge(comment: cue.signComment) }
-        SongBadge(song: cue.song)
-        if cue.isVerified { StatusBadge(title: "Verified", symbol: "checkmark.circle.fill", tone: .ready) }
+        if cue.isTaggedSign { LineMarkPill(mark: .sign(comment: cue.signComment)) }
+        if !cue.song.isEmpty { SongMarks(song: cue.song) }
+        if cue.isVerified { LineMarkPill(mark: .verified) }
         if cue.hasSTTMismatch {
             StatusBadge(title: CueFlagReason.sttMeaningDivergence.rawValue, symbol: CueFlagReason.sttMeaningDivergence.symbol, tone: .warning)
         }
@@ -487,7 +487,7 @@ struct CueStageText: View {
     @Binding var focus: UUID?
     let spelling: SpellcheckIndex
     let isTight: Bool
-    /// 18m: the editor of **Classic** in a low pane. The badges are symbols and the text is smaller.
+    /// 18m: the editor of **Classic** in a low pane. Every badge is a symbol and the text is smaller.
     var isCompact = false
     /// **Classic** shows the warning below the text with everything else that is about the line.
     var showsWarning = true
@@ -511,14 +511,8 @@ struct CueStageText: View {
                 .fixedSize()
                 .help("Edit the enm track with honorifics or the eng track without them. Both stay in step")
             }
-            // The lit lock button says the same.
-            if isLocked, !isCompact {
-                StatusBadge(title: "Text locked", symbol: "lock.fill", tone: .warning)
-                    .fixedSize()
-                    .help("Unlock the text to edit this line")
-            }
             CueLockControls(
-                locks: cue.cueLocks,
+                locks: cue.cueLocks, isCompact: true,
                 onToggleTextLock: { model.toggleCueTextLock(uid: cue.uid, undoManager: undoManager) },
                 onToggleTimingLock: { model.toggleCueTimingLock(uid: cue.uid, undoManager: undoManager) }
             )

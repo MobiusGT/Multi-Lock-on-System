@@ -1405,6 +1405,18 @@ Acceptance:
 - [snap] `stt-frames` in Light and Dark at 880×560 and 1160×760. `stt-scroll` keeps the 95th percentile of a frame in Classic and Compact below 8.33 ms in **Frames**.
 Status: done
 
+### S-112 Marks of a line as symbols outside of Detailed
+As a reviewer, I see at a glance that a line is a sign, sung, at the top, locked or verified, without long words taking the room of its text.
+Checkpoint: `18p`
+Screens: stt-compare
+Depends: S-097, S-100, S-109
+Acceptance:
+- [unit] `STTCompareMarksTests`: every symbol exists on this macOS, all pills are equally wide, and a tag keeps its size when it goes on or off.
+- [unit] `STTCompareMarksTests`: in Compact, Gallery, Classic and **Frame & Subtitle** every symbol has its help under the pointer and for VoiceOver. No badge reads “Top (\an8)”. **Detailed** keeps its words.
+- [unit] `STTCompareMarksTests`: all of a row in Classic still selects and drags its line, also on top of a symbol.
+- [snap] `stt-stage`, `stt-editing` and `stt-classic` in Light and Dark at 880×560 and 1160×760.
+Status: done
+
 ---
 
 ## Seed Data
