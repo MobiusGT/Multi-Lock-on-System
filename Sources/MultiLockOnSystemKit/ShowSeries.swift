@@ -36,6 +36,23 @@ public struct EpisodeSpan: Codable, Hashable, Sendable {
     }
 }
 
+/// Keep the pasted text verbatim, including blank stanza separators.
+public struct ThemeLyrics: Codable, Hashable, Sendable {
+    public var japaneseLyrics: String
+    public var romajiLyrics: String
+    public var englishLyrics: String
+
+    public init(japaneseLyrics: String = "", romajiLyrics: String = "", englishLyrics: String = "") {
+        self.japaneseLyrics = japaneseLyrics
+        self.romajiLyrics = romajiLyrics
+        self.englishLyrics = englishLyrics
+    }
+
+    public var isEmpty: Bool {
+        [japaneseLyrics, romajiLyrics, englishLyrics].allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+}
+
 /// One opening or ending as MyAnimeList lists it. The episodes are a hint: they can be missing, or count differently than the
 /// files do.
 public struct AnimeTheme: Codable, Hashable, Sendable {
@@ -43,7 +60,33 @@ public struct AnimeTheme: Codable, Hashable, Sendable {
     public var artist: String?
     public var episodes: [EpisodeSpan]
 
-    public init(title: String, artist: String? = nil, episodes: [EpisodeSpan] = []) {
+    public var japaneseLyrics: String
+    public var romajiLyrics: String
+    public var englishLyrics: String
+
+    public var lyrics: ThemeLyrics {
+        get { ThemeLyrics(japaneseLyrics: japaneseLyrics, romajiLyrics: romajiLyrics, englishLyrics: englishLyrics) }
+        set { (japaneseLyrics, romajiLyrics, englishLyrics) = (newValue.japaneseLyrics, newValue.romajiLyrics, newValue.englishLyrics) }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            title: c.decode(String.self, forKey: .title), artist: c.decodeIfPresent(String.self, forKey: .artist),
+            episodes: c.decodeIfPresent([EpisodeSpan].self, forKey: .episodes) ?? [],
+            japaneseLyrics: c.decodeIfPresent(String.self, forKey: .japaneseLyrics) ?? "",
+            romajiLyrics: c.decodeIfPresent(String.self, forKey: .romajiLyrics) ?? "",
+            englishLyrics: c.decodeIfPresent(String.self, forKey: .englishLyrics) ?? ""
+        )
+    }
+
+    public init(
+        title: String, artist: String? = nil, episodes: [EpisodeSpan] = [],
+        japaneseLyrics: String = "", romajiLyrics: String = "", englishLyrics: String = ""
+    ) {
+        self.japaneseLyrics = japaneseLyrics
+        self.romajiLyrics = romajiLyrics
+        self.englishLyrics = englishLyrics
         self.title = title
         self.artist = artist
         self.episodes = episodes
@@ -89,6 +132,36 @@ public struct AnimeThemes: Codable, Equatable, Sendable {
         case .op: openings
         case .ed: endings
         }
+    }
+
+    public subscript(slot: ThemeSlot) -> AnimeTheme? {
+        let list = themes(slot.section)
+        return list.indices.contains(slot.number - 1) ? list[slot.number - 1] : nil
+    }
+
+    /// Episodes can have a manually chosen slot even when there is no listing.
+    public mutating func setLyrics(_ lyrics: ThemeLyrics, for slot: ThemeSlot) {
+        guard slot.section != .none, slot.number > 0, slot.number <= 1_000 else { return }
+        var list = themes(slot.section)
+        while list.count < slot.number { list.append(AnimeTheme(title: ThemeSlot(slot.section, list.count + 1).title)) }
+        list[slot.number - 1].lyrics = lyrics
+        if slot.section == .op { openings = list } else { endings = list }
+    }
+
+    /// A refreshed listing can reorder songs. Only unnamed, manually created slots follow their number.
+    func keepingLyrics(from saved: AnimeThemes) -> AnimeThemes {
+        var result = self
+        for section in [SongSection.op, .ed] {
+            for (index, song) in saved.themes(section).enumerated() where !song.lyrics.isEmpty {
+                let old = ThemeSlot(section, index + 1)
+                let matches = themes(section).indices.filter { themes(section)[$0].title == song.title && themes(section)[$0].artist == song.artist }
+                let slot = matches.count == 1 ? ThemeSlot(section, matches[0] + 1) : old
+                guard let current = result[slot], current.lyrics.isEmpty,
+                      song.title == old.title || (current.title == song.title && current.artist == song.artist) else { continue }
+                result.setLyrics(song.lyrics, for: slot)
+            }
+        }
+        return result
     }
 
     private static func inOrder(_ themes: [AnimeTheme]) -> [AnimeTheme] {
@@ -345,11 +418,11 @@ public struct ShowSeries: Codable, Equatable, Sendable {
     public func adopting(_ setup: ShowSeries) -> ShowSeries {
         var next = self
         if !setup.title.isEmpty { next.title = setup.title }
-        if let anime = setup.anime, anime != next.anime {
-            next.anime = anime
+        if let anime = setup.anime { next.anime = anime }
+        if anime != nil && anime != next.anime {
             next.themes = setup.themes
         } else if !setup.themes.isEmpty {
-            next.themes = setup.themes
+            next.themes = setup.themes.keepingLyrics(from: themes)
         }
         let known = Set(setup.episodes.map(\.id))
         next.episodes = setup.episodes + next.episodes.filter { !known.contains($0.id) }
@@ -365,6 +438,7 @@ public struct ShowSeries: Codable, Equatable, Sendable {
         if merged.title.isEmpty { merged.title = other.title }
         if merged.anime == nil { merged.anime = other.anime }
         if merged.themes.isEmpty { merged.themes = other.themes }
+        else if merged.anime == other.anime { merged.themes = merged.themes.keepingLyrics(from: other.themes) }
         merged.addEpisodes(other.episodes)
         merged.slotChoices.merge(other.slotChoices) { mine, _ in mine }
         for template in other.templates where merged.template(template.slot) == nil { merged.setTemplate(template, for: template.slot) }

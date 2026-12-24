@@ -450,7 +450,7 @@ extension AppModel {
     }
 
     /// The same for any number of cues. Those with locked text are left out and counted.
-    private func changeCues(
+    func changeCues(
         _ uids: Set<UUID>, name: String, respectsTextLock: Bool = true, undoManager: UndoManager?, _ change: (SubtitleCue) -> Void
     ) -> LineTagResult {
         lastBatchSkippedLockedCount = 0
@@ -493,10 +493,14 @@ extension AppModel {
         undoManager?.setActionName(name)
     }
 
-    /// 18e: a new or removed song tag also changes the season's opening or ending.
+    /// A changed song tag or lyric also changes the season's opening or ending, including on undo and redo.
     private func syncSeasonThemes(after states: [CueEditState]) {
-        let retagged = states.filter { state in fetchCue(uid: state.uid).map { CueEditState($0).record.song != state.record.song } ?? false }
-        for jobUID in Set(retagged.compactMap { fetchCue(uid: $0.uid)?.jobUID }) { syncSeasonThemes(with: jobUID) }
+        let jobs = states.compactMap { state -> UUID? in
+            guard let cue = fetchCue(uid: state.uid) else { return nil }
+            let changed = cue.song.section != .none && cue.editedText != state.record.editedText
+            return changed || cue.song != (state.record.song ?? SongTag()) ? cue.jobUID : nil
+        }
+        for jobUID in Set(jobs) { syncSeasonThemes(with: jobUID) }
     }
 
     /// Saves, or takes the change back and shows why. Everything that reads the cues for an export starts over.

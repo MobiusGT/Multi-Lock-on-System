@@ -260,3 +260,34 @@ struct PresetSavingTests {
         #expect(model.fetchJobs().map(\.presetName) == ["Kagari Harbor"])
     }
 }
+
+extension PresetSavingTests {
+    @Test("18n A paste into Reference Lyrics survives Save Preset, switching shows and closing the window",
+          arguments: ["save", "switch", "close"])
+    func pasteLyrics(_ action: String) async throws {
+        let (page, first, second, _) = try Self.page()
+        defer { page.close() }
+        let slot = ThemeSlot(.op, 1), model = page.model
+        let old = "青い列車", pasted = "次の駅で\n\nまた会おう"
+        first.series.themes.setLyrics(ThemeLyrics(japaneseLyrics: old), for: slot)
+        model.expandedLyricsSlot = slot
+        var editor: NSTextView?
+        try await page.wait("The Japanese lyrics of OP1") {
+            editor = page.views(NSTextView.self, in: page.window.contentView).first { $0.string == old }
+            return editor != nil
+        }
+        let field = try #require(editor)
+        page.window.makeFirstResponder(field)
+        field.insertText(pasted, replacementRange: NSRange(location: 0, length: (old as NSString).length))
+        try await page.wait("The paste is in the draft store") { model.presetDrafts.status == .unsaved }
+        switch action {
+        case "save": model.saveShowPreset()
+        case "switch": model.selectedPresetUID = second.uid
+        default: page.window.contentView = nil
+        }
+        try await page.wait("The paste is stored") {
+            first.series.themes[slot]?.japaneseLyrics == pasted && model.presetDrafts.status == .saved
+        }
+        #expect(second.series.themes[slot] == nil)
+    }
+}

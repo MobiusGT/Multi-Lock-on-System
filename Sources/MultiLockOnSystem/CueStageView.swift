@@ -397,6 +397,14 @@ struct CueStageTags: View {
                 SignTagButton(tag: sign)
                 SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager))
                 if let lineActions {
+                    Button("OP/ED Lyrics…") {
+                        model.openThemeLyrics(for: cue.jobUID, section: cue.song.section)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.tint)
+                    .fixedSize()
+                    .help("Edit lyrics and fix the opening or ending in this episode")
                     HStack(spacing: Space.xs) {
                         CombineLinesButton(
                             selectedCount: lineActions.combineCount, issue: lineActions.combineIssue, next: lineActions.next,

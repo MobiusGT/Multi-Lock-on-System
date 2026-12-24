@@ -320,26 +320,7 @@ extension AppModel {
     /// One worker input per non-empty lyric line. Blank lines start a new stanza; translation lines
     /// pair with lyric lines in order, ignoring blank lines.
     nonisolated static func karaokeLyricInputs(lyrics: String, translations: String) -> [WorkerKaraokeLyricInput] {
-        let translated = translations.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        var inputs: [WorkerKaraokeLyricInput] = []
-        var stanza = 0
-        var stanzaHasLines = false
-        for raw in lyrics.components(separatedBy: .newlines) {
-            let text = raw.trimmingCharacters(in: .whitespaces)
-            guard !text.isEmpty else {
-                if stanzaHasLines {
-                    stanza += 1
-                    stanzaHasLines = false
-                }
-                continue
-            }
-            stanzaHasLines = true
-            let translation = translated.indices.contains(inputs.count) ? translated[inputs.count] : ""
-            inputs.append(WorkerKaraokeLyricInput(text: text, translation: translation, stanza: stanza))
-        }
-        return inputs
+        KaraokeEngine.lyricInputs(lyrics: lyrics, translations: translations)
     }
 
     func cancelKaraokeAlignment() {

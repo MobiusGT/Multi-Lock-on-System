@@ -144,6 +144,7 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
     public var mediaSourceDescriptor: MediaSourceDescriptor?
     public var speakerCentroids: [EpisodeSpeakerCentroid]
     public var trackCueInclusionOverrides: [TrackCueInclusionOverride]
+    public var localLyrics: [String: ThemeLyrics]?
     public var createdAtMs: Int64
 
     public init(
@@ -195,6 +196,7 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         mediaSourceDescriptor: MediaSourceDescriptor? = nil,
         speakerCentroids: [EpisodeSpeakerCentroid] = [],
         trackCueInclusionOverrides: [TrackCueInclusionOverride] = [],
+        localLyrics: [String: ThemeLyrics]? = nil,
         createdAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
     ) {
         self.uid = uid
@@ -245,6 +247,7 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         self.mediaSourceDescriptor = mediaSourceDescriptor
         self.speakerCentroids = speakerCentroids
         self.trackCueInclusionOverrides = trackCueInclusionOverrides
+        self.localLyrics = localLyrics
         self.createdAtMs = createdAtMs
     }
 }

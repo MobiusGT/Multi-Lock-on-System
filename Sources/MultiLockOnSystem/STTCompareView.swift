@@ -168,6 +168,18 @@ private struct STTCompareWorkspace: View {
     /// What the season did to the episode, and what it asks about it.
     private func seriesNotices(for jobUID: UUID) -> [EpisodeNotice] {
         var notices: [EpisodeNotice] = []
+        if let applied = model.themeLyricsNotices[jobUID] {
+            notices.append(EpisodeNotice(
+                id: "theme-lyrics-fixed", symbol: "music.note", title: applied.title,
+                shortTitle: "\(applied.slot.title) · \(applied.after.count) fixed · \(applied.skipped) skipped", tone: .ready,
+                actions: [
+                    .init("Dismiss", help: "Keep the corrections and hide this notice") { model.themeLyricsNotices[jobUID] = nil },
+                    .init("Undo", help: "Restore the original lyrics, keeping later edits") {
+                        model.undoThemeLyrics(in: jobUID, undoManager: undoManager)
+                    }
+                ]
+            ))
+        }
         if let applied = model.seasonThemeNotices[jobUID] {
             notices.append(.seasonThemes(applied) {
                 model.seasonThemeNotices[jobUID] = nil
@@ -192,7 +204,7 @@ private struct STTCompareWorkspace: View {
         if !index.nearDuplicates.isEmpty {
             notices.insert(.nearDuplicates(
                 index.nearDuplicates, noun: "cue", isShowingLines: chip == .nearDuplicate, toggleLines: toggleNearDuplicates
-            ) { combineNearDuplicates(of: jobUID) }, at: 0)
+            ) { combineNearDuplicates(of: jobUID) }, at: model.themeLyricsNotices[jobUID] == nil ? 0 : 1)
         }
         return notices
     }
@@ -345,6 +357,12 @@ private struct STTCompareWorkspace: View {
             }
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
+                if let jobUID = rewrapJobUID {
+                    Button("OP/ED Lyrics…", systemImage: "music.note") {
+                        model.openThemeLyrics(for: jobUID, section: selectedCue?.song.section ?? .none)
+                    }
+                    .help("OP/ED Lyrics… — edit reference lyrics or fix this episode’s song subtitles")
+                }
                 SmartRewrapToolbarButton(isDisabled: activeJobCues.isEmpty || rewrapJobUID == nil) {
                     guard let jobUID = rewrapJobUID else { return }
                     model.openRewrap(for: .job(jobUID))
@@ -435,6 +453,11 @@ private struct STTCompareWorkspace: View {
         .onChange(of: list.focusedCueUID) { _, newValue in
             if let newValue { model.selectedCueUID = newValue }
             else { model.flushPendingCueEdits() }
+        }
+        .sheet(item: Bindable(model).themeLyricsSheet) { request in
+            ThemeLyricsSheet(request: request, undoManager: undoManager)
+                .environment(model)
+                .sheetCanvas()
         }
         .sheet(item: $speakerAssignmentRequest) { request in
             EpisodeSpeakerAssignmentSheet(request: request)

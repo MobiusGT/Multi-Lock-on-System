@@ -398,6 +398,10 @@ final class AppModel {
     @ObservationIgnored var seasonIntelligenceGeneration: UInt64 = 0
     /// 12-20a-2 bumped whenever Season Translation Memory or OCR Correction Memory changes (never invalidates Stage Cache or MasteringFingerprint).
     var seasonMemoryRevision: UInt64 = 0
+    /// 18n reference lyrics for the open preset and episode.
+    var expandedLyricsSlot: ThemeSlot?
+    var themeLyricsSheet: ThemeLyricsRequest?
+    var themeLyricsNotices: [UUID: ThemeLyricsNotice] = [:]
     /// 18e openings and endings of the season that went into an episode, by episode, until they are undone or dismissed.
     var seasonThemeNotices: [UUID: SeasonThemeNotice] = [:]
     /// The undo manager of the main window, for steps that run after an extraction and not from a view.

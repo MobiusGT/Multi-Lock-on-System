@@ -750,6 +750,9 @@ private struct RowMenu: View {
             model.combineLines(at: uid, undoManager: undoManager)
         }
         .disabled(count < 2 && isLast)
+        Button("OP/ED Lyrics…", systemImage: "music.note") {
+            model.openThemeLyrics(for: cue.jobUID, section: cue.song.section)
+        }
         LineTagMenuItems(cue: cue, targets: model.lineTargets(uid)) { tag, targets in
             list.tagNote = model.toggleTag(tag, on: targets, undoManager: undoManager).message
         }

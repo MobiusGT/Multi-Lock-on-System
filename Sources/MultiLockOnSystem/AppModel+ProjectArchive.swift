@@ -383,6 +383,7 @@ extension ArchivedExtractionJob {
             mediaSourceDescriptor: job.mediaSourceDescriptor,
             speakerCentroids: job.speakerCentroids,
             trackCueInclusionOverrides: job.trackCueInclusionOverrides,
+            localLyrics: job.localLyricsJSON == nil ? nil : job.localLyrics,
             createdAtMs: EpisodeCheckpoint.milliseconds(since1970: job.createdAt)
         )
     }
@@ -437,6 +438,7 @@ extension ArchivedExtractionJob {
         job.mediaSourceDescriptor = mediaSourceDescriptor
         job.speakerCentroids = speakerCentroids
         job.trackCueInclusionOverrides = trackCueInclusionOverrides
+        job.localLyrics = localLyrics ?? [:]
         job.createdAt = Date(timeIntervalSince1970: Double(createdAtMs) / 1_000)
     }
 }

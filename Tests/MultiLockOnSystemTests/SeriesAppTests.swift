@@ -489,3 +489,107 @@ final class SeriesAppTests {
         #expect(model.nameConflicts(in: job.uid).count == 1)
     }
 }
+
+extension SeriesAppTests {
+    @Test("18n Gallery selects the episode’s song, writes through to its preset and preserves episode-only lyrics until promoted")
+    func galleryLyrics() async throws {
+        set(openings: [1...12, 13...24])
+        let job = episode(14), slot = ThemeSlot(.op, 2), ed = ThemeSlot(.ed, 1)
+        let lyrics = ThemeLyrics(japaneseLyrics: "風の中で\n\n遠い海", romajiLyrics: "Kaze no naka de\n\nTooi umi",
+                                 englishLyrics: "In the wind\n\nA distant sea")
+        model.openThemeLyrics(for: job.uid, section: .op)
+        let request = try #require(model.themeLyricsSheet)
+        #expect(request.initial == slot)
+        #expect(model.saveThemeLyrics([slot: lyrics], request: request))
+        let later = episode(16)
+        model.openThemeLyrics(for: later.uid, section: .op)
+        #expect(model.themeLyricsSheet?.lyrics(slot) == lyrics)
+        #expect(preset.series.themes[ThemeSlot(.op, 1)]?.lyrics.isEmpty == true)
+        let localJob = episode(1)
+        localJob.presetUID = nil
+        localJob.presetName = ""
+        model.openThemeLyrics(for: localJob.uid, section: .ed)
+        let local = try #require(model.themeLyricsSheet)
+        #expect(local.initial == ed && local.presetID == nil)
+        #expect(model.saveThemeLyrics([ed: lyrics], request: local))
+        #expect(preset.series.themes[ed] == nil)
+        let reload = try Self.model(in: root)
+        #expect(reload.fetchJob(uid: localJob.uid)?.localLyrics["ed"] == lyrics)
+        #expect(reload.fetchPresets().first { $0.uid == preset.uid }?.series.themes[slot]?.lyrics == lyrics)
+        model.assignPreset(preset, to: localJob.uid)
+        model.openThemeLyrics(for: localJob.uid, section: .ed)
+        let linked = try #require(model.themeLyricsSheet)
+        #expect(linked.local["ed"] == lyrics)
+        #expect(model.saveThemeLyrics([ed: lyrics], request: linked, promoting: [ed]))
+        #expect(preset.series.themes[ed]?.lyrics == lyrics && localJob.localLyricsJSON == nil)
+    }
+
+    @Test("18n Episode one corrections, one ⌘Z, redo and notice Undo keep all other fields and update the 18e template")
+    func lyricHistory() async throws {
+        let job = try tagged(), cues = lines(of: job), slot = ThemeSlot(.op, 1)
+        let lyrics = ThemeLyrics(romajiLyrics: Self.verses.map(\.romaji).joined(separator: "\n"),
+                                 englishLyrics: Self.verses.map(\.english).joined(separator: "\n"))
+        model.openThemeLyrics(for: job.uid, section: .op)
+        let request = try #require(model.themeLyricsSheet)
+        #expect(model.saveThemeLyrics([slot: lyrics], request: request))
+        cues[1].editedText = #"{\an8}Kaze no naka de kikocru"#
+        cues[1].cueLocks = .timing
+        cues[2].editedText = "I can hcar it in the wind"
+        cues[3].editedText = "Tooi umi no koc ga"
+        cues[3].cueLocks = .text
+        cues[4].isSignMarked = true
+        cues[4].editedText = "The voicc of a distant sea"
+        cues[0].editedText = cues[2].editedText
+        try model.container.mainContext.save()
+        model.syncSeasonThemes(with: job.uid)
+        let before = states(of: job)
+        let notice = try #require(try await model.fixThemeLyrics(slot, in: job.uid, undoManager: undo))
+        #expect(notice.after.count == 2 && notice.skipped == 1 && undo.undoCount == 1)
+        #expect(cues[1].editedText == #"{\an8}Kaze no naka de kikoeru"# && cues[2].editedText == Self.verses[0].english)
+        #expect(cues[1].cueLocks == .timing && cues[1].isKaraoke && cues[1].startMs == 12_000)
+        #expect(cues[0].editedText == "I can hcar it in the wind" && cues[3].editedText == "Tooi umi no koc ga")
+        #expect(cues[4].editedText == "The voicc of a distant sea")
+        #expect(preset.series.template(slot)?.lines.first?.text == cues[1].editedText)
+        let after = states(of: job)
+        undo.undo()
+        #expect(states(of: job) == before && model.themeLyricsNotices[job.uid] == nil && !undo.canUndo)
+        #expect(preset.series.template(slot)?.lines.first?.text == cues[1].editedText)
+        undo.redo()
+        #expect(states(of: job) == after && model.themeLyricsNotices[job.uid]?.after == notice.after)
+        model.undoThemeLyrics(in: job.uid, undoManager: undo)
+        #expect(states(of: job) == before && model.themeLyricsNotices[job.uid] == nil)
+        undo.undo()
+        #expect(states(of: job) == after)
+        let second = try garbled(2)
+        #expect(model.autoApplySeasonThemes(to: second.uid) != nil)
+        #expect(lines(of: second).contains { $0.editedText == cues[1].editedText })
+    }
+
+    @Test("18n legacy preset JSON, draft flushes, and archive restore keep all three languages")
+    func lyricDrafts() async throws {
+        preset.seriesJSON = #"{"themes":{"openings":[{"title":"Departure","episodes":[]}],"endings":[]}}"#
+        try model.container.mainContext.save()
+        let slot = ThemeSlot(.op, 1), ed = ThemeSlot(.ed, 1)
+        #expect(preset.series.themes[slot]?.lyrics == ThemeLyrics())
+        let lyrics = ThemeLyrics(japaneseLyrics: "明日の空\n\n港の光", romajiLyrics: "Ashita no sora\n\nMinato no hikari",
+                                 englishLyrics: "Tomorrow’s sky\n\nHarbor lights")
+        model.holdThemeLyrics(lyrics, for: slot, preset: preset, undoManager: nil)
+        #expect(model.presetDrafts.status == .unsaved)
+        model.saveShowPreset()
+        #expect(model.presetDrafts.status == .saved && preset.series.themes[slot]?.lyrics == lyrics)
+        model.holdThemeLyrics(lyrics, for: ed, preset: preset, undoManager: nil)
+        model.savePresetDrafts()
+        let job = episode(1)
+        job.localLyrics = ["ed": lyrics]
+        try model.container.mainContext.save()
+        let archive = root.appending(path: "lyrics.mlosarchive")
+        try await model.exportProjectArchive(for: job, to: archive)
+        let folder = root.appending(path: "restored", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fresh = try Self.model(in: folder)
+        let copy = try #require(try await fresh.restoreProjectArchive(from: archive))
+        let restored = try #require(fresh.fetchPresets().first { $0.uid == copy.presetUID })
+        #expect(copy.localLyrics["ed"] == lyrics)
+        #expect(restored.series.themes[slot]?.lyrics == lyrics && restored.series.themes[ed]?.lyrics == lyrics)
+    }
+}

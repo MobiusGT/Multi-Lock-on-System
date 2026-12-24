@@ -873,3 +873,30 @@ extension KaraokeEngine {
         "‘": "﹃", "’": "﹄", " ": "　",
     ]
 }
+
+extension KaraokeEngine {
+    /// S-057 source indices count sung lines. An empty line advances the stanza once, including for CRLF pastes.
+    public static func lyricInputs(lyrics: String, translations: String = "") -> [WorkerKaraokeLyricInput] {
+        let translated = translations.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var inputs: [WorkerKaraokeLyricInput] = []
+        var stanza = 0
+        var stanzaHasLines = false
+        for raw in lyrics.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let text = raw.trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else {
+                if stanzaHasLines {
+                    stanza += 1
+                    stanzaHasLines = false
+                }
+                continue
+            }
+            stanzaHasLines = true
+            let translation = translated.indices.contains(inputs.count) ? translated[inputs.count] : ""
+            inputs.append(WorkerKaraokeLyricInput(text: text, translation: translation, stanza: stanza))
+        }
+        return inputs
+    }
+
+}

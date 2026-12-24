@@ -353,3 +353,64 @@ extension Snapshot {
         cache.refresh()
     }
 }
+
+extension Snapshot {
+    /// 18n: one full edit, from the preset to the sheet, its Auto-Fix button and the notice on a song and on dialogue.
+    static func captureThemeLyrics(model: AppModel, dir: String, mode: String) async {
+        guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }),
+              let preset = model.fetchPresets().last else { return }
+        let previous = model.selectedJobUID, saved = preset.series, slot = ThemeSlot(.op, 1)
+        let lyrics = ThemeLyrics(
+            japaneseLyrics: "風の中で聞こえる\n遠い海の声が\n\n夜明けの空へ\n光を探しに",
+            romajiLyrics: "Kaze no naka de kikoeru\nTooi umi no koe ga\n\nYoake no sora e\nHikari o sagashi ni",
+            englishLyrics: "I can hear it in the wind\nThe voice of a distant sea\n\nInto the morning sky\nIn search of light"
+        )
+        var series = saved
+        series.themes = AnimeThemes(openings: [AnimeTheme(title: "Harbor Light")])
+        series.themes.setLyrics(lyrics, for: slot)
+        preset.series = series
+        model.selectedPresetUID = preset.uid
+        model.expandedLyricsSlot = slot
+        model.sidebar = .presetsGlossary
+        try? await Task.sleep(for: .seconds(1))
+        capture(to: "\(dir)/preset-lyrics-\(mode).png")
+        guard let sample = await openSTTStudioSample(model: model) else { return }
+        let job = sample.job.uid, song = sample.cues[8], second = sample.cues[9]
+        model.assignPreset(preset, to: job)
+        fill(sample.cues[1])
+        song.song = SongTag(section: .op, isKaraoke: true)
+        song.zoneRaw = "top"
+        song.editedText = "Kaze no naka de kikocru"
+        (song.sttOriginal, song.sttRomanized, song.sttEnglish) = ("風の中で聞こえる", "Kaze no naka de kikoeru", "I hear it in the wind")
+        second.song = SongTag(section: .op)
+        second.editedText = "The voice of a distant sec"
+        (second.sttOriginal, second.sttRomanized, second.sttEnglish) = ("遠い海の声が", "Tooi umi no koe ga", "A distant sea calls")
+        model.sttCompareViewMode = .gallery
+        model.goToCue(song.uid)
+        _ = await wait { model.isGalleryVideoReady }
+        model.openThemeLyrics(for: job, section: song.song.section)
+        if await wait({ window.attachedSheet != nil }), let sheet = window.attachedSheet {
+            try? await Task.sleep(for: .seconds(0.8))
+            capture(to: "\(dir)/gallery-lyrics-sheet-\(mode).png", window: sheet, area: "lyrics-sheet")
+            await click(at: NSPoint(x: sheet.frame.width - 88, y: Space.xl + Space.md), in: sheet)
+        }
+        let applied = await wait { window.attachedSheet == nil && model.themeLyricsNotices[job]?.after.count == 2 }
+        report("lyrics-fix-\(mode)", applied, "The sheet did not apply both corrections")
+        model.themeLyricsSheet = nil
+        for (name, cue) in [("song", song), ("dialogue", sample.cues[1])] {
+            model.goToCue(cue.uid)
+            try? await Task.sleep(for: .seconds(0.8))
+            let note = GridProbes.shared.probes["probe:theme-lyrics-fixed"], picture = GridProbes.shared.probes["probe:stt-picture"]
+            report("lyrics-card-\(name)-\(mode)", (note?.x ?? 0) > (picture.map { $0.x + $0.width } ?? .infinity), "Notice outside editor")
+            capture(to: "\(dir)/gallery-lyrics-\(name)-\(mode).png")
+            checkOverflow(window, name: "lyrics-whole-\(name)-\(mode)")
+        }
+        model.sttCompareViewMode = .detailed
+        _ = await wait { model.galleryVideo == nil }
+        model.themeLyricsNotices[job] = nil
+        model.expandedLyricsSlot = nil
+        preset.series = saved
+        sample.remove(from: model.container.mainContext)
+        model.selectedJobUID = previous
+    }
+}

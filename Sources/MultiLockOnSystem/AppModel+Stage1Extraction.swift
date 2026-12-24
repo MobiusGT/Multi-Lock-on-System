@@ -334,6 +334,7 @@ extension AppModel {
     func syncSubtitleCues(from cached: [CachedStage1Cue], for job: ExtractionJob) {
         flushPendingCueEdits()
         seasonThemeNotices[job.uid] = nil
+        themeLyricsNotices[job.uid] = nil
         let existing = fetchCues(for: job.uid)
         for cue in existing {
             container.mainContext.delete(cue)

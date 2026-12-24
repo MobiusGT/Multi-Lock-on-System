@@ -101,6 +101,18 @@ final class ExtractionJob {
     var speakerCentroidsJSON: String? = nil
     /// 12-20b-1 optional manual per-cue inclusion/exclusion overrides for the Signs & Songs Track Builder.
     var trackCueInclusionOverridesJSON: String? = nil
+    /// Until a Show Preset is linked, the episode has one opening and one ending.
+    var localLyricsJSON: String? = nil
+
+    var localLyrics: [String: ThemeLyrics] {
+        get {
+            guard let json = localLyricsJSON else { return [:] }
+            return (try? JSONDecoder().decode([String: ThemeLyrics].self, from: Data(json.utf8))) ?? [:]
+        }
+        set {
+            localLyricsJSON = newValue.isEmpty ? nil : (try? JSONEncoder().encode(newValue)).map { String(decoding: $0, as: UTF8.self) }
+        }
+    }
     /// 12-22 optional per-job Vocal Isolation Before STT mode (`nil` inherits global Stage 1.5 setting, defaulting to `.off`).
     var vocalIsolationModeRawValue: String? = nil
     /// 12-16b explicit per-project opt-in for macOS CoreSpotlight indexing (default `false`; never affects Stage caches or `MasteringFingerprint`).

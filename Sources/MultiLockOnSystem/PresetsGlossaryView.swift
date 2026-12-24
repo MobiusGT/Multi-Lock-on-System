@@ -371,6 +371,8 @@ private struct PresetDetailEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
+            PresetThemeLyrics(preset: preset)
+                .gridProbe("reference-lyrics", area: "page", edge: "editor")
             identityAndZonesCard
                 .gridProbe("identity", area: "page", edge: "editor")
             styleSamplesCard

@@ -1381,6 +1381,17 @@ Acceptance:
 - [snap] `stt-classic` in Light and Dark at 880×560 and 1160×760. `stt-scroll` keeps the 95th percentile of a frame in Classic below 8.33 ms.
 Status: done
 
+### S-110 Reference Lyrics for openings and endings
+As a reviewer, I paste the lyrics once per song and fix tagged subtitles from the first episode onward.
+Checkpoint: `18n`
+Screens: presets-glossary, stt-compare
+Depends: S-057, S-109
+Acceptance:
+- [unit] Japanese, Romaji and English retain stanza breaks through preset saves, switches, archives and episode-to-preset transfer. Older songs open with empty lyrics.
+- [unit] S-057 TV cuts and aligned transcript readings guide corrections. Skip uncertain or locked text, signs, dialogue and other songs. Preserve tags and timing. Both Undo controls restore the lines and season template.
+- [snap] `theme-lyrics` shows the expanded preset, Gallery sheet and Gallery notice on song and dialogue in both appearances at 880×560 and 1160×760.
+Status: done
+
 ---
 
 ## Seed Data

@@ -344,7 +344,7 @@ public enum SeasonThemeTemplateEngine: Sendable {
         Set(zip(letters, letters.dropFirst()).map { String([$0, $1]) })
     }
 
-    private static func ratio(_ lhs: [Character], _ rhs: [Character]) -> Double {
+    static func ratio(_ lhs: [Character], _ rhs: [Character]) -> Double {
         guard !lhs.isEmpty, !rhs.isEmpty else { return 0 }
         return 1 - Double(GlossarySpellcheckSupport.editDistance(lhs, rhs)) / Double(max(lhs.count, rhs.count))
     }

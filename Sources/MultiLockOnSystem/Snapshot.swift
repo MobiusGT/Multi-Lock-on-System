@@ -203,6 +203,10 @@ enum Snapshot {
                     resize()
                     await captureSTTStudio(model: model, dir: dir, mode: mode, checks: mode == modes.last)
                 }
+                if only?.contains("theme-lyrics") == true {
+                    resize()
+                    await captureThemeLyrics(model: model, dir: dir, mode: mode)
+                }
                 if only?.contains("stt-stage") == true {
                     resize()
                     await captureSTTStage(model: model, dir: dir, mode: mode)
