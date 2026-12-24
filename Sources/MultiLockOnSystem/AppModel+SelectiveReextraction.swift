@@ -288,9 +288,13 @@ extension AppModel {
         selectiveReextractProcessBox = processBox
         let engineLabel = "\(finalEngineSlug) · \(finalModel)"
         let mediaResolution = engines.configuration.stage2MediaResolution.rawValue
-        let thinkingLevel = operation == .reRunQASlice
-            ? engines.configuration.stage35GeminiThinkingLevel.rawValue
-            : engines.configuration.stage2GeminiThinkingLevel.rawValue
+        // The sheet can choose another model than the one this level was set for.
+        let thinkingLevel = GeminiModelCatalog.clampedThinkingLevel(
+            operation == .reRunQASlice
+                ? engines.configuration.stage35GeminiThinkingLevel
+                : engines.configuration.stage2GeminiThinkingLevel,
+            for: finalModel
+        ).rawValue
         let temperature = operation == .reRunQASlice
             ? engines.configuration.stage35Temperature
             : engines.configuration.stage2Temperature

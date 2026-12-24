@@ -257,7 +257,7 @@ struct SelectiveReextractionAndShootoutTests {
             EngineShootoutCueInput(id: id2, index: 2, startMs: 3_000, endMs: 4_500, currentText: "old", referenceText: "今すぐ行こう！"),
         ]
 
-        let specStrong = EngineShootoutCandidateSpec(engineSlug: "geminiAPI", model: "gemini-4-hydrogen", label: "Engine Strong")
+        let specStrong = EngineShootoutCandidateSpec(engineSlug: "geminiAPI", model: "gemini-helium", label: "Engine Strong")
         let specWeak = EngineShootoutCandidateSpec(engineSlug: "paddleOCR", model: "rapidocr", label: "Engine Weak")
 
         let runStrong = EngineShootoutEngineRun(

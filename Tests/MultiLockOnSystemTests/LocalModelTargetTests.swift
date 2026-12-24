@@ -229,14 +229,14 @@ struct LocalModelTargetTests {
         let server = RemoteServerProfile(name: "LAN", baseURL: "http://192.168.1.20:8080/v1", kind: .llamaCpp)
         var configs: [EngineConfiguration] = []
         for engine in [Stage35QAEngine.geminiAPI, .openAICustom, .remoteLAN] {
-            for model in ["", "gemini-4-hydrogen", "claude-opus-5-6"] {
+            for model in ["", "gemini-helium", "claude-opus-5-6"] {
                 var config = configuration(qa: engine)
                 (config.stage35Model, config.stage35RemoteServerID) = (model, server.id)
                 configs.append(config)
             }
         }
         for engine in [TranslatorEngine.cloudLLM, .remoteLAN] {
-            for model in ["", "gemini-4-hydrogen", "gpt-6-luna", "claude-opus-5-6"] {
+            for model in ["", "gemini-helium", "gpt-6-luna", "claude-opus-5-6"] {
                 var config = configuration(qa: .disabled, translator: engine)
                 (config.translatorModel, config.stage25RemoteServerID) = (model, server.id)
                 configs.append(config)

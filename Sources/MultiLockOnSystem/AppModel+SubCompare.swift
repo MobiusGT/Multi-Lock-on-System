@@ -1384,8 +1384,14 @@ extension AppModel {
 
     func deleteSubCompareRow(rowID: UUID, undoManager: UndoManager? = nil) {
         guard let idx = subCompareRows.firstIndex(where: { $0.id == rowID }) else { return }
-        lastBatchSkippedLockedCount = subCompareRows[idx...idx].count { !$0.cueLocks.permits(structural: true) }
-        guard lastBatchSkippedLockedCount == 0 else { return }
+        let row = subCompareRows[idx]
+        // 19e: a locked line that belongs to no loaded track stays through every import and Clear, so Delete must remove it.
+        let isLeftover = row.cells.isEmpty
+        lastBatchSkippedLockedCount = isLeftover || row.cueLocks.permits(structural: true) ? 0 : 1
+        guard lastBatchSkippedLockedCount == 0 else {
+            subCompareStatusMessage = "This line is locked. Unlock its text and timing to delete it."
+            return
+        }
         let snapshot = subCompareRows
         subCompareRows.remove(at: idx)
         reindexSubCompareRows()
@@ -2890,7 +2896,9 @@ extension AppModel {
 
     func persistCurrentSubCompareSession() {
         guard !deletingSessionIDs.contains(subCompareSessionID) else { return }
-        guard !subCompareTracks.isEmpty || !subCompareRows.isEmpty else { return }
+        // 19e: a saved comparison that is empty now must be saved too, or its deleted lines return at the next launch.
+        guard !subCompareTracks.isEmpty || !subCompareRows.isEmpty || pendingSessionSave?.id == subCompareSessionID
+                || subCompareSavedSessions.contains(where: { $0.id == subCompareSessionID }) else { return }
         let snapshot = makeCurrentSubCompareSessionSnapshot()
         let store = subCompareSessionStore
         if Store.isOverridden {

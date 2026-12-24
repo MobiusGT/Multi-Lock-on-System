@@ -490,7 +490,7 @@ final class EngineManager {
     private static func validGeminiIDs(_ values: [String]) -> [String] {
         var seen = Set<String>()
         var ids: [String] = []
-        for id in values where GeminiModelCatalog.isValidSlug(id) &&
+        for id in values.map(GeminiModelCatalog.canonicalModelID) where GeminiModelCatalog.isValidSlug(id) &&
             !GeminiModelCatalog.isRetiring(id) && seen.insert(id).inserted {
             ids.append(id)
             if ids.count == 500 { break }

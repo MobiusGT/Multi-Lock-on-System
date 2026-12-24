@@ -65,7 +65,10 @@ public struct HostedModelDescriptor: Identifiable, Sendable {
         case GeminiModelCatalog.defaultCloudSTTModelID:
             pricingTier = .optionalFreeAPI
             freeTierSummary = "Optional Free API: 30 RPM / 300 RPD; >20 MB auto-uploads via Files API"
-        case "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite":
+        case GeminiModelCatalog.heliumModelID:
+            pricingTier = .optionalFreeAPI
+            freeTierSummary = "Optional Free API via Google AI Studio. Paid API: $1.50 per 1M input tokens and $7.50 per 1M output tokens. 1M context, up to 64K output."
+        case "gemini-3.8-flash", "gemini-3.5-flash-lite":
             pricingTier = .optionalFreeAPI
             freeTierSummary = "Optional Free API via Google AI Studio"
         case "deepl-pro", "deepl-free":
@@ -537,6 +540,10 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         var migrations: [String] = []
+        /// 19e: Gemini Helium takes the place of Gemini 4 Hydrogen without a notice.
+        func savedModel(_ key: CodingKeys) throws -> String? {
+            try c.decodeIfPresent(String.self, forKey: key).map(GeminiModelCatalog.canonicalModelID)
+        }
         func migrated(_ model: String, hosted: Bool) -> String {
             guard hosted, let replacement = HostedModelDescriptor.replacement(for: model) else { return model }
             let note = "\(model) → \(replacement)"
@@ -603,7 +610,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage15VocalIsolationMode = try c.decodeIfPresent(VocalIsolationMode.self, forKey: .stage15VocalIsolationMode) ?? .off
 
         stage2Engine = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2Engine) ?? .geminiAPI
-        stage2Model = try c.decodeIfPresent(String.self, forKey: .stage2Model) ?? GeminiModelCatalog.defaultVisionModelID
+        stage2Model = try savedModel(.stage2Model) ?? GeminiModelCatalog.defaultVisionModelID
         stage2Model = migratedVision(stage2Model, engine: stage2Engine)
         stage2MediaResolution = try c.decodeIfPresent(GeminiMediaResolution.self, forKey: .stage2MediaResolution) ?? .high
         let rawStage2Thinking = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .stage2GeminiThinkingLevel) ?? .low
@@ -618,14 +625,14 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         geminiMaxRateLimitWaitSeconds = try c.decodeIfPresent(Int.self, forKey: .geminiMaxRateLimitWaitSeconds) ?? 120
         enableStage2Escalation = try c.decodeIfPresent(Bool.self, forKey: .enableStage2Escalation) ?? false
         stage2EscalationProvider = try c.decodeIfPresent(Stage2VisionEngine.self, forKey: .stage2EscalationProvider) ?? .geminiAPI
-        stage2EscalationModel = try c.decodeIfPresent(String.self, forKey: .stage2EscalationModel) ?? GeminiModelCatalog.defaultQAModelID
+        stage2EscalationModel = try savedModel(.stage2EscalationModel) ?? GeminiModelCatalog.defaultQAModelID
         stage2EscalationModel = migratedVision(stage2EscalationModel, engine: stage2EscalationProvider)
         stage2EscalationRemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage2EscalationRemoteServerID)
         stage2EscalationMaxCues = min(max(1, try c.decodeIfPresent(Int.self, forKey: .stage2EscalationMaxCues) ?? 40), 200)
 
         romanizerEngine = try c.decodeIfPresent(RomanizerEngine.self, forKey: .romanizerEngine) ?? .deterministic
         translatorEngine = try c.decodeIfPresent(TranslatorEngine.self, forKey: .translatorEngine) ?? .cloudLLM
-        translatorModel = try c.decodeIfPresent(String.self, forKey: .translatorModel) ?? GeminiModelCatalog.defaultVisionModelID
+        translatorModel = try savedModel(.translatorModel) ?? GeminiModelCatalog.defaultVisionModelID
         translatorModel = migrated(translatorModel, hosted: translatorEngine == .cloudLLM)
         translatorModel = migratedLocalLLM(translatorModel, isLocalLLM: translatorEngine == .localLLM)
         stage25BatchSize = try c.decodeIfPresent(Int.self, forKey: .stage25BatchSize) ?? 25
@@ -633,7 +640,7 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
         stage25RemoteServerID = try c.decodeIfPresent(UUID.self, forKey: .stage25RemoteServerID)
 
         stage35Engine = try c.decodeIfPresent(Stage35QAEngine.self, forKey: .stage35Engine) ?? .geminiAPI
-        stage35Model = try c.decodeIfPresent(String.self, forKey: .stage35Model) ?? GeminiModelCatalog.defaultQAModelID
+        stage35Model = try savedModel(.stage35Model) ?? GeminiModelCatalog.defaultQAModelID
         stage35Model = migrated(stage35Model, hosted: stage35Engine.apiKeyAccount != nil)
         stage35Model = migratedLocalLLM(stage35Model, isLocalLLM: stage35Engine == .localLLM)
         let rawStage35Thinking = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .stage35GeminiThinkingLevel) ?? .medium

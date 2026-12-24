@@ -1,8 +1,8 @@
 import Foundation
 
-/// Gemini 4 `thinking_level` parameter. Note: `minimal` is intentionally omitted because
-/// Gemini 4 models reject `minimal`.
+/// Gemini `thinking_level` parameter, from the least to the most thinking. Only Gemini Helium accepts `minimal`.
 public enum GeminiThinkingLevel: String, CaseIterable, Identifiable, Codable, Sendable {
+    case minimal
     case low
     case medium
     case high
@@ -12,6 +12,7 @@ public enum GeminiThinkingLevel: String, CaseIterable, Identifiable, Codable, Se
 
     public var title: String {
         switch self {
+        case .minimal: "Minimal"
         case .low: "Low"
         case .medium: "Medium"
         case .high: "High"
@@ -29,18 +30,43 @@ public struct GeminiModelDescriptor: Identifiable, Hashable, Codable, Sendable {
 
     public init(id: String, displayName: String? = nil) {
         self.id = id
-        self.displayName = displayName ?? id
+        self.displayName = displayName ?? (id == GeminiModelCatalog.heliumModelID ? "Gemini Helium" : id)
     }
 }
 
-/// Manages curated Gemini 4 API slugs, supported `thinking_level` options, and live
-/// `/v1beta/models` response parsing & sorting (surfacing Gemini 4 first, excluding
+/// Paid API prices in US dollars and token limits of a hosted model.
+public struct HostedModelSpec: Hashable, Sendable {
+    public let inputPerMillion: Double
+    public let outputPerMillion: Double
+    public let contextTokens: Int
+    public let maxOutputTokens: Int
+
+    public func costUSD(inputTokens: Int, outputTokens: Int) -> Double {
+        (Double(inputTokens) * inputPerMillion + Double(outputTokens) * outputPerMillion) / 1_000_000
+    }
+}
+
+/// Manages curated Gemini API slugs, supported `thinking_level` options, and live
+/// `/v1beta/models` response parsing & sorting (surfacing Gemini Helium and Gemini 4 first, excluding
 /// deprecated `gemini-4-argon` and non-generateContent models).
 public enum GeminiModelCatalog: Sendable {
     public static let modelsEndpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/models")!
 
+    public static let heliumModelID = "gemini-helium"
+
+    /// The same numbers as `MODELS` in the worker's `gemini.py`.
+    public static let heliumSpec = HostedModelSpec(
+        inputPerMillion: 1.50, outputPerMillion: 7.50, contextTokens: 1_000_000, maxOutputTokens: 65_536
+    )
+
+    /// Settings saved before 19e name Gemini 4 Hydrogen, which Gemini Helium replaced. Every other name stays as it is.
+    public static func canonicalModelID(_ id: String) -> String {
+        let raw = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return raw == "gemini-4-hydrogen" || raw == "models/gemini-4-hydrogen" ? heliumModelID : id
+    }
+
     /// Fast, 1M-context multimodal default for Stage 2 Vision OCR and Stage 2.5 Translation.
-    public static let defaultVisionModelID = "gemini-4-hydrogen"
+    public static let defaultVisionModelID = heliumModelID
     /// Free-tier default for Stage 3.5 Translation QA and Line Polish.
     public static let defaultQAModelID = defaultVisionModelID
     /// Optional Gemini Cloud STT slug for Stage 1.5.
@@ -63,10 +89,10 @@ public enum GeminiModelCatalog: Sendable {
             || deprecatedModelIDs.contains { slug == $0 || slug.hasPrefix($0 + "-") }
     }
 
-    /// Curated Gemini API model defaults ordered by recommended role (Gemini 4 first,
+    /// Curated Gemini API model defaults ordered by recommended role (Gemini Helium and Gemini 4 first,
     /// followed by low-cost / high-volume Gemini 3.x fallbacks).
     public static let fallbackModels: [String] = [
-        "gemini-4-hydrogen",
+        heliumModelID,
         "gemini-4-neon",
         "gemini-4-carbon",
         "gemini-3.8-flash",
@@ -74,10 +100,11 @@ public enum GeminiModelCatalog: Sendable {
     ]
 
     /// Supported `thinking_level` values for a Gemini model slug.
-    /// `gemini-4-carbon` supports `low`, `medium`, `high`; `gemini-4-hydrogen` and
-    /// `gemini-4-neon` also support `xhigh`. Never includes `minimal`.
+    /// `gemini-4-carbon` supports `low`, `medium`, `high`; `gemini-4-neon` also supports `xhigh`, and
+    /// `gemini-helium` supports `xhigh` and `minimal`.
     public static func supportedThinkingLevels(for modelID: String) -> [GeminiThinkingLevel] {
-        let lower = modelID.lowercased()
+        let lower = canonicalModelID(modelID).lowercased()
+        if lower == heliumModelID || lower == "models/" + heliumModelID { return GeminiThinkingLevel.allCases }
         if lower.contains("carbon") {
             return [.low, .medium, .high]
         }
@@ -85,7 +112,7 @@ public enum GeminiModelCatalog: Sendable {
     }
 
     /// Clamps a selected `thinking_level` so switching to a model like `gemini-4-carbon`
-    /// never leaves an unsupported level (`xhigh`) active.
+    /// never leaves an unsupported level (`minimal` or `xhigh`) active.
     public static func clampedThinkingLevel(
         _ level: GeminiThinkingLevel,
         for modelID: String
@@ -94,7 +121,7 @@ public enum GeminiModelCatalog: Sendable {
         if supported.contains(level) {
             return level
         }
-        return supported.last ?? .high
+        return (level == .minimal ? supported.first : supported.last) ?? .low
     }
 
     public static func makeListModelsRequest(apiKey: String, pageToken: String? = nil) -> URLRequest {
@@ -148,9 +175,10 @@ public enum GeminiModelCatalog: Sendable {
         for item in items {
             let methods = item.supportedGenerationMethods ?? []
             guard methods.contains("generateContent") else { continue }
-            let slug = item.name.hasPrefix("models/")
+            let listed = item.name.hasPrefix("models/")
                 ? String(item.name.dropFirst("models/".count))
                 : item.name
+            let slug = canonicalModelID(listed)
             let lower = slug.lowercased()
             guard isValidSlug(slug) else { continue }
             // Exclude deprecated slugs (e.g. gemini-4-argon) and non-vision utility models.
@@ -163,7 +191,7 @@ public enum GeminiModelCatalog: Sendable {
                 continue
             }
             guard seen.insert(slug).inserted else { continue }
-            filtered.append(GeminiModelDescriptor(id: slug, displayName: item.displayName.map { String($0.prefix(200)) }))
+            filtered.append(GeminiModelDescriptor(id: slug, displayName: slug == listed ? item.displayName.map { String($0.prefix(200)) } : nil))
             if filtered.count == 500 { break }
         }
 
@@ -180,7 +208,7 @@ public enum GeminiModelCatalog: Sendable {
     }
 
     /// Computes a deterministic descending version tuple `(major, minor, tierRank, stabilityRank)`
-    /// sorting Gemini 4 (`hydrogen` > `neon` > `carbon` > other Gemini 4) ahead of Gemini 3.x.
+    /// sorting Gemini Helium, then Gemini 4 (`neon` > `carbon` > other Gemini 4) ahead of Gemini 3.x.
     public static func sortKey(for modelID: String) -> (Int, Int, Int, Int) {
         let lower = modelID.lowercased()
         let pattern = /gemini-(\d+)(?:\.(\d+))?/
@@ -192,7 +220,8 @@ public enum GeminiModelCatalog: Sendable {
         }
 
         let tierRank: Int
-        if lower.contains("hydrogen") {
+        if lower.contains("helium") {
+            major = max(major, 4)  // The name has no version number.
             tierRank = 7
         } else if lower.contains("neon") {
             tierRank = 6

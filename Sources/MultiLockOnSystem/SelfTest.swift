@@ -222,11 +222,11 @@ enum SelfTest {
 
             // 11. Pre-M3 & Pre-M5 Polish: RAM+Storage specs, custom Model Cache Directory, LAN servers, Gemini 4 defaults
             check(
-                "Stage 2 defaults to gemini-4-hydrogen (low thinking) and Stage 3.5 to gemini-4-hydrogen (medium thinking)",
-                model.engines.configuration.stage2Model == "gemini-4-hydrogen"
+                "Stage 2 defaults to gemini-helium (low thinking) and Stage 3.5 to gemini-helium (medium thinking)",
+                model.engines.configuration.stage2Model == "gemini-helium"
                     && model.engines.configuration.stage2GeminiThinkingLevel == .low
                     && model.engines.configuration.stage35Model == GeminiModelCatalog.defaultQAModelID
-                    && GeminiModelCatalog.defaultQAModelID == "gemini-4-hydrogen"
+                    && GeminiModelCatalog.defaultQAModelID == "gemini-helium"
                     && model.engines.configuration.stage35GeminiThinkingLevel == .medium
             )
             let customCacheDir = FileManager.default.temporaryDirectory

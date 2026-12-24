@@ -291,3 +291,32 @@ extension PresetSavingTests {
         #expect(second.series.themes[slot] == nil)
     }
 }
+
+extension PresetSavingTests {
+    @Test("19e Reference Lyrics are as tall as their text, without a scroll view of their own, and collapse again")
+    func expandingLyrics() async throws {
+        let (page, first, _, _) = try Self.page()
+        defer { page.close() }
+        let slot = ThemeSlot(.op, 1), model = page.model
+        let short = "青い列車", full = (1...90).map { "次の駅でまた会おう \($0)" }.joined(separator: "\n")
+        first.series.themes.setLyrics(ThemeLyrics(japaneseLyrics: short), for: slot)
+        model.expandedLyricsSlot = slot
+        func editor(_ text: String) -> NSTextView? {
+            page.views(NSTextView.self, in: page.window.contentView).first { $0.string == text }
+        }
+        try await page.wait("The short lyrics") { (editor(short)?.frame.height ?? 0) > 0 }
+        let box = try #require(editor(short)), low = box.frame.height
+        page.window.makeFirstResponder(box)
+        box.insertText(full, replacementRange: NSRange(location: 0, length: (short as NSString).length))
+        func content() -> CGFloat { box.layoutManager.map { $0.usedRect(for: box.textContainer!).maxY } ?? .infinity }
+        try await page.wait("All 90 lines fit") { content() > 90 * 13 && box.frame.height >= content() }
+        #expect(box.frame.height > low && box.frame.height < content() + 8)
+        // The scroll view around it, if any, belongs to the page.
+        #expect(box.enclosingScrollView?.documentView !== box)
+        box.insertText(short, replacementRange: NSRange(location: 0, length: (full as NSString).length))
+        try await page.wait("The box shrinks") { box.frame.height == low }
+        model.expandedLyricsSlot = nil
+        try await page.wait("Collapsed") { editor(short) == nil }
+        #expect(first.series.themes[slot]?.japaneseLyrics == short)
+    }
+}

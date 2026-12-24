@@ -156,3 +156,83 @@ extension SeasonThemeLyricsTests {
         }
     }
 }
+
+/// 19e: a 30-line song whose TV cut has ten lines. Each language can come as either version.
+extension SeasonThemeLyricsTests {
+    private enum Size { case tv, full }
+
+    private static let cut = [0, 1, 2, 3, 6, 7, 8, 27, 28, 29]
+    private static let sung = ["Atashi suki ni naru tameni", "Ashita no sora", "Hashiru densha", "Yoru no tobira", "Kaze no naka de",
+                               "Hikari o sagasu", "Niji no mukou", "Minato ni kaeru", "Hoshi ga mieru", "Kitto aeru yo"]
+    private static let japanese = ["あたし好きになるために", "明日の空を見る", "走る電車の窓", "夜の扉をあける", "風の中で歌う",
+                                   "光をさがす旅", "虹のむこうまで", "港にかえる船", "星がみえる丘", "きっと会えるよ"]
+    private static let english = ["So that I can fall in love", "Tomorrow’s sky", "A speeding train", "Door into night", "Inside the wind",
+                                  "Find the light", "Beyond the rainbow", "Back to the harbor", "Stars in sight", "We’ll meet again"]
+
+    private func sheet(_ excerpts: [String], _ size: Size, omitted: String) -> String {
+        (0..<30).compactMap { i -> String? in
+            guard let k = Self.cut.firstIndex(of: i) else {
+                return size == .tv ? nil : (i.isMultiple(of: 6) ? "\n" : "") + "\(omitted)\(i)"
+            }
+            return ([6, 27].contains(i) && size == .tv || i.isMultiple(of: 6) ? "\n" : "") + excerpts[k]
+        }.joined(separator: "\n")
+    }
+
+    /// Stands in for S-057, or runs it when `MLS_KARAOKE_FIXTURE` names the worker folder.
+    private func align(_ request: WorkerAlignKaraokePayload) async throws -> KaraokeDocument? {
+        if let path = ProcessInfo.processInfo.environment["MLS_KARAOKE_FIXTURE"] {
+            return try await WorkerProcessClient.alignKaraoke(
+                request, launch: .venvPython(workerDirectory: URL(filePath: path, directoryHint: .isDirectory)))
+        }
+        #expect([10, 30].contains(request.lyrics.count))
+        return KaraokeDocument(sourceLineCount: request.lyrics.count,
+                               selectedLineIndices: request.lyrics.count == 30 ? Self.cut : Array(0..<10),
+                               asrAnchoredLineCount: request.asrSegments.count, lines: [])
+    }
+
+    @Test("Any mix of TV-size and full-size sheets fixes the same lines", arguments: 0..<8)
+    func mixedSizes(_ mask: Int) async throws {
+        let sizes = (0..<3).map { mask & (1 << $0) == 0 ? Size.tv : .full }
+        let lyrics = ThemeLyrics(japaneseLyrics: sheet(Self.japanese, sizes[0], omitted: "うたわない歌詞の行"),
+                                 romajiLyrics: sheet(Self.sung, sizes[1], omitted: "Utawanai gyou "),
+                                 englishLyrics: sheet(Self.english, sizes[2], omitted: "Omitted stanza line "))
+        var top: [ThemeLyricCue] = [], bottom: [ThemeLyricCue] = []
+        for k in Self.sung.indices {
+            // Line 5 is unreadable in both languages on screen. Only the sung Japanese says which line it is.
+            top.append(line(k == 5 ? "#?" : String(Self.sung[k].dropLast()) + "x", k * 9_000, karaoke: true, jp: Self.japanese[k]))
+            bottom.append(line(k == 5 ? "xxxxxx" : String(Self.english[k].dropLast()) + "x", k * 9_000))
+        }
+        let plan = try await SeasonThemeTemplateEngine.lyricPlan(lyrics, slot: op, assignment: .slot(op), cues: top + bottom, align: align)
+        for k in Self.sung.indices {
+            #expect(plan.changes[top[k].cue.id] == Self.sung[k], "romaji \(k)")
+            #expect(plan.changes[bottom[k].cue.id] == Self.english[k], "english \(k)")
+        }
+        #expect(plan.skipped == 0)
+    }
+
+    @Test("Equal line numbers of a TV-size and a full-size sheet never link by themselves")
+    func noLinkWithoutEvidence() async throws {
+        let lyrics = ThemeLyrics(japaneseLyrics: sheet(Self.japanese, .tv, omitted: ""),
+                                 englishLyrics: sheet(Self.english, .full, omitted: "Omitted stanza line "))
+        // TV line 4 is full line 6. Line 4 of the full sheet is not in the episode.
+        let cue = line("xxxxxx", jp: Self.japanese[4])
+        let plan = try await SeasonThemeTemplateEngine.lyricPlan(lyrics, slot: op, assignment: .slot(op), cues: [cue], align: align)
+        #expect(plan.changes.isEmpty && plan.skipped == 1)
+    }
+
+    @Test("Two sheets with equal stanzas but other lines do not count as one version")
+    func equalStanzasOtherLines() async throws {
+        // Both have four lines in one stanza. The English one leaves out the first line and goes on for one more.
+        let lyrics = ThemeLyrics(romajiLyrics: Self.sung[0...3].joined(separator: "\n"),
+                                 englishLyrics: Self.english[1...4].joined(separator: "\n"))
+        var cues: [ThemeLyricCue] = []
+        for k in 0...3 {
+            cues.append(line(Self.sung[k], k * 9_000, karaoke: true))
+            cues.append(line(k == 0 || k == 2 ? "xxxxxx" : Self.english[k], k * 9_000))
+        }
+        let plan = try await SeasonThemeTemplateEngine.lyricPlan(lyrics, slot: op, assignment: .slot(op), cues: cues) { _ in nil }
+        // Nothing may put English line 0, “Tomorrow’s sky”, under romaji line 0.
+        #expect(plan.changes[cues[1].cue.id] == nil)
+        #expect(plan.changes.values.allSatisfy { $0 == Self.english[2] })
+    }
+}

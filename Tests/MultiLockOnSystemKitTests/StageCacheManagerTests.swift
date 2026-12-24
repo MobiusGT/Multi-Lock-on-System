@@ -5,7 +5,7 @@ import Testing
 @Suite("StageCacheManager")
 struct StageCacheManagerTests {
     private func makeInputs(
-        stage2Model: String = "gemini-4-hydrogen",
+        stage2Model: String = "gemini-helium",
         glossaryTerms: [String] = ["Lockon Stratos", "Ptolemaios"],
         includeGlossaryInSTTVocabulary: Bool = true
     ) -> StageCacheInputs {

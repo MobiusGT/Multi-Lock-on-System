@@ -2029,7 +2029,7 @@ public struct WorkerSelectiveReextractPayload: Equatable, Codable, Sendable {
         jobID: String,
         operation: String,
         engine: String = "geminiAPI",
-        model: String = "gemini-4-hydrogen",
+        model: String = GeminiModelCatalog.defaultVisionModelID,
         asrFamily: String? = nil,
         mediaResolution: String = "HIGH",
         thinkingLevel: String = "low",

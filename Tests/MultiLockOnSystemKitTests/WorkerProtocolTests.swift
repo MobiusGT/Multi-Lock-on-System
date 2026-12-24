@@ -131,11 +131,11 @@ struct WorkerProtocolTests {
     @Test("NDJSON codec encodes single-line requests and decodes all event kinds cleanly")
     func ndjsonCodecRoundTrip() throws {
         let requests: [WorkerRequest] = [
-            .testEngine(WorkerTestEnginePayload(stage: "stage2VisionOCR", engine: "geminiAPI", model: "gemini-4-hydrogen", apiKeyPresent: true)),
+            .testEngine(WorkerTestEnginePayload(stage: "stage2VisionOCR", engine: "geminiAPI", model: "gemini-helium", apiKeyPresent: true)),
             .stage1(WorkerStage1Payload(jobID: "job-1", videoPath: "/tmp/a.mkv", engine: "paddleOCR", outputDir: "/tmp/out")),
             .stage15STT(WorkerStage15STTPayload(jobID: "job-1", audioWavPath: "/tmp/a.wav", sourceLanguage: "jpn", engine: "mlxWhisper", model: "kotoba", outputDir: "/tmp/out")),
-            .stage2OCR(WorkerStage2OCRPayload(jobID: "job-1", engine: "geminiAPI", model: "gemini-4-hydrogen", cues: [WorkerCueInput(id: "c1", index: 1, startMs: 500, endMs: 2000, cropPath: "/tmp/c1.png", stage1Text: "Hello")], outputDir: "/tmp/out")),
-            .stage25Enrich(WorkerStage25EnrichPayload(jobID: "job-1", sourceLanguage: "jpn", romanizerEngine: "deterministic", translatorEngine: "cloudLLM", translatorModel: "gemini-4-hydrogen", segments: [WorkerSTTSegmentInput(id: "s1", startMs: 500, endMs: 2000, language: "jpn", text: "こんにちは")], outputDir: "/tmp/out")),
+            .stage2OCR(WorkerStage2OCRPayload(jobID: "job-1", engine: "geminiAPI", model: "gemini-helium", cues: [WorkerCueInput(id: "c1", index: 1, startMs: 500, endMs: 2000, cropPath: "/tmp/c1.png", stage1Text: "Hello")], outputDir: "/tmp/out")),
+            .stage25Enrich(WorkerStage25EnrichPayload(jobID: "job-1", sourceLanguage: "jpn", romanizerEngine: "deterministic", translatorEngine: "cloudLLM", translatorModel: "gemini-helium", segments: [WorkerSTTSegmentInput(id: "s1", startMs: 500, endMs: 2000, language: "jpn", text: "こんにちは")], outputDir: "/tmp/out")),
             .stage35QA(WorkerStage35QAPayload(jobID: "job-1", sourceLanguage: "jpn", engine: "geminiAPI", model: "gemini-4-neon", cues: [WorkerQACueInput(id: "c1", index: 1, startMs: 500, endMs: 2000, ocrText: "Hello")], outputDir: "/tmp/out")),
         ]
 

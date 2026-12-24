@@ -97,7 +97,7 @@ struct OriginalCCAndPolishProtocolTests {
 
         let payload = WorkerPolishLinePayload(
             engine: "geminiAPI",
-            model: "gemini-4-hydrogen",
+            model: "gemini-helium",
             sourceLanguage: "jpn",
             currentMasterText: "Let us go quickly!",
             candidateLines: [

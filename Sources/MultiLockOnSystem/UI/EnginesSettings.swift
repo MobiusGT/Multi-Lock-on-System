@@ -875,12 +875,12 @@ private struct Stage2Card: View {
                                     }
                                 }
                             ),
-                            help: "Gemini 4 thinking_level sent with Stage 2 OCR requests (Low is fastest and lowest cost for verbatim OCR)"
+                            help: "Gemini thinking_level sent with Stage 2 OCR requests (Low is fastest and lowest cost for verbatim OCR)"
                         ) { $0.title }
 
                         InfoPopoverButton(
                             title: "Gemini Thinking Level",
-                            message: "Controls Gemini 4 reasoning depth (thinking_level):\n\n• Low (Default for OCR): Fast, low-cost verbatim transcription\n• Medium / High: Deeper disambiguation for ambiguous fonts or dual speakers\n• XHigh: Maximum reasoning depth (supported on gemini-4-hydrogen and gemini-4-neon; gemini-4-carbon supports Low–High)\n\nMulti Lock-on System never sends 'minimal', which Gemini 4 rejects."
+                            message: "Controls Gemini reasoning depth (thinking_level):\n\n• Minimal: Fastest, with the fewest thinking tokens (gemini-helium only)\n• Low (Default for OCR): Fast, low-cost verbatim transcription\n• Medium / High: Deeper disambiguation for ambiguous fonts or dual speakers\n• XHigh: Maximum reasoning depth (supported on gemini-helium and gemini-4-neon; gemini-4-carbon supports Low–High)\n\nThinking tokens are billed as output."
                         )
                     }
 
@@ -1316,12 +1316,12 @@ private struct Stage35Card: View {
                                         }
                                     }
                                 ),
-                                help: "Gemini 4 thinking_level for Stage 3.5 Translation QA (Medium or High recommended for idiom review)"
+                                help: "Gemini thinking_level for Stage 3.5 Translation QA (Medium or High recommended for idiom review)"
                             ) { $0.title }
 
                             InfoPopoverButton(
                                 title: "QA Thinking Level",
-                                message: "Medium or High gives Gemini 4 room to compare idioms and cultural nuance between the source audio transcript and OCR subtitles without rewriting lines automatically. gemini-4-carbon supports Low–High; gemini-4-hydrogen and gemini-4-neon also support XHigh."
+                                message: "Medium or High gives Gemini room to compare idioms and cultural nuance between the source audio transcript and OCR subtitles without rewriting lines automatically. gemini-4-carbon supports Low–High, gemini-4-neon also supports XHigh, and gemini-helium supports Minimal–XHigh."
                             )
                         }
                     }

@@ -1,3 +1,4 @@
+import AppKit
 import MultiLockOnSystemKit
 import SwiftUI
 
@@ -39,17 +40,25 @@ private struct ReferenceLyricsEditor: View {
             .labelsHidden()
             .pickerStyle(.segmented)
             .help("Choose which lyrics to edit")
-            TextEditor(text: Binding(get: { lyrics[keyPath: field] }, set: { lyrics[keyPath: field] = $0 }))
-                .id(language)
-                .focused($focused)
-                .font(.body)
-                .autocorrectionDisabled()
-                .scrollContentBackground(.hidden)
-                .padding(Space.xs)
-                .frame(height: inSheet ? 184 : 112)
-                .background(Surface.logBackground, in: RoundedRectangle(cornerRadius: Radius.sm))
-                .overlay(RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(Surface.hairline))
-                .accessibilityLabel("\(language.rawValue) lyrics")
+            let text = Binding(get: { lyrics[keyPath: field] }, set: { lyrics[keyPath: field] = $0 })
+            Group {
+                if inSheet {
+                    // A sheet cannot grow past the window, so this box scrolls.
+                    TextEditor(text: text)
+                        .focused($focused)
+                        .font(.body)
+                        .autocorrectionDisabled()
+                        .scrollContentBackground(.hidden)
+                        .accessibilityLabel("\(language.rawValue) lyrics")
+                        .frame(height: 176)
+                } else {
+                    ExpandingLyricsText(text: text, label: "\(language.rawValue) lyrics", minHeight: 104, onLeave: onLeave)
+                }
+            }
+            .id(language)
+            .padding(Space.xs)
+            .background(Surface.logBackground, in: RoundedRectangle(cornerRadius: Radius.sm))
+            .overlay(RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(Surface.hairline))
             Text("JP \(count(lyrics.japaneseLyrics)) · Romaji \(count(lyrics.romajiLyrics)) · EN \(count(lyrics.englishLyrics))")
                 .font(.caption.monospacedDigit().weight(.medium))
                 .padding(.horizontal, Space.sm)
@@ -63,6 +72,77 @@ private struct ReferenceLyricsEditor: View {
         }
         .onChange(of: focused) { if !focused { onLeave() } }
         .onDisappear(perform: onLeave)
+    }
+}
+
+/// 19e: a text box as tall as its text. It has no scroll view of its own, so the page scrolls over it and follows the cursor.
+private struct ExpandingLyricsText: NSViewRepresentable {
+    @Binding var text: String
+    let label: String
+    let minHeight: CGFloat
+    let onLeave: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSTextView {
+        let view = NSTextView(usingTextLayoutManager: false)
+        view.delegate = context.coordinator
+        view.drawsBackground = false
+        view.isRichText = false
+        view.allowsUndo = true
+        // Lyrics keep the exact characters pasted.
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.isAutomaticTextReplacementEnabled = false
+        view.isAutomaticSpellingCorrectionEnabled = false
+        view.font = .preferredFont(forTextStyle: .body)
+        view.textColor = .labelColor
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = false
+        view.textContainerInset = .zero
+        view.textContainer?.widthTracksTextView = true
+        view.string = text
+        view.setAccessibilityLabel(label)
+        return view
+    }
+
+    func updateNSView(_ view: NSTextView, context: Context) {
+        context.coordinator.parent = self
+        guard view.string != text else { return }
+        view.string = text
+        context.coordinator.typing.removeAllActions()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView view: NSTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0,
+              let container = view.textContainer, let layout = view.layoutManager else { return nil }
+        let current = container.size
+        defer { if container.size != current { container.size = current } }
+        let measured = CGSize(width: width, height: .greatestFiniteMagnitude)
+        if current != measured { container.size = measured }
+        layout.ensureLayout(for: container)
+        let height = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
+        return CGSize(width: width, height: max(minHeight, height.rounded(.up)))
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: ExpandingLyricsText
+        /// Typing has its own history. The saved lyrics are one step in the window's.
+        let typing = UndoManager()
+
+        init(_ parent: ExpandingLyricsText) { self.parent = parent }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { typing }
+
+        func textDidChange(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView else { return }
+            parent.text = view.string
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            typing.removeAllActions()
+            parent.onLeave()
+        }
     }
 }
 
