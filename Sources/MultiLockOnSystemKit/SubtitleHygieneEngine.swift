@@ -74,7 +74,7 @@ public struct SubtitleHygieneFinding: Identifiable, Equatable, Sendable {
 public struct SubtitleHygieneReport: Equatable, Sendable {
     /// Only cues with a warning that nobody dismissed.
     public var findings: [UUID: [SubtitleHygieneFinding]] = [:]
-    /// Cues that **Auto-Fix Hygiene** can change.
+    /// Cues that **Fix Formatting** can change.
     public var fixableCount = 0
     /// Cues it would change if their text were not locked.
     public var lockedCount = 0
@@ -84,7 +84,7 @@ public struct SubtitleHygieneReport: Equatable, Sendable {
     public init() {}
 }
 
-/// What **Auto-Fix Hygiene** changes.
+/// What **Fix Formatting** changes.
 public struct SubtitleHygieneBatch: Equatable, Sendable {
     public var fixes: [SubtitleQCFixResolution] = []
     /// Cues with a problem that stays because their text is locked.
@@ -103,7 +103,7 @@ public struct SubtitlePunctuationSpan: Equatable, Sendable {
     public var fixedText: String
 }
 
-/// The punctuation and spacing checks behind the warnings in STT Compare, Pre-Export Subtitle QC and **Auto-Fix Hygiene**.
+/// The punctuation and spacing checks behind the warnings in STT Compare, Pre-Export Subtitle QC and **Fix Formatting**.
 ///
 /// Every rule is a fixed pattern. A fix changes only spaces, punctuation marks and missing italic closers outside `{…}` and
 /// `<i>` tags, never a word. What can be correct is never reported: abbreviations, times, file names, `.45`, `?!`, `!!`,
@@ -128,7 +128,7 @@ public enum SubtitleHygieneEngine {
         }
     }
 
-    /// The warnings of a whole workspace, and what **Auto-Fix Hygiene** can do about them.
+    /// The warnings of a whole workspace, and what **Fix Formatting** can do about them.
     public static func report(for cues: [SubtitleQCCueInput]) -> SubtitleHygieneReport {
         var report = SubtitleHygieneReport()
         for cue in cues {

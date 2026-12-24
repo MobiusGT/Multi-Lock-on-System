@@ -103,7 +103,7 @@ struct PopOutPlayerWindowView: View {
         ContentUnavailableView(
             "Video & Theater Monitor Ready",
             systemImage: "display",
-            description: Text("Click Pop Out Monitor from Flagged Review, STT Compare, Sub Compare, or Theater QC to mirror playback onto this display.")
+            description: Text("Click Pop Out Monitor from Flagged Review, Sub Review, Sub Compare, or Theater QC to mirror playback onto this display.")
         )
         .padding(Space.xl)
     }

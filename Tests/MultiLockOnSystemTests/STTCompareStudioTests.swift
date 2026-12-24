@@ -612,7 +612,7 @@ final class STTCompareStudioTests {
     @Test("Fix repairs one line in one undo step and leaves locked text alone")
     func fixesOneLine() throws {
         let messy = try add("What ??  Really..", 1_000, 2_000), other = try add("Two  spaces", 2_000, 3_000)
-        checkUndo("Fix Hygiene") {
+        checkUndo("Fix Formatting") {
             #expect(model.fixHygiene(uid: messy.uid, undoManager: undo) == HygieneFixResult(fixed: 1))
         }
         #expect(texts == ["What?? Really...", "Two  spaces"])
@@ -625,7 +625,7 @@ final class STTCompareStudioTests {
         #expect(states == before && !undo.canUndo && model.lastBatchSkippedLockedCount == 1)
     }
 
-    @Test("Auto-Fix Hygiene repairs every open warning in one undo step and says what it skipped")
+    @Test("Fix Formatting repairs every open warning in one undo step and says what it skipped")
     func fixesEveryLine() throws {
         try add("Two  spaces", 1_000, 2_000)
         try add("Fine as it is, Dr. Mori... right?!", 2_000, 3_000)
@@ -633,7 +633,7 @@ final class STTCompareStudioTests {
         try add("Locked  times", 4_000, 5_000, locks: [.timing])
         let dismissed = try add("Kept  this way", 5_000, 6_000)
         model.dismissHygiene(uid: dismissed.uid)
-        checkUndo("Auto-Fix Hygiene") {
+        checkUndo("Fix Formatting") {
             let result = model.autoFixHygiene(in: .job(job.uid), undoManager: undo)
             #expect(result == HygieneFixResult(fixed: 2, skippedLocked: 1))
             #expect(result.message == "Fixed 2 lines. 1 line with locked text skipped" && model.lastBatchSkippedLockedCount == 1)
@@ -676,7 +676,7 @@ final class STTCompareStudioTests {
         #expect(!model.restoreDismissedHygiene(for: job.uid), "Nothing is left to restore")
     }
 
-    @Test("Auto-Fix Hygiene also works on the Master track of Sub Compare")
+    @Test("Fix Formatting also works on the Master track of Sub Compare")
     func fixesSubCompare() {
         defer { model.pendingSessionSave?.work.wait() }
         func row(_ index: Int, _ text: String) -> SubCompareRow {

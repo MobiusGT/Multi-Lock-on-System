@@ -50,7 +50,7 @@ enum LayoutMetric {
     nonisolated static let compareNarrowPlaceWidth: CGFloat = 156
     nonisolated static let compareNarrowEditorWidth: CGFloat = 236
 
-    /// 18o: from here on, everything above the list of STT Compare has its full title.
+    /// 18o: from here on, **Time | Frames** has the frame rate of the episode beside it.
     static let sttHeaderRoomyWidth: CGFloat = 800
     /// 18o: from here on, the controls below a video have room for `F 2001 / 34512`.
     static let frameCountWidth: CGFloat = 312

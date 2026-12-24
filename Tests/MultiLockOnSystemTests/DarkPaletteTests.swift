@@ -1,4 +1,5 @@
 import AppKit
+import MultiLockOnSystemKit
 import SwiftUI
 import Testing
 @testable import MultiLockOnSystem
@@ -100,7 +101,7 @@ struct DarkPaletteTests {
         let inks: [(String, NSColor)] = [
             ("primary", .labelColor), ("secondary", .secondaryLabelColor), ("quiet", NSColor(Surface.quietText)), ("text box", .controlTextColor),
         ]
-        let tones: [StatusTone] = [.ready, .warning, .error, .info, .sign, .song]
+        let tones: [StatusTone] = [.ready, .warning, .error, .info, .sign, .opening, .ending, .karaoke]
         for ground in try grounds(name) {
             for (ink, color) in inks {
                 let ratio = try resolve(color, name).contrast(on: ground.color)
@@ -116,6 +117,30 @@ struct DarkPaletteTests {
             }
             // The dots under a word and the line under a comma are drawn, not read.
             for ink in [Surface.danger, Surface.warning] { #expect(try resolve(ink, name).contrast(on: ground.color) >= 3) }
+        }
+    }
+
+    @Test("18q: OP is indigo, ED pink and karaoke teal, readable and unlike each other and every status", arguments: [NSAppearance.Name.aqua, .darkAqua])
+    func songs(_ name: NSAppearance.Name) throws {
+        /// The angle on the color wheel: 0 is red, 120 green and 240 blue.
+        func hue(_ color: Color) throws -> Double {
+            let color = try resolve(color, name)
+            return Double(NSColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: 1).hueComponent) * 360
+        }
+        func distance(_ one: Double, _ other: Double) -> Double { min(abs(one - other), 360 - abs(one - other)) }
+        #expect([LineMark.op, .ed, .karaoke].map(\.tone) == [.opening, .ending, .karaoke])
+        #expect([SongSection.op, .ed].map(\.tone) == [.opening, .ending])
+        let songs = [Surface.opening, Surface.ending, Surface.karaoke], hues = try songs.map(hue)
+        #expect((240...265).contains(hues[0]) && (310...335).contains(hues[1]) && (165...185).contains(hues[2]), "\(hues)")
+        // Blue is a selection and Top, and the others are Verified, a lock or a warning, and the trash.
+        for other in try [Surface.info, Surface.success, Surface.warning, Surface.danger, Color(hex: 0x0A84FF)].map(hue) {
+            #expect(hues.allSatisfy { distance($0, other) >= 20 }, "\(other): \(hues)")
+        }
+        for tone in [StatusTone.opening, .ending, .karaoke] {
+            for ground in try grounds(name) {
+                let ink = try resolve(tone.foreground, name), badge = try resolve(tone.fill, name).over(ground.color)
+                #expect(ink.contrast(on: ground.color) >= 4.5 && ink.contrast(on: badge) >= 4.5, "\(tone) on \(ground.name): \(ink.contrast(on: badge))")
+            }
         }
     }
 

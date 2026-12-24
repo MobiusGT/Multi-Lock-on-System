@@ -20,7 +20,7 @@ struct CueReveal: Equatable {
     var isCentered = true
 }
 
-/// What **Fix** or **Auto-Fix Hygiene** did.
+/// What **Fix** or **Fix Formatting** did.
 struct HygieneFixResult: Equatable {
     var fixed = 0
     var skippedLocked = 0
@@ -159,7 +159,7 @@ extension AppModel {
         selectedCueUID = nil
         for cue in cues { container.mainContext.delete(cue) }
         if let job { forgetTranscription(of: job) }
-        guard finishCueBatch(previous, name: "Clear STT Compare", manager: undoManager) else {
+        guard finishCueBatch(previous, name: "Clear Sub Review", manager: undoManager) else {
             selectedCueUID = previous.selection
             return false
         }
@@ -237,7 +237,7 @@ extension AppModel {
         }
         updateCueText(
             uid: uid, newText: line.map { $0.engine.sourceText(forEditedPlain: text, of: $0.source) } ?? text,
-            logReleaseNoteIfTracked: true, rationale: "Inline STT Compare edit", undoManager: undoManager
+            logReleaseNoteIfTracked: true, rationale: "Inline Sub Review edit", undoManager: undoManager
         )
         return true
     }
@@ -372,11 +372,11 @@ extension AppModel {
     func fixHygiene(uid: UUID, undoManager: UndoManager? = nil) -> HygieneFixResult {
         guard flushPendingCueEdits(), let cue = fetchCue(uid: uid) else { return HygieneFixResult() }
         return applyHygieneFixes(
-            to: [SubtitleQCCueInput(record: cue)], source: .job(cue.jobUID), name: "Fix Hygiene", undoManager: undoManager
+            to: [SubtitleQCCueInput(record: cue)], source: .job(cue.jobUID), name: "Fix Formatting", undoManager: undoManager
         )
     }
 
-    /// **Auto-Fix Hygiene**: every safe fix in one `⌘Z` step. Dismissed warnings and lines with locked text stay as they are.
+    /// **Fix Formatting**: every safe fix in one `⌘Z` step. Dismissed warnings and lines with locked text stay as they are.
     @discardableResult
     func autoFixHygiene(in source: CueRewriteSource, undoManager: UndoManager? = nil) -> HygieneFixResult {
         guard flushPendingCueEdits() else { return HygieneFixResult() }
@@ -384,7 +384,7 @@ extension AppModel {
         case .job(let uid): qcInputs(forJob: uid)
         case .subCompare: ExportCueTable.qcInputs(rows: subCompareRows)
         }
-        return applyHygieneFixes(to: inputs, source: source, name: "Auto-Fix Hygiene", undoManager: undoManager)
+        return applyHygieneFixes(to: inputs, source: source, name: "Fix Formatting", undoManager: undoManager)
     }
 
     private func applyHygieneFixes(

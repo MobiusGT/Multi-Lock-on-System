@@ -29,7 +29,7 @@ public enum ShortcutScope: String, CaseIterable, Identifiable, Codable, Sendable
         case .captureQueue: "Capture & Queue"
         case .bitmapSubs: "Bitmap Subs"
         case .flaggedReview: "Flagged Review"
-        case .sttCompare: "STT Compare"
+        case .sttCompare: "Sub Review"
         case .presetsGlossary: "Presets & Glossary"
         case .subCompare: "Sub Compare"
         case .timingFixer: "Timing Fixer"
@@ -186,7 +186,7 @@ public enum KeyboardShortcutsCatalog {
     private static let navigation: [ShortcutEntry] = {
         let tabs: [(String, String, String)] = [
             ("capture-queue", "Capture & Queue", "1"), ("bitmap-subs", "Bitmap Subs", "2"),
-            ("flagged-review", "Flagged Review", "3"), ("stt-compare", "STT Compare", "4"),
+            ("flagged-review", "Flagged Review", "3"), ("stt-compare", "Sub Review", "4"),
             ("presets-glossary", "Presets & Glossary", "5"), ("sub-compare", "Sub Compare", "6"),
             ("timing-fixer", "Timing Fixer", "7"), ("ai-drafts", "AI Drafts", "8"), ("karaoke", "Karaoke", "9"),
         ]
@@ -404,7 +404,7 @@ public enum KeyboardShortcutsCatalog {
 
     private static let playbackAndWaveform: [ShortcutEntry] = [
         ShortcutEntry(
-            id: "review.preview", title: "Preview Cue", detail: "Play the selected cue with 1.5 s pre-roll, or stop it. In Gallery and Classic of STT Compare, play or pause the video.",
+            id: "review.preview", title: "Preview Cue", detail: "Play the selected cue with 1.5 s pre-roll, or stop it. In Gallery and Classic of Sub Review, play or pause the video.",
             keyCaps: ["Space"], category: .playbackAndWaveform, scopes: [.flaggedReview, .sttCompare, .timingFixer]
         ),
         ShortcutEntry(
@@ -593,7 +593,7 @@ public enum KeyboardShortcutsCatalog {
             keyCaps: ["⌘", "Return"], category: .editingAndTools, scopes: [.karaoke]
         ),
         ShortcutEntry(
-            id: "review.close-frame", title: "Close Full-Frame Preview", detail: "Close the full-frame preview sheet, or clear a selection of several lines in STT Compare.",
+            id: "review.close-frame", title: "Close Full-Frame Preview", detail: "Close the full-frame preview sheet, or clear a selection of several lines in Sub Review.",
             keyCaps: ["Esc"], category: .editingAndTools, scopes: cueTabs
         ),
     ]

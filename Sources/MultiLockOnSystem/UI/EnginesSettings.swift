@@ -1092,7 +1092,7 @@ private struct Stage25Card: View {
                         }
                     }
                 ),
-                help: "Choose the engine that translates spoken audio transcripts into English for STT Compare"
+                help: "Choose the engine that translates spoken audio transcripts into English for Sub Review"
             ) { $0.title }
             .focused($configureTranslator)
 

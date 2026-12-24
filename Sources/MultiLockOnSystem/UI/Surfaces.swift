@@ -155,19 +155,56 @@ enum Surface {
     static let sign = track4Ink
     static let signFill = track4Fill
 
-    /// 18d: lines of an opening, an ending or karaoke.
-    static let song = Color(
-        light: 0xBE185D,
-        dark: 0xF583BF,
+    /// 18q: the opening is indigo, the ending pink and karaoke teal, wherever a line, a song or a button names one of them. None of
+    /// them comes near the blue of a selection and of **Top**, the green, amber and red of a status, or each other.
+    static let opening = Color(
+        light: 0x4C35C9,
+        dark: 0xA79EFF,
+        highContrastLight: 0x312E81,
+        highContrastDark: 0xD6D3FF
+    )
+
+    static let openingFill = Color(
+        light: 0x6366F1,
+        dark: 0x6D5CF6,
+        highContrastLight: 0x4F46E5,
+        highContrastDark: 0x818CF8,
+        lightAlpha: 0.12,
+        darkAlpha: 0.18,
+        highContrastLightAlpha: 0.22,
+        highContrastDarkAlpha: 0.28
+    )
+
+    static let ending = Color(
+        light: 0xA3126F,
+        dark: 0xFF7AC6,
         highContrastLight: 0x831843,
         highContrastDark: 0xFBCFE8
     )
 
-    static let songFill = Color(
+    static let endingFill = Color(
         light: 0xDB2777,
         dark: 0xEC4899,
         highContrastLight: 0xBE185D,
         highContrastDark: 0xF472B6,
+        lightAlpha: 0.12,
+        darkAlpha: 0.18,
+        highContrastLightAlpha: 0.22,
+        highContrastDarkAlpha: 0.28
+    )
+
+    static let karaoke = Color(
+        light: 0x07625F,
+        dark: 0x4FE3D6,
+        highContrastLight: 0x134E4A,
+        highContrastDark: 0xB2F5EA
+    )
+
+    static let karaokeFill = Color(
+        light: 0x14B8A6,
+        dark: 0x14B8A6,
+        highContrastLight: 0x0F766E,
+        highContrastDark: 0x2DD4BF,
         lightAlpha: 0.12,
         darkAlpha: 0.18,
         highContrastLightAlpha: 0.22,

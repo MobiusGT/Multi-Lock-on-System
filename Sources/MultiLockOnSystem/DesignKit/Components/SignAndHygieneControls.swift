@@ -180,7 +180,7 @@ extension HygieneCallout {
     }
 }
 
-/// **Auto-Fix Hygiene** with what it did and a way back to dismissed warnings. STT Compare and the export sheet share it.
+/// **Fix Formatting** with what it did and a way back to dismissed warnings, for the export sheet.
 struct HygieneFixControls: View {
     let report: SubtitleHygieneReport
     let fixAll: @MainActor () -> HygieneFixResult
@@ -189,38 +189,37 @@ struct HygieneFixControls: View {
 
     var body: some View {
         HStack(spacing: Space.sm) {
-            HygieneFixStatus(report: report, result: $result, restore: restore)
+            HygieneFixMessage(result: $result)
+            if report.dismissedCount > 0 {
+                Button("Restore \(report.dismissedCount) Dismissed", systemImage: "arrow.uturn.backward", action: restore)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help("Show the dismissed punctuation and spacing warnings of this episode again")
+            }
             HygieneFixButton(report: report, result: $result, fixAll: fixAll)
         }
     }
 }
 
-/// What **Auto-Fix Hygiene** did, for a few seconds, and the way back to dismissed warnings.
-struct HygieneFixStatus: View {
-    let report: SubtitleHygieneReport
+/// What **Fix Formatting** did, for a few seconds. In a narrow place only its symbol is left, with the words as its help.
+struct HygieneFixMessage: View {
     @Binding var result: HygieneFixResult?
-    /// 18o: one short part at a time, for a small page.
-    var isCompact = false
-    let restore: @MainActor () -> Void
 
     var body: some View {
-        HStack(spacing: Space.sm) {
+        HStack(spacing: 0) {
             if let result {
-                Label(result.message, systemImage: result.fixed > 0 ? "checkmark.circle.fill" : "lock.fill")
-                    .font(.caption)
-                    .foregroundStyle(result.fixed > 0 ? Surface.success : .secondary)
-                    .fixedSize()
-                    .transition(.opacity)
-            }
-            if report.dismissedCount > 0, !isCompact || result == nil {
-                Button("Restore \(report.dismissedCount)\(isCompact ? "" : " Dismissed")", systemImage: "arrow.uturn.backward", action: restore)
-                    .accessibilityLabel("Restore \(report.dismissedCount) Dismissed")
-                    .buttonStyle(.borderless)
-                    .fixedSize()
-                    .help("Show the dismissed punctuation and spacing warnings of this episode again")
+                let label = Label(result.message, systemImage: result.fixed > 0 ? "checkmark.circle.fill" : "lock.fill")
+                ViewThatFits(in: .horizontal) {
+                    label.fixedSize()
+                    label.labelStyle(.iconOnly)
+                }
+                .font(.caption)
+                .foregroundStyle(result.fixed > 0 ? Surface.success : .secondary)
+                .help(result.message)
+                .transition(.opacity)
             }
         }
-        .controlSize(.small)
         .kitMotion(.snappy, value: result)
         .task(id: result) {
             guard result != nil else { return }
@@ -240,7 +239,7 @@ struct HygieneFixButton: View {
             result = fixAll()
         } label: {
             Label(
-                report.fixableCount > 0 ? "Auto-Fix Hygiene (\(report.fixableCount))" : "Auto-Fix Hygiene",
+                report.fixableCount > 0 ? "Fix Formatting (\(report.fixableCount))" : "Fix Formatting",
                 systemImage: "wand.and.sparkles"
             )
             .monospacedDigit()
@@ -250,8 +249,8 @@ struct HygieneFixButton: View {
         .disabled(report.fixableCount + report.lockedCount == 0)
         .help(
             report.fixableCount + report.lockedCount == 0
-                ? "No punctuation or spacing to fix"
-                : "Fix extra spaces, doubled marks, broken ellipses and quotes in every line at once (undo with ⌘Z). Words never change. Dismissed warnings and locked text stay as they are"
+                ? "No spacing, punctuation, or quotes to fix"
+                : "Fix spacing, punctuation, and quote formatting"
         )
     }
 }
@@ -286,7 +285,7 @@ final class CueHygieneIndex {
         if next != reports { reports = next }
     }
 
-    /// What **Auto-Fix Hygiene** can do in one episode.
+    /// What **Fix Formatting** can do in one episode.
     func report(for jobUID: UUID?) -> SubtitleHygieneReport {
         jobUID.flatMap { reports[$0] } ?? SubtitleHygieneReport()
     }

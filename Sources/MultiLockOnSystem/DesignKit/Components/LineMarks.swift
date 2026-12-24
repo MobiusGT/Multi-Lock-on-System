@@ -45,7 +45,9 @@ enum LineMark: Hashable {
         switch self {
         case .top: .info
         case .sign: .sign
-        case .op, .ed, .karaoke: .song
+        case .op: .opening
+        case .ed: .ending
+        case .karaoke: .karaoke
         case .locked: .warning
         case .verified: .ready
         }

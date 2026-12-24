@@ -366,7 +366,7 @@ extension Snapshot {
             englishLyrics: "I can hear it in the wind\nThe voice of a distant sea\n\nInto the morning sky\nIn search of light"
         )
         var series = saved
-        series.themes = AnimeThemes(openings: [AnimeTheme(title: "Harbor Light")])
+        series.themes = AnimeThemes(openings: [AnimeTheme(title: "Harbor Light")], endings: [AnimeTheme(title: "Evening Tide")])
         series.themes.setLyrics(lyrics, for: slot)
         preset.series = series
         model.selectedPresetUID = preset.uid

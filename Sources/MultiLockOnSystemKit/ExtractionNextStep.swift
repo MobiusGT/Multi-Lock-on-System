@@ -59,8 +59,8 @@ public struct ExtractionNextStep: Equatable, Sendable {
             return ExtractionNextStep(
                 summary: summary,
                 primary: Action(
-                    destination: .sttCompare, title: "Review in STT Compare (\(count))",
-                    help: "Open STT Compare for this job (⌘4)"
+                    destination: .sttCompare, title: "Open Sub Review (\(count))",
+                    help: "Open Sub Review for this job (⌘4)"
                 ),
                 secondary: counts.flagged > 0 ? flagged : nil
             )

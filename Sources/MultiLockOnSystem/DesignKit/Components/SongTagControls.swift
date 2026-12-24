@@ -3,13 +3,19 @@ import SwiftUI
 
 // MARK: - 18d Openings, endings and karaoke
 
-/// Names the song tag of a line. Pink, so it never reads as the blue **Top** badge or the violet **Sign** badge.
+extension SongSection {
+    /// 18q: the color of an opening or an ending, for its badge, its label and its button.
+    var tone: StatusTone { self == .ed ? .ending : .opening }
+}
+
+/// Names the song tag of a line in the color of its opening or ending. The microphone of a sung line has the color of karaoke.
 struct SongBadge: View {
     let song: SongTag
 
     var body: some View {
         if let label = song.label {
-            StatusBadge(title: label, symbol: song.isKaraoke ? "music.mic" : "music.note", tone: .song)
+            StatusBadge(title: label, symbol: song.isKaraoke ? "music.mic" : "music.note",
+                        tone: song.section == .none ? .karaoke : song.section.tone, symbolTone: song.isKaraoke ? .karaoke : nil)
                 .fixedSize()
                 .help("In .ass this line uses the “\(label)” style. It belongs to the Signs & Songs track")
         }
@@ -60,18 +66,18 @@ struct LineTagButton: View {
     var isCompact = false
 
     var body: some View {
-        let isOn = tags.active.contains(tag), ink = tag == .sign ? Surface.sign : Surface.song
+        let isOn = tags.active.contains(tag), tone = mark.tone
         Button { tags.toggle(tag) } label: {
             if isCompact {
                 LineMarkToggle(mark: mark, isOn: isOn)
             } else {
                 Text(tag.title)
                     .font(.caption2.weight(isOn ? .semibold : .regular))
-                    .foregroundStyle(isOn ? ink : .secondary)
+                    .foregroundStyle(isOn ? tone.foreground : .secondary)
                     .padding(.horizontal, Space.sm)
                     .padding(.vertical, 2)
-                    .background(isOn ? (tag == .sign ? Surface.signFill : Surface.songFill) : Surface.control, in: Capsule())
-                    .overlay(Capsule().strokeBorder(isOn ? ink : Surface.hairline, lineWidth: 1))
+                    .background(isOn ? tone.fill : Surface.control, in: Capsule())
+                    .overlay(Capsule().strokeBorder(isOn ? tone.foreground : Surface.hairline, lineWidth: 1))
             }
         }
         .buttonStyle(.plain)

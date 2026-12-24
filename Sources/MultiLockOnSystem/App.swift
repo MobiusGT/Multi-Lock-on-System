@@ -447,7 +447,7 @@ struct AppViewHelpCommandSet: Commands {
             }
             .keyboardShortcut("3", modifiers: [.command])
 
-            Button("STT Compare") {
+            Button("Sub Review") {
                 model.sidebar = .sttCompare
             }
             .keyboardShortcut("4", modifiers: [.command])

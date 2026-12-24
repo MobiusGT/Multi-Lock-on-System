@@ -8,7 +8,9 @@ enum StatusTone: Equatable {
     case error
     case info
     case sign
-    case song
+    case opening
+    case ending
+    case karaoke
 
     var foreground: Color {
         switch self {
@@ -18,7 +20,9 @@ enum StatusTone: Equatable {
         case .error: Surface.danger
         case .info: Surface.info
         case .sign: Surface.sign
-        case .song: Surface.song
+        case .opening: Surface.opening
+        case .ending: Surface.ending
+        case .karaoke: Surface.karaoke
         }
     }
 
@@ -30,7 +34,9 @@ enum StatusTone: Equatable {
         case .error: Surface.dangerFill
         case .info: Surface.infoFill
         case .sign: Surface.signFill
-        case .song: Surface.songFill
+        case .opening: Surface.openingFill
+        case .ending: Surface.endingFill
+        case .karaoke: Surface.karaokeFill
         }
     }
 }
@@ -40,9 +46,11 @@ struct StatusBadge: View {
     let title: String
     let symbol: String
     let tone: StatusTone
+    /// Another color for the symbol, when it says something of its own.
+    var symbolTone: StatusTone?
 
     var body: some View {
-        Label(title, systemImage: symbol)
+        Label { Text(title) } icon: { Image(systemName: symbol).foregroundStyle((symbolTone ?? tone).foreground) }
             .font(.caption.weight(.medium))
             .foregroundStyle(tone.foreground)
             .padding(.horizontal, Space.sm)

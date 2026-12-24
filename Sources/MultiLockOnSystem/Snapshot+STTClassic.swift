@@ -10,6 +10,10 @@ extension Snapshot {
         for (shape, frame) in [("16x9", NSSize(width: 1_280, height: 720)), ("4x3", NSSize(width: 960, height: 720))] {
             guard let sample = await openSTTStudioSample(model: model, frame: frame) else { return }
             let uids = sample.cues.map(\.uid), aspect = frame.width / frame.height, path = "\(dir)/stt-classic-\(shape)"
+            // 18q: each of the three colors is in sight in every view.
+            for (line, song) in [(1, SongTag(section: .op, isKaraoke: true)), (0, SongTag(section: .ed)), (2, SongTag(isKaraoke: true))] {
+                sample.cues[line].song = song
+            }
             if shape == "16x9" {
                 for view in [STTCompareViewMode.detailed, .compact, .gallery] {
                     model.sttCompareViewMode = view
@@ -18,6 +22,7 @@ extension Snapshot {
                     try? await Task.sleep(for: .seconds(0.9))
                     capture(to: "\(dir)/stt-classic-picker-\(view.rawValue)-\(mode).png")
                 }
+                await checkDisplayMenu(window, mode: mode)
             }
             model.sttCompareViewMode = .classic
             model.goToCue(uids[1])
@@ -57,6 +62,45 @@ extension Snapshot {
             try? await Task.sleep(for: .seconds(0.4))
         }
         model.classicSplits = splits
+    }
+
+    /// 18q: the items of **Display** in the open menu. VoiceOver's press opens it, so the window need not be in front. A picture of
+    /// a menu comes out white.
+    private static func checkDisplayMenu(_ window: NSWindow, mode: String) async {
+        var titles: [String] = []
+        let token = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+            guard let menu = note.object as? NSMenu else { return }
+            nonisolated(unsafe) let open = menu
+            // The menu keeps the event loop until it closes, so this timer has to run in its mode.
+            let timer = Timer(timeInterval: 0.4, repeats: false) { _ in MainActor.assumeIsolated { open.cancelTracking() } }
+            MainActor.assumeIsolated {
+                titles = open.items.filter { !$0.isSeparatorItem }.map { ($0.state == .on ? "✓ " : "") + $0.title }
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
+        func describe(_ isOn: Bool) {
+            _ = NSApp.perform(
+                NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: isOn as NSNumber, with: "AXEnhancedUserInterface"
+            )
+        }
+        func ask(_ node: NSObject, _ method: String) -> Any? {
+            let selector = NSSelectorFromString(method)
+            return node.responds(to: selector) ? node.perform(selector)?.takeUnretainedValue() : nil
+        }
+        func find(in node: NSObject) -> NSObject? {
+            if ask(node, "accessibilityRole") as? String == NSAccessibility.Role.menuButton.rawValue,
+               (ask(node, "accessibilityTitle") as? NSAttributedString)?.string == "Display" { return node }
+            return (ask(node, "accessibilityChildren") as? [NSObject] ?? []).lazy.compactMap(find).first
+        }
+        describe(true)
+        let button = window.contentView.flatMap(find)
+        _ = button?.perform(NSSelectorFromString("accessibilityPerformPress"))
+        _ = await wait { !titles.isEmpty }
+        try? await Task.sleep(for: .seconds(0.6))
+        describe(false)
+        NotificationCenter.default.removeObserver(token)
+        report("stt-classic-display-\(mode)", ["✓ Original STT", "✓ Romanized", "✓ English STT", "Sort by Time", "Restore 1 Dismissed"]
+            .allSatisfy(titles.contains), "\(titles), button \(button != nil)")
     }
 
     private static func isWaiting(at cue: SubtitleCue, _ model: AppModel) async -> Bool {

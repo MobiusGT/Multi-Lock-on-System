@@ -73,7 +73,7 @@ Nine sidebar workspaces, each one keystroke away:
 | `⌘1` | **Capture & Queue** | Add media, draw crop zones and exclusion masks, run the batch queue, and toggle the embedded **Season Consistency** dashboard (`⇧⌘L`) for cross-episode glossary, honorifics, font and QC drift. |
 | `⌘2` | **Bitmap Subs** | Decode Blu-ray PGS, MKV-embedded PGS/VobSub, and DVD VobSub with exact timestamps and positioning. |
 | `⌘3` | **Flagged Review** | Triage anomaly-flagged cues with J/K stepping, Space preview, separate Approve Text / Approve Timing, and bookmarks. |
-| `⌘4` | **STT Compare** | Cross-check OCR against audio transcripts with speaker badges and inline editing. |
+| `⌘4` | **Sub Review** | Cross-check OCR against audio transcripts with speaker badges and inline editing. |
 | `⌘5` | **Presets & Glossary** | Manage Show Presets, Show Glossaries, the Glossary Auto-Extractor, and preset bundles. |
 | `⌘6` | **Sub Compare** | Zero-AI word diff across up to 4 subtitle tracks, 50 ms Start/End timing diff, a magnetic multi-cue timeline, and searchable vector diff PDFs; AI Conflict Judge is opt-in. |
 | `⌘7` | **Timing Fixer** | Zero-AI timing audit against scene cuts and speech envelopes, with global offset/FPS drift detection and one-click shift or rescale. |
@@ -180,8 +180,8 @@ Builds from source install to `~/Applications` instead.
 | Capture & Queue | Flagged Review |
 | :---: | :---: |
 | <img src="docs/assets/capture-queue.png" alt="Multi Lock-on System Capture and Queue workspace with Bottom and Top subtitle crop zones and red Exclusion Masks on macOS" width="100%" /> | <img src="docs/assets/flagged-review.png" alt="Multi Lock-on System Flagged Review triage queue showing inline OCR diff strip and cropped subtitle frame" width="100%" /> |
-| **STT Compare** | **Engines & Pipeline Settings** |
-| <img src="docs/assets/stt-compare.png" alt="Multi Lock-on System 4-layer STT Compare inline editor aligning cropped subtitle frames with romanized and English audio transcripts" width="100%" /> | <img src="docs/assets/settings-engines.png" alt="Multi Lock-on System Settings panel for pluggable local MLX and cloud Vision OCR pipeline stages on Apple Silicon" width="100%" /> |
+| **Sub Review** | **Engines & Pipeline Settings** |
+| <img src="docs/assets/stt-compare.png" alt="Multi Lock-on System 4-layer Sub Review inline editor aligning cropped subtitle frames with romanized and English audio transcripts" width="100%" /> | <img src="docs/assets/settings-engines.png" alt="Multi Lock-on System Settings panel for pluggable local MLX and cloud Vision OCR pipeline stages on Apple Silicon" width="100%" /> |
 -->
 
 ---

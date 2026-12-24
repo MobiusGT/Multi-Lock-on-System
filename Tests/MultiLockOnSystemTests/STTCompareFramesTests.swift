@@ -125,21 +125,39 @@ struct STTCompareFramesTests {
         if mode == .classic { _ = try await page.field(time) } else { try await page.wait("The time again") { page.describes(end) } }
     }
 
-    @Test("In both window sizes the toggle shares two rows with everything else above the list", arguments: [small, regular])
+    @Test("18q: in both window sizes, everything above the list is in one row, also after lines were moved, dismissed and fixed", arguments: [small, regular])
     func fitsHeader(_ size: CGSize) async throws {
-        let page = try await page(.compact, size: size) { page in
+        let page = try await page(lines: 12, .compact, size: size) { page in
             page.cues[1].editedText = "Wait  there"
             for (place, cue) in page.cues.enumerated() { cue.listOrder = place + 1 }
         }
         defer { page.close() }
         #expect(page.model.dismissHygiene(uid: page.cues[1].uid))
         try await page.settle()
-        try await page.wait("The buttons") { ["Sort by Time", "Restore 1 Dismissed"].allSatisfy { !page.buttons($0).isEmpty } }
-        try await page.settle()
-        let sort = try #require(page.frames("Sort by Time").first), restore = try #require(page.frames("Restore 1 Dismissed").first)
-        let picker = try #require(page.frame(describedAs: "Timing"))
-        #expect(abs(sort.midY - restore.midY) <= 2 && abs(sort.midY - picker.midY) <= 2, "\(sort), \(restore), \(picker)")
-        #expect(restore.maxX <= size.width - Space.margin + 1 && picker.maxX <= sort.minX && sort.maxX <= restore.minX)
+        for count in [10, 0] {
+            // Ten more lines to fix make the button as wide as it gets here. Then its message takes the room that is left.
+            if count > 0 {
+                for cue in page.cues.dropFirst(2) { cue.editedText = "What  now" }
+                try await page.wait("The count") { !page.buttons("Fix Formatting (\(count))").isEmpty }
+            } else {
+                try await page.press("Fix Formatting (10)") { page.cues[2].editedText == "What now" }
+                try await page.wait("The message") { page.describes("Fixed 10 lines") }
+                try await page.wait("Nothing is left") { !page.buttons("Fix Formatting").isEmpty }
+            }
+            try await page.settle()
+            let picker = try #require(page.views(NSSegmentedControl.self, in: page.window.contentView).first { $0.segmentCount == 4 })
+            let modes = picker.convert(picker.bounds, to: nil), top = page.window.contentLayoutRect.height - modes.maxY
+            let frames = [CGRect(x: modes.minX, y: top, width: modes.width, height: modes.height)] + [
+                try #require(page.frame(describedAs: "Timing")), try #require(page.menuFrame("Display")),
+                try #require(page.frames(count > 0 ? "Fix Formatting (\(count))" : "Fix Formatting").first), try #require(page.frames("Clear All").first),
+            ]
+            #expect(frames.allSatisfy { abs($0.midY - frames[0].midY) <= 2 }, "One row: \(frames)")
+            #expect(zip(frames, frames.dropFirst()).allSatisfy { $0.maxX + Space.xs <= $1.minX }, "Nothing overlaps: \(frames)")
+            #expect(frames[0].minX >= Space.margin - 1 && frames[4].maxX <= size.width - Space.margin + 1, "Nothing is cut: \(frames)")
+        }
+        for name in ["Original STT", "Romanized", "English STT", "Sort by Time", "Restore 1 Dismissed"] {
+            #expect(page.buttons(name).isEmpty, "\(name) is in the menu")
+        }
     }
 
     @Test("The rows of Compact stay as low as with times, however long the numbers are and whatever marks a line has", arguments: [small, regular])

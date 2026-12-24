@@ -5,7 +5,7 @@ import SwiftUI
 
 /// S-025 Dedicated 4-Layer STT Compare & Inline Edit Workspace:
 /// - 18m: one picker for **Detailed** cards, the **Compact** table, the **Gallery** and the panes of **Classic**
-/// - Individual toolbar pills for Original STT, Romanized STT, and English STT layers
+/// - 18q: one row of controls, with the transcripts, the order and the dismissed warnings in **Display**
 /// - Multi-track search (`⌘F`) across OCR + all 3 STT tracks simultaneously
 struct STTComparePage: View {
     @Environment(AppModel.self) private var model
@@ -39,7 +39,7 @@ private struct ClearAllButton: View {
         let hasTranscripts = cues.contains(where: \.hasSTTResults)
         ClearContentsButton(
             title: "Clear All", isDisabled: scope.isEmpty && !hasCache,
-            help: "Empty STT Compare for a new project, or clear only the audio transcription",
+            help: "Empty Sub Review for a new project, or clear only the audio transcription",
             message: message(isBusy: isBusy)
         ) {
             if !isBusy {
@@ -107,7 +107,7 @@ private struct STTCompareWorkspace: View {
     @State private var showWaveform = false
     @State private var search = ""
     @State private var qcFixableCount = 0
-    /// What **Auto-Fix Hygiene** just did.
+    /// What **Fix Formatting** just did.
     @State private var hygieneResult: HygieneFixResult?
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
 
@@ -531,50 +531,26 @@ private struct STTCompareWorkspace: View {
         let revision: UInt64
     }
 
-    // MARK: - Header (View, STT Layers, Hygiene and Clear All)
+    // MARK: - Header (View, Time | Frames, Display, Fix Formatting and Clear All)
 
     private var controlsHeaderBar: some View {
-        let isMoved = episodeCues.contains { $0.listOrder > 0 }, isNarrow = headerWidth < LayoutMetric.sttHeaderRoomyWidth
+        let jobUID = rewrapJobUID, report = list.hygiene.report(for: jobUID)
         return WrappingRow(spacing: Space.sm) {
-            AdaptiveOptionPicker(
-                "View", options: STTCompareViewMode.allCases, selection: Bindable(model).sttCompareViewMode,
-                help: STTCompareViewMode.allCases.map { "\($0.title): \($0.help)" }.joined(separator: "\n")
-            ) { $0.title }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .gridProbe("stt-view-mode", area: "", edge: "=stt-view-mode")
-
-            HStack(spacing: Space.xs) {
-                layerPill("Original STT", symbol: "waveform", isOn: Bindable(model).showSTTOriginal, help: "Show or hide original-language Audio STT row")
-                layerPill("Romanized", symbol: "character.phonetic", isOn: Bindable(model).showSTTRomanized, help: "Show or hide phonetic Romaji / Pinyin / RR row")
-                layerPill("English STT", symbol: "sparkles", isOn: Bindable(model).showSTTEnglish, help: "Show or hide English translation of Audio STT row")
-            }
-            .rowBelow()
-
-            TimingDisplayPicker(jobUID: rewrapJobUID, showsRate: !isNarrow)
+            STTViewModePicker()
+                .gridProbe("stt-view-mode", area: "", edge: "=stt-view-mode")
+            TimingDisplayPicker(jobUID: jobUID, showsRate: headerWidth >= LayoutMetric.sttHeaderRoomyWidth)
                 .gridProbe("stt-timing-display", area: "", edge: "=stt-timing-display")
-                .rowBelow()
+            STTDisplayMenu(items: STTDisplayMenuItems(
+                isMoved: jobUID != nil && episodeCues.contains { $0.listOrder > 0 }, dismissed: report.dismissedCount,
+                sort: { if let jobUID { model.sortCuesByTime(for: jobUID, undoManager: undoManager) } },
+                restore: { if let jobUID { model.restoreDismissedHygiene(for: jobUID, undoManager: undoManager) } }
+            ))
+            .gridProbe("stt-display", area: "", edge: "=stt-display")
 
-            if let jobUID = rewrapJobUID, isMoved {
-                Button("Sort by Time", systemImage: "arrow.up.arrow.down") {
-                    model.sortCuesByTime(for: jobUID, undoManager: undoManager)
-                }
-                .labelStyle(SortLabelStyle(showsTitle: !isNarrow))
-                .accessibilityLabel("Sort by Time")
-                .controlSize(.small)
-                .fixedSize()
-                .help("Some lines were moved by hand. Put every line back in the order of the times (undo with ⌘Z)")
-                .rowBelow()
-            }
-
-            if let jobUID = rewrapJobUID, !activeJobCues.isEmpty {
-                let report = list.hygiene.report(for: jobUID)
-                HygieneFixStatus(report: report, result: $hygieneResult, isCompact: isNarrow) {
-                    model.restoreDismissedHygiene(for: jobUID, undoManager: undoManager)
-                }
-                .rowTrailing()
-                .rowBelow()
+            if let jobUID, !activeJobCues.isEmpty {
+                HygieneFixMessage(result: $hygieneResult)
+                    .rowFilling()
+                    .rowTrailing()
                 HygieneFixButton(report: report, result: $hygieneResult) {
                     model.autoFixHygiene(in: .job(jobUID), undoManager: undoManager)
                 }
@@ -590,25 +566,6 @@ private struct STTCompareWorkspace: View {
         .padding(.horizontal, Space.margin)
         // In the smallest window, a video and its editor need every point.
         .padding(.vertical, mode.showsVideo ? Space.sm : Space.md)
-    }
-
-    private func layerPill(_ title: String, symbol: String, isOn: Binding<Bool>, help: String) -> some View {
-        Button {
-            isOn.wrappedValue.toggle()
-        } label: {
-            Label(title, systemImage: symbol)
-                .font(.caption.weight(isOn.wrappedValue ? .semibold : .regular))
-                .lineLimit(1)
-                .fixedSize()
-                .foregroundStyle(isOn.wrappedValue ? Palette.accentText : .secondary)
-                .padding(.horizontal, Space.md)
-                .padding(.vertical, Space.xs)
-                .background(isOn.wrappedValue ? Palette.accentSoft : Surface.card, in: Capsule())
-                .overlay(Capsule().strokeBorder(isOn.wrappedValue ? Palette.accent : Surface.hairline, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .kitMotion(.snappy, value: isOn.wrappedValue)
-        .help(help)
     }
 
     // MARK: - Selection
@@ -759,15 +716,70 @@ private struct STTCompareWorkspace: View {
 
 }
 
-/// 18o: the title makes way for **Time | Frames** on a small page.
-private struct SortLabelStyle: LabelStyle {
-    let showsTitle: Bool
+// MARK: - 18q The controls above the list
 
-    func makeBody(configuration: Configuration) -> some View {
-        if showsTitle {
-            Label { configuration.title } icon: { configuration.icon }
-        } else {
-            configuration.icon
+/// The four modes as symbols, like the views of a Finder window. The pointer and VoiceOver get the name of each one.
+struct STTViewModePicker: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Picker("View", selection: Bindable(model).sttCompareViewMode) {
+            ForEach(STTCompareViewMode.allCases) { mode in
+                Label(mode.title, systemImage: mode.symbol)
+                    .labelStyle(.iconOnly)
+                    .accessibilityLabel(mode.help)
+                    .help(mode.help)
+                    .tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+    }
+}
+
+/// **Display**: what the lines show, and the two actions on the list that are rarely needed.
+struct STTDisplayMenu: View {
+    let items: STTDisplayMenuItems
+
+    var body: some View {
+        Menu("Display", systemImage: "slider.horizontal.3") { items }
+            .controlSize(.small)
+            .fixedSize()
+            .help("Choose the transcripts that every line shows, sort the lines, or bring back dismissed warnings")
+    }
+}
+
+struct STTDisplayMenuItems: View {
+    @Environment(AppModel.self) private var model
+    /// Whether lines were moved by hand.
+    let isMoved: Bool
+    /// How many warnings of the episode were dismissed.
+    let dismissed: Int
+    let sort: @MainActor () -> Void
+    let restore: @MainActor () -> Void
+
+    var body: some View {
+        @Bindable var model = model
+        Section("Transcripts") {
+            Toggle("Original STT", systemImage: "waveform", isOn: $model.showSTTOriginal)
+                .help("Show or hide original-language Audio STT row")
+            Toggle("Romanized", systemImage: "character.phonetic", isOn: $model.showSTTRomanized)
+                .help("Show or hide phonetic Romaji / Pinyin / RR row")
+            Toggle("English STT", systemImage: "sparkles", isOn: $model.showSTTEnglish)
+                .help("Show or hide English translation of Audio STT row")
+        }
+        Section("Sort") {
+            Button("Sort by Time", systemImage: "arrow.up.arrow.down", action: sort)
+                .disabled(!isMoved)
+                .help(isMoved ? "Some lines were moved by hand. Put every line back in the order of the times (undo with ⌘Z)"
+                    : "The lines are in the order of their times")
+        }
+        if dismissed > 0 {
+            Section("Dismissed Warnings") {
+                Button("Restore \(dismissed) Dismissed", systemImage: "arrow.uturn.backward", action: restore)
+                    .help("Show the dismissed punctuation and spacing warnings of this episode again")
+            }
         }
     }
 }

@@ -91,8 +91,10 @@ struct PresetThemeLyrics: View {
                         }
                     }
                     .labelStyle(.iconOnly)
+                    // 18q: with its arrow, one button looked like two.
+                    .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("Add another opening or ending")
+                    .help("Add OP or ED song slot")
                 }
                 ForEach(series.lyricSlots, id: \.self) { slot in
                     Divider()
@@ -128,7 +130,7 @@ private struct PresetLyricsRow: View {
             .padding(.top, Space.sm)
         } label: {
             HStack(spacing: Space.sm) {
-                Text(slot.title).font(.callout.bold()).foregroundStyle(Surface.song)
+                Text(slot.title).font(.callout.bold()).foregroundStyle(slot.section.tone.foreground)
                 Text("Reference Lyrics").fixedSize()
                 if let song, song.title != slot.title {
                     Text(song.title)
@@ -176,9 +178,9 @@ struct ThemeLyricsSheet: View {
                 AdaptiveOptionPicker("Song", options: request.series.lyricSlots, selection: $slot,
                                      help: "Select an opening or ending", closedLabel: { $0.title }) { $0.title }
                     .fixedSize()
-                if let song = request.series.themes[slot], song.title != slot.title {
-                    Text(song.title).lineLimit(1).help(song.title)
-                }
+                let song = request.series.themes[slot].map(\.title).flatMap { $0 == slot.title ? nil : $0 }
+                    ?? (slot.section == .op ? "Opening" : "Ending")
+                StatusBadge(title: song, symbol: "music.note", tone: slot.section.tone).help(song)
                 Spacer(minLength: 0)
                 if request.presetID != nil, assigned, let local = request.local[slot.section.rawValue], !promoting.contains(slot) {
                     Button("Use Episode Lyrics") {

@@ -3,14 +3,14 @@ import Testing
 
 @Suite("Next Step after extraction")
 struct ExtractionNextStepTests {
-    @Test("Unverified transcript lines lead to STT Compare, with Flagged Review beside it")
+    @Test("Unverified transcript lines lead to Sub Review, with Flagged Review beside it")
     func sttFirst() throws {
         let step = try #require(ExtractionNextStep.recommend(
             .init(cues: 312, sttLines: 300, sttUnverified: 290, sttMismatches: 14, flagged: 9), canOpenTheaterQC: true
         ))
         #expect(step.summary == "Extracted 312 cues • 14 STT mismatches • 9 flagged")
         #expect(step.primary.destination == .sttCompare)
-        #expect(step.primary.title == "Review in STT Compare (14)")
+        #expect(step.primary.title == "Open Sub Review (14)")
         #expect(step.secondary?.destination == .flaggedReview)
         #expect(step.secondary?.title == "Review Flagged Cues (9)")
     }
@@ -21,7 +21,7 @@ struct ExtractionNextStepTests {
             .init(cues: 20, sttLines: 20, sttUnverified: 20), canOpenTheaterQC: true
         ))
         #expect(step.summary == "Extracted 20 cues • 20 STT lines unverified • Nothing flagged")
-        #expect(step.primary.title == "Review in STT Compare (20)")
+        #expect(step.primary.title == "Open Sub Review (20)")
         #expect(step.secondary == nil)
     }
 

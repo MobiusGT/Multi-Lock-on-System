@@ -140,7 +140,7 @@ struct STTCompareInteractionTests {
         let start = CueEditState(line), undo = try #require(page.window.undoManager)
 
         try await page.press("Fix") { line.editedText == "Two spaces" }
-        #expect(undo.undoActionName == "Fix Hygiene")
+        #expect(undo.undoActionName == "Fix Formatting")
         undo.undo()
         try await page.press("Dismiss warning") { line.dismissedHygieneRuleIDs == ["extra-spaces"] }
         try await page.wait("The warning is gone") { page.buttons("Fix").isEmpty }
@@ -170,16 +170,13 @@ struct STTCompareInteractionTests {
         for place in [1, 4, 5] { page.cues[place].editedText = "Line  \(place)" }
         _ = try await page.list()
         page.model.selectedCueUID = page.cues[1].uid
-        try await page.wait("The count of the first episode") { !page.buttons("Auto-Fix Hygiene (1)").isEmpty }
-        #expect(page.buttons("Sort by Time").isEmpty)
+        try await page.wait("The count of the first episode") { !page.buttons("Fix Formatting (1)").isEmpty }
         page.model.selectedCueUID = page.cues[3].uid
-        #expect(page.model.moveCue(page.cues[3].uid, by: 1))
-        try await page.press("Sort by Time") { page.cues.allSatisfy { $0.listOrder == 0 } }
-        try await page.press("Auto-Fix Hygiene (2)") { page.cues[4].editedText == "Line 4" }
+        try await page.press("Fix Formatting (2)") { page.cues[4].editedText == "Line 4" }
         #expect(page.cues.map(\.editedText) == ["Line 1", "Line  1", "Line 3", "Line 1 of episode 2", "Line 4", "Line 5"])
     }
 
-    @Test("Auto-Fix Hygiene in the export sheet fixes the lines it counts, and the undo of the window takes it back")
+    @Test("Fix Formatting in the export sheet fixes the lines it counts, and the undo of the window takes it back")
     func fixesFromExport() async throws {
         let page = try Page(lines: 4, mode: .detailed)
         defer { page.close() }
@@ -188,11 +185,11 @@ struct STTCompareInteractionTests {
         page.model.dismissHygiene(uid: page.cues[3].uid)
         let undo = try #require(page.window.undoManager), before = page.cues.map(CueEditState.init)
         page.show(ExportSheetView(mainUndoManager: undo))
-        try await page.press("Auto-Fix Hygiene (2)") { page.cues[1].editedText == "Really..." }
+        try await page.press("Fix Formatting (2)") { page.cues[1].editedText == "Really..." }
         #expect(page.cues.map(\.editedText) == ["Two spaces", "Really...", "Locked  text", "Kept  this way"])
-        try await page.wait("Nothing is left to fix") { !page.buttons("Auto-Fix Hygiene").isEmpty }
+        try await page.wait("Nothing is left to fix") { !page.buttons("Fix Formatting").isEmpty }
         try await page.press("Restore 1 Dismissed") { page.cues[3].dismissedHygieneRuleIDs.isEmpty }
-        try await page.wait("The restored warning can be fixed") { !page.buttons("Auto-Fix Hygiene (1)").isEmpty }
+        try await page.wait("The restored warning can be fixed") { !page.buttons("Fix Formatting (1)").isEmpty }
         undo.undo()
         undo.undo()
         #expect(page.cues.map(CueEditState.init) == before && !undo.canUndo)
@@ -648,11 +645,11 @@ final class Page {
 
     /// The buttons and link buttons with this name or help, in the order of the page and then of the sheet over it. They are found and
     /// pressed as VoiceOver does it.
-    func buttons(_ name: String) -> [NSObject] {
+    func buttons(_ name: String, role: NSAccessibility.Role = .button) -> [NSObject] {
         isDescribed = true
         // The role comes first. SwiftUI looks it up to answer for the name, and for some elements that never ends otherwise.
         func all(in node: NSObject) -> [NSObject] {
-            let isMatch = [NSAccessibility.Role.button, .link].contains { node.ask("accessibilityRole") as? String == $0.rawValue }
+            let isMatch = [role, .link].contains { node.ask("accessibilityRole") as? String == $0.rawValue }
                 && ["accessibilityLabel", "accessibilityTitle", "accessibilityHelp"].contains { node.ask($0) as? String == name }
             return (isMatch ? [node] : []) + (node.ask("accessibilityChildren") as? [NSObject] ?? []).flatMap(all)
         }
@@ -775,7 +772,7 @@ final class Page {
     }
 }
 
-private extension NSObject {
+extension NSObject {
     /// What a method without arguments returns. The accessibility elements of SwiftUI declare no Swift protocol.
     @MainActor func ask(_ method: String) -> Any? {
         let selector = NSSelectorFromString(method)

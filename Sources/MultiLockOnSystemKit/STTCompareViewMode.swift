@@ -24,10 +24,20 @@ public enum STTCompareViewMode: String, CaseIterable, Identifiable, Sendable {
 
     public var help: String {
         switch self {
-        case .detailed: "Every line as a card with its transcripts"
-        case .compact: "Every line as two rows of a table"
-        case .gallery: "One large frame with its line, above a filmstrip"
-        case .classic: "Video, waveform and editor above a dense list of lines"
+        case .detailed: "Detailed — 4-Layer Cards"
+        case .compact: "Compact — Split Table"
+        case .gallery: "Gallery — Frame Filmstrip"
+        case .classic: "Classic — Video, Waveform & List"
+        }
+    }
+
+    /// 18q: the segment of the picker. Gallery has the symbol that Finder has for it.
+    public var symbol: String {
+        switch self {
+        case .detailed: "rectangle.grid.1x2"
+        case .compact: "tablecells"
+        case .gallery: "squares.below.rectangle"
+        case .classic: "uiwindow.split.2x1"
         }
     }
 

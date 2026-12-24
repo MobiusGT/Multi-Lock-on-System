@@ -16,6 +16,10 @@ struct STTCompareViewModeTests {
     @Test("The picker offers four modes in this order")
     func titles() {
         #expect(STTCompareViewMode.allCases.map(\.title) == ["Detailed", "Compact", "Gallery", "Classic"])
+        #expect(STTCompareViewMode.allCases.map(\.help) == [
+            "Detailed — 4-Layer Cards", "Compact — Split Table", "Gallery — Frame Filmstrip", "Classic — Video, Waveform & List",
+        ])
+        #expect(Set(STTCompareViewMode.allCases.map(\.symbol)).count == 4)
         #expect(STTCompareViewMode.allCases.filter { !$0.hasRows } == [.gallery])
         #expect(STTCompareViewMode.allCases.filter(\.showsVideo) == [.gallery, .classic])
     }

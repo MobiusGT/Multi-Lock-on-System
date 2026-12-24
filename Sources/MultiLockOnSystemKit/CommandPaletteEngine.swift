@@ -116,7 +116,7 @@ public enum CommandPaletteEngine {
         case .splitCue, .textLock, .timingLock, .translatorNote: return selection
         case .contextRail:
             guard [.flaggedReview, .sttCompare, .subCompare].contains(c.activeWorkspace) else {
-                return .unavailable(reason: "Open Flagged Review, STT Compare or Sub Compare first")
+                return .unavailable(reason: "Open Flagged Review, Sub Review or Sub Compare first")
             }
             return cues
         case .onionSkin: return c.hasInlinePlayer ? .available : .unavailable(reason: "Open a video in the workspace player first")

@@ -17,7 +17,7 @@ Six top-level sidebar pages (single level, no deep nesting):
 | **Capture & Queue** | `⌘1` | `film.stack` | Drop/add videos or folders, extract embedded text softsubs, pick `ffprobe` Audio Track, scrub frames via `ffmpeg`, draw Bottom/Top Zones & Exclusion Masks, capture Style Samples, run single or relaunch-safe batch extraction, monitor stage cache & progress. The optional **New Series…** sheet sets up a season once, and its files wait in a card until **Queue** adds them. |
 | **Bitmap Subs** | `⌘2` | `sparkles.tv` | Dedicated workspace for Blu-ray PGS (`.sup`), MKV-embedded PGS/VobSub tracks, DVD `VOB+IFO`/`VIDEO_TS`, and `.idx`/`.sub` pairs with source/track selection, `Forced Subtitles Only` toggle, live cue bitmap preview strip, proportional 16:9/4:3 Spatial Placement Minimap, and companion audio/pipeline routing. |
 | **Flagged Review** | `⌘3` | `checklist.checked` | Minimal-effort fast triage of flagged cues only (`Flagged Only`, `Missing Probes`, `Typeset`, `Translation QA`, `All Cues`, `Noise`). Shows cropped frame, editable OCR text, inline Engine A/B diff strip, reason badges, a **Find & Replace** button and sheet (`⌥⌘F`), Glossary Apply-All banner, and `Return` to Verify. |
-| **STT Compare** | `⌘4` | `captions.bubble` | Dedicated 4-layer aligned comparison and inline editor for non-English audio/subs: cropped frame + `⌥Space` clip playback, always-editable OCR field, a **Find & Replace** button and sheet (`⌥⌘F`), and individually toggleable Original / Romanized / English STT sub-rows (card or compact split-table view). Banners say which season opening or ending was put in, with **Undo**, and ask once how a name is spelled. |
+| **Sub Review** | `⌘4` | `captions.bubble` | Dedicated 4-layer aligned comparison and inline editor for non-English audio/subs: cropped frame + `⌥Space` clip playback, always-editable OCR field, a **Find & Replace** button and sheet (`⌥⌘F`), and individually toggleable Original / Romanized / English STT sub-rows (card or compact split-table view). Banners say which season opening or ending was put in, with **Undo**, and ask once how a name is spelled. |
 | **Presets & Glossary** | `⌘5` | `slider.horizontal.3` | Manage reusable Show Presets (zones, exclusion masks, style samples, source language, timing/cleanup defaults, customizable ASS styling & global `±ms` timing offset) and Show Glossary terms. |
 | **Sub Compare** | `⌘6` | `square.split.2x2` | Compare up to 4 subtitle tracks (`.srt`/`.ass`/`.ssa`/`.vtt` or active extraction job) side by side with embedded `PsychoFrame` playback, timing quality scoring & Auto-Timing, Original-Language CC direct Stage 2.5 reference, English+Romaji-only AI line polish (`⇧⌘P`), persistent sessions, Consensus Auto-Fill, and Master Track export. |
 
@@ -28,7 +28,7 @@ Every sidebar page sets `.navigationTitle` to the page/job name (never the app n
 - **Detail column:**
   - Group 1 (`.principal` / leading): Compact **Pipeline Preset** picker (`Max Accuracy`, `100% Local Offline`, `Fast Draft`) with `.help`.
   - `ToolbarSpacer(.flexible)`
-  - Group 2: Context actions for the active page (e.g., `Add Video…` & `Extract` / `Stop` on Capture; View Mode + Track Pills on STT Compare; `Export…` when cues exist).
+  - Group 2: Context actions for the active page (e.g., `Add Video…` & `Extract` / `Stop` on Capture; the view picker, **Time | Frames** and **Display** on Sub Review; `Export…` when cues exist).
   - `ToolbarSpacer(.fixed)`
   - Group 3 (trailing): Inspector toggle (`sidebar.trailing`, inside `.inspector`'s `.toolbar`) + `.searchable(text:placement: .toolbar)` (`⌘F`) searching OCR, Original STT, Romanized STT, and STT Translation simultaneously.
 - No Settings button in the toolbar (`⌘,` in App menu).
@@ -45,8 +45,8 @@ Menu bar order: **Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window,
 | **File** | New Series… | — | Opens the sheet that finds a show, imports its cast, openings and endings, and lists its episode files. |
 | **File** | Export… | `⌘E` | Exports `.srt`, customizable styled `.ass`, and optional `_release_notes.md`. |
 | **Edit** | Undo / Redo (named) | `⌘Z` / `⇧⌘Z` | Every text edit, flag change, split/combine, cue delete, Replace All, Glossary Apply-All, preset edit, and Settings change registers a named undo action. |
-| **Edit** | Find / Find and Replace… | `⌘F` / `⌥⌘F` | `⌘F` focuses toolbar search across OCR + all 3 STT tracks; `⌥⌘F` opens the Find & Replace sheet in Flagged Review, STT Compare, Sub Compare and Theater QC. |
-| **Cue** | Verify Cue | `Return` / `⌘Return` | `Return` in Flagged Review; `⌘Return` inside STT Compare text editor to Verify & advance. |
+| **Edit** | Find / Find and Replace… | `⌘F` / `⌥⌘F` | `⌘F` focuses toolbar search across OCR + all 3 STT tracks; `⌥⌘F` opens the Find & Replace sheet in Flagged Review, Sub Review, Sub Compare and Theater QC. |
+| **Cue** | Verify Cue | `Return` / `⌘Return` | `Return` in Flagged Review; `⌘Return` inside Sub Review text editor to Verify & advance. |
 | **Cue** | Next / Previous Cue Editor | `⌘↓` / `⌘↑` | Moves text focus directly into next/previous cue's editable field. |
 | **Cue** | Play / Pause Cue Audio | `Space` / `⌥Space` | `Space` outside text field; `⌥Space` works even while typing inside a cue field. |
 | **Cue** | Toggle Italic | `⌘I` | Maps to `{\i1}` in `.ass` / `<i>` in `.srt`. |
@@ -77,7 +77,7 @@ Menu bar order: **Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window,
 | **Capture & Queue** | No Videos Queued | Drop `.mkv`, `.mp4`, or `.mov` files here to inspect frames, configure zones, and extract subtitles. | `Add Video…` |
 | **Flagged Review (no job)** | No Cues to Review | Extract a video in Capture & Queue to review flagged subtitles here. | `Go to Capture & Queue` |
 | **Flagged Review (all verified)** | All Flagged Cues Verified | Every flagged cue has been reviewed. Switch to All Cues or export your subtitles. | `Export…` |
-| **STT Compare** | No Transcript Loaded | Enable an Audio STT engine and extract a job to compare spoken transcripts beside OCR cues. | `Go to Capture & Queue` |
+| **Sub Review** | No Transcript Loaded | Enable an Audio STT engine and extract a job to compare spoken transcripts beside OCR cues. | `Go to Capture & Queue` |
 | **Presets & Glossary** | No Show Presets | Save crop zones, exclusion masks, style samples, and glossary terms once to reuse across episodes. | `New Preset…` |
 
 ## 5. Feeling

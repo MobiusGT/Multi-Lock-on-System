@@ -16,7 +16,7 @@ struct SeasonSongsSection: View {
         FullRowDisclosure(
             "Season OP / ED",
             collapsedTitle: marks.isEmpty ? "Season OP / ED (None)" : "Season OP / ED (\(marks.count))",
-            help: "OP and ED ranges marked in Theater QC, Flagged Review, STT Compare or Sub Compare",
+            help: "OP and ED ranges marked in Theater QC, Flagged Review, Sub Review or Sub Compare",
             isExpanded: $isExpanded
         ) {
             VStack(alignment: .leading, spacing: Space.sm) {
@@ -49,7 +49,8 @@ struct SeasonSongsSection: View {
         let title = mark.kind.shortTitle
         let canJump = jobs.contains { $0.uid == mark.episodeID } || model.subCompareSessionID == mark.episodeID
         return WrappingRow(spacing: Space.sm) {
-            StatusBadge(title: "\(title) \(SeasonSongCopy.range(mark))", symbol: "music.note", tone: .info)
+            StatusBadge(title: "\(title) \(SeasonSongCopy.range(mark))", symbol: "music.note",
+                        tone: mark.kind == .opening ? .opening : .ending)
                 .fixedSize()
             Text("\(SeasonSongCopy.time(mark.durationMs)) long · \(mark.lines.count == 1 ? "1 lyric line" : "\(mark.lines.count) lyric lines")")
                 .font(.caption.monospacedDigit())

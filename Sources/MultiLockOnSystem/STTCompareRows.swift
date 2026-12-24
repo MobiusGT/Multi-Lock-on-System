@@ -406,7 +406,7 @@ private struct CardRow: View {
         let _ = actions.follow(cue, in: list, model: model, undoManager: undoManager)
         STTCompareCard(
             line: list.values(of: cue, model),
-            text: Binding(get: { cue.editedText }, set: { [actions] in actions.edit($0, "Inline STT Compare edit") }),
+            text: Binding(get: { cue.editedText }, set: { [actions] in actions.edit($0, "Inline Sub Review edit") }),
             layers: STTLayerVisibility(model), actions: actions,
             source: .init(
                 cue: cue, focus: Bindable(list).focusedCueUID, spelling: list.spelling,

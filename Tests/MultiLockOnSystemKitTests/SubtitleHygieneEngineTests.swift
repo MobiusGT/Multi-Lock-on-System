@@ -121,7 +121,7 @@ struct SubtitleHygieneEngineTests {
         #expect(SubtitleHygieneEngine.findings(for: cue("Noise  ..", noise: true)).isEmpty)
     }
 
-    @Test("Auto-Fix Hygiene skips dismissed warnings and counts locked cues")
+    @Test("Fix Formatting skips dismissed warnings and counts locked cues")
     func batch() {
         let cues = [
             cue("Hello  world", index: 1), cue("Fine.", index: 2), cue("Locked  text", index: 3, locks: [.text]),

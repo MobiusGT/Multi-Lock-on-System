@@ -287,7 +287,7 @@ struct SeasonConsistencyPanel: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .fixedSize()
-                    .help("Open \(episode.title) in \(episode.source == .comparisonSession ? "Sub Compare" : "STT Compare")")
+                    .help("Open \(episode.title) in \(episode.source == .comparisonSession ? "Sub Compare" : "Sub Review")")
                     .accessibilityLabel("Jump to \(episode.title)")
                 }
                 .font(.callout)
@@ -724,7 +724,7 @@ private struct SeasonFindingRow: View {
                     .controlSize(.small)
                     .help(finding.source == .comparisonSession
                         ? "Select this line in Sub Compare"
-                        : "Select this cue in STT Compare")
+                        : "Select this cue in Sub Review")
             }
             .fixedSize()
         }

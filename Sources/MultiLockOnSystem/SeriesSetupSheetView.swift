@@ -180,7 +180,7 @@ struct SeriesSetupSheetView: View {
             VStack(alignment: .leading, spacing: Space.xs) {
                 ForEach([SongSection.op, .ed], id: \.self) { section in
                     ForEach(Array(session.series.themes.themes(section).enumerated()), id: \.offset) { index, theme in
-                        ThemeRow(label: session.series.label(ThemeSlot(section, index + 1)), theme: theme)
+                        ThemeRow(label: session.series.label(ThemeSlot(section, index + 1)), section: section, theme: theme)
                     }
                 }
             }
@@ -348,11 +348,12 @@ struct SeriesSetupSheetView: View {
 /// One opening or ending as MyAnimeList lists it.
 private struct ThemeRow: View {
     let label: String
+    let section: SongSection
     let theme: AnimeTheme
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-            StatusBadge(title: label, symbol: "music.note", tone: .song)
+            StatusBadge(title: label, symbol: "music.note", tone: section.tone)
                 .fixedSize()
             Text([theme.title, theme.artist].compactMap(\.self).joined(separator: " · "))
                 .fixedSize(horizontal: false, vertical: true)

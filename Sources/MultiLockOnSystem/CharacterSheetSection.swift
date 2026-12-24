@@ -88,7 +88,7 @@ struct CharacterSheetSection: View {
                     }
 
                     if sheet.characters.isEmpty {
-                        Text("No characters saved yet. Add cast members here, import them or assign diarized speakers from Flagged Review / STT Compare.")
+                        Text("No characters saved yet. Add cast members here, import them or assign diarized speakers from Flagged Review / Sub Review.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
@@ -1072,13 +1072,13 @@ private struct CharacterSheetCardRow: View {
         return FullRowDisclosure(
             "Confirmed Voice Profiles (\(count))",
             collapsedTitle: count == 0
-                ? "Confirmed Voice Profiles (None — enroll via Speakers in Flagged Review or STT Compare)"
+                ? "Confirmed Voice Profiles (None — enroll via Speakers in Flagged Review or Sub Review)"
                 : "Confirmed Voice Profiles (\(count) saved)",
             help: "Inspect, audition, or remove confirmed WavLM voice profiles enrolled for \(entry.canonicalName)",
             isExpanded: $isProfilesExpanded
         ) {
             if entry.voiceProfiles.isEmpty {
-                Text("No voice profiles enrolled yet. Use the Speakers button in Flagged Review or STT Compare to confirm and enroll this character’s voice.")
+                Text("No voice profiles enrolled yet. Use the Speakers button in Flagged Review or Sub Review to confirm and enroll this character’s voice.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {

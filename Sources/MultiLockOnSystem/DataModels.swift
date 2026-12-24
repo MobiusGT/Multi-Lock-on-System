@@ -1178,7 +1178,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .captureQueue: "Capture & Queue"
         case .bitmapSubs: "Bitmap Subs"
         case .flaggedReview: "Flagged Review"
-        case .sttCompare: "STT Compare"
+        case .sttCompare: "Sub Review"
         case .presetsGlossary: "Presets & Glossary"
         case .subCompare: "Sub Compare"
         case .timingFixer: "Timing Fixer"

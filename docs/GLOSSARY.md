@@ -48,14 +48,16 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Bands | The Theater QC layout that shrinks the video slightly and shows subtitles in dark bands above and below it, clear of burned-in text | letterbox mode, black bars |
 | Overlay | The Theater QC layout that draws subtitles on the full-frame video as players do | normal mode, burned view |
 | Media Offline | Shown in place of a frame when the source video of an episode is not where it was. The line can still be edited | missing file, broken link |
-| Detailed | The STT Compare view with every cue as a card of four layers | 4-Layer Cards, card view, List |
-| Compact | The STT Compare view with every cue as a table row of two lines | Compact Split Table, split view, List |
-| Gallery | The STT Compare view with the video at one line, its text to edit and a filmstrip of every cue | carousel, slideshow, viewer |
-| Classic | The STT Compare view with the video, the waveform and the editor of one line above a dense list of every cue. Both dividers can be dragged | Aegisub mode, workspace, 3-pane view |
-| Time / Frames | The two ways STT Compare shows and edits when a line is on screen, chosen once for all of its views | Timecode mode, SMPTE |
+| Sub Review | The tab (`⌘4`) that compares every line with its audio transcripts and edits it. STT Compare until `18q`, and still `STTCompare…` in the code | STT Compare |
+| Display | The menu above the lines of Sub Review: which transcripts show, **Sort by Time** and **Restore … Dismissed** | View Options, Layers |
+| Detailed | The Sub Review view with every cue as a card of four layers | 4-Layer Cards, card view, List |
+| Compact | The Sub Review view with every cue as a table row of two lines | Compact Split Table, split view, List |
+| Gallery | The Sub Review view with the video at one line, its text to edit and a filmstrip of every cue | carousel, slideshow, viewer |
+| Classic | The Sub Review view with the video, the waveform and the editor of one line above a dense list of every cue. Both dividers can be dragged | Aegisub mode, workspace, 3-pane view |
+| Time / Frames | The two ways Sub Review shows and edits when a line is on screen, chosen once for all of its views | Timecode mode, SMPTE |
 | F 2001 → 2064 · 64f | The first and the last frame that show a line, and how many frames that is. Frames count from 0 | end frame excluded, duration in ms |
 | 23.976 CFR / 23.976 VFR | The frame rate of the video: the same for every frame, or an average because it varies | fps mode |
-| Frame & Subtitle | The sheet behind the picture of a line in STT Compare: its video, paused at the line, and its text to edit | lightbox, preview, full frame |
+| Frame & Subtitle | The sheet behind the picture of a line in Sub Review: its video, paused at the line, and its text to edit | lightbox, preview, full frame |
 | Sign | On-screen text, found by the extraction or tagged with **Mark as Sign** | caption, typeset line |
 | Season OP / ED | An opening or ending range marked in one episode and saved with its Show Preset, with its lyric lines, for the rest of the season | song cluster, intro marker |
 | Series | A season saved with its Show Preset: the show, its openings and endings, its episode files and the decisions about its names. Optional, and never needed for a single video | season wizard, collection, folder |
@@ -82,25 +84,25 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Copy Command | Copy the Terminal command that sets the GPU Wired Cap by hand | Run in Terminal |
 | Reset to Default (0) | Give the GPU Wired Cap back to macOS. Asks for an administrator | Undo, Turn Off |
 | Capture Style Sample | Save the current cropped subtitle frame as a Target Style Sample on the active Show Preset | Snapshot Style, Grab Ref |
-| Verify | Mark a cue reviewed and accepted (`Return` in Flagged Review, `⌘Return` in STT Compare) | Approve, Accept, Check, Confirm |
+| Verify | Mark a cue reviewed and accepted (`Return` in Flagged Review, `⌘Return` in Sub Review) | Approve, Accept, Check, Confirm |
 | Mark as Noise | Exclude a false detection or baked-in source sign from exported subtitles | Ignore, Suppress, Trash |
 | Split Cue | Divide one cue into two sequential cues at the midpoint | Break, Cut Cue |
-| Combine with Next | Keep the selected cue's text, extend its end time through the next cue in its zone, and remove that next cue. In STT Compare the next cue is the row below. In Sub Compare it joins the text of both Master rows | Join, Merge |
-| Move Up / Move Down | Change a line's place in the STT Compare list, like dragging its handle. Times never change. **Sort by Time** puts every line back | Reorder, Shift |
+| Combine with Next | Keep the selected cue's text, extend its end time through the next cue in its zone, and remove that next cue. In Sub Review the next cue is the row below. In Sub Compare it joins the text of both Master rows | Join, Merge |
+| Move Up / Move Down | Change a line's place in the Sub Review list, like dragging its handle. Times never change. **Sort by Time** puts every line back | Reorder, Shift |
 | Mark as Sign | Tag a cue as on-screen text with a **Sign Comment**. It shows a violet **Sign** badge and exports with a plain `sign` style in `.ass`. **Top** only says where a line sits, and its help adds `\an8` | Typeset Tag, Label |
-| OP / ED / Karaoke | Tag a line of STT Compare as part of the opening or ending, and as sung text. The pink badge reads **Opening Karaoke**, **Opening Translation**, **Ending Karaoke**, **Ending Translation** or **Karaoke**. Outside of **Detailed** it is **OP** or **ED** and a microphone. The lines join the Signs & Songs track | Song Line, Lyrics Tag |
-| Fix / Auto-Fix Hygiene | Correct punctuation and spacing in one line, or in every line with an open warning. Words never change, and locked text stays | Clean Up, Normalize |
-| Dismiss warning | Hide a punctuation warning in STT Compare and Pre-Export Subtitle QC. **Restore … Dismissed** shows it again | Ignore, Mute |
+| OP / ED / Karaoke | Tag a line of Sub Review as part of the opening or ending, and as sung text. The badge reads **Opening Karaoke**, **Opening Translation**, **Ending Karaoke**, **Ending Translation** or **Karaoke**. OP is indigo, ED pink and Karaoke teal everywhere. Outside of **Detailed** it is **OP** or **ED** and a microphone. The lines join the Signs & Songs track | Song Line, Lyrics Tag |
+| Fix / Fix Formatting | Correct punctuation and spacing in one line, or in every line with an open warning. Words never change, and locked text stays | Auto-Fix Hygiene, Clean Up, Normalize |
+| Dismiss warning | Hide a punctuation warning in Sub Review and Pre-Export Subtitle QC. **Restore … Dismissed** shows it again | Ignore, Mute |
 | Add “…” to Glossary | Save an underlined word in the Show Glossary of the active Show Preset, so it is never underlined again | Learn Spelling, Ignore Word |
 | Replace All “…” (N lines) | Correct one misspelling in every unlocked line of the episode in one `⌘Z` step. Shown when it is in two or more lines | Fix Everywhere |
 | Next Mismatch | Jump to the next line whose speech means something else (`⌥⌘↓`) | Next Conflict, Next Error |
-| Combine Selected Lines | Join every cue picked with `⇧`-click or `⌘`-click. In STT Compare the button above the list or the Gallery is **Combine Selected**. It keeps the first line's text, lasts to the end of the last one, and leaves the lines between alone | Join Lines, Merge Cues |
+| Combine Selected Lines | Join every cue picked with `⇧`-click or `⌘`-click. In Sub Review the button above the list or the Gallery is **Combine Selected**. It keeps the first line's text, lasts to the end of the last one, and leaves the lines between alone | Join Lines, Merge Cues |
 | Delete Selected Lines | The red trash button beside **Combine Selected**. Locked lines stay, and one `⌘Z` restores the others | Remove All, Bulk Delete |
 | Combine Near-Duplicates | Combine every group of Near-Duplicates in one `⌘Z` step | Deduplicate, Clean Up |
 | Mark Selected as OP / ED | Save the selected cues' range and text as the season's opening or ending | Tag Intro, Set Song |
 | Apply Season OP / ED | Put the season's marked opening or ending into another episode: its chapter and lyrics, never a locked cue | Sync Song, Copy Intro |
 | New Series… / Edit Series… | Open the one sheet that finds a show, imports its cast, openings and endings, and lists its episode files. **Save Series** queues nothing, **Save & Queue** adds the checked episodes | Season Wizard, Setup Assistant |
-| Apply Season OP/ED… | In STT Compare, put the clean lines of another episode’s tagged opening or ending into this one, and move its start. **Auto-Apply Season OP/ED** does it after an extraction when the song is clearly there | Copy Lyrics, Sync Song |
+| Apply Season OP/ED… | In Sub Review, put the clean lines of another episode’s tagged opening or ending into this one, and move its start. **Auto-Apply Season OP/ED** does it after an extraction when the song is clearly there | Copy Lyrics, Sync Song |
 | Use “…” / Keep Both | Decide once per series how a name is spelled when the subtitles and the cast differ. It changes the Glossary, the Character Sheet and every unlocked line, or nothing | Resolve Conflict, Ignore |
 | Find & Replace… | Open the sheet that corrects a word in `eng`, `enm` or both across the episode or season. **Replace All** never changes a locked cue | Search and Replace, Bulk Edit |
 | Also save to Season OCR Memory | Keep a replacement as a rule marked **Automatic**, which corrects the same misreading in later episodes | Learn, Remember Fix |
@@ -113,6 +115,6 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Test Engine | Run a 1-second connectivity/load sanity check on one stage engine | Ping, Probe, Validate |
 | Install / Update | Install or upgrade a dependency (`uv`, `ffmpeg`, worker `.venv`, or local model) | Setup, Download Tool, Fetch |
 | Locate… | Choose a custom binary path for `uv` or `ffmpeg` | Browse, Pick Binary |
-| Clear … | Empty one workspace after a confirmation: **Clear Queue**, **Clear Bitmap Session**, **Clear Cues**, **Clear STT Results**, **Clear Drafts**, **Clear Comparison**, **Clear Timing Queue**, **Clear Karaoke**, **Clear Custom Entries**, **Clear QC Notes**. The button always names what it clears. **Clear All** in STT Compare offers two: the entire workspace for a new project, or the STT audio results only. It says how many lines go, how many of them are locked, and how many belong to episodes that are no longer in the Queue | Reset, Wipe, Empty |
+| Clear … | Empty one workspace after a confirmation: **Clear Queue**, **Clear Bitmap Session**, **Clear Cues**, **Clear STT Results**, **Clear Drafts**, **Clear Comparison**, **Clear Timing Queue**, **Clear Karaoke**, **Clear Custom Entries**, **Clear QC Notes**. The button always names what it clears. **Clear All** in Sub Review offers two: the entire workspace for a new project, or the STT audio results only. It says how many lines go, how many of them are locked, and how many belong to episodes that are no longer in the Queue | Reset, Wipe, Empty |
 | Export… | Write `.srt`, styled `.ass`, and optional `_release_notes.md` beside the source video or chosen folder | Save As, Generate Subs |
 | Delete | Permanently remove a cue, preset, or cached model (undoable for cues/presets; confirmed for cached files) | Erase, Clear, Remove |

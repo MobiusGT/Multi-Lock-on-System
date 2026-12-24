@@ -157,7 +157,7 @@ public struct SubtitleQCFixProposalBatch: Equatable, Sendable {
 /// Proposes fixes only for unambiguous mechanical findings: what `SubtitleHygieneEngine` finds, and a same-zone
 /// collision a Top flip clears. Never rewrites wording, never touches `{…}` tags beyond closing italics, skips signs,
 /// noise, dismissed warnings and text-locked cues, and never runs on extraction, import, edit or export: only the explicit
-/// **Review Auto-Fixes…**, **Fix** and **Auto-Fix Hygiene** actions apply a fix.
+/// **Review Auto-Fixes…**, **Fix** and **Fix Formatting** actions apply a fix.
 public enum SubtitleQCFixEngine {
     public static func proposals(
         for cues: [SubtitleQCCueInput],

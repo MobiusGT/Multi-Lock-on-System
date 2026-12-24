@@ -1417,11 +1417,23 @@ Acceptance:
 - [snap] `stt-stage`, `stt-editing` and `stt-classic` in Light and Dark at 880×560 and 1160×760.
 Status: done
 
+### S-113 Sub Review with one row of controls
+As a reviewer, I see one short row above the lines, and I tell the opening, the ending and karaoke apart by their color.
+Checkpoint: `18q`
+Screens: stt-compare, presets-glossary
+Depends: S-097, S-109, S-112
+Acceptance:
+- [unit] `SubReviewHeaderTests`: the `⌘4` tab is **Sub Review** (STT Compare until `18q`) and keeps its place, its key and its saved view. Every mode is a symbol with its own help. **Display** switches the three transcripts, sorts moved lines and restores dismissed warnings. **Add Song** is one button.
+- [unit] `STTCompareFramesTests`: the picker, **Time | Frames**, **Display**, **Fix Formatting** and **Clear All** share one row at 880×560 and 1160×760, also after a fix.
+- [unit] `DarkPaletteTests`: OP is indigo, ED pink and Karaoke teal, readable in Light and Dark and unlike blue, green, amber and red.
+- [snap] `stt-classic` and `theme-lyrics` in Light and Dark at 880×560 and 1160×760.
+Status: done
+
 ---
 
 ## Seed Data
 
-Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `APP_STORE` overridden to a temporary store, never the user's real store) covers the current 9-tab workspace (`Capture & Queue` `⌘1`, `Bitmap Subs` `⌘2`, `Flagged Review` `⌘3`, `STT Compare` `⌘4`, `Presets & Glossary` `⌘5`, `Sub Compare` `⌘6`, `Timing Fixer` `⌘7`, `AI Drafts` `⌘8`, `Karaoke` `⌘9`):
+Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `APP_STORE` overridden to a temporary store, never the user's real store) covers the current 9-tab workspace (`Capture & Queue` `⌘1`, `Bitmap Subs` `⌘2`, `Flagged Review` `⌘3`, `Sub Review` `⌘4`, `Presets & Glossary` `⌘5`, `Sub Compare` `⌘6`, `Timing Fixer` `⌘7`, `AI Drafts` `⌘8`, `Karaoke` `⌘9`):
 - 3 `ShowPreset` records (`Sample Anime — JPN`, `Broadcast Doc — ENG`, and the `11C-2b` `Sample Anime — JPN (Fansub B)` preset with a shared Show Glossary, `Drop Honorifics` and `Trebuchet MS` styles) with Bottom/Top zones, Exclusion Masks, Style Sample thumbnails, and Show Glossary entries.
 - 6 `ExtractionJob` records: `Episode_01_1080p_HEVC.mkv` (`.completed` with 3 probed audio tracks, 8 `SubtitleCue` records covering `Verified`, `OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Typeset`, `Unknown Term`, `STT Meaning Divergence`, `Translation QA` + aligned `STTSegment` tracks and per-stage cache telemetry), `Episode_02_1080p_HEVC.mkv` (`.queued`), `Movie_BD_Remux_1080p.mkv` (`.completed` Blu-ray MKV-embedded PGS with 3 subtitle tracks and 2 PGS cues), `OVA_Special_01_VobSub.idx` (`.queued` VobSub pair with companion `.mkv`), and the `11C-2b` S-055b Season Consistency episodes `Episode_03_1080p_HEVC.mkv` (`.completed`, 8 cues on `Sample Anime — JPN`) and `Episode_04_1080p_HEVC.mkv` (`.completed`, 3 cues on `Fansub B`) with deterministic glossary, honorifics, QC and font drift.
 - Seeded local model/worker cache state (`kotoba-whisper` + `audio`/`romanize` worker extras) and a 3-track `Sub Compare` session (`Blu-ray`, `Fansub A`, `Streaming`) with embedded JP CC reference layers, scene cuts, `LinePolishSuggestion` previews, `PsychoFramePlayerController` preview state, and a `Karaoke` `⌘9` session with original Full-size lyrics and a 4-line TV cut on `Episode_01`'s OP span (`Timing Fixer` `⌘7` and `AI Drafts` `⌘8` load from jobs or dropped files on demand).
