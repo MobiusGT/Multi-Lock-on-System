@@ -89,6 +89,8 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         guard !isCustom, kind == .audioSTT else { return [] }
         return switch ASRModelCapabilities.resolve(forModelID: repoID).preferredBackend {
         case .mlxWhisper: [["config.json"], ["weights.safetensors", "weights.npz"]]
+        case .qwen3ASRMLX:
+            ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json", "preprocessor_config.json"].map { [$0] }
         case .mossDiarizeMLX:
             ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json", "preprocessor_config.json", "chat_template.jinja"].map { [$0] }
         default: []
@@ -283,6 +285,18 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             estimatedStorageGB: 1.5,
             offloadRAMNote: "FP16",
             note: "Anime/Galgame Whisper fine-tune (initial_prompt hard-blocked, VAD ≤ 28 s forced)",
+            requiredExtra: .audio
+        ),
+        LocalModelSpec(
+            id: "qwen3-asr-ja-anime-mlx",
+            repoID: ASRModelCapabilities.qwen3ASRMLXRepoID,
+            displayName: "Qwen3-ASR 1.7B JA Anime (MLX)",
+            kind: .audioSTT,
+            approximateDownloadSize: "~4.1 GB Storage",
+            peakRAMGB: 4.4,
+            estimatedStorageGB: 4.1,
+            offloadRAMNote: "BF16",
+            note: "Japanese anime and visual novels. Transcribes up to 28 seconds of speech at a time.",
             requiredExtra: .audio
         ),
         LocalModelSpec(

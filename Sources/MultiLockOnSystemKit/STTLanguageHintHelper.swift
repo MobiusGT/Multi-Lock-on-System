@@ -131,8 +131,14 @@ extension EngineConfiguration {
 
     public func sttVocabulary(preset: ShowPresetSnapshot, model: String) -> [String] {
         guard sttEnableCustomVocabulary else { return [] }
+        var terms = sttIncludeGlossaryInVocabulary ? preset.glossaryEntries.map(\.term) : []
+        if sttIncludeGlossaryInVocabulary, stage15Engine == .mlxWhisper,
+           ASRModelCapabilities.resolve(forModelID: model).preferredBackend == .qwen3ASRMLX {
+            let names = preset.characterSheet?.characters.map { $0.japaneseName ?? $0.canonicalName } ?? []
+            terms.insert(contentsOf: names, at: 0)
+        }
         return STTLanguageHintHelper.buildCustomVocabulary(
-            showGlossaryTerms: sttIncludeGlossaryInVocabulary ? preset.glossaryEntries.map(\.term) : [],
+            showGlossaryTerms: terms,
             extraUserTerms: sttExtraVocabularyTerms, forProvider: model
         )
     }

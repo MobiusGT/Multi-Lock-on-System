@@ -1355,6 +1355,17 @@ Acceptance:
 - [snap] `stt-stage` in Light and Dark at 880×560 and 1160×760.
 Status: done
 
+### S-108 Qwen3-ASR on MLX and a compact side-by-side Diff PDF
+As the user, I can transcribe Japanese dialogue offline with names from my Show Preset and print a dense comparison of the original and revised subtitles.
+Checkpoint: `18l`
+Screens: settings-dependencies, settings-engines, sub-compare
+Depends: S-037, S-055, S-105, S-106
+Acceptance:
+- [unit] ASRModelCapabilitiesTests, LocalModelSectionsTests and ModelCacheScannerTests cover RAM order, installed files, picker choices and preset vocabulary.
+- [unit] test_mlx_speech_models.py loads a tiny BF16 model with the published tensor layout offline, checks Japanese speech windows and slice times, skips invalid audio and releases the model before the next pass.
+- [unit] SubComparePDFDiffTests checks searchable Compact pages with at least 25 aligned rows on the first page, exact highlights, Japanese text, timing changes and one-sided gaps.
+Status: done
+
 ---
 
 ## Seed Data

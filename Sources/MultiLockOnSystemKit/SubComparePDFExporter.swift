@@ -3,7 +3,7 @@ import CoreText
 import Foundation
 
 public struct SubComparePDFExportOptions: Sendable {
-    public enum Mode: String, CaseIterable, Sendable { case full = "Full", condensed = "Condensed" }
+    public enum Mode: String, CaseIterable, Sendable { case full = "Full", condensed = "Compact" }
     public enum Palette: String, CaseIterable, Sendable { case light = "Light", dark = "Dark" }
     public enum RowScope: String, CaseIterable, Sendable {
         case all = "All Rows", differencesOnly = "Differences Only", currentFilteredView = "Current Filtered View"
@@ -87,7 +87,8 @@ public struct SubComparePDFExporter: Sendable {
             }
             SubCompareAligner.updateDiff(&row, anchorSlot: anchor, trackCount: tracks.count,
                                          ignorePunctuationAndCasingNoise: options.ignorePunctuationAndCasingNoise)
-            if options.rowScope == .differencesOnly && row.status == .identical { continue }
+            let timingChange = options.mode == .condensed && Self.timeDiffers(in: row, anchor: anchor)
+            if options.rowScope == .differencesOnly && row.status == .identical && !timingChange { continue }
             let source = row.cells.values.flatMap { cell in
                 cell.cueIndices.compactMap { sources[cell.trackID]?[$0] }
             }
@@ -103,16 +104,26 @@ public struct SubComparePDFExporter: Sendable {
                 cards[i].frames += frames
                 cards[i].groups = groups
                 if row.status == .majorDiff { cards[i].major = true }
+                if row.status != .identical || timingChange { cards[i].changed = true }
                 if last.frames == 1 { counts.collapsed += 1 }
                 continue
             }
             if frames > 1 { counts.collapsed += 1 }
             cards.append(Card(row: row, end: row.rowIndex, sign: sign, groups: groups, frames: frames,
-                              major: row.status == .majorDiff, divergent: offset != nil))
+                              major: row.status == .majorDiff, divergent: offset != nil,
+                              changed: row.status != .identical || timingChange))
         }
         guard !cards.isEmpty, !tracks.isEmpty else { throw ReportError.empty }
         let layout = Layout(snapshot: self, sources: sources, options: options)
         return try layout.draw(cards, counts: counts)
+    }
+
+    private static func timeDiffers(in row: SubCompareRow, anchor: Int) -> Bool {
+        guard let base = row.cells[anchor] ?? row.cells.values.min(by: { $0.slotIndex < $1.slotIndex }) else { return false }
+        return row.cells.values.contains { cell in
+            let match = SubCompareTimestampMatch(cell: cell, baseline: base)
+            return !match.startMatches || !match.endMatches
+        }
     }
 
     /// The largest signed disagreement of either endpoint, with the anchor first.
@@ -167,6 +178,7 @@ public struct SubComparePDFExporter: Sendable {
         var frames: Int
         var major: Bool
         let divergent: Bool
+        var changed: Bool
     }
 
     private struct Counts {
@@ -239,6 +251,7 @@ extension SubComparePDFExporter {
         /// The bar under the letters that differ, in page points. The tint ends above it.
         static let barHeight: CGFloat = 1.25
 
+        var compact = false
         var lines: [(line: CTLine, x: CGFloat, baseline: CGFloat)] = []
         var marks: [Mark] = []
         var height: CGFloat = 0
@@ -257,8 +270,9 @@ extension SubComparePDFExporter {
                 let line = CTTypesetterCreateLine(typesetter, CFRange(location: index, length: count))
                 var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
                 _ = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
-                let lineHeight = ceil(ascent + descent + max(leading, 2))
-                lines.append((line, x, y + ascent + 1))
+                let lineHeight = compact ? max(10.5, ascent + descent + leading) : ceil(ascent + descent + max(leading, 2))
+                let inset = compact ? (lineHeight - ascent - descent) / 2 : 1
+                lines.append((line, x, y + ascent + inset))
                 for (range, tier, color) in highlights {
                     let part = NSIntersectionRange(range, NSRange(location: index, length: count))
                     guard part.length > 0 else { continue }
@@ -267,6 +281,11 @@ extension SubComparePDFExporter {
                     // Exactly as wide as its letters, so it never reaches a neighbor. A space that hangs over the edge has none.
                     let left = min(a, b), right = min(max(a, b), width)
                     guard right > left else { continue }
+                    if compact {
+                        let rect = CGRect(x: x + left, y: y + 0.25, width: right - left, height: lineHeight - 0.5)
+                        marks.append(Mark(rect: rect, tier: tier, color: color))
+                        continue
+                    }
                     let bar = y + lineHeight - Self.barHeight
                     let rect = tier == .exact
                         ? CGRect(x: x + left, y: bar, width: right - left, height: Self.barHeight)
@@ -287,7 +306,7 @@ extension SubComparePDFExporter {
             for mark in marks {
                 context.setFillColor(mark.color)
                 let box = CGRect(x: mark.rect.minX, y: -mark.rect.maxY, width: mark.rect.width, height: mark.rect.height)
-                let radius = mark.tier == .exact ? 0 : min(2, box.width / 2) // grid: ok PDF tint radius in page points
+                let radius = !compact && mark.tier == .exact ? 0 : min(2, box.width / 2) // grid: ok PDF tint radius in page points
                 context.addPath(CGPath(roundedRect: box, cornerWidth: radius, cornerHeight: radius, transform: nil)) // grid: ok PDF tint radius
                 context.fillPath()
             }
@@ -304,11 +323,22 @@ private extension SubComparePDFExporter {
     /// Device-independent report inks mirror DesignKit's semantic diff and confidence roles.
     struct Inks {
         let paper, card, text, muted, rule, green, red, tint, amber: CGColor
+        struct Side {
+            let wash, highlight, text: CGColor
+        }
+        let old, new: Side
+        let number: CGColor
+
         init(dark: Bool) {
             func color(_ rgb: Int) -> CGColor {
                 CGColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
                         blue: CGFloat(rgb & 255) / 255, alpha: 1)
             }
+            old = Side(wash: color(dark ? 0x361F26 : 0xFCECEC), highlight: color(dark ? 0x813B49 : 0xF8B8B8),
+                       text: color(dark ? 0xFFF1F1 : 0x781B27))
+            new = Side(wash: color(dark ? 0x143228 : 0xE8F9F0), highlight: color(dark ? 0x226446 : 0x9EEAC4),
+                       text: color(dark ? 0xE9FFF5 : 0x104A32))
+            number = color(dark ? 0xA1A8B5 : 0x798390)
             paper = color(dark ? 0x101116 : 0xFFFFFF)
             card = color(dark ? 0x1D2028 : 0xFAFBFC)
             text = color(dark ? 0xF5F6F8 : 0x171A21)
@@ -352,14 +382,14 @@ private extension SubComparePDFExporter {
                 ] as CFDictionary)
                 return CTFontCreateWithFontDescriptor(descriptor, 10, nil)
             }
-            regular = baseFont("Helvetica", japanese: "HiraginoSans-W3")
-            boldFace = baseFont("Helvetica-Bold", japanese: "HiraginoSans-W6")
+            regular = baseFont(options.mode == .full ? "Helvetica" : "Menlo-Regular", japanese: "HiraginoSans-W3")
+            boldFace = baseFont(options.mode == .full ? "Helvetica-Bold" : "Menlo-Bold", japanese: "HiraginoSans-W6")
             ink = Inks(dark: options.palette == .dark)
             var titles = snapshot.tracks.map { "T\($0.slotIndex + 1) · \(String($0.label.prefix(48)))" }
             if options.includeAITranslation { titles.append("AI Translation") }
             if options.includeRomaji { titles.append("Romaji") }
             headings = titles
-            page = titles.count > 2 || options.includeAITranslation || options.includeRomaji
+            page = options.mode == .condensed || titles.count > 2 || options.includeAITranslation || options.includeRomaji
                 ? CGRect(x: 0, y: 0, width: 792, height: 612) : CGRect(x: 0, y: 0, width: 612, height: 792)
         }
 
@@ -372,8 +402,26 @@ private extension SubComparePDFExporter {
             ])
         }
 
-        func header(_ counts: Counts, first: Bool) throws -> Block {
+        func header(_ counts: Counts, first: Bool, pageNumber: Int = 1, pages: Int = 1) throws -> Block {
             var block = Block()
+            if !full {
+                let title = "Sub Compare   /   Compact"
+                let pageLabel = "Page \(pageNumber) of \(pages)"
+                let labels = headings.map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") }.joined(separator: "   vs   ")
+                let left = CTLineCreateWithAttributedString(text(title, 8, ink.text, bold: true))
+                let right = CTLineCreateWithAttributedString(text(pageLabel, 8, ink.muted))
+                let middle = CTLineCreateWithAttributedString(text(labels, 8, ink.muted))
+                let limit = width - 2 * max(CTLineGetTypographicBounds(left, nil, nil, nil),
+                                            CTLineGetTypographicBounds(right, nil, nil, nil)) - 16
+                let ellipsis = CTLineCreateWithAttributedString(text("…", 8, ink.muted))
+                if let line = CTLineCreateTruncatedLine(middle, limit, .middle, ellipsis) {
+                    block.lines.append((line, CTLineGetPenOffsetForFlush(line, 0.5, width), 8))
+                }
+                block.lines.append((left, 0, 8))
+                block.lines.append((right, CTLineGetPenOffsetForFlush(right, 1, width), 8))
+                block.height = 18
+                return block
+            }
             var y = try block.append(text("Sub Compare   /   \(options.mode.rawValue)", 15, ink.text, bold: true),
                                      x: 0, top: 0, width: width) + 8
             if first {
@@ -406,23 +454,27 @@ private extension SubComparePDFExporter {
             return fields.filter { seen.insert($0).inserted }.joined(separator: " · ")
         }
 
-        func times(_ cell: SubCompareTrackCell, row: SubCompareRow) -> MarkedText {
+        func times(_ cell: SubCompareTrackCell, row: SubCompareRow, side: Inks.Side? = nil) -> MarkedText {
             let anchor = row.cells[snapshot.anchor] ?? row.cells.values.min { $0.slotIndex < $1.slotIndex }
             let peers = row.cells.values.filter {
                 $0.slotIndex != cell.slotIndex && (cell.slotIndex == anchor?.slotIndex || $0.slotIndex == anchor?.slotIndex)
             }
             let matches = peers.map { SubCompareTimestampMatch(cell: cell, baseline: $0) }
-            func stamp(_ ms: Int) -> String { SRTExporter.formatTimestamp(ms).replacingOccurrences(of: ",", with: ".") }
+            func stamp(_ ms: Int) -> String {
+                let value = SRTExporter.formatTimestamp(ms).replacingOccurrences(of: ",", with: ".")
+                return !full && value.hasPrefix("00:") ? String(value.dropFirst(3)) : value
+            }
+            let size: CGFloat = full ? 8 : 7.5
             var line = MarkedText()
             func add(_ ms: Int, differsFrom others: [Int]) {
                 if others.isEmpty {
-                    line.append(text(stamp(ms), 8, matches.isEmpty ? ink.muted : ink.green))
+                    line.append(text(stamp(ms), size, !full || matches.isEmpty ? ink.muted : ink.green))
                 } else {
-                    append(SubCompareWordDiff.compareTime(stamp(ms), to: others.map(stamp)), 8, ink.muted, to: &line)
+                    append(SubCompareWordDiff.compareTime(stamp(ms), to: others.map(stamp)), size, ink.muted, to: &line, side: side)
                 }
             }
             add(cell.startMs, differsFrom: matches.filter { !$0.startMatches }.map(\.baselineStartMs))
-            line.append(text(" → ", 8, ink.muted))
+            line.append(text(full ? " → " : "→", size, ink.muted))
             add(cell.endMs, differsFrom: matches.filter { !$0.endMatches }.map(\.baselineEndMs))
             return line
         }
@@ -438,27 +490,97 @@ private extension SubComparePDFExporter {
             }
         }
 
-        func append(_ segments: [SubCompareDiffSegment], _ size: CGFloat, _ color: CGColor, to line: inout MarkedText) {
+        func append(_ segments: [SubCompareDiffSegment], _ size: CGFloat, _ color: CGColor, to line: inout MarkedText, side: Inks.Side? = nil) {
             for run in SubComparePDFExporter.runs(for: segments) {
                 switch run.tier {
                 case .plain: line.append(text(run.text, size, color))
-                case .shared: line.append(text(run.text, size, color), tier: .shared, color: ink.tint)
-                case .exact: line.append(text(run.text, size, ink.red, bold: true), tier: .exact, color: ink.red)
+                case .shared: line.append(text(run.text, size, color), tier: .shared, color: side == nil ? ink.tint : nil)
+                case .exact: line.append(text(run.text, size, side?.text ?? ink.red, bold: true), tier: .exact, color: side?.highlight ?? ink.red)
                 }
             }
         }
 
-        func block(for card: Card) throws -> Block {
+        var compactWidth: CGFloat { width / CGFloat(headings.count) }
+
+        func compactBlock(for card: Card) throws -> Block {
             let row = card.row
-            let pad: CGFloat = full ? 8 : 4
+            var block = Block(compact: true)
+            let pad: CGFloat = 1.5
+            for (i, track) in snapshot.tracks.enumerated() {
+                guard let cell = row.cells[track.slotIndex] else { continue }
+                let side = i == 0 ? ink.old : ink.new
+                let x = CGFloat(i) * compactWidth
+                let number = String(cell.cueIndices.first ?? row.rowIndex)
+                let label = CTLineCreateWithAttributedString(text(number, 7.5, ink.number))
+                let gutter = max(24, CTLineGetTypographicBounds(label, nil, nil, nil) + 8)
+                let numberX = x + CTLineGetPenOffsetForFlush(label, 1, gutter - 5)
+                var line = times(cell, row: row, side: side)
+                line.append(text(card.divergent ? "* " : "  ", 7.5, ink.muted))
+                if card.frames > 1 {
+                    line.append(text("[Sign · \(card.frames) frames] ", 8, ink.muted))
+                } else if card.sign {
+                    line.append(text("[Sign] ", 8, ink.muted))
+                }
+                let segments = row.cells.count == 1 && snapshot.tracks.count > 1
+                    ? [SubCompareDiffSegment(kind: .changed, text: cell.text, isExact: true)]
+                    : cell.wordDiff ?? [.init(kind: .unchanged, text: cell.text)]
+                append(segments, 8.25, ink.text, to: &line, side: side)
+                let first = block.lines.count
+                _ = try block.append(line.string, x: x + gutter, top: pad, width: compactWidth - gutter - 5,
+                                     highlights: line.highlights)
+                block.lines.append((label, numberX, block.lines[first].baseline))
+            }
+            var column = snapshot.tracks.count
+            for reference in [options.includeAITranslation ? row.aiTranslation : nil, options.includeRomaji ? row.romaji : nil].compactMap(\.self) {
+                _ = try block.append(text(reference, 8.25, ink.text), x: CGFloat(column) * compactWidth + 5,
+                                     top: pad, width: compactWidth - 10)
+                column += 1
+            }
+            block.height += pad
+            return block
+        }
+
+        /// Extend a wash through adjacent changes, rounding only the ends visible on this page.
+        func compactBackground(_ pdf: CGContext, box: CGRect, card: Card, previous: Card?, next: Card?) {
+            for (i, track) in snapshot.tracks.enumerated() {
+                let slot = track.slotIndex
+                let rect = CGRect(x: CGFloat(i) * compactWidth, y: box.minY, width: compactWidth, height: box.height)
+                pdf.saveGState()
+                pdf.clip(to: rect)
+                if card.row.cells[slot] == nil {
+                    pdf.setFillColor(ink.card)
+                    pdf.fill(rect)
+                    pdf.setStrokeColor(ink.rule)
+                    pdf.setLineWidth(0.35)
+                    for x in stride(from: rect.minX - rect.height, to: rect.maxX, by: 5) {
+                        pdf.move(to: CGPoint(x: x, y: rect.minY))
+                        pdf.addLine(to: CGPoint(x: x + rect.height, y: rect.maxY))
+                    }
+                    pdf.strokePath()
+                } else if card.changed {
+                    func joins(_ other: Card?) -> Bool { other?.changed == true && other?.row.cells[slot] != nil }
+                    var wash = rect
+                    if joins(previous) { wash.size.height += 3 }
+                    if joins(next) { wash.origin.y -= 3; wash.size.height += 3 }
+                    pdf.setFillColor(i == 0 ? ink.old.wash : ink.new.wash)
+                    pdf.addPath(CGPath(roundedRect: wash, cornerWidth: 3, cornerHeight: 3, transform: nil)) // grid: ok PDF points
+                    pdf.fillPath()
+                }
+                pdf.restoreGState()
+            }
+        }
+
+        func block(for card: Card) throws -> Block {
+            if !full { return try compactBlock(for: card) }
+            let row = card.row
+            let pad: CGFloat = 8
             var block = Block()
             var top = pad
-            let marker = !full && card.divergent ? "*" : ""
             if card.frames > 1 {
                 let title = "Lines \(row.rowIndex)–\(card.end) · [Sign · \(card.frames) frames]"
                 top = try block.append(text(title, 10, ink.muted, bold: true), x: 6, top: top, width: width - gutter) + 3
             } else {
-                let number = "\(row.rowIndex)\(marker)" + (card.sign ? "\n[Sign]" : "")
+                let number = "\(row.rowIndex)" + (card.sign ? "\n[Sign]" : "")
                 _ = try block.append(text(number, 9, ink.muted, bold: true), x: 6, top: top, width: numberWidth - 8)
             }
             let maxWidth = columnWidth - gutter
@@ -469,9 +591,9 @@ private extension SubComparePDFExporter {
                     continue
                 }
                 var words = MarkedText()
-                append(cell.wordDiff ?? [.init(kind: .unchanged, text: cell.text)], full ? 11 : 10, ink.text, to: &words)
+                append(cell.wordDiff ?? [.init(kind: .unchanged, text: cell.text)], 11, ink.text, to: &words)
                 var y = try block.append(words.string, x: x, top: top, width: maxWidth, highlights: words.highlights)
-                if full && card.frames < 2 {
+                if card.frames < 2 {
                     let details = metadata(cell)
                     if !details.isEmpty {
                         y = try block.append(text(details, 9, ink.muted), x: x, top: y + 4, width: maxWidth)
@@ -487,7 +609,7 @@ private extension SubComparePDFExporter {
                 let x = numberWidth + CGFloat(snapshot.tracks.count + i) * columnWidth
                 _ = try block.append(text(reference, 10, ink.text), x: x, top: top, width: maxWidth)
             }
-            if full && options.includeAIJudge, let verdict = snapshot.verdicts[row.id], card.frames < 2 {
+            if options.includeAIJudge, let verdict = snapshot.verdicts[row.id], card.frames < 2 {
                 let reason = "AI Judge · Track \(verdict.recommendedTrack) · \(verdict.rationale)"
                 let y = block.height + 5
                 _ = try block.append(text(reason, 9, ink.muted), x: numberWidth, top: y, width: width - numberWidth - gutter)
@@ -497,7 +619,6 @@ private extension SubComparePDFExporter {
         }
 
         func border(for card: Card) -> CGColor {
-            guard full else { return ink.rule }
             let verdict = options.includeAIJudge ? snapshot.verdicts[card.row.id] : nil
             switch card.row.textConfidence(verdict: verdict) {
             case .high: return ink.green
@@ -515,8 +636,8 @@ private extension SubComparePDFExporter {
             if let note = counts.footnote {
                 _ = try footnote.append(text(note, 10, ink.muted), x: 0, top: 8, width: width)
             }
-            let gap: CGFloat = full ? 7 : 3
-            let bottom = page.height - margin - 20
+            let gap: CGFloat = full ? 7 : 0
+            let bottom = page.height - margin - (full ? 20 : 0)
             let available = bottom - margin - repeated.height
             guard available > 0 else { throw ReportError.render }
             var starts = [0]
@@ -524,7 +645,7 @@ private extension SubComparePDFExporter {
             for (i, card) in cards.enumerated() {
                 try Task.checkCancellation()
                 let height = try autoreleasepool { try block(for: card).height }
-                if y + height > bottom {
+                if y + height > bottom && (full || starts.last != i) {
                     starts.append(i)
                     y = margin + repeated.height
                 }
@@ -554,11 +675,14 @@ private extension SubComparePDFExporter {
                 if p == 0 { destination("Summary", at: 0) }
                 pdf.saveGState()
                 pdf.translateBy(x: margin, y: 0)
-                let heading = p == 0 ? first : repeated
+                let heading = full ? (p == 0 ? first : repeated)
+                    : try header(counts, first: p == 0, pageNumber: p + 1, pages: starts.count)
                 heading.draw(in: pdf, at: page.height - margin)
                 y = margin + heading.height
                 let end = p + 1 < starts.count ? starts[p + 1] : cards.count
-                for card in cards[start..<end] {
+                let tableTop = page.height - y
+                for index in start..<end {
+                    let card = cards[index]
                     try Task.checkCancellation()
                     if card.major { destination("Major Diffs", at: y) }
                     if card.sign { destination("Signs", at: y) }
@@ -567,21 +691,40 @@ private extension SubComparePDFExporter {
                         let scale = min(1, available / max(1, content.height))
                         let height = content.height * scale
                         let box = CGRect(x: 0, y: page.height - y - height, width: width, height: height)
-                        pdf.setFillColor(ink.card)
-                        pdf.fill(box)
-                        pdf.setStrokeColor(border(for: card))
-                        pdf.stroke(box, width: full ? 0.8 : 0.3)
+                        if full {
+                            pdf.setFillColor(ink.card)
+                            pdf.fill(box)
+                            pdf.setStrokeColor(border(for: card))
+                            pdf.stroke(box, width: 0.8) // grid: ok Full PDF border in print points
+                        } else {
+                            compactBackground(pdf, box: box, card: card, previous: index > start ? cards[index - 1] : nil,
+                                              next: index + 1 < end ? cards[index + 1] : nil)
+                        }
                         content.draw(in: pdf, at: page.height - y, scale: scale)
                         y += height + gap
                     }
+                }
+                if !full {
+                    pdf.setStrokeColor(ink.rule)
+                    pdf.setLineWidth(0.5)
+                    pdf.move(to: CGPoint(x: 0, y: tableTop))
+                    pdf.addLine(to: CGPoint(x: width, y: tableTop))
+                    for column in 1..<headings.count {
+                        let x = CGFloat(column) * compactWidth
+                        pdf.move(to: CGPoint(x: x, y: tableTop))
+                        pdf.addLine(to: CGPoint(x: x, y: page.height - y))
+                    }
+                    pdf.strokePath()
                 }
                 if p == starts.count - 1 && footnote.height > 0 {
                     destination("Timing Divergence Footnote", at: y)
                     footnote.draw(in: pdf, at: page.height - y)
                 }
-                let footer = text("Page \(p + 1) of \(starts.count)", 9, ink.muted)
-                pdf.textPosition = CGPoint(x: 0, y: margin)
-                CTLineDraw(CTLineCreateWithAttributedString(footer), pdf)
+                if full {
+                    let footer = text("Page \(p + 1) of \(starts.count)", 9, ink.muted)
+                    pdf.textPosition = CGPoint(x: 0, y: margin)
+                    CTLineDraw(CTLineCreateWithAttributedString(footer), pdf)
+                }
                 pdf.restoreGState()
                 pdf.endPDFPage()
             }

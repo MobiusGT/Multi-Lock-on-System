@@ -131,7 +131,7 @@ extension AppModel {
             timingRules: .default,
             glossaryEntries: []
         )
-        let glossaryTerms = preset.glossaryEntries.map {
+        var glossaryTerms = preset.glossaryEntries.map {
             WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
         }
         let storage = ProjectStorageLayout(baseURL: presetAssetsRootDirectory)
@@ -193,7 +193,13 @@ extension AppModel {
             if let block = ASRModelCapabilities.localPlatformBlockReason(modelID: resolvedModel, engine: effectiveSTTEngine) {
                 throw SelectiveReextractionServiceError.unsupportedModel(block)
             }
-            resolvedASRFamily = ASRModelCapabilities.resolve(forModelID: resolvedModel, engine: effectiveSTTEngine).modelFamilyID
+            let capabilities = ASRModelCapabilities.resolve(forModelID: resolvedModel, engine: effectiveSTTEngine)
+            resolvedASRFamily = capabilities.modelFamilyID
+            if capabilities.preferredBackend == .qwen3ASRMLX {
+                var speech = engines.configuration
+                speech.stage15Engine = effectiveSTTEngine
+                glossaryTerms = speech.sttVocabulary(preset: preset, model: resolvedModel).map { WorkerGlossaryTerm(term: $0) }
+            }
             let server = effectiveSTTEngine == .remoteLAN ? engines.remoteServer(id: engines.configuration.stage15RemoteServerID) : nil
             resolvedBaseURL = server.map { RemoteServerDiscovery.inferenceBaseURL(for: $0) }
             if !useMock {
@@ -272,6 +278,7 @@ extension AppModel {
         let snapshotConfidences = snapshot.confidences
         let finalBaseURL = resolvedBaseURL
         let finalEngineSlug = resolvedEngineSlug
+        let finalGlossary = glossaryTerms
         let finalModel = resolvedModel
         let finalASRFamily = resolvedASRFamily
         let resolvedRange = target.resolvedTimeRangeMs(in: snapshotRecords, paddingMs: 400)
@@ -304,7 +311,7 @@ extension AppModel {
                 sourceLanguage: preset.sourceLanguage,
                 batchSize: min(12, max(1, cueInputs.count)),
                 outputDir: runDir.path,
-                glossary: glossaryTerms,
+                glossary: finalGlossary,
                 characterSheetContext: characterSheetContext,
                 vocalIsolationMode: vocalIsolationMode == .off ? nil : vocalIsolationMode.rawValue,
                 mockBatchResponses: mockBatchResponses,

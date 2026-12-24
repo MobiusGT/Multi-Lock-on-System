@@ -18,6 +18,7 @@ from multi_lock_on_system_worker import stage15_stt
 from multi_lock_on_system_worker.stage15_stt import (
     ANIME_WHISPER_REPO,
     MOSS_DIARIZE_REPO,
+    QWEN3_ASR_MLX_REPO,
     Stage15ProviderError,
     collapse_runaway_repetition,
     parse_moss_transcript,
@@ -125,7 +126,7 @@ def test_the_files_of_a_folder_choose_the_backend(tmp_path: Path) -> None:
     assert resolve_model_guardrails(str(renamed))["backend"] == "moss_diarize_mlx"
 
 
-@pytest.mark.parametrize("repo", [ANIME_WHISPER_REPO, MOSS_DIARIZE_REPO])
+@pytest.mark.parametrize("repo", [ANIME_WHISPER_REPO, MOSS_DIARIZE_REPO, QWEN3_ASR_MLX_REPO])
 def test_a_model_that_is_not_there_is_never_downloaded_by_a_run(tmp_path: Path, repo: str) -> None:
     with pytest.raises(Stage15ProviderError, match="is not on this Mac. Download it in Settings > Dependencies"):
         _extract(tmp_path, repo)
@@ -226,14 +227,28 @@ def test_the_tiny_moss_has_the_names_of_the_published_one() -> None:
     assert hashlib.sha256("\n".join(names).encode()).hexdigest() == "0c0a43c836760797ccdfad14b3f0933b434a6044991971b7017f808f45d48c99"
 
 
-def _write_tiny_moss(folder: Path, *, leave_out: str | None = None, add: str | None = None) -> Path:
-    import mlx.core as mx
+def _write_qwen_tokenizer(folder: Path) -> dict[str, int]:
     from tokenizers import Tokenizer, models, pre_tokenizers, decoders
 
     folder.mkdir(parents=True)
     special = ["<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|audio_start|>", "<|audio_end|>", "<|audio_pad|>"]
     letters = sorted(pre_tokenizers.ByteLevel.alphabet())
     vocabulary = {token: index for index, token in enumerate([*letters, *special])}
+    tokenizer = Tokenizer(models.BPE(vocab=vocabulary, merges=[]))
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.decoder = decoders.ByteLevel()
+    tokenizer.add_special_tokens(special)
+    tokenizer.save(str(folder / "tokenizer.json"))
+    (folder / "tokenizer_config.json").write_text(json.dumps({
+        "tokenizer_class": "Qwen2Tokenizer", "eos_token": "<|im_end|>", "pad_token": "<|endoftext|>", "unk_token": None,
+        "extra_special_tokens": special[3:], "model_max_length": 131072}))
+    return vocabulary
+
+
+def _write_tiny_moss(folder: Path, *, leave_out: str | None = None, add: str | None = None) -> Path:
+    import mlx.core as mx
+
+    vocabulary = _write_qwen_tokenizer(folder)
     shapes = _moss_shapes(2, 1, width=64, vocabulary=len(vocabulary))
     if leave_out:
         del shapes[leave_out]
@@ -255,14 +270,6 @@ def _write_tiny_moss(folder: Path, *, leave_out: str | None = None, add: str | N
     }))
     # Like the published repository, this one has Python code. It must never run.
     (folder / "configuration_moss_transcribe_diarize.py").write_text("raise SystemExit('repository code ran')\n")
-    tokenizer = Tokenizer(models.BPE(vocab=vocabulary, merges=[]))
-    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
-    tokenizer.decoder = decoders.ByteLevel()
-    tokenizer.add_special_tokens(special)
-    tokenizer.save(str(folder / "tokenizer.json"))
-    (folder / "tokenizer_config.json").write_text(json.dumps({
-        "tokenizer_class": "Qwen2Tokenizer", "eos_token": "<|im_end|>", "pad_token": "<|endoftext|>", "unk_token": None,
-        "extra_special_tokens": special[3:], "model_max_length": 131072}))
     (folder / "chat_template.jinja").write_text(
         "{%- for message in messages %}<|im_start|>{{ message.role }}\n{%- for item in message.content %}{%- if item.type == 'audio' %}"
         "<|audio_start|><|audio_pad|><|audio_end|>\n{%- else %}{{ item.text }}{%- endif %}{%- endfor %}<|im_end|>\n{%- endfor %}"
@@ -323,3 +330,136 @@ def test_moss_with_a_missing_or_unknown_weight_is_refused(tmp_path: Path, on_the
     folder = _write_tiny_moss(tmp_path / "moss-transcribe-diarize", **damage)
     with pytest.raises(Stage15ProviderError, match="MOSS could not load. Delete moss-transcribe-diarize"):
         stage15_stt._load_moss(str(folder))
+
+
+# MARK: 18l Qwen3-ASR
+
+
+def _qwen_shapes(encoder_layers: int, decoder_layers: int) -> dict[str, tuple[int, ...]]:
+    """Scaled-down 128-bin MLX layout. Convolutions are already channels-last and the decoder ties its head."""
+    shapes = {
+        "audio_tower.conv_out.weight": (32, 8 * 16),
+        "audio_tower.ln_post.weight": (32,), "audio_tower.ln_post.bias": (32,),
+        "audio_tower.proj1.weight": (32, 32), "audio_tower.proj1.bias": (32,),
+        "audio_tower.proj2.weight": (64, 32), "audio_tower.proj2.bias": (64,),
+        "model.embed_tokens.weight": (262, 64), "model.norm.weight": (64,),
+    }
+    for index in (1, 2, 3):
+        shapes[f"audio_tower.conv2d{index}.weight"] = (8, 3, 3, 1 if index == 1 else 8)
+        shapes[f"audio_tower.conv2d{index}.bias"] = (8,)
+    encoder = {"fc1.bias": (128,), "fc1.weight": (128, 32), "fc2.weight": (32, 128)}
+    for index in range(encoder_layers):
+        for key in [*_ENCODER, "self_attn.k_proj.bias"]:
+            default = (32, 32) if key.startswith("self_attn.") and key.endswith("weight") else (32,)
+            shapes[f"audio_tower.layers.{index}.{key}"] = encoder.get(key, default)
+    decoder = {"mlp.down_proj.weight": (64, 192), "mlp.gate_proj.weight": (192, 64), "mlp.up_proj.weight": (192, 64),
+               "self_attn.k_norm.weight": (8,), "self_attn.q_norm.weight": (8,), "self_attn.k_proj.weight": (32, 64),
+               "self_attn.v_proj.weight": (32, 64), "self_attn.q_proj.weight": (64, 64), "self_attn.o_proj.weight": (64, 64)}
+    for index in range(decoder_layers):
+        shapes.update({f"model.layers.{index}.{key}": decoder.get(key, (64,)) for key in _DECODER})
+    return shapes
+
+
+def test_qwen_header_names() -> None:
+    names = sorted(_qwen_shapes(24, 28))
+    assert len(names) == 707
+    # SHA-256 of the sorted keys in the published 81,016-byte safetensors header.
+    assert hashlib.sha256("\n".join(names).encode()).hexdigest() == "be174a597be2b421028f84c8202fe53de25329176498a77d42bb12d0846a389b"
+
+
+@pytest.mark.parametrize("damage", [None, "missing", "unexpected"])
+def test_qwen_strict_offline_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_the_cpu: None, damage: str | None) -> None:
+    import mlx.core as mx
+    from mlx.utils import tree_flatten
+
+    monkeypatch.setattr("socket.socket.connect", lambda *_: pytest.fail("unexpected network access"))
+    folder = tmp_path / "tiny"
+    _write_qwen_tokenizer(folder)
+    (folder / "preprocessor_config.json").write_text(json.dumps({"feature_size": 128, "sampling_rate": 16000}))
+    (folder / "config.json").write_text(json.dumps({
+        "model_type": "qwen3_asr", "architectures": ["Qwen3ASRForConditionalGeneration"], "support_languages": ["Japanese"],
+        "thinker_config": {
+            "model_type": "qwen3_asr", "dtype": "bfloat16", "audio_token_id": 261, "audio_start_token_id": 259, "audio_end_token_id": 260,
+            "audio_config": {"model_type": "qwen3_asr_audio_encoder", "encoder_layers": 1, "d_model": 32, "encoder_ffn_dim": 128,
+                             "encoder_attention_heads": 4, "output_dim": 64, "downsample_hidden_size": 8, "num_mel_bins": 128},
+            "text_config": {"model_type": "qwen3", "hidden_size": 64, "intermediate_size": 192, "vocab_size": 262,
+                            "num_hidden_layers": 2, "num_attention_heads": 8, "num_key_value_heads": 4, "head_dim": 8,
+                            "tie_word_embeddings": True, "attention_bias": False},
+        },
+    }))
+    shapes = _qwen_shapes(1, 2)
+    if damage == "missing":
+        del shapes["audio_tower.conv_out.weight"]
+    if damage == "unexpected":
+        shapes["model.extra.weight"] = (8,)
+    mx.save_safetensors(str(folder / "model.safetensors"), {k: mx.zeros(v, dtype=mx.bfloat16) for k, v in shapes.items()},
+                        metadata={"format": "mlx"})
+    if damage:
+        with pytest.raises(Stage15ProviderError, match="Qwen3-ASR could not load"):
+            stage15_stt._load_mlx_audio(str(folder), "Qwen3-ASR")
+        return
+    model = stage15_stt._load_mlx_audio(str(folder), "Qwen3-ASR")
+    loaded = dict(tree_flatten(model.parameters()))
+    assert {k: tuple(v.shape) for k, v in loaded.items()} == shapes
+    assert all(value.dtype == mx.bfloat16 for value in loaded.values())
+    assert stage15_stt._qwen_options(model.generate, ["刹那"])["hotwords"] == ["刹那"]
+
+
+def test_qwen_vad_and_hotwords(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = _model_folder(tmp_path, QWEN3_ASR_MLX_REPO, "model.safetensors", config={"model_type": "qwen3_asr"})
+    events = []
+    monkeypatch.setitem(sys.modules, "silero_vad", None)
+
+    def generate(audio, *, language, hotwords):
+        assert 0 < len(audio) < 16000 * 1.1
+        events.append((language, hotwords))
+        return types.SimpleNamespace(text="待って", language=["Japanese"], segments=[{"start": 0, "end": 99}])
+
+    monkeypatch.setattr(stage15_stt, "_load_mlx_audio", lambda path, name: events.append(path) or types.SimpleNamespace(generate=generate))
+    monkeypatch.setattr(stage15_stt, "reclaim_mlx_memory", lambda: events.append("reclaimed"))
+    result = _extract(tmp_path, str(folder), sourceLanguage="eng", asrFamily="qwen3-asr-ja-anime-mlx",
+                      glossary=[{"term": "<刹那>"}, {"term": "刹那"}, {"term": "桜" * 901}])
+    assert events == [str(folder), ("Japanese", ["刹那"]), ("Japanese", ["刹那"]), "reclaimed"]
+    assert [(s["startMs"], s["endMs"], s["text"]) for s in result["segments"]] == [(0, 1020, "待って"), (1980, 3000, "待って")]
+
+
+@pytest.mark.parametrize("samples", [[], [0, 0], [1, math.nan], [math.inf], [-math.inf]])
+def test_qwen_invalid_window(monkeypatch: pytest.MonkeyPatch, samples: list[float]) -> None:
+    import numpy as np
+
+    monkeypatch.setattr(stage15_stt, "_pcm_samples", lambda *_: np.asarray(samples))
+    assert stage15_stt._qwen_window(stage15_stt.AudioChunkSpec(0, 0, 500, ""), object(), {}) is None
+
+
+@pytest.mark.parametrize("language,text", [(None, "noise"), ([None], "noise"), ("Japanese", " "), ("Japanese", None)])
+def test_qwen_no_speech_and_context(monkeypatch: pytest.MonkeyPatch, language: Any, text: str | None) -> None:
+    import numpy as np
+
+    monkeypatch.setattr(stage15_stt, "_pcm_samples", lambda *_: np.ones(8000))
+    result = types.SimpleNamespace(text=text, language=language)
+
+    def generate(audio, *, language, context):
+        assert language == "Japanese" and context == "春, 夏"
+        return result
+
+    options = stage15_stt._qwen_options(generate, ["春", "夏"])
+    assert stage15_stt._qwen_window(stage15_stt.AudioChunkSpec(0, 0, 500, ""), types.SimpleNamespace(generate=generate), options) is None
+
+def test_qwen_cue_slice_keeps_episode_times(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from multi_lock_on_system_worker.selective_reextract import run_selective_reextract
+
+    folder = _model_folder(tmp_path, QWEN3_ASR_MLX_REPO, "model.safetensors")
+    monkeypatch.setitem(sys.modules, "silero_vad", None)
+
+    def generate(audio, *, language, hotwords):
+        assert language == "Japanese" and hotwords == ["桜駅"]
+        assert len(audio) == 8000
+        return types.SimpleNamespace(text="駅だよ", language="Japanese")
+
+    monkeypatch.setattr(stage15_stt, "_load_mlx_audio", lambda *_: types.SimpleNamespace(generate=generate))
+    result = run_selective_reextract({
+        "jobID": "22222222-2222-2222-2222-222222222222", "operation": "re_transcribe_slice",
+        "model": str(folder), "engine": "mlxWhisper", "glossary": [{"term": "桜駅"}],
+        "audioWavPath": str(_write_wav(tmp_path / "episode.wav")), "startMs": 2200, "endMs": 2700, "outputDir": str(tmp_path),
+    })
+    assert [(s["startMs"], s["endMs"]) for s in result["sttSegments"]] == [(2200, 2700)]

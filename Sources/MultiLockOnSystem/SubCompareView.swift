@@ -2789,7 +2789,7 @@ private struct DiffPDFSheet: View {
         VStack(alignment: .leading, spacing: Space.md) {
             HStack(spacing: Space.sm) {
                 Text("Export Diff PDF").font(.headline)
-                InfoPopoverButton(title: "Searchable PDF", message: "Full includes ASS details, confidence and timing. Condensed marks significant timing differences with an asterisk. Reference columns use only data already in this session.")
+                InfoPopoverButton(title: "Searchable PDF", message: "Full includes ASS details, confidence and timing. Compact shows changes side by side and marks significant timing differences with an asterisk. Reference columns use only data already in this session.")
             }
             Form {
                 AdaptiveOptionPicker("Layout", options: SubComparePDFExportOptions.Mode.allCases, selection: $options.mode,

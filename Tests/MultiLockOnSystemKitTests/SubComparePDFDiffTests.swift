@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import ImageIO
 @testable import MultiLockOnSystemKit
 import PDFKit
 import Testing
@@ -126,6 +127,136 @@ struct SubComparePDFDiffTests {
         #expect(text.components(separatedBy: "駅の前で待っている").count == 49)
     }
 
+    @Test("Compact keeps bilingual dialogue, time edits and one-sided rows aligned across pages")
+    func compactEpisode() async throws {
+        let dialogue: [(String, String)] = [
+            ("Hey, Momiji!", "Hey, Monii!"),
+            ("Did you hear the bell?", "Did you hear the bell?"),
+            ("What? Don't know?", "What!? Y-you don't know?"),
+            ("The last train leaves at six.", "The last train leaves at seven."),
+            ("Then we'd better hurry.", "Then we'd better hurry."),
+            ("駅の前で待っているよ。", "駅の横で待っているよ。"),
+            ("Wait for me!", ""),
+            ("Take the stairs.", "Take the stairs."),
+            ("", "The elevator is out of order."),
+            ("I thought you said the festival was on Friday, right after the final rehearsal.",
+             "I thought you said the festival was on Saturday, right after the final rehearsal."),
+            ("I did.", "I did."),
+            ("But the rain changed everything.", "But the rain changed everything."),
+            ("もう一度、ここから始めよう。", "もう一度、ここから始めよう。"),
+            ("You still have my umbrella.", "You've still got my umbrella."),
+            ("This one?", "This one?"),
+            ("No, the blue one.", "No, the red one."),
+            ("That's my sister's!", "That's my sister's!"),
+            ("She said we could borrow it.", "She said we could borrow it."),
+            ("Look up there.", "Look up there!"),
+            ("花火が上がった！", "花火が上がった！"),
+            ("I can see the whole town from here.", "I can see the whole city from here."),
+            ("Even the old school?", "Even the old school?"),
+            ("Right behind that tower.", "Just behind that tower."),
+            ("I remember now.", "I remember now."),
+            ("You were the one who found this.", "You're the one who found this."),
+            ("Where did you get it?", "Where did you get it?"),
+            ("At the station, under the clock.", "At the station, by the clock."),
+            ("I waited for an hour.", "I waited for two hours."),
+            ("Why didn't you call?", "Why didn't you call?"),
+            ("携帯を忘れたんだ。", "電話を忘れたんだ。"),
+            ("Of course you did.", ""),
+            ("Listen.", "Listen."),
+            ("", "Do you hear that?"),
+            ("If we run all the way to the river, we'll see the last fireworks from the bridge.",
+             "If we hurry down to the river, we can see the last fireworks from the bridge."),
+            ("Is there time?", "Is there time?"),
+            ("Only if you keep up.", "Only if you keep up."),
+            ("ちょっと待って！", "ちょっと待って！"),
+            ("Hey, that's my hat!", "Hey, that's my cap!"),
+            ("It suits me.", "It suits me."),
+            ("In your dreams.", "Keep dreaming."),
+            ("There goes the train.", "There goes the train."),
+            ("We can walk home.", "We can walk home."),
+            ("All the way?", "All the way!?"),
+            ("一緒に帰ろう。", "一緒に帰ろう。"),
+            ("Promise?", "You promise?"),
+            ("I promise.", "I promise."),
+            ("See you next spring.", "See you in spring."),
+            ("See you then.", "See you then."),
+        ]
+        let tracks = ["Original", "Revised"].enumerated().map { slot, label in
+            var cues = [SubCompareCue]()
+            for (i, pair) in dialogue.enumerated() {
+                let value = slot == 0 ? pair.0 : pair.1
+                guard !value.isEmpty else { continue }
+                let start = 230_840 + 4_000 * i
+                let shift = i == 4 ? 95 * slot : 0
+                cues.append(SubCompareCue(index: 77 + cues.count, startMs: start + shift,
+                                          endMs: start + 1_790, text: value))
+            }
+            return SubCompareTrack(slotIndex: slot, label: label, cues: cues)
+        }
+        let rows = SubCompareAligner.align(tracks: tracks, autoEstimateOffsets: false).rows
+        #expect(rows.count == 48)
+        #expect(rows.filter { $0.cells.count == 1 }.count == 4)
+        let exporter = SubComparePDFExporter(tracks: tracks, rows: rows, anchorSlot: 0)
+        let data = try await exporter.render(options: .init(mode: .condensed))
+        let document = try #require(PDFDocument(data: data))
+        #expect(document.pageCount == 2)
+        let page = try #require(document.page(at: 0))
+        let bounds = page.bounds(for: .mediaBox)
+        #expect(bounds.size == CGSize(width: 792, height: 612))
+        let text = try #require(page.string)
+        #expect(text.contains("Page 1 of 2") && text.contains("Original") && text.contains("Revised"))
+        #expect(text.contains("駅の前で待っているよ。") && text.contains("駅の横で待っているよ。"))
+        #expect(text.contains("04:06.935"))
+        #expect(text.contains("Wait for me!") && text.contains("The elevator is out of order."))
+        // Each source time is unique within its track. Paired endpoints share a baseline, even after a gap.
+        var firstCount = 0
+        var previousY = [Int: CGFloat]()
+        for row in rows {
+            let stamp = String(SRTExporter.formatTimestamp(row.masterEndMs).dropFirst(3)).replacing(",", with: ".")
+            let matches = document.findString(stamp, withOptions: [])
+            #expect(matches.count == row.cells.count)
+            let sheet = try #require(matches.first?.pages.first)
+            if sheet === page { firstCount += 1 }
+            let rects = matches.map { $0.bounds(for: sheet) }
+            let first = try #require(rects.first)
+            #expect(matches.allSatisfy { $0.pages.first === sheet })
+            #expect(rects.allSatisfy { bounds.insetBy(dx: 20, dy: 20).contains($0) && abs($0.midY - first.midY) < 1 })
+            if rects.count == 2 { #expect(abs(rects[0].minX - rects[1].minX) > 360) }
+            let pageIndex = document.index(for: sheet)
+            #expect(previousY[pageIndex, default: .infinity] - first.midY > 11)
+            previousY[pageIndex] = first.midY
+        }
+        #expect(firstCount >= 25)
+        #expect(document.string?.contains("See you in spring.") == true)
+        #expect(document.string?.contains("right after the final rehearsal.") == true)
+        let ref = try #require(page.pageRef)
+        let pixels = try raster(ref, scale: 2)
+        let width = Int(bounds.width) * 2
+        var counts = [Int: Int]()
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let rgb = Int(pixels[i]) << 16 | Int(pixels[i + 1]) << 8 | Int(pixels[i + 2])
+            let left = i / 4 % width < width / 2
+            if left ? (rgb == 0xFCECEC || rgb == 0xF8B8B8) : (rgb == 0xE8F9F0 || rgb == 0x9EEAC4) {
+                counts[rgb, default: 0] += 1
+            }
+        }
+        for color in [0xFCECEC, 0xF8B8B8, 0xE8F9F0, 0x9EEAC4] { #expect(counts[color, default: 0] > 100) }
+        if let path = ProcessInfo.processInfo.environment["MLS_PDF_OUT"] {
+            print("Compact page 1: \(firstCount) rows")
+            let folder = URL(filePath: path)
+            try data.write(to: folder.appending(path: "Compact.pdf"))
+            let url = folder.appending(path: "Compact.png")
+            let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+            let provider = try #require(CGDataProvider(data: Data(pixels) as CFData))
+            let image = try #require(CGImage(width: width, height: pixels.count / (4 * width), bitsPerComponent: 8, bitsPerPixel: 32,
+                                            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+            CGImageDestinationAddImage(destination, image, nil)
+            #expect(CGImageDestinationFinalize(destination))
+        }
+    }
+
     /// Renders the report, and counts the pixels of its first page in the two diff colors.
     private func render(_ tracks: [SubCompareTrack]) async throws -> (colors: (red: Int, tint: Int), text: String) {
         let rows = SubCompareAligner.align(tracks: tracks, autoEstimateOffsets: false).rows
@@ -138,7 +269,18 @@ struct SubComparePDFDiffTests {
         let document = try #require(PDFDocument(data: data))
         #expect(document.pageCount == 1)
         let page = try #require(document.page(at: 0)?.pageRef)
-        let size = page.getBoxRect(.mediaBox).size, scale = 1
+        let pixels = try raster(page, scale: 1)
+        var red = 0, tint = 0
+        for index in stride(from: 0, to: pixels.count, by: 4) where pixels[index] > pixels[index + 1] {
+            let (r, g, b) = (Int(pixels[index]), Int(pixels[index + 1]), Int(pixels[index + 2]))
+            if abs(r - 185) < 12, abs(g - 28) < 12, abs(b - 28) < 12 { red += 1 }
+            if r > 235, (210...228).contains(g), (210...228).contains(b), abs(g - b) < 6 { tint += 1 }
+        }
+        return ((red, tint), document.string ?? "")
+    }
+
+    private func raster(_ page: CGPDFPage, scale: Int) throws -> [UInt8] {
+        let size = page.getBoxRect(.mediaBox).size
         let width = Int(size.width) * scale, height = Int(size.height) * scale
         let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
@@ -150,12 +292,6 @@ struct SubComparePDFDiffTests {
             context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
             context.drawPDFPage(page)
         }
-        var red = 0, tint = 0
-        for index in stride(from: 0, to: pixels.count, by: 4) where pixels[index] > pixels[index + 1] {
-            let (r, g, b) = (Int(pixels[index]), Int(pixels[index + 1]), Int(pixels[index + 2]))
-            if abs(r - 185) < 12, abs(g - 28) < 12, abs(b - 28) < 12 { red += 1 }
-            if r > 235, (210...228).contains(g), (210...228).contains(b), abs(g - b) < 6 { tint += 1 }
-        }
-        return ((red, tint), document.string ?? "")
+        return pixels
     }
 }

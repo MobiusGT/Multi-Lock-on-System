@@ -4,7 +4,7 @@ import Testing
 
 @Suite("S-037 Japanese ASR Model Catalog & Guardrails")
 struct ASRModelCapabilitiesTests {
-    @Test("Resolves all 5 Japanese ASR models with strict per-model guardrails and zero Parakeet entries")
+    @Test("Resolves Japanese ASR models with strict per-model guardrails and zero Parakeet entries")
     func resolvesAllJapaneseASRModels() {
         let audioRepos = LocalModelSpec.audioCatalog.map(\.repoID)
         #expect(audioRepos.contains(ASRModelCapabilities.kotobaV22RepoID))
@@ -129,7 +129,7 @@ struct ASRModelCapabilitiesTests {
         #expect(!Stage15STTEngine.remoteLAN.recommendedModels.contains(ASRModelCapabilities.mossDiarizeRepoID))
         var config = EngineConfiguration()
         config.stage15Engine = .mlxWhisper
-        for model in [ASRModelCapabilities.animeWhisperRepoID, ASRModelCapabilities.mossDiarizeRepoID] {
+        for model in [ASRModelCapabilities.animeWhisperRepoID, ASRModelCapabilities.mossDiarizeRepoID, ASRModelCapabilities.qwen3ASRMLXRepoID] {
             config.stage15Model = model
             var context = EngineReadinessContext()
             context.worker.extras = [.audio]
@@ -137,5 +137,27 @@ struct ASRModelCapabilitiesTests {
             context.verifiedModels.insert(model)
             #expect(EngineRegistry.readiness(for: .stage15AudioSTT, config: config, context: context).status.isReady)
         }
+    }
+
+    @Test("Qwen3 on MLX uses Japanese cast names and glossary terms only with preset vocabulary enabled")
+    func qwenSpeech() throws {
+        let repo = ASRModelCapabilities.qwen3ASRMLXRepoID
+        let spec = try #require(LocalModelSpec.audioCatalog.first { $0.repoID == repo })
+        let path = "/models/" + spec.directoryName
+        let model = ASRModelCapabilities.resolve(forModelID: path)
+        #expect(model.preferredBackend == .qwen3ASRMLX && !model.requiresTrustRemoteCode)
+        #expect(model.forcesVADPreSegmentation && model.maxVADSegmentSeconds == 28 && !model.supportsWordTimestamps)
+        #expect(ASRModelCapabilities.resolve(forModelID: repo, engine: .remoteLAN).preferredBackend == .remoteLAN)
+        let preset = ShowPresetSnapshot(
+            sourceLanguage: "jpn", bottomZone: .defaultBottomZone, hasTopZone: false, topZone: .defaultTopZone,
+            exclusionMasks: [], styleSampleFilenames: [], timingRules: .default, glossaryEntries: [.init(term: "桜駅")],
+            characterSheet: .init(characters: [.init(canonicalName: "Haru", japaneseName: "春")])
+        )
+        var config = EngineConfiguration()
+        config.stage15Engine = .mlxWhisper
+        #expect(config.sttVocabulary(preset: preset, model: path) == ["春", "桜駅"])
+        #expect(config.sttVocabulary(preset: preset, model: ASRModelCapabilities.animeWhisperRepoID).isEmpty)
+        config.sttIncludeGlossaryInVocabulary = false
+        #expect(config.sttVocabulary(preset: preset, model: repo).isEmpty)
     }
 }

@@ -5,6 +5,7 @@ public enum ASRWorkerBackend: String, CaseIterable, Codable, Sendable {
     case appleSpeechAnalyzer
     case mlxWhisper = "mlx_whisper"
     case transformersWhisper = "transformers_whisper"
+    case qwen3ASRMLX = "qwen3_asr_mlx"
     case qwen3ASRHF = "qwen3_asr_hf"
     case haasMLX = "haas_mlx"
     case mossDiarizeMLX = "moss_diarize_mlx"
@@ -19,6 +20,7 @@ public enum ASRWorkerBackend: String, CaseIterable, Codable, Sendable {
         case .appleSpeechAnalyzer: "SpeechAnalyzer"
         case .mlxWhisper: "MLX Whisper"
         case .transformersWhisper: "Transformers Whisper (MPS)"
+        case .qwen3ASRMLX: "MLX Qwen3-ASR"
         case .qwen3ASRHF: "Transformers Qwen3-ASR (MPS)"
         case .haasMLX: "haas-mlx (Apple Silicon)"
         case .mossDiarizeMLX: "MLX MOSS Diarize"
@@ -153,6 +155,7 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
     public static let kotobaV22RepoID = "kotoba-tech/kotoba-whisper-v2.2"
     public static let whisperLargeV3TurboRepoID = "mlx-community/whisper-large-v3-turbo"
     public static let animeWhisperRepoID = "mobiusNT/anime-whisper-mlx"
+    public static let qwen3ASRMLXRepoID = "mobiusNT/Qwen3-ASR-1.7B-JA-Anime-Galgame-MLX-bf16"
     public static let qwen3ASRAnimeRepoID = "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"
     public static let haasMLXRepoID = "mrjnzzz/Haas-ja-v1.0-mlx"
     public static let haasOfficialCUDARepoID = "third-intelligence/Haas-ja-v1.0"
@@ -232,6 +235,19 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
                 uiWarningSummary: "Language hints · VAD chunking · Optional 0.5 s silence padding · Built-in pyannote disabled.",
                 uiGuardrailDetails: "Uses the selected language hint, VAD chunking, condition_on_previous_text=False, and optional 0.5 s start/end silence padding per the Kotoba v2.2 model card.\n\nBuilt-in pyannote diarization stays disabled by default because it requires accepting gated Hugging Face terms and supplying an HF token — enable the MOSS 2nd-Pass Diarizer below instead for speaker labels and timestamps.",
                 isWarningTone: false
+            )
+        }
+
+        // The catalog ID and its local directory slug share the same final component.
+        if engine == .mlxWhisper, let name = qwen3ASRMLXRepoID.split(separator: "/").last,
+           lower.trimmingCharacters(in: CharacterSet(charactersIn: "/")).hasSuffix(name.lowercased()) {
+            return ASRModelCapabilities(
+                modelFamilyID: "qwen3-asr-ja-anime-mlx",
+                preferredBackend: .qwen3ASRMLX,
+                forcesVADPreSegmentation: true,
+                uiWarningTitle: "Qwen3-ASR 1.7B Japanese Anime (MLX)",
+                uiWarningSummary: "Japanese only · Speech detection sets the start and end of each line.",
+                uiGuardrailDetails: "Transcribes up to 28 seconds of speech at a time. There are no word timestamps. With custom vocabulary enabled, names from the Character Sheet and Show Glossary can help the model recognize dialogue."
             )
         }
 

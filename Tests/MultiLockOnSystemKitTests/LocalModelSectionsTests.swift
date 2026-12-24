@@ -35,6 +35,20 @@ struct LocalModelSectionsTests {
         #expect(result.overBudgetTitle.hasSuffix("(\(result.overBudget.count))"))
     }
 
+    @Test("Qwen3-ASR on MLX follows MOSS in Dependencies and appears in STT choices only once installed")
+    func qwenOnMLX() throws {
+        let id = "qwen3-asr-ja-anime-mlx", repo = ASRModelCapabilities.qwen3ASRMLXRepoID
+        let group = try #require(sections(ramGB: 16).groups.first { $0.role == .speechToText })
+        let anime = group.models.filter { $0.spec.repoID.hasPrefix("mobiusNT/") }
+        #expect(anime.map(\.spec.repoID) == [ASRModelCapabilities.animeWhisperRepoID, ASRModelCapabilities.mossDiarizeRepoID, repo])
+        #expect(anime.map(\.spec.peakRAMGB) == [2.2, 2.5, 4.4])
+        #expect(anime.last?.spec.estimatedStorageGB == 4.1)
+        #expect(!LocalModelChoices(role: .speechToText, saved: repo, statuses: statuses()).installedIDs.contains(repo))
+        let installed = statuses(downloaded: [id, "moss-diarize-ja-anime"])
+        let choices = LocalModelChoices(role: .speechToText, saved: repo, statuses: installed)
+        #expect(choices.installedIDs == [ASRModelCapabilities.mossDiarizeRepoID, repo])
+    }
+
     @Test("More memory never hides a model that a smaller Mac shows")
     func growsWithMemory() {
         let hidden = [8.0, 16, 24, 32, 48, 64, 128].map { Set(sections(ramGB: $0).overBudget.map(\.id)) }

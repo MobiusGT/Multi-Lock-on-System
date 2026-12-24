@@ -170,7 +170,7 @@ struct DependenciesSettings: View {
                 Text("Python Worker Environment")
                 InfoPopoverButton(
                     title: "Python Worker Extras",
-                    message: "Each optional extra powers specific local pipeline stages:\n\n• audio (mlx-whisper + mlx-audio): Stage 1.5 Audio Speech-to-Text on the GPU with Whisper, Anime Whisper and MOSS\n• audio-hf and audio-haas: Transformers and Haas transcription\n• diarization: WavLM speaker matching across chunks. Download WavLM Base Plus SV below.\n• mlx-vlm: Stage 2 local Apple Silicon Vision engines\n• mlx-lm: Stage 2.5 and Stage 3.5 Local LLM translation, polish and QA\n• paddle (RapidOCR): Stage 2 fast local OCR\n• romanize: Stage 2.5 offline Japanese, Chinese, and Korean romanization\n• mastering (FontCollector + VideoTimestamps): Export font collection, ASS hygiene checks and frame-boundary timing snap"
+                    message: "Each optional extra powers specific local pipeline stages:\n\n• audio (mlx-whisper + mlx-audio): Stage 1.5 Audio Speech-to-Text on the GPU with Whisper, Anime Whisper, Qwen3-ASR and MOSS\n• audio-hf and audio-haas: Transformers and Haas transcription\n• diarization: WavLM speaker matching across chunks. Download WavLM Base Plus SV below.\n• mlx-vlm: Stage 2 local Apple Silicon Vision engines\n• mlx-lm: Stage 2.5 and Stage 3.5 Local LLM translation, polish and QA\n• paddle (RapidOCR): Stage 2 fast local OCR\n• romanize: Stage 2.5 offline Japanese, Chinese, and Korean romanization\n• mastering (FontCollector + VideoTimestamps): Export font collection, ASS hygiene checks and frame-boundary timing snap"
                 )
             }
         } footer: {
@@ -577,10 +577,10 @@ struct DependenciesSettings: View {
 
     private func workerExtraHelp(_ extra: WorkerExtra) -> String {
         switch extra {
-        case .audioHF: "Install Transformers, PyTorch and Accelerate for Kotoba and Qwen3-ASR"
+        case .audioHF: "Install Transformers, PyTorch and Accelerate for Kotoba and the Transformers version of Qwen3-ASR"
         case .audioHaas: "Install haas-mlx for local Haas transcription with Python 3.12 or later"
         case .diarization: "Install PyTorch and Transformers, then download WavLM Base Plus SV in Local Model Cache"
-        case .audio: "Install mlx-whisper and mlx-audio for Stage 1.5 with Whisper, Anime Whisper and MOSS on the GPU"
+        case .audio: "Install mlx-whisper and mlx-audio for Stage 1.5 with Whisper, Anime Whisper, Qwen3-ASR and MOSS on the GPU"
         case .mlxVLM: "Install mlx-vlm for Stage 2 local Apple Silicon Vision LLMs"
         case .mlxLM: "Install mlx-lm for local translation, polish and QA in Stage 2.5 and Stage 3.5"
         case .paddle: "Install RapidOCR with bundled weights for Stage 2 local PaddleOCR"

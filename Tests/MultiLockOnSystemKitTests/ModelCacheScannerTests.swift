@@ -17,6 +17,7 @@ struct ModelCacheScannerTests {
         #expect(repoIDs.contains("kotoba-tech/kotoba-whisper-v2.2"))
         #expect(repoIDs.contains("mlx-community/whisper-large-v3-turbo"))
         #expect(repoIDs.contains("mobiusNT/anime-whisper-mlx"))
+        #expect(repoIDs.contains("mobiusNT/Qwen3-ASR-1.7B-JA-Anime-Galgame-MLX-bf16"))
         #expect(repoIDs.contains("jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"))
         #expect(repoIDs.contains("mrjnzzz/Haas-ja-v1.0-mlx"))
         #expect(repoIDs.contains("mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16"))
@@ -93,6 +94,13 @@ struct ModelCacheScannerTests {
         (ASRModelCapabilities.mossDiarizeRepoID,
          ["model.safetensors", "tokenizer_config.json", "preprocessor_config.json", "chat_template.jinja"], .incomplete),
         (ASRModelCapabilities.mossDiarizeRepoID, ["model.safetensors"], .incomplete),
+        (ASRModelCapabilities.qwen3ASRMLXRepoID,
+         ["model.safetensors", "tokenizer.json", "tokenizer_config.json", "preprocessor_config.json"], .verified),
+        (ASRModelCapabilities.qwen3ASRMLXRepoID, ["model.safetensors", "tokenizer.json", "tokenizer_config.json"], .incomplete),
+        (ASRModelCapabilities.qwen3ASRMLXRepoID, ["model.safetensors", "tokenizer.json", "preprocessor_config.json"], .incomplete),
+        (ASRModelCapabilities.qwen3ASRMLXRepoID, ["model.safetensors", "tokenizer_config.json", "preprocessor_config.json"], .incomplete),
+        (ASRModelCapabilities.qwen3ASRMLXRepoID,
+         ["weights.safetensors", "tokenizer.json", "tokenizer_config.json", "preprocessor_config.json"], .incomplete),
     ])
     func speechModelFiles(repoID: String, files: [String], presence: LocalModelPresence) throws {
         let spec = try #require(LocalModelSpec.audioCatalog.first { $0.repoID == repoID })

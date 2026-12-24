@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterator
 
 from .provider_http import gemini_client, post
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
-from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.memory import MemoryReleaseReport, mlx_memory_policy, reclaim_mlx_memory, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import (
     BatchCheckpointStore,
     DailyQuotaExhaustedError,
@@ -55,6 +55,7 @@ KOTOBA_V22_REPO = "kotoba-tech/kotoba-whisper-v2.2"
 JAPANESE_DEFAULT_MLX_MODEL = KOTOBA_V22_REPO
 MULTILINGUAL_FALLBACK_MLX_MODEL = "mlx-community/whisper-large-v3-turbo"
 ANIME_WHISPER_REPO = "mobiusNT/anime-whisper-mlx"
+QWEN3_ASR_MLX_REPO = "mobiusNT/Qwen3-ASR-1.7B-JA-Anime-Galgame-MLX-bf16"
 QWEN3_ASR_ANIME_REPO = "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"
 HAAS_MLX_REPO = "mrjnzzz/Haas-ja-v1.0-mlx"
 HAAS_CUDA_REPO = "third-intelligence/Haas-ja-v1.0"
@@ -136,6 +137,8 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
     lower = (model_id or "").strip().lower()
 
     explicit = (family or "").strip().lower()
+    if lower.rstrip("/").endswith(QWEN3_ASR_MLX_REPO.split("/")[-1].lower()):
+        explicit = "qwen3-asr-ja-anime-mlx"
     if engine == "mlxWhisper" and Path(model_id).is_dir():
         config_path = Path(model_id) / "config.json"
         if config_path.is_file():
@@ -146,7 +149,7 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
             elif config.get("model_type") == "moss_transcribe_diarize":
                 explicit = "moss-transcribe-diarize-ja-anime"
     if "anime-whisper" not in lower and explicit in {
-        "anime-whisper", "kotoba-whisper-v2.2", "qwen3-asr-ja-anime",
+        "anime-whisper", "kotoba-whisper-v2.2", "qwen3-asr-ja-anime", "qwen3-asr-ja-anime-mlx",
         "moss-transcribe-diarize-ja-anime", "haas-ja-v1.0-mlx", "haas-ja-v1.0",
     }:
         lower = explicit + ("-mlx" if "mlx" in lower and "whisper" in explicit else "")
@@ -208,16 +211,17 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
         }
 
     if "qwen3-asr" in lower:
+        native = explicit == "qwen3-asr-ja-anime-mlx" and engine == "mlxWhisper"
         return {
-            "family": "qwen3-asr-ja-anime",
-            "backend": "remote_lan" if engine == "remoteLAN" else "qwen3_asr_hf",
+            "family": "qwen3-asr-ja-anime-mlx" if native else "qwen3-asr-ja-anime",
+            "backend": "remote_lan" if engine == "remoteLAN" else ("qwen3_asr_mlx" if native else "qwen3_asr_hf"),
             "blocks_initial_prompt": False,
             "forces_vad": True,
             "max_vad_seconds": 28,
             "condition_on_previous_text": False,
             "no_repeat_ngram_size": None,
             "default_silence_padding_seconds": 0.0,
-            "requires_trust_remote_code": True,
+            "requires_trust_remote_code": not native,
             "recommended_chunk_seconds": None,
             "min_chunk_seconds": None,
             "max_chunk_seconds": None,
@@ -1276,13 +1280,13 @@ def _moss_prompt(source_language: str, vocabulary: str | None) -> str:
 
 @contextlib.contextmanager
 def _without_repository_code() -> Iterator[None]:
-    """mlx-audio loads the tokenizer of MOSS with `trust_remote_code=True`, which would run the Python files in the folder of the
+    """mlx-audio loads the tokenizers of MOSS and Qwen3-ASR with `trust_remote_code=True`, which would run the Python files in the folder of the
     model. The tokenizer works without them."""
     from transformers import AutoTokenizer  # type: ignore[import-not-found]
 
     original = AutoTokenizer.__dict__["from_pretrained"]
     load = AutoTokenizer.from_pretrained
-    AutoTokenizer.from_pretrained = staticmethod(lambda *args, **options: load(*args, **{**options, "trust_remote_code": False}))
+    AutoTokenizer.from_pretrained = staticmethod(lambda *args, **options: load(*args, **{**options, "trust_remote_code": False, "local_files_only": True}))
     try:
         yield
     finally:
@@ -1290,21 +1294,62 @@ def _without_repository_code() -> Iterator[None]:
 
 
 def _load_moss(model: str) -> Any:
-    """Loads MOSS with every weight in its place. A file that lacks one, or has one too many, fails here and not in the subtitles."""
+    return _load_mlx_audio(model, "MOSS")
+
+
+def _load_mlx_audio(model: str, name: str) -> Any:
+    """Pass a Path so mlx-audio bypasses Hub resolution, and refuse missing or unexpected weights."""
     folder = _local_model_folder(model)
     try:
         from mlx_audio.stt import load  # type: ignore[import-not-found]
     except ImportError as exc:
         raise Stage15ProviderError(
-            "MOSS needs mlx-audio, which is not installed. Install the Audio STT extra in Settings > Dependencies."
+            f"{name} needs mlx-audio, which is not installed. Install the Audio STT extra in Settings > Dependencies."
         ) from exc
     try:
         with _without_repository_code():
             return load(folder, strict=True)
     except (OSError, KeyError, ValueError) as exc:
         raise Stage15ProviderError(
-            f"MOSS could not load. Delete {folder.name} in Settings > Dependencies and download it again. ({redact(str(exc))[:300]})"
+            f"{name} could not load. Delete {folder.name} in Settings > Dependencies and download it again. ({redact(str(exc))[:300]})"
         ) from exc
+
+
+def _qwen_options(generate: Callable[..., Any], terms: list[str]) -> dict[str, Any]:
+    accepted = inspect.signature(generate).parameters
+    options: dict[str, Any] = {"max_tokens": 512} if "max_tokens" in accepted else {}
+    if "prefill_step_size" in accepted and (step := mlx_memory_policy().prefill_step_size):
+        options["prefill_step_size"] = step
+    hotwords: list[str] = []
+    remaining = 900
+    for term in terms:
+        if len(term) <= remaining:
+            hotwords.append(term)
+            remaining -= len(term) + 2
+    if hotwords:
+        # mlx-audio 0.6.9 folds hotwords into system_prompt. Never assume **kwargs consumes context.
+        for key in ("hotwords", "context", "system_prompt", "prompt"):
+            if key in accepted:
+                options[key] = hotwords if key == "hotwords" else ", ".join(hotwords)
+                break
+    return options
+
+
+def _qwen_window(spec: AudioChunkSpec, loaded: Any, options: dict[str, Any]) -> dict[str, Any] | None:
+    """Qwen recognizes text only. The speech window owns both endpoints, even if a backend returns segments."""
+    import numpy as np
+
+    audio = _pcm_samples(spec.path, "Qwen3-ASR")
+    if spec.end_offset_ms <= spec.start_offset_ms or not audio.size or not np.isfinite(audio).all() or not audio.any():
+        return None
+    result = loaded.generate(audio, language="Japanese", **options)
+    language = getattr(result, "language", "Japanese")
+    if not language or (isinstance(language, list) and not any(language)):
+        return None
+    text = (getattr(result, "text", None) or "").strip()
+    if not text or text.startswith("language None<asr_text>"):
+        return None
+    return {"startMs": spec.start_offset_ms, "endMs": spec.end_offset_ms, "text": text, "language": "jpn"}
 
 
 def _call_moss_diarize_mlx(
@@ -1838,6 +1883,9 @@ def _run_stage15_stt(
         if vocal_isolation_warning and on_progress:
             on_progress(0.08, 0, 1, f"Warning (vocal_isolation_fallback): {vocal_isolation_warning}")
 
+    if primary_guardrails["backend"] == "qwen3_asr_mlx":
+        # VAD windows never overlap. Two adjacent utterances may legitimately repeat the same words.
+        overlap_seconds = 0
     is_chunked_mode = engine == "cloudSTT" or is_moss
 
     # Build chunk schedule (real WAV slicing when file exists, or virtual chunk list for offline mock tests).
@@ -1929,9 +1977,11 @@ def _run_stage15_stt(
             on_progress(done / len(chunks), done, len(chunks), f"Warning ({code}): {message}")
 
     primary_moss = None
+    qwen = None
+    qwen_options: dict[str, Any] = {}
 
     def _invoke_chunk(spec: AudioChunkSpec, cur_engine: str, cur_model: str, cur_base_url: str | None) -> list[dict[str, Any]]:
-        nonlocal primary_moss
+        nonlocal primary_moss, qwen, qwen_options
         guardrails = primary_guardrails if active_role == "PRIMARY" else resolve_model_guardrails(cur_model, cur_engine)
         if mock_iter is not None:
             try:
@@ -1970,6 +2020,20 @@ def _run_stage15_stt(
                     spec.path, family=guardrails["family"], model=cur_model, source_language=language, output_dir=scratch,
                     initial_prompt=safe_prompt, silence_padding_seconds=silence_padding_seconds,
                 )
+            elif backend == "qwen3_asr_mlx":
+                # Slice here as well for quota fallback, where the outer spec can be a long cloud chunk.
+                _local_model_folder(cur_model)
+                windows = segment_audio_with_vad(Path(spec.path), scratch / "vad_segments_qwen3",
+                                                 max_segment_seconds=guardrails["max_vad_seconds"], skip_silence=True)
+                raw_items = []
+                for window in windows:
+                    if cancelled and cancelled():
+                        raise Stage15ProviderError("Qwen3-ASR transcription cancelled.")
+                    if qwen is None:
+                        qwen = _load_mlx_audio(cur_model, "Qwen3-ASR")
+                        qwen_options = _qwen_options(qwen.generate, terms)
+                    if item := _qwen_window(window, qwen, qwen_options):
+                        raw_items.append(item)
             elif backend == "qwen3_asr_hf":
                 raw_items = _call_qwen3_asr_hf(
                     spec.path, model=cur_model, source_language=language, output_dir=scratch, vocabulary=safe_prompt, allow_custom=allow_custom,
@@ -2108,6 +2172,9 @@ def _run_stage15_stt(
         )
     finally:
         del primary_moss
+        if qwen is not None:
+            qwen = None
+            reclaim_mlx_memory()
         if used_local_accelerator:
             report = release_accelerator_memory(f"stage15_pass1_{active_engine}" if enable_moss_second_pass else f"stage15_{active_engine}")
             memory_released = report.released_any
