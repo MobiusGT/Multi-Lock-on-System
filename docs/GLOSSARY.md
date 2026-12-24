@@ -81,11 +81,14 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | New Preset… / Rename… | Name a new Show Preset, or give one a new name. The name field above the editor renames it too. One that is still called **New Show Preset** takes the title of its anime with the first import | Add Profile, Edit Title |
 | Save Preset | Store every open edit of the Show Preset at once (`⌘S`). The button reads **Saved** when nothing is open | Apply, Commit |
 | Install Models… / Open Dependencies… | Go to Settings > Dependencies, to the models for this role | Get Models, Download |
+| Copy Details / Open Log | On an error banner: copy the error with its stage, model and last log lines, or open its log | Report Bug, Debug Info |
+| Open Logs Folder / Copy Diagnostic Report | In Help and Settings: show `app.log` and `worker.log`, or copy the app version, chosen engines and the end of both logs, without API keys | Export Logs, Support Bundle |
 | Copy Command | Copy the Terminal command that sets the GPU Wired Cap by hand | Run in Terminal |
 | Reset to Default (0) | Give the GPU Wired Cap back to macOS. Asks for an administrator | Undo, Turn Off |
 | Capture Style Sample | Save the current cropped subtitle frame as a Target Style Sample on the active Show Preset | Snapshot Style, Grab Ref |
 | Verify | Mark a cue reviewed and accepted (`Return` in Flagged Review, `⌘Return` in Sub Review) | Approve, Accept, Check, Confirm |
-| Mark as Noise | Exclude a false detection or baked-in source sign from exported subtitles | Ignore, Suppress, Trash |
+| Mark as Noise | Exclude a false detection or baked-in source sign from exported subtitles. With a linked Show Preset, also from new episodes | Ignore, Suppress, Trash |
+| Show Noise | The texts of a Show Preset, such as a channel logo, that new episodes auto-ignore | Blocklist, Noise Memory, Filter Rules |
 | Split Cue | Divide one cue into two sequential cues at the midpoint | Break, Cut Cue |
 | Combine with Next | Keep the selected cue's text, extend its end time through the next cue in its zone, and remove that next cue. In Sub Review the next cue is the row below. In Sub Compare it joins the text of both Master rows | Join, Merge |
 | Move Up / Move Down | Change a line's place in the Sub Review list, like dragging its handle. Times never change. **Sort by Time** puts every line back | Reorder, Shift |

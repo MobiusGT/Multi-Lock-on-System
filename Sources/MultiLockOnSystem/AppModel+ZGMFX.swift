@@ -380,6 +380,7 @@ extension AppModel {
                     existing.ocrCorrectionMemory = incomingOCR
                 }
                 if let songs = incoming.seasonSongMarks, !songs.isEmpty { existing.seasonSongMarks = songs }
+                if let noise = incoming.showNoise { existing.showNoise = noise }
                 if var series = incoming.series {
                     series.addEpisodes(existing.series.episodes)
                     existing.series = series
@@ -403,6 +404,7 @@ extension AppModel {
                 if let songs = incoming.seasonSongMarks, !songs.isEmpty {
                     existing.seasonSongMarks = existing.seasonSongMarks.mergingCarryover(from: songs)
                 }
+                if let noise = incoming.showNoise { existing.showNoise = existing.showNoise.mergingCarryover(from: noise) }
                 if let series = incoming.series { existing.series = existing.series.mergingCarryover(from: series) }
             }
             return existing
@@ -427,6 +429,7 @@ extension AppModel {
             created.ocrCorrectionMemory = incomingOCR
         }
         if let songs = snapshot.seasonSongMarks, !songs.isEmpty { created.seasonSongMarks = songs }
+        if let noise = snapshot.showNoise { created.showNoise = noise }
         if let series = snapshot.series { created.series = series }
         created.honorificsPolicy = incoming.honorificsPolicy
         container.mainContext.insert(created)

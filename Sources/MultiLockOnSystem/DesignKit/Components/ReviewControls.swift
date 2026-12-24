@@ -498,7 +498,8 @@ final class CueReviewIndex {
         nearDuplicateIDs = Set(found.flatMap(\.ids))
     }
 
-    func refresh(filter: ReviewFilter?, search: String, chip: ReviewChip?) {
+    /// `keeping` stays in the list although it no longer matches.
+    func refresh(filter: ReviewFilter?, search: String, chip: ReviewChip?, keeping: UUID? = nil) {
         var rows: [SubtitleCue] = []
         var totals: [ReviewChip: Int] = [:]
         var verifiedCount = 0
@@ -506,11 +507,12 @@ final class CueReviewIndex {
         for entry in entries {
             if filter != nil && entry.verified { verifiedCount += 1 }
             // A sign has no speech to compare, but it belongs in the list to be tagged and commented.
-            guard entry.filters.contains(filter ?? .allCues), !requireSTT || entry.hasTranscript || entry.isSign else { continue }
-            if !search.isEmpty && !entry.fields.contains(where: { $0.localizedStandardContains(search) }) { continue }
+            let isKept = keeping != nil && entry.cue.uid == keeping
+            guard isKept || entry.filters.contains(filter ?? .allCues), !requireSTT || entry.hasTranscript || entry.isSign else { continue }
+            if !isKept && !search.isEmpty && !entry.fields.contains(where: { $0.localizedStandardContains(search) }) { continue }
             let tags = nearDuplicateIDs.contains(entry.cue.uid) ? entry.tags.union([.nearDuplicate]) : entry.tags
             for tag in tags { totals[tag, default: 0] += 1 }
-            if let chip, !tags.contains(chip) { continue }
+            if let chip, !isKept, !tags.contains(chip) { continue }
             if filter == nil && entry.verified { verifiedCount += 1 }
             rows.append(entry.cue)
         }

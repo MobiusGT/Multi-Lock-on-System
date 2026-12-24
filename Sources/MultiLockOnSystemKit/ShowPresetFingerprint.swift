@@ -138,6 +138,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
     public var ocrCorrectionMemory: OCRCorrectionMemory?
     /// 17d marked OP and ED ranges. Deliberately excluded from `presetHash` and every Stage 1–3.5 cache fingerprint.
     public var seasonSongMarks: SeasonSongMarks?
+    /// 19e-2 texts that new episodes ignore. Deliberately excluded from `presetHash` and every Stage 1–3.5 cache fingerprint.
+    public var showNoise: ShowNoiseRules?
     /// 18e openings, endings and saved song lines, without the files. Deliberately excluded from `presetHash` and every Stage 1–3.5
     /// cache fingerprint.
     public var series: ShowSeries?
@@ -161,6 +163,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         translationMemory: SeasonTranslationMemory? = nil,
         ocrCorrectionMemory: OCRCorrectionMemory? = nil,
         seasonSongMarks: SeasonSongMarks? = nil,
+        showNoise: ShowNoiseRules? = nil,
         series: ShowSeries? = nil
     ) {
         self.sourceLanguage = sourceLanguage
@@ -182,6 +185,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         self.translationMemory = (translationMemory?.isEmpty == true) ? nil : translationMemory
         self.ocrCorrectionMemory = (ocrCorrectionMemory?.isEmpty == true) ? nil : ocrCorrectionMemory
         self.seasonSongMarks = (seasonSongMarks?.isEmpty == true) ? nil : seasonSongMarks
+        self.showNoise = (showNoise?.isEmpty == true) ? nil : showNoise
         self.series = series?.shared
     }
 
@@ -211,6 +215,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         ocrCorrectionMemory = (decodedOCR?.isEmpty == true) ? nil : decodedOCR
         let decodedSongs = try c.decodeIfPresent(SeasonSongMarks.self, forKey: .seasonSongMarks)
         seasonSongMarks = (decodedSongs?.isEmpty == true) ? nil : decodedSongs
+        let decodedNoise = try c.decodeIfPresent(ShowNoiseRules.self, forKey: .showNoise)
+        showNoise = (decodedNoise?.isEmpty == true) ? nil : decodedNoise
         series = try c.decodeIfPresent(ShowSeries.self, forKey: .series)?.shared
     }
 }

@@ -225,7 +225,7 @@ struct AppCommandSet: Commands {
 
         CommandMenu("Cue") {
             Button("Verify Cue") {
-                model.verifySelectedCue()
+                model.verifySelectedCue(undoManager: NSApp.keyWindow?.undoManager)
             }
             .disabled(!menuState.hasSelectedCue)
 
@@ -516,6 +516,15 @@ struct AppViewHelpCommandSet: Commands {
             }
             .keyboardShortcut("/", modifiers: [.command])
 
+            Divider()
+            Button("Open Logs Folder") {
+                AppDiagnostics.openLogsFolder()
+            }
+            Button("Copy Diagnostic Report") {
+                Task { await model.copyDiagnosticReport() }
+            }
+
+            Divider()
             Button("View on GitHub…") {
                 NSWorkspace.shared.open(AppConstants.repositoryURL)
             }
@@ -565,6 +574,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             BenchmarkRunner.runAndExit(videoPath: benchPath)
             return
         }
+        AppDiagnostics.logLaunch()
         NSApp.setActivationPolicy(.regular)
         AppIconController.shared.applyCurrentIcon()
         QuietKeys.shared.start()
@@ -591,6 +601,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Always restore bundled dark green standby icon in Dock when quitting.
         AppIconController.shared.resetForTermination()
         IsolatedRun.hideDockTile()
+        DiagnosticLogger.shared.log(.info, "app_quit")
+        DiagnosticLogger.shared.flush()
         if SelfTest.requested { exit(SelfTest.exitCode) }
     }
 }

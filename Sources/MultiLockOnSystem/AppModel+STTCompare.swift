@@ -504,7 +504,7 @@ extension AppModel {
     }
 
     /// Saves, or takes the change back and shows why. Everything that reads the cues for an export starts over.
-    private func saveCueChanges(flagsOf jobs: Set<UUID> = []) -> Bool {
+    func saveCueChanges(flagsOf jobs: Set<UUID> = []) -> Bool {
         for jobUID in jobs { updateFlaggedCount(for: jobUID) }
         do { try saveEditedModels() }
         catch {

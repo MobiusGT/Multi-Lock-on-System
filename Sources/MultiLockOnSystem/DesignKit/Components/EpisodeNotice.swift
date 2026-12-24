@@ -69,6 +69,18 @@ extension EpisodeNotice {
         )
     }
 
+    /// 19e-2: the lines that the noise rules of the show hid in a new episode.
+    static func ignoredNoise(_ count: Int, dismiss: @escaping @MainActor () -> Void, show: @escaping @MainActor () -> Void) -> EpisodeNotice {
+        let title = "Auto-ignored \(count) show noise \(count == 1 ? "line" : "lines")"
+        return EpisodeNotice(
+            id: "show-noise-ignored", symbol: "eye.slash", title: title, tone: .neutral,
+            actions: [
+                Action("Dismiss", help: "Hide this message. The lines stay ignored", run: dismiss),
+                Action("Show", help: "List the ignored lines in Flagged Review, where Restore brings one back", run: show),
+            ]
+        )
+    }
+
     /// Asked once for each name of a series. Nothing changes until somebody chooses.
     static func nameSpelling(_ conflict: NameSpellingConflict, decide: @escaping @MainActor (NameSpellingDecision) -> Void) -> EpisodeNotice {
         EpisodeNotice(

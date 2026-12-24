@@ -108,6 +108,8 @@ public struct ZGMFXPreset: Codable, Equatable, Sendable {
     public var ocrCorrectionMemory: OCRCorrectionMemory? { snapshot.ocrCorrectionMemory }
     /// 17d marked OP and ED ranges.
     public var seasonSongMarks: SeasonSongMarks? { snapshot.seasonSongMarks }
+    /// 19e-2 texts that new episodes ignore.
+    public var showNoise: ShowNoiseRules? { snapshot.showNoise }
     /// 18e openings, endings and saved song lines.
     public var series: ShowSeries? { snapshot.series }
 

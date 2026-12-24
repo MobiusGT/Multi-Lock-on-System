@@ -134,6 +134,7 @@ extension AppModel {
         if let preset = seriesPreset(for: job) { refreshSeasonThemes(of: preset) }
         seasonThemeNotices[uid] = nil
         themeLyricsNotices[uid] = nil
+        ignoredNoiseCounts[uid] = nil
         // STT Compare and Flagged Review list every line while no episode is selected, so none may stay behind.
         for cue in fetchCues(for: uid) { container.mainContext.delete(cue) }
         container.mainContext.delete(job)

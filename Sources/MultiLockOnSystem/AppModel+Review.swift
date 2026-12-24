@@ -92,6 +92,64 @@ extension AppModel {
 
     // MARK: - Triage & Undoable Cue Mutations
 
+    /// The lines on screen that a review action goes on in. A page with its own order or filter tells them.
+    func reviewRows(around cue: SubtitleCue) -> [UUID] {
+        let rows = switch sidebar {
+        case .sttCompare: sttCompareRows
+        case .flaggedReview: flaggedReviewRows
+        default: [UUID]()
+        }
+        return rows.contains(cue.uid) ? rows : fetchCues(for: cue.jobUID).map(\.uid)
+    }
+
+    /// The line to review after `cue`: the one below, or at the end of the list the new last one. Nil when none is left.
+    func nextReviewRow(after cue: SubtitleCue, in rows: [UUID], isDeleted: Bool = false) -> UUID? {
+        // Fast keys come before Flagged Review has taken the last line out of its list.
+        func isOpen(_ uid: UUID) -> Bool {
+            sidebar != .flaggedReview || fetchCue(uid: uid).map(reviewFilter.matches) ?? false
+        }
+        guard let place = rows.firstIndex(of: cue.uid) else { return rows.first(where: isOpen) }
+        if let next = rows.dropFirst(place + 1).first(where: isOpen) { return next }
+        // A verified line stays in **All Cues**, so it still is the last one.
+        if !isDeleted, sidebar == .flaggedReview, reviewFilter.matches(cue) { return cue.uid }
+        return rows.prefix(place).last(where: isOpen)
+    }
+
+    /// Changes one cue and selects another line, as one `⌘Z` step with redo. Undo brings back both.
+    @discardableResult
+    func changeCue(
+        _ uid: UUID, name: String, undoManager: UndoManager?, _ change: (SubtitleCue) -> Void,
+        selecting: (AppModel, SubtitleCue) -> UUID?
+    ) -> Bool {
+        guard flushPendingCueEdits(), let cue = fetchCue(uid: uid) else { return false }
+        let before = CueEditState(cue), selection = selectedCueUID
+        change(cue)
+        let isChanged = CueEditState(cue) != before
+        guard !isChanged || saveCueChanges(flagsOf: [cue.jobUID]) else { return false }
+        selectedCueUID = selecting(self, cue)
+        if isChanged {
+            recountIgnoredNoise(in: cue.jobUID)
+            registerCueStep(before, selection: selection, inverse: selectedCueUID, name: name, undoManager: undoManager)
+        }
+        return true
+    }
+
+    private func registerCueStep(
+        _ state: CueEditState, selection: UUID?, inverse: UUID?, name: String, undoManager: UndoManager?
+    ) {
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            guard model.flushPendingCueEdits(), let cue = model.fetchCue(uid: state.uid) else { return }
+            let current = CueEditState(cue)
+            state.install(on: cue)
+            guard model.saveCueChanges(flagsOf: [cue.jobUID]) else { return }
+            model.selectedCueUID = selection
+            if model.noiseNotice?.cueID == state.uid { model.noiseNotice = nil }
+            model.recountIgnoredNoise(in: cue.jobUID)
+            model.registerCueStep(current, selection: inverse, inverse: selection, name: name, undoManager: undoManager)
+        }
+        undoManager?.setActionName(name)
+    }
+
     /// Marks `uid` verified, advances selection to the next cue in `visibleCueUIDs` (if any),
     /// and registers full `⌘Z` undo restoring both verification state and selection.
     func verifyCueAndAdvance(
@@ -99,43 +157,14 @@ extension AppModel {
         visibleCueUIDs: [UUID],
         undoManager: UndoManager? = nil
     ) {
-        guard let cue = fetchCue(uid: uid) else { return }
-        let prevVerified = cue.isVerified
-        let prevSelection = selectedCueUID
-
-        let nextSelection: UUID?
-        if let idx = visibleCueUIDs.firstIndex(of: uid) {
-            if idx + 1 < visibleCueUIDs.count {
-                nextSelection = visibleCueUIDs[idx + 1]
-            } else if idx > 0 {
-                nextSelection = visibleCueUIDs[idx - 1]
-            } else {
-                nextSelection = nil
-            }
-        } else {
-            nextSelection = visibleCueUIDs.first(where: { $0 != uid })
+        let isVerified = changeCue(uid, name: "Verify Cue", undoManager: undoManager) { $0.isVerified = true } selecting: {
+            $0.nextReviewRow(after: $1, in: visibleCueUIDs)
         }
-
-        cue.isVerified = true
-        updateFlaggedCount(for: cue.jobUID)
-        selectedCueUID = nextSelection
-        try? container.mainContext.save()
+        guard isVerified, let cue = fetchCue(uid: uid) else { return }
         recordApprovedTranslationMemory(for: cue)
         if !cue.engineAText.isEmpty && cue.engineAText != cue.editedText {
             observeManualOCREdit(before: cue.engineAText, after: cue.editedText, for: cue)
         }
-        syncMenuState()
-
-        undoManager?.registerUndo(withTarget: self) { model in
-            if let restored = model.fetchCue(uid: uid) {
-                restored.isVerified = prevVerified
-                model.updateFlaggedCount(for: restored.jobUID)
-            }
-            model.selectedCueUID = prevSelection
-            try? model.container.mainContext.save()
-            model.syncMenuState()
-        }
-        undoManager?.setActionName("Verify Cue")
     }
 
     func toggleCueTypeset(uid: UUID, undoManager: UndoManager? = nil) {
@@ -371,10 +400,9 @@ extension AppModel {
         guard cue.cueLocks.permits(structural: true) else { lastBatchSkippedLockedCount = 1; return }
         let siblings = fetchCues(for: cue.jobUID)
         let previous = cueBatch(for: cue.jobUID, cues: siblings)
-        // STT Compare can show the lines in an order of its own.
-        let rows = sidebar == .sttCompare && sttCompareRows.contains(uid) ? sttCompareRows : siblings.map(\.uid)
-        let place = rows.firstIndex(of: uid) ?? 0
-        let nextSel = rows.dropFirst(place + 1).first ?? rows.prefix(place).last
+        // Sub Review has an order of its own, and Flagged Review shows only some lines.
+        let rows = reviewRows(around: cue)
+        let nextSel = nextReviewRow(after: cue, in: rows, isDeleted: true)
 
         container.mainContext.delete(cue)
         reindexCues(for: previous.jobID)

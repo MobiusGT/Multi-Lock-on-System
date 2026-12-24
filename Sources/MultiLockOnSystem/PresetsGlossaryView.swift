@@ -393,6 +393,8 @@ private struct PresetDetailEditor: View {
                 .gridProbe("glossary", area: "page", edge: "editor")
             OCRCorrectionMemorySection(preset: preset)
                 .gridProbe("ocr-correction-memory", area: "page", edge: "editor")
+            ShowNoiseCard(preset: preset)
+                .gridProbe("show-noise", area: "page", edge: "editor")
             CustomHonorificsCard(preset: preset)
                 .gridProbe("custom-honorifics", area: "page", edge: "editor")
         }

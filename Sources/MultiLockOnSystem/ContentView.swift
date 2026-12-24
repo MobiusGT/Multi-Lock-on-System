@@ -38,7 +38,12 @@ struct ContentView: View {
                 } detail: {
                     detailWorkspace
                         .workspaceCanvas()
-                        .overlay(alignment: .bottom) { SeasonSongNotice() }
+                        .overlay(alignment: .bottom) {
+                            VStack(spacing: 0) {
+                                SeasonSongNotice()
+                                NoiseNoticeBar()
+                            }
+                        }
                 }
                 .inspector(isPresented: $model.showInspector) {
                     InspectorPanel()
@@ -159,6 +164,7 @@ struct ContentView: View {
         @Bindable var model = model
         let showsTheaterQC = model.isTheaterQCEmbedded
         workspace
+        .background { ShortcutSheetKeyMonitor() }
         // Theater QC covers the workspace inside the window. A sheet would keep its own fixed size and stop the
         // window from resizing with it.
         .disabled(showsTheaterQC)

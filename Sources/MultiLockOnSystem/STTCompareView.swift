@@ -189,6 +189,15 @@ private struct STTCompareWorkspace: View {
                 model.removeAppliedSeasonThemes(from: jobUID, undoManager: undoManager)
             })
         }
+        if let count = model.ignoredNoiseCounts[jobUID] {
+            notices.append(.ignoredNoise(count) {
+                model.ignoredNoiseCounts[jobUID] = nil
+            } show: {
+                model.searchText = ""
+                model.reviewFilter = .noise
+                model.sidebar = .flaggedReview
+            })
+        }
         if let conflict = list.nameConflicts.first, let presetUID = model.fetchJob(uid: jobUID).flatMap({ model.seriesPreset(for: $0) })?.uid {
             notices.append(.nameSpelling(conflict) { decision in
                 model.settleName(conflict, as: decision, for: presetUID, undoManager: undoManager)

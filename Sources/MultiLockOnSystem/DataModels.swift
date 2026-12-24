@@ -730,6 +730,8 @@ final class ShowPreset {
     var ocrCorrectionMemoryJSON: String? = nil
     /// 17d JSON `SeasonSongMarks`. Optional with nil default for transparent SwiftData migration.
     var seasonSongMarksJSON: String? = nil
+    /// 19e-2 JSON `ShowNoiseRules`. Optional with nil default for transparent SwiftData migration.
+    var showNoiseJSON: String? = nil
     /// 18e JSON `ShowSeries`. Optional with nil default for transparent SwiftData migration.
     var seriesJSON: String? = nil
     var createdAt: Date = Date.now
@@ -1040,6 +1042,20 @@ final class ShowPreset {
         }
     }
 
+    /// 19e-2 texts that every new episode of the show ignores. Never invalidates Stage 1–3.5 caches.
+    var showNoise: ShowNoiseRules {
+        get {
+            guard let data = showNoiseJSON?.data(using: .utf8) else { return .empty }
+            return (try? JSONDecoder().decode(ShowNoiseRules.self, from: data)) ?? .empty
+        }
+        set {
+            guard !newValue.isEmpty else { return showNoiseJSON = nil }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            if let data = try? encoder.encode(newValue) { showNoiseJSON = String(data: data, encoding: .utf8) }
+        }
+    }
+
     /// 18e openings, endings, files and saved song lines of the season. Never invalidates Stage 1–3.5 caches.
     var series: ShowSeries {
         get {
@@ -1079,6 +1095,7 @@ final class ShowPreset {
             translationMemory: tm.isEmpty ? nil : tm,
             ocrCorrectionMemory: ocr.isEmpty ? nil : ocr,
             seasonSongMarks: songs.isEmpty ? nil : songs,
+            showNoise: showNoise,
             series: series
         )
     }

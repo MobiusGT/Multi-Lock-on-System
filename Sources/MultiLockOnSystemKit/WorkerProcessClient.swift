@@ -430,6 +430,9 @@ public enum WorkerProcessClient: Sendable {
                 result = .failure(error)
             }
             await wiredLimit.release(lease)
+            if case .failure(let error) = result, !(error is CancellationError), !processBox.isCancelled {
+                WorkerFailure.record(error, for: request)
+            }
             let response = try result.get()
             try Task.checkCancellation()
             return response
@@ -891,6 +894,8 @@ public enum WorkerProcessClient: Sendable {
         var env = ProcessInfo.processInfo.environment.filter { safe.contains($0.key) }
         let defaultPaths = ["/opt/homebrew/bin", "\(NSHomeDirectory())/.local/bin", "/usr/bin", "/bin"]
         env["PATH"] = (defaultPaths + (env["PATH"] ?? "").split(separator: ":").map(String.init)).joined(separator: ":")
+        // The worker keeps its log beside `app.log`.
+        env[DiagnosticLogLocation.overrideKey] = DiagnosticLogLocation.current.path
         env.merge(launch.environmentOverrides) { _, value in value }
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
@@ -907,10 +912,10 @@ public enum WorkerProcessClient: Sendable {
             clean = clean.replacingOccurrences(
                 of: #"(?i)https?://[^\s"']+"#, with: "[redacted URL]", options: .regularExpression
             )
-            return clean.replacingOccurrences(
+            return DiagnosticRedactor.redact(clean.replacingOccurrences(
                 of: #"(?i)(bearer\s+|(?:api[_-]?key|token|secret|key)\s*[:=]\s*)[^\s&"']+"#,
                 with: "$1[redacted]", options: .regularExpression
-            )
+            ))
         }
 
         let input = Pipe(), output = Pipe(), errors = Pipe()
@@ -959,6 +964,7 @@ public enum WorkerProcessClient: Sendable {
                 else { throw WorkerProtocolError.invalidNDJSONLine("Mismatched envelope") }
                 if let message = event.message { event.message = String(redact(message).prefix(4096)) }
                 if let code = event.errorCode { event.errorCode = String(redact(code).prefix(128)) }
+                event.errorDetails = event.errorDetails?.redacted(by: redact)
                 if event.kind == .result || event.kind == .error { terminal = event }
                 if events.count >= 512 { events.removeFirst(128) }
                 events.append(event)
@@ -1048,7 +1054,8 @@ public enum WorkerProcessClient: Sendable {
         if let terminal {
             if terminal.kind == .error {
                 throw WorkerProtocolError.workerFailed(code: terminal.errorCode ?? "worker_error",
-                                                       message: terminal.message ?? "Unknown worker error")
+                                                       message: terminal.message ?? (terminal.errorDetails == nil ? "Unknown worker error" : ""),
+                                                       details: terminal.errorDetails)
             }
             return WorkerExecutionResponse(terminalEvent: terminal, events: events, rootPID: rootPID,
                                            descendantPIDsObserved: Array(observed))

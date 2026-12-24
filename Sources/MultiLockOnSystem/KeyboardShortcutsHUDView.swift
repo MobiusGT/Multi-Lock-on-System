@@ -20,7 +20,7 @@ extension SidebarItem {
 }
 
 extension AppModel {
-    /// Help > Keyboard Shortcuts… (⌘/) opens or closes the HUD. While another sheet owns the window
+    /// Help > Keyboard Shortcuts… (⌘/ or ?) opens or closes the HUD. While another sheet owns the window
     /// (Export, Theater QC, Checkpoints & Diff…), the HUD stays closed instead of queueing behind it.
     func toggleKeyboardShortcuts() {
         if showKeyboardShortcuts {
@@ -29,6 +29,35 @@ extension AppModel {
         }
         guard !isCommandPalettePresented, !hasPresentedCommandSheet else { return }
         showKeyboardShortcuts = true
+    }
+}
+
+/// 19f-1: `?` opens the list from the main window, and closes it from the list itself, unless text is being edited.
+/// It goes by the character, because `?` is on another key in many keyboard layouts.
+struct ShortcutSheetKeyMonitor: NSViewRepresentable {
+    @Environment(AppModel.self) private var model
+
+    func makeNSView(context: Context) -> Host { Host() }
+
+    func updateNSView(_ view: Host, context: Context) {
+        view.toggle = { [model] in
+            let wasShown = model.showKeyboardShortcuts
+            model.toggleKeyboardShortcuts()
+            return model.showKeyboardShortcuts != wasShown
+        }
+    }
+
+    static func dismantleNSView(_ view: Host, coordinator: ()) { view.stop() }
+
+    final class Host: KeyMonitorView {
+        /// Whether the list opened or closed.
+        var toggle: @MainActor () -> Bool = { false }
+
+        override func consumes(_ press: KeyDown, isEditingText: Bool) -> Bool {
+            guard !isEditingText, press.key == "?", press.flags.isSubset(of: .shift) else { return false }
+            // Holding the key does not open and close the list again and again.
+            return press.isRepeat || toggle()
+        }
     }
 }
 
@@ -78,6 +107,7 @@ struct KeyboardShortcutsHUDView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .gridArea("shortcuts-hud")
         .noInitialFocus()
+        .background { ShortcutSheetKeyMonitor() }
     }
 
     // MARK: Header
@@ -98,7 +128,7 @@ struct KeyboardShortcutsHUDView: View {
             Spacer(minLength: Space.sm)
             Button("Done") { dismiss() }
                 .keyboardShortcut(.cancelAction)
-                .help("Close Keyboard Shortcuts (Esc)")
+                .help("Close Keyboard Shortcuts (Esc or ?)")
         }
         .gridProbe("shortcuts-header", area: "shortcuts-hud")
     }

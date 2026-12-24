@@ -590,6 +590,7 @@ extension ArchivedShowPreset {
         let tm = preset.translationMemory
         let ocr = preset.ocrCorrectionMemory
         let songs = preset.seasonSongMarks
+        let noise = preset.showNoise
         let series = preset.series
         self.init(
             uid: preset.uid,
@@ -613,6 +614,7 @@ extension ArchivedShowPreset {
             translationMemory: tm.isEmpty ? nil : tm,
             ocrCorrectionMemory: ocr.isEmpty ? nil : ocr,
             seasonSongMarks: songs.isEmpty ? nil : songs,
+            showNoise: noise.isEmpty ? nil : noise,
             series: series.isEmpty ? nil : series,
             createdAtMs: EpisodeCheckpoint.milliseconds(since1970: preset.createdAt)
         )
@@ -640,6 +642,7 @@ extension ArchivedShowPreset {
         preset.translationMemory = translationMemory ?? .empty
         preset.ocrCorrectionMemory = ocrCorrectionMemory ?? .empty
         preset.seasonSongMarks = seasonSongMarks ?? .empty
+        preset.showNoise = showNoise ?? .empty
         preset.series = series ?? .empty
         preset.createdAt = Date(timeIntervalSince1970: Double(createdAtMs) / 1_000)
     }

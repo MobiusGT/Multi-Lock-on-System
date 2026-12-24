@@ -404,6 +404,10 @@ final class AppModel {
     var themeLyricsNotices: [UUID: ThemeLyricsNotice] = [:]
     /// 18e openings and endings of the season that went into an episode, by episode, until they are undone or dismissed.
     var seasonThemeNotices: [UUID: SeasonThemeNotice] = [:]
+    /// 19e-2 what **Noise** just did, until it is undone or a moment has passed (`AppModel+ShowNoise.swift`).
+    var noiseNotice: NoiseNotice?
+    /// 19e-2 how many lines of a new episode the show's noise rules hid, by episode, until the note is dismissed.
+    var ignoredNoiseCounts: [UUID: Int] = [:]
     /// The undo manager of the main window, for steps that run after an extraction and not from a view.
     @ObservationIgnored weak var mainUndoManager: UndoManager?
     /// 12-21b count of locked cues skipped by the most recent batch cue mutation (Smart Rewrap, QC Fix-It, Find & Replace, Split, Bulk Shift, Relay/Recap/TM/OCR Apply).
@@ -456,6 +460,8 @@ final class AppModel {
     var sttCompareSession = 0
     /// The lines of STT Compare in the order on screen. **Combine with Next**, **Move Up** and **Move Down** follow it.
     @ObservationIgnored var sttCompareRows: [UUID] = []
+    /// 19e-2: the lines of Flagged Review that pass its filter and search. Verify, **Noise** and Delete go on in them.
+    @ObservationIgnored var flaggedReviewRows: [UUID] = []
     var showSTTOriginal: Bool = true
     var showSTTRomanized: Bool = true
     var showSTTEnglish: Bool = true
@@ -966,7 +972,9 @@ final class AppModel {
     var showInspector: Bool = false
     var activeImportCount = 0
     var isProbingVideo: Bool { activeImportCount > 0 }
-    var probeErrorMessage: String? = nil
+    var probeErrorMessage: String? = nil {
+        didSet { AppDiagnostics.logIssue("probe_issue", probeErrorMessage, after: oldValue) }
+    }
     var addVideoTriggerCount: Int = 0
     var addFolderTriggerCount: Int = 0
     var openBDMVTriggerCount: Int = 0
@@ -1012,7 +1020,9 @@ final class AppModel {
     var activeRunningStage: PipelineStage? = nil
     var extractionProgressText: String = ""
     var extractionProgressFraction: Double = 0
-    var extractionErrorMessage: String? = nil
+    var extractionErrorMessage: String? = nil {
+        didSet { AppDiagnostics.logIssue("extraction_issue", extractionErrorMessage, after: oldValue) }
+    }
     var softsubStatusMessage: String? = nil
     var lastExtractedSoftsubURL: URL? = nil
     var rateLimitStatusMessage: String? = nil
@@ -1452,6 +1462,9 @@ final class AppModel {
     func verifySelectedCue(undoManager: UndoManager? = nil) {
         guard let uid = selectedCueUID,
               let cue = fetchCue(uid: uid) else { return }
+        if sidebar == .flaggedReview {
+            return verifyCueAndAdvance(uid: uid, visibleCueUIDs: reviewRows(around: cue), undoManager: undoManager)
+        }
         let previous = cue.isVerified
         cue.isVerified = true
         try? container.mainContext.save()
@@ -1508,18 +1521,7 @@ final class AppModel {
     }
 
     func markSelectedCueAsNoise(undoManager: UndoManager? = nil) {
-        guard let uid = selectedCueUID,
-              let cue = fetchCue(uid: uid) else { return }
-        let previous = cue.isNoise
-        cue.isNoise.toggle()
-        try? container.mainContext.save()
-        undoManager?.registerUndo(withTarget: self) { model in
-            if let target = model.fetchCue(uid: uid) {
-                target.isNoise = previous
-                try? model.container.mainContext.save()
-            }
-        }
-        undoManager?.setActionName("Mark as Noise")
+        if let uid = selectedCueUID { toggleNoise(uid: uid, undoManager: undoManager) }
     }
 
     func increaseTextScale() {

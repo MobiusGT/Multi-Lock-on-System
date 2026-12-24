@@ -377,7 +377,7 @@ extension AppModel {
         return absorbed
     }
 
-    /// Copies Stage 2 results into the cues, marks phantom cues as noise and combines cues that repeat one line.
+    /// Copies Stage 2 results into the cues, marks phantom cues and the noise of the show as noise and combines cues that repeat one line.
     /// `stage1Cues` tells which cues an earlier run combined, so their text is not lost.
     @discardableResult
     func applyStage2Outputs(
@@ -418,6 +418,7 @@ extension AppModel {
                     cue.editedText = cue.engineAText
                 }
             }
+            let isKept = !cue.isNoise && cue.noiseReason == SubtitleCue.keptNoiseReason
             cue.isItalic = output.italic
             cue.isDualSpeaker = output.isDualSpeaker
             cue.secondaryText = OCRCorrectionMemoryEngine.corrected(output.secondaryText ?? "", rules: seasonFixes)
@@ -427,6 +428,8 @@ extension AppModel {
                 || (foundNoText && cue.isUntouched && SubtitleNoiseFilter.isDoubtful(cue.engineAText))
             let reason = output.noiseReason ?? ""
             cue.noiseReason = foundNoText && (!output.isSourceHardsubOrNoise || reason.isEmpty) ? SubtitleCue.noTextReason : reason
+            // A line that somebody restored stays out of the show's noise.
+            if isKept, !cue.isNoise { cue.noiseReason = SubtitleCue.keptNoiseReason }
             if cue.isNoise { noise += 1 }
             cue.isTextClipped = output.isTextClipped
             // A sign found outside the Crop Zones stays a sign, or it would lose its place on the picture.
@@ -438,6 +441,7 @@ extension AppModel {
             cue.escalatedByModel = output.escalatedByModel
         }
 
+        noise += suppressShowNoise(in: job)
         let combined = combineRepeatedCues(for: job)
         // S-023: Run deterministic Subtitle Edit-style cleanup and multi-signal cross-check.
         runStage3Cleanup(for: job.uid)

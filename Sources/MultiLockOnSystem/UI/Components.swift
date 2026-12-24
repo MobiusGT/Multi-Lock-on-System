@@ -1,3 +1,4 @@
+import MultiLockOnSystemKit
 import SwiftUI
 
 /// Semantic badge tone paired with an SF Symbol and text (never color alone).
@@ -62,6 +63,7 @@ struct StatusBadge: View {
 }
 
 /// Quiet non-blocking inline banner for workspace readiness or advisory notices.
+/// 19f-1: an error also offers **Copy Details** and **Open Log**.
 struct InlineBanner: View {
     let symbol: String
     let title: String
@@ -121,10 +123,11 @@ struct InlineBanner: View {
                     .font(.headline)
                     .foregroundStyle(.primary)
                 if let detail, !detail.isEmpty {
-                    Text(detail)
+                    Text(tone == .error ? DiagnosticRedactor.redact(detail) : detail)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(4)
+                    if tone == .error { DiagnosticActions(title: title, detail: detail) }
                 }
             }
 

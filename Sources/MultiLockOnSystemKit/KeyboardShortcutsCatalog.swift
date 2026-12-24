@@ -141,7 +141,7 @@ public enum KeyboardShortcutsCatalog {
         "⌘": "Command", "⇧": "Shift", "⌥": "Option", "⌃": "Control",
         "←": "Left Arrow", "→": "Right Arrow", "↑": "Up Arrow", "↓": "Down Arrow",
         "⌫": "Delete", "Esc": "Escape", "1–4": "1 to 4", ",": "Comma", ".": "Period",
-        "[": "Left Bracket", "]": "Right Bracket",
+        "[": "Left Bracket", "]": "Right Bracket", "?": "Question Mark",
     ]
 
     /// Plain words a key cap answers to in search.
@@ -166,6 +166,7 @@ public enum KeyboardShortcutsCatalog {
         ".": ["period", "dot"],
         "[": ["left", "bracket"],
         "]": ["right", "bracket"],
+        "?": ["question", "help", "shift /", "⇧/"],
     ]
 
     private static let reviewTabs: [ShortcutScope] = [.flaggedReview, .sttCompare, .subCompare, .timingFixer]
@@ -229,6 +230,11 @@ public enum KeyboardShortcutsCatalog {
                 id: "help.keyboard-shortcuts", title: "Keyboard Shortcuts…",
                 detail: "Open this searchable list of every shortcut.",
                 keyCaps: ["⌘", "/"], category: .navigation
+            ),
+            ShortcutEntry(
+                id: "help.cheat-sheet", title: "Show or Hide Keyboard Shortcuts",
+                detail: "Open or close this list while no text is being edited.",
+                keyCaps: ["?"], category: .navigation
             ),
         ]
     }()
@@ -329,7 +335,7 @@ public enum KeyboardShortcutsCatalog {
             keyCaps: ["⌘", "Return"], category: .reviewAndTriage, scopes: cueTabs
         ),
         ShortcutEntry(
-            id: "cue.mark-noise", title: "Mark as Noise", detail: "Exclude a false detection or source sign from export.",
+            id: "cue.mark-noise", title: "Mark as Noise", detail: "Exclude a false detection or source sign from export, and from new episodes of a linked Show Preset.",
             keyCaps: ["⇧", "⌘", "N"], category: .reviewAndTriage, scopes: cueTabs
         ),
         ShortcutEntry(

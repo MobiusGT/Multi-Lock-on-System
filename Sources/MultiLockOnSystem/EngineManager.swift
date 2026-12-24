@@ -139,6 +139,7 @@ final class EngineManager {
                 persistCustomSnapshot()
             }
             if !notices.isEmpty {
+                DiagnosticLogger.shared.log(.info, "settings_migrated", notices.joined(separator: ", "))
                 defaults.set(notices.joined(separator: "\n"), forKey: Self.migrationNoticeKey)
             }
             lastModelMigrationNotice = defaults.string(forKey: Self.migrationNoticeKey)
@@ -849,7 +850,8 @@ final class EngineManager {
 
     func recordAuthenticationFailure(_ error: Error, stage: PipelineStage, config: EngineConfiguration, revision: Int) {
         guard revision == credentialRevision else { return }
-        let message = error.localizedDescription.lowercased()
+        // The short form for banners can leave out the provider's error code.
+        let message = [error.localizedDescription, (error as? WorkerProtocolError)?.diagnosticText ?? ""].joined(separator: " ").lowercased()
         guard message.contains(/\b(401|403|unauthorized|unauthenticated|invalid_api_key|api_key_invalid)\b/)
             || message.contains("invalid api key") else { return }
         var context = EngineReadinessContext()

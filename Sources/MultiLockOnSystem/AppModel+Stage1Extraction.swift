@@ -366,7 +366,8 @@ extension AppModel {
             container.mainContext.insert(cue)
         }
         job.cueCount = cached.count
-        job.flaggedCount = cached.filter { $0.isTextClipped }.count
+        suppressShowNoise(in: job)
+        job.flaggedCount = fetchCues(for: job.uid).count { $0.isTextClipped && !$0.isNoise }
         try? container.mainContext.save()
         syncMenuState()
     }

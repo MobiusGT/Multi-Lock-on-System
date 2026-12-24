@@ -62,13 +62,18 @@ private struct FlaggedReviewWorkspace: View {
     @Query private var activeJobCues: [SubtitleCue]
     @State private var index = CueReviewIndex()
     @State private var chip: ReviewChip?
+    /// A line whose **Sign** tag just changed. It stays in the list until another line is selected.
+    @State private var keptCueID: UUID?
     @State private var showWaveform = false
     @State private var search = ""
     @State private var qcFixableCount = 0
     @State private var pageWidth: CGFloat = LayoutMetric.windowDefaultWidth
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
 
+    private let jobID: UUID?
+
     init(jobID: UUID?) {
+        self.jobID = jobID
         if let jobID {
             _activeJobCues = Query(filter: #Predicate<SubtitleCue> { $0.jobUID == jobID }, sort: \.index)
         } else {
@@ -82,14 +87,27 @@ private struct FlaggedReviewWorkspace: View {
     @FocusState private var isEditorFocused: Bool
 
     private var isNarrow: Bool { pageWidth < LayoutMetric.compactPageWidth }
-    private var filteredCues: [SubtitleCue] { index.visible }
+    /// A line that was just deleted is still in the index until the query reports it. Its fields can’t be read any more.
+    private var filteredCues: [SubtitleCue] { index.visible.filter { $0.modelContext != nil } }
     private var rewrapJobUID: UUID? { selectedCue?.jobUID ?? model.selectedJobUID ?? activeJobCues.first?.jobUID }
-    private var selectedCue: SubtitleCue? { index.selected(model.selectedCueUID) }
+    private var selectedCue: SubtitleCue? {
+        let cue = index.selected(model.selectedCueUID)
+        return cue?.modelContext == nil ? filteredCues.first : cue
+    }
 
     private func refresh(rebuild: Bool = false) {
         if rebuild { index.rebuild(activeJobCues) }
-        index.refresh(filter: model.reviewFilter, search: search, chip: chip)
-        if model.selectedCueUID != selectedCue?.uid { model.selectedCueUID = selectedCue?.uid }
+        index.refresh(filter: model.reviewFilter, search: search, chip: chip, keeping: keptCueID)
+        model.flaggedReviewRows = filteredCues.map(\.uid)
+        guard model.selectedCueUID != selectedCue?.uid, !isWaitingForSelection else { return }
+        model.selectedCueUID = selectedCue?.uid
+    }
+
+    /// `⌘Z` selects a deleted line as it comes back, a moment before the query has it.
+    private var isWaitingForSelection: Bool {
+        guard let uid = model.selectedCueUID, !activeJobCues.contains(where: { $0.uid == uid }), let cue = model.fetchCue(uid: uid)
+        else { return false }
+        return jobID == nil || cue.jobUID == jobID
     }
 
     private var subtitleText: String {
@@ -163,6 +181,16 @@ private struct FlaggedReviewWorkspace: View {
                 .overlay(alignment: .bottom) { Divider() }
             }
 
+            if let jobUID = rewrapJobUID, let count = model.ignoredNoiseCounts[jobUID] {
+                SeriesNoticeBanners(notices: [.ignoredNoise(count) {
+                    model.ignoredNoiseCounts[jobUID] = nil
+                } show: {
+                    chip = nil
+                    model.searchText = ""
+                    model.reviewFilter = .noise
+                }])
+            }
+
             if let jobUID = rewrapJobUID, !index.nearDuplicates.isEmpty {
                 NearDuplicateBanner(found: index.nearDuplicates, noun: "cue", isShowingLines: chip == .nearDuplicate) {
                     if chip == .nearDuplicate {
@@ -230,6 +258,11 @@ private struct FlaggedReviewWorkspace: View {
         .onChange(of: activeJobCues, initial: true) { refresh(rebuild: true) }
         .onChange(of: index.revision) { refresh(rebuild: true) }
         .onChange(of: chip) { refresh() }
+        .onChange(of: model.selectedCueUID) { _, uid in
+            guard keptCueID != nil, uid != keptCueID else { return }
+            keptCueID = nil
+            refresh()
+        }
         .task(id: rewrapJobUID) {
             if let uid = rewrapJobUID {
                 model.refreshMediaStatus(for: uid)
@@ -547,9 +580,9 @@ private struct FlaggedReviewWorkspace: View {
                                 )
                             }
                             Button(cue.isNoise ? "Unmark Noise" : "Mark as Noise") {
-                                model.selectedCueUID = cue.uid
-                                model.markSelectedCueAsNoise(undoManager: undoManager)
+                                model.toggleNoise(uid: cue.uid, undoManager: undoManager)
                             }
+                            .disabled(!cue.cueLocks.permits(structural: true))
                             Divider()
                             Button("Split Cue") {
                                 model.splitCue(uid: cue.uid, undoManager: undoManager)
@@ -833,6 +866,19 @@ private struct FlaggedReviewWorkspace: View {
                             }
 
                             quickToggleButton(
+                                title: "Sign",
+                                symbol: cue.isTaggedSign ? "signpost.right.fill" : "signpost.right",
+                                isActive: cue.isTaggedSign,
+                                tone: .sign,
+                                help: !cue.cueLocks.canMutateText ? "Unlock the text to change the sign tag"
+                                    : cue.isTaggedSign ? "Remove Sign Tag" : "Mark as Sign — onscreen text / typesetting"
+                            ) {
+                                keptCueID = cue.uid
+                                model.setCueSign(!cue.isTaggedSign, uid: cue.uid, undoManager: undoManager)
+                            }
+                            .disabled(!cue.cueLocks.canMutateText)
+
+                            quickToggleButton(
                                 title: "Dual Speaker",
                                 symbol: "person.2",
                                 isActive: cue.isDualSpeaker,
@@ -885,15 +931,15 @@ private struct FlaggedReviewWorkspace: View {
                             .help("Save this line, or every selected line, as the season’s OP or ED")
 
                             Button {
-                                model.selectedCueUID = cue.uid
-                                model.markSelectedCueAsNoise(undoManager: undoManager)
+                                model.toggleNoise(uid: cue.uid, undoManager: undoManager)
                             } label: {
                                 Label(cue.isNoise ? "Restore" : "Noise", systemImage: "eye.slash")
                                     .font(.caption)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .help("Mark cue as source hardsub or noise so it is excluded from export (⇧⌘N)")
+                            .disabled(!cue.cueLocks.permits(structural: true))
+                            .help(model.noiseHelp(for: cue))
 
                             Button(role: .destructive) {
                                 model.deleteCue(uid: cue.uid, undoManager: undoManager)
@@ -1089,22 +1135,24 @@ private struct FlaggedReviewWorkspace: View {
         title: String,
         symbol: String,
         isActive: Bool,
+        tone: StatusTone? = nil,
         help: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .font(.caption.weight(isActive ? .semibold : .regular))
-                .foregroundStyle(isActive ? Palette.accentText : .primary)
+                .foregroundStyle(isActive ? tone?.foreground ?? Palette.accentText : .primary)
                 .padding(.horizontal, Space.sm)
                 .padding(.vertical, Space.xs)
-                .background(isActive ? Palette.accentSoft : Surface.card, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                .background(isActive ? tone?.fill ?? Palette.accentSoft : Surface.card, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                        .strokeBorder(isActive ? Palette.accent : Surface.hairline, lineWidth: 1)
+                        .strokeBorder(isActive ? tone?.foreground ?? Palette.accent : Surface.hairline, lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
         .help(help)
     }
 

@@ -69,6 +69,22 @@ struct AppearanceSettings: View {
         } footer: {
             Text("Multi Lock-on System also keeps your Mac awake automatically while an extraction or batch run is active.")
         }
+
+        Section {
+            LabeledContent("Logs") {
+                HStack(spacing: Space.sm) {
+                    Button("Open Logs Folder") { AppDiagnostics.openLogsFolder() }
+                        .help("Show app.log and worker.log in Finder")
+                    CopyButton(title: "Copy Diagnostic Report", help: "Copy the app version, the chosen engines and the end of both logs") {
+                        await model.copyDiagnosticReport()
+                    }
+                }
+            }
+        } header: {
+            Text("Diagnostics")
+        } footer: {
+            Text("Logs stay on this Mac. API keys are never written to them.")
+        }
     }
 
     private func chooseAccent(_ newID: String) {

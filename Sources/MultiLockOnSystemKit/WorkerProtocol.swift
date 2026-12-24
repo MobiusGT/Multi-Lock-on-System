@@ -3221,6 +3221,8 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var translateSubtitlesResult: WorkerTranslateSubtitlesResult?
     public var selectiveReextractResult: WorkerSelectiveReextractResult?
     public var genericResult: WorkerGenericStageResult?
+    /// 19f-1: `decodeEventLine` fills this from the flat `root_cause`, `http_status`, `model_id`, `stage` and `log_path`.
+    public var errorDetails: WorkerErrorDetails?
 
     public var isMasteringExtraMissing: Bool {
         kind == .error && errorCode == WorkerProtocol.masteringExtraMissing
@@ -3260,7 +3262,8 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         rawSignOCRResult: WorkerRawSignOCRResult? = nil,
         translateSubtitlesResult: WorkerTranslateSubtitlesResult? = nil,
         selectiveReextractResult: WorkerSelectiveReextractResult? = nil,
-        genericResult: WorkerGenericStageResult? = nil
+        genericResult: WorkerGenericStageResult? = nil,
+        errorDetails: WorkerErrorDetails? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.requestID = requestID
@@ -3296,6 +3299,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
         self.translateSubtitlesResult = translateSubtitlesResult
         self.selectiveReextractResult = selectiveReextractResult
         self.genericResult = genericResult
+        self.errorDetails = errorDetails
     }
 }
 
@@ -3304,12 +3308,12 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
 public enum WorkerProtocolError: Error, LocalizedError, Sendable {
     case invalidNDJSONLine(String)
     case missingTerminalEvent
-    case workerFailed(code: String, message: String)
+    case workerFailed(code: String, message: String, details: WorkerErrorDetails? = nil)
     case processLaunchFailed(String)
     case processExitedNonZero(Int32, String)
 
     public var isMasteringExtraMissing: Bool {
-        if case .workerFailed(let code, _) = self { return code == WorkerProtocol.masteringExtraMissing }
+        if case .workerFailed(let code, _, _) = self { return code == WorkerProtocol.masteringExtraMissing }
         return false
     }
 
@@ -3319,14 +3323,26 @@ public enum WorkerProtocolError: Error, LocalizedError, Sendable {
             "Invalid NDJSON line from Python worker: \(line)"
         case .missingTerminalEvent:
             "Python worker exited before returning a result event."
-        case .workerFailed(let code, let message):
-            "Python worker error (\(code)): \(message)"
+        case .workerFailed(let code, let message, let details):
+            WorkerErrorSummary.text(code: code, message: message, details: details)
         case .processLaunchFailed(let detail):
             "Could not launch Python worker: \(detail)"
         case .processExitedNonZero(let code, let stderr):
-            stderr.isEmpty
-                ? "Python worker exited with status \(code)."
-                : "Python worker exited with status \(code): \(stderr)"
+            // The last line of a traceback names the error.
+            stderr.split(whereSeparator: \.isNewline).last { !$0.allSatisfy(\.isWhitespace) }
+                .map { "Python worker exited with status \(code): \($0.trimmingCharacters(in: .whitespaces))" }
+                ?? "Python worker exited with status \(code)."
+        }
+    }
+
+    /// 19f-1: everything the worker said, for the log and **Copy Details**. `errorDescription` is the short form of it.
+    public var diagnosticText: String {
+        switch self {
+        case .workerFailed(let code, let message, let details):
+            message.isEmpty ? details?.rootCause ?? code : message
+        case .processExitedNonZero(let code, let stderr) where !stderr.isEmpty:
+            "Python worker exited with status \(code): \(stderr)"
+        default: errorDescription ?? ""
         }
     }
 }
@@ -3347,7 +3363,11 @@ public enum WorkerProtocol: Sendable {
         guard let data = trimmed.data(using: .utf8), !data.isEmpty else {
             throw WorkerProtocolError.invalidNDJSONLine(line)
         }
-        return try JSONDecoder().decode(WorkerEvent.self, from: data)
+        var event = try JSONDecoder().decode(WorkerEvent.self, from: data)
+        if event.kind == .error, let details = try? JSONDecoder().decode(WorkerErrorDetails.self, from: data), !details.isEmpty {
+            event.errorDetails = details
+        }
+        return event
     }
 
     /// Builds `uv run` arguments to invoke the worker in NDJSON `--stdio` mode without triggering
